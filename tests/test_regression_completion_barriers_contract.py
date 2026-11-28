@@ -56,6 +56,32 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         for forbidden in ('Thread.sleep', 'performSemanticsAction', 'ImageSendReceipt.Accepted'):
             self.assertNotIn(forbidden, method)
 
+    def test_restored_history_image_uses_manual_frames_through_real_settings_return(self):
+        source = (TESTS / 'ImageChatHostActivityTest.kt').read_text()
+        method = source.split('private fun checkRestoredHistoryImage()', 1)[1].split('fun testRealPageExitRevokesThumbnailRetainedWhileSidebarWasOpen()', 1)[0]
+        self.assertIn('ui.mainClock.advanceTimeByFrame()\n                restoredImage.isDisplayed()', method)
+        self.assertIn('restoredImage.assertIsDisplayed()', method)
+        cold = method.split('val previousAutoAdvance = ui.mainClock.autoAdvance', 1)[1]
+        order = ('ui.mainClock.autoAdvance = false',
+                 'finishHost(waitForVisualIdle = false)',
+                 'activity = startMain(waitForVisualIdle = false)',
+                 'ready()', 'ui.onAllNodesWithTag("drawer-dock-settings")',
+                 'node("drawer-dock-settings").assertIsDisplayed().performClick()',
+                 'settings route revoked the history loader',
+                 'settings.assertIsDisplayed()', 'assertNull(host().historyLoader)',
+                 'controlMain { activity.onBackPressedDispatcher.onBackPressed() }')
+        positions = [cold.index(token) for token in order]
+        self.assertEqual(sorted(positions), positions)
+        self.assertIn('ui.mainClock.advanceTimeByFrame()\n                settings.isDisplayed()', cold)
+        returned = cold.split('controlMain { activity.onBackPressedDispatcher.onBackPressed() }', 1)[1]
+        self.assertLess(returned.index('ready()'), returned.index('assertEquals(1, calls.get())'))
+        self.assertIn('assertEquals(1, documents.opens.get())', returned)
+        cleanup = cold.split('} finally {', 1)[1]
+        self.assertLess(cleanup.index('finishHost(waitForVisualIdle = false)'), cleanup.index('ui.mainClock.autoAdvance = previousAutoAdvance'))
+        self.assertIn('} finally {\n                ui.mainClock.autoAdvance = previousAutoAdvance', cleanup)
+        for forbidden in ('Thread.sleep', 'performSemanticsAction', 'catch (', 'mainThread {'):
+            self.assertNotIn(forbidden, cold)
+
     def test_model_editor_uses_fresh_state_queries_after_single_click(self):
         text = (TESTS / 'LocalCatalogModelsActivityTest.kt').read_text()
         self.assertIn('private fun awaitEditorSwitch', text)

@@ -491,9 +491,12 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
                 }
                 restored
             }
+            val restoredImage = ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true)
             ui.waitUntil(10_000) {
-                ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true).isDisplayed()
+                ui.mainClock.advanceTimeByFrame()
+                restoredImage.isDisplayed()
             }
+            restoredImage.assertIsDisplayed()
         }
         ready()
         controlMain {
@@ -502,21 +505,40 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         awaitControl("reselected history chat remains visible with drawer closed") {
             invokeHost(activity, "getRetainedPage") == "chat" && invokeHost(activity, "getSidebarVisible") == false
         }
-        finishHost(waitForVisualIdle = false)
-        activity = startMain(waitForVisualIdle = false)
-        ready()
-        ui.onNode(hasContentDescription("打开侧边栏") and hasClickAction()).performClick()
-        node("drawer-dock-settings").performClick()
-        awaitControl("settings route revoked the history loader") {
-            invokeHost(activity, "getRetainedPage") == "settings" && host().historyLoader == null
+        val previousAutoAdvance = ui.mainClock.autoAdvance
+        try {
+            ui.mainClock.autoAdvance = false
+            finishHost(waitForVisualIdle = false)
+            activity = startMain(waitForVisualIdle = false)
+            ready()
+            ui.onNode(hasContentDescription("打开侧边栏") and hasClickAction()).performClick()
+            ui.waitUntil(10_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onAllNodesWithTag("drawer-dock-settings")
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+            }
+            node("drawer-dock-settings").assertIsDisplayed().performClick()
+            awaitControl("settings route revoked the history loader") {
+                invokeHost(activity, "getRetainedPage") == "settings" && host().historyLoader == null
+            }
+            val settings = ui.onNodeWithTag("page:设置")
+            ui.waitUntil(10_000) {
+                ui.mainClock.advanceTimeByFrame()
+                settings.isDisplayed()
+            }
+            settings.assertIsDisplayed()
+            assertNull(host().historyLoader)
+            controlMain { activity.onBackPressedDispatcher.onBackPressed() }
+            ready()
+            assertEquals(1, calls.get())
+            assertEquals(1, documents.opens.get())
+        } finally {
+            try {
+                finishHost(waitForVisualIdle = false)
+            } finally {
+                ui.mainClock.autoAdvance = previousAutoAdvance
+            }
         }
-        val settings = ui.onNodeWithTag("page:设置")
-        ui.waitUntil(10_000) { settings.isDisplayed() }
-        assertNull(host().historyLoader)
-        controlMain { activity.onBackPressedDispatcher.onBackPressed() }
-        ready()
-        assertEquals(1, calls.get())
-        assertEquals(1, documents.opens.get())
     }
 
     fun testRealPageExitRevokesThumbnailRetainedWhileSidebarWasOpen() {

@@ -858,17 +858,32 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
                 providerBalanceHost = { fixtureBalanceHost })
             awaitControl("successor controller ready") { controller.ready }
             controlMain { (instrumentation.targetContext.applicationContext as ChatApplication).controller = controller }
+            ui.mainClock.autoAdvance = false
             activity = startMain(waitForVisualIdle = false)
             awaitControl("cold Activity restored the durable successor without an image-send fence") {
                 host().session.owner == successor && !host().fenced
+            }
+            ui.waitUntil(10_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onAllNodesWithTag("chat-draft")
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
             }
             assertDraft("")
             assertEquals(successor, host().session.owner)
             assertEquals(frozen.revision, revisionField.getLong(activity))
             pick(1); waitImages(1); setImageCapability()
             val newImage = host().session.attachments.state.value.ready.single().attachment
+            ui.waitUntil(10_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onAllNodes(hasTestTag("chat-send") and isEnabled())
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+            }
             node("chat-send").performClick()
-            ui.waitUntil(10_000) { !host().sending && controller.active == null && calls.get() == 2 }
+            ui.waitUntil(10_000) {
+                ui.mainClock.advanceTimeByFrame()
+                !host().sending && controller.active == null && calls.get() == 2
+            }
+            ui.mainClock.advanceTimeByFrame()
             assertFalse(host().fenced)
             assertDraft("")
             val rows = controller.database.messages(conversation.id)

@@ -23,7 +23,7 @@ adb_stage() {
 APK=$(find delivery -maxdepth 1 -name '*.apk' -print -quit)
 test -n "$APK"
 mkdir -p smoke
-rm -f smoke/stages.txt smoke/readiness-command.txt smoke/platform-tests.txt smoke/instrumentation-result.json smoke/selection.json smoke/instrumentation-shards.json smoke/instrumentation-targets.txt smoke/shard-plan.json smoke/webview.txt smoke/webview-package.txt smoke/logcat-before.txt smoke/properties-before.txt smoke/hwui-renderer.txt smoke/logcat-first-boot.txt smoke/ime-default-restored.txt smoke/readiness.txt smoke/ime-enabled-before.txt smoke/ime-enabled-selected.txt smoke/ime-enabled-after.txt smoke/ime-fixture-{path,enable,set,selected,package,after}.txt
+rm -f smoke/stages.txt smoke/readiness-command.txt smoke/platform-tests.txt smoke/instrumentation-result.json smoke/selection.json smoke/instrumentation-shards.json smoke/instrumentation-targets.txt smoke/shard-plan.json smoke/webview.txt smoke/webview-package.txt smoke/logcat-before.txt smoke/properties-before.txt smoke/hwui-renderer.txt smoke/logcat-first-boot.txt smoke/ime-default-restored.txt smoke/readiness.txt smoke/ime-enabled-before.txt smoke/ime-enabled-selected.txt smoke/ime-enabled-after.txt smoke/ime-fixture-{path,enable,set,selected,package,after}.txt smoke/rcs-fixture-{emulator,before,disable,disabled}.txt smoke/logcat-pre-reboot.txt
 rm -rf smoke/settings-ui smoke/visual-diagnostics smoke/instrumentation-progress
 # Explicitly name every source test class: legacy default discovery scans all dependency DEX.
 target_spec=$(python3 - <<'PYCOUNT'
@@ -737,8 +737,21 @@ if grep -Eq 'FATAL EXCEPTION|Fatal signal [0-9]+|GL errors!' smoke/logcat-before
 # Check and retain the first boot's crashes before any restart can remove them.
 if test "$api" = 26; then
   cp smoke/logcat-before.txt smoke/logcat-first-boot.txt
+  # Isolate the image's unrelated RCS startup before reboot; never erase its crashes.
+  adb_stage rcs-fixture-emulator 15 shell getprop ro.kernel.qemu | tr -d '\r' > smoke/rcs-fixture-emulator.txt
+  test "$(cat smoke/rcs-fixture-emulator.txt)" = 1
+  adb_stage rcs-fixture-state 15 shell cmd package list packages -s -f com.google.android.apps.messaging | tr -d '\r' > smoke/rcs-fixture-before.txt
+  if test -s smoke/rcs-fixture-before.txt; then
+    grep -Eq '^package:/[^[:space:]=]+\.apk=com\.google\.android\.apps\.messaging$' smoke/rcs-fixture-before.txt
+    test "$(wc -l < smoke/rcs-fixture-before.txt)" -eq 1
+    adb_stage rcs-fixture-disable 15 shell pm disable-user --user 0 com.google.android.apps.messaging > smoke/rcs-fixture-disable.txt
+    adb_stage rcs-fixture-disabled 15 shell cmd package list packages -d --user 0 com.google.android.apps.messaging | tr -d '\r' > smoke/rcs-fixture-disabled.txt
+    test "$(cat smoke/rcs-fixture-disabled.txt)" = 'package:com.google.android.apps.messaging'
+  fi
   previous_boot_id=$(adb_stage boot-id 15 shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')
   [[ "$previous_boot_id" =~ ^[0-9a-fA-F-]{36}$ ]]
+  adb_stage logcat-pre-reboot 20 logcat -d -b all > smoke/logcat-pre-reboot.txt
+  if grep -Eq 'FATAL EXCEPTION|Fatal signal [0-9]+|GL errors!' smoke/logcat-pre-reboot.txt; then exit 1; fi
   adb_stage display-reboot 30 reboot
   adb_stage display-device 60 wait-for-device
 fi

@@ -101,34 +101,87 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         for token in ('Thread.sleep', 'performSemanticsAction', 'catch ('):
             self.assertNotIn(token, method)
 
-    def test_delivery_task_selection_advances_real_state_before_restored_clock_assertions(self):
+    def test_delivery_task_selection_keeps_real_state_and_oracles_inside_manual_scope(self):
         source = (TESTS / 'MainVirtualDisplayCallbackTest.kt').read_text()
-        method = source.split('private fun selectDeliveryTasks(): Any {', 1)[1].split('private fun openDeliveryApproval()', 1)[0]
-        order = ('val autoAdvance = clock.autoAdvance', 'clock.autoAdvance = false',
-                 'try {', 'tapCleanupEntry()', 'ui.onAllNodesWithTag("vd-cleanup-observe-tasks")',
-                 'awaitDialogTouchReady(cleanupNode("vd-cleanup-observe-tasks"))',
+        method = source.split('private fun selectDeliveryTasks(): Any = withCleanupUiFrames {', 1)[1].split('private fun openDeliveryApproval()', 1)[0]
+        order = ('tapCleanupEntry()', 'val observe = awaitCleanupTouchReady("vd-cleanup-observe-tasks")',
                  'assertEquals(0, taskObservations.get())', 'assertEquals(0, handoffSends.get())',
-                 'cleanupNode("vd-cleanup-observe-tasks").assertIsEnabled().performClick()',
-                 'ui.onAllNodesWithTag("vd-delivery-task-23")',
+                 'observe.assertIsEnabled().performClick()', 'ui.onAllNodesWithTag("vd-delivery-task-23")',
+                 'val task23 = awaitCleanupTouchReady("vd-delivery-task-23")',
                  'cleanupNode("vd-delivery-task-12").assertIsOff()',
                  'cleanupNode("vd-delivery-task-23").assertIsOff()',
                  'cleanupNode("vd-cleanup-freeze-delivery").assertIsNotEnabled()',
-                 'cleanupNode("vd-delivery-task-23").performClick()',
-                 'ui.onAllNodes(hasTestTag("vd-delivery-task-23") and isOn())',
+                 'task23.performClick()', 'ui.onAllNodes(hasTestTag("vd-delivery-task-23") and isOn())',
                  'ui.onAllNodes(hasTestTag("vd-cleanup-freeze-delivery") and isEnabled())',
-                 '} finally {', 'clock.autoAdvance = autoAdvance',
                  'cleanupNode("vd-cleanup-freeze-delivery").assertIsEnabled()',
-                 'assertEquals(1, taskObservations.get())',
-                 'assertEquals(0, cleanupSends.get())',
-                 'mainThread { visit = invokeMain("getVirtualDisplayCleanupVisit") }',
-                 'return checkNotNull(visit)')
+                 'assertEquals(1, taskObservations.get())', 'assertEquals(0, cleanupSends.get())',
+                 'mainThread { visit = invokeMain("getVirtualDisplayCleanupVisit") }', 'checkNotNull(visit)')
         positions = [method.index(token) for token in order]
         self.assertEqual(sorted(positions), positions)
-        self.assertEqual(3, method.count('ui.waitUntil(5_000) {\n                clock.advanceTimeByFrame()'))
+        self.assertEqual(2, method.count('ui.waitUntil(5_000) {\n            ui.mainClock.advanceTimeByFrame()'))
         self.assertEqual(2, method.count('.performClick()'))
         self.assertEqual(2, method.count('assertEquals(0, handoffSends.get())'))
-        for token in ('Thread.sleep', 'performSemanticsAction', 'catch (', 'autoAdvance = true', 'awaitUniqueTag'):
+        for token in ('Thread.sleep', 'performSemanticsAction', 'catch (', 'autoAdvance =', 'awaitUniqueTag',
+                      'awaitDialogTouchReady', 'awaitDialogEnter'):
             self.assertNotIn(token, method)
+
+    def test_cleanup_frame_scope_restores_entry_clock_and_waits_actual_touch_target(self):
+        source = (TESTS / 'MainVirtualDisplayCallbackTest.kt').read_text()
+        scope = source.split('private fun <T> withCleanupUiFrames', 1)[1].split('private fun awaitCleanupTouchReady', 1)[0]
+        for token in ('val previous = clock.autoAdvance', 'try {', 'clock.autoAdvance = false',
+                      'return block()', '} finally {', 'clock.autoAdvance = previous'):
+            self.assertIn(token, scope)
+        self.assertNotIn('autoAdvance = true', scope)
+        ready = source.split('private fun awaitCleanupTouchReady', 1)[1].split('private fun awaitCleanupGone', 1)[0]
+        for token in ('check(!ui.mainClock.autoAdvance)', 'ui.waitUntil(5_000)',
+                      'ui.mainClock.advanceTimeByFrame()', 'matches.size <= 1', 'matches.singleOrNull()',
+                      'isEnabled().matches(current)', 'target.isDisplayed()', 'awaitNodeTouchReady(target)',
+                      'target.assertIsDisplayed().assertIsEnabled()'):
+            self.assertIn(token, ready)
+        self.assertIn('override val requiresWindowDraw = true', source)
+        self.assertNotIn('awaitDialogTouchReady', source)
+        base = (TESTS / 'ComposeActivityTestCase.kt').read_text()
+        self.assertIn('signals.isNotEmpty()', base)
+        self.assertIn('awaitDialogEnter(target)\n        awaitNodeTouchReady(target)', base)
+
+    def test_cleanup_callers_keep_freeze_close_and_stale_oracles_inside_manual_scope(self):
+        source = (TESTS / 'MainVirtualDisplayCallbackTest.kt').read_text()
+        approval = source.split('private fun openDeliveryApproval()', 1)[1].split('fun testRealMainSelectsOneOwnedTask', 1)[0]
+        self.assertIn('= withCleanupUiFrames {', approval)
+        self.assertLess(approval.index('selectDeliveryTasks()'), approval.index('awaitCleanupTouchReady("vd-cleanup-freeze-delivery").performClick()'))
+        for name in ('testRealMainClosingSelectedDeliveryNeverSendsAndStaleSubmitCannotGrant',
+                     'testRealMainCleanupCloseBeforeSubmitFencesOriginalCallbackWithoutWriteOrLeaseRelease'):
+            method = source.split('fun ' + name + '()', 1)[1].split('\n    fun ', 1)[0]
+            self.assertLess(method.index('withCleanupUiFrames {'), method.index('tapCleanupEntry()') if 'tapCleanupEntry()' in method else method.index('selectDeliveryTasks()'))
+            self.assertLess(method.index('awaitCleanupTouchReady("vd-cleanup-close").performClick()'), method.index('awaitCleanupGone()'))
+            for token in ('assertNull(invokeMain("getVirtualDisplayCleanupVisit"))',
+                          'assertEquals(0, cleanupSends.get())', 'assertEquals(beforeObserve, observations.get())',
+                          'assertSame(entry, fixture.controller.virtualDisplayEntry())', 'assertEquals(0, gate.availablePermits())'):
+                self.assertIn(token, method)
+        closed = source.split('private fun awaitCleanupGone()', 1)[1].split('private fun awaitEnabled', 1)[0]
+        for token in ('ui.waitUntil(5_000)', 'ui.mainClock.advanceTimeByFrame()',
+                      'invokeMain("getVirtualDisplayCleanupVisit") == null',
+                      'cleanupNode("vd-cleanup-close").assertDoesNotExist()',
+                      'cleanupNode("vd-cleanup-status").assertDoesNotExist()'):
+            self.assertIn(token, closed)
+
+    def test_second_image_cold_restore_and_pure_image_send_keep_bounded_manual_frames(self):
+        source = (TESTS / 'ImageChatHostActivityTest.kt').read_text()
+        method = source.split('fun testExistingConversationLostReceiptRecoveryThenUneditedPureImageUsesDurableNextOwner()', 1)[1].split('fun testNewChatCommitThenRecreationBeforeReceiptDoesNotReuseAcceptedOwner()', 1)[0]
+        cold = method.split('successor controller ready', 1)[1].split('} finally {', 1)[0]
+        order = ('ui.mainClock.autoAdvance = false', 'activity = startMain(waitForVisualIdle = false)',
+                 'cold Activity restored the durable successor without an image-send fence',
+                 'ui.onAllNodesWithTag("chat-draft")', 'assertDraft("")',
+                 'pick(1); waitImages(1); setImageCapability()',
+                 'ui.onAllNodes(hasTestTag("chat-send") and isEnabled())', 'node("chat-send").performClick()',
+                 '!host().sending && controller.active == null && calls.get() == 2', 'assertFalse(host().fenced)')
+        positions = [cold.index(token) for token in order]
+        self.assertEqual(sorted(positions), positions)
+        self.assertEqual(3, cold.count('ui.waitUntil(10_000) {\n                ui.mainClock.advanceTimeByFrame()'))
+        self.assertNotIn('autoAdvance = previousAutoAdvance', cold)
+        self.assertEqual(2, method.count('node("chat-send").performClick()'))
+        self.assertEqual(2, method.count('pick(1); waitImages(1); setImageCapability()'))
+        self.assertIn('ui.mainClock.advanceTimeByFrame()\n            assertFalse(host().fenced)\n            assertDraft("")', cold)
 
     def test_model_editor_uses_fresh_state_queries_after_single_click(self):
         text = (TESTS / 'LocalCatalogModelsActivityTest.kt').read_text()

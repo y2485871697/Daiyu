@@ -616,6 +616,7 @@ class ProcessTests(unittest.TestCase):
         (self.root / 'smoke/rebooted').unlink(missing_ok=True)
         (self.root / 'smoke/boot-id-polls').unlink(missing_ok=True)
         (self.root / 'smoke/fixture-ime-selected').unlink(missing_ok=True)
+        (self.root / 'smoke/rcs-disabled').unlink(missing_ok=True)
         (self.root / 'smoke/ime-enabled-corrupted').unlink(missing_ok=True)
         fake_ui = self.root / 'fake-ui.xml'
         fake_ui.write_text('<broken' if case == 'malformed-ui' else
@@ -667,6 +668,21 @@ case "$*" in
    com.android.chrome) printf 'package:/system/app/Chrome/Chrome.apk\n' ;;
    *) exit 17 ;;
   esac ;;
+ 'shell getprop ro.kernel.qemu')
+  if [ "$CASE" = rcs-not-emulator ]; then printf '0\n'; else printf '1\n'; fi ;;
+ 'shell cmd package list packages -s -f com.google.android.apps.messaging')
+  [ "$CASE" != rcs-query-fail ] || exit 7
+  [ "$CASE" != rcs-absent ] || exit 0
+  if [ "$CASE" = rcs-wrong-package ]; then printf 'package:/system/app/Foreign/Foreign.apk=other.messaging\n'
+  else printf 'package:/system/priv-app/PrebuiltBugle/PrebuiltBugle.apk=com.google.android.apps.messaging\n'; fi ;;
+ 'shell pm disable-user --user 0 com.google.android.apps.messaging')
+  [ "$CASE" != rcs-disable-fail ] || exit 7
+  touch smoke/rcs-disabled
+  printf 'Package com.google.android.apps.messaging new state: disabled-user\n' ;;
+ 'shell cmd package list packages -d --user 0 com.google.android.apps.messaging')
+  [ -f smoke/rcs-disabled ] || exit 8
+  [ "$CASE" != rcs-state-fail ] || exit 0
+  printf 'package:com.google.android.apps.messaging\n' ;;
  'shell cmd package list packages -f jp.co.omronsoft.openwnn')
   [ "$CASE" != fixture-package-missing ] || exit 0
   printf 'package:/system/app/OpenWnn/OpenWnn.apk=jp.co.omronsoft.openwnn\n' ;;
@@ -779,6 +795,8 @@ case "$*" in
  'logcat '*)
   case "$CASE" in
    pre-crash) printf 'FATAL EXCEPTION\n' ;;
+   rcs-disable-crash) [ ! -f smoke/rcs-disabled ] || [ -f smoke/rebooted ] || printf 'FATAL EXCEPTION: after disable before reboot\n' ;;
+   rcs-reboot-crash) [ ! -f smoke/rebooted ] || [ -f smoke/rcs-disabled ] || printf 'FATAL EXCEPTION: AsyncTask #2\nProcess: com.google.android.apps.messaging:rcs\n' ;;
    reboot-crash) [ ! -f smoke/rebooted ] || printf 'Fatal signal 6 (SIGABRT)\n' ;;
 
    pre-native-crash) printf 'Fatal signal 6 (SIGABRT)\n' ;;
@@ -875,6 +893,50 @@ exit 0
                                      (self.root / 'smoke/ime-default-restored.txt').read_bytes())
                 self.assertFalse(any('logcat -c' in c or 'force-stop' in c for c in calls))
 
+    def test_api26_isolates_only_exact_preinstalled_rcs_before_reboot(self):
+        result = self.smoke(case='rcs-reboot-crash')
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+        disable = 'shell pm disable-user --user 0 com.google.android.apps.messaging'
+        self.assertLess(calls.index('logcat -d -b all'), calls.index(disable))
+        self.assertLess(calls.index(disable), calls.index('reboot'))
+        self.assertEqual(calls.count(disable), 1)
+        self.assertEqual((self.root / 'smoke/rcs-fixture-disabled.txt').read_text(),
+                         'package:com.google.android.apps.messaging\n')
+        self.assertFalse(any('logcat -c' in call or 'force-stop' in call for call in calls))
+        for api, case in ((37, 'ok'), (26, 'rcs-absent')):
+            with self.subTest(api=api, case=case):
+                result = self.smoke(api=api, case=case)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+                self.assertNotIn(disable, calls)
+
+    def test_rcs_disable_interval_crash_is_retained_and_stops_before_reboot(self):
+        result = self.smoke(case='rcs-disable-crash')
+        self.assertNotEqual(result.returncode, 0)
+        calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+        self.assertIn('shell pm disable-user --user 0 com.google.android.apps.messaging', calls)
+        self.assertNotIn('reboot', calls)
+        self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
+        self.assertIn('FATAL EXCEPTION', (self.root / 'smoke/logcat-pre-reboot.txt').read_text())
+
+    def test_rcs_receipts_are_cleaned_before_following_api37_run(self):
+        self.assertEqual(self.smoke().returncode, 0)
+        self.assertTrue((self.root / 'smoke/rcs-fixture-disabled.txt').exists())
+        self.assertEqual(self.smoke(api=37).returncode, 0)
+        for name in ('emulator', 'before', 'disable', 'disabled'):
+            self.assertFalse((self.root / f'smoke/rcs-fixture-{name}.txt').exists())
+        self.assertFalse((self.root / 'smoke/logcat-pre-reboot.txt').exists())
+
+    def test_rcs_fixture_identity_command_and_state_failures_stop_before_reboot(self):
+        for case in ('rcs-not-emulator', 'rcs-query-fail', 'rcs-wrong-package', 'rcs-disable-fail', 'rcs-state-fail'):
+            with self.subTest(case=case):
+                result = self.smoke(case=case)
+                self.assertNotEqual(result.returncode, 0)
+                calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+                self.assertNotIn('reboot', calls)
+                self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
+
     def test_api26_waits_for_new_boot_even_when_old_pids_stay_stable(self):
         result = self.smoke(case='reboot-delayed')
         self.assertEqual(result.returncode, 0, result.stderr.decode())
@@ -968,7 +1030,8 @@ exit 0
                 else:
                     self.assertNotIn('shell cmd package list packages -f jp.co.omronsoft.openwnn', calls)
                 self.assertTrue(any(call.startswith('shell cmd package list packages') for call in calls))
-                self.assertFalse(any(call.startswith('shell pm ') for call in calls))
+                self.assertEqual([call for call in calls if call.startswith('shell pm ')],
+                                 ['shell pm disable-user --user 0 com.google.android.apps.messaging'] if api == 26 else [])
                 self.assertFalse(any(call.startswith('shell cmd package path ') for call in calls))
                 self.assertTrue((self.root / 'smoke/instrumentation-args.txt').exists())
                 if api == 26:

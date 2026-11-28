@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger
 @Suppress("DEPRECATION")
 class MainVirtualDisplayCallbackTest : WiredActivityTestCase() {
     override val engineeringUi = true
+    override val requiresWindowDraw = true
     private val leaseId = UUID.randomUUID().toString()
     private val gate = Semaphore(1)
     private val starts = AtomicInteger()
@@ -160,6 +161,47 @@ class MainVirtualDisplayCallbackTest : WiredActivityTestCase() {
         invokeMain("virtualDisplayCancelAction", entry, request) as () -> Unit
 
     private fun cleanupNode(tag: String) = ui.onNodeWithTag(tag)
+
+    private fun <T> withCleanupUiFrames(block: () -> T): T {
+        val clock = ui.mainClock
+        val previous = clock.autoAdvance
+        try {
+            clock.autoAdvance = false
+            return block()
+        } finally {
+            clock.autoAdvance = previous
+        }
+    }
+
+    private fun awaitCleanupTouchReady(tag: String): SemanticsNodeInteraction {
+        check(!ui.mainClock.autoAdvance)
+        val target = cleanupNode(tag)
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            val matches = ui.onAllNodesWithTag(tag)
+                .fetchSemanticsNodes(atLeastOneRootRequired = false)
+            assertTrue("Duplicate cleanup target: $tag", matches.size <= 1)
+            val current = matches.singleOrNull()
+            current != null && isEnabled().matches(current) && target.isDisplayed()
+        }
+        awaitNodeTouchReady(target)
+        return target.assertIsDisplayed().assertIsEnabled()
+    }
+
+    private fun awaitCleanupGone() {
+        check(!ui.mainClock.autoAdvance)
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            var closed = false
+            controlMain { closed = invokeMain("getVirtualDisplayCleanupVisit") == null }
+            closed && ui.onAllNodesWithTag("vd-cleanup-close")
+                .fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty() &&
+                ui.onAllNodesWithTag("vd-cleanup-status")
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+        }
+        cleanupNode("vd-cleanup-close").assertDoesNotExist()
+        cleanupNode("vd-cleanup-status").assertDoesNotExist()
+    }
 
     private fun awaitEnabled(tag: String) {
         ui.waitUntil(5_000) {
@@ -425,7 +467,7 @@ class MainVirtualDisplayCallbackTest : WiredActivityTestCase() {
         return entry to original
     }
 
-    private fun awaitCleanupRequest(): app.daiyu.android.vdapproval.R08CleanupApprovalRequest {
+    private fun awaitCleanupRequest(): app.daiyu.android.vdapproval.R08CleanupApprovalRequest = withCleanupUiFrames {
         var request: app.daiyu.android.vdapproval.R08CleanupApprovalRequest? = null
         awaitControl("Main publishes the exact explicitly requested cleanup") {
             val visit = invokeMain("getVirtualDisplayCleanupVisit") ?: return@awaitControl false
@@ -433,9 +475,10 @@ class MainVirtualDisplayCallbackTest : WiredActivityTestCase() {
                 as app.daiyu.android.vdapproval.R08CleanupApprovalRequest?
             request != null
         }
+        awaitCleanupTouchReady("vd-cleanup-close")
         cleanupNode("r08-cleanup-confirm").assertDoesNotExist()
         cleanupNode("r08-cleanup-reject").assertDoesNotExist()
-        return checkNotNull(request)
+        checkNotNull(request)
     }
 
     private fun tapCleanupEntry() {
@@ -497,48 +540,38 @@ class MainVirtualDisplayCallbackTest : WiredActivityTestCase() {
         }
     }
 
-    private fun openInitializedCleanup(): app.daiyu.android.vdapproval.R08CleanupApprovalRequest {
+    private fun openInitializedCleanup(): app.daiyu.android.vdapproval.R08CleanupApprovalRequest = withCleanupUiFrames {
         tapCleanupEntry()
+        awaitCleanupTouchReady("vd-cleanup-close")
         cleanupNode("r08-cleanup-confirm").assertDoesNotExist()
         cleanupNode("r08-cleanup-reject").assertDoesNotExist()
         assertEquals(0, cleanupSends.get())
-        cleanupNode("vd-cleanup-release-only").assertIsEnabled().performClick()
-        return awaitCleanupRequest()
+        awaitCleanupTouchReady("vd-cleanup-release-only").assertIsEnabled().performClick()
+        awaitCleanupRequest()
     }
 
-    private fun selectDeliveryTasks(): Any {
-        val clock = ui.mainClock
-        val autoAdvance = clock.autoAdvance
-        clock.autoAdvance = false
-        try {
-            tapCleanupEntry()
-            ui.waitUntil(5_000) {
-                clock.advanceTimeByFrame()
-                ui.onAllNodesWithTag("vd-cleanup-observe-tasks")
+    private fun selectDeliveryTasks(): Any = withCleanupUiFrames {
+        tapCleanupEntry()
+        val observe = awaitCleanupTouchReady("vd-cleanup-observe-tasks")
+        assertEquals(0, taskObservations.get())
+        assertEquals(0, handoffSends.get())
+        observe.assertIsEnabled().performClick()
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.onAllNodesWithTag("vd-delivery-task-23")
+                .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+        }
+        val task23 = awaitCleanupTouchReady("vd-delivery-task-23")
+        cleanupNode("vd-delivery-task-12").assertIsOff()
+        cleanupNode("vd-delivery-task-23").assertIsOff()
+        cleanupNode("vd-cleanup-freeze-delivery").assertIsNotEnabled()
+        task23.performClick()
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.onAllNodes(hasTestTag("vd-delivery-task-23") and isOn())
+                .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1 &&
+                ui.onAllNodes(hasTestTag("vd-cleanup-freeze-delivery") and isEnabled())
                     .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
-            }
-            awaitDialogTouchReady(cleanupNode("vd-cleanup-observe-tasks"))
-            assertEquals(0, taskObservations.get())
-            assertEquals(0, handoffSends.get())
-            cleanupNode("vd-cleanup-observe-tasks").assertIsEnabled().performClick()
-            ui.waitUntil(5_000) {
-                clock.advanceTimeByFrame()
-                ui.onAllNodesWithTag("vd-delivery-task-23")
-                    .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
-            }
-            cleanupNode("vd-delivery-task-12").assertIsOff()
-            cleanupNode("vd-delivery-task-23").assertIsOff()
-            cleanupNode("vd-cleanup-freeze-delivery").assertIsNotEnabled()
-            cleanupNode("vd-delivery-task-23").performClick()
-            ui.waitUntil(5_000) {
-                clock.advanceTimeByFrame()
-                ui.onAllNodes(hasTestTag("vd-delivery-task-23") and isOn())
-                    .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1 &&
-                    ui.onAllNodes(hasTestTag("vd-cleanup-freeze-delivery") and isEnabled())
-                        .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
-            }
-        } finally {
-            clock.autoAdvance = autoAdvance
         }
         cleanupNode("vd-cleanup-freeze-delivery").assertIsEnabled()
         assertEquals(1, taskObservations.get())
@@ -546,106 +579,113 @@ class MainVirtualDisplayCallbackTest : WiredActivityTestCase() {
         assertEquals(0, cleanupSends.get())
         var visit: Any? = null
         mainThread { visit = invokeMain("getVirtualDisplayCleanupVisit") }
-        return checkNotNull(visit)
+        checkNotNull(visit)
     }
 
-    private fun openDeliveryApproval(): app.daiyu.android.vdapproval.R08CleanupApprovalRequest {
+    private fun openDeliveryApproval(): app.daiyu.android.vdapproval.R08CleanupApprovalRequest = withCleanupUiFrames {
         selectDeliveryTasks()
-        cleanupNode("vd-cleanup-freeze-delivery").performClick()
-        return awaitCleanupRequest()
+        awaitCleanupTouchReady("vd-cleanup-freeze-delivery").performClick()
+        awaitCleanupRequest()
     }
 
     fun testRealMainSelectsOneOwnedTaskAndOnlyExplicitSubmitSendsHandoffThenRelease() {
         val (entry, original) = initializedCleanupEntry()
-        val beforeObserve = observations.get()
-        val messages = fixture.database.messages(entry.conversationId)
-        val request = openDeliveryApproval()
-        assertTrue(request.deliversTasks)
-        assertEquals(listOf(23), request.selectedTaskIds)
-        assertSame(original.plan.owner, request.review.plan.owner)
-        assertSame(original.plan.capabilities, request.review.plan.capabilities)
-        assertEquals(original.plan.generation, request.review.plan.generation)
-        assertEquals(1, taskObservations.get())
-        awaitControl("selected tasks and release confirmed without physical observation") {
-            val visit = invokeMain("getVirtualDisplayCleanupVisit") ?: return@awaitControl false
-            val status = visit.javaClass.getDeclaredMethod("getStatus").apply { isAccessible = true }.invoke(visit) as String
-            status.startsWith("所选非空任务已确认交付，Release 已确认")
+        withCleanupUiFrames {
+            val beforeObserve = observations.get()
+            val messages = fixture.database.messages(entry.conversationId)
+            val request = openDeliveryApproval()
+            assertTrue(request.deliversTasks)
+            assertEquals(listOf(23), request.selectedTaskIds)
+            assertSame(original.plan.owner, request.review.plan.owner)
+            assertSame(original.plan.capabilities, request.review.plan.capabilities)
+            assertEquals(original.plan.generation, request.review.plan.generation)
+            assertEquals(1, taskObservations.get())
+            awaitControl("selected tasks and release confirmed without physical observation") {
+                val visit = invokeMain("getVirtualDisplayCleanupVisit") ?: return@awaitControl false
+                val status = visit.javaClass.getDeclaredMethod("getStatus").apply { isAccessible = true }.invoke(visit) as String
+                status.startsWith("所选非空任务已确认交付，Release 已确认")
+            }
+            assertEquals(listOf(23), handedOffIds)
+            assertEquals(1, handoffSends.get()); assertEquals(1, cleanupSends.get()); assertEquals(1, starts.get())
+            assertEquals(beforeObserve, observations.get()); assertEquals(0, gate.availablePermits())
+            assertSame(entry, fixture.controller.virtualDisplayEntry())
+            assertEquals(messages, fixture.database.messages(entry.conversationId))
+            physicalUnknown.set(false)
+            mainThread { assertTrue(fixture.controller.observeVirtualDisplayClose(entry)) }
+            awaitDrain()
         }
-        assertEquals(listOf(23), handedOffIds)
-        assertEquals(1, handoffSends.get()); assertEquals(1, cleanupSends.get()); assertEquals(1, starts.get())
-        assertEquals(beforeObserve, observations.get()); assertEquals(0, gate.availablePermits())
-        assertSame(entry, fixture.controller.virtualDisplayEntry())
-        assertEquals(messages, fixture.database.messages(entry.conversationId))
-        physicalUnknown.set(false)
-        mainThread { assertTrue(fixture.controller.observeVirtualDisplayClose(entry)) }
-        awaitDrain()
     }
 
     fun testRealMainExplicitEmptyHandoffCleansWithoutClaimingTaskDelivery() {
         val (entry, original) = initializedCleanupEntry()
-        val beforeObserve = observations.get()
-        val messages = fixture.database.messages(entry.conversationId)
-        tapCleanupEntry()
-        assertEquals(0, taskObservations.get())
-        assertEquals(0, handoffSends.get())
-        cleanupNode("vd-cleanup-observe-tasks").assertIsEnabled().performClick()
-        awaitUniqueTag("vd-delivery-task-23")
-        cleanupNode("vd-delivery-task-12").assertIsOff()
-        cleanupNode("vd-delivery-task-23").assertIsOff()
-        cleanupNode("vd-cleanup-freeze-delivery").assertIsNotEnabled()
-        assertEquals(1, taskObservations.get())
-        assertEquals(0, handoffSends.get())
-        assertEquals(0, cleanupSends.get())
-        cleanupNode("vd-cleanup-freeze-empty").assertIsEnabled().performClick()
-        awaitCleanupRequest()
-        mainThread {
-            val visit = checkNotNull(invokeMain("getVirtualDisplayCleanupVisit"))
-            val request = visit.javaClass.getDeclaredMethod("getRequest").apply { isAccessible = true }
-                .invoke(visit) as app.daiyu.android.vdapproval.R08CleanupApprovalRequest
-            assertTrue(request.hasHandoff)
-            assertTrue(request.cleanupOnly)
-            assertFalse(request.deliversTasks)
-            assertTrue(request.selectedTaskIds.isEmpty())
-            assertSame(original.plan.owner, request.review.plan.owner)
-            assertEquals(original.plan.generation, request.review.plan.generation)
+        withCleanupUiFrames {
+            val beforeObserve = observations.get()
+            val messages = fixture.database.messages(entry.conversationId)
+            tapCleanupEntry()
+            assertEquals(0, taskObservations.get())
+            assertEquals(0, handoffSends.get())
+            awaitCleanupTouchReady("vd-cleanup-observe-tasks").assertIsEnabled().performClick()
+            awaitCleanupTouchReady("vd-delivery-task-23")
+            cleanupNode("vd-delivery-task-12").assertIsOff()
+            cleanupNode("vd-delivery-task-23").assertIsOff()
+            cleanupNode("vd-cleanup-freeze-delivery").assertIsNotEnabled()
+            assertEquals(1, taskObservations.get())
+            assertEquals(0, handoffSends.get())
+            assertEquals(0, cleanupSends.get())
+            awaitCleanupTouchReady("vd-cleanup-freeze-empty").assertIsEnabled().performClick()
+            awaitCleanupRequest()
+            mainThread {
+                val visit = checkNotNull(invokeMain("getVirtualDisplayCleanupVisit"))
+                val request = visit.javaClass.getDeclaredMethod("getRequest").apply { isAccessible = true }
+                    .invoke(visit) as app.daiyu.android.vdapproval.R08CleanupApprovalRequest
+                assertTrue(request.hasHandoff)
+                assertTrue(request.cleanupOnly)
+                assertFalse(request.deliversTasks)
+                assertTrue(request.selectedTaskIds.isEmpty())
+                assertSame(original.plan.owner, request.review.plan.owner)
+                assertEquals(original.plan.generation, request.review.plan.generation)
+            }
+            assertEquals(1, taskObservations.get())
+            awaitControl("empty task cleanup confirmed without task delivery or physical observation") {
+                val visit = invokeMain("getVirtualDisplayCleanupVisit") ?: return@awaitControl false
+                val status = visit.javaClass.getDeclaredMethod("getStatus").apply { isAccessible = true }
+                    .invoke(visit) as String
+                status.startsWith("未交付任务；清理与 Release 已确认")
+            }
+            assertTrue(handedOffIds.isEmpty())
+            assertEquals(1, handoffSends.get())
+            assertEquals(1, cleanupSends.get())
+            assertEquals(1, starts.get())
+            assertEquals(beforeObserve, observations.get())
+            assertEquals(0, gate.availablePermits())
+            assertSame(entry, fixture.controller.virtualDisplayEntry())
+            assertEquals(messages, fixture.database.messages(entry.conversationId))
+            physicalUnknown.set(false)
+            mainThread { assertTrue(fixture.controller.observeVirtualDisplayClose(entry)) }
+            awaitDrain()
         }
-        assertEquals(1, taskObservations.get())
-        awaitControl("empty task cleanup confirmed without task delivery or physical observation") {
-            val visit = invokeMain("getVirtualDisplayCleanupVisit") ?: return@awaitControl false
-            val status = visit.javaClass.getDeclaredMethod("getStatus").apply { isAccessible = true }
-                .invoke(visit) as String
-            status.startsWith("未交付任务；清理与 Release 已确认")
-        }
-        assertTrue(handedOffIds.isEmpty())
-        assertEquals(1, handoffSends.get())
-        assertEquals(1, cleanupSends.get())
-        assertEquals(1, starts.get())
-        assertEquals(beforeObserve, observations.get())
-        assertEquals(0, gate.availablePermits())
-        assertSame(entry, fixture.controller.virtualDisplayEntry())
-        assertEquals(messages, fixture.database.messages(entry.conversationId))
-        physicalUnknown.set(false)
-        mainThread { assertTrue(fixture.controller.observeVirtualDisplayClose(entry)) }
-        awaitDrain()
     }
 
     fun testRealMainClosingSelectedDeliveryNeverSendsAndStaleSubmitCannotGrant() {
         val (entry, _) = initializedCleanupEntry()
-        val beforeObserve = observations.get()
-        val visit = selectDeliveryTasks()
-        cleanupNode("vd-cleanup-close").performClick()
-        mainThread {
-            assertNull(invokeMain("getVirtualDisplayCleanupVisit"))
-            invokeMain("prepareVirtualDisplayTaskHandoff", visit, false)
-            invokeMain("observeVirtualDisplayTasks", visit)
-            assertNull(invokeMain("getVirtualDisplayCleanupVisit"))
+        withCleanupUiFrames {
+            val beforeObserve = observations.get()
+            val visit = selectDeliveryTasks()
+            awaitCleanupTouchReady("vd-cleanup-close").performClick()
+            awaitCleanupGone()
+            mainThread {
+                assertNull(invokeMain("getVirtualDisplayCleanupVisit"))
+                invokeMain("prepareVirtualDisplayTaskHandoff", visit, false)
+                invokeMain("observeVirtualDisplayTasks", visit)
+                assertNull(invokeMain("getVirtualDisplayCleanupVisit"))
+            }
+            assertEquals(1, taskObservations.get())
+            assertEquals(0, handoffSends.get())
+            assertEquals(0, cleanupSends.get())
+            assertEquals(beforeObserve, observations.get())
+            assertSame(entry, fixture.controller.virtualDisplayEntry())
+            assertEquals(0, gate.availablePermits())
         }
-        assertEquals(1, taskObservations.get())
-        assertEquals(0, handoffSends.get())
-        assertEquals(0, cleanupSends.get())
-        assertEquals(beforeObserve, observations.get())
-        assertSame(entry, fixture.controller.virtualDisplayEntry())
-        assertEquals(0, gate.availablePermits())
     }
 
     fun testRealMainExplicitCleanupUsesOriginalOwnerAndRetainsConfirmedUntilPhysicalObserve() =
@@ -658,104 +698,117 @@ class MainVirtualDisplayCallbackTest : WiredActivityTestCase() {
         val (entry, original) = initializedCleanupEntry()
         val session = entry.session
         val authorization = entry.authorization
-        val beforeObserve = observations.get()
-        val messages = fixture.database.messages(entry.conversationId)
-        val cleanup = openInitializedCleanup()
-        assertSame(original.plan.owner, cleanup.review.plan.owner)
-        assertSame(original.plan.capabilities, cleanup.review.plan.capabilities)
-        assertEquals(original.plan.generation, cleanup.review.plan.generation)
-        awaitControl("Main shows exact cleanup result without retry") {
-            val visit = invokeMain("getVirtualDisplayCleanupVisit") ?: return@awaitControl false
-            val status = visit.javaClass.getDeclaredMethod("getStatus").apply { isAccessible = true }.invoke(visit) as String
-            status.startsWith(if (unknown) "收尾 UNKNOWN" else "Release 已确认")
+        withCleanupUiFrames {
+            val beforeObserve = observations.get()
+            val messages = fixture.database.messages(entry.conversationId)
+            val cleanup = openInitializedCleanup()
+            assertSame(original.plan.owner, cleanup.review.plan.owner)
+            assertSame(original.plan.capabilities, cleanup.review.plan.capabilities)
+            assertEquals(original.plan.generation, cleanup.review.plan.generation)
+            awaitControl("Main shows exact cleanup result without retry") {
+                val visit = invokeMain("getVirtualDisplayCleanupVisit") ?: return@awaitControl false
+                val status = visit.javaClass.getDeclaredMethod("getStatus").apply { isAccessible = true }.invoke(visit) as String
+                status.startsWith(if (unknown) "收尾 UNKNOWN" else "Release 已确认")
+            }
+            assertEquals(1, cleanupSends.get()); assertEquals(beforeObserve, observations.get())
+            assertSame(session, entry.session); assertSame(authorization, entry.authorization)
+            assertSame(entry, fixture.controller.virtualDisplayEntry()); assertEquals(0, gate.availablePermits())
+            assertEquals(messages, fixture.database.messages(entry.conversationId))
+            lateinit var oldVisit: Any
+            mainThread { oldVisit = checkNotNull(invokeMain("getVirtualDisplayCleanupVisit")) }
+            awaitCleanupTouchReady("vd-cleanup-close").performClick()
+            awaitCleanupGone()
+            mainThread {
+                assertFalse(invokeMain("answerVirtualDisplayCleanup", oldVisit, cleanup, true) as Boolean)
+                assertFalse(checkNotNull(entry.session).answerCleanupFromUi(cleanup, true))
+            }
+            tapCleanupEntry()
+            awaitCleanupTouchReady("vd-cleanup-release-only").performClick()
+            awaitControl("another visit cannot recreate an answered/attempted cleanup") {
+                val visit = invokeMain("getVirtualDisplayCleanupVisit") ?: return@awaitControl false
+                val status = visit.javaClass.getDeclaredMethod("getStatus").apply { isAccessible = true }.invoke(visit) as String
+                status.startsWith("暂不可释放")
+            }
+            assertEquals(1, cleanupSends.get()); assertEquals(1, starts.get())
+            assertEquals(beforeObserve, observations.get()); assertEquals(0, gate.availablePermits())
+            physicalUnknown.set(false)
+            mainThread { assertTrue(fixture.controller.observeVirtualDisplayClose(entry)) }
+            awaitDrain()
+            assertEquals(1, gate.availablePermits())
+            assertEquals(1, cleanupSends.get())
+            assertEquals(messages, fixture.database.messages(entry.conversationId))
         }
-        assertEquals(1, cleanupSends.get()); assertEquals(beforeObserve, observations.get())
-        assertSame(session, entry.session); assertSame(authorization, entry.authorization)
-        assertSame(entry, fixture.controller.virtualDisplayEntry()); assertEquals(0, gate.availablePermits())
-        assertEquals(messages, fixture.database.messages(entry.conversationId))
-        lateinit var oldVisit: Any
-        mainThread { oldVisit = checkNotNull(invokeMain("getVirtualDisplayCleanupVisit")) }
-        cleanupNode("vd-cleanup-close").performClick()
-        mainThread {
-            assertFalse(invokeMain("answerVirtualDisplayCleanup", oldVisit, cleanup, true) as Boolean)
-            assertFalse(checkNotNull(entry.session).answerCleanupFromUi(cleanup, true))
-        }
-        tapCleanupEntry()
-        cleanupNode("vd-cleanup-release-only").performClick()
-        awaitControl("another visit cannot recreate an answered/attempted cleanup") {
-            val visit = invokeMain("getVirtualDisplayCleanupVisit") ?: return@awaitControl false
-            val status = visit.javaClass.getDeclaredMethod("getStatus").apply { isAccessible = true }.invoke(visit) as String
-            status.startsWith("暂不可释放")
-        }
-        assertEquals(1, cleanupSends.get()); assertEquals(1, starts.get())
-        assertEquals(beforeObserve, observations.get()); assertEquals(0, gate.availablePermits())
-        physicalUnknown.set(false)
-        mainThread { assertTrue(fixture.controller.observeVirtualDisplayClose(entry)) }
-        awaitDrain()
-        assertEquals(1, gate.availablePermits())
-        assertEquals(1, cleanupSends.get())
-        assertEquals(messages, fixture.database.messages(entry.conversationId))
     }
 
     fun testRealMainCleanupCloseBeforeSubmitFencesOriginalCallbackWithoutWriteOrLeaseRelease() {
         val (entry, _) = initializedCleanupEntry()
-        val beforeObserve = observations.get()
-        tapCleanupEntry()
-        cleanupNode("r08-cleanup-confirm").assertDoesNotExist()
-        cleanupNode("r08-cleanup-reject").assertDoesNotExist()
-        lateinit var oldVisit: Any
-        mainThread { oldVisit = checkNotNull(invokeMain("getVirtualDisplayCleanupVisit")) }
-        cleanupNode("vd-cleanup-close").performClick()
-        mainThread {
-            assertNull(invokeMain("getVirtualDisplayCleanupVisit"))
-            invokeMain("prepareVirtualDisplayCleanup", oldVisit)
-            assertNull(invokeMain("getVirtualDisplayCleanupVisit"))
+        withCleanupUiFrames {
+            val beforeObserve = observations.get()
+            tapCleanupEntry()
+            awaitCleanupTouchReady("vd-cleanup-close")
+            cleanupNode("r08-cleanup-confirm").assertDoesNotExist()
+            cleanupNode("r08-cleanup-reject").assertDoesNotExist()
+            lateinit var oldVisit: Any
+            mainThread { oldVisit = checkNotNull(invokeMain("getVirtualDisplayCleanupVisit")) }
+            awaitCleanupTouchReady("vd-cleanup-close").performClick()
+            awaitCleanupGone()
+            mainThread {
+                assertNull(invokeMain("getVirtualDisplayCleanupVisit"))
+                invokeMain("prepareVirtualDisplayCleanup", oldVisit)
+                assertNull(invokeMain("getVirtualDisplayCleanupVisit"))
+            }
+            assertEquals(0, cleanupSends.get())
+            assertEquals(beforeObserve, observations.get())
+            assertSame(entry, fixture.controller.virtualDisplayEntry())
+            assertEquals(0, gate.availablePermits())
         }
-        assertEquals(0, cleanupSends.get())
-        assertEquals(beforeObserve, observations.get())
-        assertSame(entry, fixture.controller.virtualDisplayEntry())
-        assertEquals(0, gate.availablePermits())
     }
 
     fun testExplicitCleanupIsIndependentOfOldEditorAndStaleCloseCannotRetireReplacementVisit() {
         val entry = closeIntoUnknown()
-        val beforeObserve = observations.get()
-        var old: Any? = null
-        tapCleanupEntry()
-        cleanupNode("vd-cleanup-release-only").performClick()
-        awaitControl("explicit cleanup unavailable without initialized evidence") {
-            val visit = invokeMain("getVirtualDisplayCleanupVisit") ?: return@awaitControl false
-            old = visit
-            val status = visit.javaClass.getDeclaredMethod("getStatus").apply { isAccessible = true }.invoke(visit) as String
-            status.startsWith("暂不可释放")
-        }
-        mainThread {
-            assertNull(editor()) // cleanup is not owned by the dead TextSendOwner/editor
-            invokeMain("openVirtualDisplayCleanup", entry)
-            val newer = checkNotNull(invokeMain("getVirtualDisplayCleanupVisit"))
-            assertNotSame(old, newer)
-            invokeMain("closeVirtualDisplayCleanup", old)
-            assertSame(newer, invokeMain("getVirtualDisplayCleanupVisit"))
+        withCleanupUiFrames {
+            val beforeObserve = observations.get()
+            var old: Any? = null
+            tapCleanupEntry()
+            awaitCleanupTouchReady("vd-cleanup-release-only").performClick()
+            awaitControl("explicit cleanup unavailable without initialized evidence") {
+                val visit = invokeMain("getVirtualDisplayCleanupVisit") ?: return@awaitControl false
+                old = visit
+                val status = visit.javaClass.getDeclaredMethod("getStatus").apply { isAccessible = true }.invoke(visit) as String
+                status.startsWith("暂不可释放")
+            }
+            mainThread {
+                assertNull(editor()) // cleanup is not owned by the dead TextSendOwner/editor
+                invokeMain("openVirtualDisplayCleanup", entry)
+                val newer = checkNotNull(invokeMain("getVirtualDisplayCleanupVisit"))
+                assertNotSame(old, newer)
+                invokeMain("closeVirtualDisplayCleanup", old)
+                assertSame(newer, invokeMain("getVirtualDisplayCleanupVisit"))
+                assertSame(entry, fixture.controller.virtualDisplayEntry())
+            }
+            assertEquals(beforeObserve, observations.get()) // no physical probe on prepare/replacement
+            awaitCleanupTouchReady("vd-cleanup-close").performClick()
+            awaitCleanupGone()
+            mainThread { assertNull(invokeMain("getVirtualDisplayCleanupVisit")) }
+            assertEquals(0, starts.get()); assertEquals(0, gate.availablePermits())
             assertSame(entry, fixture.controller.virtualDisplayEntry())
         }
-        assertEquals(beforeObserve, observations.get()) // no physical probe on prepare/replacement
-        cleanupNode("vd-cleanup-close").performClick()
-        mainThread { assertNull(invokeMain("getVirtualDisplayCleanupVisit")) }
-        assertEquals(0, starts.get()); assertEquals(0, gate.availablePermits())
-        assertSame(entry, fixture.controller.virtualDisplayEntry())
     }
 
     fun testCleanupNavigationOnlyClosesUiVisitAndNeverSendsOrObserves() {
         val entry = closeIntoUnknown()
-        val beforeObserve = observations.get()
-        tapCleanupEntry()
-        mainThread { activity.select(entry.conversation ?: fixture.database.conversations().single()) }
-        mainThread {
-            assertNull(invokeMain("getVirtualDisplayCleanupVisit"))
-            assertSame(entry, fixture.controller.virtualDisplayEntry())
+        withCleanupUiFrames {
+            val beforeObserve = observations.get()
+            tapCleanupEntry()
+            mainThread { activity.select(entry.conversation ?: fixture.database.conversations().single()) }
+            awaitCleanupGone()
+            mainThread {
+                assertNull(invokeMain("getVirtualDisplayCleanupVisit"))
+                assertSame(entry, fixture.controller.virtualDisplayEntry())
+            }
+            assertEquals(beforeObserve, observations.get())
+            assertEquals(0, starts.get()); assertEquals(0, gate.availablePermits())
         }
-        assertEquals(beforeObserve, observations.get())
-        assertEquals(0, starts.get()); assertEquals(0, gate.availablePermits())
     }
 
     fun testLaterDrainedClearsTheOriginalUnknownNotice() {

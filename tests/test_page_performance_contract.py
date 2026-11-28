@@ -60,4 +60,18 @@ class PagePerformanceContract(unittest.TestCase):
         self.assertIn('if (deleting === selection && current() && matches(selection))', models)
         runtime = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/LocalCatalogModelsActivityTest.kt').read_text()
         self.assertIn('testCancelledEditorCallbacksCannotModifyOrDismissFreshEditor', runtime)
-        self.assertIn('assertTrue(stale()); assertTrue(staleCancel())', runtime)
+        editor = runtime.split('fun testCancelledEditorCallbacksCannotModifyOrDismissFreshEditor()', 1)[1].split('fun testOldConfirmationAfterPauseCannotModifyOrDismissFreshConfirmation()', 1)[0]
+        self.assertIn('val oldSave = checkNotNull(node("dialog-confirm").fetchSemanticsNode().config[SemanticsActions.OnClick].action)', editor)
+        self.assertIn('val oldCancel = checkNotNull(node("dialog-cancel").fetchSemanticsNode().config[SemanticsActions.OnClick].action)', editor)
+        for callback in ('oldSave', 'oldCancel'):
+            after = editor.split('mainThread { assertTrue(' + callback + '()) }', 1)[1]
+            self.assertIn('node("catalog-model-editor").assertExists()', after)
+            self.assertIn('node("dialog-confirm").assertIsEnabled()', after)
+        self.assertIn('assertEquals(before, fixture.settings.localModelCatalogSnapshot())', editor)
+        confirmation = runtime.split('fun testOldConfirmationAfterPauseCannotModifyOrDismissFreshConfirmation()', 1)[1].split('fun testUnsavedModelAddSurvivesRepeatedPauseWithoutWritingCatalog()', 1)[0]
+        for fragment in ('realPauseResume(activity)', 'for (callback in listOf(stale, staleCancel))',
+                         'mainThread { callback() }', 'node("delete-confirm-dialog").assertExists()',
+                         'assertEquals(before, fixture.settings.localModelCatalogSnapshot())',
+                         'awaitControl("fresh local delete completed")',
+                         'assertEquals(before.models.filterNot { it.id == "extra-local" }'):
+            self.assertIn(fragment, confirmation)

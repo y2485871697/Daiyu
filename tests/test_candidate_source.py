@@ -37,6 +37,30 @@ class CandidateSourceTests(unittest.TestCase):
         self.current = (ROOT / '.github/workflows/build.yml').read_text()
         self.previous = source.candidate_workflow_inputs(self.current)
 
+    def replace_present(self, workflow, old, new):
+        self.assertIn(old, workflow)
+        changed = workflow.replace(old, new)
+        self.assertNotEqual(workflow, changed)
+        return changed
+
+    def historical_workflow(self):
+        # These migration cases predate bounded candidate/prelaunch execution.
+        # Reconstruct only their exact reviewed inputs, not today's workflow policy.
+        historical = self.current
+        for old, new in [
+            ("timeout-minutes: ${{ fromJSON(inputs.mode == 'candidate' && '50' || '255') }}",
+             'timeout-minutes: 255'),
+            ("timeout-minutes: ${{ fromJSON(inputs.mode == 'candidate' && '35' || '245') }}",
+             'timeout-minutes: 245'),
+            ('pre-emulator-launch-script: timeout --kill-after=5 90 bash scripts/prepare_smoke_emulator.sh',
+             'pre-emulator-launch-script: bash scripts/prepare_smoke_emulator.sh'),
+            ('      - name: 安装模拟器宿主依赖\n        timeout-minutes: 4\n',
+             '      - name: 安装模拟器宿主依赖\n'),
+        ]:
+            self.assertEqual(historical.count(old), 1)
+            historical = self.replace_present(historical, old, new)
+        return historical
+
     def verify(self, **overrides):
         values = dict(env=self.env, root=self.root, source_run=self.run, jobs=self.jobs,
                       changed=['.github/workflows/build.yml', 'scripts/verify_smoke_source.py',
@@ -73,15 +97,26 @@ class CandidateSourceTests(unittest.TestCase):
     def test_workflow_only_permits_reviewed_infrastructure_diff(self):
         for old, new in [(':app:assembleRelease', ':app:assembleDebug'),
                          ("-gpu ${{ matrix.api == '26' && 'swiftshader_indirect' || 'swiftshader' }}", '-gpu host'),
-                         ('pre-emulator-launch-script: bash scripts/prepare_smoke_emulator.sh',
-                          'pre-emulator-launch-script: bash scripts/unreviewed.sh'),
-                         ('timeout-minutes: 245', 'timeout-minutes: 246'),
+                         ('pre-emulator-launch-script: timeout --kill-after=5 90 bash scripts/prepare_smoke_emulator.sh',
+                          'pre-emulator-launch-script: timeout --kill-after=5 90 bash scripts/unreviewed.sh'),
+                         ("inputs.mode == 'candidate' && '35' || '245'",
+                          "inputs.mode == 'candidate' && '35' || '246'"),
+                         ("inputs.mode == 'candidate' && '50' || '255'",
+                          "inputs.mode == 'candidate' && '50' || '256'"),
+                         ("inputs.mode == 'candidate' && '35' || '245'",
+                          "inputs.mode == 'candidate' && '36' || '245'"),
+                         ("inputs.mode == 'candidate' && '50' || '255'",
+                          "inputs.mode == 'candidate' && '51' || '255'"),
+                         ('timeout --kill-after=5 90 bash scripts/prepare_smoke_emulator.sh',
+                          'bash scripts/prepare_smoke_emulator.sh'),
+                         ('      - name: 安装模拟器宿主依赖\n        timeout-minutes: 4',
+                          '      - name: 安装模拟器宿主依赖\n        timeout-minutes: 5'),
                          ('"ram":4096', '"ram":8192'),
                          ('"shard":3', '"shard":4'),
                          ('needs.release.result == \'success\'', 'true')]:
             self.assertIn(old, self.current)
             with self.subTest(old=old), self.assertRaises(ValueError):
-                self.verify(current_workflow=self.current.replace(old, new))
+                self.verify(current_workflow=self.replace_present(self.current, old, new))
         for path in ['app/src/main/Test.kt', 'app/src/androidTest/Test.kt', 'app/build.gradle.kts',
                      'core-domain/src/Test.kt', 'scripts/prepare_signing.py',
                      'tests/../app/build.gradle.kts', 'scripts/new-build-input.py']:
@@ -97,15 +132,16 @@ class CandidateSourceTests(unittest.TestCase):
     def test_exact_prelaunch_infrastructure_migration_reuses_unchanged_candidate(self):
         # c08310cbf predates per-scope script selection. Reconstruct its fixed
         # invocation for this migration only; changing the selector is not approved.
-        lines = [line for line in self.current.splitlines() if 'script: bash -c' in line
+        reviewed = self.historical_workflow()
+        lines = [line for line in reviewed.splitlines() if 'script: bash -c' in line
                  and 'test -s smoke/prelaunch-ready.txt && bash "$smoke_script"' in line]
         self.assertEqual(len(lines), 1)
         begin = lines[0].index('smoke_script=scripts/smoke_boot.sh;')
         end = lines[0].index('test -s smoke/prelaunch-ready.txt', begin)
         fixed = lines[0][:begin] + lines[0][end:].replace('bash "$smoke_script"', 'bash scripts/smoke_boot.sh')
-        historical = self.current.replace(lines[0], fixed)
+        historical = self.replace_present(reviewed, lines[0], fixed)
         with self.assertRaises(ValueError):
-            self.verify(source_workflow=historical, current_workflow=self.current)
+            self.verify(source_workflow=historical, current_workflow=reviewed)
         for snippet in (source.SMOKE_PRELAUNCH, source.SMOKE_HOST_DEPENDENCIES,
                         '          rm -f smoke/prelaunch-ready.txt\n',
                         'test -s smoke/prelaunch-ready.txt && bash scripts/smoke_boot.sh'):
@@ -123,34 +159,36 @@ class CandidateSourceTests(unittest.TestCase):
                          ('rm -f smoke/prelaunch-ready.txt', 'rm -f smoke/unreviewed-marker.txt'),
                          ('prepare_smoke_emulator.sh', 'unknown.sh')]:
             with self.subTest(old=old), self.assertRaises(ValueError):
-                self.verify(source_workflow=previous, current_workflow=historical.replace(old, new))
+                self.verify(source_workflow=previous, current_workflow=self.replace_present(historical, old, new))
         with self.assertRaises(ValueError):
             self.verify(source_workflow=previous.replace('"hw.lcd.density":"160"',
                                                         '"hw.lcd.density":"525"'), current_workflow=historical)
 
     def test_uwb_transport_migration_keeps_backend_and_rejects_dropped_or_altered_device(self):
-        self.assertEqual(self.current.count(source.SMOKE_UWB_TRANSPORT), 1)
-        previous = self.current.replace(source.SMOKE_UWB_TRANSPORT, '')
+        historical = self.historical_workflow()
+        self.assertEqual(historical.count(source.SMOKE_UWB_TRANSPORT), 1)
+        previous = self.replace_present(historical, source.SMOKE_UWB_TRANSPORT, '')
         previous = previous.replace('timeout-minutes: 245', 'timeout-minutes: 160')
         previous = previous.replace('timeout-minutes: 255', 'timeout-minutes: 170')
-        self.verify(source_workflow=previous)
+        self.verify(source_workflow=previous, current_workflow=historical)
         for old, new in [('virtserialport,chardev=uwb,name=uwb', 'virtconsole,chardev=uwb,name=uwb'),
                          (' -qemu -chardev netsim,id=uwb -device virtserialport,chardev=uwb,name=uwb', ''),
                          ('netsim,id=uwb', 'null,id=uwb'),
                          ("matrix.api == '37.2' && '-feature -Uwb", "matrix.api == '26' && '-feature -Uwb"),
                          ('timeout-minutes: 245', 'timeout-minutes: 246')]:
             with self.subTest(old=old), self.assertRaises(ValueError):
-                self.verify(source_workflow=previous, current_workflow=self.current.replace(old, new))
+                self.verify(source_workflow=previous, current_workflow=self.replace_present(historical, old, new))
 
     def test_full_inventory_budget_migration_preserves_candidate_bytes(self):
+        historical = self.historical_workflow()
         for step, job in [(175, 185), (205, 215)]:
-            previous = self.current.replace('timeout-minutes: 245', f'timeout-minutes: {step}')
+            previous = self.replace_present(historical, 'timeout-minutes: 245', f'timeout-minutes: {step}')
             previous = previous.replace('timeout-minutes: 255', f'timeout-minutes: {job}')
-            self.verify(source_workflow=previous)
+            self.verify(source_workflow=previous, current_workflow=historical)
         for old, new in [('timeout-minutes: 245', 'timeout-minutes: 246'),
                          ('timeout-minutes: 255', 'timeout-minutes: 256')]:
             with self.subTest(old=old), self.assertRaises(ValueError):
-                self.verify(source_workflow=previous, current_workflow=self.current.replace(old, new))
+                self.verify(source_workflow=previous, current_workflow=self.replace_present(historical, old, new))
 
     def archive(self):
         output = io.BytesIO()
@@ -286,7 +324,7 @@ class CandidateSourceTests(unittest.TestCase):
         # Preserve the historical one-to-four migration test in an explicit pre-daily fixture.
         parallel = (f"(inputs.mode == 'smoke' || inputs.mode == 'candidate') && inputs.smoke_api == '26' && '{c}' || "
                     f"(inputs.mode == 'smoke' || inputs.mode == 'candidate') && inputs.smoke_api == '37.2' && '{d}' || '{c[:-1]},{d[1:]}'")
-        historical = self.current.replace(current_matrix, 'include: ${{ fromJSON(' + parallel + ') }}')
+        historical = self.historical_workflow().replace(current_matrix, 'include: ${{ fromJSON(' + parallel + ') }}')
         historical = re.sub(r"(?m)^([ ]*)SMOKE_SHARD_COUNT: .*?$", r"\1SMOKE_SHARD_COUNT: '4'", historical, count=1)
         previous = historical.replace('include: ${{ fromJSON(' + parallel + ') }}',
                                       'include: ${{ fromJSON(' + legacy + ') }}')
@@ -296,7 +334,7 @@ class CandidateSourceTests(unittest.TestCase):
         for old, new in [('"ram":4096', '"ram":8192'), ('"shard":0', '"shard":9'),
                          ('timeout-minutes: 245', 'timeout-minutes: 246')]:
             with self.subTest(old=old), self.assertRaises(ValueError):
-                self.verify(source_workflow=previous.replace(old, new), current_workflow=historical)
+                self.verify(source_workflow=self.replace_present(previous, old, new), current_workflow=historical)
 
     def test_actual_matrix_selection_for_all_modes_and_requested_apis(self):
         smoke = self.current.split('  smoke:\n', 1)[1]

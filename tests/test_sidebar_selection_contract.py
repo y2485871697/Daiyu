@@ -199,7 +199,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         fixture = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ComposeActivityTestCase.kt').read_text()
         test = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ActivityTest.kt').read_text()
         helper = fixture.split('protected fun recreateActivity(', 1)[1].split('protected fun finishExistingMainActivities', 1)[0]
-        self.assertLess(helper.index('dismissIme()'), helper.index('afterImeHidden()'))
+        self.assertLess(helper.index('dismissIme(waitForVisualIdle = waitForVisualIdle)'), helper.index('afterImeHidden()'))
         self.assertLess(helper.index('afterImeHidden()'), helper.index('ActivityCompat.recreate(activity)'))
         self.assertIn('selection expected=($start,$end) actual=(${range.start},${range.end})', fixture)
         for fragment in ['selectionCheckpoint("before-hide")', 'selectionCheckpoint("after-hide-before-recreate")',

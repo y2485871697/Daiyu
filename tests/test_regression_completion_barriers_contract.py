@@ -33,7 +33,7 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         self.assertIn('ui.onAllNodes(expected).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1', text)
         self.assertIn('hasAnyAncestor(hasTestTag("catalog-model-editor"))', text)
         method = text.split('fun testModelBadgesUseExplicitNamesAndKeepOnlyTheCurrentModelCheck()',1)[1]
-        for tag, before, after in (('支持视觉', 'true', 'false'), ('原生搜索', 'false', 'true')):
+        for tag, before, after in (('支持视觉', 'true', 'false'), ('搜索工具', 'false', 'true')):
             start = 'awaitEditorSwitch("settings-switch:' + tag + '", ' + before + ')'
             click = 'editorSwitch("settings-switch:' + tag + '").performClick()'
             finish = 'awaitEditorSwitch("settings-switch:' + tag + '", ' + after + ')'

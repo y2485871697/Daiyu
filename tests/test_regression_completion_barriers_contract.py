@@ -67,8 +67,9 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                  'activity = startMain(waitForVisualIdle = false)',
                  'ready()', 'val sidebar = ui.onNode(hasContentDescription("打开侧边栏") and hasClickAction())',
                  'ui.onAllNodes(hasContentDescription("打开侧边栏") and hasClickAction())',
-                 'sidebar.assertIsDisplayed().performClick()', 'ui.onAllNodesWithTag("drawer-dock-settings")',
-                 'node("drawer-dock-settings").assertIsDisplayed().performClick()',
+                 'sidebar.assertIsDisplayed().performClick()', 'val drawerSettings = ui.onNodeWithTag("drawer-dock-settings")',
+                 'drawerSettings.isDisplayed()', 'stableFrames >= 2',
+                 'awaitNodeTouchReady(drawerSettings)', 'drawerSettings.assertIsDisplayed().performClick()',
                  'settings route revoked the history loader',
                  'settings.assertIsDisplayed()', 'assertNull(host().historyLoader)',
                  'controlMain { activity.onBackPressedDispatcher.onBackPressed() }')
@@ -83,6 +84,51 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         self.assertIn('} finally {\n                ui.mainClock.autoAdvance = previousAutoAdvance', cleanup)
         for forbidden in ('Thread.sleep', 'performSemanticsAction', 'catch (', 'mainThread {'):
             self.assertNotIn(forbidden, cold)
+
+    def test_restored_drawer_advances_frames_until_displayed_and_stable_before_touch(self):
+        source = (TESTS / 'ImageChatHostActivityTest.kt').read_text()
+        method = source.split('val drawerSettings = ui.onNodeWithTag("drawer-dock-settings")', 1)[1].split('settings route revoked the history loader', 1)[0]
+        for token in ('ui.waitUntil(10_000)', 'ui.mainClock.advanceTimeByFrame()',
+                      'if (!drawerSettings.isDisplayed())', 'previousBounds = null',
+                      'stableFrames = 0', 'drawerSettings.fetchSemanticsNode().boundsInRoot',
+                      'stableFrames = if (bounds == previousBounds) stableFrames + 1 else 0',
+                      'previousBounds = bounds', 'stableFrames >= 2'):
+            self.assertIn(token, method)
+        self.assertLess(method.index('ui.mainClock.advanceTimeByFrame()'), method.index('drawerSettings.isDisplayed()'))
+        self.assertLess(method.index('stableFrames >= 2'), method.index('awaitNodeTouchReady(drawerSettings)'))
+        self.assertLess(method.index('awaitNodeTouchReady(drawerSettings)'), method.index('drawerSettings.assertIsDisplayed().performClick()'))
+        self.assertEqual(1, method.count('.performClick()'))
+        for token in ('Thread.sleep', 'performSemanticsAction', 'catch ('):
+            self.assertNotIn(token, method)
+
+    def test_delivery_task_selection_advances_real_state_before_restored_clock_assertions(self):
+        source = (TESTS / 'MainVirtualDisplayCallbackTest.kt').read_text()
+        method = source.split('private fun selectDeliveryTasks(): Any {', 1)[1].split('private fun openDeliveryApproval()', 1)[0]
+        order = ('val autoAdvance = clock.autoAdvance', 'clock.autoAdvance = false',
+                 'try {', 'tapCleanupEntry()', 'ui.onAllNodesWithTag("vd-cleanup-observe-tasks")',
+                 'awaitDialogTouchReady(cleanupNode("vd-cleanup-observe-tasks"))',
+                 'assertEquals(0, taskObservations.get())', 'assertEquals(0, handoffSends.get())',
+                 'cleanupNode("vd-cleanup-observe-tasks").assertIsEnabled().performClick()',
+                 'ui.onAllNodesWithTag("vd-delivery-task-23")',
+                 'cleanupNode("vd-delivery-task-12").assertIsOff()',
+                 'cleanupNode("vd-delivery-task-23").assertIsOff()',
+                 'cleanupNode("vd-cleanup-freeze-delivery").assertIsNotEnabled()',
+                 'cleanupNode("vd-delivery-task-23").performClick()',
+                 'ui.onAllNodes(hasTestTag("vd-delivery-task-23") and isOn())',
+                 'ui.onAllNodes(hasTestTag("vd-cleanup-freeze-delivery") and isEnabled())',
+                 '} finally {', 'clock.autoAdvance = autoAdvance',
+                 'cleanupNode("vd-cleanup-freeze-delivery").assertIsEnabled()',
+                 'assertEquals(1, taskObservations.get())',
+                 'assertEquals(0, cleanupSends.get())',
+                 'mainThread { visit = invokeMain("getVirtualDisplayCleanupVisit") }',
+                 'return checkNotNull(visit)')
+        positions = [method.index(token) for token in order]
+        self.assertEqual(sorted(positions), positions)
+        self.assertEqual(3, method.count('ui.waitUntil(5_000) {\n                clock.advanceTimeByFrame()'))
+        self.assertEqual(2, method.count('.performClick()'))
+        self.assertEqual(2, method.count('assertEquals(0, handoffSends.get())'))
+        for token in ('Thread.sleep', 'performSemanticsAction', 'catch (', 'autoAdvance = true', 'awaitUniqueTag'):
+            self.assertNotIn(token, method)
 
     def test_model_editor_uses_fresh_state_queries_after_single_click(self):
         text = (TESTS / 'LocalCatalogModelsActivityTest.kt').read_text()

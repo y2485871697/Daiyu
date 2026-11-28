@@ -507,15 +507,39 @@ class MainVirtualDisplayCallbackTest : WiredActivityTestCase() {
     }
 
     private fun selectDeliveryTasks(): Any {
-        tapCleanupEntry()
-        assertEquals(0, taskObservations.get())
-        assertEquals(0, handoffSends.get())
-        cleanupNode("vd-cleanup-observe-tasks").assertIsEnabled().performClick()
-        awaitUniqueTag("vd-delivery-task-23")
-        cleanupNode("vd-delivery-task-12").assertIsOff()
-        cleanupNode("vd-delivery-task-23").assertIsOff()
-        cleanupNode("vd-cleanup-freeze-delivery").assertIsNotEnabled()
-        cleanupNode("vd-delivery-task-23").performClick()
+        val clock = ui.mainClock
+        val autoAdvance = clock.autoAdvance
+        clock.autoAdvance = false
+        try {
+            tapCleanupEntry()
+            ui.waitUntil(5_000) {
+                clock.advanceTimeByFrame()
+                ui.onAllNodesWithTag("vd-cleanup-observe-tasks")
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+            }
+            awaitDialogTouchReady(cleanupNode("vd-cleanup-observe-tasks"))
+            assertEquals(0, taskObservations.get())
+            assertEquals(0, handoffSends.get())
+            cleanupNode("vd-cleanup-observe-tasks").assertIsEnabled().performClick()
+            ui.waitUntil(5_000) {
+                clock.advanceTimeByFrame()
+                ui.onAllNodesWithTag("vd-delivery-task-23")
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+            }
+            cleanupNode("vd-delivery-task-12").assertIsOff()
+            cleanupNode("vd-delivery-task-23").assertIsOff()
+            cleanupNode("vd-cleanup-freeze-delivery").assertIsNotEnabled()
+            cleanupNode("vd-delivery-task-23").performClick()
+            ui.waitUntil(5_000) {
+                clock.advanceTimeByFrame()
+                ui.onAllNodes(hasTestTag("vd-delivery-task-23") and isOn())
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1 &&
+                    ui.onAllNodes(hasTestTag("vd-cleanup-freeze-delivery") and isEnabled())
+                        .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+            }
+        } finally {
+            clock.autoAdvance = autoAdvance
+        }
         cleanupNode("vd-cleanup-freeze-delivery").assertIsEnabled()
         assertEquals(1, taskObservations.get())
         assertEquals(0, handoffSends.get())

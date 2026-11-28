@@ -518,12 +518,24 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
                     .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
             }
             sidebar.assertIsDisplayed().performClick()
+            val drawerSettings = ui.onNodeWithTag("drawer-dock-settings")
+            var previousBounds: androidx.compose.ui.geometry.Rect? = null
+            var stableFrames = 0
             ui.waitUntil(10_000) {
                 ui.mainClock.advanceTimeByFrame()
-                ui.onAllNodesWithTag("drawer-dock-settings")
-                    .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+                if (!drawerSettings.isDisplayed()) {
+                    previousBounds = null
+                    stableFrames = 0
+                    false
+                } else {
+                    val bounds = drawerSettings.fetchSemanticsNode().boundsInRoot
+                    stableFrames = if (bounds == previousBounds) stableFrames + 1 else 0
+                    previousBounds = bounds
+                    stableFrames >= 2
+                }
             }
-            node("drawer-dock-settings").assertIsDisplayed().performClick()
+            awaitNodeTouchReady(drawerSettings)
+            drawerSettings.assertIsDisplayed().performClick()
             awaitControl("settings route revoked the history loader") {
                 invokeHost(activity, "getRetainedPage") == "settings" && host().historyLoader == null
             }

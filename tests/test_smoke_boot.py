@@ -115,6 +115,7 @@ class SourceTests(unittest.TestCase):
             return tuple(int(minutes) * 60 for minutes in match.groups())
         candidate_step, step = limits(8)
         candidate_job, job = limits(4)
+        self.assertEqual((step, job), (245 * 60, 255 * 60))
         self.assertEqual(candidate_step, 35 * 60)
         self.assertGreaterEqual(candidate_job - candidate_step, 10 * 60)
         self.assertGreaterEqual(candidate_step - budgets[1], 10 * 60)

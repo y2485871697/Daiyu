@@ -24,7 +24,7 @@ APK=$(find delivery -maxdepth 1 -name '*.apk' -print -quit)
 test -n "$APK"
 mkdir -p smoke
 rm -f smoke/stages.txt smoke/readiness-command.txt smoke/platform-tests.txt smoke/instrumentation-result.json smoke/selection.json smoke/instrumentation-shards.json smoke/instrumentation-targets.txt smoke/shard-plan.json smoke/webview.txt smoke/webview-package.txt smoke/logcat-before.txt smoke/properties-before.txt smoke/hwui-renderer.txt smoke/logcat-first-boot.txt smoke/ime-default-restored.txt smoke/readiness.txt smoke/ime-enabled-before.txt smoke/ime-enabled-selected.txt smoke/ime-enabled-after.txt smoke/ime-fixture-{path,enable,set,selected,package,after}.txt
-rm -rf smoke/settings-ui smoke/visual-diagnostics
+rm -rf smoke/settings-ui smoke/visual-diagnostics smoke/instrumentation-progress
 # Explicitly name every source test class: legacy default discovery scans all dependency DEX.
 target_spec=$(python3 - <<'PYCOUNT'
 from pathlib import Path
@@ -817,7 +817,9 @@ if test "$expected" -gt 0; then
   if test "${SMOKE_MODE:-}" = candidate; then
     instrumentation_options=(-e timeout_msec 180000)
   fi
-  adb_stage instrumentation "$instrumentation_budget" shell am instrument -w -r "${instrumentation_options[@]}" -e class "$test_classes" app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee smoke/platform-tests.txt
+  adb_stage instrumentation "$instrumentation_budget" shell am instrument -w -r "${instrumentation_options[@]}" -e class "$test_classes" app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner 2>&1 |
+    python3 "$SCRIPT_DIR/acceptance/instrumentation_progress.py" --directory smoke/instrumentation-progress --expected-tests "$expected" 2>&3 |
+    tee smoke/platform-tests.txt
   result_options=()
   if test -n "${SMOKE_TEST_METHOD:-}"; then
     result_options=(--expected-target "$test_classes")

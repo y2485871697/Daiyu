@@ -195,13 +195,13 @@ class ReleasePackageTests(unittest.TestCase):
         recreate = harness.split('protected fun recreateActivity(', 1)[1].split('protected fun startMain(', 1)[0]
         self.assertIn('androidx.core.app.ActivityCompat.recreate(activity)', recreate)
         self.assertNotIn('activity.recreate()', recreate)
-        for fragment in ('dismissIme()', 'activity.isDestroyed', 'afterDestroyed()',
+        for fragment in ('dismissIme(waitForVisualIdle = waitForVisualIdle)', 'activity.isDestroyed', 'afterDestroyed()',
                          'waitForMonitorWithTimeout(monitor, 5000)', 'currentHost = created',
-                         'awaitHostWindowFocus(created)', 'created.finish()',
+                         'awaitHostWindowFocus(created, waitForVisualIdle)', 'created.finish()',
                          'failed-recreation Activity destroyed'):
             self.assertIn(fragment, recreate)
         self.assertLess(recreate.index('activity.isDestroyed'), recreate.index('afterDestroyed()'))
-        self.assertLess(recreate.index('currentHost = created'), recreate.index('awaitHostWindowFocus(created)'))
+        self.assertLess(recreate.index('currentHost = created'), recreate.index('awaitHostWindowFocus(created, waitForVisualIdle)'))
         self.assertNotIn('dismissDialog', recreate)
 
     def test_both_cross_process_receivers_use_framework_parcelable_identity(self):

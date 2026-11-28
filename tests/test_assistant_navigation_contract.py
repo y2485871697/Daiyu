@@ -123,7 +123,9 @@ class AssistantNavigationContractTest(unittest.TestCase):
         oracle = source.split('fun testEditorKeepsOriginalPageComposed()', 1)[1]
         self.assertIn('for (fromSettings in listOf(false, true))', oracle)
         self.assertIn('for (system in listOf(false, true))', oracle)
-        self.assertEqual(4, oracle.count('assertEquals(original, node(tag).fetchSemanticsNode().id)'))
+        self.assertIn('private fun originNodeId(tag: String) = ui.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().id', source)
+        self.assertIn('val original = originNodeId(tag)', oracle)
+        self.assertEqual(4, oracle.count('assertEquals(original, originNodeId(tag))'))
         self.assertIn('assertEquals(before, fixture.database.exportBackup())', oracle)
         self.assertIn('assertEquals(0, fixture.opens.get())', oracle)
 

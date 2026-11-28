@@ -372,7 +372,7 @@ class SubAgentCollaborationContractTest(unittest.TestCase):
         self.assertLess(direct.index('models.isCurrent()'), direct.index('database.send('))
         self.assertIn('Rejected("child_model_configuration_changed")', direct)
         prepared = controller.split('private fun sendPrepared(', 1)[1]
-        self.assertEqual(1, prepared.count('freezeSavedChildModels(key, runModel = childRunFactory)'))
+        self.assertEqual(1, prepared.count('freezeSavedChildModels(key, requireAvailableSelection = true, runModel = childRunFactory)'))
         for entry in (direct, prepared):
             self.assertIn('sessionModel?.invoke(provider, assistantContext,', entry)
             self.assertIn('assistantModel?.invoke(provider, assistantContext)', entry)

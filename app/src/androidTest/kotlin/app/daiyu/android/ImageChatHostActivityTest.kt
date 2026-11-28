@@ -511,7 +511,13 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             finishHost(waitForVisualIdle = false)
             activity = startMain(waitForVisualIdle = false)
             ready()
-            ui.onNode(hasContentDescription("打开侧边栏") and hasClickAction()).performClick()
+            val sidebar = ui.onNode(hasContentDescription("打开侧边栏") and hasClickAction())
+            ui.waitUntil(10_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onAllNodes(hasContentDescription("打开侧边栏") and hasClickAction())
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+            }
+            sidebar.assertIsDisplayed().performClick()
             ui.waitUntil(10_000) {
                 ui.mainClock.advanceTimeByFrame()
                 ui.onAllNodesWithTag("drawer-dock-settings")

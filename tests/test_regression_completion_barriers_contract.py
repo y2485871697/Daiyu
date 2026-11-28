@@ -27,6 +27,35 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
             self.assertIn(value, method)
         self.assertEqual(1, method.count('dispatcher.runNext()'))
 
+    def test_image_receipt_recovery_uses_bounded_manual_frames_before_real_ui_checks(self):
+        source = (TESTS / 'ImageChatHostActivityTest.kt').read_text()
+        method = source.split('fun testExistingConversationLostReceiptRecoveryThenUneditedPureImageUsesDurableNextOwner()', 1)[1].split('fun testNewChatCommitThenRecreationBeforeReceiptDoesNotReuseAcceptedOwner()', 1)[0]
+        order = ('val previousAutoAdvance = ui.mainClock.autoAdvance',
+                 'ui.mainClock.autoAdvance = false',
+                 'activity = startMain(waitForVisualIdle = false)',
+                 'replacement restored the exact recoverable image attempt',
+                 'ui.onAllNodes(hasTestTag("image-host-recover") and isEnabled())',
+                 'assertDraft("")',
+                 'node("image-host-recover").assertIsDisplayed().assertIsEnabled().performClick()',
+                 '!host().sending && !host().fenced',
+                 'finishHost(waitForVisualIdle = false)',
+                 'ui.mainClock.autoAdvance = previousAutoAdvance')
+        positions = [method.index(token) for token in order]
+        self.assertEqual(sorted(positions), positions)
+        self.assertIn('ui.waitUntil(10_000) {\n                ui.mainClock.advanceTimeByFrame()', method)
+        self.assertEqual(4, method.count('assertDraft("")'))
+        self.assertEqual(2, method.count('ui.mainClock.autoAdvance = previousAutoAdvance'))
+        self.assertIn('ui.mainClock.autoAdvance = previousAutoAdvance', method.split('} finally {', 1)[1])
+        for token in ('assertEquals(originalRows, controller.database.messages(conversation.id))',
+                      'assertEquals(1, calls.get()); assertEquals(0, recoveryFactories.get())',
+                      'assertEquals(successor, saved.owner); assertEquals(1L, saved.generation)',
+                      'assertEquals(frozen.revision, revisionField.getLong(activity))',
+                      'assertEquals(newImage.id, (users.last().blocks.single() as MessageBlock.Image).reference.id)',
+                      'assertEquals(2, documents.opens.get())', 'assertEquals(2L, host().session.generation)'):
+            self.assertIn(token, method)
+        for forbidden in ('Thread.sleep', 'performSemanticsAction', 'ImageSendReceipt.Accepted'):
+            self.assertNotIn(forbidden, method)
+
     def test_model_editor_uses_fresh_state_queries_after_single_click(self):
         text = (TESTS / 'LocalCatalogModelsActivityTest.kt').read_text()
         self.assertIn('private fun awaitEditorSwitch', text)

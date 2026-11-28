@@ -747,6 +747,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         val oldController = controller
         val originalHandler = handlerField.get(oldController)
         handlerField.set(oldController, queue)
+        val previousAutoAdvance = ui.mainClock.autoAdvance
         try {
             node("chat-send").performClick()
             ui.waitUntil(10_000) {
@@ -767,11 +768,17 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
                 providerBalanceHost = { fixtureBalanceHost })
             awaitControl("existing conversation replacement ready") { controller.ready }
             mainThread { (instrumentation.targetContext.applicationContext as ChatApplication).controller = controller }
+            ui.mainClock.autoAdvance = false
             activity = startMain(waitForVisualIdle = false)
             awaitControl("replacement restored the exact recoverable image attempt") {
                 val restored = host()
                 restored !== oldHost && restored.session.owner == oldOwner &&
                     restored.session.frozen == frozen && restored.canRecover
+            }
+            ui.waitUntil(10_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onAllNodes(hasTestTag("image-host-recover") and isEnabled())
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
             }
             assertTrue(host() !== oldHost)
             assertEquals(conversation.id.value, controller.preferences.getString("selected", null))
@@ -780,8 +787,12 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             assertDraft("") // SQLite accepted the text before its callback was lost.
             val revisionField = MainActivity::class.java.getDeclaredField("draftRevision").apply { isAccessible = true }
             assertEquals(frozen.revision, revisionField.getLong(activity))
-            node("image-host-recover").performClick()
-            ui.waitUntil(10_000) { !host().sending && !host().fenced }
+            node("image-host-recover").assertIsDisplayed().assertIsEnabled().performClick()
+            ui.waitUntil(10_000) {
+                ui.mainClock.advanceTimeByFrame()
+                !host().sending && !host().fenced
+            }
+            ui.mainClock.advanceTimeByFrame()
             assertDraft("")
             assertEquals(frozen.revision, revisionField.getLong(activity)) // Main did NOT clear/increment it.
             assertEquals(conversation.id.value, controller.preferences.getString("selected", null))
@@ -798,6 +809,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             // Another real process-boundary equivalent proves that the successor is durable,
             // not an Activity-only workaround. Do not edit the empty text before sending.
             finishHost(waitForVisualIdle = false)
+            ui.mainClock.autoAdvance = previousAutoAdvance
             controller.close()
             beforeFactory = {}
             controller = ChatController(app, ConversationDatabase(app), settings,
@@ -832,6 +844,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             assertEquals(2L, host().session.generation)
             assertEquals(conversation.id.value, controller.preferences.getString("selected", null))
         } finally {
+            ui.mainClock.autoAdvance = previousAutoAdvance
             queue.discard()
             handlerField.set(oldController, originalHandler)
         }

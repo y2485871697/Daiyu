@@ -194,4 +194,4 @@ class InstrumentationProgressTest(unittest.TestCase):
         self.assertIn('tee smoke/platform-tests.txt', source)
         self.assertIn('smoke/visual-diagnostics smoke/instrumentation-progress', source)
         self.assertIn('release) instrumentation_budget=9600', source)
-        self.assertIn('candidate) instrumentation_budget=1500', source)
+        self.assertIn('candidate) instrumentation_budget=3000', source)

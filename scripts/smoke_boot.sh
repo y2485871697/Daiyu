@@ -6,7 +6,8 @@ exec 3>&2
 # The pre-launch wrapper bounds action probes; smoke stages set their own budgets.
 instrumentation_budget=7200
 case "${SMOKE_MODE:-}" in
-  candidate) instrumentation_budget=1500 ;;
+  # The 697-method candidate was still advancing when the 25-minute cap expired.
+  candidate) instrumentation_budget=3000 ;;
   # Full release shards ran out of the old budget while still advancing.
   release) instrumentation_budget=9600 ;;
 esac

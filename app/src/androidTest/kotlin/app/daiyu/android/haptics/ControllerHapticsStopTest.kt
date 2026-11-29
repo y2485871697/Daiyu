@@ -57,6 +57,7 @@ class ControllerHapticsStopTest : InstrumentationTestCase() {
         var runtime: HapticsRuntime? = null
         var host: HapticsActivityHost? = null
         var subscription: AutoCloseable? = null
+        var changedObserver: (() -> Unit)? = null
         var owner: Message? = null
         var stoppedPlays = -1
         var stoppedCancels = -1
@@ -145,10 +146,18 @@ class ControllerHapticsStopTest : InstrumentationTestCase() {
             awaitControl("old provider really exited") { f.controller.active == null }
 
             val next = f.session(releaseOnCancel = false)
+            val observed = AtomicReference<Message?>()
+            val changed: () -> Unit = { observed.set(f.controller.active) }
+            controlMain { changedObserver = changed; f.controller.observe(changed) }
             val conversation = f.database.conversations().single()
             assertNotNull(f.controller.send(conversation, "next run"))
             assertTrue(next.entered.await(5, TimeUnit.SECONDS))
-            awaitControl("new run observer mounted") { f.controller.active != null }
+            awaitControl("new run observer mounted") {
+                val current = f.controller.active
+                val published = observed.get()
+                current != null && published != null && published.conversationId == current.conversationId &&
+                    published.runId == current.runId && published.id == current.id
+            }
             controlMain {
                 // A stale control identity must neither fence nor cancel the replacement Run.
                 assertFalse(f.controller.stop(checkNotNull(owner)))
@@ -161,7 +170,10 @@ class ControllerHapticsStopTest : InstrumentationTestCase() {
         } finally {
             beforePause.release.countDown()
             old.release.countDown()
-            controlMain { subscription?.close(); host?.close(); runtime?.close() }
+            controlMain {
+                changedObserver?.let(f.controller::unobserve)
+                subscription?.close(); host?.close(); runtime?.close()
+            }
             f.application.getSharedPreferences("stop-haptics", 0).edit().clear().commit()
             f.close()
         }

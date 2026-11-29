@@ -68,13 +68,14 @@ class GuiCatalogProductionTest : InstrumentationTestCase() {
         finally { ordinary.close() }
     }
 
-    fun testEveryFinalCentralUnknownFencesGuiIncludingUnrelatedToolPersistenceFailure() {
-        for (start in listOf(false, true)) {
+    fun testCentralUnknownFencesGuiOnlyForItsFamilyWithoutReplayingUnrelatedTools() {
+        for (start in listOf(false, true)) for (affected in listOf(false, true)) {
             val gui = session()
             val token = owner()
             val task = TaskAuthorization("gui-run", "gui-run")
             val memory = InMemoryToolLedgerStore()
             val transactions = AtomicInteger()
+            val executions = AtomicInteger()
             val store = object : ToolLedgerStore {
                 override fun <T> transaction(block: (MutableList<LedgerEntry>) -> T): T {
                     if (transactions.incrementAndGet() == 2) error("receipt write failed")
@@ -86,20 +87,31 @@ class GuiCatalogProductionTest : InstrumentationTestCase() {
                     "unrelated central receipt", "gui.audit", ToolEffect.READ_ONLY, ToolSchema(emptyList()))
                 override fun prepare(arguments: ToolArguments) = PreparedTool.contextual {
                     assertSame(token, it.owner); assertSame(task, it.authorization)
+                    executions.incrementAndGet()
                     ExecutionReceipt.Confirmed("adapter succeeded")
                 }
             })
             val catalog = tools(gui, token, task, store, registry)
             try {
                 catalog.definitions
-                val calls = listOf(ToolInvocation(ToolCallId("original"), "audit", "{}"))
+                val calls = listOf(ToolInvocation(ToolCallId("original"),
+                    if (affected) "screen" else "audit", if (affected) """{"operation":"observe"}""" else "{}"))
                 val receipts = if (start) (catalog.start(message, calls) { false } as ReceiptBatchStart.Completed).receipts
                     else catalog.execute(message, calls) { false }
                 assertEquals(DispatchOutcome.Unknown("receipt_persistence_failed"), receipts.single().outcome)
-                assertEquals("GUI_PREVIOUS_OPERATION_UNCONFIRMED", gui.admission(token, task)?.code)
-                assertEquals("GUI_PREVIOUS_OPERATION_UNCONFIRMED", (gui.observe { false } as GuiResult.Rejected).code)
-                assertEquals("GUI_PREVIOUS_OPERATION_UNCONFIRMED", (gui.screenshot("approved") { false } as GuiResult.Rejected).code)
-                assertEquals("GUI_PREVIOUS_OPERATION_UNCONFIRMED", (gui.action(GuiAction("approved", GuiOperation.HOME)) { false } as GuiResult.Rejected).code)
+                if (affected) {
+                    assertEquals("GUI_PREVIOUS_OPERATION_UNCONFIRMED", gui.admission(token, task)?.code)
+                    assertEquals("GUI_PREVIOUS_OPERATION_UNCONFIRMED", (gui.observe { false } as GuiResult.Rejected).code)
+                    assertEquals("GUI_PREVIOUS_OPERATION_UNCONFIRMED", (gui.screenshot("approved") { false } as GuiResult.Rejected).code)
+                    assertEquals("GUI_PREVIOUS_OPERATION_UNCONFIRMED", (gui.action(GuiAction("approved", GuiOperation.HOME)) { false } as GuiResult.Rejected).code)
+                    assertEquals(0, executions.get())
+                } else {
+                    assertNull(gui.admission(token, task))
+                    assertEquals(1, executions.get())
+                    assertTrue(catalog.execute(message, calls) { false }.single().outcome is DispatchOutcome.Unknown)
+                    assertEquals("Unknown persistence never replays the unrelated adapter", 1, executions.get())
+                    assertNull(gui.admission(token, task))
+                }
             } finally { catalog.close() }
         }
     }

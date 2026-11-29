@@ -8,7 +8,9 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
     def test_model_search_fixture_registers_catalog_before_activity_launch(self):
         source = (ANDROID / 'ResponsesSearchSettingsActivityTest.kt').read_text()
         fixture = source.split('override fun createFixture()', 1)[1].split('private fun awaitLocalCatalogReady()', 1)[0]
-        self.assertIn('super.createFixture().also', fixture)
+        self.assertIn('RunControlFixture(instrumentation.targetContext,', fixture)
+        self.assertIn('initialSettings = app.daiyu.android.storage.ModelSettings(', fixture)
+        self.assertIn('"https://api.openai.com/v1", "gpt-4o-search-preview"', fixture)
         self.assertIn('it.settings.modelCatalogSnapshot()', fixture)
         for token in ('loadForRun().requestOptions.openAiWebSearchEnabled',
                       'assertFalse(fixture.settings.load().requestOptions.openAiWebSearchEnabled)',

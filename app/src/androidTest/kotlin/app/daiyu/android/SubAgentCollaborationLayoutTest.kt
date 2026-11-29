@@ -266,6 +266,9 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
         node("chat-model-picker").assertIsDisplayed()
         node("chat-model-option:other-local").assertIsSelected()
         awaitNodeWindowFocus(node("chat-model-picker"))
+        awaitDialogEnter(node("chat-model-picker"))
+        dismissIme()
+        awaitDialogImeFrame(node("chat-model-picker"), visible = false)
         instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         ui.waitUntil(5_000) { ui.onAllNodesWithTag("chat-model-picker").fetchSemanticsNodes().isEmpty() }
         awaitNodeWindowFocus(ui.onNodeWithContentDescription("Worker模型"))

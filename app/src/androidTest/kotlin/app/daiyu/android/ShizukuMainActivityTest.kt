@@ -8,6 +8,14 @@ import app.daiyu.android.ui.screens.chat.conversation.ChatMenuAction
 /** 检查 Activity、确认宿主和 Controller；Accepted 回执使用数据库测试数据。 */
 class ShizukuMainActivityTest : WiredActivityTestCase() {
     override val engineeringUi = true
+    private var rejectBeforeConnection = false
+    private val preconnectionRefusals = java.util.concurrent.atomic.AtomicInteger()
+    override fun createFixture() = RunControlFixture(instrumentation.targetContext, beforeModel = {
+        if (rejectBeforeConnection) {
+            preconnectionRefusals.incrementAndGet()
+            error("injected preconnection refusal")
+        }
+    })
     private val text = "完整正文\n保留末尾空格  "
     private val command = "printf 'exact command\\n'; id"
     private fun invoke(name: String, vararg args: Any?): Any? = invokeOn(activity, name, *args)
@@ -108,15 +116,16 @@ class ShizukuMainActivityTest : WiredActivityTestCase() {
     }
 
     fun testDirectSendFailurePreservesDraftWithoutPermissionIO() {
+        rejectBeforeConnection = true
         openEditor()
         withBlockedShizukuWorker { release ->
             val p = submitWhileWorkerBlocked()
             assertEquals(text, p.text); assertEquals(command, p.command)
             assertEquals(2000, p.uid); assertEquals(1234L, p.timeoutMillis)
             release()
-            // Fixture is not ChatApplication: refusal occurs before SDK connection.
             ui.waitUntil(5_000) { p.isSubmitted() && fixture.controller.shizukuPreparation() == null }
         }
+        assertEquals(1, preconnectionRefusals.get())
         assertNotNull(fixture.controller.problem)
         assertDraft(text)
         assertEquals(text, fixture.database.draft())

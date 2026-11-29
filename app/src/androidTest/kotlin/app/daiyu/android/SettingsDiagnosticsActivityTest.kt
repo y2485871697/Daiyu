@@ -83,11 +83,14 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
         assertEquals("DATA_COMPLETED", events.getJSONObject(1).getString("event"))
         for (privateValue in listOf("private-canary", settings.apiKey, settings.endpoint, settings.model))
             assertFalse(String(saved, Charsets.UTF_8).contains(privateValue))
+        val durableBefore = fixture.diagnosticsFile.readBytes()
         realPauseResume(activity)
         row("记录诊断日志").assertIsOn()
         val unrelated = java.io.File(fixture.diagnosticsFile.parentFile, "operation-journal.json").apply { writeText("UNKNOWN canary") }
         row("清除日志").performClick(); node("dialog-cancel").performClick()
-        assertArrayEquals(saved, fixture.diagnostics.exportSnapshot())
+        assertArrayEquals(durableBefore, fixture.diagnosticsFile.readBytes())
+        assertEquals(JSONObject(String(saved, Charsets.UTF_8)).getJSONArray("events").toString(),
+            JSONObject(String(fixture.diagnostics.exportSnapshot(), Charsets.UTF_8)).getJSONArray("events").toString())
         row("清除日志").performClick(); node("dialog-confirm").performClick()
         awaitNotice("诊断日志已清除")
         assertEquals(0, fixture.diagnostics.state.value.count)
@@ -155,7 +158,7 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
     }
     fun testExportCancellationAndPauseDismissClearWithoutChangingTheLog() {
         openDiagnostics(); enable(); fixture.diagnostics.record(DiagnosticEvent.RUN_COMPLETED)
-        val before = fixture.diagnostics.exportSnapshot()
+        val before = fixture.diagnosticsFile.readBytes()
         val monitor = object : Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? =
                 if (intent.action == Intent.ACTION_CREATE_DOCUMENT) Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null) else null
@@ -163,11 +166,11 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
         instrumentation.addMonitor(monitor)
         try { row("导出日志").performClick(); ui.waitForIdle() }
         finally { instrumentation.removeMonitor(monitor) }
-        assertArrayEquals(before, fixture.diagnostics.exportSnapshot())
+        assertArrayEquals(before, fixture.diagnosticsFile.readBytes())
         row("清除日志").performClick()
         realPauseResume(activity)
         node("dialog-confirm").assertDoesNotExist()
-        assertArrayEquals(before, fixture.diagnostics.exportSnapshot())
+        assertArrayEquals(before, fixture.diagnosticsFile.readBytes())
         assertEquals(0, fixture.opens.get())
     }
 }

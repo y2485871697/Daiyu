@@ -4,6 +4,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsProperties
 import android.content.Intent
 import androidx.lifecycle.Lifecycle
+import app.daiyu.android.model.DaiyuPromptCacheRetention
+import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.sessiongateway.SessionGatewayRule
 
 /** Real Main navigation + Controller worker + encrypted synthetic fixture settings. No provider. */
@@ -50,18 +52,25 @@ class SessionGatewayMainSettingsTest : WiredActivityTestCase() {
     }
 
     fun testOrdinaryModelEditorDoesNotRebuildAndDiscardTheFiveGatewayFields() {
-        val before = fixture.settings.load()
+        val before = fixture.settings.load().copy(protocol = ProviderProtocol.MESSAGES)
         val rule = SessionGatewayRule("custom.*", "custom/path", "unknown-ttl", "unknown-source", "my.key")
-        fixture.settings.save(before.copy(requestOptions = before.requestOptions.copy(sessionGateway = rule)))
+        fixture.settings.save(before.copy(requestOptions = before.requestOptions.copy(sessionGateway = rule)),
+            protocolChangeAuthorized = true)
         openModels()
         editModel("API Key", "changed-key")
-        addInlineBodyField("temperature", "0.2")
+        cacheRetention("1h")
+        cacheRetention("5m", change = true)
         assertEquals(before.copy(requestOptions = before.requestOptions.copy(sessionGateway = rule)), fixture.settings.load())
         saveModel()
         val saved = fixture.settings.load()
         assertEquals("changed-key", saved.apiKey)
         assertEquals(rule, saved.requestOptions.sessionGateway)
-        assertEquals("{\"temperature\":0.2}", saved.requestOptions.customBody)
+        assertEquals(before.copy(apiKey = "changed-key", requestOptions = before.requestOptions.copy(
+            sessionGateway = rule, customBody = "", promptCacheRetention = DaiyuPromptCacheRetention.FIVE_MINUTES)), saved)
+        backToChat(activity)
+        openModels()
+        cacheRetention("5m")
+        assertEquals(saved, fixture.settings.load())
         assertEquals(0, fixture.opens.get())
     }
 

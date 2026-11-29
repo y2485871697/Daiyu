@@ -693,6 +693,21 @@ abstract class ComposeActivityTestCase(motionDurationScale: MotionDurationScale?
         }
     }
     protected fun modelField(label: String) = reveal("settings-field:$label")
+    protected fun cacheRetention(wire: String, change: Boolean = false) {
+        reveal("provider-cache-retention", lazyKey = "provider_cache_retention").assertIsEnabled().performClick()
+        awaitUniqueTag("provider-cache-retention-menu")
+        for (value in listOf("none", "5m", "1h")) {
+            node("provider-cache-retention:$value").assertIsEnabled()
+        }
+        val option = node("provider-cache-retention:$wire")
+        if (change) option.performClick()
+        option.assertIsSelected()
+        androidx.test.espresso.Espresso.pressBack()
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithTag("provider-cache-retention-menu").fetchSemanticsNodes().isEmpty()
+        }
+        node("provider-cache-retention-menu").assertDoesNotExist()
+    }
     protected fun inlineBodyControl(tag: String): SemanticsNodeInteraction = reveal(tag)
     protected fun openInlineBodyFields() {
         inlineBodyControl("model-body-fields")

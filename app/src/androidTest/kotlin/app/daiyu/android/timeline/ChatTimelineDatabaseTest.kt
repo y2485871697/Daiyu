@@ -129,7 +129,7 @@ class ChatTimelineDatabaseTest : InstrumentationTestCase() {
         val entry = service.timeline(owner).single() as ChatTimelineEntry.Compression
         assertEquals(summary, entry.summary); assertEquals(model, entry.model)
         assertTrue(entry.messages > 0); assertEquals(2, progress.size)
-        assertEquals(progress.first().copy(running = false), progress.last())
+        assertEquals(progress.first().copy(running = false, succeeded = true), progress.last())
         assertEquals(model, progress.first().model)
         assertEquals(entry.id, progress.first().id)
         assertEquals(TimelineAnchor.at(originals, originals.lastIndex), progress.first().anchor)

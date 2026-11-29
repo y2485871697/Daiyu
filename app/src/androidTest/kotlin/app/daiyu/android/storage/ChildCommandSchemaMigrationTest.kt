@@ -166,7 +166,7 @@ class ChildCommandSchemaMigrationTest : InstrumentationTestCase() {
             raw.version = 30
         }
         val sql = helper.writableDatabase
-        assertEquals(35, sql.version); assertEquals(oldColumns + "tool_access_json", columns(sql))
+        assertEquals(35, sql.version); assertEquals(oldColumns + listOf("tool_access_json", "original_role", "assigned_profile_id"), columns(sql))
         assertEquals(oldMessages, messages(sql)); assertEquals(oldWitnesses, witnesses(sql))
         sql.rawQuery("PRAGMA table_info(child_tasks)", null).use { c ->
             var found = false
@@ -181,8 +181,10 @@ class ChildCommandSchemaMigrationTest : InstrumentationTestCase() {
         val task = SQLiteChildTaskStore(helper).list(conversation.value).single()
         assertEquals("old prompt", task.prompt); assertEquals("old result", task.text)
         assertEquals(app.daiyu.android.domain.delegation.ChildToolAccess.NONE, task.access)
+        assertNull(task.originalRole)
+        assertEquals(task.profileId, task.assignedProfileId)
         SQLiteChildTaskStore.installAccessSchema(sql)
-        assertEquals(oldColumns + "tool_access_json", columns(sql))
+        assertEquals(oldColumns + listOf("tool_access_json", "original_role", "assigned_profile_id"), columns(sql))
         helper.close(); assertEquals(35, helper.readableDatabase.version)
         assertEquals(task, SQLiteChildTaskStore(helper).list(conversation.value).single())
     }

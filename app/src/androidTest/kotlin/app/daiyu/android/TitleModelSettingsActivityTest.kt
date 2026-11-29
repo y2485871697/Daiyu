@@ -63,7 +63,7 @@ class TitleModelSettingsActivityTest : WiredActivityTestCase() {
                 node("chat-model-search").assertTextContains(choices.first().providerName)
                 ui.onNodeWithText("正在读取模型目录…").assertDoesNotExist()
                 ui.onNodeWithText("当前任务结束后可切换模型").assertDoesNotExist()
-                node("chat-model-option:$id").assertIsSelected()
+                ui.onNode(hasTestTag("chat-model-option:$id") or hasTestTag("chat-model-option:$provider:$id")).assertIsSelected()
                 assertFalse(store.snapshot().enabled)
             }
             assertEquals(0, fixture.opens.get())

@@ -71,7 +71,12 @@ class ConversationRecognitionEntryContract(unittest.TestCase):
     def test_android_regression_covers_conversation_while_reading_stays_unchanged(self):
         test = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/VoiceSettingsStructureActivityTest.kt').read_text()
         case = body(test, 'fun testConversationRecognitionEntryKeepsConfigurationAndReturnsToConversation()')
-        for token in ['section("语音对话")', 'assertTextContains("语音对话")',
+        back = body(test, 'private fun backToVoiceHome(title: String)')
+        for token in ('sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)',
+                      'ui.waitUntil(5_000)', 'hasTestTag("voice-section-select") and hasText(title, substring = true)',
+                      'node("voice-section-select").assertTextContains(title)'):
+            self.assertIn(token, back)
+        for token in ['section("语音对话")', 'backToVoiceHome("语音对话")',
                       'node("settings-switch:豆包语音识别").assertDoesNotExist()',
                       'conversationConfiguration.value?.dictation == "DOUBAO"',
                       'conversationConfiguration.value?.dictation == "SYSTEM"',

@@ -5,6 +5,35 @@ ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / 'app/src/androidTest/kotlin/app/daiyu/android'
 
 class RegressionCompletionBarriersContractTest(unittest.TestCase):
+    def test_historical_video_send_waits_bounded_frames_and_restores_clock_before_receipt(self):
+        source = (TESTS / 'ControllerVideoProductionEntryTest.kt').read_text()
+        method = source.split('fun testMissingHistoricalVideoOriginalRejectsBeforeOpeningTheModel()', 1)[1].split('fun testProductionReceiptConsumerNeverOverwritesANewerEditor()', 1)[0]
+        self.assertIn('override val requiresWindowDraw = true', source)
+        order = ('val previousAutoAdvance = ui.mainClock.autoAdvance',
+                 'ui.mainClock.autoAdvance = false', 'setDraft(text)',
+                 'ui.waitUntil(5_000)', 'ui.mainClock.advanceTimeByFrame()',
+                 'send.isDisplayed()', 'awaitNodeTouchReady(send)',
+                 'send.assertIsDisplayed().assertIsEnabled()',
+                 'performSemanticsAction', 'send semantics action must be accepted',
+                 'this send must be queued', '} finally {',
+                 'ui.mainClock.autoAdvance = previousAutoAdvance', 'awaitTextSendResult(activity)',
+                 'assertEquals(0, fixture.opens.get())', 'assertDraft(text)')
+        positions = [method.index(token) for token in order]
+        self.assertEqual(sorted(positions), positions)
+        for token in ('hasTestTag("chat-send") and isEnabled()',
+                      'fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1',
+                      'assertTrue("send semantics action must be accepted", click())',
+                      'fixture.controller.textSendState())',
+                      'assertEquals(2, ControllerVideoHistory(db).capture(conversation.id).rows.size)',
+                      'fixture.controller.problem?.contains("视频原件") == true',
+                      'val text = "  ordinary continuation, original whitespace  "'):
+            self.assertIn(token, method)
+        self.assertEqual(1, method.count('.performSemanticsAction('))
+        self.assertEqual(1, method.count('awaitTextSendResult(activity)'))
+        self.assertEqual(1, method.count('ui.mainClock.autoAdvance = previousAutoAdvance'))
+        for forbidden in ('Thread.sleep', 'catch (', 'performTouchInput'):
+            self.assertNotIn(forbidden, method)
+
     def test_workspace_alias_input_retains_canonical_output_and_exact_safety_oracles(self):
         text = (TESTS / 'ConversationWorkspacesActivityTest.kt').read_text()
         method = text.split('fun testAddSwitchRemoveAndReopenPreserveOtherConversationAndActualFiles()',1)[1].split('fun testRealActivity',1)[0]

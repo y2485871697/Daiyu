@@ -28,7 +28,7 @@ import app.daiyu.android.ui.app.AgentAppTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.UUID
 
-/** Settings must open the same themed profile sheet, without writing a draft before confirmation. */
+/** Add drafts stay transactional; existing preset cards edit directly with owner isolation. */
 class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
     private val preferenceNames = mutableListOf<String>()
     private val model = SubAgentModel("settings-model", "gpt-settings-model", supportsGptSpeed = true)
@@ -74,12 +74,31 @@ class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
         return repository to owner
     }
 
-    private fun openExisting() {
+    private fun openExistingActions() {
         val more = ui.onNodeWithContentDescription("Existing worker更多操作")
         awaitNodeWindowFocus(more)
         dismissIme()
-        more.performClick()
-        ui.onNode(hasText("配置") and hasClickAction()).performClick()
+        more.scrollToVisible().performClick()
+        ui.onNode(hasText("重命名") and hasClickAction()).assertIsDisplayed()
+        ui.onNode(hasText("删除") and hasClickAction()).assertIsDisplayed()
+        ui.onNode(hasText("配置") and hasClickAction()).assertDoesNotExist()
+    }
+
+    private fun openAdd() {
+        val add = ui.onNode(hasText("添加子代理") and hasClickAction())
+        awaitNodeWindowFocus(add)
+        dismissIme()
+        add.assertIsEnabled().performClick()
+        node("conversation-agent-sheet").assertIsDisplayed()
+        node("subagent-config-window").assertIsDisplayed()
+        node("subagent-config-actions").assertIsDisplayed()
+    }
+
+    private fun chooseDraftModel() {
+        ui.onNodeWithContentDescription("草稿模型").scrollToVisible().performClick()
+        node("chat-model-option:${model.id}").assertIsEnabled().performClick()
+        node("chat-model-option:${model.id}").assertIsSelected()
+        dismissNestedChoice()
         assertSheet()
     }
 
@@ -102,17 +121,22 @@ class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
     private fun formSwitch() = ui.onNode(isToggleable() and hasAnyAncestor(hasTestTag("subagent-config-window")))
     private fun confirm() = ui.onNode(hasText("确认") and hasClickAction())
     private fun delete() = ui.onNode(hasText("删除") and hasClickAction() and hasAnyAncestor(hasTestTag("subagent-config-actions")))
-    private fun dismissNestedChoice() {
-        awaitNodeWindowFocus(node("chat-selection-sheet"))
+    private fun dismissNestedChoice(returnToForm: Boolean = true) {
+        awaitNodeTouchReady(node("chat-selection-sheet"))
+        dismissIme()
         instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         ui.waitUntil(5_000) { ui.onAllNodesWithTag("chat-selection-sheet").fetchSemanticsNodes().isEmpty() }
-        awaitNodeWindowFocus(node("subagent-config-window"))
+        if (returnToForm) awaitNodeWindowFocus(node("subagent-config-window"))
+        else awaitNodeWindowFocus(ui.onNodeWithContentDescription("Existing worker更多操作"))
     }
+
     private fun dismissForm() {
+        awaitNodeTouchReady(node("subagent-config-window"))
+        dismissIme()
         ui.onNode(isRoot() and hasAnyDescendant(hasTestTag("subagent-config-window"))).performTouchInput {
             click(androidx.compose.ui.geometry.Offset(2f, 2f))
         }
-        ui.waitForIdle()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("subagent-config-window").fetchSemanticsNodes().isEmpty() }
     }
 
     fun testProfileFieldsCenterTextAndKeepNameAndParallelBackgroundTransparent() {
@@ -164,70 +188,160 @@ class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
             }
     }
 
-    fun testSettingsEditUsesSharedSheetWithoutEnableSwitchAndOutsideDiscardsAllChanges() {
+    fun testSettingsAddDraftOutsideDiscardsAllChangesIncludingInvalidParallel() {
         val (repository, owner) = openGroup()
         val before = repository.snapshot(owner)
-        openExisting()
-        delete().assertIsDisplayed().assertIsEnabled()
-        ui.onAllNodes(hasText("取消") and hasClickAction() and hasAnyAncestor(hasTestTag("subagent-config-actions"))).assertCountEquals(0)
-        awaitNodeWindowFocus(nameField("Existing worker"))
-        nameField("Existing worker").performTextReplacement("Discarded edit")
+        openAdd()
+        delete().assertDoesNotExist()
+        awaitNodeWindowFocus(nameField("子代理 2"))
+        nameField("子代理 2").performTextReplacement("Discarded add")
+        assertEquals(before, repository.snapshot(owner))
+        chooseDraftModel()
         formSwitch().assertDoesNotExist()
+        assertEquals(before, repository.snapshot(owner))
         ui.onNodeWithContentDescription("草稿任务分工").scrollToVisible().performClick()
-        ui.onNode(hasText("未设置分工") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+        val tier = SubAgentTaskTier.entries.last()
+        ui.onNode(hasText(tier.label) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
             .assertIsDisplayed().performClick()
-        ui.onNode(hasText("未设置分工") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+        ui.onNode(hasText(tier.label) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
             .assertIsDisplayed().assertIsSelected()
         dismissNestedChoice()
         assertEquals(before, repository.snapshot(owner))
-        val capacity = ui.onNode(hasSetTextAction() and hasText("1"))
-        capacity.scrollToVisible().performTextReplacement("-1")
+        node("subagent-field:并行上限（0 为不限）").scrollToVisible().performTextReplacement("-1")
         ui.onNodeWithText("请输入 0 或正整数").assertExists()
         confirm().assertIsNotEnabled()
         assertEquals(before, repository.snapshot(owner))
         dismissForm()
         node("subagent-config-window").assertDoesNotExist()
         assertEquals(before, repository.snapshot(owner))
-        openExisting()
-        nameField("Existing worker").assertExists()
+        openAdd()
+        nameField("子代理 2").assertExists()
+        confirm().assertIsNotEnabled()
         formSwitch().assertDoesNotExist()
         dismissForm()
+        assertEquals(before, repository.snapshot(owner))
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testSettingsDeleteRemovesOnlyTheOpenedProfileEvenWhenDraftIsInvalid() {
+    fun testSettingsMenuDeleteCancelPreservesAllAndConfirmRemovesOnlyTarget() {
         val (repository, owner) = openGroup()
         val original = repository.snapshot(owner).profiles.single()
         val neighbor = original.copy(id = "neighbor", name = "Neighbor")
         repository.update(owner) { it.copy(profiles = it.profiles + neighbor) }
+        val other = repository.addPreset("Independent preset")
+        val otherOwner = SubAgentConfigKey.Preset(other.id)
+        repository.update(otherOwner) { it.copy(profiles = listOf(original.copy(name = "Independent worker"))) }
         val conversation = SubAgentConfigKey.Conversation("independent-conversation")
         repository.applyPreset(conversation, owner.value)
+        val before = repository.snapshot(owner)
+        val otherBefore = repository.snapshot(otherOwner)
         val conversationBefore = repository.snapshot(conversation)
-        openExisting()
-        awaitNodeWindowFocus(nameField("Existing worker"))
-        nameField("Existing worker").performTextReplacement("")
-        confirm().assertIsNotEnabled()
-        delete().assertIsEnabled().performTouchInput { click() }
-        awaitControl("profile deleted from selected preset") { repository.snapshot(owner).profiles == listOf(neighbor) }
-        node("subagent-config-window").assertDoesNotExist()
-        assertTrue(repository.presetExists(owner.value))
+        val presetsBefore = repository.presets()
+        openExistingActions()
+        ui.onNode(hasText("删除") and hasClickAction()).performClick()
+        awaitUniqueTag("dialog-confirm")
+        awaitNodeTouchReady(node("dialog-cancel"))
+        node("dialog-cancel").assertIsEnabled().performTouchInput { click() }
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("dialog-confirm").fetchSemanticsNodes().isEmpty() }
+        assertEquals(before, repository.snapshot(owner))
+        assertEquals(otherBefore, repository.snapshot(otherOwner))
         assertEquals(conversationBefore, repository.snapshot(conversation))
+        assertEquals(presetsBefore, repository.presets())
+        openExistingActions()
+        ui.onNode(hasText("删除") and hasClickAction()).performClick()
+        awaitUniqueTag("dialog-confirm")
+        awaitNodeTouchReady(node("dialog-confirm"))
+        node("dialog-confirm").assertIsEnabled().performTouchInput { click() }
+        awaitControl("only target profile deleted") { repository.snapshot(owner).profiles == listOf(neighbor) }
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithTag("dialog-confirm").fetchSemanticsNodes().isEmpty()
+        }
+        node("dialog-confirm").assertDoesNotExist()
+        node("subagent-config-window").assertDoesNotExist()
+        assertEquals(before.copy(profiles = listOf(neighbor)), repository.snapshot(owner))
+        assertTrue(repository.presetExists(owner.value))
+        assertEquals(otherBefore, repository.snapshot(otherOwner))
+        assertEquals(conversationBefore, repository.snapshot(conversation))
+        assertEquals(presetsBefore, repository.presets())
+        assertEquals(0, fixture.opens.get())
+    }
+
+    fun testSettingsRenameCancelThenConfirmPersistsOnlyTheSelectedProfile() {
+        val (repository, owner) = openGroup()
+        val original = repository.snapshot(owner).profiles.single()
+        val neighbor = original.copy(id = "neighbor", name = "Neighbor")
+        repository.update(owner) { it.copy(profiles = it.profiles + neighbor) }
+        val other = repository.addPreset("Independent preset")
+        val otherOwner = SubAgentConfigKey.Preset(other.id)
+        repository.update(otherOwner) { it.copy(profiles = listOf(original.copy(name = "Independent worker"))) }
+        val conversation = SubAgentConfigKey.Conversation("independent-conversation")
+        repository.applyPreset(conversation, owner.value)
+        val before = repository.snapshot(owner)
+        val otherBefore = repository.snapshot(otherOwner)
+        val conversationBefore = repository.snapshot(conversation)
+        val presetsBefore = repository.presets()
+        openExistingActions()
+        ui.onNode(hasText("重命名") and hasClickAction()).performClick()
+        awaitUniqueTag("prompt-input")
+        node("prompt-input").assertTextContains("Existing worker").performTextReplacement("Discarded rename")
+        node("dialog-confirm").assertIsEnabled()
+        assertEquals(before, repository.snapshot(owner))
+        dismissIme()
+        awaitNodeTouchReady(node("dialog-cancel"))
+        node("dialog-cancel").performTouchInput { click() }
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("dialog-confirm").fetchSemanticsNodes().isEmpty() }
+        node("prompt-input").assertDoesNotExist()
+        assertEquals(before, repository.snapshot(owner))
+        assertEquals(otherBefore, repository.snapshot(otherOwner))
+        assertEquals(conversationBefore, repository.snapshot(conversation))
+        assertEquals(presetsBefore, repository.presets())
+        openExistingActions()
+        ui.onNode(hasText("重命名") and hasClickAction()).performClick()
+        awaitUniqueTag("prompt-input")
+        node("prompt-input").assertTextContains("Existing worker").performTextReplacement("  Renamed worker  ")
+        dismissIme()
+        awaitNodeTouchReady(node("dialog-confirm"))
+        node("dialog-confirm").assertIsEnabled().assertTextContains("保存").performTouchInput { click() }
+        val expected = before.copy(profiles = before.profiles.map {
+            if (it.id == original.id) it.copy(name = "Renamed worker") else it
+        })
+        awaitControl("rename changes only selected profile") { repository.snapshot(owner) == expected }
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("dialog-confirm").fetchSemanticsNodes().isEmpty() }
+        node("prompt-input").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Renamed worker更多操作").assertIsDisplayed()
+        assertEquals(neighbor, repository.snapshot(owner).profiles.single { it.id == neighbor.id })
+        assertEquals(otherBefore, repository.snapshot(otherOwner))
+        assertEquals(conversationBefore, repository.snapshot(conversation))
+        assertEquals(presetsBefore, repository.presets())
+        val reopened = ConversationSubAgentPreferences(instrumentation.targetContext.getSharedPreferences(preferenceNames.last(), 0))
+        assertEquals(expected, reopened.snapshot(owner))
+        assertEquals(otherBefore, reopened.snapshot(otherOwner))
+        assertEquals(conversationBefore, reopened.snapshot(conversation))
         assertEquals(0, fixture.opens.get())
     }
 
     fun testAddingKeepsCancelAndDoesNotExposeDeleteOrWriteConfiguration() {
         val (repository, owner) = openGroup()
         val before = repository.snapshot(owner)
-        ui.onNode(hasText("添加子代理") and hasClickAction()).performClick()
+        openAdd()
         delete().assertDoesNotExist()
+        awaitNodeWindowFocus(nameField("子代理 2"))
+        nameField("子代理 2").performTextReplacement("Cancelled valid add")
+        chooseDraftModel()
+        node("subagent-field:并行上限（0 为不限）").scrollToVisible().performTextReplacement("3")
+        confirm().assertIsEnabled()
+        assertEquals(before, repository.snapshot(owner))
         ui.onNode(hasText("取消") and hasClickAction() and hasAnyAncestor(hasTestTag("subagent-config-actions")))
             .assertIsEnabled().performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("subagent-config-window").fetchSemanticsNodes().isEmpty() }
         node("subagent-config-window").assertDoesNotExist()
         assertEquals(before, repository.snapshot(owner))
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testSettingsAddAndEditConfirmPersistOnlyTheSelectedPresetInDarkTheme() {
+    fun testSettingsAddAndDirectEditsPersistOnlyTheSelectedPresetInDarkTheme() {
+        val alternate = SubAgentModel("settings-model-alternate", "gpt-settings-model-alternate", supportsGptSpeed = true)
+        source.providers.value = listOf(SubAgentProvider(provider.id, provider.name, listOf(model, alternate)))
         val (repository, owner) = openGroup(dark = true)
         val before = repository.snapshot(owner)
         ui.onNode(hasText("添加子代理") and hasClickAction()).performClick()
@@ -252,8 +366,10 @@ class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
         ui.waitUntil(5_000) {
             confirm().fetchSemanticsNode().config.getOrNull(SemanticsProperties.Disabled) == null
         }
+        node("subagent-field:并行上限（0 为不限）").scrollToVisible().performTextReplacement("3")
+        ui.onAllNodesWithText("本配置内相同提供商/API 模型共用此上限").assertCountEquals(0)
         assertEquals(before, repository.snapshot(owner))
-        confirm().performClick()
+        confirm().assertIsEnabled().performClick()
         ui.waitUntil(5_000) { repository.snapshot(owner).profiles.size == 2 }
         node("subagent-config-window").assertDoesNotExist()
         val added = repository.snapshot(owner).profiles.single { it.name == "Added worker" }
@@ -261,22 +377,43 @@ class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
             .assertExists()
         assertEquals(provider.id, added.providerId)
         assertEquals(model.id, added.modelId)
+        assertEquals(3, added.parallelLimit)
+        assertTrue(added.toJson().getBoolean("enabled"))
         assertEquals(before.profiles.single(), repository.snapshot(owner).profiles.first())
 
-        openExisting()
-        awaitNodeWindowFocus(nameField("Existing worker"))
-        nameField("Existing worker").performTextReplacement("Saved edit")
-        formSwitch().assertDoesNotExist()
-        ui.onNodeWithTag("subagent-field:并行上限（0 为不限）").scrollToVisible().performTextReplacement("3")
-        ui.onAllNodesWithText("本配置内相同提供商/API 模型共用此上限").assertCountEquals(0)
+        val other = repository.addPreset("Independent preset")
+        val otherOwner = SubAgentConfigKey.Preset(other.id)
+        repository.update(otherOwner) { it.copy(profiles = listOf(before.profiles.single().copy(name = "Independent worker"))) }
+        val conversation = SubAgentConfigKey.Conversation("independent-conversation")
+        repository.applyPreset(conversation, owner.value)
+        val beforeDirectEdit = repository.snapshot(owner)
+        val otherBefore = repository.snapshot(otherOwner)
+        val conversationBefore = repository.snapshot(conversation)
+        val presetsBefore = repository.presets()
+        ui.onNodeWithContentDescription("设置Existing worker任务分工").scrollToVisible().performClick()
+        ui.onNode(hasText("未设置分工") and hasClickAction()).assertIsDisplayed().performClick()
+        val tierEdited = beforeDirectEdit.copy(profiles = beforeDirectEdit.profiles.map {
+            if (it.id == "existing") it.copy(tier = null) else it
+        })
+        awaitControl("direct tier edit persisted") { repository.snapshot(owner) == tierEdited }
+        assertEquals(otherBefore, repository.snapshot(otherOwner))
+        assertEquals(conversationBefore, repository.snapshot(conversation))
+        dismissNestedChoice(returnToForm = false)
+        node("subagent-config-window").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Existing worker模型").scrollToVisible().performClick()
+        node("chat-model-option:${alternate.id}").assertIsEnabled().performClick()
+        val expected = tierEdited.copy(profiles = tierEdited.profiles.map {
+            if (it.id == "existing") it.copy(providerId = provider.id, modelId = alternate.id) else it
+        })
+        awaitControl("direct model edit persisted") { repository.snapshot(owner) == expected }
+        dismissNestedChoice(returnToForm = false)
+        assertEquals(expected, repository.snapshot(owner))
         assertEquals(added, repository.snapshot(owner).profiles.single { it.id == added.id })
-        confirm().assertIsEnabled().performClick()
-        ui.waitUntil(5_000) { repository.snapshot(owner).profiles.any { it.name == "Saved edit" } }
-        val edited = repository.snapshot(owner).profiles.single { it.id == "existing" }
-        assertTrue(edited.toJson().getBoolean("enabled"))
-        assertEquals(before.profiles.single().copy(name = "Saved edit", parallelLimit = 3), edited)
-        assertEquals(added, repository.snapshot(owner).profiles.single { it.id == added.id })
-        assertEquals(listOf(owner.value), repository.presets().map { it.id })
+        assertEquals(otherBefore, repository.snapshot(otherOwner))
+        assertEquals(conversationBefore, repository.snapshot(conversation))
+        assertEquals(presetsBefore, repository.presets())
+        val reopened = ConversationSubAgentPreferences(instrumentation.targetContext.getSharedPreferences(preferenceNames.last(), 0))
+        assertEquals(expected, reopened.snapshot(owner))
         assertEquals(0, fixture.opens.get())
     }
 }

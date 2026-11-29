@@ -457,6 +457,10 @@ class ToolReceiptPauseActivityTest : WiredActivityTestCase() {
             assertEquals(0, fixture.opens.get())
         }
         for ((index, label) in listOf("成功", "失败", "未执行").withIndex()) {
+            ui.waitUntil(5_000) {
+                ui.onAllNodesWithTag("tool-step-header:receipt-$index")
+                    .fetchSemanticsNodes().size == 1
+            }
             ui.onNodeWithTag("tool-step-header:receipt-$index").scrollToVisible()
                 .assert(SemanticsMatcher("exact final status is visible") {
                 it.config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription].startsWith("$label ·")

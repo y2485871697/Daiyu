@@ -60,7 +60,13 @@ import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.ui.app.AgentAppTheme
 
 class WorkflowDisclosureDirectionTest : WiredActivityTestCase() {
-    override val requiresWindowDraw get() = getName() == "testLongWorkflowOpeningDrawTrace"
+    override val requiresWindowDraw get() = getName() in setOf(
+        "testLongWorkflowOpeningDrawTrace",
+        "testNestedWorkflowAndToolMoveTheirReadingWindowInsteadOfClippingTheIdentity",
+        "testFirstQuestionReplacementKeepsHeadersWithThePhysicalList",
+        "testQuestionAsTheFirstAssistantKeepsHeadersWithThePhysicalList",
+        "testDelayedHistoricalQuestionDoesNotStartLiveArrival",
+    )
     private var density = 1f
     private val work = WorkProcessUi(emptyList(), "已完成")
 
@@ -1128,6 +1134,7 @@ class WorkflowDisclosureDirectionTest : WiredActivityTestCase() {
                 ui.onNodeWithTag(header).performTouchInput { click() }
                 repeat(frames) {
                     ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
+                    awaitNativeWindowDraw(activity.window.decorView)
                     assertDirection(true, header)
                     val current = nestedFrame()
                     val identityDelta = current.first - previous.first
@@ -1333,6 +1340,7 @@ class WorkflowDisclosureDirectionTest : WiredActivityTestCase() {
             var firstDrawChecked = false
             repeat(160) { frame ->
                 ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
+                awaitNativeWindowDraw(activity.window.decorView)
                 val sample = synchronized(frames) { frames.lastOrNull() }
                 val safe = ui.onNodeWithTag("question-arrival-composer").fetchSemanticsNode().boundsInRoot.top - 8f * density
                 val top = sample?.top
@@ -1345,7 +1353,7 @@ class WorkflowDisclosureDirectionTest : WiredActivityTestCase() {
                     firstDrawChecked = true
                 }
                 if (sample != null && top != null && top >= rootTop && top + 3f * density < safe) {
-                    val bitmap = ui.onNodeWithTag("question-arrival-root").captureToImage()
+                    val bitmap = captureScreenNode(ui.onNodeWithTag("question-arrival-root"), advanceAnimationClock = false)
                     val pixels = bitmap.toPixelMap()
                     val y = (top - rootTop + density).toInt()
                     assertTrue("Card-head sample must be inside the captured image", y in 0 until pixels.height)

@@ -26,6 +26,13 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         self.assertIn('val visualScope = WorkflowVisualScope(baseline)', device)
         self.assertIn('LocalWorkflowVisualScope provides visualScope', device)
         self.assertIn('displayed.length < reasoning.text.length && reasoning.text.startsWith(displayed)', device)
+        unit = (ROOT / 'app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/AssistantWorkflowCompositionTest.kt').read_text()
+        for token in ('firstWorkflowNodeReservesInkWithItsOwnEntrance',
+                      'connectedWorkflowNodeReservesCompleteInkAsSoonAsItsEntranceArrives',
+                      'entrance.progress.snapTo(.5f)', 'assertEquals(94, layout.extent(200, 12, 17f, 27f))',
+                      'WorkflowLineMotion(incoming = WorkflowLinePart(incoming, 0, 1))',
+                      'assertEquals(17, layout.extent(200, 12, 17f, 27f))'):
+            self.assertIn(token, unit)
 
     def test_physical_editor_inset_can_correct_a_still_animating_disclosure(self):
         source = (MAIN / 'ui/screens/chat/conversation/WorkflowDisclosureMotion.kt').read_text()

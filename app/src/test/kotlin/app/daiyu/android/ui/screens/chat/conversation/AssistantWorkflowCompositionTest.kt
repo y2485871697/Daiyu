@@ -118,10 +118,33 @@ class AssistantWorkflowCompositionTest {
         assertFalse(history.claimReasoning("owner", thought.itemId))
     }
 
-    @Test fun firstWorkflowNodeReservesCompleteInkAsSoonAsItsEntranceArrives() {
+    @Test fun firstWorkflowNodeReservesInkWithItsOwnEntrance() = runBlocking {
         val entrance = WorkflowToolAppearance(true)
         val layout = WorkflowItemLayout().also { it.appearance = entrance }
         assertEquals(0, layout.extent(200, 12, 17f, 27f))
+        entrance.arrived = true
+        assertFalse(entrance.settled)
+        assertEquals(0, layout.extent(200, 12, 17f, 27f))
+        entrance.progress.snapTo(.5f)
+        assertEquals(94, layout.extent(200, 12, 17f, 27f))
+        entrance.progress.snapTo(1f)
+        assertEquals(200, layout.extent(200, 12, 17f, 27f))
+        entrance.progress.snapTo(.8f)
+        assertEquals(200, layout.extent(200, 12, 17f, 27f))
+    }
+
+    @Test fun connectedWorkflowNodeReservesCompleteInkAsSoonAsItsEntranceArrives() {
+        val entrance = WorkflowToolAppearance(true)
+        val incoming = mutableStateOf(0f)
+        val layout = WorkflowItemLayout().also {
+            it.appearance = entrance
+            it.motion = WorkflowLineMotion(incoming = WorkflowLinePart(incoming, 0, 1))
+        }
+        assertEquals(0, layout.extent(200, 12, 17f, 27f))
+        incoming.value = .5f
+        assertEquals(9, layout.extent(200, 12, 17f, 27f))
+        incoming.value = 1f
+        assertEquals(17, layout.extent(200, 12, 17f, 27f))
         entrance.arrived = true
         assertFalse(entrance.settled)
         assertEquals(200, layout.extent(200, 12, 17f, 27f))

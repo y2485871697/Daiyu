@@ -25,6 +25,7 @@ import app.daiyu.android.ui.screens.settings.SettingsModelProtocols
 
 /** Navigation and draft edits only: no microphone, model download, synthesis or paid account call. */
 class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
+    override val requiresWindowDraw: Boolean = true
     private fun enter() {
         openSettings()
 
@@ -661,7 +662,9 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         node("voice-tone-option:${app.daiyu.android.voice.providers.realtimeSpeechVoices[2].id}").performClick()
         ui.waitUntil(timeoutMillis = 5000) {
             fixture.controller.voiceRuntime.configuration.value?.duplexVoice ==
-                app.daiyu.android.voice.providers.realtimeSpeechVoices[2].id
+                app.daiyu.android.voice.providers.realtimeSpeechVoices[2].id &&
+                ui.onAllNodes(hasTestTag("voice-tone-option:${app.daiyu.android.voice.providers.realtimeSpeechVoices[2].id}")
+                    and isSelected()).fetchSemanticsNodes().size == 1
         }
         assertSelectionSheet("voice-tone-dialog")
         node("voice-tone-option:${app.daiyu.android.voice.providers.realtimeSpeechVoices[2].id}").assertIsSelected()

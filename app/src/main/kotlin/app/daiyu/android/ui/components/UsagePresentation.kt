@@ -106,7 +106,7 @@ internal fun UsageSurface(modifier: Modifier = Modifier, content: @Composable Co
 @Composable
 internal fun UsageMetric(label: String, value: String, modifier: Modifier = Modifier, total: Boolean = false) {
     val colors = usagePalette()
-    Row(modifier.fillMaxWidth().padding(horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+    Row(modifier.fillMaxWidth().padding(horizontal = 2.dp).testTag("usage-metric:$label"), horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), fontSize = if (total) 14.sp else 13.sp,
             color = if (total) colors.toolbar else colors.text, lineHeight = 20.sp)

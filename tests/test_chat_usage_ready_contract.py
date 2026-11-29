@@ -94,9 +94,12 @@ class ChatUsageReadyContractTest(unittest.TestCase):
         regression = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/UsageCompactPresentationTest.kt').read_text()
         self.assertIn('fun testCacheHeadingHasCompactGapsWithoutChangingMetricSpacing()', regression)
         self.assertIn('for (parentSpacing in listOf(0.dp, 12.dp))', regression)
-        self.assertIn('(heading.top - output.bottom) / pixelsPerDp', regression)
-        self.assertIn('(cached.top - heading.bottom) / pixelsPerDp', regression)
-        self.assertIn('(created.top - cached.top) / pixelsPerDp', regression)
+        self.assertIn('(toggle.top - output.bottom) / pixelsPerDp', regression)
+        self.assertIn('(cached.top - toggle.bottom) / pixelsPerDp', regression)
+        self.assertIn('(created.top - cached.bottom) / pixelsPerDp', regression)
+        self.assertIn('assertEquals(12f, (output.top - input.bottom)', regression)
+        self.assertIn('assertEquals(28f, toggle.height / pixelsPerDp, 1f)', regression)
+        self.assertIn('assertEquals(toggle.center.y, heading.center.y, 1f)', regression)
 
     def test_held_read_regressions_check_absence_before_awaiting_final_dialog(self):
         for name in ('testPendingReadDoesNotMountDialogUntilRealUsageIsReady',

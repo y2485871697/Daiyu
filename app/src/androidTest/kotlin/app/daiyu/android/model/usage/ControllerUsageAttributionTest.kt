@@ -67,7 +67,12 @@ class ControllerUsageAttributionTest : InstrumentationTestCase() {
                                 }
                                 else {
                                     check(outputs.single().callId == ToolCallId("child-call"))
-                                    check(outputs.single().output.contains("independent answer")); sink(ModelEvent.Usage(10, 4, 4)); sink(ModelEvent.TextFinal("parent", "combined answer"))
+                                    val receipt = org.json.JSONObject(outputs.single().output)
+                                    check(receipt.getBoolean("accepted") && !receipt.getBoolean("completed"))
+                                    check(!receipt.has("results") && !outputs.single().output.contains("independent answer"))
+                                    check(receipt.getJSONArray("tasks").length() == 1)
+                                    sink(ModelEvent.Usage(10, 4, 4))
+                                    sink(ModelEvent.TextFinal("parent", "combined answer"))
                                 }
                             }
                             override fun cancel() {}
@@ -103,7 +108,13 @@ class ControllerUsageAttributionTest : InstrumentationTestCase() {
     private fun send(f: Fixture) {
         val accepted = f.controller.sendWithChildren(f.conversation, "parent task")
         assertNotNull(f.controller.problem, accepted)
-        awaitControl("child and parent complete") { f.controller.active == null }
+        awaitControl("parent completed and accepted child drained") {
+            f.controller.active == null && !f.controller.dataBusy &&
+                !f.controller.hasLiveChildTasks(f.conversation.id)
+        }
+        val parent = f.database.messages(f.conversation.id).last().second
+        assertEquals(RunStatus.COMPLETED, parent.status)
+        assertEquals("combined answer", parent.blocks.filterIsInstance<MessageBlock.Text>().single().text)
     }
     fun testControllerCollectsOwnAndChildRequestsAndReadDoesNotReopenModels() {
         val f = fresh(); send(f)
@@ -139,7 +150,7 @@ class ControllerUsageAttributionTest : InstrumentationTestCase() {
         val f = fresh(failChild = true); send(f)
         assertEquals(ChildTaskStatus.UNKNOWN, f.controller.childTasks(f.conversation.id).single().status)
         val stats = f.controller.recordedRequestUsage(f.conversation.id)
-        assertEquals(1L, stats.summary.main.requestSnapshotCount)
+        assertEquals(2L, stats.summary.main.requestSnapshotCount)
         assertEquals(1L, stats.summary.child.requestSnapshotCount)
         assertEquals(5L, stats.summary.child.input.reportedTokens)
         assertNull(stats.summary.child.output.reportedTokens)

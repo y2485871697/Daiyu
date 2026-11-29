@@ -58,7 +58,12 @@ class TitleModelSettingsActivityTest : WiredActivityTestCase() {
             for (choice in choices.take(2)) {
                 val id = choice.selection.record.id
                 ui.onNode(hasTestTag("chat-model-option:$id") or hasTestTag("chat-model-option:$provider:$id")).performClick()
-                ui.waitUntil(timeoutMillis = 5000) { source.key("title") == choice.key && stored?.model == choice.selection.record.id }
+                ui.waitUntil(timeoutMillis = 5000) {
+                    source.key("title") == choice.key && stored?.model == choice.selection.record.id &&
+                        ui.onAllNodes((hasTestTag("chat-model-option:$id") or
+                            hasTestTag("chat-model-option:$provider:$id")) and isSelected())
+                            .fetchSemanticsNodes().size == 1
+                }
                 assertSame(sheet, node("chat-selection-sheet").fetchSemanticsNode().root)
                 node("chat-model-search").assertTextContains(choices.first().providerName)
                 ui.onNodeWithText("正在读取模型目录…").assertDoesNotExist()

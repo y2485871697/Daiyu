@@ -183,6 +183,8 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                 throw AssertionError("New terminal reasoning drain timed out: frames=$terminalFrames", timeout)
             }
             assertTrue("New terminal output must actually reveal a prefix", partialFrames > 0)
+            awaitNativeWindowDraw(activity.window.decorView)
+            ui.waitUntil(5_000) { advances.get() > 0 }
             assertTrue(advances.get() > 0)
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
@@ -255,7 +257,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             ui.waitUntil(10_000) {
                 ui.mainClock.advanceTimeByFrame()
                 val current = shown(narrationMatcher)
-                typedNarration = current.isNotEmpty() && current.length < narration.length && narration.startsWith(current)
+                typedNarration = typedNarration || current.isNotEmpty() && current.length < narration.length && narration.startsWith(current)
                 assertTrue("No answer prefix may overlap received narration", shown(bodyMatcher).isEmpty())
                 typedNarration && ui.onAllNodesWithTag("tool-step:admission").fetchSemanticsNodes().isNotEmpty()
             }
@@ -407,6 +409,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             try {
                 ui.waitUntil(5_000) {
                     ui.mainClock.advanceTimeByFrame()
+                    awaitNativeWindowDraw(activity.window.decorView)
                     val bodies = ui.onAllNodes(textMatcher, useUnmergedTree = true).fetchSemanticsNodes()
                     val currentText = bodies.firstOrNull()?.config?.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
                     val workflowExists = ui.onAllNodesWithTag("tool-step:t1").fetchSemanticsNodes().isNotEmpty()
@@ -423,8 +426,8 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                         assertTrue("No answer text may overlap the closing workflow", currentText.isNullOrEmpty())
                         assertEquals("No body feedback during workflow exit", 0, advances.get())
                         assertFalse("Hidden body is not fully revealed", settled.get())
-                    } else if (!currentText.isNullOrEmpty()) firstVisible = currentText
-                    firstVisible != null
+                    } else if (!currentText.isNullOrEmpty() && firstVisible == null) firstVisible = currentText
+                    firstVisible != null && advances.get() > 0
                 }
             } catch (timeout: androidx.compose.ui.test.ComposeTimeoutException) {
                 throw AssertionError("Answer admission timed out: trace=$admissionFrames\n$admissionPaints", timeout)

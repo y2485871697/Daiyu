@@ -730,6 +730,11 @@ internal fun ChatMessageList(
                         val beforeMeasureStarted = if (trace) System.nanoTime() else 0L
                         // Finish pending item measurement before sampling its physical anchor.
                         clearanceLayout.remeasurement?.forceRemeasure()
+                        val measuredItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == itemKey }
+                        if (viewport != null && measuredItem != null && measuredItem.size != viewport.contentHeight) {
+                            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                            clearanceLayout.remeasurement?.forceRemeasure()
+                        }
                         val beforeMeasureNs = if (trace) System.nanoTime() - beforeMeasureStarted else 0L
 
                         val remainingStarted = if (trace) System.nanoTime() else 0L

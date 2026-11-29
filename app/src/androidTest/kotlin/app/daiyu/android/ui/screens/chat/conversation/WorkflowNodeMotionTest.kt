@@ -686,6 +686,8 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
                 .joinToString("") { it.text }
             assertTrue("queued live text must resume as a partial source prefix after arrival",
                 displayed.isNotEmpty() && displayed.length < reasoning.text.length && reasoning.text.startsWith(displayed))
+            awaitNativeWindowDraw(activity.window.decorView)
+            ui.waitUntil(5_000) { visibleAdvances.get() > 0 }
             assertTrue("arrival must resume visible typewriter feedback", visibleAdvances.get() > 0)
             ui.mainClock.advanceTimeBy(1_000)
             val end = pixels()

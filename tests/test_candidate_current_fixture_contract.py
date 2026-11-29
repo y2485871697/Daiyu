@@ -104,8 +104,10 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
 
     def test_skill_removal_targets_the_shared_native_delete_confirmation(self):
         source = (DEVICE / 'SkillInstallScreenTest.kt').read_text()
-        self.assertIn('ready("skills-confirm-remove")', source)
-        self.assertNotIn('"dialog-confirm"', source)
+        self.assertIn('ready("dialog-confirm")', source)
+        self.assertNotIn('"skills-confirm-remove"', source)
+        dialog = (MAIN / 'ui/components/DaiyuDeleteConfirmDialog.kt').read_text()
+        self.assertIn('testTag("dialog-confirm").then(confirmModifier)', dialog)
         production = (MAIN / 'ui/screens/settings/SkillManagementScreen.kt').read_text()
         self.assertIn('confirmModifier = Modifier.testTag("skills-confirm-remove")', production)
         self.assertIn('config[RetainedSkillRemovalCancel]', source)
@@ -119,3 +121,63 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         for token in ('stale { first.compareAndSet(original,', 'stale { first.compareAndSet(saved,',
                       'assertNull(restored.read(original.id))', 'assertEquals(1, winners.get())'):
             self.assertIn(token, source)
+
+    def test_terminal_reasoning_feedback_includes_its_first_presentation_only(self):
+        source = (MAIN / 'ui/screens/chat/conversation/ReportedReasoningCard.kt').read_text()
+        for token in ('(displayThinking || display.firstPresentation)',
+                      'observedLive || display.firstPresentation, display.waitingForReveal, manualExpansion',
+                      '!paused && !stopped && parentExpanded && !manuallyCollapsed'):
+            self.assertIn(token, source)
+        source = (DEVICE / 'ui/screens/chat/conversation/ReportedReasoningTypingTest.kt').read_text()
+        for token in ('LocalInspectionTables provides probe.inspectionTables',
+                      'IdentityHashMap<CompositionData, Boolean>()', 'inspectionTables.toList()',
+                      'baseline-await-committed-drawn'):
+            self.assertIn(token, source)
+
+    def test_resumed_suffixes_drain_with_real_frames_and_keep_original_bounds(self):
+        for path, budget, final in (
+            ('RunControlActivityTest.kt', '400 * 4 + 24', '400, resumed'),
+            ('ui/screens/chat/conversation/ChatResumeScrollTest.kt',
+             '(text.length + suffix.length) * 4 + 24', 'text.length + suffix.length, painted'),
+        ):
+            source = (DEVICE / path).read_text()
+            self.assertIn('for (frame in 0 until ' + budget + ')', source)
+            self.assertIn('awaitNativeWindowDraw(', source)
+            self.assertIn(final, source)
+        run = (DEVICE / 'RunControlActivityTest.kt').read_text()
+        self.assertIn('shown in resumed..400', run)
+        resume = (DEVICE / 'ui/screens/chat/conversation/ChatResumeScrollTest.kt').read_text()
+        self.assertIn('next in painted..(text.length + suffix.length)', resume)
+        self.assertIn('assertTrue("Offscreen suffix must remain paced rather than jump to its end", sawIntermediate)', resume)
+
+    def test_receipt_rows_reopen_the_current_outer_disclosure_before_each_final_status(self):
+        source = (DEVICE / 'ToolReceiptPauseActivityTest.kt').read_text()
+        section = source.split('for ((index, label) in listOf("成功", "失败", "未执行").withIndex())', 1)[1]
+        self.assertLess(section.index('val finalHeader'), section.index('ui.waitUntil(5_000)'))
+        self.assertIn('StateDescription] == "已折叠"', section)
+        self.assertIn('startsWith("$label ·")', section)
+        self.assertIn('assertEquals(0, fixture.opens.get())', source)
+
+    def test_history_body_returns_to_a_visible_row_before_its_first_live_prefix(self):
+        source = (DEVICE / 'ui/screens/chat/conversation/StreamingScrollTest.kt').read_text()
+        section = source.split('list.performScrollToKey(tail.listKey)', 1)[1]
+        self.assertLess(section.index('liveRow.isDisplayed()'), section.index('body = prefix'))
+        self.assertIn('ticks.get() > 0', section)
+        self.assertIn('assertEquals("Scrolling before output is silent", 0, ticks.get())', source)
+
+    def test_disclosure_anchor_flushes_a_new_inner_extent_before_sampling_the_physical_edge(self):
+        source = (MAIN / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        section = source.split('correctAnchor = { itemKey, remaining ->', 1)[1].split('val delta = remaining()', 1)[0]
+        self.assertIn('measuredItem.size != viewport.contentHeight', section)
+        self.assertLess(section.index('Snapshot.sendApplyNotifications()'), section.rindex('forceRemeasure()'))
+        self.assertEqual(2, section.count('forceRemeasure()'))
+
+    def test_question_marker_preserves_color_thresholds_after_inverting_real_entrance_alpha(self):
+        source = (DEVICE / 'ui/screens/chat/conversation/WorkflowDisclosureDirectionTest.kt').read_text()
+        section = source.split('private fun verifyQuestionArrival(', 1)[1]
+        for token in ('getOrNull(ReplyEntranceProgress)?.invoke() ?: 1f', 'opacity == 0f',
+                      '(p.red - (1f - opacity)) / opacity > .8f',
+                      '(p.blue - (1f - opacity)) / opacity > .8f',
+                      '(p.green - (1f - opacity)) / opacity < .3f',
+                      'colored > pixels.width / 2', 'first.top!!, top!!, 1f'):
+            self.assertIn(token, section)

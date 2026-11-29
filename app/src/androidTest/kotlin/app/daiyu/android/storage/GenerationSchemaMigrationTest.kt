@@ -297,7 +297,7 @@ class GenerationSchemaMigrationTest : InstrumentationTestCase() {
                 snapshot(source)
             }
             val helper = f.helper(); val db = helper.writableDatabase
-            assertEquals("source v$version", 30, db.version)
+            assertEquals("source v$version", 35, db.version)
             assertModelSelectionSchema(db)
             assertEquals(0, count(db, "conversation_model_selections"))
             if (version == 29) {

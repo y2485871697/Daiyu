@@ -126,7 +126,7 @@ class ConversationDateGroupingTest : WiredActivityTestCase() {
             db.writableDatabase.execSQL("DROP TRIGGER conversation_sidebar_date_insert")
             db.writableDatabase.version = 32
             db.close(); db = ConversationDatabase(scoped)
-            assertEquals(33, db.readableDatabase.version)
+            assertEquals(35, db.readableDatabase.version)
             assertEquals(old, db.conversations().single().sidebarDateMillis)
             val (user, reply) = pair(owner.id)
             val accepted = db.send(user, reply)

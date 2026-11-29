@@ -384,6 +384,7 @@ class RunControlActivityTest : WiredActivityTestCase() {
             node("chat-control").performClick()
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeBy(16)
+                awaitNativeWindowDraw(activity.window.decorView)
                 visibleTailCharacters() == 400
             }
             captureScreenNode(node("chat-messages"), advanceAnimationClock = false)

@@ -88,7 +88,7 @@ class ProductionContextPreparationTest : InstrumentationTestCase() {
         assertFalse(reads.contains("model-settings"))
     }
 
-    fun testPersistedProductionBudgetRejectsPendingMessageWithoutSummaryProfileRead() {
+    fun testTokenTailPreparationKeepsOversizedPendingWithoutSummaryReadOrLocalRejection() {
         ProductionCompressionSettingsStore(base).save(
             ProductionCompressionSettings(false, 2048, 100, summaryModel = binding))
         val reads = mutableListOf<String>()
@@ -102,12 +102,17 @@ class ProductionContextPreparationTest : InstrumentationTestCase() {
         val pending = Message(MessageId("pending"), owner, RunId("pending-run"), "user",
             listOf(MessageBlock.Text("body", text)), RunStatus.COMPLETED)
         val frozen = coordinator.freeze(owner, listOf(pending))
-        try {
-            coordinator.prepare(frozen)
-            fail("the real persisted production budget must reject before any send")
-        } catch (failure: ContextCapacityExceededException) {
-            assertTrue(failure.estimatedTokens > failure.budgetTokens)
-        }
+        assertTrue(frozen.policy.tokenTail)
+        assertFalse(frozen.policy.enabled)
+        assertEquals(1948L, frozen.policy.sendBudgetTokens)
+        assertTrue(estimateSendContextTokens(frozen.policy, listOf(pending)) >
+            checkNotNull(frozen.policy.sendBudgetTokens))
+        val prepared = coordinator.prepare(frozen)
+        assertEquals(listOf(pending), prepared.messages)
+        assertTrue(prepared.history.messages.isEmpty())
+        assertNull(prepared.archiveId)
+        assertEquals(app.daiyu.android.domain.context.ContextRevision.digest(emptyList()),
+            prepared.expectedHistoryRevision)
         assertEquals(listOf(ProductionCompressionSettingsStore.NAMESPACE), reads)
         assertEquals(text, db.draft())
         assertTrue(db.conversations().isEmpty())

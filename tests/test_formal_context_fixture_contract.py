@@ -1,0 +1,60 @@
+"""Protect cloud-pressure policy and explicit summary responsibilities during fixture migration."""
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+DEVICE = ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/context'
+
+
+class FormalContextFixtureContractTests(unittest.TestCase):
+    def test_token_tail_trigger_uses_current_full_window_policy_and_keeps_legacy_branch(self):
+        source = (ROOT / 'core-domain/src/main/kotlin/app/daiyu/android/domain/context/ContextPolicy.kt').read_text()
+        body = source.split('fun shouldCompress(', 1)[1].split('/** Sending capacity', 1)[0]
+        self.assertIn('enabled && contextTokens != null', body)
+        self.assertIn('CodexContextPolicy.autoCompactLimit(contextTokens, triggerPercent)', body)
+        self.assertIn('else estimatedTokens >= (contextTokens - reserveTokens) * triggerPercent / 100', body)
+        self.assertNotIn('compactSpec', body)
+        tests = (ROOT / 'core-domain/src/test/kotlin/app/daiyu/android/domain/context/ContextPolicyBoundaryTest.kt').read_text()
+        for token in ('tokenTailTriggerUsesTheFullWindowRegardlessOfReservation',
+                      'listOf(32_000L, 128_000L, 272_000L)', 'listOf(1_000L, 4_000L)',
+                      'listOf<Long?>(null, 16_000L)', 'policy.shouldCompress(threshold - 1)',
+                      'policy.shouldCompress(threshold)', 'policy.shouldCompress(28_799)',
+                      'policy.shouldCompress(28_800)'):
+            self.assertIn(token, tests)
+
+    def test_prepare_keeps_pending_and_isolation_without_reintroducing_local_hard_gate(self):
+        source = (DEVICE / 'ProductionContextPreparationTest.kt').read_text()
+        body = source.split('fun testTokenTailPreparationKeepsOversizedPendingWithoutSummaryReadOrLocalRejection()', 1)[1].split('\n    fun ', 1)[0]
+        for token in ('assertEquals(1948L, frozen.policy.sendBudgetTokens)',
+                      'estimateSendContextTokens(frozen.policy, listOf(pending)) >',
+                      'assertEquals(listOf(pending), prepared.messages)',
+                      'assertTrue(prepared.history.messages.isEmpty())', 'assertNull(prepared.archiveId)',
+                      'prepared.expectedHistoryRevision',
+                      'assertEquals(listOf(ProductionCompressionSettingsStore.NAMESPACE), reads)',
+                      'assertEquals(text, db.draft())', 'assertTrue(db.conversations().isEmpty())'):
+            self.assertIn(token, body)
+        service = (ROOT / 'app/src/main/kotlin/app/daiyu/android/context/ContextService.kt').read_text()
+        self.assertIn('if (policy.tokenTail) return', service)
+
+    def test_explicit_summary_uses_frozen_model_and_keeps_wire_and_original_history_oracles(self):
+        source = (DEVICE / 'SummaryProfilePreparationTest.kt').read_text()
+        body = source.split('fun testSavedProfileFreezeThenExplicitCompressionUsesFrozenOptionsAndPublishesSummary()', 1)[1].split('\n    private fun ', 1)[0]
+        order = ('estimateSendContextTokens(frozen.policy, original)', 'store.save(profile(',
+                 'val uncompressed = coordinator.prepare(frozen)', 'assertEquals(0, connections)',
+                 'val bound = checkNotNull(frozen.runtimeModel)', 'val archive = service.compress(',
+                 'val prepared = coordinator.prepare(frozen)', 'assertEquals(1, connections)')
+        cursor = 0
+        for token in order:
+            position = body.find(token, cursor)
+            self.assertGreaterEqual(position, cursor, token)
+            cursor = position + len(token)
+        for token in ('HarnessContextSummarizer(bound, cancellation,', 'retainTail = false',
+                      'replayProtocol = ProviderProtocol.RESPONSES', 'assertEquals(archive, prepared.archiveId)',
+                      'assertNotNull(prepared.archiveId)', 'assertEquals(original, service.displayHistory(owner))',
+                      'assertEquals("wire-summary", request.getString("model"))',
+                      'assertEquals(0.4, request.getDouble("temperature"), 0.0)',
+                      'assertEquals(0.8, request.getDouble("top_p"), 0.0)',
+                      'assertEquals("auto", request.getString("service_tier"))',
+                      'assertEquals(2000, request.getInt("max_output_tokens"))',
+                      'request.getJSONArray("tools").length() == 0'):
+            self.assertIn(token, body)

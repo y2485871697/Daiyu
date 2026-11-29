@@ -34,12 +34,23 @@ class SettingsCopyCleanupContractTest(unittest.TestCase):
                      'Modifier.testTag("model-connection-status").fillMaxWidth()'):
             self.assertIn(kept, result)
 
-    def test_request_body_caption_keeps_json_guidance(self):
-        page = source("ui/screens/settings/ProviderInlineEditors.kt")
-        self.assertIn('值使用 JSON 格式，字符串请加双引号。', page)
-        self.assertNotIn('不是请求头', page)
-        self.assertIn('可覆盖 User-Agent；认证与传输请求头由系统管理。', page)
-        self.assertIn('ProviderRequestOptions(customBody = body).validate(draft.protocol)', page)
+    def test_request_options_show_cache_duration_and_keep_header_guidance(self):
+        inline = source("ui/screens/settings/ProviderInlineEditors.kt")
+        self.assertNotIn('不是请求头', inline)
+        self.assertIn('可覆盖 User-Agent；认证与传输请求头由系统管理。', inline)
+        page = source("ui/screens/settings/ModelSettingsScreen.kt")
+        self.assertIn('if (!speechOnly && draft.protocol == ProviderProtocol.MESSAGES) item(key = "provider_cache_retention")', page)
+        cache = page.split('item(key = "provider_cache_retention")', 1)[1].split('if (providerName != null)', 1)[0]
+        self.assertIn('DaiyuPromptCacheFields(draft, enabled, changeDraft)', cache)
+        self.assertNotIn('RequestBodyFieldsEditor(', page)
+        self.assertNotIn('ProviderInlineFields(', cache)
+        retention = source("ui/screens/settings/DaiyuPromptCacheFields.kt")
+        self.assertIn('listOf("不保留", "5分钟", "1小时")', retention)
+        self.assertIn('onDraftChange(draft.copy(promptCacheRetention = values[index]))', retention)
+        policy = source("ui/screens/settings/ProviderRequestFieldPolicy.kt")
+        for cleared in ('customBody = ""', 'bodyFieldsValid = true', 'bodyFieldRows = null', 'bodyFieldsError = null'):
+            self.assertIn(cleared, policy)
+        self.assertIn('draft.providerRequestDraft(speechOnly).inlineFieldsSaveError()', page)
 
     def test_memory_editor_keeps_switch_and_draft_without_label_or_status(self):
         page = source("ui/screens/assistants/AssistantEditScreen.kt")

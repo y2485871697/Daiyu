@@ -10,6 +10,8 @@ import androidx.compose.ui.test.*
 import androidx.test.platform.graphics.HardwareRendererCompat
 
 class SidebarShortcutNavigationTest : WiredActivityTestCase() {
+    override val requiresWindowDraw = true
+
     private fun openDock(id: String, page: String) {
         dismissIme()
         ui.onNode(hasContentDescription("打开侧边栏") and hasClickAction()).performClick()
@@ -17,12 +19,29 @@ class SidebarShortcutNavigationTest : WiredActivityTestCase() {
         awaitUniqueTag(page)
     }
 
-    private fun backOnce(system: Boolean) {
+    private fun backOnce(system: Boolean, expectedTag: String = "chat-draft", expectedPage: String = "chat") {
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.onAllNodesWithTag("page-back-target").fetchSemanticsNodes().isEmpty()
+        }
         dismissIme()
         if (system) mainThread { activity.onBackPressedDispatcher.onBackPressed() }
         else ui.onNode(hasContentDescription(activity.getString(R.string.action_back)) and
             hasClickAction()).assertIsDisplayed().performClick()
-        ui.waitForIdle()
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            var routeMatches = false
+            instrumentation.runOnMainSync {
+                routeMatches = invokeHost(activity, "getRetainedPage") == expectedPage &&
+                    invokeHost(activity, "getSidebarVisible") == false &&
+                    (expectedPage != "chat" || invokeHost(activity, "getChatReturnRefresh") == null)
+            }
+            routeMatches && ui.onAllNodesWithTag(expectedTag).fetchSemanticsNodes().size == 1 &&
+                node(expectedTag).isDisplayed() &&
+                ui.onAllNodesWithTag("page-back-target").fetchSemanticsNodes().isEmpty() &&
+                ui.onAllNodesWithTag("page-back-departure").fetchSemanticsNodes().isEmpty()
+        }
+        awaitVisualIdle()
     }
 
     private fun assertChat() {
@@ -70,7 +89,7 @@ class SidebarShortcutNavigationTest : WiredActivityTestCase() {
                 val scroll = node("page:设置").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()
                 row.performClick()
                 awaitUniqueTag(page)
-                backOnce(system)
+                backOnce(system, expectedTag = "page:设置", expectedPage = "settings")
                 node("page:设置").assertIsDisplayed()
                 node("settings-search").assertDoesNotExist()
                 val restored = node("settings-row:$title").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
@@ -94,7 +113,7 @@ class SidebarShortcutNavigationTest : WiredActivityTestCase() {
             openDock("models", "page:模型提供商")
             reveal("provider-open-primary", "模型提供商").performClick()
             awaitModelEditor()
-            backOnce(system)
+            backOnce(system, expectedTag = "page:模型提供商", expectedPage = "providers")
             node("page:模型提供商").assertIsDisplayed()
             backOnce(system)
             assertChat()

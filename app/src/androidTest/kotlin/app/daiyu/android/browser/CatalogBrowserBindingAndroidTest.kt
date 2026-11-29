@@ -1,5 +1,6 @@
 package app.daiyu.android.browser
 
+import app.daiyu.android.LiveExecutionOwnerFixtures
 import android.test.InstrumentationTestCase
 import app.daiyu.android.assistants.AssistantProfile
 import app.daiyu.android.browser.openminis.AndroidBrowserRunHost
@@ -14,6 +15,10 @@ import java.util.concurrent.TimeUnit
 /** Real adapter and Android lifecycle wiring through CatalogBrowserBinding. */
 @Suppress("DEPRECATION")
 class CatalogBrowserBindingAndroidTest : InstrumentationTestCase() {
+    private val owners = LiveExecutionOwnerFixtures()
+    override fun tearDown() {
+        try { owners.close() } finally { super.tearDown() }
+    }
     private fun <T> main(block: () -> T): T {
         val task = FutureTask(block)
         instrumentation.runOnMainSync(task)
@@ -66,6 +71,7 @@ class CatalogBrowserBindingAndroidTest : InstrumentationTestCase() {
             "fresh-profile", MessageId("fresh-message"))
         val grant = BrowserGrant(BrowserOwner("fresh-run", BrowserOwnerKind.MAIN), BrowserAccess.READ_ONLY)
         var binding: CatalogBrowserBinding? = null
+        var testFailure: Throwable? = null
         try {
             val preparation = BrowserRunPreparation.prepare(identity, BrowserSettings(BrowserAccess.READ_ONLY),
                 grant, setOf("list_tabs"))
@@ -83,14 +89,22 @@ class CatalogBrowserBindingAndroidTest : InstrumentationTestCase() {
             assertEquals("fresh-run", opened.sessionId)
             assertTrue(Files.isDirectory(root.resolve("downloads")))
             assertTrue(Files.isDirectory(root.resolve("cookie-offloads")))
-            opened.close()
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (!opened.closeStatus().successful && System.nanoTime() < deadline) Thread.sleep(10)
-            assertTrue(opened.closeStatus().successful)
+        } catch (failure: Throwable) {
+            testFailure = failure
+            throw failure
         } finally {
-            binding?.close()
-            Files.walk(freshFiles.toPath()).use { paths ->
-                paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+            try {
+                binding?.let { opened ->
+                    opened.close()
+                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                    while (!opened.closeStatus().successful && System.nanoTime() < deadline) Thread.sleep(10)
+                    assertTrue(opened.closeStatus().successful)
+                }
+                Files.walk(freshFiles.toPath()).use { paths ->
+                    paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+                }
+            } catch (cleanup: Throwable) {
+                testFailure?.addSuppressed(cleanup) ?: throw cleanup
             }
         }
     }
@@ -332,19 +346,7 @@ class CatalogBrowserBindingAndroidTest : InstrumentationTestCase() {
         }
     }
 
-    private fun owner(identity: BrowserRunIdentity): RunExecutionOwner {
-        var captured: RunExecutionOwner? = null
-        val receiver = object : ReceiptBatchToolExecutor {
-            override fun bindOwner(owner: RunExecutionOwner) { captured = owner }
-            override fun execute(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean) = error("unused")
-        }
-        val runner = ChatRunner(ModelPort { object : ModelSession {
-            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {}
-            override fun cancel() {}
-        } }, object : ConversationStore { override fun save(message: Message) {} }, BatteryTool { error("unused") },
-            RunnerOptions(receiptBatchExecutor = receiver)) {}
-        runner.run(Message(identity.assistantMessageId, identity.conversationId, identity.runId,
-            Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING), emptyList())
-        return checkNotNull(captured)
-    }
+    private fun owner(identity: BrowserRunIdentity): RunExecutionOwner = owners.start(
+        Message(identity.assistantMessageId, identity.conversationId, identity.runId,
+            Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING))
 }

@@ -25,7 +25,9 @@ internal class RunControlFixture(base:Context,
     providerBalanceHost: ProviderBalanceRuntimeHost? = null,
     beforeController: (ConversationDatabase, android.content.SharedPreferences) -> Unit = { _, _ -> },
     modelFactory: ((ModelSettings) -> ModelPort)? = null,
-    beforeModel: () -> Unit = {}) : AutoCloseable {
+    beforeModel: () -> Unit = {},
+    initialSettings: ModelSettings = ModelSettings("https://example.invalid","run-control","synthetic-key",false),
+) : AutoCloseable {
     private class FixtureApplication(base:Context):Application() {
         init {attachBaseContext(base)}
         override fun getApplicationContext(): Context = this
@@ -58,7 +60,7 @@ internal class RunControlFixture(base:Context,
     val histories=mutableListOf<List<Message>>()
     val controller:ChatController
     init {
-        settings.save(ModelSettings("https://example.invalid","run-control","synthetic-key",false))
+        settings.save(initialSettings)
         val factory: (ModelSettings) -> ModelPort = {
             // Test-only gate in real preparation, before the SQLite receipt or model open.
             beforeModel()

@@ -126,8 +126,8 @@ class RequestBodyFieldsActivityTest : WiredActivityTestCase() {
         val initial = draft
         openCacheChoices()
         node("provider-cache-retention:1h").assertIsSelected()
-        val apply = checkNotNull(node("provider-cache-retention:5m").fetchSemanticsNode()
-            .config[SemanticsActions.OnClick].action)
+        val apply = node("provider-cache-retention:5m").fetchSemanticsNode()
+            .config[app.daiyu.android.ui.screens.settings.RetainedProviderChoice]
         realPauseResume(activity, atPause = { apply(); assertEquals(initial, draft) })
         mainThread { apply() }
         assertEquals(initial, draft)

@@ -42,13 +42,16 @@ class FormalContextFixtureContractTests(unittest.TestCase):
         order = ('estimateSendContextTokens(frozen.policy, original)', 'store.save(profile(',
                  'val uncompressed = coordinator.prepare(frozen)', 'assertEquals(0, connections)',
                  'val bound = checkNotNull(frozen.runtimeModel)', 'val archive = service.compress(',
-                 'val prepared = coordinator.prepare(frozen)', 'assertEquals(1, connections)')
+                 'val prepared = coordinator.prepare(afterCompression)', 'assertEquals(1, connections)')
         cursor = 0
         for token in order:
             position = body.find(token, cursor)
             self.assertGreaterEqual(position, cursor, token)
             cursor = position + len(token)
-        for token in ('HarnessContextSummarizer(bound, cancellation,', 'retainTail = false',
+        for token in ('val afterCompression = coordinator.freeze(owner, emptyList(), cancellation, usage.usagePort,',
+                      'fail("consumed preparation must reject replay")',
+                      'assertEquals("准备快照只能消费一次；不得自动重发", failure.message)',
+                      'HarnessContextSummarizer(bound, cancellation,', 'retainTail = false',
                       'replayProtocol = ProviderProtocol.RESPONSES', 'assertEquals(archive, prepared.archiveId)',
                       'assertNotNull(prepared.archiveId)', 'assertEquals(original, service.displayHistory(owner))',
                       'assertEquals("wire-summary", request.getString("model"))',

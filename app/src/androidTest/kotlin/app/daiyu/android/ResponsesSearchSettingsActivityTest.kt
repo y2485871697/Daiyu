@@ -5,7 +5,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
 
 class ResponsesSearchSettingsActivityTest : WiredActivityTestCase() {
-    internal override fun createFixture(): RunControlFixture = super.createFixture().also {
+    internal override fun createFixture(): RunControlFixture = RunControlFixture(instrumentation.targetContext,
+        initialSettings = app.daiyu.android.storage.ModelSettings(
+            "https://api.openai.com/v1", "gpt-4o-search-preview", "synthetic-key", false)).also {
         it.settings.modelCatalogSnapshot()
     }
 

@@ -42,7 +42,11 @@ class AssistantProfileCasDatabaseTest : InstrumentationTestCase() {
         stale { first.compareAndSet(saved, saved.copy(name = "must not revive")) }
         assertNull(first.read(original.id))
         assertEquals(listOf("other"), first.list().filter { first.read(it.id) != null }.map { it.id })
-        assertEquals(9, db.readableDatabase.rawQuery("PRAGMA table_info(assistants)", null).use { it.count })
+        assertEquals(listOf("id", "name", "prompt", "description", "avatar_file_name", "created_at",
+            "memory_enabled", "enabled_skill_ids", "position", "auto_memory_write_enabled"),
+            db.readableDatabase.rawQuery("PRAGMA table_info(assistants)", null).use { cursor ->
+                buildList { while (cursor.moveToNext()) add(cursor.getString(1)) }
+            })
         val restored = SqliteAssistantStore(database())
         assertNull(restored.read(original.id))
         assertEquals(listOf("other"), restored.list().map { it.id })

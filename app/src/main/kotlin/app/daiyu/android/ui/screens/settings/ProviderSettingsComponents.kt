@@ -14,6 +14,8 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -70,6 +72,8 @@ internal fun ProviderProtocolFields(draft: ModelSettingsDraftUi, enabled: Boolea
 
 }
 
+internal val RetainedProviderChoice = SemanticsPropertyKey<() -> Unit>("RetainedProviderChoice")
+
 @Composable
 internal fun ProviderChoiceRow(title: String, value: String, tag: String, enabled: Boolean,
     choices: List<String>, optionTags: List<String>, selectedIndex: Int, summary: String? = null, busy: Boolean = false, onSelect: (Int) -> Unit) {
@@ -104,12 +108,14 @@ internal fun ProviderChoiceRow(title: String, value: String, tag: String, enable
             modifier = Modifier.testTag("$tag-menu")) {
             val visit = menuVisit
             choices.forEachIndexed { index, choice ->
-                OptionSelectionItem(choice, selected = index == selectedIndex, enabled = enabled && !busy,
-                    modifier = Modifier.testTag(optionTags[index])) {
+                val select: () -> Unit = {
                     if (visit == menuVisit && expanded && currentEnabled && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                         onSelect(index)
                     }
                 }
+                OptionSelectionItem(choice, selected = index == selectedIndex, enabled = enabled && !busy,
+                    modifier = Modifier.testTag(optionTags[index]).semantics { this[RetainedProviderChoice] = select },
+                    onClick = select)
             }
         }
     }

@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(ExperimentalTestApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 class ProviderDirectoryResumeGeometryActivityTest : WiredActivityTestCase() {
-    private val summary = "支持 ChatGPT、DeepSeek、Kimi、GLM、Qwen 等"
+    private val summary = "新增 OpenAi"
     private fun row(tag: String) = ui.onNodeWithTag(tag, useUnmergedTree = true)
     private fun text(tag: String, value: String) = ui.onNode(
         hasText(value) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)

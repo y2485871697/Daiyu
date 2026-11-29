@@ -199,7 +199,13 @@ class ReasoningClosureTest : InstrumentationTestCase() {
                 assertEquals(result, restored)
                 val turns = ChatTurnMapper.map(listOf(restored)).filterIsInstance<ChatTurnUi.Assistant>()
                 assertTrue(turns.flatMap { it.reportedReasoning }.isNotEmpty())
-                assertTrue(turns.all { it.finalText.isEmpty() && it.workProcess == null })
+                assertTrue(turns.all { it.finalText.isEmpty() })
+                turns.forEach { turn ->
+                    val work = checkNotNull(turn.workProcess)
+                    assertEquals(turn.reportedReasoning, work.segments.mapNotNull { it.reasoning })
+                    assertEquals(turn.reportedReasoning.size, work.segments.size)
+                    assertTrue(work.segments.all { it.steps.isEmpty() })
+                }
                 try { session.next(emptyList()) {}; fail("failed/cancelled session reposted") } catch (_: Exception) {}
                 assertEquals(1, opened)
             } finally { db.close(); context.deleteDatabase("conversations.db") }

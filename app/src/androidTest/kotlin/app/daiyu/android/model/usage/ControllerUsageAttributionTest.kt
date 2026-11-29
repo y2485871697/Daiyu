@@ -15,6 +15,7 @@ import app.daiyu.android.model.catalog.CatalogCommitResult
 import app.daiyu.android.model.catalog.CatalogModelParameters
 import app.daiyu.android.model.catalog.SavedCatalogModel
 import app.daiyu.android.storage.*
+import app.daiyu.android.shizuku.ShizukuAuthorization
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -26,6 +27,7 @@ class ControllerUsageAttributionTest : InstrumentationTestCase() {
     private class Fixture(base: Context, val failChild: Boolean = false) {
         val id = UUID.randomUUID().toString()
         val app = FixtureApplication(testContext(base, "controller-usage-$id-"))
+        private val shizukuAuthorization = ShizukuAuthorization(app)
         val database = ConversationDatabase(app)
         val alias = "app.daiyu.android.test.usage.$id"
         val settings = ModelSettingsStore(app, alias)
@@ -72,7 +74,7 @@ class ControllerUsageAttributionTest : InstrumentationTestCase() {
                         }
                     }
                 }
-            }, providerBalanceHost = { app.balances })
+            }, providerBalanceHost = { app.balances }, shizukuAuthorizationOverride = shizukuAuthorization)
         }
         fun prepare() {
             conversation = database.create("default")
@@ -83,7 +85,7 @@ class ControllerUsageAttributionTest : InstrumentationTestCase() {
             check(preferences.update(owner) { it.copy(enabled = true, profiles = listOf(profile)) } is ConversationSubAgentPreferences.WriteResult.Saved)
         }
         fun close() {
-            controller.stop(); controller.close(); app.balances.close()
+            controller.stop(); controller.close(); shizukuAuthorization.close(); app.balances.close()
             app.getSharedPreferences("model-settings", 0).edit().clear().commit()
             app.getSharedPreferences("conversation-ui", 0).edit().clear().commit()
             app.getSharedPreferences("subagent_configuration", 0).edit().clear().commit()
@@ -99,7 +101,8 @@ class ControllerUsageAttributionTest : InstrumentationTestCase() {
     override fun tearDown() { try { fixtures.forEach { it.close() } } finally { super.tearDown() } }
 
     private fun send(f: Fixture) {
-        assertNotNull(f.controller.sendWithChildren(f.conversation, "parent task"))
+        val accepted = f.controller.sendWithChildren(f.conversation, "parent task")
+        assertNotNull(f.controller.problem, accepted)
         awaitControl("child and parent complete") { f.controller.active == null }
     }
     fun testControllerCollectsOwnAndChildRequestsAndReadDoesNotReopenModels() {

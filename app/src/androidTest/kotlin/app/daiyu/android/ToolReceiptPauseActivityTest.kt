@@ -457,7 +457,8 @@ class ToolReceiptPauseActivityTest : WiredActivityTestCase() {
             assertEquals(0, fixture.opens.get())
         }
         for ((index, label) in listOf("成功", "失败", "未执行").withIndex()) {
-            ui.onNodeWithTag("tool-step-header:receipt-$index").assert(SemanticsMatcher("exact final status is visible") {
+            ui.onNodeWithTag("tool-step-header:receipt-$index").performScrollTo()
+                .assert(SemanticsMatcher("exact final status is visible") {
                 it.config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription].startsWith("$label ·")
             })
         }
@@ -526,7 +527,6 @@ class ToolReceiptPauseActivityTest : WiredActivityTestCase() {
                     field("toolReceiptRead").get(activity)?.let { (it as Job).cancel() }
                     field("toolReceiptKey").set(activity, null)
                     field("toolReceiptSnapshot").set(activity, null)
-                    field("toolReceiptReadFailed").set(activity, false)
                     field("toolReceiptRead").set(activity, pending)
                     field("toolReceiptRequested").set(activity, currentKey())
                     field("toolReceiptRequest").set(activity, Any())
@@ -551,7 +551,6 @@ class ToolReceiptPauseActivityTest : WiredActivityTestCase() {
                     field("toolReceiptRead").set(activity, pending)
                     field("toolReceiptRequested").set(activity, currentKey())
                     field("toolReceiptRequest").set(activity, Any())
-                    field("toolReceiptReadFailed").set(activity, true)
                     call("publishChat")
                     assertEquals(List(3) { WorkStepState.UNKNOWN }, steps().take(3).map { it.state })
                     assertEquals(List(3) { ToolActivityUi.UNKNOWN }, steps().take(3).map { it.activity })
@@ -560,7 +559,6 @@ class ToolReceiptPauseActivityTest : WiredActivityTestCase() {
                     pending.cancel()
                     field("shown").set(activity, previous)
                     displayState.value = previousDisplay
-                    field("toolReceiptReadFailed").set(activity, false)
                     field("toolReceiptRead").set(activity, null)
                     field("toolReceiptRequested").set(activity, null)
                     field("toolReceiptRequest").set(activity, null)
@@ -568,7 +566,82 @@ class ToolReceiptPauseActivityTest : WiredActivityTestCase() {
                 }
             }
             awaitReceipts()
+            verifyFailedReceiptRead(useDisplay, status)
         }
+    }
+
+
+    private fun verifyFailedReceiptRead(useDisplay: Boolean, status: RunStatus) {
+        val receiptReader = activity.toolReceiptReader
+        val entered = java.util.concurrent.CountDownLatch(1)
+        lateinit var previous: List<Pair<Long, Message>>
+        lateinit var displayState: androidx.compose.runtime.MutableState<MessageDisplayWindow?>
+        var previousDisplay: MessageDisplayWindow? = null
+        mainThread {
+            @Suppress("UNCHECKED_CAST")
+            val rows = field("shown").get(activity) as List<Pair<Long, Message>>
+            previous = rows
+            @Suppress("UNCHECKED_CAST")
+            val state = field("displayWindow\$delegate").get(activity) as androidx.compose.runtime.MutableState<MessageDisplayWindow?>
+            displayState = state
+            previousDisplay = state.value
+            val normal = rows.map { (row, message) ->
+                row to if (message.id == historical.id) message.copy(status = status) else message }
+            field("shown").set(activity, normal)
+            state.value = if (useDisplay) MessageDisplayWindow(normal.map { (row, message) ->
+                row to MessageDisplayRow(message.id, message.conversationId, message.runId, message.role,
+                    message.blocks, message.status, message.error, message.createdAt, emptyList()) }) else null
+            field("toolReceiptRead").get(activity)?.let { (it as Job).cancel() }
+            field("toolReceiptRead").set(activity, null)
+            field("toolReceiptRequested").set(activity, null)
+            field("toolReceiptRequest").set(activity, null)
+            field("toolReceiptKey").set(activity, null)
+            field("toolReceiptSnapshot").set(activity, null)
+            activity.toolReceiptReader = { _, _ ->
+                entered.countDown()
+                throw java.io.IOException("receipt read unavailable")
+            }
+            call("publishChat")
+        }
+        try {
+            assertTrue("failed reader entered for display=$useDisplay status=$status", entered.await(8, TimeUnit.SECONDS))
+            awaitControl("failed exact-source read clears its request without accepting evidence") {
+                field("toolReceiptRead").get(activity) == null &&
+                    field("toolReceiptRequested").get(activity) == null &&
+                    field("toolReceiptRequest").get(activity) == null &&
+                    loadedKey()?.canDisplayFor(currentKey()) != true
+            }
+            mainThread {
+                assertEquals(List(3) { WorkStepState.UNKNOWN }, steps().take(3).map { it.state })
+                assertEquals(List(3) { ToolActivityUi.UNKNOWN }, steps().take(3).map { it.activity })
+                assertEquals(if (status == RunStatus.RUNNING) WorkStepState.PENDING else WorkStepState.UNKNOWN,
+                    steps().last().state)
+                assertEquals(0, fixture.opens.get())
+                activity.toolReceiptReader = receiptReader
+                call("publishChat")
+            }
+            awaitReceipts()
+            mainThread {
+                assertEquals(expected, steps().map { it.state })
+                assertEquals(listOf(ToolActivityUi.SUCCESS, ToolActivityUi.FAILED, ToolActivityUi.NOT_EXECUTED,
+                    ToolActivityUi.UNKNOWN), steps().map { it.activity })
+                assertEquals(0, fixture.opens.get())
+            }
+        } finally {
+            mainThread {
+                activity.toolReceiptReader = receiptReader
+                field("toolReceiptRead").get(activity)?.let { (it as Job).cancel() }
+                field("toolReceiptRead").set(activity, null)
+                field("toolReceiptRequested").set(activity, null)
+                field("toolReceiptRequest").set(activity, null)
+                field("toolReceiptKey").set(activity, null)
+                field("toolReceiptSnapshot").set(activity, null)
+                field("shown").set(activity, previous)
+                displayState.value = previousDisplay
+                call("publishChat")
+            }
+        }
+        awaitReceipts()
     }
 
 }

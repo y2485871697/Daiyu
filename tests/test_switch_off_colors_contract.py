@@ -68,7 +68,8 @@ class SwitchOffColorsContractTest(unittest.TestCase):
         self.assertNotIn('Switch(', text)
         fixture = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/SubAgentSettingsProfileSheetTest.kt').read_text()
         self.assertIn('formSwitch().assertDoesNotExist()', fixture)
-        self.assertIn('fun testSettingsEditUsesSharedSheetWithoutEnableSwitchAndOutsideDiscardsAllChanges()', fixture)
+        self.assertIn('fun testSettingsAddDraftOutsideDiscardsAllChangesIncludingInvalidParallel()', fixture)
+        self.assertIn('fun testSettingsAddAndDirectEditsPersistOnlyTheSelectedPresetInDarkTheme()', fixture)
 
     def test_default_material_controls_keep_callbacks_and_custom_palette_authority(self):
         text = (SRC / 'ui/haptics/material/HapticMaterialControls.kt').read_text()

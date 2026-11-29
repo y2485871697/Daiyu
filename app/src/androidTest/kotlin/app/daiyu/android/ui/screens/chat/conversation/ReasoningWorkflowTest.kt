@@ -244,8 +244,10 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                 }
             } } }
             ui.mainClock.advanceTimeBy(64)
-            val narrationMatcher = hasTestTag("message-content-text:1") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
-            val bodyMatcher = hasTestTag("message-content-text:0") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
+            val narrationMatcher = (hasTestTag("message-content-text:1") or hasAnyAncestor(hasTestTag("message-content-text:1"))) and
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
+            val bodyMatcher = (hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
             fun shown(matcher: SemanticsMatcher) = ui.onAllNodes(matcher, useUnmergedTree = true)
                 .fetchSemanticsNodes().flatMap { it.config[SemanticsProperties.Text] }.joinToString("") { it.text }
             mainThread { received = true }
@@ -396,7 +398,8 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                 assertDisclosure("work-process-header", expanded = true)
                 mainThread { done = true }
             }
-            val textMatcher = hasTestTag("message-content-text:0") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
+            val textMatcher = (hasTestTag("message-content-text:0") or
+                hasAnyAncestor(hasTestTag("message-content-text:0"))) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
             var firstVisible: String? = null
             val admissionFrames = ArrayDeque<String>()
             val admissionPaints = ArrayDeque<String>()
@@ -497,7 +500,8 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             assertEquals(0, advances.get())
             mainThread { source = source.copy(blocks = source.blocks + tool("t2")) }
             var first: String? = null
-            val matcher = hasTestTag("message-content-text:1") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
+            val matcher = (hasTestTag("message-content-text:1") or hasAnyAncestor(hasTestTag("message-content-text:1"))) and
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
                 val value = ui.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes()

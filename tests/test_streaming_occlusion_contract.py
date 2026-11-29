@@ -29,7 +29,9 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertNotIn("composerVisualTopInset", source)
         for token in ("clearance = { currentOcclusionPx + currentFollowClearancePx }",
                       "preserveTextClearance = turn.listKey == currentTailKey &&",
-                      "turn.status == RunStatus.RUNNING || revealedTurns[turn.listKey] != turn",
+                      "turn.status == RunStatus.RUNNING || releasedClearanceTurn != turn",
+                      "if (turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn)",
+                      "releasedClearanceTurn = turn",
                       "val typingPending: Boolean get() = typingOwners.isNotEmpty()",
                       "typingOwners[owner] = Unit", "pacedFollowing = true", "} else typingOwners.remove(owner)"):
             self.assertIn(token, source)

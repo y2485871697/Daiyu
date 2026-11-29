@@ -456,6 +456,9 @@ class ToolReceiptPauseActivityTest : WiredActivityTestCase() {
             assertEquals(WorkStepState.OK, steps().first().state)
             assertEquals(0, fixture.opens.get())
         }
+        val finalHeader = ui.onNodeWithTag("work-process-header")
+        if (finalHeader.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription] == "已折叠")
+            finalHeader.performClick()
         for ((index, label) in listOf("成功", "失败", "未执行").withIndex()) {
             ui.waitUntil(5_000) {
                 ui.onAllNodesWithTag("tool-step-header:receipt-$index")

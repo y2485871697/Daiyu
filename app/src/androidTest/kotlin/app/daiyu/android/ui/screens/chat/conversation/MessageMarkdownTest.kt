@@ -65,7 +65,10 @@ class MessageMarkdownTest : WiredActivityTestCase() {
     protected override val requiresWindowDraw: Boolean
         get() = name == "testLargeReceivedChunkPaintsAtMostOneWholeCharacterPerFrame" ||
             name == "testNativePaintReceiptDoesNotRepeatTextPlacement" || name == "testLinkedPrefixReceivesNativePaint" ||
-            name == "testBodyPaintReflectsEachReceivedSnapshot"
+            name == "testBodyPaintReflectsEachReceivedSnapshot" ||
+            name == "testEmptyProjectionDoesNotCountAsPreviouslyDisplayedBody" ||
+            name == "testNewMixedTextUsesTurnMountBaselineAndLiveRemountDoesNotReplay" ||
+            name == "testCompletedReadWaitsForCurrentReceivedTextPublicationWithCachedProjection"
     private val opened = CopyOnWriteArrayList<String>()
     private val uriHandler = object : UriHandler {
         override fun openUri(uri: String) { opened += uri }
@@ -417,10 +420,10 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         } }
         assertTrue(compositions.isNotEmpty())
         assertTrue(compositions.all { it?.sources == sources && it.parser === parser })
-        val firstBody = ui.onNode(hasTestTag("message-content-text:0") and hasText(first.replace("**", "")), useUnmergedTree = true)
+        val firstBody = ui.onNode((hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and hasText(first.replace("**", "")), useUnmergedTree = true)
         firstBody.assertIsDisplayed()
         assertTrue(annotation(firstBody).spanStyles.any { it.item.fontWeight == FontWeight.Bold })
-        ui.onNode(hasTestTag("message-content-text:1") and hasText("Second code segment."), useUnmergedTree = true).assertIsDisplayed()
+        ui.onNode((hasTestTag("message-content-text:1") or hasAnyAncestor(hasTestTag("message-content-text:1"))) and hasText("Second code segment."), useUnmergedTree = true).assertIsDisplayed()
         ui.onAllNodesWithTag("markdown-pending", useUnmergedTree = true).assertCountEquals(0)
         assertEquals(preparedCalls, calls.get())
     }
@@ -500,6 +503,7 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val ready = AtomicBoolean()
+        val settled = AtomicBoolean()
         val parser: (String) -> List<MarkdownBlock> = { text ->
             if (text == source) { entered.countDown(); release.await() }
             MarkdownParser.parse(text)
@@ -509,7 +513,7 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         try {
             show { CompositionLocalProvider(LocalMarkdownParser provides parser) {
                 Column(Modifier.testTag("empty-to-body")) {
-                    AssistantTurn(turn, ChatScreenActions(), onContentReady = { ready.set(it) })
+                    AssistantTurn(turn, ChatScreenActions(), onContentReady = { ready.set(it) }, onRevealSettled = { settled.set(it) })
                 }
             } }
             ui.waitUntil(5_000) { ready.get() }
@@ -521,6 +525,7 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             ui.onNodeWithContentDescription("复制回答", useUnmergedTree = true).assertDoesNotExist()
             release.countDown()
             body("empty-to-body", "First body.").assertIsDisplayed()
+            ui.waitUntil(5_000) { ready.get() && settled.get() }
             ui.onNodeWithContentDescription("复制回答", useUnmergedTree = true).assertIsDisplayed()
         } finally { release.countDown() }
     }
@@ -1032,6 +1037,7 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         repeat(maxFrames) {
             ui.mainClock.advanceTimeByFrame()
             ui.waitForIdle()
+            if (requiresWindowDraw) awaitNativeWindowDraw(activity.window.decorView)
             if (observed()) return
         }
         assertTrue("$description was not observed within $maxFrames frames", observed())
@@ -1730,19 +1736,19 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         ui.waitUntil(timeoutMillis = 5_000) { ui.onAllNodesWithContentDescription("消息图片 1").fetchSemanticsNodes().size == 1 }
         assertEquals(listOf(Triple(owner, reference, 1024)), requests.toList())
         awaitNodes(hasText("first"))
-        awaitNodes(hasTestTag("message-content-text:0") and hasText("before"))
-        awaitNodes(hasTestTag("message-content-text:0") and hasText("after"))
+        awaitNodes((hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and hasText("before"))
+        awaitNodes((hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and hasText("after"))
         val positions = listOf(
             ui.onNodeWithText("first", useUnmergedTree = true),
-            ui.onNode(hasTestTag("message-content-text:0") and hasText("before"), useUnmergedTree = true),
+            ui.onNode((hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and hasText("before"), useUnmergedTree = true),
             ui.onNodeWithTag("message-image:1", useUnmergedTree = true),
             ui.onNodeWithText("tool marker", useUnmergedTree = true),
-            ui.onNode(hasTestTag("message-content-text:0") and hasText("after"), useUnmergedTree = true),
+            ui.onNode((hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and hasText("after"), useUnmergedTree = true),
         ).map { it.fetchSemanticsNode().boundsInRoot.top }
         assertTrue(positions.zipWithNext().all { (a, b) -> a < b })
         mainThread { second = second.copy(content = blocks("**changed**")) }
-        awaitNodes(hasTestTag("message-content-text:0") and hasText("changed"))
-        ui.onNode(hasTestTag("message-content-text:0") and hasText("changed"), useUnmergedTree = true).assertTextEquals("changed")
+        awaitNodes((hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and hasText("changed"))
+        ui.onNode((hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and hasText("changed"), useUnmergedTree = true).assertTextEquals("changed")
         assertEquals("text updates must not restart the keyed image load", 1, requests.size)
         mainThread { second = second.copy(content = blocks("**changed**", image.copy(
             expectedOwner = MessageImageOwner("other-chat", "shared-message"),
@@ -2056,7 +2062,7 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         ui.mainClock.autoAdvance = false
         try {
             ui.runOnUiThread { turn = turn.copy(content = listOf(MessageContentUi.Text("new-part", source))) }
-            val matcher = hasTestTag("message-content-text:0") and hasText(plain)
+            val matcher = (hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and hasText(plain)
             advanceUntilObserved("complete received mixed chunk", maxFrames = plain.length * 4 + 12) {
                 ui.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().size == 1
             }
@@ -2091,7 +2097,8 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             }
             assertTrue(confirmed.none { turn.listKey in it })
             ui.onNodeWithContentDescription("复制回答", useUnmergedTree = true).assertExists()
-            ui.onNodeWithContentDescription("重新生成", useUnmergedTree = true).assertIsNotEnabled()
+            ui.onNode(hasClickAction() and hasAnyDescendant(hasContentDescription("重新生成")),
+                useUnmergedTree = true).assertIsNotEnabled()
             ui.runOnUiThread { turn = turn.copy(status = RunStatus.COMPLETED, isStreaming = false) }
             advanceUntilObserved("drawn terminal body and completed read") {
                 confirmed.any { turn.listKey in it } &&

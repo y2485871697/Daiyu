@@ -40,7 +40,7 @@ class ResponsesSearchSettingsActivityTest : WiredActivityTestCase() {
     }
 
     private fun changeSearchDraft(enabled: Boolean) {
-        val switch = hasTestTag("settings-switch:原生搜索") and
+        val switch = hasTestTag("settings-switch:搜索工具") and
             hasAnyAncestor(hasTestTag("catalog-model-editor"))
         val before = if (enabled) ToggleableState.Off else ToggleableState.On
         val after = if (enabled) ToggleableState.On else ToggleableState.Off
@@ -53,6 +53,9 @@ class ResponsesSearchSettingsActivityTest : WiredActivityTestCase() {
             ui.onAllNodes(expected).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
         }
         ui.onNode(switch).assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, after))
+        node("settings-switch:原生搜索").assertIsOn()
+        if (enabled) node("settings-switch:原生搜索").assertIsEnabled()
+        else node("settings-switch:原生搜索").assertIsNotEnabled()
     }
 
     private fun awaitModelSearchEditorClosed() {

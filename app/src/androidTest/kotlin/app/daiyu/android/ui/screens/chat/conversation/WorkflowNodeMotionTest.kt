@@ -46,6 +46,7 @@ private class WorkflowTestScale : MotionDurationScale {
 
 class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTestScale) : WiredActivityTestCase(scale) {
     constructor() : this(WorkflowTestScale())
+    override val requiresWindowDraw: Boolean = true
     private val first = WorkStepUi("motion-a", "first", "", WorkStepState.PENDING)
     private val second = WorkStepUi("motion-b", "second", "", WorkStepState.OK)
     private var rows by mutableStateOf(listOf(first))
@@ -73,6 +74,7 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
     private fun show(thought: Boolean = false, incoming: State<Float>? = null, baseline: Boolean = true) {
         val initial = if (thought) listOf(MessageContentUi.Reasoning(reasoning)) else content()
         val motions = WorkflowNodeMotions(if (baseline) initial else emptyList())
+        val visualScope = WorkflowVisualScope(baseline)
         mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
             density = LocalDensity.current
             background = conversationColors().surface.copy(alpha = 1f)
@@ -81,7 +83,8 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
             error = conversationColors().error
             Column(Modifier.safeDrawingPadding()) {
                 Box(Modifier.width(300.dp).background(background).testTag("motion-raster")) {
-                    CompositionLocalProvider(LocalWorkflowNodeMotions provides motions, LocalWorkflowNodeMotionEnabled provides motionEnabled) {
+                    CompositionLocalProvider(LocalWorkflowNodeMotions provides motions, LocalWorkflowNodeMotionEnabled provides motionEnabled,
+                        LocalWorkflowVisualScope provides visualScope) {
                         if (mounted) {
                             if (thought) WorkflowLineScope(incoming?.let { WorkflowLineMotion(incoming = WorkflowLinePart(it, 1, 2)) }, 0.dp) {
                                 ReasoningStepRow("motion", reasoning, allowLiveTiming = flowRunning,

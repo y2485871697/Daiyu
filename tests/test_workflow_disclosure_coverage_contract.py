@@ -146,7 +146,7 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         self.assertIn('val pixels = layoutHeight(expanded, settledExpanded)', extent)
         work = (CHAT / 'WorkProcessCard.kt').read_text()
         self.assertIn('detailExtent::pendingHeight', work)
-        self.assertIn('if (!anchorCorrectionPosted && !refreshGeometry) return', pre_draw)
+        self.assertIn('if (!anchorCorrectionPosted && !refreshGeometry && !safeBottomChanged) return', pre_draw)
         self.assertIn('correctAnchor(refreshGeometry = refreshGeometry)', pre_draw)
         anchor = motion.split('private fun correctAnchor(', 1)[1].split('private fun chooseDirection()', 1)[0]
         self.assertIn('if (refreshGeometry || settling || abs(anchorDelta()) > .5f', anchor)

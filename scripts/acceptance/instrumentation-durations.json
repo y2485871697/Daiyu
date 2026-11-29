@@ -199,6 +199,78 @@
       "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d",
       "job_log_sha256": "ebd264a1a3333517f75b476db7821f48d557eec6960c3a3fd4a734d4c969cab4",
       "successful_complete_classes": 110
+    },
+    {
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "37.2",
+      "job_id": 141370290194,
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee",
+      "job_log_sha256": "dbf1c8741784e84b42c3cf7d3fc7efcd5d8d407fe348b84ed126e44fa09e9192",
+      "successful_complete_classes": 10
+    },
+    {
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "37.2",
+      "job_id": 141370290195,
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee",
+      "job_log_sha256": "ff28faa9cc1ad0fb9f742d3d2f705adf03f7b55f50ad8c4dfdee0e6184deca77",
+      "successful_complete_classes": 11
+    },
+    {
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "26",
+      "job_id": 141370290210,
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee",
+      "job_log_sha256": "bd68bd9549a9e1177304231515a998b4d9d59f5ed5c0e3e469f27dcf6e8f01e8",
+      "successful_complete_classes": 11
+    },
+    {
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "26",
+      "job_id": 141370290230,
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee",
+      "job_log_sha256": "355179d4e60f4ed2db74020e2b011e93f894f5e5388d749b454efb1f3f95a2f2",
+      "successful_complete_classes": 12
+    },
+    {
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "37.2",
+      "job_id": 141370290232,
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee",
+      "job_log_sha256": "20f3de9638040f25273eccfd86dcfc3b82929b110f51ded31aff4d83c9cccd01",
+      "successful_complete_classes": 11
+    },
+    {
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "26",
+      "job_id": 141370290247,
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee",
+      "job_log_sha256": "b5f3609caf03e63d52c040a4212990bade3d100bb8af296b5d88a5102bdcac65",
+      "successful_complete_classes": 11
+    },
+    {
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "37.2",
+      "job_id": 141370290250,
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee",
+      "job_log_sha256": "1d88537c117acfe5d73b5f85f7cd6333251fe7c45f6cbce2dd6ed7a8866d6baa",
+      "successful_complete_classes": 8
+    },
+    {
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "26",
+      "job_id": 141370290285,
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee",
+      "job_log_sha256": "13fa3ea1b736a085c27438a0e0bc628325435b0bb794814412cdc4cf00ade76f",
+      "successful_complete_classes": 12
     }
   ],
   "classes": {
@@ -274,13 +346,13 @@
     },
     "app.daiyu.android.OtherPagePositionActivityTest": {
       "tests": 2,
-      "milliseconds": 47883,
+      "milliseconds": 40532,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/OtherPagePositionActivityTest.kt",
-      "source_sha256": "c3ebdf47ea1e4ccca835d6eff03272424b306e3248310f34e18b7730e819e69d",
-      "run_id": 46184355149,
+      "source_sha256": "43879582469d78742b9d7139b430792ed65d2d2eb4aff2f5917d9b75bba6a4e9",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "37.2",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.ProviderAuthenticationChoiceActivityTest": {
       "tests": 10,
@@ -303,14 +375,14 @@
       "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
     },
     "app.daiyu.android.ProviderSettingsLayoutActivityTest": {
-      "tests": 7,
-      "milliseconds": 108030,
+      "tests": 8,
+      "milliseconds": 125734,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/ProviderSettingsLayoutActivityTest.kt",
-      "source_sha256": "c94d8ecaca281ec8950addfd0383c53d5bd4f849ea803c13fcddc1c209af2032",
-      "run_id": 39717208828,
+      "source_sha256": "630a7d384b55c69e6476785e8d656ac12dce3703e6b3b86a2b48ddc00924c754",
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "26",
-      "build_sha": "5d7a60e443c596eeef0e03828f38bc2e23400510"
+      "api": "37.2",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.SearchHistoryDialogTest": {
       "tests": 14,
@@ -334,13 +406,13 @@
     },
     "app.daiyu.android.SessionGatewayMainSettingsTest": {
       "tests": 7,
-      "milliseconds": 112945,
+      "milliseconds": 111222,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/SessionGatewayMainSettingsTest.kt",
-      "source_sha256": "3d9ace82a422d49d0922c232a9f1b0b43eb44dbb786c3df9757157cfbe4206c8",
-      "run_id": 39717208828,
+      "source_sha256": "fc5992be5811dc9dd483f1c735fdbea0ca4bffb7dcbbc2e86b1cafcbb358d7dd",
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "26",
-      "build_sha": "5d7a60e443c596eeef0e03828f38bc2e23400510"
+      "api": "37.2",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.SessionGatewaySettingsScreenTest": {
       "tests": 2,
@@ -464,43 +536,43 @@
     },
     "app.daiyu.android.TextSendActivityTest": {
       "tests": 16,
-      "milliseconds": 286004,
+      "milliseconds": 281869,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/TextSendActivityTest.kt",
-      "source_sha256": "cf06f042121266eea6dd413803fb8cffd1de461033fc10e308ed949bc0111942",
-      "run_id": 46184355149,
+      "source_sha256": "e099bd11508fb6ef47f0155db49886888ffd1d18c63e3fb3d453f864e5fcbdf6",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "37.2",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.TextSendTicketTest": {
       "tests": 2,
-      "milliseconds": 1781,
+      "milliseconds": 1826,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/TextSendTicketTest.kt",
-      "source_sha256": "8d262fd25ef7b7755d2f462ef8fe985a9a38487c7da70d0dbc03bfcef8847fbf",
-      "run_id": 46184355149,
+      "source_sha256": "4ea7770368d3e128f3e897478898a3e13deb9d01163617544a396fcdd5737bad",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "26",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.TitleModelSettingsActivityTest": {
-      "tests": 2,
-      "milliseconds": 27447,
+      "tests": 4,
+      "milliseconds": 53947,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/TitleModelSettingsActivityTest.kt",
-      "source_sha256": "a49256c3dc6337068381ba0c1e6fcd84eb89f4b99ab5f834efc17565d36fa44c",
-      "run_id": 39669754489,
+      "source_sha256": "462127393347a7b0e2c291440b6d5f72c86ae134d29deabf2d33df2c24411e5a",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.UsageCompactPresentationTest": {
-      "tests": 4,
-      "milliseconds": 50735,
+      "tests": 6,
+      "milliseconds": 72701,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/UsageCompactPresentationTest.kt",
-      "source_sha256": "b66dad79941be996fbe8802c8f8e9ed725ad4550da350df037072d53f792162a",
-      "run_id": 39669754489,
+      "source_sha256": "e5a1e412722d8648416db46d1978d738f3cc14471166badd2884fac171b9bd5a",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.VideoChatHostAndroidTest": {
       "tests": 5,
@@ -584,13 +656,13 @@
     },
     "app.daiyu.android.assistants.AssistantProfileCasDatabaseTest": {
       "tests": 2,
-      "milliseconds": 425,
+      "milliseconds": 365,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/assistants/AssistantProfileCasDatabaseTest.kt",
-      "source_sha256": "752ca7d588590641c39a029451afb2bcb8f4642a5ac1a37d11aba592636ca086",
-      "run_id": 39669754489,
+      "source_sha256": "cb283c8a4193eb9f4010b0a30e89a348e9d8344d5dcc799681e4e20d39883741",
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.backup.ExtendedNeutralBackupTest": {
       "tests": 11,
@@ -704,13 +776,13 @@
     },
     "app.daiyu.android.browser.BrowserDownloadLedgerAndroidTest": {
       "tests": 2,
-      "milliseconds": 549,
+      "milliseconds": 532,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/browser/BrowserDownloadLedgerAndroidTest.kt",
-      "source_sha256": "c665ac83512d2e40b77b54f05a64f991fb3eb3fc0b3f4d9cbeba170c7a2eac9a",
-      "run_id": 39669754489,
+      "source_sha256": "df7015b763dba10eae0f62388131e29918f3a1eff5595cfcd2d9fdb9384fc92b",
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.browser.BrowserProductionCompositionTest": {
       "tests": 17,
@@ -733,14 +805,14 @@
       "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
     },
     "app.daiyu.android.browser.CatalogBrowserBindingAndroidTest": {
-      "tests": 4,
-      "milliseconds": 1189,
+      "tests": 5,
+      "milliseconds": 1446,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/browser/CatalogBrowserBindingAndroidTest.kt",
-      "source_sha256": "b03f52fa4f0d25f4c32e62eac73e7bc99545754bc88cc168635249ae50c7eb4d",
-      "run_id": 39785694516,
+      "source_sha256": "fb3e30bed6daf2b66ded7604a7322436fd2a002c37b22667419ecb4300e85a59",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "26",
-      "build_sha": "00251213c3a9c78d38c2008e10b8bfbcb7e5d9c2"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.context.CompressionSettingsStoreTest": {
       "tests": 5,
@@ -843,24 +915,24 @@
       "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
     },
     "app.daiyu.android.context.ProductionCompressionSettingsTest": {
-      "tests": 7,
-      "milliseconds": 1216,
+      "tests": 8,
+      "milliseconds": 1440,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/context/ProductionCompressionSettingsTest.kt",
-      "source_sha256": "a0f700b7bd8aff377e21966353e3d07fea3cf67f087889e1e9997e39c0a5fb76",
-      "run_id": 39669754489,
+      "source_sha256": "5367d7b980e80f14c80e2e881d55a4414ea2150948b3438e25503237747d0353",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.context.ProductionContextPreparationTest": {
       "tests": 5,
-      "milliseconds": 1221,
+      "milliseconds": 984,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/context/ProductionContextPreparationTest.kt",
-      "source_sha256": "8eecde50829957930ef17b0265eb9c67fc75b075ff079c97a44f3678a9198d4f",
-      "run_id": 39669754489,
+      "source_sha256": "27abf2b21d441203bd84b4ffd844cc290d41f3af27a859deb6067a871e58ec63",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.context.RecordedUsageConsumptionDatabaseTest": {
       "tests": 3,
@@ -884,13 +956,13 @@
     },
     "app.daiyu.android.context.SummaryProfilePreparationTest": {
       "tests": 2,
-      "milliseconds": 484,
+      "milliseconds": 1229,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/context/SummaryProfilePreparationTest.kt",
-      "source_sha256": "621367321db8006dd3b925a5a1562800e234e29a32ab7bb338f81a1629c7d7e0",
-      "run_id": 39669754489,
+      "source_sha256": "c1c939bb2e482f46a69230ced14c0b5eb9081ed76f58d10216bf2726a0411c2f",
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.context.SummaryProfileStoreTest": {
       "tests": 13,
@@ -914,13 +986,13 @@
     },
     "app.daiyu.android.context.TokenTailCompressionTest": {
       "tests": 5,
-      "milliseconds": 2710,
+      "milliseconds": 999,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/context/TokenTailCompressionTest.kt",
-      "source_sha256": "ca412a123d1685261064d0f184aa71a3fb7ced5bfaf7da18aa5d588e0ed33add",
-      "run_id": 46184355149,
+      "source_sha256": "c24d88c3ad54163138c39e5509271d16981d553978c1d031b80c5578bb7f33e3",
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "37.2",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.gui.GuiCaptureDisposalProductionTest": {
       "tests": 1,
@@ -944,13 +1016,13 @@
     },
     "app.daiyu.android.haptics.ControllerHapticsStopTest": {
       "tests": 3,
-      "milliseconds": 4818,
+      "milliseconds": 4678,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/haptics/ControllerHapticsStopTest.kt",
-      "source_sha256": "8c1bd227b469ab35df61adb0073ba3154943266e69a9474d2d6274a01d0d9712",
-      "run_id": 46184355149,
+      "source_sha256": "e3b0a4f0f11826318deb4cc2f8e76abc6ecf59215dc9b1233b16f30950665216",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "26",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.haptics.HapticSettingsStoreTest": {
       "tests": 3,
@@ -1006,11 +1078,11 @@
       "tests": 6,
       "milliseconds": 1206,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/integration/tools/AndroidToolIntegrationTest.kt",
-      "source_sha256": "abda6f8516eebb534f7f9418218f9776cbb6c7d2730b26acc118fe5d5c808d90",
-      "run_id": 39669754489,
+      "source_sha256": "f52fa4594db90ffb0189e17e435cfc65ec1a7a6fa92580c3fb99a636aedf3691",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.integration.tools.RunGenerationToolsDeviceTest": {
       "tests": 6,
@@ -1174,13 +1246,13 @@
     },
     "app.daiyu.android.model.usage.ControllerUsageAttributionTest": {
       "tests": 2,
-      "milliseconds": 708,
+      "milliseconds": 3636,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/model/usage/ControllerUsageAttributionTest.kt",
-      "source_sha256": "9d17a814362e3ebd4720c00824a7f1583c55d55eaf42af1ebdcf34d7b09e67ab",
-      "run_id": 39669754489,
+      "source_sha256": "b818a311040ba3fe4c09f9e90d2996a7cd3396c77ab0a7ec245c2c9cec7bacef",
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.model.usage.P21RequestCoverageDatabaseTest": {
       "tests": 7,
@@ -1483,14 +1555,14 @@
       "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
     },
     "app.daiyu.android.storage.ChildCommandSchemaMigrationTest": {
-      "tests": 4,
-      "milliseconds": 790,
+      "tests": 5,
+      "milliseconds": 1177,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/storage/ChildCommandSchemaMigrationTest.kt",
-      "source_sha256": "6f65c2fddce62a019aa2babecaa01b7da0394e4bbb28732702d5a7e1c53fd9e0",
-      "run_id": 39669754489,
+      "source_sha256": "785dd1c2dac3fa181fc3ed31b5052b64af27bd5bd4c1c8bebfbe2289f28d2325",
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.storage.ConversationCompletionMarkersTest": {
       "tests": 5,
@@ -1534,13 +1606,13 @@
     },
     "app.daiyu.android.storage.GenerationSchemaMigrationTest": {
       "tests": 11,
-      "milliseconds": 5640,
+      "milliseconds": 14115,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/storage/GenerationSchemaMigrationTest.kt",
-      "source_sha256": "611b9514cf8b6e514d985ab1522d04bb0384ee8f4571457491a6963bda7d14fb",
-      "run_id": 39669754489,
+      "source_sha256": "7197243a7fa2ee2edc6b587dcbac50111f3e626bc3388f2059376d19c6ee98b6",
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.storage.MessageImageDatabaseTest": {
       "tests": 5,
@@ -1623,14 +1695,14 @@
       "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
     },
     "app.daiyu.android.storage.SQLiteChildTaskStoreTest": {
-      "tests": 14,
-      "milliseconds": 3933,
+      "tests": 23,
+      "milliseconds": 5266,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/storage/SQLiteChildTaskStoreTest.kt",
-      "source_sha256": "1923ebe1d7f49915d20080b0761efd1dd5a19ae33348f10f8294aa9c229f9a40",
-      "run_id": 39669754489,
+      "source_sha256": "d0aa7721ce47b9407a4c604bd2867de1be769c3ae825a0f694ae2f390cfaa4af",
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.storage.SQLiteGenerationAttemptStoreTest": {
       "tests": 9,
@@ -1654,13 +1726,13 @@
     },
     "app.daiyu.android.storage.SQLiteRuntimeStoreDatabaseTest": {
       "tests": 13,
-      "milliseconds": 7422,
+      "milliseconds": 7555,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/storage/SQLiteRuntimeStoreDatabaseTest.kt",
-      "source_sha256": "fbdf6fe8ba26e148d19458718a4c5b1ec7b8191b7430e83a3e7c8b98846c5d48",
-      "run_id": 39669754489,
+      "source_sha256": "f898126d34b5fb634c23bd01ff57410bd31cca2b4320b71a3ff3831accc4469c",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.storage.SQLiteSupplementAdmissionDatabaseTest": {
       "tests": 7,
@@ -1823,14 +1895,14 @@
       "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
     },
     "app.daiyu.android.ui.ShizukuApprovalHostTest": {
-      "tests": 3,
-      "milliseconds": 37410,
+      "tests": 6,
+      "milliseconds": 76192,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/ui/ShizukuApprovalHostTest.kt",
-      "source_sha256": "9983c5447d1f5e0d6992e73667141c0855eaa1a6ca1f1acbdc4725ca5ca7b4e5",
-      "run_id": 39669754489,
+      "source_sha256": "ae702b3a629b848c730652299fcaae1681d833e151b7c59ce7d38dd947642972",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.ui.TerminalApprovalHostTest": {
       "tests": 4,
@@ -1893,14 +1965,14 @@
       "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
     },
     "app.daiyu.android.ui.screens.chat.conversation.ChatMessageSpacingTest": {
-      "tests": 4,
-      "milliseconds": 54153,
+      "tests": 11,
+      "milliseconds": 185438,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageSpacingTest.kt",
-      "source_sha256": "41a50bbf9a32515a8c85bcbe01081b70d3f366004c4e832fddae0bcf322d924c",
-      "run_id": 39669754489,
+      "source_sha256": "4321fc7792e4630689eb29810d8f1aa9894699eb1b2a4bf9b71b90ae83217adc",
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "37.2",
-      "build_sha": "3a8c64e549200036bebe62ec6954c09bd279c0d5"
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.ui.screens.chat.conversation.ChatModelPickerLayoutTest": {
       "tests": 11,
@@ -2024,13 +2096,13 @@
     },
     "app.daiyu.android.ui.screens.settings.ProviderInlineEditorsTest": {
       "tests": 3,
-      "milliseconds": 43059,
+      "milliseconds": 40424,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/ui/screens/settings/ProviderInlineEditorsTest.kt",
       "source_sha256": "842268e065d0e9fde828236b8a8e306bd2fd5f91fff7b3a415a38a66a127e269",
-      "run_id": 46184355149,
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "37.2",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.ui.screens.settings.ProviderInlineFieldsLayoutTest": {
       "tests": 6,
@@ -2043,14 +2115,14 @@
       "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
     },
     "app.daiyu.android.ui.screens.settings.ProviderModelSelectionDialogTest": {
-      "tests": 6,
-      "milliseconds": 79858,
+      "tests": 8,
+      "milliseconds": 104129,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/ui/screens/settings/ProviderModelSelectionDialogTest.kt",
-      "source_sha256": "7132c6224837f30d2bbdb5acaa704ac1c993b0e8c0adb1f42fee9973238ee6d1",
-      "run_id": 39717208828,
+      "source_sha256": "e176215785440242e91d2d79f04387874cad830ae2bc022443451ed50f149e44",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "37.2",
-      "build_sha": "5d7a60e443c596eeef0e03828f38bc2e23400510"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.ui.screens.settings.ProviderSettingsThemeTest": {
       "tests": 1,
@@ -2514,13 +2586,13 @@
     },
     "app.daiyu.android.GuiSettingsActivityTest": {
       "tests": 5,
-      "milliseconds": 56128,
+      "milliseconds": 70950,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/GuiSettingsActivityTest.kt",
       "source_sha256": "1cb8ac8bff62f203116c99c2e9f33e6160a7889108b7aa2041accbb805bdabe1",
-      "run_id": 46184355149,
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "26",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.ImageHostDraftStoreTest": {
       "tests": 1,
@@ -2574,13 +2646,13 @@
     },
     "app.daiyu.android.MessageActionsActivityTest": {
       "tests": 15,
-      "milliseconds": 184470,
+      "milliseconds": 218190,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/MessageActionsActivityTest.kt",
-      "source_sha256": "448c2948fc4fef91da1b7d2e78db8331066c83a8c77cf3a03ac168f9154b301b",
-      "run_id": 46184355149,
+      "source_sha256": "c43fb9ad21b5cfa180e376140852b5a8276bb934584ec74b28af4e3542b9ebda",
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "26",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "api": "37.2",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.OfflineSpeechNativePackagingTest": {
       "tests": 2,
@@ -3404,13 +3476,13 @@
     },
     "app.daiyu.android.RequestBodyFieldsActivityTest": {
       "tests": 3,
-      "milliseconds": 57666,
+      "milliseconds": 56581,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/RequestBodyFieldsActivityTest.kt",
-      "source_sha256": "efd7cde5c6b8bfda7772439290a07c0ff1ae96c697bf18df3397559d0babc9a2",
-      "run_id": 46184355149,
+      "source_sha256": "df7f6af0fcc8179e6fb9cd0ce39d8e47156060f96e037f7f0eb59b558302732d",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "37.2",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.SheetSelectionExitActivityTest": {
       "tests": 2,
@@ -4084,13 +4156,13 @@
     },
     "app.daiyu.android.VoiceToneSelectionActivityTest": {
       "tests": 1,
-      "milliseconds": 35525,
+      "milliseconds": 33918,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/VoiceToneSelectionActivityTest.kt",
-      "source_sha256": "e43afd277da6201f40bbf5cc1e768d84e524eaa78976a93803e90bd7b8253a61",
-      "run_id": 46184355149,
+      "source_sha256": "9f6bfdaa4d091146d725eb2d8cddff0bd90f83684a0799f1696e218c7539fa64",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "37.2",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.attachments.OpenedFileReceiverTest": {
       "tests": 6,
@@ -4294,43 +4366,43 @@
     },
     "app.daiyu.android.RootExitConfirmationActivityTest": {
       "tests": 4,
-      "milliseconds": 53433,
+      "milliseconds": 51165,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/RootExitConfirmationActivityTest.kt",
-      "source_sha256": "0a1df787b573b6313fc2d742dc8650045d1d92114db5cf52234388a1e04f89da",
-      "run_id": 46184355149,
+      "source_sha256": "2834c5060e2fe8c5ca4a88a63fe384f572bbc3699fd76348e754bf20ced79dcb",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "37.2",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.SidebarShortcutNavigationTest": {
       "tests": 5,
-      "milliseconds": 84205,
+      "milliseconds": 108322,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/SidebarShortcutNavigationTest.kt",
-      "source_sha256": "deb2c2a410c5fb3b802b8cfc73cc7016c1081f2f11eef9aa0485244328bc56af",
-      "run_id": 46184355149,
+      "source_sha256": "964a02aeceb531f845563dabee7615bfa4c14fbbd46c215f73a708d552f7b74c",
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "37.2",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.SubAgentCollaborationLayoutTest": {
       "tests": 9,
-      "milliseconds": 165983,
+      "milliseconds": 162584,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/SubAgentCollaborationLayoutTest.kt",
-      "source_sha256": "4582a11db57b6fa27e57dba13f752795635492ef1eedc5b9dce23ed9d64d37a9",
-      "run_id": 46184355149,
+      "source_sha256": "f73db5d437971310d3392b6540dd089effbd6a09a9f2cc2b81ef24566a24f1ab",
+      "run_id": 46269877810,
       "attempt": 1,
       "api": "37.2",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.AssistantNavigationActivityTest": {
       "tests": 6,
-      "milliseconds": 133838,
+      "milliseconds": 198010,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/AssistantNavigationActivityTest.kt",
       "source_sha256": "5fa3bb86b2daeeebac68e7a4425f4fe744125453781a66e0e559983ad025705c",
-      "run_id": 46184355149,
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "37.2",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.ActivityTest": {
       "tests": 8,
@@ -5004,23 +5076,23 @@
     },
     "app.daiyu.android.ControllerVideoProductionEntryTest": {
       "tests": 9,
-      "milliseconds": 107928,
+      "milliseconds": 126471,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/ControllerVideoProductionEntryTest.kt",
-      "source_sha256": "e3d9c966b1c6d056fee2f361ef66c4f5d8724b58b9742a07b2749eefecafb278",
-      "run_id": 46184355149,
+      "source_sha256": "e2929c96e607a71931cd78dc6e6cdec8425a0e962a90eb0197eae9a1afd81961",
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "26",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "api": "37.2",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.MessageConfirmationActivityTest": {
       "tests": 4,
-      "milliseconds": 52130,
+      "milliseconds": 60423,
       "source_path": "app/src/androidTest/kotlin/app/daiyu/android/MessageConfirmationActivityTest.kt",
       "source_sha256": "12f49d660a6a4adbfc34a361df1f3797996b52ef3c7ae39af5a797a255604334",
-      "run_id": 46184355149,
+      "run_id": 46269877810,
       "attempt": 1,
-      "api": "26",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+      "api": "37.2",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     },
     "app.daiyu.android.ProviderDirectorySelectionActivityTest": {
       "tests": 7,
@@ -5051,6 +5123,116 @@
       "attempt": 1,
       "api": "26",
       "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
+    },
+    "app.daiyu.android.SettingsDiagnosticsActivityTest": {
+      "tests": 5,
+      "milliseconds": 83380,
+      "source_path": "app/src/androidTest/kotlin/app/daiyu/android/SettingsDiagnosticsActivityTest.kt",
+      "source_sha256": "b35ba9489454b2bce6d685fa74a634c3e2ce9f9e1685ea20a93793b8b3493c3d",
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "37.2",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
+    },
+    "app.daiyu.android.storage.ConversationDateGroupingTest": {
+      "tests": 15,
+      "milliseconds": 202726,
+      "source_path": "app/src/androidTest/kotlin/app/daiyu/android/storage/ConversationDateGroupingTest.kt",
+      "source_sha256": "539d15bbfd8254a5fa6ad5ff1854b738980dafd5ab7221459f1d3237a62bee25",
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "37.2",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
+    },
+    "app.daiyu.android.timeline.ChatTimelineDatabaseTest": {
+      "tests": 9,
+      "milliseconds": 6126,
+      "source_path": "app/src/androidTest/kotlin/app/daiyu/android/timeline/ChatTimelineDatabaseTest.kt",
+      "source_sha256": "589a4380b606bf69c3cbe393881521b43db42aa09c2fd3cc4c8185f652144dab",
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
+    },
+    "app.daiyu.android.ReasoningClosureTest": {
+      "tests": 6,
+      "milliseconds": 1260,
+      "source_path": "app/src/androidTest/kotlin/app/daiyu/android/ReasoningClosureTest.kt",
+      "source_sha256": "3dfde8b93c2ef6e6c810c975a91d3e551a43e45cc3113d12031050b4f332ad06",
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
+    },
+    "app.daiyu.android.ProviderDirectoryResumeGeometryActivityTest": {
+      "tests": 4,
+      "milliseconds": 58166,
+      "source_path": "app/src/androidTest/kotlin/app/daiyu/android/ProviderDirectoryResumeGeometryActivityTest.kt",
+      "source_sha256": "aec01d9806f15a2c71f12aacb959893d76f875ae260a951d3163d0210a5adf89",
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "37.2",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
+    },
+    "app.daiyu.android.SettingsProductActivityTest": {
+      "tests": 2,
+      "milliseconds": 37670,
+      "source_path": "app/src/androidTest/kotlin/app/daiyu/android/SettingsProductActivityTest.kt",
+      "source_sha256": "8dbfdaeacb10187f446a5c1bac4d3b389306fed67804ffecc18c24a70db24aef",
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "37.2",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
+    },
+    "app.daiyu.android.ShizukuMainActivityTest": {
+      "tests": 8,
+      "milliseconds": 119462,
+      "source_path": "app/src/androidTest/kotlin/app/daiyu/android/ShizukuMainActivityTest.kt",
+      "source_sha256": "c5f5e03090bea8b1052bed11dcca7da8d0c9631853cb7a0e4048cbd0c9a673a0",
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "37.2",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
+    },
+    "app.daiyu.android.ui.screens.chat.conversation.ChatComposerActionMotionTest": {
+      "tests": 14,
+      "milliseconds": 166164,
+      "source_path": "app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatComposerActionMotionTest.kt",
+      "source_sha256": "a2bb6bd6e34fdc65b6423445e9c1ba4a0ccb636a1ff1599348f901901491e7c9",
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
+    },
+    "app.daiyu.android.execution.UserExecutionServiceTest": {
+      "tests": 4,
+      "milliseconds": 1989,
+      "source_path": "app/src/androidTest/kotlin/app/daiyu/android/execution/UserExecutionServiceTest.kt",
+      "source_sha256": "c0f3b0b6e40d615e071bae179b13a9d4644e816641b37c43ddc8249e4e8917b0",
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
+    },
+    "app.daiyu.android.ui.screens.chat.conversation.ChatResumeScrollProfileTest": {
+      "tests": 1,
+      "milliseconds": 17818,
+      "source_path": "app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatResumeScrollProfileTest.kt",
+      "source_sha256": "177d289af487ec856b4ad27f53e89acfe6bae2ee15c047bdd6e663b1e5690efb",
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "37.2",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
+    },
+    "app.daiyu.android.VoiceCallFloatingWindowTest": {
+      "tests": 24,
+      "milliseconds": 65570,
+      "source_path": "app/src/androidTest/kotlin/app/daiyu/android/VoiceCallFloatingWindowTest.kt",
+      "source_sha256": "5742feb71f53599b70f2f3c6fcb20a62084d1c5cc209c24152a77318935e8a8a",
+      "run_id": 46269877810,
+      "attempt": 1,
+      "api": "26",
+      "build_sha": "cfbbe9095ba28836cae9a88a5da93bb8fd2577ee"
     }
   }
 }

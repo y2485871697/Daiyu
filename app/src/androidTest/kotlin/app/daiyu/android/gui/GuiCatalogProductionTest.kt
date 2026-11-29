@@ -96,16 +96,21 @@ class GuiCatalogProductionTest : InstrumentationTestCase() {
                 catalog.definitions
                 val calls = listOf(ToolInvocation(ToolCallId("original"),
                     if (affected) "screen" else "audit", if (affected) """{"operation":"observe"}""" else "{}"))
-                val receipts = if (start) (catalog.start(message, calls) { false } as ReceiptBatchStart.Completed).receipts
+                fun dispatch() = if (start) (catalog.start(message, calls) { false } as ReceiptBatchStart.Completed).receipts
                     else catalog.execute(message, calls) { false }
-                assertEquals(DispatchOutcome.Unknown("receipt_persistence_failed"), receipts.single().outcome)
+                val receipts = dispatch()
                 if (affected) {
+                    assertEquals(DispatchOutcome.NotExecuted("SERVICE_DISCONNECTED_NOT_EXECUTED"), receipts.single().outcome)
+                    assertNull(gui.admission(token, task))
+                    assertEquals(LedgerState.UNKNOWN, memory.transaction { it.single().state })
+                    assertEquals(DispatchOutcome.Unknown("unknown_effect_protected"), dispatch().single().outcome)
                     assertEquals("GUI_PREVIOUS_OPERATION_UNCONFIRMED", gui.admission(token, task)?.code)
                     assertEquals("GUI_PREVIOUS_OPERATION_UNCONFIRMED", (gui.observe { false } as GuiResult.Rejected).code)
                     assertEquals("GUI_PREVIOUS_OPERATION_UNCONFIRMED", (gui.screenshot("approved") { false } as GuiResult.Rejected).code)
                     assertEquals("GUI_PREVIOUS_OPERATION_UNCONFIRMED", (gui.action(GuiAction("approved", GuiOperation.HOME)) { false } as GuiResult.Rejected).code)
                     assertEquals(0, executions.get())
                 } else {
+                    assertEquals(DispatchOutcome.Unknown("receipt_persistence_failed"), receipts.single().outcome)
                     assertNull(gui.admission(token, task))
                     assertEquals(1, executions.get())
                     assertTrue(catalog.execute(message, calls) { false }.single().outcome is DispatchOutcome.Unknown)

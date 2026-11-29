@@ -8,6 +8,33 @@ MAIN = ROOT / 'app/src/main/kotlin/app/daiyu/android'
 
 
 class CandidateCurrentFixtureContractTests(unittest.TestCase):
+    def test_terminal_clearance_release_survives_its_own_layout_disposal(self):
+        source = (MAIN / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        viewport = source.split('if (turn is ChatTurnUi.Assistant && viewportState != null)', 1)[1].split('else turnContent()', 1)[0]
+        self.assertIn('remember(viewportState) { mutableStateOf<ChatTurnUi.Assistant?>(null) }', viewport)
+        self.assertIn('turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn', viewport)
+        self.assertIn('releasedClearanceTurn = turn', viewport)
+        self.assertIn('turn.status == RunStatus.RUNNING || releasedClearanceTurn != turn', viewport)
+        preserve = viewport.split('preserveTextClearance =', 1)[1].split('documentFollow =', 1)[0]
+        self.assertNotIn('revealedTurns[', preserve)
+
+    def test_first_node_grows_but_an_arrived_connector_releases_the_full_row(self):
+        source = (MAIN / 'ui/screens/chat/conversation/WorkflowTimelineLayout.kt').read_text()
+        self.assertIn('line?.incoming != null && entrance?.arrived == true', source)
+        self.assertIn('(entrance?.progress?.value ?: 0f).coerceIn(0f, 1f)', source)
+        device = (DEVICE / 'ui/screens/chat/conversation/WorkflowNodeMotionTest.kt').read_text()
+        self.assertIn('val visualScope = WorkflowVisualScope(baseline)', device)
+        self.assertIn('LocalWorkflowVisualScope provides visualScope', device)
+        self.assertIn('displayed.length < reasoning.text.length && reasoning.text.startsWith(displayed)', device)
+
+    def test_physical_editor_inset_can_correct_a_still_animating_disclosure(self):
+        source = (MAIN / 'ui/screens/chat/conversation/WorkflowDisclosureMotion.kt').read_text()
+        self.assertIn('anchoredSafeBottom = viewport.bounds()?.bottom', source)
+        self.assertIn('!refreshGeometry && !safeBottomChanged', source)
+        self.assertIn('!animationIdle', source)
+        self.assertIn('!(anchorRequester ?: this).animationIdle && safe.bottom == anchoredSafeBottom', source)
+        self.assertIn('workflowDisclosureCardClearance(turnClearance, cardBottom, safe.bottom)', source)
+
     def test_native_search_fixture_has_a_supported_model_before_controller_creation(self):
         fixture = (DEVICE / 'RunControlFixture.kt').read_text()
         self.assertLess(fixture.index('settings.save(initialSettings)'), fixture.index('controller=ChatController('))
@@ -70,8 +97,10 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
 
     def test_skill_removal_targets_the_shared_native_delete_confirmation(self):
         source = (DEVICE / 'SkillInstallScreenTest.kt').read_text()
-        self.assertNotIn('"skills-confirm-remove"', source)
-        self.assertIn('ready("dialog-confirm")', source)
+        self.assertIn('ready("skills-confirm-remove")', source)
+        self.assertNotIn('"dialog-confirm"', source)
+        production = (MAIN / 'ui/screens/settings/SkillManagementScreen.kt').read_text()
+        self.assertIn('confirmModifier = Modifier.testTag("skills-confirm-remove")', production)
         self.assertIn('config[RetainedSkillRemovalCancel]', source)
         self.assertIn('mainThread { oldCancel() }', source)
         self.assertIn('assertTrue(skills.user.list().isEmpty())', source)

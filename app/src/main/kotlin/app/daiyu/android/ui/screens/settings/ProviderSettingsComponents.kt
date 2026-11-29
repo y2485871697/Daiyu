@@ -74,6 +74,7 @@ internal fun ProviderProtocolFields(draft: ModelSettingsDraftUi, enabled: Boolea
 internal fun ProviderChoiceRow(title: String, value: String, tag: String, enabled: Boolean,
     choices: List<String>, optionTags: List<String>, selectedIndex: Int, summary: String? = null, busy: Boolean = false, onSelect: (Int) -> Unit) {
     var expanded by remember(tag) { mutableStateOf(false) }
+    var menuVisit by remember(tag) { mutableStateOf(0L) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val colors = MiuixTheme.colorScheme
     val currentEnabled by rememberUpdatedState(enabled && !busy)
@@ -86,7 +87,7 @@ internal fun ProviderChoiceRow(title: String, value: String, tag: String, enable
     }
     Box(Modifier.fillMaxWidth()) {
         Row(Modifier.testTag(tag).fillMaxWidth().heightIn(min = 64.dp)
-            .clickable(enabled = enabled && !busy) { expanded = true }.padding(horizontal = 16.dp, vertical = 14.dp),
+            .clickable(enabled = enabled && !busy) { menuVisit++; expanded = true }.padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
                 Text(title, style = MiuixTheme.textStyles.body1)
@@ -101,10 +102,11 @@ internal fun ProviderChoiceRow(title: String, value: String, tag: String, enable
         }
         if (expanded && enabled) OptionSelectionSheet(title, onDismiss = { expanded = false },
             modifier = Modifier.testTag("$tag-menu")) {
+            val visit = menuVisit
             choices.forEachIndexed { index, choice ->
                 OptionSelectionItem(choice, selected = index == selectedIndex, enabled = enabled && !busy,
                     modifier = Modifier.testTag(optionTags[index])) {
-                    if (expanded && currentEnabled && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    if (visit == menuVisit && expanded && currentEnabled && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                         onSelect(index)
                     }
                 }

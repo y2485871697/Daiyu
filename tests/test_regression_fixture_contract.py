@@ -69,4 +69,4 @@ class RegressionFixtureContractTests(unittest.TestCase):
             self.assertIn(token, failure)
         self.assertNotIn('val pending = Job()', failure)
         self.assertEqual(2, failure.count('assertEquals(0, fixture.opens.get())'))
-        self.assertIn('ui.onNodeWithTag("tool-step-header:receipt-$index").performScrollTo()', source)
+        self.assertIn('ui.onNodeWithTag("tool-step-header:receipt-$index").scrollToVisible()', source)

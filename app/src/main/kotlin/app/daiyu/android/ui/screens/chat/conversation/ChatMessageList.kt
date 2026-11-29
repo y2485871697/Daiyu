@@ -473,6 +473,7 @@ internal fun ChatMessageList(
     hasTurnExtras: (ChatTurnUi.Assistant) -> Boolean = { true },
     replyPlayback: ReplyPlayback? = null,
 ) {
+    val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
     val incomingTurns = turns
     var retainedTurns by remember { mutableStateOf(turns, androidx.compose.runtime.referentialEqualityPolicy()) }
@@ -610,7 +611,6 @@ internal fun ChatMessageList(
     val readyTurns = remember { mutableStateMapOf<String, ChatTurnUi.Assistant>() }
     val displayedTurns = remember { mutableStateMapOf<String, ChatTurnUi.Assistant>() }
     val revealedTurns = remember { mutableStateMapOf<String, ChatTurnUi.Assistant>() }
-    val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val requestTouchEpoch = remember(scrollRequest?.serial) { touchEpoch }
     val exactNavigationOwnsScroll by rememberUpdatedState(
         (scrollRequest?.messageId != null || scrollRequest?.listKey != null) && touchEpoch == requestTouchEpoch)
@@ -1427,7 +1427,7 @@ internal fun ChatMessageList(
             }.map { it.key }.toSet()
             currentReadAction to if (!presentationActive || !scrollResumed || initialPositionPending || !pageActive || currentRetainingRows) emptyList() else
                 completedVisibleTurns(visibleKeys, currentAssistants, readyTurns, revealedTurns)
-        }.collect { (readAction, completed) ->
+        }.collect { (_, completed) ->
             if (presentationActive && scrollResumed && pageActive && !initialPositionPending && !currentRetainingRows && completed.isNotEmpty()) {
                 // Wait for the formatted terminal body, not a shorter raw-text placeholder.
                 withFrameNanos { }
@@ -1439,7 +1439,7 @@ internal fun ChatMessageList(
                     it.offset + it.size in (layout.viewportStartOffset + 1)..visibleBottom
                 }.map { it.key }.toSet()
                 val current = currentAssistants
-                readAction(completed.filter {
+                actions.onVisibleCompleted(completed.filter {
                     presentationActive && scrollResumed && pageActive && !initialPositionPending && !currentRetainingRows && it.listKey in stillVisible && current[it.listKey] == it && readyTurns[it.listKey] == it && revealedTurns[it.listKey] == it
                 }.map { it.listKey }.toSet())
             }

@@ -12,11 +12,11 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
     private val preparing = CountDownLatch(1)
     private val release = CountDownLatch(1)
     private val reject = AtomicBoolean()
-    internal override fun createFixture() = RunControlFixture(instrumentation.targetContext) {
+    internal override fun createFixture() = RunControlFixture(instrumentation.targetContext, beforeModel = {
         preparing.countDown()
         check(release.await(30, TimeUnit.SECONDS))
         check(!reject.get()) { "test preparation rejection" }
-    }
+    })
     override fun tearDown() { release.countDown(); super.tearDown() }
     private fun state() = MainActivity::class.java.declaredMethods
         .single { it.name == "getChatState" && it.parameterCount == 0 }

@@ -35,7 +35,7 @@ class TextSendActivityTest private constructor(
     private val rejectPreparation = AtomicBoolean()
     private val laterPreparationGate = AtomicReference<CountDownLatch?>()
 
-    internal override fun createFixture() = RunControlFixture(instrumentation.targetContext) {
+    internal override fun createFixture() = RunControlFixture(instrumentation.targetContext, beforeModel = {
         preparationCalls.incrementAndGet()
         preparationOnMain.set(Looper.myLooper() == Looper.getMainLooper())
         preparing.countDown()
@@ -44,7 +44,7 @@ class TextSendActivityTest private constructor(
             check(it.await(30, TimeUnit.SECONDS)) { "test later preparation gate timed out" }
         }
         check(!rejectPreparation.get()) { "test model initialization rejected" }
-    }
+    })
 
     override fun tearDown() {
         releasePreparation.countDown()

@@ -20,11 +20,11 @@ class TextSendTicketTest : InstrumentationTestCase() {
 
     override fun setUp() {
         super.setUp()
-        fixture = RunControlFixture(instrumentation.targetContext) {
+        fixture = RunControlFixture(instrumentation.targetContext, beforeModel = {
             val gate = gates[preparations.getAndIncrement()]
             gate.entered.countDown()
             check(gate.release.await(30, TimeUnit.SECONDS))
-        }
+        })
         awaitControl("controller ready") { fixture.controller.ready }
     }
 

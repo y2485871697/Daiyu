@@ -199,6 +199,25 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('revealedTurns[it.listKey] == it', receipts)
 
 
+    def test_read_grant_observes_raw_callback_but_executes_latest_stable_handler(self):
+        raw = 'val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)'
+        stable = 'val actions = rememberStableChatActions(actions)'
+        self.assertEqual(1, self.chat.count(raw))
+        self.assertLess(self.chat.index(raw), self.chat.index(stable))
+        receipts = self.chat.split('// Read confirmation', 1)[1].split('SideEffect { onViewportReady(', 1)[0]
+        self.assertIn('currentReadAction to if (!presentationActive', receipts)
+        self.assertIn('}.collect { (_, completed) ->', receipts)
+        self.assertEqual(2, receipts.count('withFrameNanos { }'))
+        self.assertIn('actions.onVisibleCompleted(completed.filter {', receipts)
+        self.assertIn('current[it.listKey] == it && readyTurns[it.listKey] == it && revealedTurns[it.listKey] == it', receipts)
+        self.assertNotIn('collectLatest', receipts)
+        self.assertNotIn('readAction(completed', receipts)
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageListMeasurePhaseTest.kt').read_text()
+        for name in ('testReadAuthorizationChangeRechecksAlreadyMeasuredCompletedTurn',
+                     'testReadConfirmationDoesNotStarveWhileCallbackChangesEveryFrame'):
+            self.assertIn('fun ' + name + '()', device)
+
+
 
 class InactiveTickTimingContract(unittest.TestCase):
     def test_timing_diagnostics_do_not_add_a_wait_or_a_draw_sample(self):

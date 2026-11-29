@@ -157,3 +157,37 @@ class SpeechPlatformDiscoveryTest(unittest.TestCase):
             inventory = json.loads((root / "smoke/instrumentation-shards.json").read_text())
             self.assertEqual("full", inventory["discovery_scope"])
             self.assertEqual({CLASS: 1}, inventory["all_classes"])
+
+
+    def test_junit4_only_class_is_in_unfiltered_full_four_shard_discovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / SOURCE.parent / "UnrelatedTest.kt").unlink()
+            annotated = root / SOURCE.parent / "AnnotatedTest.kt"
+            annotated.write_text("package app.daiyu.android.voice\nclass AnnotatedTest {\n"
+                                 " @Test fun firstCase() {}\n @Test fun secondCase() {}\n}\n")
+            for name in ("ExtraOneTest", "ExtraTwoTest"):
+                (root / SOURCE.parent / (name + ".kt")).write_text(
+                    "package app.daiyu.android.voice\nclass " + name + " : TestCase() {\n fun testOne() {}\n}\n")
+            expected = {CLASS: 1, "app.daiyu.android.voice.AnnotatedTest": 2,
+                        "app.daiyu.android.voice.ExtraOneTest": 1, "app.daiyu.android.voice.ExtraTwoTest": 1}
+            selected = []
+            for shard in range(4):
+                result = self.select(root, shard=shard, classes="", mode="release")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                inventory = json.loads((root / "smoke/instrumentation-shards.json").read_text())
+                selection = json.loads((root / "smoke/selection.json").read_text())
+                self.assertEqual(inventory["all_classes"], expected)
+                self.assertEqual(inventory["total_tests"], 5)
+                self.assertEqual(inventory["discovery_scope"], "full")
+                self.assertEqual(selection["scope"], "full")
+                self.assertEqual(selection["requested_classes"], [])
+                selected.extend(selection["selected_classes"])
+            self.assertCountEqual(selected, expected)
+            self.assertEqual(len(set(selected)), len(selected))
+            with annotated.open("a") as output:
+                output.write("class AmbiguousTest {}\n")
+            result = self.select(root, classes="", mode="release")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Ambiguous instrumentation test declaration", result.stderr)

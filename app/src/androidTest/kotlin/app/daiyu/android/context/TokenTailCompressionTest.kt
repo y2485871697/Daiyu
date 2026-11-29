@@ -70,7 +70,8 @@ class TokenTailCompressionTest : InstrumentationTestCase() {
 
     fun testProductionTriggerUsesFullWindowWhileSendBudgetKeepsReserve() {
         val policy = CompressionPolicy(true, 272000, reserveTokens = 4096, tokenTail = true)
-        assertFalse(policy.shouldCompress(202367)); assertTrue(policy.shouldCompress(202368))
+        assertFalse(policy.shouldCompress(202368))
+        assertFalse(policy.shouldCompress(217599)); assertTrue(policy.shouldCompress(217600))
         assertTrue(policy.fitsSendBudget(267904)); assertFalse(policy.fitsSendBudget(267905))
         assertTrue(CompressionPolicy(true, 10000, reserveTokens = 2000).shouldCompress(6400))
     }

@@ -61,22 +61,14 @@ class InstrumentationProgressTest(unittest.TestCase):
                          {'0': 1, '-1': 1, '-2': 1, '-3': 1, '-4': 1})
 
     def test_silence_generates_fixed_interval_evidence_without_stopping_runner(self):
-        class FakeSelector:
-            def __init__(self):
-                self.now = 0
+        class SilentQueue(progress.queue.Queue):
+            now = 0
 
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                pass
-
-            def register(self, *args):
-                pass
-
-            def select(self, timeout):
-                self.now += timeout
-                return [object()] if self.now >= 3601 else []
+            def get(self, timeout):
+                self.now += 1800
+                if self.now <= 3600:
+                    raise progress.queue.Empty
+                return super().get(timeout=timeout)
 
         class InlineThread:
             def __init__(self, target, args, daemon):
@@ -91,14 +83,14 @@ class InstrumentationProgressTest(unittest.TestCase):
             def join(self, timeout):
                 pass
 
-        selector = FakeSelector()
+        chunks = SilentQueue()
         read_fd, write_fd = os.pipe()
         os.close(write_fd)
         with os.fdopen(read_fd, 'rb') as source, tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             output = io.BytesIO()
-            with patch.object(progress.selectors, 'DefaultSelector', return_value=selector), \
-                    patch.object(progress.time, 'monotonic', side_effect=lambda: selector.now), \
+            with patch.object(progress.queue, 'Queue', return_value=chunks), \
+                    patch.object(progress.time, 'monotonic', side_effect=lambda: chunks.now), \
                     patch.object(progress.threading, 'Thread', InlineThread), \
                     patch.object(progress, 'collect_diagnostics', return_value={'logcat': 124}) as diagnostics, \
                     contextlib.redirect_stderr(io.StringIO()):
@@ -125,6 +117,17 @@ class InstrumentationProgressTest(unittest.TestCase):
             self.assertEqual((final['api'], final['shard']), ('37.2', '1'))
             self.assertEqual(final['unique_completed'], 1)
             self.assertEqual(final['output_bytes'], len(raw))
+
+    def test_pipe_read_failure_keeps_forwarded_bytes_and_is_not_success(self):
+        read_fd, write_fd = os.pipe()
+        os.close(write_fd)
+        with os.fdopen(read_fd, 'rb') as source, tempfile.TemporaryDirectory() as temporary:
+            output = io.BytesIO()
+            with patch.object(progress.os, 'read', side_effect=[b'raw-before-error', OSError('read failed')]), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(OSError, 'read failed'):
+                progress.observe(source, output, Path(temporary), 2)
+            self.assertEqual(output.getvalue(), b'raw-before-error')
+            self.assertFalse(list(Path(temporary).glob('*-final.json')))
 
     def test_diagnostics_are_read_only_and_bounded(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(progress.subprocess, 'run') as run:

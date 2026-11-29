@@ -58,3 +58,19 @@ class FormalContextFixtureContractTests(unittest.TestCase):
                       'assertEquals(2000, request.getInt("max_output_tokens"))',
                       'request.getJSONArray("tools").length() == 0'):
             self.assertIn(token, body)
+
+    def test_child_trigger_keeps_full_window_boundary_separate_from_harness_retention(self):
+        source = (ROOT / 'app/src/test/kotlin/app/daiyu/android/context/ChildCompressionSettingsTest.kt').read_text()
+        for token in ('assertFalse(policy.shouldCompress(217599L))',
+                      'assertTrue(policy.shouldCompress(217600L))',
+                      'assertFalse(policy.shouldCompress(spec.thresholdTokens))',
+                      'assertEquals(202368L, spec.thresholdTokens)',
+                      'assertEquals(42864L, spec.retainTokens)',
+                      'assertEquals(267904L, policy.sendBudgetTokens)',
+                      'main.coordinatorSettings()).shouldCompress(Long.MAX_VALUE)',
+                      'for (mainAutomatic in listOf(false, true))',
+                      '32768 -> 26214L', '272000 -> 217600L',
+                      'if (threshold == null) assertFalse(policy.shouldCompress(Long.MAX_VALUE))',
+                      'assertFalse(policy.shouldCompress(threshold - 1))',
+                      'assertTrue(policy.shouldCompress(threshold))'):
+            self.assertIn(token, source)

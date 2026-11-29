@@ -16,7 +16,9 @@ class ChildCompressionSettingsTest {
         assertTrue(child.automatic); assertTrue(policy.enabled)
         assertEquals(272000L, policy.contextTokens)
         val spec = app.daiyu.android.domain.context.HarnessContextPolicy.resolve(272000, 4096)
-        assertFalse(policy.shouldCompress(spec.thresholdTokens - 1)); assertTrue(policy.shouldCompress(spec.thresholdTokens))
+        assertFalse(policy.shouldCompress(217599L)); assertTrue(policy.shouldCompress(217600L))
+        assertFalse(policy.shouldCompress(spec.thresholdTokens))
+        assertFalse(ProductionCompressionPolicyResolver.resolve(main.coordinatorSettings()).shouldCompress(Long.MAX_VALUE))
         assertEquals(202368L, spec.thresholdTokens)
         assertEquals(42864L, spec.retainTokens)
         assertEquals(267904L, policy.sendBudgetTokens)
@@ -31,6 +33,16 @@ class ChildCompressionSettingsTest {
                 assertTrue(child.automatic)
                 assertEquals(window?.toLong(), policy.contextTokens)
                 assertEquals(window != null, policy.enabled)
+                val threshold = when (window) {
+                    32768 -> 26214L
+                    272000 -> 217600L
+                    else -> null
+                }
+                if (threshold == null) assertFalse(policy.shouldCompress(Long.MAX_VALUE))
+                else {
+                    assertFalse(policy.shouldCompress(threshold - 1))
+                    assertTrue(policy.shouldCompress(threshold))
+                }
             }
         }
     }

@@ -463,6 +463,12 @@ class VoiceCallFloatingWindowTest {
             h - 96 * d, androidx.compose.ui.geometry.Rect(0f, 0f, w, h))
     }
 
+    private fun injectOverlayPointer(event: MotionEvent) {
+        event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+        assertTrue("The system must accept the native overlay pointer event",
+            instrumentation.uiAutomation.injectInputEvent(event, true))
+    }
+
     private fun tapMinimize(root: View) {
         var x = 0f
         var y = 0f
@@ -477,8 +483,8 @@ class VoiceCallFloatingWindowTest {
         val down = android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_DOWN, x, y, 0)
         val up = android.view.MotionEvent.obtain(now, now + 16, android.view.MotionEvent.ACTION_UP, x, y, 0)
         try {
-            instrumentation.sendPointerSync(down)
-            instrumentation.sendPointerSync(up)
+            injectOverlayPointer(down)
+            injectOverlayPointer(up)
         } finally {
             down.recycle()
             up.recycle()
@@ -805,7 +811,7 @@ class VoiceCallFloatingWindowTest {
             Triple(MotionEvent.ACTION_MOVE, now + 16, touchX + 1f),
             Triple(MotionEvent.ACTION_UP, now + 32, touchX + 1f))) {
             val event = MotionEvent.obtain(now, time, action, x, touchY, 0)
-            try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+            try { injectOverlayPointer(event) } finally { event.recycle() }
         }
         main {
             assertEquals("light touch must retain the squeezed height", compressedBounds, panel(compressed))
@@ -1456,7 +1462,7 @@ class VoiceCallFloatingWindowTest {
         for (index in 0..7) {
             val action = when (index) { 0 -> MotionEvent.ACTION_DOWN; 7 -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
             val event = MotionEvent.obtain(now, now + index * 16L, action, x, y - minOf(index, 6) * 6f * density, 0)
-            try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+            try { injectOverlayPointer(event) } finally { event.recycle() }
         }
         await("real pointer stream moves the same native window without losing displacement") {
             panel(root).top < gestureStart.top - 10f * density

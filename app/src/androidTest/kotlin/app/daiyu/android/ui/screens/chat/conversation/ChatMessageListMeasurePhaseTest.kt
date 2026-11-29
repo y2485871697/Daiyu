@@ -33,6 +33,7 @@ import top.yukonga.miuix.kmp.basic.Text
 
 @Suppress("DEPRECATION")
 class ChatMessageListMeasurePhaseTest : WiredActivityTestCase() {
+    override val requiresWindowDraw get() = name == "testActiveShortCardKeepsItsBottomCornersAndLastLineAboveGrowingComposer"
 
 
     private fun mount(content: @Composable () -> Unit) {
@@ -505,6 +506,7 @@ class ChatMessageListMeasurePhaseTest : WiredActivityTestCase() {
             save("reference-before-inset", reference)
             mainThread { composerHeight = 136.dp }
             ui.waitForIdle()
+            awaitNativeWindowDraw(activity.window.decorView)
             val card = physical("work-process-surface")
             val text = physical("short-active-last-line")
             val safe = physical("short-active-composer").top - ChatTailClearance.value * pixelsPerDp

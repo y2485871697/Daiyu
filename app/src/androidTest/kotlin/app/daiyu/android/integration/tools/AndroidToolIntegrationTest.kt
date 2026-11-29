@@ -1,5 +1,6 @@
 package app.daiyu.android.integration.tools
 
+import app.daiyu.android.LiveExecutionOwnerFixtures
 import android.test.InstrumentationTestCase
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
@@ -10,26 +11,20 @@ import java.util.UUID
 
 @Suppress("DEPRECATION")
 class AndroidToolIntegrationTest : InstrumentationTestCase() {
+    private val owners = LiveExecutionOwnerFixtures()
     private val databaseName = "tool-integration-test-${UUID.randomUUID()}.db"
     private val context get() = instrumentation.targetContext
     private val readResources = mutableListOf<RunDeviceResources>()
     override fun tearDown() {
-        try { readResources.forEach { it.close() }; context.deleteDatabase(databaseName) } finally { super.tearDown() }
+        try {
+            try { readResources.forEach { it.close() } } finally { owners.close() }
+        } finally { context.deleteDatabase(databaseName); super.tearDown() }
     }
     private fun call(id: String, name: String, arguments: String = "{}") = ToolInvocation(ToolCallId(id), name, arguments)
     private val task = TaskAuthorization("session", "task")
     private val owner: RunExecutionOwner by lazy {
-        val message = Message(MessageId("device-test-assistant"), ConversationId("device-test"), RunId("task"), Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
-        var result: RunExecutionOwner? = null
-        val receiver = object : ReceiptBatchToolExecutor {
-            override fun bindOwner(owner: RunExecutionOwner) { result = owner }
-            override fun execute(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): List<ToolDispatchResult> = error("no model tools")
-        }
-        val runner = ChatRunner(ModelPort { object : ModelSession {
-            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {}
-            override fun cancel() {}
-        } }, object : ConversationStore { override fun save(message: Message) {} }, BatteryTool { error("no model tools") }, RunnerOptions(receiptBatchExecutor = receiver)) {}
-        check(runner.run(message, emptyList()).status == RunStatus.COMPLETED); checkNotNull(result)
+        owners.start(Message(MessageId("device-test-assistant"), ConversationId("device-test"), RunId("task"),
+            Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING))
     }
     private inner class OwnedReadDispatcher(private val dispatcher: ToolDispatcher) {
         fun dispatch(authorization: TaskAuthorization, batch: List<ToolInvocation>) = dispatcher.dispatchOwned(authorization, batch, owner)

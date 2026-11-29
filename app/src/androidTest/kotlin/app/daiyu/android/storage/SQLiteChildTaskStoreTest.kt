@@ -1,5 +1,6 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.LiveExecutionOwnerFixtures
 import android.test.InstrumentationTestCase
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.delegation.*
@@ -13,6 +14,7 @@ import java.util.UUID
 
 @Suppress("DEPRECATION")
 class SQLiteChildTaskStoreTest : InstrumentationTestCase() {
+    private val owners = LiveExecutionOwnerFixtures()
     private val contexts = mutableListOf<android.content.Context>()
     private val databases = mutableListOf<ConversationDatabase>()
     private val leases = mutableListOf<SQLiteRuntimeStore>()
@@ -28,18 +30,7 @@ class SQLiteChildTaskStoreTest : InstrumentationTestCase() {
             listOf(MessageBlock.Text("u", "question")), RunStatus.COMPLETED)
         val assistant = user.copy(id = MessageId(UUID.randomUUID().toString()), role = "assistant", blocks = emptyList(), status = RunStatus.RUNNING)
         db.send(user, assistant)
-        var captured: RunExecutionOwner? = null
-        val receiver = object : ReceiptBatchToolExecutor {
-            override fun bindOwner(owner: RunExecutionOwner) { captured = owner }
-            override fun execute(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean) = error("no tools")
-        }
-        val runner = ChatRunner(ModelPort { object : ModelSession {
-            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {}
-            override fun cancel() {}
-        } }, object : ConversationStore { override fun save(message: Message) {} }, BatteryTool { error("no tools") },
-            RunnerOptions(receiptBatchExecutor = receiver)) {}
-        assertEquals(RunStatus.COMPLETED, runner.run(assistant, emptyList()).status)
-        return checkNotNull(captured)
+        return owners.start(assistant)
     }
     private fun tasks(owner: RunExecutionOwner, count: Int = 3): List<ChildTaskRecord> {
         val group = UUID.randomUUID().toString()
@@ -50,7 +41,7 @@ class SQLiteChildTaskStoreTest : InstrumentationTestCase() {
     private fun rejects(work: () -> Unit) { try { work(); fail("must reject") } catch (_: Exception) {} }
     override fun tearDown() {
         try {
-            leases.forEach { it.close() }; databases.forEach { it.close() }
+            try { owners.close() } finally { leases.forEach { it.close() }; databases.forEach { it.close() } }
             contexts.forEach { it.deleteDatabase("conversations.db"); java.io.File(it.getDatabasePath("conversations.db").canonicalPath + ".runtime-owner").delete() }
         } finally { super.tearDown() }
     }
@@ -161,6 +152,7 @@ class SQLiteChildTaskStoreTest : InstrumentationTestCase() {
             val source = checkNotNull(runtime.childTasks.get(accepted.tasks.single().owner))
             val command = ChildTaskCommand("directed", source, ChildTaskCommandKind.APPEND, "review", "additional")
             assertEquals(ChildTaskCommandReceipt.Rejected("child_retention_limit"), supervisor.command(binding, invocation, command))
+            assertEquals(RunStatus.COMPLETED, owners.complete(owner).status)
             supervisor.finishParent(binding)
             assertEquals(ChildTaskCommandReceipt.Rejected("child_binding_closed"), supervisor.command(binding, invocation, command))
             assertFalse(supervisor.isReleased(binding))
@@ -544,8 +536,9 @@ class SQLiteChildTaskStoreTest : InstrumentationTestCase() {
         try {
             submitRetained(supervisor, binding, owner, caps, auth, listOf("review"))
             assertTrue(child.entered.await(3, TimeUnit.SECONDS))
-            val parentMessage = db.messages(owner.conversationId).single { it.second.id == owner.assistantMessageId }.second
-            db.save(parentMessage.copy(status = RunStatus.COMPLETED))
+            val parentMessage = owners.complete(owner)
+            assertEquals(RunStatus.COMPLETED, parentMessage.status)
+            db.save(parentMessage)
             supervisor.finishParent(binding)
             assertEquals(1L, child.cancelled.count)
             child.release.countDown(); awaitChildren(supervisor, binding)

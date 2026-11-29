@@ -1,5 +1,6 @@
 package app.daiyu.android.browser
 
+import app.daiyu.android.LiveExecutionOwnerFixtures
 import android.test.InstrumentationTestCase
 import app.daiyu.android.assistants.AssistantProfile
 import app.daiyu.android.browser.bridge.*
@@ -23,6 +24,10 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Real Android files + SQLite reopen + production download/effect pipeline. HTTP fixture only. */
 @Suppress("DEPRECATION")
 class BrowserDownloadLedgerAndroidTest : InstrumentationTestCase() {
+    private val owners = LiveExecutionOwnerFixtures()
+    override fun tearDown() {
+        try { owners.close() } finally { super.tearDown() }
+    }
     fun testConfirmedDownloadReceiptSurvivesSQLiteReopenWithoutDownloadingAgain() = download(false)
     fun testUnknownDownloadSurvivesSQLiteReopenWithoutDownloadingAgain() = download(true)
 
@@ -132,19 +137,7 @@ class BrowserDownloadLedgerAndroidTest : InstrumentationTestCase() {
         }
     }
 
-    private fun owner(identity: BrowserRunIdentity): RunExecutionOwner {
-        var captured: RunExecutionOwner? = null
-        val receiver = object : ReceiptBatchToolExecutor {
-            override fun bindOwner(owner: RunExecutionOwner) { captured = owner }
-            override fun execute(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean) = error("unused")
-        }
-        val runner = ChatRunner(ModelPort { object : ModelSession {
-            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {}
-            override fun cancel() {}
-        } }, object : ConversationStore { override fun save(message: Message) {} }, BatteryTool { error("unused") },
-            RunnerOptions(receiptBatchExecutor = receiver)) {}
-        runner.run(Message(identity.assistantMessageId, identity.conversationId, identity.runId,
-            Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING), emptyList())
-        return checkNotNull(captured)
-    }
+    private fun owner(identity: BrowserRunIdentity): RunExecutionOwner = owners.start(
+        Message(identity.assistantMessageId, identity.conversationId, identity.runId,
+            Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING))
 }

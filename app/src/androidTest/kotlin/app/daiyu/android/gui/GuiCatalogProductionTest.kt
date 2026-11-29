@@ -1,7 +1,6 @@
 package app.daiyu.android.gui
 
-import app.daiyu.android.CatalogFixturePort
-
+import app.daiyu.android.LiveExecutionOwnerFixtures
 import android.test.InstrumentationTestCase
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
@@ -19,6 +18,10 @@ import java.util.concurrent.atomic.AtomicReference
  * accessibility service, external app, network, screenshot or action is enabled by these tests. */
 @Suppress("DEPRECATION")
 class GuiCatalogProductionTest : InstrumentationTestCase() {
+    private val owners = LiveExecutionOwnerFixtures()
+    override fun tearDown() {
+        try { owners.close() } finally { super.tearDown() }
+    }
     private val message = Message(MessageId("gui-assistant"), ConversationId("gui-conversation"),
         RunId("gui-run"), Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
 
@@ -29,20 +32,7 @@ class GuiCatalogProductionTest : InstrumentationTestCase() {
         error.get()?.let { throw it }
         return value.get()
     }
-    private fun owner(): RunExecutionOwner {
-        var result: RunExecutionOwner? = null
-        val receiver = object : ReceiptBatchToolExecutor {
-            override fun bindOwner(owner: RunExecutionOwner) { result = owner }
-            override fun execute(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean) =
-                error("no tools expected")
-        }
-        ChatRunner(CatalogFixturePort { object : ModelSession {
-            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {}
-            override fun cancel() {}
-        } }, object : ConversationStore { override fun save(message: Message) {} }, BatteryTool { error("unused") },
-            RunnerOptions(receiptBatchExecutor = receiver)) {}.run(message, emptyList())
-        return checkNotNull(result)
-    }
+    private fun owner(): RunExecutionOwner = owners.start(message)
     private fun session(): GuiRunSession = main {
         // No real screen grant. Freeze the empty snapshot through the production UI-only method.
         GuiRunSession(GuiLeaseGate.Lease(GuiOwner("gui-run", "gui-run"))).also { it.freezeAuthorizationFromUser() }

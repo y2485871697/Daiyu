@@ -52,6 +52,7 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.WiredActivityTestCase
@@ -1357,13 +1358,18 @@ class WorkflowDisclosureDirectionTest : WiredActivityTestCase() {
                     val pixels = bitmap.toPixelMap()
                     val y = (top - rootTop + density).toInt()
                     assertTrue("Card-head sample must be inside the captured image", y in 0 until pixels.height)
+                    val opacity = ui.onNodeWithTag("work-process-surface").fetchSemanticsNode()
+                        .config.getOrNull(ReplyEntranceProgress)?.invoke() ?: 1f
+                    if (opacity == 0f) return@repeat
                     val colored = (0 until pixels.width).count { x -> val p = pixels[x, y]
-                        p.red > .8f && p.blue > .8f && p.green < .3f }
+                        (p.red - (1f - opacity)) / opacity > .8f &&
+                            (p.blue - (1f - opacity)) / opacity > .8f &&
+                            (p.green - (1f - opacity)) / opacity < .3f }
                     if (colored <= pixels.width / 2) {
                         val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/question-arrival").apply { mkdirs() }
                         val label = "${withPlaceholder}-${historical}-$frame"
                         java.io.File(directory, "$label.txt").writeText(
-                            "safeTop=$safeTop rootTop=$rootTop top=$top y=$y colored=$colored width=${pixels.width} ${sample.geometry}")
+                            "safeTop=$safeTop rootTop=$rootTop top=$top y=$y opacity=$opacity colored=$colored width=${pixels.width} ${sample.geometry}")
                         java.io.File(directory, "$label.png").outputStream().use {
                             bitmap.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
                         }

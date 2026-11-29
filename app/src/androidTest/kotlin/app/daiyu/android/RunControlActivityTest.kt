@@ -337,11 +337,16 @@ class RunControlActivityTest : WiredActivityTestCase() {
             assertNull(fixture.controller.active)
             assertEquals(1, fixture.opens.get())
             node("chat-control").performClick()
-            ui.waitUntil(5_000) {
-                ui.mainClock.advanceTimeBy(16)
+            var resumed = paused
+            for (frame in 0 until 400 * 4 + 24) {
+                ui.mainClock.advanceTimeByFrame()
                 awaitNativeWindowDraw(activity.window.decorView)
-                visibleTailCharacters() == 400
+                val shown = visibleTailCharacters()
+                assertTrue("Resuming cannot rewind or exceed received text", shown in resumed..400)
+                resumed = shown
+                if (shown == 400) break
             }
+            assertEquals("Received suffix must drain through real draw frames", 400, resumed)
             captureScreenNode(node("chat-messages"), advanceAnimationClock = false)
             repeat(12) {
                 ui.mainClock.advanceTimeByFrame()

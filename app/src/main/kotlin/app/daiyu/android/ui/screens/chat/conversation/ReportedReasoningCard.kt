@@ -214,9 +214,9 @@ internal fun ReportedReasoningCard(
                             } else RevealedMessageMarkdown(
                                 displayed, projection?.blocksAt(0), display.reveal, summary.itemId, Modifier.fillMaxWidth(),
                                 generationComplete = generationComplete && projection != null && displayed == summary.text,
-                                deferBlockReveal = true, bodyPaintFeedback = displayThinking && !paused && !stopped && parentExpanded && !manuallyCollapsed &&
+                                deferBlockReveal = true, bodyPaintFeedback = (displayThinking || display.firstPresentation) && !paused && !stopped && parentExpanded && !manuallyCollapsed &&
                                     reasoningPaintFeedback(summary.activeSinceNanos != null && !generationComplete,
-                                        observedLive, display.waitingForReveal, manualExpansion),
+                                        observedLive || display.firstPresentation, display.waitingForReveal, manualExpansion),
                                 sourceWindow = projection?.windows?.singleOrNull() ?: LocalReasoningSourceWindows.current[summary.itemId],
                             )
                         }

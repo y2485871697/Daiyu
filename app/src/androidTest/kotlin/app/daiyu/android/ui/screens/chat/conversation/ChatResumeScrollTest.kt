@@ -776,7 +776,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             if (partial) {
                 var painted = retainedInk.paintedLength(0)
                 var sawIntermediate = false
-                ui.waitUntil(5_000) {
+                for (frame in 0 until (text.length + suffix.length) * 4 + 24) {
                     tick()
                     val ink = checkNotNull(restored.inks["final"])
                     assertSame("Remount must retain the actual previously painted ink", retainedInk, ink)
@@ -784,8 +784,9 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                     assertTrue("Offscreen suffix cannot rewind or pass its received input", next in painted..(text.length + suffix.length))
                     if (next in (initial.length + 1) until (text.length + suffix.length)) sawIntermediate = true
                     painted = next
-                    painted == text.length + suffix.length
+                    if (painted == text.length + suffix.length) break
                 }
+                assertEquals("Remounted suffix must drain through real draw frames", text.length + suffix.length, painted)
                 assertTrue("Offscreen suffix must remain paced rather than jump to its end", sawIntermediate)
                 assertEquals("Historical growth cannot emit live feedback", beforeDisposal, advances.get())
                 // The legacy action-bar projection is published independently of the drawn document.

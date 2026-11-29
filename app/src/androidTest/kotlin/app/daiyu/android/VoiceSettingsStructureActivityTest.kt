@@ -200,8 +200,8 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         node("voice-mimo-open").performClick()
         node("voice-sample-import").assertExists()
         reveal("voice-sample-save", "语音设置").assertIsNotEnabled()
-        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK); ui.waitForIdle()
-        node("voice-account-open").assertExists()
+        backToVoiceHome("我的声音")
+        reveal("voice-account-open", "语音设置").assertExists()
         assertEquals(0, fixture.opens.get())
     }
     fun testMimoPreviewEditorHasVisibleContainerAndKeepsMultilineDraftOnReturn() {
@@ -962,8 +962,9 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         node("settings-field:声音名称").performTextReplacement("local creation draft")
         awaitImeFrame(node("settings-field:声音名称"), visible = true)
         reveal("settings-row:备用方式：从控制台复制 ID", "制作声音").performClick()
-        reveal("settings-field:名额 ID", "制作声音").performTouchInput { click(center) }
-        node("settings-field:名额 ID").performTextReplacement("invalid")
+        val manualSlot = reveal("settings-field:名额 ID", "制作声音")
+        awaitNodeTouchReady(manualSlot)
+        manualSlot.performClick().performTextReplacement("invalid")
         awaitImeFrame(node("settings-field:名额 ID"), visible = true)
         reveal("settings-row:备用方式：从控制台复制 ID", "制作声音").performClick()
         node("settings-field:名额 ID").assertDoesNotExist()

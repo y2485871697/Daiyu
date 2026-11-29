@@ -7,6 +7,7 @@ import androidx.compose.runtime.InternalComposeApi
 import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.tooling.CompositionData
 import androidx.compose.runtime.tooling.CompositionGroup
+import androidx.compose.runtime.tooling.LocalInspectionTables
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.runtime.State
@@ -758,6 +759,7 @@ class ReportedReasoningTypingTest : WiredActivityTestCase() {
     @OptIn(InternalComposeApi::class)
     private class PauseProbe {
         val composition = AtomicReference<CompositionData?>(null)
+        val inspectionTables = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompositionData, Boolean>())
         val clearance = AtomicReference<StreamingTextClearance?>(null)
         private var scanGroups = 0
         private var scanTruncated = false
@@ -788,7 +790,9 @@ class ReportedReasoningTypingTest : WiredActivityTestCase() {
                 group.data.forEach { if (it != null) values.add(it) }
                 group.compositionGroups.forEach(::visit)
             }
-            composition.get()?.compositionGroups?.forEach(::visit)
+            (listOfNotNull(composition.get()) + inspectionTables.toList()).distinct().forEach {
+                it.compositionGroups.forEach(::visit)
+            }
             return values.toList()
         }
         fun reasoningFrontier(source: String): Pair<Int, Int> {
@@ -946,7 +950,8 @@ class ReportedReasoningTypingTest : WiredActivityTestCase() {
         try {
             mainThread { activity.setContent {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                    CompositionLocalProvider(LocalMarkdownParser provides parser) {
+                    CompositionLocalProvider(LocalMarkdownParser provides parser,
+                        LocalInspectionTables provides probe.inspectionTables) {
                         DaiyuChatScreen(ChatScreenState("presentation", turns = listOf(current), conversationKey = "presentation",
                             composer = ComposerUi(phase = phase, controlOwnerKey = "reply")),
                             ChatScreenActions(onPrimaryTap = { backendControls++ }), hasTurnExtras = { false },

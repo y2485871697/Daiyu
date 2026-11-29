@@ -40,7 +40,7 @@ class ControllerVideoFilesTest {
         database = ConversationDatabase(context)
         ControllerVideoManifestWitness.installSchema(database.writableDatabase)
         journal = ControllerVideoJournal(context.getSharedPreferences("video-files-${UUID.randomUUID()}", 0))
-        root = Files.createTempDirectory("video-tool-files").toFile()
+        root = Files.createTempDirectory("video-tool-files").toFile().canonicalFile
         assets = VideoAssetStore(File(root, "originals"), VideoAttachmentLimits(),
             VideoInspector { _, _, _ -> VideoMetadata("video/mp4", 4031, 1080, 2344) })
         images = ControllerMessageImages(database, MessageImageAssetStore(File(root, "images")))

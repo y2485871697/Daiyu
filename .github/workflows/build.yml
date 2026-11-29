@@ -128,6 +128,15 @@ jobs:
           else
             ./gradlew --no-daemon :app:prepareOfflineSpeechRuntime
           fi
+      - name: 全量设备测试源码预检（不打包、不启动模拟器）
+        if: inputs.check_scope == 'all' || inputs.check_scope == 'unit'
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            ./gradlew.bat --no-daemon --parallel --build-cache --warning-mode=fail -I scripts/cooperation/checks_only.init.gradle :app:compileDebugAndroidTestKotlin
+          else
+            ./gradlew --no-daemon --parallel --build-cache --warning-mode=fail -I scripts/cooperation/checks_only.init.gradle :app:compileDebugAndroidTestKotlin
+          fi
       - name: 定向检查（不打包）
         shell: bash
         env:

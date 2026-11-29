@@ -51,9 +51,9 @@ class ControllerBrowserSendTest : InstrumentationTestCase() {
         fixture = RunControlFixture(isolatedContext,
             onSession = { _, _, context ->
                 sessionOwners.add(context.conversationId); assertNull(context.project)
-            }, beforeOpen = { history -> beforeOpen.get()?.invoke(history) }, filesRoot = root) {
+            }, beforeOpen = { history -> beforeOpen.get()?.invoke(history) }, filesRoot = root, beforeModel = {
             modelFactories.incrementAndGet()
-        }
+        })
         assertSame(fixture.application, fixture.application.applicationContext)
         assertEquals(root, fixture.application.filesDir)
         awaitControl("controller ready") { controller.ready }

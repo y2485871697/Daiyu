@@ -18,6 +18,28 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
                       'assertEquals(before.endpoint, fixture.settings.load().endpoint)'):
             self.assertIn(token, search)
 
+    def test_preparation_callbacks_bind_by_name_after_initial_settings_was_added(self):
+        for name in ('ChatSubmissionActivityTest.kt', 'ControllerBrowserSendTest.kt',
+                     'ControllerTerminalSendTest.kt', 'TextSendActivityTest.kt', 'TextSendTicketTest.kt'):
+            with self.subTest(source=name):
+                self.assertIn('beforeModel = {', (DEVICE / name).read_text())
+        job = (DEVICE / 'ControllerTerminalJobSendTest.kt').read_text()
+        self.assertIn('RunControlFixture(instrumentation.targetContext)', job)
+        self.assertNotIn('RunControlFixture(instrumentation.targetContext) {}', job)
+        fixture = (DEVICE / 'RunControlFixture.kt').read_text()
+        self.assertIn('initialSettings: ModelSettings = ModelSettings(', fixture)
+        self.assertIn('beforeModel()', fixture)
+
+    def test_all_checks_compile_device_sources_without_building_apks(self):
+        workflow = (ROOT / '.github/workflows/build.yml').read_text()
+        step = workflow.split('      - name: 全量设备测试源码预检（不打包、不启动模拟器）', 1)[1].split('      - name:', 1)[0]
+        for token in ("inputs.check_scope == 'all'", "inputs.check_scope == 'unit'",
+                      './gradlew.bat', './gradlew', ':app:compileDebugAndroidTestKotlin',
+                      '-I scripts/cooperation/checks_only.init.gradle'):
+            self.assertIn(token, step)
+        for forbidden in (':app:assemble', ':app:package', ':app:install', ':app:connected'):
+            self.assertNotIn(forbidden, step)
+
     def test_retained_cache_choice_does_not_call_a_detached_haptic_modifier(self):
         source = (MAIN / 'ui/screens/settings/ProviderSettingsComponents.kt').read_text()
         for token in ('val select: () -> Unit =', 'visit == menuVisit && expanded && currentEnabled',

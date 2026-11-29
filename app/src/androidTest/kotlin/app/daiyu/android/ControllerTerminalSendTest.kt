@@ -24,7 +24,7 @@ class ControllerTerminalSendTest : InstrumentationTestCase() {
         super.setUp()
         fixture = RunControlFixture(instrumentation.targetContext, onSession = { _, _, context ->
             sessionOwners.add(context.conversationId); assertNull(context.project)
-        }) { factories.incrementAndGet() }
+        }, beforeModel = { factories.incrementAndGet() })
         awaitControl("ready") { controller.ready }
     }
     override fun tearDown() {

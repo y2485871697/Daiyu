@@ -12,7 +12,7 @@ class ControllerTerminalJobSendTest : InstrumentationTestCase() {
     private val controller get() = fixture.controller
     override fun setUp() {
         super.setUp()
-        fixture = RunControlFixture(instrumentation.targetContext) {}
+        fixture = RunControlFixture(instrumentation.targetContext)
         awaitControl("ready") { controller.ready }
     }
     override fun tearDown() { try { fixture.close() } finally { super.tearDown() } }

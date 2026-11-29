@@ -142,7 +142,14 @@ internal class MarkdownPaintSlotsProbe {
         }
     }
 
-    fun sample(key: String, onPaint: ((PaintSample) -> Unit)? = null): String = Snapshot.withoutReadObservation {
+    internal data class InkSample(val sourceId: String, val ink: MarkdownInk, val painted: Int)
+
+    fun sample(key: String, onPaint: ((PaintSample) -> Unit)? = null): String = sampleState(key, onPaint, null)
+
+    fun sampleInk(key: String, onInk: (InkSample) -> Unit): String = sampleState(key, null, onInk)
+
+    private fun sampleState(key: String, onPaint: ((PaintSample) -> Unit)?,
+        onInk: ((InkSample) -> Unit)?): String = Snapshot.withoutReadObservation {
         val paths = IdentityHashMap<Any, String>()
         val groupSlots = linkedMapOf<String, MutableList<Any>>()
         val errors = linkedSetOf<String>()
@@ -224,6 +231,13 @@ internal class MarkdownPaintSlotsProbe {
                 val target = field(reveal, "target") as? MarkdownTypingTarget
                 val frame = field(reveal, "frame") as? MarkdownTypingFrame
                 val publication = reveal.publication
+                for ((sourceId, ink) in publication.inks) {
+                    val painted = (field(ink, "paintedEnds") as? Map<*, *>)?.entries?.maxOfOrNull {
+                        (it.key as Int) + (it.value as Double).toInt()
+                    } ?: 0
+                    onInk?.invoke(InkSample(sourceId, ink, painted))
+                    appendLine("INK source=$sourceId position=${ink.position} painted=$painted glyph=${ink.hasPaintedGlyph}")
+                }
                 val pending = field(publication, "pending") as? Map<*, *>
                 val published = field(publication, "published") as? Map<*, *>
                 appendLine("REVEAL ${location(reveal)} start=${target?.start} total=${target?.total} " +

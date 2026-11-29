@@ -395,6 +395,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
 
     fun testInactiveTerminalAppendIsPresentationReadyBeforeReveal() {
         val replyId = "inactive-terminal-append"
+        val terminalAdvances = java.util.concurrent.atomic.AtomicInteger()
         val first = "已经显示的正文甲。"
         val appended = first + "后".repeat(80)
         assertTrue(appended.startsWith(first))
@@ -509,6 +510,9 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                                         onVisibleTextAdvance = {
                                             if (it == replyId) advances.incrementAndGet()
                                         },
+                                        onTerminalTextAdvance = {
+                                            if (it == replyId) terminalAdvances.incrementAndGet()
+                                        },
                                         onVisibleCompleted = {
                                             if (replyId in it) completed.incrementAndGet()
                                         },
@@ -616,8 +620,8 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                     "postFailure $semantics geometry=$viewport\n$paint"))
                 throw failure
             }
-            assertEquals("The admitted suffix publishes once", 1, advances.get())
-            assertTrue("Released presentation must emit visible advances", advances.get() > 0)
+            assertEquals("A historical completed reply cannot emit live feedback", 0, advances.get())
+            assertEquals("Revealing a historical suffix cannot arm terminal feedback", 0, terminalAdvances.get())
             ui.onNodeWithText(appended).assertExists()
         } finally {
             release.countDown()
@@ -704,7 +708,11 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         }
         ui.waitForIdle()
         ui.mainClock.autoAdvance = false
-        fun tick(count: Int = 1) { repeat(count) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() } }
+        fun tick(count: Int = 1) { repeat(count) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.waitForIdle()
+            awaitNativeWindowDraw(activity.window.decorView)
+        } }
         try {
             mainThread {
                 playback = ReplyPlayback(oldControl, runtimePaused = false)
@@ -726,12 +734,13 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                         frontier = lane.motion.visible(target)
                     }
                 }
-                if (frontier == initial.length && lane.answerPaint["final"]?.last?.source == initial) break
+                if (frontier == initial.length && lane.inks["final"]?.paintedLength(0) == initial.length) break
             }
             assertEquals("The received snapshot must be shown before disposal", initial.length, frontier)
-            assertEquals("Wait for the actual visible prefix, not only admission", initial,
-                lane.answerPaint["final"]?.last?.source)
-            assertTrue(advances.get() > 0)
+            val retainedInk = checkNotNull(lane.inks["final"])
+            assertEquals("Wait for the actual visible prefix, not only admission", initial.length,
+                retainedInk.paintedLength(0))
+            ui.waitUntil(5_000) { advances.get() > 0 }
             assertSame(oldControl, suppliedControl)
             ui.onNodeWithTag("chat-messages").performTouchInput { click(center) }
             val beforeDisposal = advances.get()
@@ -765,17 +774,26 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             val remounted = restored.motion.target!!.let(restored.motion::visible)
             assertTrue("The shown prefix must never rewind", remounted >= frozen)
             if (partial) {
+                var painted = retainedInk.paintedLength(0)
+                var sawIntermediate = false
                 ui.waitUntil(5_000) {
                     tick()
-                    restored.answerPaint["final"]?.last?.source == text + suffix
+                    val ink = checkNotNull(restored.inks["final"])
+                    assertSame("Remount must retain the actual previously painted ink", retainedInk, ink)
+                    val next = ink.paintedLength(0)
+                    assertTrue("Offscreen suffix cannot rewind or pass its received input", next in painted..(text.length + suffix.length))
+                    if (next in (initial.length + 1) until (text.length + suffix.length)) sawIntermediate = true
+                    painted = next
+                    painted == text.length + suffix.length
                 }
-                assertEquals("Offscreen growth is one new snapshot, not a replay of history", beforeDisposal + 1, advances.get())
+                assertTrue("Offscreen suffix must remain paced rather than jump to its end", sawIntermediate)
+                assertEquals("Historical growth cannot emit live feedback", beforeDisposal, advances.get())
                 // The legacy action-bar projection is published independently of the drawn document.
                 ui.waitUntil(5_000) {
                     tick()
                     restored.motion.target?.let { it.total == text.length + suffix.length && restored.motion.visible(it) == it.total } == true
                 }
-                assertEquals("Settling the footer must not replay the document notification", beforeDisposal + 1, advances.get())
+                assertEquals("Settling the footer must not replay live feedback", beforeDisposal, advances.get())
                 assertEquals(text.length + suffix.length, restored.motion.target!!.let(restored.motion::visible))
                 assertEquals("The offscreen suffix must enter the production target", text.length + suffix.length,
                     restored.motion.target!!.total)

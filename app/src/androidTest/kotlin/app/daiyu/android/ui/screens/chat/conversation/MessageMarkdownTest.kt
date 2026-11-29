@@ -2210,7 +2210,12 @@ class MessageMarkdownTest : WiredActivityTestCase() {
                 var length = 0
                 val clock = ui.mainClock.currentTime
                 instrumentation.runOnMainSync {
-                    paintDump = probe.sample("bounded-paint") { sample ->
+                    paintDump = if (snapshot) probe.sampleInk("bounded-paint") { sample ->
+                        if (sample.sourceId == "final") {
+                            sawPaintFrame = sawPaintFrame || sample.ink.hasPaintedGlyph
+                            length = maxOf(length, sample.painted)
+                        }
+                    } else probe.sample("bounded-paint") { sample ->
                         sawPaintFrame = true
                         length = maxOf(length, sample.drawn?.layoutInput?.text?.length ?: 0)
                     }
@@ -2221,6 +2226,7 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             fun sampleFrame(): Int {
                 ui.mainClock.advanceTimeByFrame()
                 ui.waitForIdle()
+                awaitNativeWindowDraw(activity.window.decorView)
                 val shown = painted()
                 assertTrue("Actual drawn frontier must be monotonic: $previous -> $shown", shown >= previous)
                 if (snapshot) {
@@ -2231,11 +2237,12 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             }
             ui.runOnUiThread { text = initial }
             if (snapshot) {
-                for (frame in 0..24) { if (sampleFrame() == initial.length) break }
+                for (frame in 0..24) { if (sampleFrame() > 0) break }
             } else repeat(24) { sampleFrame() }
             val frozen = previous
             assertTrue("The fixture must mount the real clearance paint path: $paintDump", sawPaintFrame)
-            if (snapshot) assertEquals("First received body snapshot must paint without a synthetic queue", initial.length, frozen)
+            if (snapshot) assertTrue("A received body must begin real ink without releasing its entire backlog: $frozen",
+                frozen in 1 until initial.length)
             else assertTrue("The received chunk must have real intermediate painted frames: frozen=$frozen\n$paintDump",
                 frozen in 1 until initial.length)
             ui.runOnUiThread { control.pause(true); text = full }
@@ -2248,7 +2255,7 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             ui.runOnUiThread { presentationActive = true }
             repeat(full.length * 4 + 12) { sampleFrame() }
             assertEquals(full.length, previous)
-            if (snapshot) assertTrue("Fast body arrivals must actually paint grouped prefixes", grouped)
+            if (snapshot) assertTrue("Admitted body snapshots must advance the real ink frontier", grouped)
         } finally { ui.mainClock.autoAdvance = true }
     }
 

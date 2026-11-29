@@ -95,6 +95,38 @@ abstract class ComposeActivityTestCase(motionDurationScale: MotionDurationScale?
         ui.waitForIdle()
         instrumentation.waitForIdleSync()
     }
+    protected fun awaitNativeWindowDraw(view: android.view.View) {
+        val clock = ui.mainClock.currentTime
+        check(!ui.mainClock.autoAdvance)
+        val drawn = java.util.concurrent.CountDownLatch(1)
+        var observer: android.view.ViewTreeObserver? = null
+        val listener = object : android.view.ViewTreeObserver.OnDrawListener {
+            override fun onDraw() { view.post { drawn.countDown() } }
+        }
+        var failure: Throwable? = null
+        try {
+            instrumentation.runOnMainSync {
+                check(view.isAttachedToWindow)
+                observer = view.viewTreeObserver.also { it.addOnDrawListener(listener) }
+                view.invalidate()
+            }
+            check(drawn.await(2, java.util.concurrent.TimeUnit.SECONDS)) { "Typing tick did not draw its native window frame" }
+            ui.waitForIdle()
+            assertEquals("A native draw fence must not advance typing time", clock, ui.mainClock.currentTime)
+        } catch (error: Throwable) {
+            failure = error
+            throw error
+        } finally {
+            try {
+                instrumentation.runOnMainSync {
+                    (observer?.takeIf { it.isAlive } ?: view.viewTreeObserver).removeOnDrawListener(listener)
+                }
+            } catch (cleanup: Throwable) {
+                if (failure == null) throw cleanup else failure.addSuppressed(cleanup)
+            }
+        }
+    }
+
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     protected fun captureScreenNode(target: SemanticsNodeInteraction, advanceAnimationClock: Boolean = true): ImageBitmap {
         if (advanceAnimationClock) awaitVisualIdle()

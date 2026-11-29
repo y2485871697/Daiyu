@@ -222,11 +222,26 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
         append("甲")
         ui.waitUntil(5_000) { pulses.size == 1 }
         append("乙丙丁戊己庚辛壬癸")
-        ui.waitUntil(5_000) { pulses.size >= 4 }
-        assertEquals(4, pulses.size)
+        val expectedLength = markdownBlocksLength(app.daiyu.android.MarkdownParser.parse(
+            answer("初始末尾") + "甲乙丙丁戊己庚辛壬癸"))
+        ui.waitUntil(5_000) {
+            var painted = 0
+            instrumentation.runOnMainSync {
+                paintSlots.sampleInk("tail") { if (it.sourceId == "final") painted = maxOf(painted, it.painted) }
+            }
+            painted == expectedLength && pulses.size >= 2
+        }
+        fun drainMotorWindow() {
+            val until = android.os.SystemClock.uptimeMillis() + ReplyCharacterTicks.BURST * ReplyCharacterTicks.PERIOD
+            ui.waitUntil(5_000) { android.os.SystemClock.uptimeMillis() >= until }
+        }
+        drainMotorWindow()
+        assertTrue("Only the ten newly painted glyphs may supply bounded callbacks: $pulses", pulses.size in 2..10)
         assertTrue("No burst of immediate motor callbacks: $pulses", pulses.zipWithNext().all { (a, b) -> b - a >= 45L })
+        val settledPulses = pulses.size
         assertCompactTail("初始末尾")
-        assertEquals(4, pulses.size)
+        drainMotorWindow()
+        assertEquals("Remeasurement cannot replay already painted glyphs", settledPulses, pulses.size)
     }
 
     fun testReplyKeepsTextPositionWithoutOutputIndicator() {
@@ -387,37 +402,6 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
         }
     }
 
-    private fun awaitTypingDraw(view: android.view.View) {
-        val clock = ui.mainClock.currentTime
-        check(!ui.mainClock.autoAdvance)
-        val drawn = java.util.concurrent.CountDownLatch(1)
-        var observer: android.view.ViewTreeObserver? = null
-        val listener = object : android.view.ViewTreeObserver.OnDrawListener {
-            override fun onDraw() { view.post { drawn.countDown() } }
-        }
-        var failure: Throwable? = null
-        try {
-            instrumentation.runOnMainSync {
-                check(view.isAttachedToWindow)
-                observer = view.viewTreeObserver.also { it.addOnDrawListener(listener) }
-                view.invalidate()
-            }
-            check(drawn.await(2, java.util.concurrent.TimeUnit.SECONDS)) { "Typing tick did not draw its native window frame" }
-            ui.waitForIdle()
-            assertEquals("A native draw fence must not advance typing time", clock, ui.mainClock.currentTime)
-        } catch (error: Throwable) {
-            failure = error
-            throw error
-        } finally {
-            try {
-                instrumentation.runOnMainSync {
-                    (observer?.takeIf { it.isAlive } ?: view.viewTreeObserver).removeOnDrawListener(listener)
-                }
-            } catch (cleanup: Throwable) {
-                if (failure == null) throw cleanup else failure.addSuppressed(cleanup)
-            }
-        }
-    }
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     fun testFirstLiveChunkTypesWithoutSnappingTheSentUserAndHistory() {
@@ -487,7 +471,7 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
                 ui.waitForIdle()
                 sampleTypingFrame(frame, "after-idle")
                 traceDraw(frame, "before-draw")
-                try { awaitTypingDraw(nativeView) }
+                try { awaitNativeWindowDraw(nativeView) }
                 catch (failure: Throwable) {
                     failure.addSuppressed(AssertionError(trace.joinToString("\n---\n")))
                     throw failure
@@ -509,8 +493,10 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
                     "frame=$frame clock=${ui.mainClock.currentTime} lengths=$lengths received=${received.length} " +
                     "shown=${shown.length} geometry=${liveGeometry()}" +
                     if (received != shown) "\n${paintDump("start-reply")}\n${trace.joinToString("\n---\n")}" else "", received, shown)
-                assertTrue("Only received documents may appear: previous=$previousSnapshot received=$received shown=$shown",
-                    shown == previousSnapshot || shown == received)
+                assertTrue("Ink must retain the preceding received prefix: previous=$previousSnapshot received=$received shown=$shown",
+                    shown.startsWith(previousSnapshot))
+                assertTrue("Painted text must never rewind across received batches: lengths=$lengths shown=$shown",
+                    shown.length >= (lengths.lastOrNull() ?: 0))
                 lengths += shown.length
                 if (frame % 10 == 0 || frame == 89) geometryFrames += "frame=$frame ${liveGeometry()}"
                 val receivedPrefixNode = textNodes.firstOrNull { node ->

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.*
 @Suppress("DEPRECATION")
 class ControllerVideoProductionEntryTest : WiredActivityTestCase() {
     override val engineeringUi = true
+    override val requiresWindowDraw = true
     private fun openVideo() {
         val launches = java.util.concurrent.atomic.AtomicInteger()
         val monitor = object : android.app.Instrumentation.ActivityMonitor() {
@@ -85,12 +86,25 @@ class ControllerVideoProductionEntryTest : WiredActivityTestCase() {
             null, true, null)
         mainThread { activity.select(conversation) }
         val text = "  ordinary continuation, original whitespace  "
-        setDraft(text)
-        node("chat-send").assertIsDisplayed().assertIsEnabled()
-            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { click ->
-                assertTrue("send semantics action must be accepted", click())
-                assertNotNull("this send must be queued; problem=${fixture.controller.problem}", fixture.controller.textSendState())
+        val previousAutoAdvance = ui.mainClock.autoAdvance
+        ui.mainClock.autoAdvance = false
+        try {
+            setDraft(text)
+            val send = node("chat-send")
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                send.isDisplayed() && ui.onAllNodes(hasTestTag("chat-send") and isEnabled())
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
             }
+            awaitNodeTouchReady(send)
+            send.assertIsDisplayed().assertIsEnabled()
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { click ->
+                    assertTrue("send semantics action must be accepted", click())
+                    assertNotNull("this send must be queued; problem=${fixture.controller.problem}", fixture.controller.textSendState())
+                }
+        } finally {
+            ui.mainClock.autoAdvance = previousAutoAdvance
+        }
         awaitTextSendResult(activity)
         // The sidecar has no matching original. A generic model must not silently omit it.
         assertEquals(0, fixture.opens.get())

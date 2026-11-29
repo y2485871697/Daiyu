@@ -23,6 +23,7 @@ import kotlinx.coroutines.runBlocking
 
 /** Rendering work during real pointer drag and fling; not a hardware frame-rate benchmark. */
 class StreamingScrollTest : WiredActivityTestCase() {
+    override val requiresWindowDraw get() = name == "testReadingHistoryPacesActualBodyAndReturningDoesNotReplayIt"
     fun testBodyRevealKeepsDraggingAndFlingingWithoutWalkingTheDocument() = verifyScroll(false)
     fun testThoughtRevealKeepsDraggingAndFlingingWithoutWalkingTheDocument() = verifyScroll(true)
 
@@ -57,9 +58,17 @@ class StreamingScrollTest : WiredActivityTestCase() {
         list.performScrollToKey(history.first().listKey)
         ui.waitUntil(5_000) { ui.onNodeWithText("previous paragraph 0", useUnmergedTree = true).isDisplayed() && !liveRow.isDisplayed() }
         assertEquals("Scrolling before output is silent", 0, ticks.get())
+        list.performScrollToKey(tail.listKey)
+        val prefix = "detached reply "
+        ui.runOnUiThread { body = prefix }
+        ui.waitUntil(5_000) { ui.onNodeWithText(prefix, useUnmergedTree = true).isDisplayed() && ticks.get() > 0 }
+        captureScreenNode(liveRow)
+        list.performScrollToKey(history.first().listKey)
+        ui.waitUntil(5_000) { !liveRow.isDisplayed() }
+        val beforeDetached = ticks.get()
         val text = "detached reply ".repeat(8).trimEnd()
         ui.runOnUiThread { body = text }
-        ui.waitUntil(10_000) { ticks.get() >= 3 }
+        ui.waitUntil(10_000) { ticks.get() >= beforeDetached + 3 }
         ui.waitForIdle()
         val completed = ticks.get()
         list.performScrollToKey(tail.listKey)

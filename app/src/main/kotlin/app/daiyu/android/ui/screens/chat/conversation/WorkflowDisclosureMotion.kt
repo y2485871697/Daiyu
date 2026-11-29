@@ -123,6 +123,7 @@ internal class WorkflowDisclosureMotion(
     private var header: LayoutCoordinates? = null
     private var container: LayoutCoordinates? = null
     private var anchorBottom = 0f
+    private var anchoredSafeBottom: Float? = null
     private var anchorGesture = -1L
     private var manualChange = false
     private var correctingAnchor = false
@@ -220,7 +221,8 @@ internal class WorkflowDisclosureMotion(
         } else null
         val refreshGeometry = pendingHeight != null && pendingHeight != lastRefreshedHeight
         lastRefreshedHeight = pendingHeight
-        if (!anchorCorrectionPosted && !refreshGeometry) return
+        val safeBottomChanged = viewport.bounds()?.bottom != anchoredSafeBottom
+        if (!anchorCorrectionPosted && !refreshGeometry && !safeBottomChanged) return
         anchorCorrectionPosted = false
         correctAnchor(refreshGeometry = refreshGeometry)
         requester.finishIfSettled()
@@ -273,11 +275,11 @@ internal class WorkflowDisclosureMotion(
         if (detachedOpening) return null
         // During disclosure only correct the captured edge. Its changing extent is not
         // composer movement and must not permanently shift the anchor target.
-        if (!(anchorRequester ?: this).animationIdle) return null
         val context = context ?: return null
+        val safe = context.viewport.bounds() ?: return null
+        if (!(anchorRequester ?: this).animationIdle && safe.bottom == anchoredSafeBottom) return null
         val turnClearance = context.viewport.anchorClearance(context.itemKey) ?: return null
         val placed = container?.takeIf { it.isAttached } ?: return null
-        val safe = context.viewport.bounds() ?: return null
         // Content appended below the anchored card stays with the paced list follower.
         val cardBottom = placed.positionInWindow().y + placed.size.height
         val overflow = workflowDisclosureCardClearance(turnClearance, cardBottom, safe.bottom)
@@ -318,6 +320,7 @@ internal class WorkflowDisclosureMotion(
                     delta.also { lastRequested = it }
                 }
             } finally { correctingAnchor = false }
+            anchoredSafeBottom = viewport.bounds()?.bottom
             if (tracing) trace("disclosure_anchor", "phase" to "complete", "settling" to settling,
                 "anchor_error_px" to anchorDelta(), "requested_scroll_px" to lastRequested,
                 "consumed_scroll_px" to lastConsumed)
@@ -409,6 +412,7 @@ internal class WorkflowDisclosureMotion(
         detachedOpening = detached
         anchorGesture = viewport.gesture
         anchoredOutput = viewport.output(context.itemKey)
+        anchoredSafeBottom = viewport.bounds()?.bottom
         container?.takeIf { it.isAttached }?.let {
             anchorTop = it.positionInWindow().y
             anchorBottom = anchorTop + it.size.height

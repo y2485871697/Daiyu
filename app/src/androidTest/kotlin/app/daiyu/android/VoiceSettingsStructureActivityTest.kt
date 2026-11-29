@@ -32,6 +32,14 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         reveal("settings-row:语音", "设置").performClick()
         node("voice-settings").assertExists()
     }
+    private fun backToVoiceHome(title: String) {
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasTestTag("voice-section-select") and hasText(title, substring = true))
+                .fetchSemanticsNodes().size == 1
+        }
+        node("voice-section-select").assertTextContains(title)
+    }
     private fun section(title: String) {
         node("voice-section-select").performClick()
         ui.onNode(hasText(title, substring = false) and hasClickAction() and
@@ -187,8 +195,7 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         systemProfiles(); enter()
         reveal("voice-recognition-method", "语音设置").performClick()
         node("voice-asr-method:system").assertExists()
-        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK); ui.waitForIdle()
-        node("voice-section-select").assertTextContains("语音识别")
+        backToVoiceHome("语音识别")
         section("我的声音")
         node("voice-mimo-open").performClick()
         node("voice-sample-import").assertExists()
@@ -329,8 +336,7 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         assertEquals(reading, fixture.controller.voiceRuntime.configuration.value)
         val savedConversation = checkNotNull(fixture.controller.voiceRuntime.conversationConfiguration.value)
         assertEquals(cloudConversation.copy(asrKey = "synthetic-conversation-asr-key", revision = savedConversation.revision), savedConversation)
-        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK); ui.waitForIdle()
-        node("voice-section-select").assertTextContains("语音对话")
+        backToVoiceHome("语音对话")
         reveal("voice-recognition-method", "语音设置").assertTextContains("豆包识别 · 需要联网").performClick()
         node("voice-asr-method:doubao").assertIsSelected()
         node("settings-field:ASR API Key").assertTextContains("synthetic-conversation-asr-key")
@@ -340,8 +346,7 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         node("voice-asr-account-card").assertDoesNotExist()
         val localConversation = checkNotNull(fixture.controller.voiceRuntime.conversationConfiguration.value)
         assertEquals(savedConversation.copy(dictation = "SYSTEM", revision = localConversation.revision), localConversation)
-        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK); ui.waitForIdle()
-        node("voice-section-select").assertTextContains("语音对话")
+        backToVoiceHome("语音对话")
         reveal("voice-recognition-method", "语音设置").assertTextContains("本机识别 · 无需账户").performClick()
         node("voice-asr-method:system").assertIsSelected()
         assertEquals("synthetic-conversation-asr-key", fixture.controller.voiceRuntime.conversationConfiguration.value?.asrKey)
@@ -746,7 +751,8 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         val key = node("settings-field:声音复刻 API Key").assertIsDisplayed()
         awaitNodeWindowFocus(key)
         dismissIme(); awaitImeFrame(key, visible = false)
-        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK); ui.waitForIdle()
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        awaitUniqueTag("voice-account-empty")
         node("voice-account-empty").assertExists()
         node("voice-account-menu").performClick()
         ui.onNodeWithTag("voice-personal-action:SYNC").assertIsNotEnabled()
@@ -952,10 +958,12 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         reveal(advancedTag, "制作声音").performClick()
         node("settings-switch:新建后付费音色").assertDoesNotExist()
         reveal("settings-row:下一步：选择录音", "制作声音").assertHasNoClickAction()
-        reveal("settings-field:声音名称", "制作声音").performTextReplacement("local creation draft")
+        reveal("settings-field:声音名称", "制作声音").performTouchInput { click(center) }
+        node("settings-field:声音名称").performTextReplacement("local creation draft")
         awaitImeFrame(node("settings-field:声音名称"), visible = true)
         reveal("settings-row:备用方式：从控制台复制 ID", "制作声音").performClick()
-        reveal("settings-field:名额 ID", "制作声音").performTextReplacement("invalid")
+        reveal("settings-field:名额 ID", "制作声音").performTouchInput { click(center) }
+        node("settings-field:名额 ID").performTextReplacement("invalid")
         awaitImeFrame(node("settings-field:名额 ID"), visible = true)
         reveal("settings-row:备用方式：从控制台复制 ID", "制作声音").performClick()
         node("settings-field:名额 ID").assertDoesNotExist()

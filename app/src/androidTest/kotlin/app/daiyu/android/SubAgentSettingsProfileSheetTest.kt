@@ -406,7 +406,7 @@ class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
         ui.onNodeWithContentDescription("Existing worker模型").scrollToVisible().performClick()
         node("chat-model-option:${alternate.id}").assertIsEnabled().performClick()
         val expected = tierEdited.copy(profiles = tierEdited.profiles.map {
-            if (it.id == "existing") it.copy(providerId = provider.id, modelId = alternate.id) else it
+            if (it.id == "existing") it.copy(providerId = provider.id, modelId = alternate.id, parallelLimit = 1) else it
         })
         awaitControl("direct model edit persisted") { repository.snapshot(owner) == expected }
         dismissNestedChoice(returnToForm = false)

@@ -1617,6 +1617,11 @@ internal fun ChatMessageList(
                 } else Modifier)) {
                     val viewportState = nestedStates[turn.listKey]
                     if (turn is ChatTurnUi.Assistant && viewportState != null) {
+                        var releasedClearanceTurn by remember(viewportState) { mutableStateOf<ChatTurnUi.Assistant?>(null) }
+                        SideEffect {
+                            if (turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn)
+                                releasedClearanceTurn = turn
+                        }
                         val tailViewportHeight = {
                             viewportHeightPx.intValue - currentOcclusionPx - with(density) { 11.dp.roundToPx() + currentFollowClearancePx }
                         }
@@ -1628,7 +1633,7 @@ internal fun ChatMessageList(
                             viewportHeight = tailViewportHeight,
                             // Once the terminal row has ink receipts, the outer viewport clip is enough.
                             preserveTextClearance = turn.listKey == currentTailKey &&
-                                (turn.status == RunStatus.RUNNING || revealedTurns[turn.listKey] != turn),
+                                (turn.status == RunStatus.RUNNING || releasedClearanceTurn != turn),
                             documentFollow = turn.listKey == documentFollowOwner,
                             paceDocumentFollow = turn.listKey == pacedDocumentOwner,
                             reserveNextLine = turn.listKey != reasoningDocumentOwner && turn.listKey != workflowTailOwner,

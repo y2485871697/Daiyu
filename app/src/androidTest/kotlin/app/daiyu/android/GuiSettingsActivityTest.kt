@@ -74,9 +74,14 @@ class GuiSettingsActivityTest : WiredActivityTestCase() {
     }
     fun testEnteringGuiSettingsDoesNotPauseStopOrReplaceAnActiveRun() {
         val session = fixture.session(holdSeconds = 120)
-        setDraft("已有任务"); node("chat-send").performClick()
+        setDraft("已有任务")
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasTestTag("chat-send") and hasContentDescription("发送") and isEnabled())
+                .fetchSemanticsNodes().size == 1
+        }
+        node("chat-send").assertIsEnabled().performClick()
         awaitTextSendResult(activity)
-        assertTrue(session.entered.await(5, TimeUnit.SECONDS))
+        assertTrue("The existing task must enter its model before opening settings", session.entered.await(5, TimeUnit.SECONDS))
         val owner = checkNotNull(fixture.controller.active)
         setDraft("保留追加草稿")
         try {

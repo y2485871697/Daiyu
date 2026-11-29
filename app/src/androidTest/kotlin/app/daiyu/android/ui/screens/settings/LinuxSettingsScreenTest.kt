@@ -308,6 +308,7 @@ class LinuxSettingsScreenTest : WiredActivityTestCase() {
             }
             mainThread { oldImport(); oldRefresh() }
             assertEquals(0, pickerLaunches.get())
+            awaitNodeTouchReady(node("workspace-private-import"))
             node("workspace-private-import").assertIsEnabled().performClick()
             ui.waitUntil(5_000) { pickerLaunches.get() == 1 }
             node("linux-tab:files").assertIsDisplayed()

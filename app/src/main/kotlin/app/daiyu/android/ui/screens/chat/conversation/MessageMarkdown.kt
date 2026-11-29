@@ -517,14 +517,14 @@ private fun MarkdownInlineText(
     val needsWordLayout = remember(ink, paintOffset, body) {
         ink != null && paintOffset + body.length > ink.baselineEnd
     }
-    if (ink != null && needsWordLayout) {
+    if (ink != null) {
         androidx.compose.foundation.layout.BoxWithConstraints(modifier, propagateMinConstraints = true) {
             val width = constraints.maxWidth
             val measurer = rememberTextMeasurer(cacheSize = 1)
             val direction = LocalLayoutDirection.current
             val density = LocalDensity.current
             val plan = remember(ink, width, style, direction, density.density, density.fontScale, measurer) { StreamingWordWrap() }
-            val planned = remember(plan, body) {
+            val planned = if (!needsWordLayout) body else remember(plan, body) {
                 ScrollTextTiming.timed(Part.WORD_WRAP) {
                     plan.plan(body, kotlin.math.ceil(ink.paintPositionForWrap(paintOffset)).toInt()) {
                         measurer.measure(it, style, constraints = Constraints(maxWidth = width))

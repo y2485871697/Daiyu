@@ -189,10 +189,12 @@ def verify(snapshot_path, snapshot_sha256, build_sha, run_id, attempt, evidence_
             total_bytes += 2 * 1024 * 1024
             require(total_bytes <= MAX_TOTAL_BYTES, "total_evidence_too_large")
             require(inventory_digest == report["inventory"]["sha256"], "artifact_digest_mismatch")
-            require(isinstance(inventory, dict) and set(inventory) == {
-                "schema_version", "shard_index", "shard_count", "total_tests", "all_classes", "shards"}
+            inventory_keys = {"schema_version", "shard_index", "shard_count", "total_tests", "all_classes", "shards"}
+            require(isinstance(inventory, dict) and set(inventory) in (
+                inventory_keys, inventory_keys | {"discovery_scope"})
                 and type(inventory["schema_version"]) is int and inventory["schema_version"] == 1,
                 "invalid_inventory")
+            require(inventory.get("discovery_scope", "full") == "full", "targeted_inventory")
             require(slot(dict(api=api, **{k: inventory[k] for k in shard_keys})) == key,
                     "inventory_shard_mismatch")
             classes, groups = inventory["all_classes"], inventory["shards"]

@@ -554,7 +554,7 @@ class ShardedCloudTests(unittest.TestCase):
                     job_id=job_id, api=api, exit_code=0, expected_tests=1, **identity,
                     instrumentation=put("platform-tests.txt", b"OK (1 test)\nINSTRUMENTATION_CODE: -1\n"),
                     logcat=put("logcat.txt", b"I/Runner: finished\n"),
-                    inventory=put("inventory.json", dict(schema_version=1, **identity,
+                    inventory=put("inventory.json", dict(schema_version=1, **identity, discovery_scope="full",
                         total_tests=4, all_classes=classes, shards=groups)))
                 self.reports[(api,index)] = report
                 self.snapshot["jobs"].append(dict(id=job_id, run_id=42, run_attempt=1, head_sha=SHA,
@@ -574,6 +574,36 @@ class ShardedCloudTests(unittest.TestCase):
 
     def verify(self):
         return self.fixture.verify()
+
+    def test_current_producer_scope_and_legacy_inventory_are_supported(self):
+        self.assertTrue(self.verify()["cloud_regression_satisfied"])
+        for report in self.reports.values():
+            path = self.root / report["inventory"]["path"]
+            inventory = json.loads(path.read_text())
+            del inventory["discovery_scope"]
+            path.write_text(json.dumps(inventory))
+            report["inventory"] = self.fixture.text_ref(report["inventory"]["path"])
+        self.sync()
+        self.assertTrue(self.verify()["cloud_regression_satisfied"])
+
+    def test_targeted_or_unknown_inventory_scope_cannot_count_as_formal(self):
+        report = self.reports[("26", 0)]
+        path = self.root / report["inventory"]["path"]
+        inventory = json.loads(path.read_text())
+        for scope in ("targeted", "", None, True, "FULL"):
+            inventory["discovery_scope"] = scope
+            path.write_text(json.dumps(inventory))
+            report["inventory"] = self.fixture.text_ref(report["inventory"]["path"])
+            self.sync()
+            with self.assertRaisesRegex(evidence.InvalidEvidence, "^targeted_inventory$"):
+                self.verify()
+        inventory["discovery_scope"] = "full"
+        inventory["untrusted"] = True
+        path.write_text(json.dumps(inventory))
+        report["inventory"] = self.fixture.text_ref(report["inventory"]["path"])
+        self.sync()
+        with self.assertRaisesRegex(evidence.InvalidEvidence, "^invalid_inventory$"):
+            self.verify()
 
     def test_candidate_job_cannot_satisfy_formal_cloud(self):
         self.snapshot['jobs'][0]['name'] = '定向候选验证 API 26 分片0-filtered'

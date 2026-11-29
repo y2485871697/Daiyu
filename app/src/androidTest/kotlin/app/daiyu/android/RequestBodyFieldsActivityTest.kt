@@ -1,69 +1,49 @@
 package app.daiyu.android
 
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.*
+import app.daiyu.android.model.DaiyuPromptCacheRetention
+import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.ui.screens.settings.ModelSettingsDraftUi
 import app.daiyu.android.ui.screens.settings.ModelSettingsScreen
-import app.daiyu.android.ui.screens.settings.RequestBodyFieldsEditor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import app.daiyu.android.ui.screens.settings.RetainedRequestBodyFieldApply
-import androidx.compose.ui.test.*
-import org.json.JSONObject
 
 class RequestBodyFieldsActivityTest : WiredActivityTestCase() {
-    override val engineeringUi: Boolean
-        get() = name != "testCacheChoicePersistsThroughProviderSaveAndReopen"
+    override val engineeringUi: Boolean get() = false
     private var draft by mutableStateOf(ModelSettingsDraftUi())
     private var saved: ModelSettingsDraftUi? = null
     private var saveCount = 0
     private fun showComponent() {
         mainThread {
-            draft = ModelSettingsDraftUi(protocol = app.daiyu.android.model.ProviderProtocol.MESSAGES)
+            draft = ModelSettingsDraftUi(protocol = ProviderProtocol.MESSAGES)
             activity.setContent {
                 MiuixTheme {
-                    Column(Modifier.fillMaxSize()) {
-                        RequestBodyFieldsEditor(draft, true, true, { draft = it })
-                        ModelSettingsScreen(draft, onDraftChange = { draft = it },
-                            onSave = { saved = it; saveCount++ }, onFetchCatalog = { error("no fetch") },
-                            onBack = {}, modifier = Modifier.weight(1f), engineeringUi = true, showCatalog = false)
-                    }
+                    ModelSettingsScreen(draft, onDraftChange = { draft = it },
+                        onSave = { saved = it; saveCount++ }, onFetchCatalog = { error("no fetch") },
+                        onBack = {}, engineeringUi = false, showCatalog = false)
                 }
             }
         }
         awaitModelEditor()
     }
-    private fun fieldControl(tag: String, list: String = "model-body-field-editor-list"): SemanticsNodeInteraction {
+    private fun openCacheChoices() {
+        reveal("provider-cache-retention").assertIsEnabled().performClick()
+        awaitUniqueTag("provider-cache-retention-menu")
+    }
+    fun testDismissImeUsesTheCurrentPickerDialogWindow() {
+        val before = fixture.settings.load()
+        setDraft("Picker IME unsent draft")
+        val database = fixture.database.exportBackup()
         dismissIme()
-        node(list).scrollToDescendant(hasTestTag(tag))
-        return node(tag).assertIsDisplayed()
-    }
-    private fun openBodyFields() {
-        awaitUniqueTag("model-body-fields")
-        node("model-body-fields").assertIsDisplayed()
-            .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
-    }
-    private fun beginField(name: String, type: String, value: String) {
-        openBodyFields()
-        awaitUniqueTag("model-body-fields-list")
-        fieldControl("model-body-field-add", "model-body-fields-list").performClick()
-        fieldControl("settings-field:字段名").performTextReplacement(name)
-        fieldControl("settings-radio:$type").performClick()
-        fieldControl("settings-field:字段值").performTextReplacement(value)
-        fieldControl("model-body-field-apply")
-    }
-    fun testDismissImeUsesTheOpenFieldDialogWindow() {
-        showComponent()
-        openBodyFields()
-        awaitUniqueTag("model-body-fields-list")
-        fieldControl("model-body-field-add", "model-body-fields-list").performClick()
-        val field = node("settings-field:字段名")
-        field.performClick()
+        node("chat-model").performClick()
+        awaitUniqueTag("chat-model-search")
+        val field = node("chat-model-search")
+        awaitNodeWindowFocus(field)
+        field.performClick().performTextReplacement("IME fixture")
         val dialogRoot = focusedWindowRoot()
         mainThread {
             assertNotSame(activity.window.decorView, dialogRoot)
@@ -88,20 +68,21 @@ class RequestBodyFieldsActivityTest : WiredActivityTestCase() {
             visible
         }
         dismissIme()
-        mainThread {
-            assertTrue(dialogRoot.isAttachedToWindow)
-            val insets = checkNotNull(androidx.core.view.ViewCompat.getRootWindowInsets(dialogRoot))
-            assertFalse(insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()))
+        repeat(2) {
+            mainThread {
+                assertTrue(dialogRoot.isAttachedToWindow)
+                val insets = checkNotNull(androidx.core.view.ViewCompat.getRootWindowInsets(dialogRoot))
+                assertFalse(insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()))
+            }
+            dismissIme()
         }
-        dismissIme() // Already hidden in the same Dialog remains a valid no-op.
-        mainThread {
-            assertTrue(dialogRoot.isAttachedToWindow)
-            assertFalse(checkNotNull(androidx.core.view.ViewCompat.getRootWindowInsets(dialogRoot))
-                .isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()))
-        }
-        field.assertExists()
+        field.assertExists().assertEditableText("IME fixture")
         assertSame(dialogRoot, focusedWindowRoot())
-        fieldControl("model-body-field-apply").assertExists()
+        androidx.test.espresso.Espresso.pressBack()
+        awaitHostWindowFocus(activity)
+        assertDraft("Picker IME unsent draft")
+        assertEquals(before, fixture.settings.load())
+        assertEquals(database, fixture.database.exportBackup())
         assertEquals(0, fixture.opens.get())
     }
     fun testCacheChoicePersistsThroughProviderSaveAndReopen() {
@@ -138,31 +119,38 @@ class RequestBodyFieldsActivityTest : WiredActivityTestCase() {
         assertDraft("Cache setting unsent draft")
         assertEquals(0, fixture.opens.get())
     }
-    fun testPausedFieldApplyCapabilityCannotChangeTheComponentDraftOrSave() {
+    fun testPausedCacheChoiceCannotChangeTheDraftOrSaveAfterReopening() {
         val before = fixture.settings.load()
+        val database = fixture.database.exportBackup()
         showComponent()
         val initial = draft
-        beginField("metadata", "对象", """{"marker":true}""")
-        val apply = node("model-body-field-apply").fetchSemanticsNode().config[RetainedRequestBodyFieldApply]
+        openCacheChoices()
+        node("provider-cache-retention:1h").assertIsSelected()
+        val apply = checkNotNull(node("provider-cache-retention:5m").fetchSemanticsNode()
+            .config[SemanticsActions.OnClick].action)
         realPauseResume(activity, atPause = { apply(); assertEquals(initial, draft) })
         mainThread { apply() }
         assertEquals(initial, draft)
         assertNull(saved); assertEquals(0, saveCount)
-        openBodyFields()
-        awaitUniqueTag("model-body-fields-list")
-        node("model-body-field:0").assertDoesNotExist()
-        ui.onNodeWithText("关闭").performClick()
-        node("model-body-field-apply").assertDoesNotExist()
-        beginField("fresh", "对象", """{"marker":"fresh"}""")
+        node("provider-cache-retention-menu").assertDoesNotExist()
+        openCacheChoices()
+        node("provider-cache-retention:1h").assertIsSelected()
         mainThread { apply() }
         assertEquals(initial, draft)
-        node("model-body-field-apply").assertExists().performClick()
-        assertEquals("fresh", JSONObject(draft.customBody).getJSONObject("fresh").getString("marker"))
-        assertFalse(JSONObject(draft.customBody).has("metadata"))
+        assertNull(saved); assertEquals(0, saveCount)
+        node("provider-cache-retention:5m").performClick().assertIsSelected()
+        assertEquals(initial.copy(promptCacheRetention = DaiyuPromptCacheRetention.FIVE_MINUTES), draft)
+        assertEquals("", draft.customBody)
+        assertNull(saved); assertEquals(0, saveCount)
+        androidx.test.espresso.Espresso.pressBack()
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithTag("provider-cache-retention-menu").fetchSemanticsNodes().isEmpty()
+        }
         assertEquals(before, fixture.settings.load())
         saveModel()
         assertEquals(draft, saved); assertEquals(1, saveCount)
         assertEquals(before, fixture.settings.load())
+        assertEquals(database, fixture.database.exportBackup())
         assertEquals(0, fixture.opens.get())
     }
 }

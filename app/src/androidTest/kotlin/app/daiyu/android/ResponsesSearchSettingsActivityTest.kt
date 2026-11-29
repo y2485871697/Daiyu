@@ -29,6 +29,10 @@ class ResponsesSearchSettingsActivityTest : WiredActivityTestCase() {
         awaitUniqueTag("catalog-model-editor")
         awaitNodeWindowFocus(node("catalog-model-editor"))
         awaitDialogEnter(node("catalog-model-editor"))
+        node("catalog-model-editor").scrollToDescendant(hasTestTag("catalog-model-search-expand"))
+        node("catalog-model-search-expand").assertIsDisplayed().assertIsEnabled()
+            .performTouchInput { click(center) }
+        awaitUniqueTag("settings-switch:原生搜索")
         node("catalog-model-editor").scrollToDescendant(hasTestTag("settings-switch:原生搜索"))
         return id
     }

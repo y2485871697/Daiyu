@@ -107,7 +107,7 @@ class ProviderModelSelectionDialogTest : WiredActivityTestCase() {
         node("provider-model-count").assertTextEquals("1/3")
         node("provider-model-search").performTextReplacement("not present")
         node("provider-model-count").assertTextEquals("1/3")
-        node("provider-model-empty").assertTextEquals("没有匹配的模型")
+        node("provider-model-empty").onChild().assertIsDisplayed().assertTextEquals("没有匹配的模型")
         node("provider-model-select-all").assertIsNotEnabled()
         node("provider-model-invert").assertIsNotEnabled()
         node("dialog-confirm").assertIsEnabled()
@@ -149,7 +149,7 @@ class ProviderModelSelectionDialogTest : WiredActivityTestCase() {
 
     fun testEmptyCatalogCannotConfirm() {
         show(models = emptyList())
-        node("provider-model-empty").assertTextEquals("远端模型目录为空")
+        node("provider-model-empty").onChild().assertIsDisplayed().assertTextEquals("远端模型目录为空")
         node("dialog-confirm").assertIsNotEnabled()
         node("provider-model-select-all").assertIsNotEnabled()
         node("provider-model-invert").assertIsNotEnabled()

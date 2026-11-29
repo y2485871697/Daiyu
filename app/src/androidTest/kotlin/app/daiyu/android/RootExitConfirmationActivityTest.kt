@@ -3,6 +3,8 @@ package app.daiyu.android
 import androidx.compose.ui.test.*
 
 class RootExitConfirmationActivityTest : WiredActivityTestCase() {
+    override val requiresWindowDraw = true
+
     private fun hasExitPrompt(): Boolean = MainActivity::class.java.getDeclaredField("rootExitToast")
         .apply { isAccessible = true }.get(activity) != null
 
@@ -28,6 +30,20 @@ class RootExitConfirmationActivityTest : WiredActivityTestCase() {
     fun testSettingsReturnDoesNotCountAsFirstExitPress() {
         openSettings()
         pressBack()
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            var returned = false
+            instrumentation.runOnMainSync {
+                returned = invokeHost(activity, "getRetainedPage") == "chat" &&
+                    invokeHost(activity, "getSidebarVisible") == false &&
+                    invokeHost(activity, "getChatReturnRefresh") == null
+            }
+            returned && ui.onAllNodesWithTag("chat-draft").fetchSemanticsNodes().size == 1 &&
+                node("chat-draft").isDisplayed() &&
+                ui.onAllNodesWithTag("page-back-target").fetchSemanticsNodes().isEmpty() &&
+                ui.onAllNodesWithTag("page-back-departure").fetchSemanticsNodes().isEmpty()
+        }
+        awaitVisualIdle()
         node("chat-draft").assertIsDisplayed()
         mainThread { assertFalse(activity.isFinishing); assertFalse(hasExitPrompt()) }
         pressBack()

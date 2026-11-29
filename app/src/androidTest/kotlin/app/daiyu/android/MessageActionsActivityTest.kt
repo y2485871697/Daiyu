@@ -37,12 +37,20 @@ class MessageActionsActivityTest : WiredActivityTestCase() {
         val session = fixture.session("source answer", held = true, holdSeconds = 60)
         fixture.database.draft(conversation.id, "held message")
         val accepted = java.util.concurrent.CountDownLatch(1)
-        mainThread {
-            assertTrue(fixture.controller.sendText(conversation, 1, 1, "held message") { accepted.countDown() })
-        }
-        assertTrue(accepted.await(15, java.util.concurrent.TimeUnit.SECONDS))
-        assertTrue(session.entered.await(15, java.util.concurrent.TimeUnit.SECONDS))
+        val ticket = ChatController.TextSendTicket()
+        val receipt = java.util.concurrent.atomic.AtomicReference<ChatController.TextSendResult>()
         try {
+            mainThread {
+                assertTrue(fixture.controller.sendText(conversation, 1, 1, "held message", ticket = ticket) { result ->
+                    receipt.set(result)
+                    fixture.controller.acknowledgeTextSend(ticket)
+                    accepted.countDown()
+                })
+            }
+            assertTrue(accepted.await(15, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(receipt.get() is ChatController.TextSendResult.Accepted)
+            assertTrue(session.entered.await(15, java.util.concurrent.TimeUnit.SECONDS))
+            awaitTextSendResult(activity)
             awaitControl("generating controls disabled") { !retainedControls(activity).messageActionsEnabled }
             val source = checkNotNull(fixture.controller.active)
             val controls = retainedControls(activity)

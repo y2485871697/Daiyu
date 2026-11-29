@@ -95,7 +95,7 @@ class SummaryProfilePreparationTest : InstrumentationTestCase() {
         }
     }
 
-    fun testSavedProfileFreezeThenPrepareUsesFrozenValidatedOptionsAndPublishesSummary() {
+    fun testSavedProfileFreezeThenExplicitCompressionUsesFrozenOptionsAndPublishesSummary() {
         store.save(profile(ProviderProtocol.RESPONSES,
             "{\"temperature\":0.4,\"top_p\":0.8,\"service_tier\":\"auto\"}"))
         val owner = db.create("default").id
@@ -118,11 +118,23 @@ class SummaryProfilePreparationTest : InstrumentationTestCase() {
                     nextSummaryUsage = usage.nextUsagePort)
                 assertTrue(frozen.policy.enabled)
                 assertFalse(frozen.policy.fitsSendBudget(
-                    app.daiyu.android.domain.MessageHistory.expand(original).sumOf(TokenTailCompression::messageTokens)))
+                    estimateSendContextTokens(frozen.policy, original)))
                 assertEquals(0, connections)
                 // Editing after freeze must not change the detached provider configuration.
                 store.save(profile(ProviderProtocol.RESPONSES, "{\"temperature\":1.2}"))
+                val uncompressed = coordinator.prepare(frozen)
+                assertEquals(0, connections)
+                assertNull(uncompressed.archiveId)
+                assertEquals(original, uncompressed.history.messages)
+                val bound = checkNotNull(frozen.runtimeModel).invoke(usage.usagePort)
+                val archive = service.compress(owner, frozen.policy,
+                    HarnessContextSummarizer(bound, cancellation,
+                        nextModel = { checkNotNull(bound.rebind).invoke(usage.nextUsagePort()) }),
+                    cancelled = { cancellation.isCancelled }, retainTail = false,
+                    replayProtocol = ProviderProtocol.RESPONSES)
+                assertNotNull(archive)
                 val prepared = coordinator.prepare(frozen)
+                assertEquals(archive, prepared.archiveId)
                 assertEquals(1, connections)
                 assertNotNull(prepared.archiveId)
                 assertTrue(prepared.history.messages.any { message -> message.blocks.any {

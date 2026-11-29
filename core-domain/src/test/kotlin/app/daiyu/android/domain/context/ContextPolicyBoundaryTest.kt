@@ -156,4 +156,27 @@ class ContextPolicyBoundaryTest {
         assertEquals(4L, usage.reasoningTokens)
         assertFalse(usage.incomplete)
     }
+    @Test fun tokenTailTriggerUsesTheFullWindowRegardlessOfReservation() {
+        for (window in listOf(32_000L, 128_000L, 272_000L)) {
+            for (reserve in listOf(1_000L, 4_000L)) {
+                for (output in listOf<Long?>(null, 16_000L)) {
+                    val policy = CompressionPolicy(enabled = true, contextTokens = window,
+                        reserveTokens = reserve, tokenTail = true, routedOutputTokens = output)
+                    val threshold = window * 80 / 100
+                    assertFalse(policy.shouldCompress(threshold - 1))
+                    assertTrue(policy.shouldCompress(threshold))
+                    assertFalse(policy.copy(enabled = false).shouldCompress(Long.MAX_VALUE))
+                }
+            }
+        }
+        assertFalse(CompressionPolicy(enabled = true, tokenTail = true).shouldCompress(Long.MAX_VALUE))
+    }
+
+    @Test fun tokenTailTriggerClampsConfiguredPercentageToTheCurrentCloudLimit() {
+        val policy = CompressionPolicy(enabled = true, contextTokens = 32_000L,
+            triggerPercent = 95, reserveTokens = 4_000L, tokenTail = true)
+        assertFalse(policy.shouldCompress(28_799))
+        assertTrue(policy.shouldCompress(28_800))
+    }
+
 }

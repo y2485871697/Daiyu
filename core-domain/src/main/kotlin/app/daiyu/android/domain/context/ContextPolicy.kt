@@ -61,7 +61,8 @@ data class CompressionPolicy(val enabled: Boolean = false, val contextTokens: Lo
         runCatching { HarnessContextPolicy.resolve(window, outputReservationTokens, triggerPercent) }.getOrNull()
     }
     fun shouldCompress(estimatedTokens: Long): Boolean = enabled && contextTokens != null &&
-        if (tokenTail) compactSpec?.let { estimatedTokens >= it.thresholdTokens } == true
+        if (tokenTail) CodexContextPolicy.autoCompactLimit(contextTokens, triggerPercent)
+            ?.let { estimatedTokens >= it } == true
         else estimatedTokens >= (contextTokens - reserveTokens) * triggerPercent / 100
 
     /** Sending capacity is independent of automatic compression. Unknown stays unknown. */

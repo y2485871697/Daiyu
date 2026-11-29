@@ -7,6 +7,7 @@ import android.app.Instrumentation
 import android.content.Intent
 import androidx.compose.ui.test.*
 import java.util.concurrent.atomic.AtomicInteger
+import app.daiyu.android.model.ProviderProtocol
 
 class SettingsProductActivityTest : WiredActivityTestCase() {
     fun testBackupPageHasOnlyTwoActionsAndImportUsesSinglePicker() {
@@ -46,17 +47,19 @@ class SettingsProductActivityTest : WiredActivityTestCase() {
         assertDraft("product backup unsent")
     }
 
-    fun testProductModelFormExcludesDeviceToolsAndEditsTypedBodyFields() {
+    fun testProductModelFormExcludesDeviceToolsAndCancelsCacheDuration() {
         setDraft("product models unsent")
-        val savedSettings = fixture.settings.load()
+        val savedSettings = fixture.settings.load().copy(protocol = ProviderProtocol.MESSAGES)
+        fixture.settings.save(savedSettings, protocolChangeAuthorized = true)
         val before = fixture.database.exportBackup()
         openModels()
         for (title in listOf("电量查询", "设备状态查询"))
             node("settings-switch:$title").assertDoesNotExist()
         node("settings-field:自定义请求体").assertDoesNotExist()
-        addInlineBodyField("metadata", """{"settings_product":true}""")
-        inlineBodyControl("model-body-field-name:0").assertEditableText("metadata")
-        inlineBodyControl("model-body-field-value:0").assertEditableText("""{"settings_product":true}""")
+        cacheRetention("1h")
+        cacheRetention("none", change = true)
+        node("model-body-fields").assertDoesNotExist()
+        node("model-body-field-add").assertDoesNotExist()
         node("model-body-fields-list").assertDoesNotExist()
         node("model-body-field-editor-list").assertDoesNotExist()
         node("settings-switch:Provider 托管网页搜索").assertDoesNotExist()
@@ -64,5 +67,12 @@ class SettingsProductActivityTest : WiredActivityTestCase() {
         assertEquals(before, fixture.database.exportBackup())
         assertEquals(0, fixture.opens.get())
         backToChat(activity); assertDraft("product models unsent")
+        openModels()
+        cacheRetention("1h")
+        assertEquals(savedSettings, fixture.settings.load())
+        assertEquals(before, fixture.database.exportBackup())
+        assertEquals(0, fixture.opens.get())
+        backToChat(activity)
+        assertDraft("product models unsent")
     }
 }

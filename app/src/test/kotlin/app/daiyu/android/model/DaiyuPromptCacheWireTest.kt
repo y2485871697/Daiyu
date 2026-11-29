@@ -45,6 +45,20 @@ class DaiyuPromptCacheWireTest {
         assertThrows(ModelRequestException::class.java) { send(model) }
         return wire.body()
     }
+    @Test fun defaultMessagesPostCachesForOneHourWithoutCustomBody() {
+        val config = ModelSettings("https://fixture.invalid/v1", "fixture-model", "synthetic-key", false,
+            protocol = ProviderProtocol.MESSAGES)
+        assertEquals("", config.requestOptions.customBody)
+        val body = capture(config)
+        val blocks = listOf(body.getJSONArray("system").getJSONObject(0),
+            body.getJSONArray("messages").getJSONObject(0).getJSONArray("content").getJSONObject(0))
+        blocks.forEach {
+            val control = it.getJSONObject("cache_control")
+            assertEquals("ephemeral", control.getString("type"))
+            assertEquals("1h", control.getString("ttl"))
+        }
+        assertFalse(body.has(DaiyuPromptCacheRetention.STORAGE_KEY))
+    }
     @Test fun actualMessagesPostUsesAllThreeChoicesWithoutSendingTheLocalKey() {
         for (value in DaiyuPromptCacheRetention.entries) {
             val body = capture(settings(ProviderProtocol.MESSAGES, value))

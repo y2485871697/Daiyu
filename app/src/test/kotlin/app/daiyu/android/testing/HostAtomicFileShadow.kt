@@ -12,11 +12,11 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
-/** SDK34 .new protocol: Windows uses real fsync/close/atomic replace; Linux calls Android. */
+/** SDK30+ .new protocol: Windows uses real fsync/close/atomic replace; Linux calls Android. */
 @Implements(value = AtomicFile::class, callThroughByDefault = true)
 class HostAtomicFileShadow {
     @RealObject private lateinit var atomicFile: AtomicFile
-    @Implementation protected fun finishWrite(stream: FileOutputStream?) {
+    @Implementation(minSdk = 30) protected fun finishWrite(stream: FileOutputStream?) {
         if (File.separatorChar != '\\') {
             Shadow.directlyOn<Any?, AtomicFile>(atomicFile, AtomicFile::class.java, "finishWrite",
                 ClassParameter.from(FileOutputStream::class.java, stream))

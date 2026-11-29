@@ -1,6 +1,8 @@
 package app.daiyu.android.voice.control
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import app.daiyu.android.storage.ConversationDatabase
 
 internal object VoiceCallTempFiles {
@@ -21,9 +23,10 @@ internal object VoiceCallTempFiles {
         }
     }
     private fun remove(file: File) {
-        if (!file.exists()) return
-        if (file.canonicalFile == File(file.parentFile.canonicalFile, file.name) && file.isDirectory)
+        val path = file.toPath()
+        if (!Files.exists(path, NOFOLLOW_LINKS)) return
+        if (!Files.isSymbolicLink(path) && file.isDirectory)
             file.listFiles()?.forEach(::remove)
-        check(file.delete() || !file.exists()) { "voice_call_temp_cleanup_failed" }
+        check(file.delete() || !Files.exists(path, NOFOLLOW_LINKS)) { "voice_call_temp_cleanup_failed" }
     }
 }

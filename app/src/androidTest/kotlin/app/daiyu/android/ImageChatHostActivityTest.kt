@@ -969,7 +969,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         }
     }
 
-    fun testCancellationLosesToCommitThenReceiptSettlesReselectedEditorBeforeGateOpens() {
+    fun testCancellationLosesToCommitThenReceiptSettlesReselectedEditorBeforeGateOpens() = SnapshotWriteTraceProbe.around {
         val conversation = controller.database.create("default")
         mainThread { activity.select(conversation) }
         setDraft("仅发送一次")

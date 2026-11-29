@@ -172,8 +172,16 @@ class RunControlActivityTest : WiredActivityTestCase() {
         val owner = send(); assertTrue(first.entered.await(5, TimeUnit.SECONDS))
         setDraft("additional instruction")
         awaitAppendEnabled(); node("chat-send").performClick()
-        assertTrue(first.cancelled.await(5, TimeUnit.SECONDS))
         val pendingId = checkNotNull(fixture.controller.supplementDraft.pending).messageId
+        controlMain {
+            assertEquals("queued steering must not cancel the current stream", 1L, first.cancelled.count)
+            assertEquals(1L, first.release.count)
+            assertNull(fixture.controller.supplementDraft.receipt)
+            assertEquals(0, fixture.database.messages(owner.conversationId).count { it.second.id == pendingId })
+            assertEquals(owner.id, fixture.controller.active!!.id)
+            assertEquals(owner.runId, fixture.controller.active!!.runId)
+            assertEquals(1, fixture.opens.get())
+        }
         assertDraft("additional instruction")
         activity = recreateActivity(activity)
         assertDraft("additional instruction")

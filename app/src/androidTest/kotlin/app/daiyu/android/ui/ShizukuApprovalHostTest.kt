@@ -14,6 +14,13 @@ import app.daiyu.android.ui.app.AgentAppTheme
 
 /** Mount ownership only: real controller reservation, no privileged transport or model request. */
 class ShizukuApprovalHostTest : WiredActivityTestCase() {
+    private val preparationsRejected = java.util.concurrent.atomic.AtomicInteger()
+    internal override fun createFixture() = app.daiyu.android.RunControlFixture(
+        instrumentation.targetContext, beforeModel = {
+            preparationsRejected.incrementAndGet()
+            error("mount-only preparation rejection")
+        })
+
     private val mounted = mutableStateOf(true)
     private val currentVisit = mutableStateOf(true)
     private val text = "mount-owned draft"
@@ -150,6 +157,7 @@ class ShizukuApprovalHostTest : WiredActivityTestCase() {
             assertTrue(fixture.database.conversations().isEmpty())
         }
         ui.waitUntil(5_000) { fixture.controller.shizukuPreparation() == null }
+        assertEquals(1, preparationsRejected.get())
         assertEquals(0, fixture.opens.get())
         assertTrue(fixture.database.conversations().isEmpty())
     }

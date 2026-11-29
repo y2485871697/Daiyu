@@ -203,7 +203,7 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         val conversation = fixture.controller.voiceRuntime.conversationConfiguration.value
         val accounts = fixture.controller.voiceRuntime.accountConfigurations.value
         section("我的声音"); node("voice-mimo-open").performClick()
-        val card = reveal("voice-mimo-preview-card", "MiMo 语音").fetchSemanticsNode().boundsInRoot
+        val card = reveal("voice-mimo-preview-card", "语音设置").fetchSemanticsNode().boundsInRoot
         assertEquals(outer.left, card.left, 1f)
         assertEquals(outer.right, card.right, 1f)
         val container = node("settings-field:试听文字-container").assertIsDisplayed()
@@ -229,7 +229,7 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         awaitUniqueTag("voice-mimo-open")
         node("voice-mimo-open").performClick()
-        val draft = reveal("settings-field:试听文字", "MiMo 语音").assertTextEquals(text)
+        val draft = reveal("settings-field:试听文字", "语音设置").assertTextEquals(text)
         awaitNodeWindowFocus(draft)
         draft.performTouchInput { click() }
         draft.performTextReplacement("声".repeat(320))

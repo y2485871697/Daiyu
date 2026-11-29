@@ -74,3 +74,15 @@ class FormalContextFixtureContractTests(unittest.TestCase):
                       'assertFalse(policy.shouldCompress(threshold - 1))',
                       'assertTrue(policy.shouldCompress(threshold))'):
             self.assertIn(token, source)
+
+
+    def test_device_token_tail_trigger_uses_full_window_not_harness_cutoff(self):
+        source = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/context/TokenTailCompressionTest.kt').read_text()
+        for token in ('assertFalse(policy.shouldCompress(202368))',
+                      'assertFalse(policy.shouldCompress(217599))',
+                      'assertTrue(policy.shouldCompress(217600))',
+                      'assertTrue(policy.fitsSendBudget(267904))',
+                      'assertFalse(policy.fitsSendBudget(267905))',
+                      'reserveTokens = 2000).shouldCompress(6400)'):
+            self.assertIn(token, source)
+        self.assertNotIn('assertTrue(policy.shouldCompress(202368))', source)

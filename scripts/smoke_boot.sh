@@ -534,9 +534,10 @@ for path in sorted([] if diagnostic else file_text_sources if file_text_only els
         count = len(re.findall(r"^\s*public\s+void\s+test\w+\s*\(\s*\)", source, re.M))
         packages = re.findall(r"^package\s+([\w.]+)\s*;\s*$", source, re.M)
         names = re.findall(r"^public\s+(?:final\s+)?class\s+(\w+Test)\s+extends\b", source, re.M)
-    if (doubao_motion_only and path == Path("app/src/androidTest/kotlin/app/daiyu/android/VoiceCallFloatingWindowTest.kt")):
+    if path.suffix == ".kt" and not count:
         count = len(re.findall(r"^\s*@Test\s+fun\s+\w+\s*\(\s*\)", source, re.M))
-        names = re.findall(r"^class\s+(\w+Test)(?:\s*:\s*[^\n{]+)?\s*\{", source, re.M)
+        if count:
+            names = re.findall(r"^class\s+(\w+Test)(?:\s*:\s*[^\n{]+)?\s*\{", source, re.M)
     if not count:
         continue
     if len(packages) != 1 or len(names) != 1:

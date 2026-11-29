@@ -9,7 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import selectors
+import queue
 import subprocess
 import sys
 import time
@@ -156,22 +156,38 @@ def observe(source, destination, directory, expected_tests):
             print("INSTRUMENTATION_PROGRESS evidence_write_error=" + type(error).__name__,
                   file=sys.stderr, flush=True)
 
+    chunks = queue.Queue(maxsize=8)
+
+    def read_pipe():
+        try:
+            while True:
+                data = os.read(source.fileno(), 65536)
+                chunks.put(data)
+                if not data:
+                    return
+        except OSError as error:
+            chunks.put(error)
+
     save_evidence("start")
-    with selectors.DefaultSelector() as selector:
-        selector.register(source, selectors.EVENT_READ)
-        while True:
-            now = time.monotonic()
-            if now >= next_audit:
-                save_evidence("interval")
-                next_audit += INTERVAL_SECONDS
-            if not selector.select(max(0, min(1, next_audit - time.monotonic()))):
-                continue
-            data = os.read(source.fileno(), 65536)
-            if not data:
-                break
-            destination.write(data)
-            destination.flush()
-            progress.feed(data, time.monotonic())
+    reader = threading.Thread(target=read_pipe, args=(), daemon=True)
+    reader.start()
+    while True:
+        now = time.monotonic()
+        if now >= next_audit:
+            save_evidence("interval")
+            next_audit += INTERVAL_SECONDS
+        try:
+            data = chunks.get(timeout=max(0, min(1, next_audit - time.monotonic())))
+        except queue.Empty:
+            continue
+        if isinstance(data, OSError):
+            raise data
+        if not data:
+            break
+        destination.write(data)
+        destination.flush()
+        progress.feed(data, time.monotonic())
+    reader.join(timeout=1)
     if diagnostics is not None:
         diagnostics.join(timeout=50)
         if diagnostics.is_alive():

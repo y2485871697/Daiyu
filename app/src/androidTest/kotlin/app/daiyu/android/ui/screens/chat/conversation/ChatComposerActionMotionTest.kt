@@ -268,7 +268,7 @@ class ChatComposerActionMotionTest private constructor(private val scale: Compos
         ui.runOnIdle { state = state.copy(text = "补充") }
         node("chat-send").assertContentDescriptionEquals("追加消息").performClick()
         ui.runOnIdle { state = state.copy(supplementPending = true) }
-        node("chat-send").assertContentDescriptionEquals("正在追加").assertIsNotEnabled()
+        node("chat-send").assertContentDescriptionEquals("等待接入引导").assertIsNotEnabled()
         ui.runOnIdle { state = state.copy(text = "", phase = ComposerPhase.PAUSED, supplementPending = false) }
         node("chat-control").assertContentDescriptionEquals("继续").performTouchInput { click() }
         node("chat-control").performTouchInput { longClick() }

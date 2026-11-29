@@ -130,15 +130,15 @@ class SkillInstallScreenTest : WiredActivityTestCase() {
         show()
         reveal("skill-row:user:demo", "技能").performClick()
         node("skill-remove:user:demo").performClick()
-        ready("skills-confirm-remove")
+        ready("dialog-confirm")
         assertEquals(old, skills.user.list().single())
         ui.onNodeWithText("取消").performClick()
-        node("skills-confirm-remove").assertDoesNotExist()
+        node("dialog-confirm").assertDoesNotExist()
         assertEquals(old, skills.user.list().single())
         reveal("skill-row:user:demo", "技能").performClick()
         node("skill-remove:user:demo").performClick()
-        ready("skills-confirm-remove")
-        node("skills-confirm-remove").performClick()
+        ready("dialog-confirm")
+        node("dialog-confirm").performClick()
         ui.waitUntil(10_000) {
             ui.onAllNodesWithText("技能已删除", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
@@ -163,17 +163,17 @@ class SkillInstallScreenTest : WiredActivityTestCase() {
         fun openRemoval() {
             reveal("skill-menu:user:demo", "技能").performClick()
             ui.onNodeWithText("删除", useUnmergedTree = true).performClick()
-            ready("skills-confirm-remove")
+            ready("dialog-confirm")
         }
         openRemoval()
         val oldCancel = ui.onNodeWithText("取消").fetchSemanticsNode().config[RetainedSkillRemovalCancel]
         ui.onNodeWithText("取消").performClick()
         openRemoval()
         mainThread { oldCancel() }
-        node("skills-confirm-remove").assertExists()
+        node("dialog-confirm").assertExists()
         assertEquals(old, skills.user.list().single())
         ui.onNodeWithText("取消").performClick()
-        node("skills-confirm-remove").assertDoesNotExist()
+        node("dialog-confirm").assertDoesNotExist()
     }
 
     fun testProductImportCardWholeRowLaunchesPickerOnceAndCancelDoesNotInstall() {

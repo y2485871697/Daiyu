@@ -120,7 +120,9 @@ class SummaryProfilePreparationTest : InstrumentationTestCase() {
                 assertFalse(frozen.policy.fitsSendBudget(
                     estimateSendContextTokens(frozen.policy, original)))
                 assertEquals(0, connections)
-                // Editing after freeze must not change the detached provider configuration.
+                val afterCompression = coordinator.freeze(owner, emptyList(), cancellation, usage.usagePort,
+                    nextSummaryUsage = usage.nextUsagePort)
+                // Editing after freeze must not change either detached provider configuration.
                 store.save(profile(ProviderProtocol.RESPONSES, "{\"temperature\":1.2}"))
                 val uncompressed = coordinator.prepare(frozen)
                 assertEquals(0, connections)
@@ -133,7 +135,11 @@ class SummaryProfilePreparationTest : InstrumentationTestCase() {
                     cancelled = { cancellation.isCancelled }, retainTail = false,
                     replayProtocol = ProviderProtocol.RESPONSES)
                 assertNotNull(archive)
-                val prepared = coordinator.prepare(frozen)
+                try { coordinator.prepare(frozen); fail("consumed preparation must reject replay") }
+                catch (failure: IllegalStateException) {
+                    assertEquals("准备快照只能消费一次；不得自动重发", failure.message)
+                }
+                val prepared = coordinator.prepare(afterCompression)
                 assertEquals(archive, prepared.archiveId)
                 assertEquals(1, connections)
                 assertNotNull(prepared.archiveId)

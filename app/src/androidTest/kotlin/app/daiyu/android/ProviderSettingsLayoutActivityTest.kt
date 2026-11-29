@@ -85,6 +85,7 @@ class ProviderSettingsLayoutActivityTest : WiredActivityTestCase() {
     }
     fun testProviderFooterKeepsSaveConfigurationAndAlignedDeleteButtons() {
         val before = fixture.controller.providers.snapshot()
+        val settingsBefore = fixture.settings.load()
         openModels()
         reveal("provider-delete", lazyKey = "provider_delete").scrollToVisible().assertIsEnabled()
         val save = node("model-save").assertIsDisplayed().assertTextContains("保存配置")
@@ -104,9 +105,20 @@ class ProviderSettingsLayoutActivityTest : WiredActivityTestCase() {
         awaitNodeWindowFocus(node("dialog-confirm"))
         awaitVisualIdle()
         node("dialog-confirm").assertIsDisplayed().assertIsEnabled()
-        ui.onNodeWithText("不会自动切换", substring = true).assertExists()
-        node("dialog-cancel").performClick()
+        ui.onNodeWithText("不会自动切换", substring = true).assertDoesNotExist()
+        for (tag in listOf("dialog-confirm", "dialog-cancel")) {
+            val touch = node(tag).assertIsDisplayed().assertIsEnabled().fetchSemanticsNode().touchBoundsInRoot
+            assertTrue("$tag touch width >= 48dp", touch.width / density >= 48f)
+            assertTrue("$tag touch height >= 48dp", touch.height / density >= 48f)
+        }
+        node("dialog-cancel").performTouchInput { click() }
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithTag("dialog-confirm").fetchSemanticsNodes().isEmpty()
+        }
+        node("dialog-confirm").assertDoesNotExist()
+        node("dialog-cancel").assertDoesNotExist()
         assertEquals(before, fixture.controller.providers.snapshot())
+        assertEquals(settingsBefore, fixture.settings.load())
         assertEquals(0, fixture.opens.get())
     }
     fun testProviderActionsHaveFullHeightAccentFillAndScalableLabels() {
@@ -249,6 +261,14 @@ class ProviderSettingsLayoutActivityTest : WiredActivityTestCase() {
     }
 
     fun testConfirmedFooterDeletionClearsCurrentProviderAndReturnsToDirectory() {
+        val providers = fixture.controller.providers
+        val before = providers.snapshot()
+        val primary = checkNotNull(before.activeSlotId)
+        val registered = providers.registerConfigured(before.revision, "Surviving provider", fixture.settings.load(),
+            protocolChangeAuthorized = false, enabled = true, admit = {})
+        val survivor = registered.providers.single { it.slotId != primary }
+        assertEquals(primary, registered.activeSlotId)
+        assertTrue(survivor.enabled)
         openModels()
         reveal("provider-delete", lazyKey = "provider_delete").performClick()
         awaitUniqueTag("dialog-confirm")
@@ -256,12 +276,16 @@ class ProviderSettingsLayoutActivityTest : WiredActivityTestCase() {
         awaitVisualIdle()
         node("dialog-confirm").assertIsDisplayed().assertIsEnabled()
         node("dialog-confirm").performClick()
-        awaitControl("provider deleted") { fixture.controller.providers.snapshot().providers.isEmpty() }
+        awaitControl("only current provider deleted without automatic switch") {
+            providers.snapshot().providers == listOf(survivor)
+        }
+        assertEquals(listOf(survivor), providers.snapshot().providers)
         awaitUniqueTag("provider-management")
         assertNull(fixture.controller.providers.snapshot().activeSlotId)
         backToChat(activity)
         awaitUniqueTag("chat-top-bar")
         assertNull(fixture.controller.providers.snapshot().activeSlotId)
+        assertEquals(listOf(survivor), providers.snapshot().providers)
         assertEquals(0, fixture.opens.get())
     }
 

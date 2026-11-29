@@ -80,6 +80,15 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             SemanticsProperties.StateDescription, if (expanded) "已展开" else "已折叠"))
     }
 
+    private fun awaitWorkflowDetailUnmounted(tag: String) {
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty()
+        }
+        ui.mainClock.advanceTimeByFrame()
+        ui.waitForIdle()
+    }
+
     fun testLeadingBodyStaysOutsideTheWorkflowWhenToolsArriveAndTheCardToggles() {
         var source by mutableStateOf(message(listOf(MessageBlock.Text("intro", "开头正文")), emptyList()))
         mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
@@ -590,9 +599,15 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         assertDisclosure("work-process-header", expanded = false)
         ui.onNodeWithText("second summary").assertDoesNotExist()
         ui.onNodeWithText("answer").assertIsDisplayed()
+        awaitWorkflowDetailUnmounted(second)
         ui.onNodeWithTag("work-process-header").performClick()
         assertDisclosure("work-process-header", expanded = true)
         assertDisclosure(first, expanded = false)
+        assertDisclosure(second, expanded = false)
+        ui.onNodeWithText("second summary").assertDoesNotExist()
+        ui.onNodeWithText("first summary").assertDoesNotExist()
+        ui.onNodeWithText("answer").assertIsDisplayed()
+        ui.onNodeWithTag(second).performClick()
         assertDisclosure(second, expanded = true)
         ui.onNodeWithText("second summary").assertExists().assertIsDisplayed()
         ui.onNodeWithText("first summary").assertDoesNotExist()
@@ -735,10 +750,17 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                 androidx.compose.ui.semantics.SemanticsProperties.StateDescription] == "已折叠" }
             awaitFrame { ui.onNodeWithText("answer", useUnmergedTree = true).isDisplayed() }
             ui.onNodeWithText("answer", useUnmergedTree = true).assertIsDisplayed()
+            awaitWorkflowDetailUnmounted("work-reasoning:r1")
             ui.onNodeWithTag("work-process-header").performClick()
             ui.mainClock.advanceTimeBy(300)
             val key = mapped(source).listKey
-            assertDisclosure("reported-reasoning-header:$key:reasoning:r1", expanded = true)
+            assertDisclosure("reported-reasoning-header:$key:reasoning:r1", expanded = false)
+            assertDisclosure("reported-reasoning-header:$key:reasoning:r2", expanded = false)
+            ui.onNodeWithText("first summary", useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithText("second summary", useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithTag("reported-reasoning-header:$key:reasoning:r1").performClick()
+            ui.mainClock.advanceTimeBy(300)
+            ui.onNodeWithText("first summary", useUnmergedTree = true).assertIsDisplayed()
             ui.onNodeWithTag("reported-reasoning-header:$key:reasoning:r2").performClick()
             ui.mainClock.advanceTimeBy(300)
             awaitFrame { ui.onAllNodesWithText("second summary", useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
@@ -747,7 +769,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         } finally { ui.mainClock.autoAdvance = true }
     }
 
-    fun testRunningFlowStartsExpandedAndTerminalResetsOnlyTheOuterDisclosure() {
+    fun testRunningFlowStartsExpandedAndFullClosureResetsInnerDisclosure() {
         var source by mutableStateOf(message(listOf(tool("t1")), emptyList()).copy(status = RunStatus.RUNNING))
         mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
             AssistantTurn(mapped(source), ChatScreenActions(), toolContent = { Text("unique tool detail") })
@@ -761,13 +783,26 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         ui.onNodeWithTag("tool-step-header:t1").performClick()
         ui.onNodeWithTag("tool-step-header:t1").performClick()
         ui.onNodeWithTag("work-process-header").performClick()
+        awaitWorkflowDetailUnmounted("tool-step:t1")
         ui.onNodeWithTag("work-process-header").performClick()
         assertDisclosure("work-process-header", expanded = true)
+        ui.onNodeWithTag("tool-step-header:t1").assert(SemanticsMatcher("manual full closure resets tool disclosure") {
+            it.config[SemanticsProperties.StateDescription].endsWith("已折叠")
+        })
+        ui.onNodeWithText("unique tool detail").assertDoesNotExist()
+        ui.onNodeWithTag("tool-step-header:t1").performClick()
+        ui.onNodeWithText("unique tool detail").assertIsDisplayed()
         mainThread { source = source.copy(status = RunStatus.COMPLETED) }
         ui.waitUntil(5_000) { ui.onNodeWithTag("work-process-header").fetchSemanticsNode().config[
             androidx.compose.ui.semantics.SemanticsProperties.StateDescription] == "已折叠" }
+        awaitWorkflowDetailUnmounted("tool-step:t1")
         ui.onNodeWithTag("work-process-header").performClick()
-        ui.onNodeWithTag("tool-step-header:t1").assert(SemanticsMatcher("terminal retains explicit tool disclosure") {
+        ui.onNodeWithTag("tool-step-header:t1").assert(SemanticsMatcher("terminal full closure resets tool disclosure") {
+            it.config[SemanticsProperties.StateDescription].endsWith("已折叠")
+        })
+        ui.onNodeWithText("unique tool detail").assertDoesNotExist()
+        ui.onNodeWithTag("tool-step-header:t1").performClick()
+        ui.onNodeWithTag("tool-step-header:t1").assert(SemanticsMatcher("tool can explicitly reopen after reset") {
             it.config[SemanticsProperties.StateDescription].endsWith("已展开")
         })
         ui.onNodeWithText("unique tool detail").assertIsDisplayed()

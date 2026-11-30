@@ -348,5 +348,63 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
             self.assertIn('val ' + name + ' = retainedClickCallback(', linux)
             self.assertIn('mainThread { ' + name + '() }', linux)
 
+    def test_retained_chat_identity_starts_after_terminal_ink_and_native_capture(self):
+        text = (TESTS / 'ui/navigation/PageRetainedContentActivityTest.kt').read_text()
+        body = text.split('private fun assertRealChatReturn(', 1)[1].split('fun testRealChatIdlePauseResume', 1)[0]
+        tokens = ['val answer = ui.onNodeWithText("Retained formatted answer")',
+                  'ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true)',
+                  'ui.onAllNodesWithTag("markdown-pending").fetchSemanticsNodes().isEmpty()',
+                  'val baselinePixels = captureScreenNode(',
+                  'val originalMessage = answer.fetchSemanticsNode().id', 'route = "settings"',
+                  'assertEquals(originalMessage, answer.fetchSemanticsNode().id)',
+                  'assertEquals(originalBounds, answer.fetchSemanticsNode().boundsInRoot)',
+                  'assertSame(originalMessagesIdentity, messagesIdentity)', 'assertEquals(0, disposals)']
+        cursor = 0
+        for token in tokens:
+            position = body.index(token, cursor)
+            cursor = position + len(token)
+        self.assertIn('returnFrames.forEachIndexed', body)
+        self.assertIn('originalSize, frame.size', body)
+
+    def test_stream_history_anchor_waits_for_native_geometry_and_excludes_empty_rows(self):
+        text = (TESTS / 'ActivityTest.kt').read_text()
+        body = text.split('fun testStreamingFollowStopsOnTouchAndEarlierHistory()', 1)[1].split('fun testVideoLifecycleBinding', 1)[0]
+        tokens = ['dismissIme()', 'awaitImeFrame(messages, visible = false)',
+                  'append("initial streaming revision published"', 'performScrollToIndex(8)',
+                  'awaitNodeTouchReady(messages)', 'val candidates =', '!it.boundsInRoot.isEmpty',
+                  'val top = anchor.positionInRoot.y', 'append("post-swipe streaming revision published"',
+                  'assertEquals("touch stops streaming follow", top, node(tag).fetchSemanticsNode().positionInRoot.y, 1f)']
+        cursor = 0
+        for token in tokens:
+            position = body.index(token, cursor)
+            cursor = position + len(token)
+        self.assertIn('assertEquals("prepend preserves visible key offset", top, node(tag).fetchSemanticsNode().positionInRoot.y, 1f)', body)
+
+    def test_frozen_raster_compares_every_application_pixel_not_the_system_clock(self):
+        text = (TESTS / 'ui/screens/chat/conversation/DoubaoCallOverlayTest.kt').read_text()
+        body = text.split('fun testRasterReallyFreezesAnimatedChildrenNotOnlyState()', 1)[1].split('fun testClosingPicture', 1)[0]
+        for token in ('mount(safeDrawingFixture = true)',
+                      'val surface = ui.onNodeWithTag("test-call-screenshot-container")',
+                      'SystemClock.sleep(1_100L)', 'ui.mainClock.advanceTimeBy(180L)',
+                      'for (y in 0 until first.height) for (x in 0 until first.width)',
+                      'first[x, y], second[x, y]'):
+            self.assertIn(token, body)
+        self.assertEqual(2, body.count('captureScreenNode(surface)'))
+        self.assertNotIn('captureScreenNode(ui.onRoot())', body)
+
+    def test_raw_terminal_keys_use_the_live_compose_input_connection_and_exact_bytes(self):
+        text = (TESTS / 'terminal/TerminalScreenTest.kt').read_text()
+        body = text.split('fun testRawKeysAndControlUseOriginalSendAndDisableAfterUnknown()', 1)[1].split('fun testComposingTextMustCommitBeforeShortcutCanSend()', 1)[0]
+        for token in ('show(interceptInput = true)', 'ui.waitUntil(5_000) { inputRequest.get() != null }',
+                      'val connection = checkNotNull(inputRequest.get())', '.createInputConnection(',
+                      'assertTrue(connection.commitText("z", 1))', 'finally { connection.endBatchEdit() }',
+                      'node("terminal-key:Tab").assertIsNotEnabled()',
+                      'node("terminal-direct-input").assertIsNotEnabled()',
+                      'assertTrue(created.isEmpty()); assertEquals(0, closes)'):
+            self.assertIn(token, body)
+        for key in ('Esc', 'Tab', '←', '↑', '↓', '→', 'Ctrl'):
+            self.assertIn(f'node("terminal-key:{key}").assertIsEnabled().performClick()', body)
+        self.assertNotIn('activity.currentFocus', body)
+
 if __name__ == '__main__':
     unittest.main()

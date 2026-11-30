@@ -65,6 +65,8 @@ class ActivityTest : WiredActivityTestCase() {
                 }
             }
 
+            dismissIme()
+            awaitImeFrame(messages, visible = false)
             append("initial streaming revision published", "开始\n")
             val initialHeight = node(tailTag).assertIsDisplayed().fetchSemanticsNode().size.height
             val firstMarker = "首段正文完毕"
@@ -80,10 +82,12 @@ class ActivityTest : WiredActivityTestCase() {
             node("chat-messages").performScrollToIndex(8)
             ui.mainClock.advanceTimeByFrame()
             ui.waitForIdle()
+            awaitNodeTouchReady(messages)
             val candidates = ui.onAllNodes(SemanticsMatcher("turn tag") {
                 it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("chat-turn:") == true
             }, useUnmergedTree = true).fetchSemanticsNodes()
-            val anchor = candidates.first { it.boundsInRoot.bottom > viewport.top && it.boundsInRoot.top < viewport.bottom }
+            val anchor = candidates.first { !it.boundsInRoot.isEmpty &&
+                it.boundsInRoot.bottom > viewport.top && it.boundsInRoot.top < viewport.bottom }
             val tag = anchor.config[SemanticsProperties.TestTag]
             val top = anchor.positionInRoot.y
             val preTapMarker = "触摸前正文完毕"

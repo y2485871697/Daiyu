@@ -263,10 +263,10 @@ class ContextServiceTest : InstrumentationTestCase() {
     }
 
     fun testProductionPreparationLeavesHarnessPressureToTheRunner() {
-        val owner = seed(3, repetitions = 12000)
+        val owner = seed(3, repetitions = 4500)
         val original = service.displayHistory(owner)
-        val local = TokenTailCompression.historyTokens(MessageHistory.expand(original), includeLatestScreen = false)
         val policy = CompressionPolicy(true, 131072, reserveTokens = 0, tokenTail = true)
+        val local = estimateSendContextTokens(policy, original)
         assertNotNull(policy.compactSpec)
         assertTrue(policy.shouldCompress(local))
         assertTrue(policy.fitsSendBudget(local))

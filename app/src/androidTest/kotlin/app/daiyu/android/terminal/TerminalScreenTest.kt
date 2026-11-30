@@ -168,15 +168,17 @@ class TerminalScreenTest : WiredActivityTestCase() {
     }
     fun testRawKeysAndControlUseOriginalSendAndDisableAfterUnknown() {
         state = TerminalEnvironmentState(phase = "RUNNING", ownsResources = true, acceptsInput = true)
-        show()
+        show(interceptInput = true)
         node("terminal-mode").performClick()
-        node("terminal-key:Esc").performClick()
-        node("terminal-key:Tab").performClick()
-        node("terminal-key:←").performClick()
-        node("terminal-key:↑").performClick()
-        node("terminal-key:↓").performClick()
-        node("terminal-key:→").performClick()
-        node("terminal-key:Ctrl").performClick()
+        node("terminal-direct-input").performClick()
+        ui.waitUntil(5_000) { inputRequest.get() != null }
+        node("terminal-key:Esc").assertIsEnabled().performClick()
+        node("terminal-key:Tab").assertIsEnabled().performClick()
+        node("terminal-key:←").assertIsEnabled().performClick()
+        node("terminal-key:↑").assertIsEnabled().performClick()
+        node("terminal-key:↓").assertIsEnabled().performClick()
+        node("terminal-key:→").assertIsEnabled().performClick()
+        node("terminal-key:Ctrl").assertIsEnabled().performClick()
         node("terminal-direct-input").performTextInput("c")
         node("terminal-direct-input").performKeyInput {
             keyDown(Key.CtrlLeft); pressKey(Key.D); keyUp(Key.CtrlLeft)
@@ -184,12 +186,13 @@ class TerminalScreenTest : WiredActivityTestCase() {
         }
         node("terminal-direct-input").performClick()
         mainThread {
-            val connection = checkNotNull(checkNotNull(activity.currentFocus)
-                .onCreateInputConnection(android.view.inputmethod.EditorInfo()))
-            connection.beginBatchEdit()
-            connection.setSelection(0, 0)
-            connection.commitText("z", 1)
-            connection.endBatchEdit()
+            val connection = checkNotNull(inputRequest.get())
+                .createInputConnection(android.view.inputmethod.EditorInfo())
+            assertTrue(connection.beginBatchEdit())
+            try {
+                assertTrue(connection.setSelection(0, 0))
+                assertTrue(connection.commitText("z", 1))
+            } finally { connection.endBatchEdit() }
         }
         ui.waitForIdle()
         ui.runOnIdle {

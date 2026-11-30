@@ -240,7 +240,7 @@ class DailyReleaseTests(unittest.TestCase):
                               [('26', 0), ('37.2', 0)])
         default_matrix = re.search(r"\|\| '(\[[^']*\])'\) \}\}", smoke).group(1)
         self.assertCountEqual([(row['api'], row['shard']) for row in json.loads(default_matrix)],
-                              [(api, shard) for api in ('26', '37.2') for shard in range(4)])
+                              [(api, shard) for api in ('26', '37.2') for shard in range(10)])
         self.assertIn('scripts/daily_release.py verify', smoke)
         self.assertIn('DAILY_API: ${{ matrix.api }}', smoke)
         self.assertIn('代鱼日常Release证据', smoke)

@@ -378,7 +378,13 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
     }
 
     private fun assertRecognitionSelectedColors(tag: String) {
-        val pixels = node(tag).captureToImage().toPixelMap()
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasTestTag(tag) and isSelected() and isEnabled()).fetchSemanticsNodes().size == 1
+        }
+        val selected = node(tag).assertIsSelected().assertIsEnabled()
+        val host = selected.fetchSemanticsNode()
+        awaitNativeWindowDraw((host.root as androidx.compose.ui.platform.ViewRootForTest).view)
+        val pixels = selected.captureToImage().toPixelMap()
         fun Color.matches(expected: Color) = abs(red - expected.red) < .035f &&
             abs(green - expected.green) < .035f && abs(blue - expected.blue) < .035f
         var backgroundCount = 0

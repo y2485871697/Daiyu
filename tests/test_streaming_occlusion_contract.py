@@ -32,6 +32,11 @@ class StreamingOcclusionContract(unittest.TestCase):
                       'awaitNativeWindowDraw(nativeView)', 'original, answer.fetchSemanticsNode().id',
                       'finally { release.countDown(); ui.mainClock.autoAdvance = autoAdvance }'):
             self.assertIn(token, method)
+        self.assertLess(method.index('ui.mainClock.autoAdvance = false'), method.index('mount {'))
+        before_release = method.split('release.countDown()', 1)[0]
+        delayed_start = before_release.split('ui.waitUntil(5_000) {', 1)[1]
+        self.assertLess(delayed_start.index('ui.mainClock.advanceTimeByFrame()'),
+                        delayed_start.index('entered.count == 0L && protectionObserved.get()'))
         after_release = method.split('release.countDown()', 1)[1].split('} finally', 1)[0]
         self.assertNotIn('mainThread {', after_release)
         self.assertNotIn('turn.copy', after_release)

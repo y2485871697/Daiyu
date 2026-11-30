@@ -59,6 +59,17 @@ class VoiceRecognitionLayoutContractTest(unittest.TestCase):
         self.assertIn('repeat(3)', regression)
         self.assertIn('assertDoesNotExist()', regression)
 
+    def test_selected_color_sampling_waits_for_save_completion_and_window_draw(self):
+        device = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/VoiceSettingsStructureActivityTest.kt").read_text()
+        sample = body(device, 'private fun assertRecognitionSelectedColors(')
+        self.assertIn('hasTestTag(tag) and isSelected() and isEnabled()', sample)
+        self.assertIn('node(tag).assertIsSelected().assertIsEnabled()', sample)
+        self.assertLess(sample.index('ui.waitUntil(5_000)'), sample.index('captureToImage()'))
+        self.assertLess(sample.index('awaitNativeWindowDraw('), sample.index('captureToImage()'))
+        self.assertIn('backgroundCount > pixels.width * pixels.height * .04f', sample)
+        self.assertIn('foregroundCount > 8', sample)
+        self.assertIn('abs(red - expected.red) < .035f', sample)
+
     def test_all_preview_buttons_omit_preparation_copy_and_keep_stop_and_errors(self):
         preview = (SRC / "VoiceSettingsPreview.kt").read_text()
         account = (SRC / "VoiceAccountPanel.kt").read_text()

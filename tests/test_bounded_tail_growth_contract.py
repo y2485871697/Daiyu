@@ -18,7 +18,8 @@ class BoundedTailGrowthContractTest(unittest.TestCase):
         placed = disclosure.split('}.onGloballyPositioned { coordinates ->', 1)[1].split('private fun anchorDelta', 1)[0]
         self.assertIn('anchorCorrectionPosted = true', placed)
         self.assertIn('OnPreDrawListener {\n            disclosureViewport.correctBeforeDraw()', ui)
-        self.assertIn('if (!(anchorRequester ?: this).animationIdle && safe.bottom == anchoredSafeBottom) return null', disclosure)
+        self.assertIn('val animating = !(anchorRequester ?: this).animationIdle && safe.bottom == anchoredSafeBottom', disclosure)
+        self.assertIn('return overflow.takeIf { !animating && anchorAtTop || it > 0f }', disclosure)
         self.assertNotIn('correctAnchor()', placed)
 
     def test_displayed_workflow_header_clips_instead_of_flashing_blank(self):

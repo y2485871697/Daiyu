@@ -10,7 +10,7 @@ MAIN = ROOT / 'app/src/main/kotlin/app/daiyu/android'
 class CandidateCurrentFixtureContractTests(unittest.TestCase):
     def test_terminal_clearance_release_survives_its_own_layout_disposal(self):
         source = (MAIN / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
-        viewport = source.split('if (turn is ChatTurnUi.Assistant && viewportState != null)', 1)[1].split('else turnContent()', 1)[0]
+        viewport = source.split('if (turn is ChatTurnUi.Assistant && viewportState != null)', 1)[1].split('else Column(turnModifier)', 1)[0]
         self.assertIn('remember(viewportState) { mutableStateOf<ChatTurnUi.Assistant?>(null) }', viewport)
         self.assertIn('turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn', viewport)
         self.assertIn('releasedClearanceTurn = turn', viewport)
@@ -171,7 +171,28 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         section = source.split('navigation = ChatScrollRequest(3, listKey = tail.listKey, followBottom = false)', 1)[1]
         self.assertLess(section.index('liveRow.isDisplayed()'), section.index('body = prefix'))
         self.assertIn('ticks.get() > 0', section)
+        self.assertLess(section.index('captureScreenNode(liveRow)'), section.index('ticks.get() > 0'))
         self.assertIn('assertEquals("Scrolling before output is silent", 0, ticks.get())', source)
+
+    def test_lazy_assistant_item_is_the_full_extent_not_a_cached_column_wrapper(self):
+        source = (MAIN / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        self.assertIn('Layout(modifier = modifier.then(state)', source)
+        row = source.split('val turnModifier = Modifier.testTag("chat-turn:${turn.id}")', 1)[1].split('tailCompressions.forEach', 1)[0]
+        self.assertIn('modifier = turnModifier, content = turnContent', row)
+        self.assertIn('else Column(turnModifier) { turnContent() }', row)
+        self.assertNotIn('Column(turnModifier) {\n', row)
+
+    def test_retained_body_disposal_freezes_receipt_sampling_without_resetting_layout_pauses(self):
+        source = (MAIN / 'ui/screens/chat/conversation/MarkdownTyping.kt').read_text()
+        self.assertIn('if (retainedLane == null) motion.pause(it) else motion.detach(it)', source)
+        model = (MAIN / 'ui/screens/chat/conversation/MarkdownReveal.kt').read_text()
+        detached = model.split('fun detach(expected:', 1)[1].split('fun finish(', 1)[0]
+        for token in ('target !== expected', 'pause(expected)', 'receiptPaused = true', 'receiptNanos = 0L'):
+            self.assertIn(token, detached)
+        unit = (ROOT / 'app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/MarkdownRevealTest.kt').read_text()
+        self.assertIn('disposedLiveRowDoesNotSampleItsUnobservedOffscreenIntervalAsReceiptRate', unit)
+        self.assertIn('assertEquals(remount(0L), remount(60_000_000_000L))', unit)
+        self.assertIn('layoutPauseDoesNotResetRawReceiptIntervals', unit)
 
     def test_disclosure_anchor_flushes_a_new_inner_extent_before_sampling_the_physical_edge(self):
         source = (MAIN / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
@@ -224,7 +245,7 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         viewport = source.split('internal class StreamingTailViewport(', 1)[1].split('@Composable', 1)[0]
         self.assertIn(': RemeasurementModifier', viewport)
         self.assertIn('override fun onRemeasurementAvailable(remeasurement: Remeasurement)', viewport)
-        self.assertIn('Layout(modifier = Modifier.then(state)', source)
+        self.assertIn('Layout(modifier = modifier.then(state)', source)
         device = (DEVICE / 'ui/screens/chat/conversation/WorkflowDisclosureDirectionTest.kt').read_text()
         section = device.split('fun testNestedWorkflowAndToolMoveTheirReadingWindowInsteadOfClippingTheIdentity()', 1)[1].split('\n    fun ', 1)[0]
         for token in ('bottom() <= safeBottom + 1f', 'kotlin.math.abs(compensation) <= 14f * density + 1f',

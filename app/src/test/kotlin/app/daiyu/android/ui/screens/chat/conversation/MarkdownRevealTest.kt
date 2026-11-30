@@ -907,6 +907,30 @@ class MarkdownRevealTest {
         assertNull("Only data removal releases the owner", admissions.scope("old-reply", false).replyPlayback(null))
     }
 
+    @Test fun disposedLiveRowDoesNotSampleItsUnobservedOffscreenIntervalAsReceiptRate() {
+        fun remount(delay: Long): List<Int> {
+            val motion = MarkdownTypingState(emptyList())
+            motion.update(emptyList(), 0, true, false)
+            val prefix = "字".repeat(12)
+            motion.receive(listOf(source(prefix)), 1_000_000_000L)
+            val first = motion.update(listOf(part(prefix)), 0, true, false)!!
+            assertEquals(prefix.length, motion.advance(first, 1_016_000_000L, prefix.length, streamSnapshot = true))
+            motion.detach(first)
+            val text = prefix + "后".repeat(148)
+            motion.receive(listOf(source(text)), 1_100_000_000L + delay)
+            val next = motion.update(listOf(part(text)), 0, false, true, live = false, paceTerminal = true)!!
+            assertEquals(prefix.length, next.start)
+            val shown = (0..160).map { frame ->
+                motion.advance(next, 1_116_000_000L + delay + frame * 16_000_000L)
+            }
+            assertEquals(prefix.length + 1, shown.first())
+            assertEquals(text.length, shown.last())
+            assertTrue(shown.zipWithNext().all { (a, b) -> b - a in 0..1 })
+            return shown
+        }
+        assertEquals(remount(0L), remount(60_000_000_000L))
+    }
+
     @Test fun historicalRemountKeepsTheFrontierAndTypesOnlyTheOffscreenSuffix() {
         val scope = WorkflowVisualScope(false)
         assertNull("Cold history must not acquire a live control", scope.replyPlayback(null))

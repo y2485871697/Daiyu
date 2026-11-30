@@ -71,7 +71,7 @@ class ReceiptSnapshotContract(unittest.TestCase):
         prepare = text.split('private fun prepareToolReceipts()', 1)[1].split('private fun publishChat()', 1)[0]
         self.assertIn('withContext(Dispatchers.IO)', prepare)
         self.assertIn('!key.canDisplayFor(currentToolReceiptKey())', prepare)
-        self.assertIn('currentToolReceiptKey() != key) publishChat()', prepare)
+        self.assertIn('!key.canDisplayFor(currentToolReceiptKey())) publishChat()', prepare)
         self.assertIn('toolReceiptRequested != key', prepare)
     def test_display_projection_consumes_receipts_without_forging_authoritative_messages(self):
         host = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()

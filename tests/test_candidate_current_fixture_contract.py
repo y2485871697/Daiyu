@@ -152,15 +152,19 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
 
     def test_receipt_rows_reopen_the_current_outer_disclosure_before_each_final_status(self):
         source = (DEVICE / 'ToolReceiptPauseActivityTest.kt').read_text()
-        section = source.split('for ((index, label) in listOf("成功", "失败", "未执行").withIndex())', 1)[1]
+        section = source.split('for ((index, label) in listOf("成功", "失败").withIndex())', 1)[1]
         self.assertLess(section.index('val finalHeader'), section.index('ui.waitUntil(5_000)'))
         self.assertIn('StateDescription] == "已折叠"', section)
         self.assertIn('startsWith("$label ·")', section)
+        for token in ('unexecuted = steps()[2]', 'WorkStepState.NOT_EXECUTED, unexecuted.state',
+                      'assertTrue(unexecuted.awaitingDispatch)', 'assertFalse(unexecuted.isVisibleInWorkflow)',
+                      '"tool-step-header:receipt-2").assertDoesNotExist()'):
+            self.assertIn(token, section)
         self.assertIn('assertEquals(0, fixture.opens.get())', source)
 
     def test_history_body_returns_to_a_visible_row_before_its_first_live_prefix(self):
         source = (DEVICE / 'ui/screens/chat/conversation/StreamingScrollTest.kt').read_text()
-        section = source.split('list.performScrollToKey(tail.listKey)', 1)[1]
+        section = source.split('navigation = ChatScrollRequest(3, listKey = tail.listKey, followBottom = false)', 1)[1]
         self.assertLess(section.index('liveRow.isDisplayed()'), section.index('body = prefix'))
         self.assertIn('ticks.get() > 0', section)
         self.assertIn('assertEquals("Scrolling before output is silent", 0, ticks.get())', source)
@@ -170,7 +174,59 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         section = source.split('correctAnchor = { itemKey, remaining ->', 1)[1].split('val delta = remaining()', 1)[0]
         self.assertIn('measuredItem.size != viewport.contentHeight', section)
         self.assertLess(section.index('Snapshot.sendApplyNotifications()'), section.rindex('forceRemeasure()'))
-        self.assertEqual(2, section.count('forceRemeasure()'))
+        self.assertLess(section.index('viewport.remeasurement?.forceRemeasure()'),
+                        section.rindex('clearanceLayout.remeasurement?.forceRemeasure()'))
+        self.assertEqual(3, section.count('forceRemeasure()'))
+
+    def test_delete_cancel_is_language_independent_and_keeps_retained_callback_coverage(self):
+        source = (DEVICE / 'SkillInstallScreenTest.kt').read_text()
+        for name in ('testRemovalConfirmationCancelAndReopenPersistThroughRealScreen',
+                     'testProductMenuDescriptionAndRetainedRemovalCancel'):
+            section = source.split('fun ' + name + '()', 1)[1].split('\n    fun ', 1)[0]
+            self.assertIn('node("dialog-cancel")', section)
+            self.assertNotIn('onNodeWithText("取消")', section)
+        self.assertIn('mainThread { oldCancel() }', source)
+
+    def test_list_feedback_fixture_arms_live_output_but_not_completed_history(self):
+        source = (DEVICE / 'ui/screens/chat/conversation/ReasoningWorkflowTest.kt').read_text()
+        section = source.split('private fun verifyAnswerAdmission(', 1)[1]
+        self.assertIn('initiallyLive = !history', section)
+        self.assertIn('SideEffect { playback.control.updateFeedback(displayed) }', section)
+        self.assertIn('timeline = reconnects, replyPlayback = playback', section)
+        self.assertIn('ReplyCharacterTicks.BURST * ReplyCharacterTicks.PERIOD', section)
+        self.assertIn('No fabricated visible feedback between received chunks', section)
+        self.assertIn('History must remain a silent baseline until its completion callback', section)
+
+    def test_static_reasoning_probe_requires_full_reveal_without_a_live_motor(self):
+        source = (DEVICE / 'ui/screens/chat/conversation/ReportedReasoningTypingTest.kt').read_text()
+        section = source.split('fun reasoningFrontier(source: String)', 1)[1].split('private fun revealSummary', 1)[0]
+        for token in ('filterIsInstance<ReplyTypingLane>().none',
+                      'Static reasoning must not retain an active typing motor',
+                      'check(!scanTruncated)', 'filterIsInstance<MarkdownReveal>().single',
+                      'target.total to reveal.limit("r")'):
+            self.assertIn(token, section)
+
+    def test_nested_disclosure_keeps_strict_geometry_and_forces_its_actual_outer_extent(self):
+        source = (MAIN / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        viewport = source.split('internal class StreamingTailViewport(', 1)[1].split('@Composable', 1)[0]
+        self.assertIn(': RemeasurementModifier', viewport)
+        self.assertIn('override fun onRemeasurementAvailable(remeasurement: Remeasurement)', viewport)
+        self.assertIn('Layout(modifier = Modifier.then(state)', source)
+        device = (DEVICE / 'ui/screens/chat/conversation/WorkflowDisclosureDirectionTest.kt').read_text()
+        section = device.split('fun testNestedWorkflowAndToolMoveTheirReadingWindowInsteadOfClippingTheIdentity()', 1)[1].split('\n    fun ', 1)[0]
+        for token in ('bottom() <= safeBottom + 1f', 'kotlin.math.abs(compensation) <= 14f * density + 1f',
+                      'Identity retains its complete tagged height in every frame',
+                      'pixel.red > .9f && pixel.blue > .9f && pixel.green < .1f'):
+            self.assertIn(token, section)
+
+    def test_manual_voice_slot_uses_real_pointer_focus_before_editing_and_ime_assertion(self):
+        source = (DEVICE / 'VoiceSettingsStructureActivityTest.kt').read_text()
+        section = source.split('val manualSlot = reveal("settings-field:名额 ID", "制作声音")', 1)[1]
+        tokens = ('awaitNodeTouchReady(manualSlot)', 'manualSlot.performTouchInput { click(center) }',
+                  'manualSlot.performTextReplacement("invalid")',
+                  'awaitImeFrame(node("settings-field:名额 ID"), visible = true)')
+        positions = [section.index(token) for token in tokens]
+        self.assertEqual(sorted(positions), positions)
 
     def test_question_marker_preserves_color_thresholds_after_inverting_real_entrance_alpha(self):
         source = (DEVICE / 'ui/screens/chat/conversation/WorkflowDisclosureDirectionTest.kt').read_text()

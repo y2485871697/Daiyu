@@ -2,6 +2,7 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -55,6 +56,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         repeat(maxFrames) {
             val previousTime = ui.mainClock.currentTime
             ui.mainClock.advanceTimeByFrame()
+            awaitNativeWindowDraw(activity.window.decorView)
             val frameSeconds = ((ui.mainClock.currentTime - previousTime) / 1000.0).coerceAtMost(.05)
             val maxGlyphs = kotlin.math.ceil(frameSeconds * 240.0).toInt()
             val current = shown()
@@ -141,6 +143,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         }
         mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                source?.let { SideEffect { playback.control.updateFeedback(mapped(it)) } }
                 Box(Modifier.size(320.dp, 480.dp)) {
                     ChatMessageList(listOf<ChatTurnUi>(ChatTurnUi.User("history", "历史")) +
                         (source?.let { listOf(mapped(it)) } ?: emptyList()),
@@ -152,6 +155,8 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         ui.waitForIdle()
         ui.mainClock.autoAdvance = false
         try {
+            mainThread { source = finalMessage.copy(reportedReasoning = emptyList(), status = RunStatus.RUNNING) }
+            repeat(24) { ui.mainClock.advanceTimeByFrame(); awaitNativeWindowDraw(activity.window.decorView) }
             mainThread { source = finalMessage }
             var partialFrames = 0
             val terminalFrames = ArrayDeque<String>()
@@ -170,6 +175,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             try {
                 ui.waitUntil(5_000) {
                     ui.mainClock.advanceTimeByFrame()
+                    awaitNativeWindowDraw(activity.window.decorView)
                     val shown = body()
                     checkTerminalFrame(shown)
                     shown.isNotEmpty()
@@ -256,6 +262,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             var typedNarration = false
             ui.waitUntil(10_000) {
                 ui.mainClock.advanceTimeByFrame()
+                awaitNativeWindowDraw(activity.window.decorView)
                 val current = shown(narrationMatcher)
                 typedNarration = typedNarration || current.isNotEmpty() && current.length < narration.length && narration.startsWith(current)
                 assertTrue("No answer prefix may overlap received narration", shown(bodyMatcher).isEmpty())
@@ -289,6 +296,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                 }
                 ui.waitUntil(10_000) {
                     ui.mainClock.advanceTimeByFrame()
+                    awaitNativeWindowDraw(activity.window.decorView)
                     val body = shown(bodyMatcher)
                     checkHandoffFrame(shown(narrationMatcher), body)
                     body.isNotEmpty()
@@ -357,6 +365,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         var done by mutableStateOf(history)
         val advances = java.util.concurrent.atomic.AtomicInteger()
         val settled = java.util.concurrent.atomic.AtomicBoolean()
+        val playback = ReplyPlayback(ReplyPresentationControl(mapped(message(emptyList(), emptyList())).listKey, initiallyLive = !history), runtimePaused = false)
         ui.mainClock.autoAdvance = false
         try {
             mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
@@ -369,11 +378,12 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                 val turn = (ChatTurnMapper.map(listOf(source), reconnects = reconnects).single() as ChatTurnUi.Assistant)
                     .let { if (mixed) it else it.copy(content = emptyList()) }
                 val displayed = turn.copy(isStreaming = streamed && !done)
+                if (listEntry) SideEffect { playback.control.updateFeedback(displayed) }
                 if (listEntry) Box(Modifier.size(320.dp, 480.dp)) {
                     ChatMessageList(listOf(displayed), ChatScreenActions(
                         onVisibleTextAdvance = { advances.incrementAndGet() },
                         onVisibleCompleted = { settled.set(it.isNotEmpty()) }),
-                        turnExtras = { paintSlots.Capture("body") }, timeline = reconnects)
+                        turnExtras = { paintSlots.Capture("body") }, timeline = reconnects, replyPlayback = playback)
                 } else if (reconnect) ReconnectedAssistantTurn(displayed, reconnectParts(displayed, reconnects), ChatScreenActions(),
                     onVisibleAdvance = { advances.incrementAndGet() }, onRevealSettled = { settled.set(it) })
                 else AssistantTurn(displayed, ChatScreenActions(),
@@ -438,11 +448,15 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             assertTrue(advances.get() > 0)
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
+                awaitNativeWindowDraw(activity.window.decorView)
                 val shown = ui.onAllNodes(textMatcher, useUnmergedTree = true).fetchSemanticsNodes()
                     .firstOrNull()?.config?.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty()
                 assertTrue(firstChunk.startsWith(shown))
                 shown == firstChunk
             }
+            awaitNativeWindowDraw(activity.window.decorView)
+            val feedbackDeadline = android.os.SystemClock.uptimeMillis() + ReplyCharacterTicks.BURST * ReplyCharacterTicks.PERIOD
+            ui.waitUntil(5_000) { android.os.SystemClock.uptimeMillis() >= feedbackDeadline }
             val beforeFeedback = advances.get()
             ui.mainClock.advanceTimeBy(512)
             val unchanged = ui.onAllNodes(textMatcher, useUnmergedTree = true).fetchSemanticsNodes()

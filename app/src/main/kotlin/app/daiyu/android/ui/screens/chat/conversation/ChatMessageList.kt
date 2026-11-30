@@ -212,7 +212,12 @@ internal class StreamingTextClearance {
         height <= availableHeight(coordinates) + .01f
 }
 
-internal class StreamingTailViewport(initiallyBounded: Boolean) {
+internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementModifier {
+    var remeasurement: Remeasurement? = null
+        private set
+    override fun onRemeasurementAvailable(remeasurement: Remeasurement) {
+        this.remeasurement = remeasurement
+    }
     val textClearance = StreamingTextClearance()
     var bounded by mutableStateOf(initiallyBounded)
     var migrating by mutableStateOf(false)
@@ -302,12 +307,12 @@ internal fun StreamingTailContainer(
     LaunchedEffect(follows(), state.bounded) {
         if (follows() || !state.bounded) innerScroll.stopScroll(MutatePriority.PreventUserInput)
     }
-    Layout(modifier = if (!trackViewport) Modifier else Modifier.onPlaced { coordinates ->
+    Layout(modifier = Modifier.then(state).then(if (!trackViewport) Modifier else Modifier.onPlaced { coordinates ->
         val list = listCoordinates()
         if (list != null && list.isAttached && coordinates.isAttached) {
             state.itemOrigin = list.localPositionOf(coordinates, Offset.Zero).y
         }
-    }, content = {
+    }), content = {
         Layout(content = {
             CompositionLocalProvider(LocalQuestionCardArrival provides questionArrival,
                 LocalStreamingTextClearance provides state.textClearance.takeIf { preserveTextClearance }) {
@@ -733,6 +738,7 @@ internal fun ChatMessageList(
                         val measuredItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == itemKey }
                         if (viewport != null && measuredItem != null && measuredItem.size != viewport.contentHeight) {
                             androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                            viewport.remeasurement?.forceRemeasure()
                             clearanceLayout.remeasurement?.forceRemeasure()
                         }
                         val beforeMeasureNs = if (trace) System.nanoTime() - beforeMeasureStarted else 0L

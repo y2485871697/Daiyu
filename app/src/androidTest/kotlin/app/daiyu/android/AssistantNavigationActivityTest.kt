@@ -52,8 +52,14 @@ class AssistantNavigationActivityTest : WiredActivityTestCase() {
     }
 
     private fun actions(id: String) {
-        node("assistant-list").scrollToDescendant(hasTestTag("assistant-item-$id"))
-        node("assistant-item-$id").performTouchInput { longClick() }
+        val list = node("assistant-list")
+        awaitDialogTouchReady(list)
+        list.performScrollToKey(id)
+        ui.mainClock.advanceTimeByFrame()
+        ui.waitForIdle()
+        val item = node("assistant-item-$id")
+        awaitNodeTouchReady(item)
+        item.performTouchInput { longClick() }
         awaitUniqueTag("assistant-action-edit")
         ui.onNodeWithContentDescription("关闭").assertDoesNotExist()
     }

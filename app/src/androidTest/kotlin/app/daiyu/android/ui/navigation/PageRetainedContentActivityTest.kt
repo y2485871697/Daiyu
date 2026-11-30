@@ -827,13 +827,20 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
             val answer = ui.onNodeWithText("Retained formatted answer")
             ui.waitUntil(5_000) { ui.onAllNodesWithText("Retained formatted answer").fetchSemanticsNodes().isNotEmpty() }
             answer.assertIsDisplayed()
-            ui.waitUntil(5_000) {
-                ui.mainClock.advanceTimeByFrame()
-                ui.onAllNodes(hasContentDescription("复制回答") and
-                    hasAnyAncestor(hasTestTag("chat-turn:retained-answer")), useUnmergedTree = true)
-                    .fetchSemanticsNodes().size == 1 &&
-                    terminalClearanceReleased.get()
-            }
+            val baselineView = (answer.fetchSemanticsNode().root as androidx.compose.ui.platform.ViewRootForTest).view
+            val baselineAutoAdvance = ui.mainClock.autoAdvance
+            ui.mainClock.autoAdvance = false
+            try {
+                ui.waitUntil(5_000) {
+                    ui.mainClock.advanceTimeByFrame()
+                    ui.waitForIdle()
+                    awaitNativeWindowDraw(baselineView)
+                    ui.onAllNodes(hasContentDescription("复制回答") and
+                        hasAnyAncestor(hasTestTag("chat-turn:retained-answer")), useUnmergedTree = true)
+                        .fetchSemanticsNodes().size == 1 &&
+                        terminalClearanceReleased.get()
+                }
+            } finally { ui.mainClock.autoAdvance = baselineAutoAdvance }
             val baselinePixels = captureScreenNode(ui.onNodeWithTag("page-back-host")).toPixelMap()
             val baselineHost = ui.onNodeWithTag("page-back-host").fetchSemanticsNode().boundsInRoot
             val baselineMarker = ui.onNodeWithTag("retained-live-marker").fetchSemanticsNode().boundsInRoot

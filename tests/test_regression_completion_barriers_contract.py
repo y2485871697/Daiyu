@@ -315,6 +315,25 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                        'ui.onNodeWithText("Unsaved name").assertDoesNotExist()'):
             self.assertIn(oracle, text)
 
+    def test_assistant_actions_reacquire_lazy_item_after_key_scroll_and_native_touch_fence(self):
+        source = (TESTS / 'AssistantNavigationActivityTest.kt').read_text()
+        helper = source.split('private fun actions(id: String)', 1)[1].split('private fun edit()', 1)[0]
+        order = ('val list = node("assistant-list")', 'awaitDialogTouchReady(list)',
+                 'list.performScrollToKey(id)', 'ui.mainClock.advanceTimeByFrame()',
+                 'ui.waitForIdle()', 'val item = node("assistant-item-$id")',
+                 'awaitNodeTouchReady(item)', 'item.performTouchInput { longClick() }',
+                 'awaitUniqueTag("assistant-action-edit")')
+        self.assertEqual(sorted(helper.index(token) for token in order),
+                         [helper.index(token) for token in order])
+        self.assertNotIn('scrollToDescendant', helper)
+        method = source.split('fun testNewAssistantCancelAndOutsideKeepCreatedDefaultsWithoutSavingDraft()', 1)[1].split('    fun ', 1)[0]
+        for token in ('listOf(false, true)', 'listOf("cancel", "header", "system", "outside")',
+                      'assertEquals(created, store.read(created.id))', 'actions(created.id)',
+                      'node("assistant-edit-name").assertTextEquals(created.name)',
+                      'assertEquals(bindings, fixture.database.conversations().associate',
+                      'assertEquals(0, fixture.opens.get())'):
+            self.assertIn(token, method)
+
     def test_empty_projection_cannot_replace_the_first_pending_body(self):
         text = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         self.assertIn('val hasDisplayBody = projection?.sources?.any { it.isNotBlank() } == true', text)
@@ -367,6 +386,13 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         self.assertIn('ui.mainClock.advanceTimeByFrame()', body)
         self.assertIn('SideEffect { terminalClearanceReleased.set(clearance == null) }', body)
         self.assertNotIn('markdown-pending', body)
+        baseline = body.split('val baselineView =', 1)[1].split('val baselinePixels =', 1)[0]
+        order = ('ui.mainClock.autoAdvance = false', 'ui.waitUntil(5_000)',
+                 'ui.mainClock.advanceTimeByFrame()', 'ui.waitForIdle()',
+                 'awaitNativeWindowDraw(baselineView)', 'terminalClearanceReleased.get()',
+                 'finally { ui.mainClock.autoAdvance = baselineAutoAdvance }')
+        self.assertEqual(sorted(baseline.index(token) for token in order),
+                         [baseline.index(token) for token in order])
         self.assertIn('returnFrames.forEachIndexed', body)
         self.assertIn('originalSize, frame.size', body)
 

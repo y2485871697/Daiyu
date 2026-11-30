@@ -1034,7 +1034,8 @@ exit 0
                 else:
                     self.assertNotIn('shell cmd package list packages -f jp.co.omronsoft.openwnn', calls)
                 self.assertTrue(any(call.startswith('shell cmd package list packages') for call in calls))
-                self.assertEqual([call for call in calls if call.startswith('shell pm ')],
+                self.assertEqual([call for call in calls if call.startswith('shell pm ')], [])
+                self.assertEqual([call for call in calls if call.startswith('shell service call ')],
                                  ['shell service call package 91 s16 com.google.android.apps.messaging i32 3 i32 0 i32 0 s16 shell:2000'] if api == 26 else [])
                 self.assertFalse(any(call.startswith('shell cmd package path ') for call in calls))
                 self.assertTrue((self.root / 'smoke/instrumentation-args.txt').exists())

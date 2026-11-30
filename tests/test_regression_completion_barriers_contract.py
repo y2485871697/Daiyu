@@ -354,7 +354,7 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         tokens = ['val answer = ui.onNodeWithText("Retained formatted answer")',
                   'ui.onAllNodes(hasContentDescription("复制回答") and',
                   'hasAnyAncestor(hasTestTag("chat-turn:retained-answer")), useUnmergedTree = true)',
-                  'ui.onAllNodesWithTag("markdown-pending").fetchSemanticsNodes().isEmpty()',
+                  'terminalClearanceReleased.get()',
                   'val baselinePixels = captureScreenNode(',
                   'val originalMessage = answer.fetchSemanticsNode().id', 'route = "settings"',
                   'assertEquals(originalMessage, answer.fetchSemanticsNode().id)',
@@ -365,8 +365,27 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
             position = body.index(token, cursor)
             cursor = position + len(token)
         self.assertIn('ui.mainClock.advanceTimeByFrame()', body)
+        self.assertIn('SideEffect { terminalClearanceReleased.set(clearance == null) }', body)
+        self.assertNotIn('markdown-pending', body)
         self.assertIn('returnFrames.forEachIndexed', body)
         self.assertIn('originalSize, frame.size', body)
+
+    def test_long_append_drives_bounded_real_draws_before_the_original_geometry_deadline(self):
+        source = (TESTS / 'ui/screens/chat/conversation/ChatMessageSpacingTest.kt').read_text()
+        helper = source.split('private fun awaitAppendedTailPaint(', 1)[1].split('    fun testSameItem', 1)[0]
+        for token in ('markdownBlocksLength(app.daiyu.android.MarkdownParser.parse(receivedText))',
+                      'ui.mainClock.autoAdvance = false', 'expectedLength - previousLength + 30',
+                      'ui.mainClock.advanceTimeByFrame()', 'awaitNativeWindowDraw(nativeView)',
+                      'paintSlots.sampleInk("tail")', 'painted in previous..expectedLength',
+                      'assertTrue("A long append must actually traverse an intermediate painted frontier", intermediate)',
+                      'finally { ui.mainClock.autoAdvance = wasAdvancing }'):
+            self.assertIn(token, helper)
+        method = source.split('fun testSameItemStreamingGrowthFollowsUntilTouchAndExplicitBottomRestoresIt()', 1)[1].split('    fun ', 1)[0]
+        self.assertLess(method.index('awaitAppendedTailPaint(first.finalText, receivedText)'),
+                        method.index('assertCompactTail("流式增高末尾")'))
+        for token in ('ui.waitUntil(5_000)', 'performTouchInput { click(center) }',
+                      'ChatScrollRequest(2)', 'assertCompactTail("触摸后末尾")'):
+            self.assertIn(token, method)
 
     def test_stream_history_anchor_waits_for_native_geometry_and_excludes_empty_rows(self):
         text = (TESTS / 'ActivityTest.kt').read_text()

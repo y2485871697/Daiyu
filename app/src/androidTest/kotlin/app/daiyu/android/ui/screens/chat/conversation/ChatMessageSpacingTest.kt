@@ -299,13 +299,46 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
         }
     }
 
+    private fun awaitAppendedTailPaint(previousText: String, receivedText: String) {
+        val previousLength = markdownBlocksLength(app.daiyu.android.MarkdownParser.parse(previousText))
+        val expectedLength = markdownBlocksLength(app.daiyu.android.MarkdownParser.parse(receivedText))
+        val wasAdvancing = ui.mainClock.autoAdvance
+        ui.mainClock.autoAdvance = false
+        try {
+            val host = ui.onNodeWithTag("spacing-host").fetchSemanticsNode()
+            val nativeView = (host.root as androidx.compose.ui.platform.ViewRootForTest).view
+            var previous = previousLength
+            var reached = false
+            var intermediate = false
+            for (frame in 0 until expectedLength - previousLength + 30) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.waitForIdle()
+                awaitNativeWindowDraw(nativeView)
+                var painted = 0
+                instrumentation.runOnMainSync {
+                    paintSlots.sampleInk("tail") { if (it.sourceId == "final") painted = maxOf(painted, it.painted) }
+                }
+                assertTrue("Appended ink cannot rewind or paint unreceived text: $previous -> $painted / $expectedLength",
+                    painted in previous..expectedLength)
+                if (painted in (previousLength + 1) until expectedLength) intermediate = true
+                previous = painted
+                if (painted == expectedLength) { reached = true; break }
+            }
+            assertTrue("A long append must actually traverse an intermediate painted frontier", intermediate)
+            assertTrue("Every appended glyph must paint within one original frame per character plus startup: " +
+                "$previous/$expectedLength ${tailGeometry()}\n${paintDump("tail")}", reached)
+        } finally { ui.mainClock.autoAdvance = wasAdvancing }
+    }
+
     fun testSameItemStreamingGrowthFollowsUntilTouchAndExplicitBottomRestoresIt() {
         for (scale in listOf(1f, .8f)) {
             show(scale, running = true)
             traceFirstGrowth("scale=$scale") {
                 val first = screen.turns.last() as ChatTurnUi.Assistant
+                val receivedText = first.finalText + "\n\n" + answer("流式增高末尾", 30)
                 mainThread { screen = screen.copy(turns = listOf(screen.turns.first(),
-                    first.copy(finalText = first.finalText + "\n\n" + answer("流式增高末尾", 30)))) }
+                    first.copy(finalText = receivedText))) }
+                awaitAppendedTailPaint(first.finalText, receivedText)
                 assertCompactTail("流式增高末尾")
             }
             traceFirstGrowth("scale=$scale detached append") {

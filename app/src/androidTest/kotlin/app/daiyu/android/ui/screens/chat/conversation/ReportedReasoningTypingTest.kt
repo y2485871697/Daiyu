@@ -798,8 +798,10 @@ class ReportedReasoningTypingTest : WiredActivityTestCase() {
         fun reasoningFrontier(source: String): Pair<Int, Int> {
             val lanes = field(checkNotNull(control.get()), "lanes") as? Map<*, *>
                 ?: error("Missing active presentation lanes")
-            check(lanes.values.filterIsInstance<ReplyTypingLane>().none {
-                it.motion.target?.parts?.any { part -> part.source.id == "r" && part.source.text == source } == true
+            check(lanes.values.filterIsInstance<ReplyTypingLane>().none { lane ->
+                val target = lane.motion.target
+                target != null && target.parts.any { part -> part.source.id == "r" && part.source.text == source } &&
+                    (lane.motion.visible(target) < target.total || lane.inks.values.any { it.hasRemaining })
             }) { "Static reasoning must not retain an active typing motor" }
             val values = rememberedValues()
             check(!scanTruncated) { "Cannot identify completed reasoning from a truncated scan" }

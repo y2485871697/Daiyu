@@ -148,7 +148,8 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         self.assertIn('shown in resumed..400', run)
         resume = (DEVICE / 'ui/screens/chat/conversation/ChatResumeScrollTest.kt').read_text()
         self.assertIn('next in painted..(text.length + suffix.length)', resume)
-        self.assertIn('row.positionInRoot.y + row.size.height - list.fetchSemanticsNode().boundsInRoot.bottom', resume)
+        self.assertIn('row.positionInRoot.y + row.size.height - safeBottom', resume)
+        self.assertIn('28f * activity.resources.displayMetrics.density', resume)
         self.assertIn('Growing history must remain scrollable to its new last line', resume)
         self.assertNotIn('performScrollToIndex(1,', resume)
         self.assertIn('assertTrue("Offscreen suffix must remain paced rather than jump to its end", sawIntermediate)', resume)
@@ -179,6 +180,8 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         self.assertLess(section.index('Snapshot.sendApplyNotifications()'), section.rindex('forceRemeasure()'))
         self.assertLess(section.index('viewport.remeasurement?.forceRemeasure()'),
                         section.rindex('clearanceLayout.remeasurement?.forceRemeasure()'))
+        self.assertIn('listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)', section)
+        self.assertLess(section.index('requestScrollToItem('), section.rindex('clearanceLayout.remeasurement?.forceRemeasure()'))
         self.assertEqual(3, section.count('forceRemeasure()'))
 
     def test_delete_cancel_is_language_independent_and_keeps_retained_callback_coverage(self):
@@ -198,6 +201,12 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         self.assertIn('timeline = reconnects, replyPlayback = playback', section)
         self.assertIn('ReplyCharacterTicks.BURST * ReplyCharacterTicks.PERIOD', section)
         self.assertIn('No fabricated visible feedback between received chunks', section)
+        self.assertIn('painted >= firstChunk.length', section)
+        self.assertIn('paintSlots.sampleInk("body")', section)
+        self.assertIn('feedbackTime - previousFeedbackTime', source)
+        self.assertIn('/ ReplyCharacterTicks.PERIOD', source)
+        self.assertIn('for (frame in 0 until narration.length * 4 + 24)', source)
+        self.assertIn('The received narration must admit its following tool through real draw frames', source)
         self.assertIn('History must remain a silent baseline until its completion callback', section)
 
     def test_static_reasoning_probe_requires_full_reveal_without_a_live_motor(self):
@@ -205,6 +214,7 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         section = source.split('fun reasoningFrontier(source: String)', 1)[1].split('private fun revealSummary', 1)[0]
         for token in ('filterIsInstance<ReplyTypingLane>().none',
                       'Static reasoning must not retain an active typing motor',
+                      'lane.motion.visible(target) < target.total || lane.inks.values.any { it.hasRemaining }',
                       'check(!scanTruncated)', 'filterIsInstance<MarkdownReveal>().single',
                       'target.total to reveal.limit("r")'):
             self.assertIn(token, section)
@@ -226,8 +236,9 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         source = (DEVICE / 'VoiceSettingsStructureActivityTest.kt').read_text()
         section = source.split('val manualSlot = reveal("settings-field:名额 ID", "制作声音")', 1)[1]
         tokens = ('awaitNodeTouchReady(manualSlot)', 'manualSlot.performTouchInput { click(center) }',
-                  'manualSlot.performTextReplacement("invalid")',
-                  'awaitImeFrame(node("settings-field:名额 ID"), visible = true)')
+                  'manualSlot.performClick()',
+                  'awaitImeFrame(node("settings-field:名额 ID"), visible = true)',
+                  'manualSlot.performTextReplacement("invalid")')
         positions = [section.index(token) for token in tokens]
         self.assertEqual(sorted(positions), positions)
 

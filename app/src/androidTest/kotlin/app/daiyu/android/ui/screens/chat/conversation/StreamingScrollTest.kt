@@ -61,7 +61,7 @@ class StreamingScrollTest : WiredActivityTestCase() {
         assertEquals("Scrolling before output is silent", 0, ticks.get())
         mainThread { navigation = ChatScrollRequest(3, listKey = tail.listKey, followBottom = false) }
         ui.waitUntil(5_000) { liveRow.isDisplayed() }
-        val prefix = "detached reply "
+        val prefix = "detached reply"
         ui.runOnUiThread { body = prefix }
         ui.waitUntil(5_000) { ui.onNodeWithText(prefix, useUnmergedTree = true).isDisplayed() && ticks.get() > 0 }
         captureScreenNode(liveRow)

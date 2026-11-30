@@ -788,7 +788,9 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                     if (frame > 0 && frame % 24 == 0) {
                         val row = ui.onNodeWithTag("chat-turn:$replyId", useUnmergedTree = true).fetchSemanticsNode()
                         val list = ui.onNodeWithTag("chat-messages")
-                        val overflow = row.positionInRoot.y + row.size.height - list.fetchSemanticsNode().boundsInRoot.bottom
+                        val safeBottom = list.fetchSemanticsNode().boundsInRoot.bottom -
+                            28f * activity.resources.displayMetrics.density
+                        val overflow = row.positionInRoot.y + row.size.height - safeBottom
                         if (overflow > 0f) list.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) { scroll ->
                             assertTrue("Growing history must remain scrollable to its new last line", scroll(0f, overflow))
                         }

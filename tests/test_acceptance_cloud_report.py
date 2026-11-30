@@ -462,6 +462,37 @@ class CloudReportTests(unittest.TestCase):
         (self.root / "26/platform-tests.txt").mkdir()
         self.reject("not_regular_file")
 
+    def test_structured_system_logcat_does_not_treat_boot_metadata_as_test_failures(self):
+        self.change_text("11-30 20:06:37.021     0     0 I kernel: Calibrating delay loop (skipped) preset value\n"
+                         "11-30 20:09:58.537  1549  3111 I NullBinder: TransactionTooLargeException due to Service without Chimera impl\n",
+                         role="logcat")
+        self.assertTrue(self.verify()["cloud_regression_satisfied"])
+
+    def test_structured_logcat_keeps_fatal_and_runner_failure_rejection(self):
+        for message in ("E AndroidRuntime: FATAL EXCEPTION: main",
+                        "F libc: Fatal signal 11 (SIGSEGV)",
+                        "E OpenGLRenderer: GL errors!",
+                        "F Runtime: unrecoverable assertion",
+                        "E AndroidRuntime: java.lang.AssertionError: nope",
+                        "E TestRunner: failed: testFixture"):
+            with self.subTest(message=message):
+                self.change_text("11-30 20:09:58.537  1549  3111 " + message + "\n", role="logcat")
+                self.reject("negative_report_signal")
+
+    def test_logcat_has_its_own_bounded_budget_without_expanding_instrumentation(self):
+        self.change_text("11-30 20:09:58.537  1549  3111 I Background: " +
+                         "x" * (cloud.MAX_TEXT_BYTES + 1) + "\n", role="logcat")
+        self.assertTrue(self.verify()["cloud_regression_satisfied"])
+        with patch.object(cloud, "MAX_LOGCAT_BYTES", 8):
+            self.reject("file_too_large")
+        with patch.object(cloud, "MAX_TOTAL_BYTES", 3 * 1024 * 1024):
+            self.reject("total_evidence_too_large")
+        self.change_text("x" * (cloud.MAX_TEXT_BYTES + 1))
+        self.reject("file_too_large")
+        self.change_text("OK (2 tests)\nINSTRUMENTATION_CODE: -1\n")
+        self.change_text("11-30 20:09:58.537  1549  3111 I Background: \x1b[31m\n", role="logcat")
+        self.reject("invalid_report_text")
+
     def test_bounded_json_text_invalid_encoding_and_control_bytes(self):
         self.change_text("x" * (cloud.MAX_TEXT_BYTES + 1))
         self.reject("file_too_large")

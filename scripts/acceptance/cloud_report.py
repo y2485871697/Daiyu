@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 import sys
 
@@ -16,9 +17,14 @@ WORKFLOW_ID = 397560064
 BRANCH = "main"
 APIS = ("26", "37.2")
 MAX_TEXT_BYTES = 4 * 1024 * 1024
-# Twenty report JSONs and inventories (2 MiB each), plus forty texts (4 MiB each).
+MAX_LOGCAT_BYTES = 32 * 1024 * 1024
+# Twenty reports: 2 MiB JSON + 2 MiB inventory + 4 MiB instrumentation + 32 MiB logcat.
 # Snapshot JSON itself is bounded by evidence.load_json (2 MiB).
-MAX_TOTAL_BYTES = 240 * 1024 * 1024
+MAX_TOTAL_BYTES = 800 * 1024 * 1024
+LOGCAT_LINE = re.compile(
+    r"^\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3,9}\s+\d+\s+\d+\s+"
+    r"(?P<level>[VDIWEFS])\s+(?P<tag>[^:]*):(?P<message>.*)$")
+LOGCAT_FATAL = re.compile(r"FATAL EXCEPTION|Fatal signal [0-9]+|GL errors!", re.IGNORECASE)
 
 
 def _object(value, keys, code):
@@ -62,6 +68,28 @@ def _text(raw):
         return report_text(raw)
     except ResultError as error:
         raise InvalidEvidence(str(error)) from None
+
+
+def _logcat(raw):
+    try:
+        text = raw.decode("utf-8").replace("\r\n", "\n")
+    except UnicodeError:
+        raise InvalidEvidence("invalid_report_encoding") from None
+    require(text.strip() and all(c in "\n\t" or (ord(c) >= 32 and ord(c) != 127)
+                                 for c in text), "invalid_report_text")
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
+        match = LOGCAT_LINE.fullmatch(line)
+        if match is None:
+            _text(line.encode("utf-8"))
+            continue
+        require(match["level"] != "F" and not LOGCAT_FATAL.search(line)
+                and not (match["tag"].strip() == "AndroidRuntime" and match["level"] == "E")
+                and not (match["tag"].strip() == "TestRunner"
+                         and re.search(r"\bfailed:|FAILURES!!!", match["message"])),
+                "negative_report_signal")
+    return text
 
 
 def _instrumentation(raw, expected_tests):
@@ -143,10 +171,10 @@ def verify(snapshot_path, snapshot_sha256, build_sha, run_id, attempt, evidence_
         used_paths.add(value)
         return path
 
-    def read_text_file(ref):
+    def read_text_file(ref, limit=MAX_TEXT_BYTES):
         nonlocal total_bytes
         _ref(ref)
-        raw = bounded_read(path_for(ref["path"]), MAX_TEXT_BYTES)
+        raw = bounded_read(path_for(ref["path"]), limit)
         total_bytes += len(raw)
         require(total_bytes <= MAX_TOTAL_BYTES, "total_evidence_too_large")
         require(hashlib.sha256(raw).hexdigest() == ref["sha256"], "artifact_digest_mismatch")
@@ -183,7 +211,7 @@ def verify(snapshot_path, snapshot_sha256, build_sha, run_id, attempt, evidence_
         tests = _positive_int(report["expected_tests"], "invalid_expected_tests")
         require(tests <= 999999999, "invalid_expected_tests")
         passed = _instrumentation(read_text_file(report["instrumentation"]), tests)
-        _text(read_text_file(report["logcat"]))
+        _logcat(read_text_file(report["logcat"], MAX_LOGCAT_BYTES))
         if sharded:
             _ref(report["inventory"])
             inventory, inventory_digest = load_json(path_for(report["inventory"]["path"]))

@@ -36,6 +36,22 @@ class FormalDesignFixtureContractTests(unittest.TestCase):
         self.assertEqual(2, body.count('assertEquals(listOf(survivor), providers.snapshot().providers)'))
         self.assertEqual(2, body.count('assertNull(fixture.controller.providers.snapshot().activeSlotId)'))
 
+    def test_settings_nested_model_touch_waits_ime_geometry_and_picker_enter(self):
+        source = (TESTS / 'SubAgentSettingsProfileSheetTest.kt').read_text()
+        body = method(source, 'openDraftModelPicker')
+        order = ('val field = ui.onNodeWithContentDescription("草稿模型").scrollToVisible()',
+                 'awaitNodeWindowFocus(field)', 'dismissIme()',
+                 'awaitImeFrame(field, visible = false)', 'awaitNodeTouchReady(field)',
+                 'field.assertIsEnabled().performClick()', 'ui.waitUntil(5_000)',
+                 'ui.onAllNodesWithTag("chat-model-picker").fetchSemanticsNodes().size == 1',
+                 'awaitDialogEnter(node("chat-model-picker"))')
+        positions = [body.index(token) for token in order]
+        self.assertEqual(sorted(positions), positions)
+        self.assertIn('openDraftModelPicker()', method(source, 'chooseDraftModel'))
+        self.assertIn('openDraftModelPicker()', method(source, 'testSettingsAddAndDirectEditsPersistOnlyTheSelectedPresetInDarkTheme'))
+        for token in ('assertIsEnabled().performClick()', 'assertIsSelected()', 'dismissNestedChoice()', 'assertSheet()'):
+            self.assertIn(token, method(source, 'chooseDraftModel'))
+
     def test_settings_draft_cancel_keeps_invalid_and_valid_transactional_paths(self):
         source = (TESTS / 'SubAgentSettingsProfileSheetTest.kt').read_text()
         invalid = method(source, 'testSettingsAddDraftOutsideDiscardsAllChangesIncludingInvalidParallel')

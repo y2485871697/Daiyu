@@ -94,8 +94,19 @@ class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
         node("subagent-config-actions").assertIsDisplayed()
     }
 
+    private fun openDraftModelPicker() {
+        val field = ui.onNodeWithContentDescription("草稿模型").scrollToVisible()
+        awaitNodeWindowFocus(field)
+        dismissIme()
+        awaitImeFrame(field, visible = false)
+        awaitNodeTouchReady(field)
+        field.assertIsEnabled().performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("chat-model-picker").fetchSemanticsNodes().size == 1 }
+        awaitDialogEnter(node("chat-model-picker"))
+    }
+
     private fun chooseDraftModel() {
-        ui.onNodeWithContentDescription("草稿模型").scrollToVisible().performClick()
+        openDraftModelPicker()
         node("chat-model-option:${model.id}").assertIsEnabled().performClick()
         node("chat-model-option:${model.id}").assertIsSelected()
         dismissNestedChoice()
@@ -352,7 +363,7 @@ class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
         confirm().assertIsNotEnabled()
         awaitNodeWindowFocus(nameField("子代理 2"))
         nameField("子代理 2").performTextReplacement("Added worker")
-        ui.onNodeWithContentDescription("草稿模型").scrollToVisible().performClick()
+        openDraftModelPicker()
         // The nested picker inherits the same style scope as the settings profile sheet.
         val inPicker = hasAnyAncestor(hasTestTag("chat-model-picker"))
         ui.onAllNodes(hasText("无") and hasClickAction() and inPicker).assertCountEquals(0)

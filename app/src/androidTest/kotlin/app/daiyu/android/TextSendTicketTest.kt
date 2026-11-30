@@ -91,6 +91,7 @@ class TextSendTicketTest : InstrumentationTestCase() {
             controlMain { held = delivery.release() }
             assertTrue("real callback must have been deferred", held > 0)
             assertTrue(completed.await(5, TimeUnit.SECONDS))
+            awaitControl("all deferred controller messages delivered") { delivery.deliveredCount == held }
             instrumentation.waitForIdleSync()
             assertEquals(held, delivery.deliveredCount)
             assertEquals(1, callbacks.get())

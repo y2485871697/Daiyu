@@ -63,6 +63,7 @@ class ChatMessageListMeasurePhaseTest : WiredActivityTestCase() {
         val turn = ChatTurnUi.Assistant("terminal-clearance", finalText = source)
         val autoAdvance = ui.mainClock.autoAdvance
         try {
+            ui.mainClock.autoAdvance = false
             mount {
                 androidx.compose.runtime.CompositionLocalProvider(LocalMarkdownParser provides parser) {
                     ChatMessageList(listOf(turn), ChatScreenActions(), scrollRequest = ChatScrollRequest(1),
@@ -75,10 +76,12 @@ class ChatMessageListMeasurePhaseTest : WiredActivityTestCase() {
                         })
                 }
             }
-            ui.waitUntil(5_000) { entered.count == 0L && protectionObserved.get() }
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
+                entered.count == 0L && protectionObserved.get()
+            }
             val host = ui.onNodeWithTag("chat-turn:terminal-clearance").fetchSemanticsNode()
             val nativeView = (host.root as androidx.compose.ui.platform.ViewRootForTest).view
-            ui.mainClock.autoAdvance = false
             repeat(4) {
                 ui.mainClock.advanceTimeByFrame(); ui.waitForIdle(); awaitNativeWindowDraw(nativeView)
                 assertFalse("Unparsed terminal content must retain text protection", released.get())

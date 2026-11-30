@@ -9,6 +9,15 @@ class CompileReleaseContract(unittest.TestCase):
         self.release = self.workflow.split('  release:\n', 1)[1].split('  synthetic:\n', 1)[0]
         self.smoke = self.workflow.split('  smoke:\n', 1)[1]
 
+    def test_task_output_cache_is_enabled_without_disabling_cloud_validation(self):
+        properties = dict(line.split('=', 1) for line in
+                          (ROOT / 'gradle.properties').read_text().splitlines()
+                          if '=' in line and not line.lstrip().startswith('#'))
+        self.assertEqual('true', properties.get('org.gradle.caching'))
+        self.assertNotIn('--no-build-cache', self.workflow)
+        self.assertIn(':app:testReleaseUnitTest :app:lintRelease', self.release)
+        self.assertIn("inputs.mode == 'release' || inputs.mode == 'daily'", self.smoke)
+
     def test_compile_is_the_explicit_default_and_reuses_release_build(self):
         self.assertIn('          - compile\n', self.workflow)
         self.assertIn('        default: compile\n', self.workflow)

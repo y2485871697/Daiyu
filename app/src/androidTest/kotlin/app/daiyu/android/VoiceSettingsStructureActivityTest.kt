@@ -965,8 +965,9 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         val manualSlot = reveal("settings-field:名额 ID", "制作声音")
         awaitNodeTouchReady(manualSlot)
         manualSlot.performTouchInput { click(center) }
-        manualSlot.performTextReplacement("invalid")
+        manualSlot.performClick()
         awaitImeFrame(node("settings-field:名额 ID"), visible = true)
+        manualSlot.performTextReplacement("invalid")
         reveal("settings-row:备用方式：从控制台复制 ID", "制作声音").performClick()
         node("settings-field:名额 ID").assertDoesNotExist()
         reveal("settings-row:备用方式：从控制台复制 ID", "制作声音").performClick()

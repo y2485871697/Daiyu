@@ -739,6 +739,8 @@ internal fun ChatMessageList(
                         if (viewport != null && measuredItem != null && measuredItem.size != viewport.contentHeight) {
                             androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
                             viewport.remeasurement?.forceRemeasure()
+                            listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+                            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
                             clearanceLayout.remeasurement?.forceRemeasure()
                         }
                         val beforeMeasureNs = if (trace) System.nanoTime() - beforeMeasureStarted else 0L

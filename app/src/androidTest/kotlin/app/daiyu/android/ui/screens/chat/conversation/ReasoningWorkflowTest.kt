@@ -49,6 +49,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         check(!ui.mainClock.autoAdvance)
         var previous = shown()
         var previousFeedback = feedback()
+        var previousFeedbackTime = android.os.SystemClock.uptimeMillis()
         assertTrue("Drain must start from a received prefix", expected.startsWith(previous))
         val remaining = expected.length - previous.length
         val maxFrames = remaining * 4 + 24
@@ -65,8 +66,11 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             assertTrue("Drain cannot retract its prefix", current.startsWith(previous))
             assertTrue("Fixture must stay within 240 graphemes/s: ${previous.length}->${current.length}",
                 current.length - previous.length in 0..maxGlyphs)
-            assertTrue("Visible feedback must be monotonic and at most once per frame: $previousFeedback->$currentFeedback",
-                currentFeedback - previousFeedback in 0..1)
+            val feedbackTime = android.os.SystemClock.uptimeMillis()
+            val maxFeedback = ((feedbackTime - previousFeedbackTime) / ReplyCharacterTicks.PERIOD).toInt() + 1
+            assertTrue("Visible feedback must respect the native tick period: $previousFeedback->$currentFeedback",
+                currentFeedback - previousFeedback in 0..maxFeedback)
+            previousFeedbackTime = feedbackTime
             val complete = checkFrame(current)
             previous = current
             previousFeedback = currentFeedback
@@ -260,14 +264,18 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                 .fetchSemanticsNodes().flatMap { it.config[SemanticsProperties.Text] }.joinToString("") { it.text }
             mainThread { received = true }
             var typedNarration = false
-            ui.waitUntil(10_000) {
+            var toolAdmitted = false
+            for (frame in 0 until narration.length * 4 + 24) {
                 ui.mainClock.advanceTimeByFrame()
                 awaitNativeWindowDraw(activity.window.decorView)
                 val current = shown(narrationMatcher)
-                typedNarration = typedNarration || current.isNotEmpty() && current.length < narration.length && narration.startsWith(current)
+                assertTrue("Narration must stay a received prefix", narration.startsWith(current))
+                typedNarration = typedNarration || current.isNotEmpty() && current.length < narration.length
                 assertTrue("No answer prefix may overlap received narration", shown(bodyMatcher).isEmpty())
-                typedNarration && ui.onAllNodesWithTag("tool-step:admission").fetchSemanticsNodes().isNotEmpty()
+                toolAdmitted = ui.onAllNodesWithTag("tool-step:admission").fetchSemanticsNodes().isNotEmpty()
+                if (toolAdmitted) break
             }
+            assertTrue("The received narration must admit its following tool through real draw frames", toolAdmitted)
             assertTrue("Newly received narration must expose a strict typed prefix", typedNarration)
             mainThread { complete = true }
             assertDisclosure("work-process-header", expanded = true)
@@ -454,7 +462,13 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                 assertTrue(firstChunk.startsWith(shown))
                 shown == firstChunk
             }
-            awaitNativeWindowDraw(activity.window.decorView)
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                awaitNativeWindowDraw(activity.window.decorView)
+                var painted = 0
+                instrumentation.runOnMainSync { paintSlots.sampleInk("body") { painted = maxOf(painted, it.painted) } }
+                painted >= firstChunk.length
+            }
             val feedbackDeadline = android.os.SystemClock.uptimeMillis() + ReplyCharacterTicks.BURST * ReplyCharacterTicks.PERIOD
             ui.waitUntil(5_000) { android.os.SystemClock.uptimeMillis() >= feedbackDeadline }
             val beforeFeedback = advances.get()

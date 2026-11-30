@@ -456,7 +456,7 @@ class ToolReceiptPauseActivityTest : WiredActivityTestCase() {
             assertEquals(WorkStepState.OK, steps().first().state)
             assertEquals(0, fixture.opens.get())
         }
-        for ((index, label) in listOf("成功", "失败", "未执行").withIndex()) {
+        for ((index, label) in listOf("成功", "失败").withIndex()) {
             val finalHeader = ui.onNodeWithTag("work-process-header")
             if (finalHeader.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription] == "已折叠")
                 finalHeader.performClick()
@@ -469,6 +469,15 @@ class ToolReceiptPauseActivityTest : WiredActivityTestCase() {
                 it.config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription].startsWith("$label ·")
             })
         }
+        mainThread {
+            val unexecuted = steps()[2]
+            assertEquals(WorkStepState.NOT_EXECUTED, unexecuted.state)
+            assertEquals(ToolActivityUi.NOT_EXECUTED, unexecuted.activity)
+            assertTrue(unexecuted.awaitingDispatch)
+            assertFalse(unexecuted.isVisibleInWorkflow)
+            assertEquals(0, fixture.opens.get())
+        }
+        ui.onNodeWithTag("tool-step-header:receipt-2").assertDoesNotExist()
         ui.onAllNodesWithText("读取结果").assertCountEquals(0)
     }
 

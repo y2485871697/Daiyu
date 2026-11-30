@@ -35,6 +35,7 @@ class StreamingScrollTest : WiredActivityTestCase() {
         val history = (0..25).map { ChatTurnUi.Assistant("previous-$it", status = RunStatus.COMPLETED,
             finalText = "previous paragraph $it") }
         var body by mutableStateOf("")
+        var navigation by mutableStateOf(ChatScrollRequest(1))
         val tail = ChatTurnUi.Assistant("live", status = RunStatus.RUNNING, isStreaming = true)
         val playback = ReplyPlayback(ReplyPresentationControl(tail.listKey, true), false)
         val viewportReady = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -43,7 +44,7 @@ class StreamingScrollTest : WiredActivityTestCase() {
                 Box(Modifier.size(320.dp, 360.dp)) {
                     ChatMessageList(history + tail.copy(finalText = body), ChatScreenActions(onVisibleTextAdvance = { key ->
                         if (key == tail.listKey) ticks.incrementAndGet()
-                    }), scrollRequest = ChatScrollRequest(1), turnExtras = { turn ->
+                    }), scrollRequest = navigation, turnExtras = { turn ->
                         // Empty assistant content has zero height. Represent the pre-output
                         // waiting surface without seeding any text or triggering a body tick.
                         if (turn.listKey == tail.listKey && turn.finalText.isEmpty()) Box(Modifier.size(24.dp))
@@ -55,16 +56,16 @@ class StreamingScrollTest : WiredActivityTestCase() {
         val liveRow = ui.onNodeWithTag("chat-turn:live", useUnmergedTree = true)
         ui.waitUntil(5_000) { viewportReady.get() && liveRow.isDisplayed() }
         list.performTouchInput { swipeDown() }
-        list.performScrollToKey(history.first().listKey)
+        mainThread { navigation = ChatScrollRequest(2, listKey = history.first().listKey, followBottom = false) }
         ui.waitUntil(5_000) { ui.onNodeWithText("previous paragraph 0", useUnmergedTree = true).isDisplayed() && !liveRow.isDisplayed() }
         assertEquals("Scrolling before output is silent", 0, ticks.get())
-        list.performScrollToKey(tail.listKey)
+        mainThread { navigation = ChatScrollRequest(3, listKey = tail.listKey, followBottom = false) }
         ui.waitUntil(5_000) { liveRow.isDisplayed() }
         val prefix = "detached reply "
         ui.runOnUiThread { body = prefix }
         ui.waitUntil(5_000) { ui.onNodeWithText(prefix, useUnmergedTree = true).isDisplayed() && ticks.get() > 0 }
         captureScreenNode(liveRow)
-        list.performScrollToKey(history.first().listKey)
+        mainThread { navigation = ChatScrollRequest(4, listKey = history.first().listKey, followBottom = false) }
         ui.waitUntil(5_000) { !liveRow.isDisplayed() }
         val beforeDetached = ticks.get()
         val text = "detached reply ".repeat(8).trimEnd()
@@ -72,7 +73,7 @@ class StreamingScrollTest : WiredActivityTestCase() {
         ui.waitUntil(10_000) { ticks.get() >= beforeDetached + 3 }
         ui.waitForIdle()
         val completed = ticks.get()
-        list.performScrollToKey(tail.listKey)
+        mainThread { navigation = ChatScrollRequest(5, listKey = tail.listKey, followBottom = false) }
         ui.waitUntil(5_000) { liveRow.isDisplayed() && ui.onNodeWithText(text, useUnmergedTree = true).isDisplayed() }
         ui.waitForIdle()
         assertEquals("Returning must not vibrate for the offscreen prefix", completed, ticks.get())

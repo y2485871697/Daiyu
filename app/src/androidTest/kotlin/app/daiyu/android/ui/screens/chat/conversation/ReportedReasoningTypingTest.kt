@@ -798,11 +798,17 @@ class ReportedReasoningTypingTest : WiredActivityTestCase() {
         fun reasoningFrontier(source: String): Pair<Int, Int> {
             val lanes = field(checkNotNull(control.get()), "lanes") as? Map<*, *>
                 ?: error("Missing active presentation lanes")
-            val lane = lanes.values.filterIsInstance<ReplyTypingLane>().single {
+            check(lanes.values.filterIsInstance<ReplyTypingLane>().none {
                 it.motion.target?.parts?.any { part -> part.source.id == "r" && part.source.text == source } == true
+            }) { "Static reasoning must not retain an active typing motor" }
+            val values = rememberedValues()
+            check(!scanTruncated) { "Cannot identify completed reasoning from a truncated scan" }
+            val reveal = values.filterIsInstance<MarkdownReveal>().single {
+                val target = field(it, "target") as? MarkdownTypingTarget
+                target?.parts?.any { part -> part.source.id == "r" && part.source.text == source } == true
             }
-            val target = checkNotNull(lane.motion.target)
-            return target.total to lane.motion.visible(target)
+            val target = field(reveal, "target") as MarkdownTypingTarget
+            return target.total to reveal.limit("r")
         }
         private fun revealSummary(reveal: MarkdownReveal): String {
             val target = field(reveal, "target") as? MarkdownTypingTarget
@@ -942,7 +948,7 @@ class ReportedReasoningTypingTest : WiredActivityTestCase() {
                 catch (problem: Throwable) { failure = problem }
             }
             failure?.let { throw it }
-            assertEquals("Reopened thought must retain its complete motor target", pending.length, frontier?.first)
+            assertEquals("Reopened thought must retain its complete reveal target", pending.length, frontier?.first)
             assertEquals("Paint initialization must not replay the typing motor", pending.length, frontier?.second)
         }
         ui.mainClock.autoAdvance = false

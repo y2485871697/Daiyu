@@ -132,7 +132,7 @@ class SkillInstallScreenTest : WiredActivityTestCase() {
         node("skill-remove:user:demo").performClick()
         ready("dialog-confirm")
         assertEquals(old, skills.user.list().single())
-        ui.onNodeWithText("取消").performClick()
+        node("dialog-cancel").performClick()
         node("dialog-confirm").assertDoesNotExist()
         assertEquals(old, skills.user.list().single())
         reveal("skill-row:user:demo", "技能").performClick()
@@ -166,13 +166,13 @@ class SkillInstallScreenTest : WiredActivityTestCase() {
             ready("dialog-confirm")
         }
         openRemoval()
-        val oldCancel = ui.onNodeWithText("取消").fetchSemanticsNode().config[RetainedSkillRemovalCancel]
-        ui.onNodeWithText("取消").performClick()
+        val oldCancel = node("dialog-cancel").fetchSemanticsNode().config[RetainedSkillRemovalCancel]
+        node("dialog-cancel").performClick()
         openRemoval()
         mainThread { oldCancel() }
         node("dialog-confirm").assertExists()
         assertEquals(old, skills.user.list().single())
-        ui.onNodeWithText("取消").performClick()
+        node("dialog-cancel").performClick()
         node("dialog-confirm").assertDoesNotExist()
     }
 

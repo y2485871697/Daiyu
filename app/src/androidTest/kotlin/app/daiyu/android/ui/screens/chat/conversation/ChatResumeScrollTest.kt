@@ -785,6 +785,12 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                     if (next in (initial.length + 1) until (text.length + suffix.length)) sawIntermediate = true
                     painted = next
                     if (painted == text.length + suffix.length) break
+                    if (frame > 0 && frame % 24 == 0) {
+                        val row = ui.onNodeWithTag("chat-turn:$replyId", useUnmergedTree = true).fetchSemanticsNode()
+                        val list = ui.onNodeWithTag("chat-messages")
+                        val viewportHeight = list.fetchSemanticsNode().size.height
+                        list.performScrollToIndex(1, (row.size.height - viewportHeight).coerceAtLeast(0))
+                    }
                 }
                 assertEquals("Remounted suffix must drain through real draw frames", text.length + suffix.length, painted)
                 assertTrue("Offscreen suffix must remain paced rather than jump to its end", sawIntermediate)

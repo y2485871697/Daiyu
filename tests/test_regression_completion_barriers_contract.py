@@ -12,13 +12,19 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         order = ('val previousAutoAdvance = ui.mainClock.autoAdvance',
                  'ui.mainClock.autoAdvance = false', 'setDraft(text)',
                  'ui.waitUntil(5_000)', 'ui.mainClock.advanceTimeByFrame()',
-                 'send.isDisplayed()', 'awaitNodeTouchReady(send)',
+                 'send.isDisplayed()', 'dismissIme()', 'awaitImeFrame(send, visible = false)',
+                 'ui.mainClock.advanceTimeByFrame()', 'awaitNodeTouchReady(send)',
                  'send.assertIsDisplayed().assertIsEnabled()',
                  'performSemanticsAction', 'send semantics action must be accepted',
                  'this send must be queued', '} finally {',
                  'ui.mainClock.autoAdvance = previousAutoAdvance', 'awaitTextSendResult(activity)',
                  'assertEquals(0, fixture.opens.get())', 'assertDraft(text)')
-        positions = [method.index(token) for token in order]
+        positions = []
+        start = 0
+        for token in order:
+            position = method.index(token, start)
+            positions.append(position)
+            start = position + len(token)
         self.assertEqual(sorted(positions), positions)
         for token in ('hasTestTag("chat-send") and isEnabled()',
                       'fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1',
@@ -33,6 +39,24 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         self.assertEqual(1, method.count('ui.mainClock.autoAdvance = previousAutoAdvance'))
         for forbidden in ('Thread.sleep', 'catch (', 'performTouchInput'):
             self.assertNotIn(forbidden, method)
+
+    def test_deferred_delivery_counts_wait_for_the_actual_delayed_messages(self):
+        for filename in ('TextSendTicketTest.kt', 'TextSendActivityTest.kt'):
+            source = (TESTS / filename).read_text()
+            released = source.split('delivery.release())' if filename == 'TextSendActivityTest.kt'
+                                    else 'held = delivery.release()', 1)[1]
+            wait = 'awaitControl("all deferred controller messages delivered") { delivery.deliveredCount == held }'
+            self.assertIn(wait, released)
+            assertion = 'assertEquals("all real deferred messages have now run on main", held, delivery.deliveredCount)' if filename == 'TextSendActivityTest.kt' else 'assertEquals(held, delivery.deliveredCount)'
+            self.assertLess(released.index(wait), released.index(assertion))
+        ticket = (TESTS / 'TextSendTicketTest.kt').read_text()
+        for oracle in ('assertEquals(1, callbacks.get())', 'assertSame(accepted, result.get())',
+                       'assertFalse(controller.cancelTextSend(ticket))',
+                       'controller.acknowledgeTextSend(ticket)', 'assertEquals(2, rows.size)'):
+            self.assertIn(oracle, ticket)
+        gate = (TESTS / 'TextSendDeliveryGate.kt').read_text()
+        self.assertIn('handler.enqueueHeld(msg, time)', gate)
+        self.assertIn('if (deferred.remove(msg) != null) delivered++', gate)
 
     def test_workspace_alias_input_retains_canonical_output_and_exact_safety_oracles(self):
         text = (TESTS / 'ConversationWorkspacesActivityTest.kt').read_text()

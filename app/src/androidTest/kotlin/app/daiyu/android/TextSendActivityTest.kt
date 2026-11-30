@@ -746,6 +746,7 @@ class TextSendActivityTest private constructor(
             setDraft(newer); setSelection(1, 4)
             val held = delivery.heldCount
             mainThread { assertEquals(held, delivery.release()) }
+            awaitControl("all deferred controller messages delivered") { delivery.deliveredCount == held }
             assertEquals("all real deferred messages have now run on main", held, delivery.deliveredCount)
             mainThread {
                 assertSame("destroyed callback must remain inert", oldPending, pendingSend(oldActivity))

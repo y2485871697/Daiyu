@@ -96,6 +96,9 @@ class ControllerVideoProductionEntryTest : WiredActivityTestCase() {
                 send.isDisplayed() && ui.onAllNodes(hasTestTag("chat-send") and isEnabled())
                     .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
             }
+            dismissIme()
+            awaitImeFrame(send, visible = false)
+            ui.mainClock.advanceTimeByFrame()
             awaitNodeTouchReady(send)
             send.assertIsDisplayed().assertIsEnabled()
                 .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { click ->

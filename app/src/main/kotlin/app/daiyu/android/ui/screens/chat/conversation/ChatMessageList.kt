@@ -1632,9 +1632,9 @@ internal fun ChatMessageList(
                 val viewportState = nestedStates[turn.listKey]
                 if (turn is ChatTurnUi.Assistant && viewportState != null) {
                     var releasedClearanceTurn by remember(viewportState) { mutableStateOf<ChatTurnUi.Assistant?>(null) }
+                    val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn
                     SideEffect {
-                        if (turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn)
-                            releasedClearanceTurn = turn
+                        if (terminalRevealSettled) releasedClearanceTurn = turn
                     }
                     val tailViewportHeight = {
                         viewportHeightPx.intValue - currentOcclusionPx - with(density) { 11.dp.roundToPx() + currentFollowClearancePx }

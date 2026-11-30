@@ -16,6 +16,26 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn(').assertExists()', primer)
         self.assertNotIn('onNodeWithContentDescription("复制回答")', primer)
 
+    def test_terminal_clearance_subscribes_to_settlement_during_composition(self):
+        source = CHAT.read_text()
+        scope = source.split('var releasedClearanceTurn by remember(viewportState)', 1)[1].split('val tailViewportHeight', 1)[0]
+        observed, effect = scope.split('SideEffect {', 1)
+        self.assertIn('val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn', observed)
+        self.assertIn('if (terminalRevealSettled) releasedClearanceTurn = turn', effect)
+        self.assertNotIn('revealedTurns[', effect)
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageListMeasurePhaseTest.kt').read_text()
+        method = device.split('fun testTerminalClearanceReactsToDelayedPaintWithoutAnotherListUpdate()', 1)[1].split('private fun mountStreamingViewport(', 1)[0]
+        for token in ('LocalMarkdownParser provides parser', 'entered.countDown(); release.await()',
+                      'if (clearance != null) protectionObserved.set(true)', 'released.set(clearance == null)',
+                      'assertFalse("Unparsed terminal content must retain text protection", released.get())',
+                      'release.countDown()', 'released.get() && ui.onAllNodesWithContentDescription',
+                      'awaitNativeWindowDraw(nativeView)', 'original, answer.fetchSemanticsNode().id',
+                      'finally { release.countDown(); ui.mainClock.autoAdvance = autoAdvance }'):
+            self.assertIn(token, method)
+        after_release = method.split('release.countDown()', 1)[1].split('} finally', 1)[0]
+        self.assertNotIn('mainThread {', after_release)
+        self.assertNotIn('turn.copy', after_release)
+
     def test_plain_text_reserves_height_without_lowering_the_original_safety_edge(self):
         source = CHAT.read_text()
         viewport = source.split("internal fun StreamingTailContainer(", 1)[1].split("internal fun ChatMessageList(", 1)[0]
@@ -30,7 +50,8 @@ class StreamingOcclusionContract(unittest.TestCase):
         for token in ("clearance = { currentOcclusionPx + currentFollowClearancePx }",
                       "preserveTextClearance = turn.listKey == currentTailKey &&",
                       "turn.status == RunStatus.RUNNING || releasedClearanceTurn != turn",
-                      "if (turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn)",
+                      "val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn",
+                      "if (terminalRevealSettled) releasedClearanceTurn = turn",
                       "releasedClearanceTurn = turn",
                       "val typingPending: Boolean get() = typingOwners.isNotEmpty()",
                       "typingOwners[owner] = Unit", "pacedFollowing = true", "} else typingOwners.remove(owner)"):

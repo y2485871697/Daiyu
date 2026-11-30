@@ -713,6 +713,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         var messagesIdentity: Any? = null
         var composerIdentity: Any? = null
         val terminalClearanceReleased = java.util.concurrent.atomic.AtomicBoolean()
+        val terminalPaint = MarkdownPaintSlotsProbe()
         var liveDraws = 0
         data class LiveFrame(val attached: Boolean, val position: Offset, val size: IntSize,
             val messages: Any?, val composer: Any?)
@@ -789,6 +790,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
                                                     scrollRequest = ChatScrollRequest(1),
                                                     turnExtras = { turn ->
                                                         if (turn.id == "retained-answer") {
+                                                            terminalPaint.Capture(turn.id)
                                                             val clearance = LocalStreamingTextClearance.current
                                                             SideEffect { terminalClearanceReleased.set(clearance == null) }
                                                         }
@@ -840,6 +842,13 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
                         .fetchSemanticsNodes().size == 1 &&
                         terminalClearanceReleased.get()
                 }
+            } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+                instrumentation.runOnMainSync {
+                    println("RETAINED_BASELINE lifecycle=${activity.lifecycle.currentState} " +
+                        "clearanceReleased=${terminalClearanceReleased.get()} clock=${ui.mainClock.currentTime}\n" +
+                        terminalPaint.sample("retained-answer"))
+                }
+                throw failure
             } finally { ui.mainClock.autoAdvance = baselineAutoAdvance }
             val baselinePixels = captureScreenNode(ui.onNodeWithTag("page-back-host")).toPixelMap()
             val baselineHost = ui.onNodeWithTag("page-back-host").fetchSemanticsNode().boundsInRoot

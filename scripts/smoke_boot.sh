@@ -5,7 +5,11 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 exec 3>&2
 # The pre-launch wrapper bounds action probes; smoke stages set their own budgets.
 instrumentation_budget=7200
-case "${SMOKE_MODE:-}" in
+instrumentation_mode=${SMOKE_MODE:-}
+if test "$instrumentation_mode" = smoke && test "${SMOKE_SOURCE_VARIANT:-}" = candidate; then
+  instrumentation_mode=candidate
+fi
+case "$instrumentation_mode" in
   # The 697-method candidate was still advancing when the 25-minute cap expired.
   candidate) instrumentation_budget=3000 ;;
   # Full release shards ran out of the old budget while still advancing.
@@ -746,7 +750,9 @@ if test "$api" = 26; then
   if test -s smoke/rcs-fixture-before.txt; then
     grep -Eq '^package:/[^[:space:]=]+\.apk=com\.google\.android\.apps\.messaging$' smoke/rcs-fixture-before.txt
     test "$(wc -l < smoke/rcs-fixture-before.txt)" -eq 1
-    adb_stage rcs-fixture-disable 15 shell pm disable-user --user 0 com.google.android.apps.messaging > smoke/rcs-fixture-disable.txt
+    # Android 8.0 IPackageManager transaction 91 is setApplicationEnabledSetting.
+    # Use the native client to avoid pm app_process Binder threads racing System.exit.
+    adb_stage rcs-fixture-disable 15 shell service call package 91 s16 com.google.android.apps.messaging i32 3 i32 0 i32 0 s16 shell:2000 > smoke/rcs-fixture-disable.txt
     adb_stage rcs-fixture-disabled 15 shell cmd package list packages -d --user 0 com.google.android.apps.messaging | tr -d '\r' > smoke/rcs-fixture-disabled.txt
     test "$(cat smoke/rcs-fixture-disabled.txt)" = 'package:com.google.android.apps.messaging'
   fi
@@ -829,7 +835,7 @@ if test "$expected" -gt 0; then
     printf 'API=%s\nSystemUI clock=1200\nprevious_demo_allowed=%s\n' "$api" "$call_clock_previous" > smoke/call-clock-fixture.txt
   fi
   instrumentation_options=()
-  if test "${SMOKE_MODE:-}" = candidate; then
+  if test "$instrumentation_mode" = candidate; then
     instrumentation_options=(-e timeout_msec 180000)
   fi
   adb_stage instrumentation "$instrumentation_budget" shell am instrument -w -r "${instrumentation_options[@]}" -e class "$test_classes" app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner 2>&1 |

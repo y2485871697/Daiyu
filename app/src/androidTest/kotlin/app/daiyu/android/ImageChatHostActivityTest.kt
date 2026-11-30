@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 @Suppress("DEPRECATION")
 class ImageChatHostActivityTest : ComposeActivityTestCase() {
+    override val requiresWindowDraw get() = name == "testCurrentPageCancelPreparationWinsBeforeCommitAndStaleAttemptCannotCancelNext"
     private class Documents(private val file: File) : ContentProvider() {
         val opens = AtomicInteger()
         var entered: CountDownLatch? = null
@@ -221,7 +222,16 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             }
         } finally { nextRelease.countDown() }
         ui.waitUntil(10_000) { !host().sending && calls.get() == 1 && controller.active == null }
-        assertDraft("")
+        val previousAutoAdvance = ui.mainClock.autoAdvance
+        try {
+            ui.mainClock.autoAdvance = false
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                awaitNativeWindowDraw(activity.window.decorView)
+                ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true).fetchSemanticsNodes().size == 1
+            }
+            assertDraft("")
+        } finally { ui.mainClock.autoAdvance = previousAutoAdvance }
     }
 
     fun testRealPickerOrderedImportUsesCatalogCapabilityAndHistoryRead() {

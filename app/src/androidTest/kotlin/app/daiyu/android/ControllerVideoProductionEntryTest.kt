@@ -91,13 +91,14 @@ class ControllerVideoProductionEntryTest : WiredActivityTestCase() {
         try {
             setDraft(text)
             val send = node("chat-send")
+            dismissIme()
+            awaitImeFrame(send, visible = false)
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
+                awaitNativeWindowDraw(activity.window.decorView)
                 send.isDisplayed() && ui.onAllNodes(hasTestTag("chat-send") and isEnabled())
                     .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
             }
-            dismissIme()
-            awaitImeFrame(send, visible = false)
             ui.mainClock.advanceTimeByFrame()
             awaitNodeTouchReady(send)
             send.assertIsDisplayed().assertIsEnabled()

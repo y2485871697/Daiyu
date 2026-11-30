@@ -821,7 +821,9 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
             ui.waitUntil(5_000) { ui.onAllNodesWithText("Retained formatted answer").fetchSemanticsNodes().isNotEmpty() }
             answer.assertIsDisplayed()
             ui.waitUntil(5_000) {
-                ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true)
+                ui.mainClock.advanceTimeByFrame()
+                ui.onAllNodes(hasContentDescription("复制回答") and
+                    hasAnyAncestor(hasTestTag("chat-turn:retained-answer")), useUnmergedTree = true)
                     .fetchSemanticsNodes().size == 1 &&
                     ui.onAllNodesWithTag("markdown-pending").fetchSemanticsNodes().isEmpty()
             }

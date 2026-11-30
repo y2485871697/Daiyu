@@ -117,6 +117,11 @@ class TerminalScreenTest : WiredActivityTestCase() {
     fun testActualOutputInputAndCloseStayWiredWithoutAutoReopen() {
         state = TerminalEnvironmentState(phase = "RUNNING", ownsResources = true, acceptsInput = true, output = "real-pty-output\n")
         show()
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.onAllNodes(hasTestTag("terminal-output") and hasText("real-pty-output"), useUnmergedTree = true)
+                .fetchSemanticsNodes().size == 1
+        }
         ui.onNodeWithTag("terminal-output", useUnmergedTree = true).assertTextEquals("real-pty-output")
         node("terminal-input").performTextReplacement("printf user-input")
         ui.waitUntil(5_000) {

@@ -350,7 +350,7 @@ class CandidateSourceTests(unittest.TestCase):
                     matrix = json.loads(eval(value.replace('&&', ' and ').replace('||', ' or '),
                                              {'__builtins__': {}}, {}))
                     apis = [api] if api != 'all' and mode in ['candidate', 'smoke'] else ['26', '37.2']
-                    shards = range(1 if mode == 'daily' else 4)
+                    shards = range(1 if mode == 'daily' else 10)
                     self.assertEqual(len(shards), int(eval(count.replace('&&', ' and ').replace('||', ' or '),
                                                           {'__builtins__': {}}, {})))
                     self.assertEqual({(item['api'], item['shard']) for item in matrix},

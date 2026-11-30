@@ -184,23 +184,24 @@ class FinalDeliveryTests(unittest.TestCase):
         if code:
             self.assertEqual(str(caught.exception), code)
 
-    def add_cloud(self, apis=("26", "37.2"), *, expected=None):
+    def add_cloud(self, apis=("26", "37.2"), *, expected=None, shard_count=4):
         expected = self.expected if expected is None else expected
         check_run = dict(self.run, id=expected["run_id"], run_attempt=expected["attempt"],
                          head_sha=expected["sha"], conclusion="success")
-        snapshot = {"schema_version": 2, "run": check_run, "jobs": [], "reports": []}
-        classes = {f"fixture.Class{i}Test": 1 for i in range(4)}
-        groups = [dict(index=i, expected_tests=1, classes=[f"fixture.Class{i}Test"]) for i in range(4)]
+        schema = 3 if shard_count == 10 else 2
+        snapshot = {"schema_version": schema, "run": check_run, "jobs": [], "reports": []}
+        classes = {f"fixture.Class{i}Test": 1 for i in range(shard_count)}
+        groups = [dict(index=i, expected_tests=1, classes=[f"fixture.Class{i}Test"]) for i in range(shard_count)]
         for api in apis:
-            for index in range(4):
-                job_id = 201 + (0 if api == "26" else 4) + index
+            for index in range(shard_count):
+                job_id = 201 + (0 if api == "26" else shard_count) + index
                 base = f"{api}/shard-{index}/"
-                identity = dict(shard_index=index, shard_count=4)
+                identity = dict(shard_index=index, shard_count=shard_count)
                 inventory = self.put(base + "inventory.json", dict(schema_version=1, **identity,
-                    total_tests=4, all_classes=classes, shards=groups))
+                    total_tests=shard_count, all_classes=classes, shards=groups))
                 log = self.put(base + "platform-tests.txt", b"OK (1 test)\nINSTRUMENTATION_CODE: -1\n")
                 logcat = self.put(base + "logcat.txt", b"I/Runner: finished\n")
-                report = self.put(base + "report.json", {"schema_version": 2, "head_sha": expected["sha"],
+                report = self.put(base + "report.json", {"schema_version": schema, "head_sha": expected["sha"],
                     "run_id": expected["run_id"], "run_attempt": expected["attempt"], "job_id": job_id, "api": api, "exit_code": 0,
                     "expected_tests": 1, "instrumentation": log, "logcat": logcat,
                     "inventory": inventory, **identity})
@@ -214,6 +215,18 @@ class FinalDeliveryTests(unittest.TestCase):
         for value in ([], None, "snapshot", 7, {"schema_version": 1}):
             self.doc["cloud"] = self.put("non-object-cloud.json", value)
             self.reject("sharded_cloud_required")
+
+    def test_twenty_shard_cloud_requires_every_new_schema_member(self):
+        self.add_cloud(shard_count=10)
+        result = self.verify()
+        self.assertTrue(result["cloud"]["cloud_regression_satisfied"])
+        self.assertEqual(len(result["cloud"]["jobs"]), 20)
+        ref = self.doc["cloud"]
+        snapshot = json.loads((self.root / ref["path"]).read_bytes())
+        snapshot["jobs"].pop()
+        snapshot["reports"].pop()
+        self.doc["cloud"] = self.put(ref["path"], snapshot)
+        self.assertFalse(self.verify()["cloud"]["cloud_regression_satisfied"])
 
     def test_missing_one_shard_never_satisfies_final_cloud(self):
         self.add_cloud()

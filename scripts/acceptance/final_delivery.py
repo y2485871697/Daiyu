@@ -238,7 +238,7 @@ def verify(manifest_path, manifest_sha256, repo_root, evidence_root,
     if doc["cloud"] is not None:
         snapshot = files.json(doc["cloud"])
         require(isinstance(snapshot, dict) and type(snapshot.get("schema_version")) is int
-                and snapshot["schema_version"] == 2,
+                and snapshot["schema_version"] in (2, 3),
                 "sharded_cloud_required")
         cloud = cloud_report.verify(artifact_path(evidence_root, doc["cloud"]["path"]),
                                     doc["cloud"]["sha256"], check_sha, check_run, check_attempt, evidence_root)

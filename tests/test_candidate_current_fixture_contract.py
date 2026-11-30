@@ -181,6 +181,7 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
 
     def test_gui_navigation_starts_exactly_one_real_task_before_leaving_chat(self):
         source = (DEVICE / 'GuiSettingsActivityTest.kt').read_text()
+        self.assertIn('import androidx.compose.ui.semantics.SemanticsActions', source)
         section = source.split('fun testEnteringGuiSettingsDoesNotPauseStopOrReplaceAnActiveRun()', 1)[1].split('fun testPublicSystemSettings', 1)[0]
         order = ('performSemanticsAction(SemanticsActions.OnClick)', 'click()',
                  'fixture.controller.textSendState()', 'awaitTextSendResult(activity)',

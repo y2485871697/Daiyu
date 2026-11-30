@@ -10,12 +10,14 @@ if [[ -z ${ADB_COMMAND_TIMEOUT:-} && $# == 6 && ${1:-} == -s && ${2:-} =~ ^emula
   limit=45
 fi
 grace=5
+boot_probe=0
 # The pinned action counts retries, not elapsed seconds. Keep the first-boot
 # probe short so its 120s nominal limit cannot turn into a ~20min loop.
 if [[ -z ${ADB_COMMAND_TIMEOUT:-} && $# == 5 && ${1:-} == -s && ${2:-} =~ ^emulator-[0-9]+$ &&
       ${3:-} == shell && ${4:-} == getprop && ${5:-} == sys.boot_completed ]]; then
   limit=2
   grace=1
+  boot_probe=1
 fi
 [[ "$limit" =~ ^[1-9][0-9]*$ ]] || exit 2
 log=${ADB_COMMAND_LOG:-smoke/adb-commands.txt}
@@ -31,5 +33,22 @@ code=$?
 printf '%s end exit=%s\n' "$(date -u +%FT%TZ)" "$code" >> "$log"
 if test "$code" -eq 124 || test "$code" -eq 137; then
   printf 'ADB command timed out (%ss): %s\n' "$limit" "$*" >&2
+fi
+if test "$boot_probe" = 1; then
+  state="$(dirname "$log")/adb-first-boot-${2}.timeouts"
+  recovery="${state%.timeouts}.reconnect.txt"
+  consecutive=0
+  if test -f "$state"; then read -r consecutive < "$state"; fi
+  if test "$code" -eq 124 || test "$code" -eq 137; then
+    consecutive=$((consecutive + 1))
+    if test "$consecutive" -eq 3 && ! test -e "$recovery"; then
+      printf '%s first-boot reconnect serial=%s budget=5s\n' "$(date -u +%FT%TZ)" "$2" >> "$log"
+      timeout --kill-after=1 5 "$real" -s "$2" reconnect > "$recovery" 2>&1
+      printf '%s first-boot reconnect exit=%s\n' "$(date -u +%FT%TZ)" "$?" >> "$log"
+    fi
+  else
+    consecutive=0
+  fi
+  printf '%s\n' "$consecutive" > "$state"
 fi
 exit "$code"

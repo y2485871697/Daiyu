@@ -249,11 +249,15 @@ class TerminalScreenTest : WiredActivityTestCase() {
             output = (1..200).joinToString("\n") { "output line $it" })
         show()
         node("terminal-mode").performClick()
+        node("terminal-direct-input").performClick()
+        awaitImeFrame(node("terminal-direct-input"), visible = true)
         val scroll = ui.onNodeWithTag("terminal-output-scroll", useUnmergedTree = true)
+        awaitNodeTouchReady(scroll)
         val range = androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange
+        assertTrue("The retained output must have scrollable history", scroll.fetchSemanticsNode().config[range].maxValue() > 0f)
         val before = scroll.fetchSemanticsNode().config[range].value()
         scroll.performTouchInput { if (before > 0f) swipeDown() else swipeUp() }
-        ui.waitForIdle()
+        ui.waitUntil(5_000) { scroll.fetchSemanticsNode().config[range].value() != before }
         assertTrue(scroll.fetchSemanticsNode().config[range].value() != before)
         val input = node("terminal-direct-input").fetchSemanticsNode().boundsInRoot
         val output = node("terminal-output-region").fetchSemanticsNode().boundsInRoot

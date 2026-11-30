@@ -690,7 +690,7 @@ class DoubaoCallOverlayTest : ComposeActivityTestCase() {
     }
 
     fun testRasterReallyFreezesAnimatedChildrenNotOnlyState() {
-        mount()
+        mount(safeDrawingFixture = true)
         finishOpening()
         mainThread { call = call!!.copy(muted = false, visualState = DoubaoCallVisualState.RESPONDING) }
         ui.mainClock.advanceTimeBy(80L)
@@ -704,11 +704,12 @@ class DoubaoCallOverlayTest : ComposeActivityTestCase() {
             assertEquals(1f, motion.progress.value, 0f)
             assertTrue(completed.isEmpty())
         }
-        val first = captureScreenNode(ui.onRoot()).toPixelMap()
+        val surface = ui.onNodeWithTag("test-call-screenshot-container")
+        val first = captureScreenNode(surface).toPixelMap()
         SystemClock.sleep(1_100L)
         mainThread { call = call!!.copy(visualState = DoubaoCallVisualState.ERROR, reply = "late pixels", muted = true) }
         ui.mainClock.advanceTimeBy(180L)
-        val second = captureScreenNode(ui.onRoot()).toPixelMap()
+        val second = captureScreenNode(surface).toPixelMap()
         assertEquals(first.width, second.width); assertEquals(first.height, second.height)
         for (y in 0 until first.height) for (x in 0 until first.width) {
             assertEquals("Frozen raster changed at $x,$y", first[x, y], second[x, y])

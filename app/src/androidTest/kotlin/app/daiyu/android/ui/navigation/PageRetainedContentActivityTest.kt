@@ -820,6 +820,11 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
             val answer = ui.onNodeWithText("Retained formatted answer")
             ui.waitUntil(5_000) { ui.onAllNodesWithText("Retained formatted answer").fetchSemanticsNodes().isNotEmpty() }
             answer.assertIsDisplayed()
+            ui.waitUntil(5_000) {
+                ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size == 1 &&
+                    ui.onAllNodesWithTag("markdown-pending").fetchSemanticsNodes().isEmpty()
+            }
             val baselinePixels = captureScreenNode(ui.onNodeWithTag("page-back-host")).toPixelMap()
             val baselineHost = ui.onNodeWithTag("page-back-host").fetchSemanticsNode().boundsInRoot
             val baselineMarker = ui.onNodeWithTag("retained-live-marker").fetchSemanticsNode().boundsInRoot

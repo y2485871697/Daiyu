@@ -22,6 +22,16 @@ class FormalContextFixtureContractTests(unittest.TestCase):
                       'policy.shouldCompress(28_800)'):
             self.assertIn(token, tests)
 
+    def test_preparation_pressure_fixture_uses_the_current_send_estimator(self):
+        source = (DEVICE / 'ContextServiceTest.kt').read_text()
+        body = source.split('fun testProductionPreparationLeavesHarnessPressureToTheRunner()', 1)[1].split('fun testOverflowWithoutConfirmedCloudInput', 1)[0]
+        for token in ('seed(3, repetitions = 4500)', 'val local = estimateSendContextTokens(policy, original)',
+                      'assertTrue(policy.shouldCompress(local))', 'assertTrue(policy.fitsSendBudget(local))',
+                      'assertEquals(0, summaries)', 'assertEquals(original, prepared.messages)',
+                      'assertTrue(compressionRows(owner).isEmpty())'):
+            self.assertIn(token, body)
+        self.assertNotIn('TokenTailCompression.historyTokens', body)
+
     def test_prepare_keeps_pending_and_isolation_without_reintroducing_local_hard_gate(self):
         source = (DEVICE / 'ProductionContextPreparationTest.kt').read_text()
         body = source.split('fun testTokenTailPreparationKeepsOversizedPendingWithoutSummaryReadOrLocalRejection()', 1)[1].split('\n    fun ', 1)[0]

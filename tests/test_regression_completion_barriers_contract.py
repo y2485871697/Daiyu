@@ -5,6 +5,29 @@ ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / 'app/src/androidTest/kotlin/app/daiyu/android'
 
 class RegressionCompletionBarriersContractTest(unittest.TestCase):
+    def test_answer_admission_waits_for_initial_list_viewport_without_relaxing_deadline(self):
+        source = (TESTS / 'ui/screens/chat/conversation/ReasoningWorkflowTest.kt').read_text()
+        method = source.split('private fun verifyAnswerAdmission(', 1)[1]
+        self.assertIn('onViewportReady = { viewportReady.set(it) }', method)
+        order = ('if (listEntry) ui.waitUntil(5_000)', 'ui.mainClock.advanceTimeByFrame()',
+                 'awaitNativeWindowDraw(activity.window.decorView)', 'viewportReady.get()',
+                 'mainThread { ready = true; done = terminal }', 'val admissionFrames',
+                 'ui.waitUntil(5_000)', 'ui.mainClock.advanceTimeByFrame()',
+                 'awaitNativeWindowDraw(activity.window.decorView)',
+                 'firstVisible != null && advances.get() > 0')
+        start = 0
+        for token in order:
+            start = method.index(token, start) + len(token)
+        for oracle in ('No answer text may overlap the closing workflow',
+                       'No body feedback during workflow exit',
+                       'firstVisible!!.length in 1 until firstChunk.length',
+                       'No fabricated visible feedback between received chunks',
+                       'Appended received text must also type',
+                       'viewport=${viewportReady.get()}', '${paintDump()}'):
+            self.assertIn(oracle, method)
+        self.assertNotIn('Thread.sleep', method)
+        self.assertNotIn('ui.waitUntil(10_000)', method)
+
     def test_historical_video_send_waits_bounded_frames_and_restores_clock_before_receipt(self):
         source = (TESTS / 'ControllerVideoProductionEntryTest.kt').read_text()
         method = source.split('fun testMissingHistoricalVideoOriginalRejectsBeforeOpeningTheModel()', 1)[1].split('fun testProductionReceiptConsumerNeverOverwritesANewerEditor()', 1)[0]

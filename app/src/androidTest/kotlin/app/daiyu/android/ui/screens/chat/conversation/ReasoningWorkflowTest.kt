@@ -373,6 +373,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         var done by mutableStateOf(history)
         val advances = java.util.concurrent.atomic.AtomicInteger()
         val settled = java.util.concurrent.atomic.AtomicBoolean()
+        val viewportReady = java.util.concurrent.atomic.AtomicBoolean()
         val playback = ReplyPlayback(ReplyPresentationControl(mapped(message(emptyList(), emptyList())).listKey, initiallyLive = !history), runtimePaused = false)
         ui.mainClock.autoAdvance = false
         try {
@@ -391,7 +392,8 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                     ChatMessageList(listOf(displayed), ChatScreenActions(
                         onVisibleTextAdvance = { advances.incrementAndGet() },
                         onVisibleCompleted = { settled.set(it.isNotEmpty()) }),
-                        turnExtras = { paintSlots.Capture("body") }, timeline = reconnects, replyPlayback = playback)
+                        turnExtras = { paintSlots.Capture("body") }, timeline = reconnects, replyPlayback = playback,
+                        onViewportReady = { viewportReady.set(it) })
                 } else if (reconnect) ReconnectedAssistantTurn(displayed, reconnectParts(displayed, reconnects), ChatScreenActions(),
                     onVisibleAdvance = { advances.incrementAndGet() }, onRevealSettled = { settled.set(it) })
                 else AssistantTurn(displayed, ChatScreenActions(),
@@ -408,6 +410,11 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                     settled.get()
                 }
                 return
+            }
+            if (listEntry) ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                awaitNativeWindowDraw(activity.window.decorView)
+                viewportReady.get()
             }
             if (workflow) ui.onNodeWithTag("tool-step:t1").assertIsDisplayed()
             mainThread { ready = true; done = terminal }
@@ -432,7 +439,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                     val currentText = bodies.firstOrNull()?.config?.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
                     val workflowExists = ui.onAllNodesWithTag("tool-step:t1").fetchSemanticsNodes().isNotEmpty()
                     admissionFrames.addLast("clock=${ui.mainClock.currentTime} workflow=$workflowExists " +
-                        "shown=${currentText?.length} feedback=${advances.get()} settled=${settled.get()}")
+                        "shown=${currentText?.length} feedback=${advances.get()} settled=${settled.get()} viewport=${viewportReady.get()}")
                     if (admissionFrames.size > 24) admissionFrames.removeFirst()
                     val feedback = advances.get()
                     if (feedback != lastPaintFeedback && currentText.isNullOrEmpty()) {
@@ -448,7 +455,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                     firstVisible != null && advances.get() > 0
                 }
             } catch (timeout: androidx.compose.ui.test.ComposeTimeoutException) {
-                throw AssertionError("Answer admission timed out: trace=$admissionFrames\n$admissionPaints", timeout)
+                throw AssertionError("Answer admission timed out: trace=$admissionFrames\n$admissionPaints\n${paintDump()}", timeout)
             }
             assertTrue("The first received chunk must actually type after workflow disposal: first=$firstVisible trace=$admissionFrames\n$admissionPaints",
                 firstVisible!!.length in 1 until firstChunk.length)

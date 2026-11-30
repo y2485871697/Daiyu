@@ -22,8 +22,10 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         self.assertNotIn('if (!anchorAtTop) return turnClearance', clearance)
         self.assertIn('val cardBottom = placed.positionInWindow().y + placed.size.height', clearance)
         self.assertIn('workflowDisclosureCardClearance(turnClearance, cardBottom, safe.bottom)', clearance)
-        self.assertIn('return overflow.takeIf { anchorAtTop || it > 0f }', clearance)
+        self.assertIn('return overflow.takeIf { !animating && anchorAtTop || it > 0f }', clearance)
         self.assertIn('minOf(turnClearance, disclosureBottom - safeBottom)', source)
+        self.assertIn('val animating = !(anchorRequester ?: this).animationIdle && safe.bottom == anchoredSafeBottom', clearance)
+        self.assertNotIn('if (!(anchorRequester ?: this).animationIdle && safe.bottom == anchoredSafeBottom) return null', clearance)
         correction = source.split('private fun correctAnchor(', 1)[1].split('private fun chooseDirection()', 1)[0]
         self.assertEqual(3, correction.count('anchorClearance()'))
         self.assertNotIn('viewport.anchorClearance(context.itemKey)', correction)

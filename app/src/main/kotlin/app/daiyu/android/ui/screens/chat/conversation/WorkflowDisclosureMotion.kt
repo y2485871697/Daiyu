@@ -273,17 +273,17 @@ internal class WorkflowDisclosureMotion(
     private fun anchorClearance(): Float? {
         // The composer overlays detached content; a downward opening only anchors its title.
         if (detachedOpening) return null
-        // During disclosure only correct the captured edge. Its changing extent is not
-        // composer movement and must not permanently shift the anchor target.
+        // A changing extent cannot pull the anchor down, but positive composer overflow
+        // must still clear the input during a nested reversal.
         val context = context ?: return null
         val safe = context.viewport.bounds() ?: return null
-        if (!(anchorRequester ?: this).animationIdle && safe.bottom == anchoredSafeBottom) return null
+        val animating = !(anchorRequester ?: this).animationIdle && safe.bottom == anchoredSafeBottom
         val turnClearance = context.viewport.anchorClearance(context.itemKey) ?: return null
         val placed = container?.takeIf { it.isAttached } ?: return null
         // Content appended below the anchored card stays with the paced list follower.
         val cardBottom = placed.positionInWindow().y + placed.size.height
         val overflow = workflowDisclosureCardClearance(turnClearance, cardBottom, safe.bottom)
-        return overflow.takeIf { anchorAtTop || it > 0f }
+        return overflow.takeIf { !animating && anchorAtTop || it > 0f }
     }
 
     private fun correctAnchor(settling: Boolean = false, refreshGeometry: Boolean = false): Boolean {

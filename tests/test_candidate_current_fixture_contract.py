@@ -168,11 +168,34 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
 
     def test_history_body_returns_to_a_visible_row_before_its_first_live_prefix(self):
         source = (DEVICE / 'ui/screens/chat/conversation/StreamingScrollTest.kt').read_text()
-        section = source.split('navigation = ChatScrollRequest(3, listKey = tail.listKey, followBottom = false)', 1)[1]
+        section = source.split('navigation = ChatScrollRequest(3)', 1)[1]
         self.assertLess(section.index('liveRow.isDisplayed()'), section.index('body = prefix'))
         self.assertIn('ticks.get() > 0', section)
         self.assertLess(section.index('captureScreenNode(liveRow)'), section.index('ticks.get() > 0'))
         self.assertIn('assertEquals("Scrolling before output is silent", 0, ticks.get())', source)
+        self.assertIn('navigation = ChatScrollRequest(4, listKey = history.first().listKey, followBottom = false)', source)
+        self.assertIn('navigation = ChatScrollRequest(5, listKey = tail.listKey, followBottom = false)', source)
+        self.assertIn('ticks.get() >= beforeDetached + 3', section)
+        self.assertIn('assertEquals("Returning must not vibrate for the offscreen prefix", completed, ticks.get())', section)
+        self.assertIn('failure.addSuppressed(AssertionError(paintProbe.sample("history-body")))', section)
+
+    def test_gui_navigation_starts_exactly_one_real_task_before_leaving_chat(self):
+        source = (DEVICE / 'GuiSettingsActivityTest.kt').read_text()
+        section = source.split('fun testEnteringGuiSettingsDoesNotPauseStopOrReplaceAnActiveRun()', 1)[1].split('fun testPublicSystemSettings', 1)[0]
+        order = ('performSemanticsAction(SemanticsActions.OnClick)', 'click()',
+                 'fixture.controller.textSendState()', 'awaitTextSendResult(activity)',
+                 'ui.waitUntil(5_000) { session.entered.count == 0L }',
+                 'val owner =', 'enterRetainedGuiSettings()')
+        positions = [section.index(token) for token in order]
+        self.assertEqual(sorted(positions), positions)
+        self.assertEqual(1, section.count('performSemanticsAction('))
+        for token in ('assertNull(fixture.controller.guiEntry())',
+                      'assertEquals(owner.id, fixture.controller.active?.id)',
+                      'assertFalse(fixture.controller.runState(owner)!!.pauseRequested)',
+                      'assertEquals(1L, session.cancelled.count)', 'assertEquals(1, fixture.opens.get())',
+                      'assertDraft("保留追加草稿")', 'finally { session.release.countDown() }'):
+            self.assertIn(token, section)
+        self.assertNotIn('session.entered.await(', section)
 
     def test_lazy_assistant_item_is_the_full_extent_not_a_cached_column_wrapper(self):
         source = (MAIN / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()

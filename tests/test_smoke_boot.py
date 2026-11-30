@@ -565,6 +565,66 @@ class ProcessTests(unittest.TestCase):
                 if code:
                     self.assertIn(f'ADB command timed out ({limit}s)', result.stderr)
 
+    def test_stalled_first_boot_reconnects_exact_emulator_once_then_requires_real_ready_probe(self):
+        wrapper = self.bin / 'adb'
+        shutil.copy(ROOT / 'scripts/adb_bounded.sh', wrapper)
+        wrapper.chmod(0o755)
+        self.executable('timeout', '#!/bin/sh\nshift 2\nexec "$@"\n')
+        self.executable('adb.real', '''#!/bin/sh
+printf '%s\\n' "$*" >> real-calls.txt
+case "$*" in
+ '-s emulator-5554 reconnect') touch connected; printf 'reconnecting emulator-5554\\n' ;;
+ *'shell getprop sys.boot_completed') [ -f connected ] || exit 124; printf '1\\n' ;;
+esac
+''')
+        env = self.env.copy()
+        env.pop('ADB_COMMAND_TIMEOUT', None)
+        args = [str(wrapper), '-s', 'emulator-5554', 'shell', 'getprop', 'sys.boot_completed']
+        for _ in range(3):
+            result = self.run_process(args, env=env)
+            self.assertEqual(result.returncode, 124)
+            self.assertEqual(result.stdout, b'')
+        result = self.run_process(args, env=env)
+        self.assertEqual((result.returncode, result.stdout), (0, b'1\n'))
+        calls = (self.root / 'real-calls.txt').read_text().splitlines()
+        self.assertEqual(calls.count('-s emulator-5554 reconnect'), 1)
+        self.assertEqual(calls.count('-s emulator-5554 shell getprop sys.boot_completed'), 4)
+        self.assertIn('first-boot reconnect exit=0', (self.root / 'smoke/adb-commands.txt').read_text())
+
+    def test_failed_first_boot_reconnect_keeps_original_failure_and_cannot_loop(self):
+        wrapper = self.bin / 'adb'
+        shutil.copy(ROOT / 'scripts/adb_bounded.sh', wrapper)
+        wrapper.chmod(0o755)
+        self.executable('timeout', '#!/bin/sh\nprintf "%s %s\\n" "$1" "$2" >> timeout-calls.txt\nshift 2\nexec "$@"\n')
+        self.executable('adb.real', '''#!/bin/sh
+printf '%s\\n' "$*" >> real-calls.txt
+case "$*" in *reconnect) exit 17 ;; *) exit 124 ;; esac
+''')
+        env = self.env.copy()
+        env.pop('ADB_COMMAND_TIMEOUT', None)
+        for _ in range(6):
+            result = self.run_process([str(wrapper), '-s', 'emulator-5554', 'shell', 'getprop', 'sys.boot_completed'], env=env)
+            self.assertEqual(result.returncode, 124)
+        calls = (self.root / 'real-calls.txt').read_text().splitlines()
+        self.assertEqual(calls.count('-s emulator-5554 reconnect'), 1)
+        self.assertEqual((self.root / 'timeout-calls.txt').read_text().splitlines().count('--kill-after=1 5'), 1)
+        self.assertIn('first-boot reconnect exit=17', (self.root / 'smoke/adb-commands.txt').read_text())
+
+    def test_first_boot_recovery_excludes_physical_devices_and_explicit_deadlines(self):
+        wrapper = self.bin / 'adb'
+        shutil.copy(ROOT / 'scripts/adb_bounded.sh', wrapper)
+        wrapper.chmod(0o755)
+        self.executable('timeout', '#!/bin/sh\nshift 2\nexec "$@"\n')
+        self.executable('adb.real', '#!/bin/sh\nprintf "%s\\n" "$*" >> real-calls.txt\nexit 124\n')
+        env = self.env.copy()
+        env.pop('ADB_COMMAND_TIMEOUT', None)
+        for serial, extra in [('physical-device', {}), ('emulator-5554', {'ADB_COMMAND_TIMEOUT': '15'})]:
+            for _ in range(3):
+                result = self.run_process([str(wrapper), '-s', serial, 'shell', 'getprop', 'sys.boot_completed'], env=dict(env, **extra))
+                self.assertEqual(result.returncode, 124)
+        self.assertNotIn('reconnect', (self.root / 'real-calls.txt').read_text())
+        self.assertFalse(list((self.root / 'smoke').glob('adb-first-boot-*')))
+
     def test_installer_rejects_double_wrapping(self):
         sdk = self.root / 'sdk/platform-tools'
         sdk.mkdir(parents=True)

@@ -2,9 +2,12 @@ package app.daiyu.android
 
 import app.daiyu.android.domain.*
 import java.util.UUID
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 
 /** Real Activity callbacks, Controller worker and SQLite; no provider or external tool requests. */
 class MessageActionsActivityTest : WiredActivityTestCase() {
+    override val requiresWindowDraw get() = name == "testStoppedAssistantSettlingRevalidatesTheUnchangedUserWithoutLosingItsEdit"
     private fun field(name: String): Any? = when (name) {
         "draft" -> call("getDraft")
         "composerShortcutPick" -> call("getComposerShortcutPick")
@@ -256,7 +259,21 @@ class MessageActionsActivityTest : WiredActivityTestCase() {
         assertSame(additions, refreshedEditor.javaClass.getDeclaredMethod("getAdditions").apply { isAccessible = true }.invoke(refreshedEditor))
         assertEquals(0, fixture.opens.get())
         fixture.session("regenerated edited answer", held = false)
-        mainThread { retainedControls(activity).onSend("keep my edited question") }
+        val previousAutoAdvance = ui.mainClock.autoAdvance
+        try {
+            ui.mainClock.autoAdvance = false
+            instrumentation.runOnMainSync { retainedControls(activity).onSend("keep my edited question") }
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                awaitNativeWindowDraw(activity.window.decorView)
+                var saved = false
+                instrumentation.runOnMainSync {
+                    saved = !fixture.controller.dataBusy && call("getInlineMessageEditor") == null && fixture.opens.get() == 1
+                }
+                saved && ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true).fetchSemanticsNodes().size == 1 &&
+                    ui.onAllNodesWithTag("chat-draft").fetchSemanticsNodes().size == 1
+            }
+        } finally { ui.mainClock.autoAdvance = previousAutoAdvance }
         awaitControl("one explicit save after revalidation") {
             !fixture.controller.dataBusy && call("getInlineMessageEditor") == null && fixture.opens.get() == 1
         }

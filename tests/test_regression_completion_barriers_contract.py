@@ -51,6 +51,7 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                  'ui.mainClock.autoAdvance = false', 'ui.waitUntil(5_000)',
                  'ui.mainClock.advanceTimeByFrame()', 'awaitNativeWindowDraw(activity.window.decorView)',
                  'ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true).fetchSemanticsNodes().size == 1',
+                 'ui.onAllNodesWithTag("chat-draft").fetchSemanticsNodes().size == 1',
                  'assertDraft("")', '} finally { ui.mainClock.autoAdvance = previousAutoAdvance }')
         positions = [method.index(token) for token in order]
         self.assertEqual(sorted(positions), positions)
@@ -105,6 +106,31 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         for value in ('assertFalse(dispatcher.pending)', 'node("linux-install-progress").assertDoesNotExist()', 'assertNoLegacyActions()'):
             self.assertIn(value, method)
         self.assertEqual(1, method.count('dispatcher.runNext()'))
+
+    def test_stopped_assistant_save_waits_native_paint_and_unique_editor(self):
+        source = (TESTS / 'MessageActionsActivityTest.kt').read_text()
+        name = 'testStoppedAssistantSettlingRevalidatesTheUnchangedUserWithoutLosingItsEdit'
+        self.assertIn('override val requiresWindowDraw get() = name == "' + name + '"', source)
+        method = source.split('fun ' + name + '()', 1)[1].split('\n    fun ', 1)[0]
+        order = ('fixture.session("regenerated edited answer", held = false)',
+                 'val previousAutoAdvance = ui.mainClock.autoAdvance',
+                 'ui.mainClock.autoAdvance = false',
+                 'instrumentation.runOnMainSync { retainedControls(activity).onSend("keep my edited question") }',
+                 'ui.waitUntil(5_000)', 'ui.mainClock.advanceTimeByFrame()',
+                 'awaitNativeWindowDraw(activity.window.decorView)',
+                 'ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true).fetchSemanticsNodes().size == 1',
+                 'ui.onAllNodesWithTag("chat-draft").fetchSemanticsNodes().size == 1',
+                 '} finally { ui.mainClock.autoAdvance = previousAutoAdvance }',
+                 'awaitControl("one explicit save after revalidation")')
+        positions = [method.index(token) for token in order]
+        self.assertEqual(sorted(positions), positions)
+        for oracle in ('snapshot.revision != beforeRevision',
+                       'assertEquals(2, state.composer.selectionStart); assertEquals(8, state.composer.selectionEnd)',
+                       'assertSame(additions,', 'assertEquals(0, fixture.opens.get())',
+                       '!fixture.controller.dataBusy && call("getInlineMessageEditor") == null && fixture.opens.get() == 1',
+                       'assertEquals(user.id, rewritten.id)',
+                       'assertEquals("separate ordinary draft", fixture.database.conversations().single { it.id == conversation.id }.draft)'):
+            self.assertIn(oracle, method)
 
     def test_image_receipt_recovery_uses_bounded_manual_frames_before_real_ui_checks(self):
         source = (TESTS / 'ImageChatHostActivityTest.kt').read_text()

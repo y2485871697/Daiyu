@@ -228,7 +228,8 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
                 awaitNativeWindowDraw(activity.window.decorView)
-                ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true).fetchSemanticsNodes().size == 1
+                ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true).fetchSemanticsNodes().size == 1 &&
+                    ui.onAllNodesWithTag("chat-draft").fetchSemanticsNodes().size == 1
             }
             assertDraft("")
         } finally { ui.mainClock.autoAdvance = previousAutoAdvance }

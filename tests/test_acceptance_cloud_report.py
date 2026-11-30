@@ -530,32 +530,35 @@ class CloudReportTests(unittest.TestCase):
 @unittest.skipUnless(hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
                      and os.open in os.supports_dir_fd, "safe POSIX I/O unavailable")
 class ShardedCloudTests(unittest.TestCase):
+    SHARD_COUNT = 4
+    SCHEMA_VERSION = 2
+
     def setUp(self):
         self.fixture = CloudReportTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
         self.root = self.fixture.root
         self.snapshot = self.fixture.snapshot
-        self.snapshot.update(schema_version=2, jobs=[], reports=[])
+        self.snapshot.update(schema_version=self.SCHEMA_VERSION, jobs=[], reports=[])
         self.reports = {}
-        classes = {f"fixture.Class{i}Test": 1 for i in range(4)}
-        groups = [dict(index=i, expected_tests=1, classes=[f"fixture.Class{i}Test"]) for i in range(4)]
+        classes = {f"fixture.Class{i}Test": 1 for i in range(self.SHARD_COUNT)}
+        groups = [dict(index=i, expected_tests=1, classes=[f"fixture.Class{i}Test"]) for i in range(self.SHARD_COUNT)]
         for api in cloud.APIS:
-            for index in range(4):
+            for index in range(self.SHARD_COUNT):
                 base = f"{api}/shard-{index}/"
                 (self.root / base).mkdir()
                 def put(name, value):
                     path = self.root / (base + name)
                     path.write_bytes(value if isinstance(value, bytes) else json.dumps(value).encode())
                     return self.fixture.text_ref(base + name)
-                identity = dict(shard_index=index, shard_count=4)
-                job_id = 101 + (0 if api == "26" else 4) + index
-                report = dict(schema_version=2, run_id=42, run_attempt=1, head_sha=SHA,
+                identity = dict(shard_index=index, shard_count=self.SHARD_COUNT)
+                job_id = 101 + (0 if api == "26" else self.SHARD_COUNT) + index
+                report = dict(schema_version=self.SCHEMA_VERSION, run_id=42, run_attempt=1, head_sha=SHA,
                     job_id=job_id, api=api, exit_code=0, expected_tests=1, **identity,
                     instrumentation=put("platform-tests.txt", b"OK (1 test)\nINSTRUMENTATION_CODE: -1\n"),
                     logcat=put("logcat.txt", b"I/Runner: finished\n"),
                     inventory=put("inventory.json", dict(schema_version=1, **identity, discovery_scope="full",
-                        total_tests=4, all_classes=classes, shards=groups)))
+                        total_tests=self.SHARD_COUNT, all_classes=classes, shards=groups)))
                 self.reports[(api,index)] = report
                 self.snapshot["jobs"].append(dict(id=job_id, run_id=42, run_attempt=1, head_sha=SHA,
                     api=api, name=f"启动验证 API {api} 分片{index}", status="completed", conclusion="success",
@@ -610,9 +613,9 @@ class ShardedCloudTests(unittest.TestCase):
         with self.assertRaisesRegex(evidence.InvalidEvidence, '^job_api_mismatch$'):
             self.verify()
 
-    def test_filtered_job_cannot_satisfy_full_eight_shard_matrix(self):
+    def test_filtered_job_cannot_satisfy_full_shard_matrix(self):
         self.assertTrue(self.verify()['cloud_regression_satisfied'])
-        self.assertEqual(len(self.snapshot['jobs']), 8)
+        self.assertEqual(len(self.snapshot['jobs']), 2 * self.SHARD_COUNT)
         for job in self.snapshot['jobs']:
             original = job['name']
             try:
@@ -630,23 +633,23 @@ class ShardedCloudTests(unittest.TestCase):
         self.assertEqual(report['error'], 'job_api_mismatch')
         self.assertFalse(report['cloud_regression_satisfied'])
 
-    def test_all_eight_and_missing_one_or_six_are_incomplete(self):
+    def test_all_shards_and_missing_one_or_all_but_two_are_incomplete(self):
         result = self.verify()
         self.assertTrue(result["cloud_regression_satisfied"])
-        self.assertEqual(len(result["jobs"]), 8)
+        self.assertEqual(len(result["jobs"]), 2 * self.SHARD_COUNT)
         self.assertFalse(result["trusted_collection"])
         self.snapshot["jobs"].pop()
         self.snapshot["reports"].pop()
         result = self.verify()
         self.assertFalse(result["cloud_regression_satisfied"])
-        self.assertEqual(result["missing_shards"], [dict(api="37.2", shard_index=3)])
+        self.assertEqual(result["missing_shards"], [dict(api="37.2", shard_index=self.SHARD_COUNT - 1)])
         self.snapshot["jobs"] = [j for j in self.snapshot["jobs"] if j["shard_index"] == 0]
         self.snapshot["reports"] = [r for r in self.snapshot["reports"] if r["shard_index"] == 0]
         self.assertFalse(self.verify()["cloud_regression_satisfied"])
 
     def test_invalid_shard_identity_or_any_failed_job_rejects(self):
         job = self.snapshot["jobs"][0]
-        for bad in (True, "0", -1, 4, None):
+        for bad in (True, "0", -1, self.SHARD_COUNT, None):
             job["shard_index"] = bad
             with self.assertRaises(evidence.InvalidEvidence): self.verify()
         job["shard_index"] = 0
@@ -685,6 +688,16 @@ class ShardedCloudTests(unittest.TestCase):
         report["inventory"] = self.fixture.text_ref(str(path.relative_to(self.root)))
         self.sync()
         with self.assertRaises(evidence.InvalidEvidence): self.verify()
+
+
+class TwentyShardedCloudTests(ShardedCloudTests):
+    SHARD_COUNT = 10
+    SCHEMA_VERSION = 3
+
+    def test_new_schema_rejects_four_shard_downgrade(self):
+        self.snapshot["schema_version"] = 2
+        with self.assertRaises(evidence.InvalidEvidence):
+            self.verify()
 
 
 if __name__ == "__main__":

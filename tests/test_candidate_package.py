@@ -91,11 +91,11 @@ class CandidatePackageTests(unittest.TestCase):
         self.assertTrue(lanes[-4].startswith("inputs.mode == 'daily' &&"))
         for lane, api, entries in zip(lanes[-3:-1], ['26', '37.2'], arrays[-3:-1]):
             self.assertTrue(lane.startswith(f"(inputs.mode == 'smoke' || inputs.mode == 'candidate') && inputs.smoke_api == '{api}' &&"))
-            self.assertEqual([(v['api'], v['shard']) for v in entries], [(api, shard) for shard in range(4)])
+            self.assertEqual([(v['api'], v['shard']) for v in entries], [(api, shard) for shard in range(10)])
         self.assertTrue(lanes[-1].startswith("'["))
-        self.assertEqual([len(v) for v in arrays[-4:]], [2, 4, 4, 8])
+        self.assertEqual([len(v) for v in arrays[-4:]], [2, 10, 10, 20])
         self.assertEqual({(v['api'], v['shard']) for v in arrays[-1]},
-                         {(api, shard) for api in ('26', '37.2') for shard in range(4)})
+                         {(api, shard) for api in ('26', '37.2') for shard in range(10)})
         self.assertNotIn('gradlew', smoke)
         self.assertIn("inputs.mode == 'candidate' && needs.candidate.result == 'success'", smoke)
         self.assertIn('candidate_package.py verify --directory delivery', smoke)

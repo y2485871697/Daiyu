@@ -16,9 +16,9 @@ WORKFLOW_ID = 397560064
 BRANCH = "main"
 APIS = ("26", "37.2")
 MAX_TEXT_BYTES = 4 * 1024 * 1024
-# Eight report JSONs and inventories (2 MiB each), plus sixteen texts (4 MiB each).
+# Twenty report JSONs and inventories (2 MiB each), plus forty texts (4 MiB each).
 # Snapshot JSON itself is bounded by evidence.load_json (2 MiB).
-MAX_TOTAL_BYTES = 96 * 1024 * 1024
+MAX_TOTAL_BYTES = 240 * 1024 * 1024
 
 
 def _object(value, keys, code):
@@ -36,7 +36,7 @@ def _digest(value):
 
 
 def _version(value):
-    require(type(value) is int and value in (1, 2), "unsupported_schema_version")
+    require(type(value) is int and value in (1, 2, 3), "unsupported_schema_version")
 
 
 def _terminal(value):
@@ -86,14 +86,15 @@ def verify(snapshot_path, snapshot_sha256, build_sha, run_id, attempt, evidence_
     require(actual_digest == snapshot_sha256, "snapshot_pin_mismatch")
     _object(snapshot, ("schema_version", "run", "jobs", "reports"), "invalid_snapshot")
     _version(snapshot["schema_version"])
-    sharded = snapshot["schema_version"] == 2
-    slots = [(api, index) for api in APIS for index in range(4)] if sharded else list(APIS)
+    sharded = snapshot["schema_version"] in (2, 3)
+    shard_count = 10 if snapshot["schema_version"] == 3 else 4
+    slots = [(api, index) for api in APIS for index in range(shard_count)] if sharded else list(APIS)
     shard_keys = ("shard_index", "shard_count") if sharded else ()
     def slot(value):
         if not sharded:
             return value["api"]
-        require(type(value.get("shard_index")) is int and value["shard_index"] in range(4)
-                and type(value.get("shard_count")) is int and value["shard_count"] == 4,
+        require(type(value.get("shard_index")) is int and value["shard_index"] in range(shard_count)
+                and type(value.get("shard_count")) is int and value["shard_count"] == shard_count,
                 "invalid_shard")
         return value["api"], value["shard_index"]
     run = snapshot["run"]
@@ -202,7 +203,7 @@ def verify(snapshot_path, snapshot_sha256, build_sha, run_id, attempt, evidence_
                 isinstance(name, str) and name and type(count) is int and count > 0
                 for name, count in classes.items()), "invalid_inventory_classes")
             require(type(inventory["total_tests"]) is int and inventory["total_tests"] == sum(classes.values())
-                    and isinstance(groups, list) and len(groups) == 4, "invalid_inventory")
+                    and isinstance(groups, list) and len(groups) == shard_count, "invalid_inventory")
             union = set()
             for index, group in enumerate(groups):
                 require(isinstance(group, dict) and set(group) == {"index", "expected_tests", "classes"}
@@ -222,7 +223,7 @@ def verify(snapshot_path, snapshot_sha256, build_sha, run_id, attempt, evidence_
             coverage[api].update(groups[key[1]]["classes"])
         seen_apis.add(key)
         rows.append({"api": api, "job_id": ref["job_id"], "status": "passed",
-                     "tests_passed": passed, **({"shard_index": key[1], "shard_count": 4} if sharded else {})})
+                     "tests_passed": passed, **({"shard_index": key[1], "shard_count": shard_count} if sharded else {})})
 
     # A dangling job/report pair is invalid, whereas an absent matrix member is
     # valid but incomplete. Neither can produce a cloud-regression pass.

@@ -352,7 +352,8 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         text = (TESTS / 'ui/navigation/PageRetainedContentActivityTest.kt').read_text()
         body = text.split('private fun assertRealChatReturn(', 1)[1].split('fun testRealChatIdlePauseResume', 1)[0]
         tokens = ['val answer = ui.onNodeWithText("Retained formatted answer")',
-                  'ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true)',
+                  'ui.onAllNodes(hasContentDescription("复制回答") and',
+                  'hasAnyAncestor(hasTestTag("chat-turn:retained-answer")), useUnmergedTree = true)',
                   'ui.onAllNodesWithTag("markdown-pending").fetchSemanticsNodes().isEmpty()',
                   'val baselinePixels = captureScreenNode(',
                   'val originalMessage = answer.fetchSemanticsNode().id', 'route = "settings"',
@@ -363,6 +364,7 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         for token in tokens:
             position = body.index(token, cursor)
             cursor = position + len(token)
+        self.assertIn('ui.mainClock.advanceTimeByFrame()', body)
         self.assertIn('returnFrames.forEachIndexed', body)
         self.assertIn('originalSize, frame.size', body)
 

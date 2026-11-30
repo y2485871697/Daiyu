@@ -160,11 +160,11 @@ class SourceTests(unittest.TestCase):
             if line.strip().startswith('SMOKE_SHARD_COUNT:')
         ]
         self.assertEqual(shard_count_lines, [
-            "SMOKE_SHARD_COUNT: ${{ (inputs.mode == 'smoke' && inputs.smoke_api == 'all' && inputs.smoke_classes == 'app.daiyu.android.ChatMediaPreviewVideoControlsUiTest') && '1' || (inputs.mode == 'smoke' && inputs.smoke_api == 'all' && inputs.smoke_classes == 'app.daiyu.android.ui.screens.chat.conversation.WorkflowDisclosureDirectionTest,app.daiyu.android.ui.screens.chat.conversation.ChatMessageListMeasurePhaseTest') && '1' || (inputs.mode == 'smoke' && inputs.smoke_api == 'all' && inputs.smoke_classes == 'app.daiyu.android.terminal.TerminalCommandPagerTest') && '1' || (inputs.mode == 'daily' || (inputs.mode == 'smoke' && inputs.smoke_api == 'all' && inputs.smoke_classes == 'app.daiyu.android.terminal.TerminalScreenTest')) && '1' || '4' }}"
+            "SMOKE_SHARD_COUNT: ${{ (inputs.mode == 'smoke' && inputs.smoke_api == 'all' && inputs.smoke_classes == 'app.daiyu.android.ChatMediaPreviewVideoControlsUiTest') && '1' || (inputs.mode == 'smoke' && inputs.smoke_api == 'all' && inputs.smoke_classes == 'app.daiyu.android.ui.screens.chat.conversation.WorkflowDisclosureDirectionTest,app.daiyu.android.ui.screens.chat.conversation.ChatMessageListMeasurePhaseTest') && '1' || (inputs.mode == 'smoke' && inputs.smoke_api == 'all' && inputs.smoke_classes == 'app.daiyu.android.terminal.TerminalCommandPagerTest') && '1' || (inputs.mode == 'daily' || (inputs.mode == 'smoke' && inputs.smoke_api == 'all' && inputs.smoke_classes == 'app.daiyu.android.terminal.TerminalScreenTest')) && '1' || '10' }}"
         ])
         matrix = re.search(r"\|\| '(\[[^']*\])'\) }}", smoke).group(1)
         self.assertEqual({(v['api'], v['shard']) for v in json.loads(matrix)},
-                         {(api, index) for api in ('26', '37.2') for index in range(4)})
+                         {(api, index) for api in ('26', '37.2') for index in range(10)})
 
     def test_workflow_collapse_smoke_has_isolated_non_cancelling_queue(self):
         workflow = (ROOT / '.github/workflows/build.yml').read_text()
@@ -238,7 +238,7 @@ class SourceTests(unittest.TestCase):
         self.assertIn("grep -Fx 'Pkg.BuildId=13610412'", (ROOT / 'scripts/prepare_smoke_emulator.sh').read_text())
         self.assertIn('"hw.lcd.density":"160"', (ROOT / 'scripts/prepare_smoke_emulator.sh').read_text())
         self.assertEqual({(item['api'], item['shard']) for item in matrices[-1]},
-                         {(api, shard) for api in ('26', '37.2') for shard in range(4)})
+                         {(api, shard) for api in ('26', '37.2') for shard in range(10)})
 
     def test_api26_disables_only_gl_dma_transport_after_guest_kernel_panic(self):
         smoke = (ROOT / '.github/workflows/build.yml').read_text().split('  smoke:\n', 1)[1]
@@ -1185,6 +1185,25 @@ exit 0
             observed.update(names)
         self.assertEqual(observed, set(all_names))
         self.assertEqual(manifest["total_tests"], 9)
+
+    def test_ten_shards_execute_disjoint_complete_inventory_on_both_apis(self):
+        sources = {f"Extra{i}.kt": f"package app.daiyu.android\nclass Extra{i}Test : android.test.InstrumentationTestCase() {{\n fun testOne() {{}}\n}}\n" for i in range(20)}
+        names = sorted(["app.daiyu.android.FirstTest"] + [f"app.daiyu.android.Extra{i}Test" for i in range(20)])
+        groups = [names[i::10] for i in range(10)]
+        for api in (26, 37):
+            observed = set()
+            for index, group in enumerate(groups):
+                result = self.smoke(api=api, mode='candidate', extra_sources=sources,
+                    test_classes=','.join(names), expected_classes=','.join(group),
+                    reported_count=len(group), shard_count=10, shard_index=index)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                inventory = json.loads((self.root / 'smoke/instrumentation-shards.json').read_text())
+                self.assertEqual(inventory['shard_count'], 10)
+                self.assertEqual(inventory['total_tests'], len(names))
+                selected = inventory['shards'][index]['classes']
+                self.assertFalse(observed.intersection(selected))
+                observed.update(selected)
+            self.assertEqual(observed, set(names))
 
     def test_duration_plan_is_identical_on_both_apis_and_preserves_inventory(self):
         import hashlib

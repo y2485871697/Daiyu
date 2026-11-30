@@ -40,6 +40,23 @@ class TerminalGeometryContractTest(unittest.TestCase):
         self.assertIn('show()', body)
         self.assertNotIn('interceptInput', body)
 
+    def test_interactive_history_swipe_waits_for_native_ime_and_touch_geometry(self):
+        text = SOURCE.read_text(encoding='utf-8')
+        body = text.split('fun testInteractiveInputDoesNotCoverHistoryScroll()', 1)[1].split('fun testTasksControl', 1)[0]
+        for step in ['node("terminal-direct-input").performClick()',
+                     'awaitImeFrame(node("terminal-direct-input"), visible = true)',
+                     'awaitNodeTouchReady(scroll)']:
+            self.assertLess(body.index(step), body.index('val before ='))
+        self.assertIn('config[range].maxValue() > 0f', body)
+        self.assertEqual(1, body.count('scroll.performTouchInput'))
+        self.assertIn('if (before > 0f) swipeDown() else swipeUp()', body)
+        self.assertIn('ui.waitUntil(5_000) { scroll.fetchSemanticsNode().config[range].value() != before }', body)
+        self.assertIn('assertTrue(scroll.fetchSemanticsNode().config[range].value() != before)', body)
+        for original in ['input.left >= output.left && input.right <= output.right',
+                         'input.top >= output.top && input.bottom <= output.bottom',
+                         'sent.isEmpty()', 'created.isEmpty()', 'assertEquals(0, closes)']:
+            self.assertIn(original, body)
+
     def test_sampler_observes_geometry_without_waiting_for_the_asserted_order(self):
         text = SOURCE.read_text(encoding='utf-8')
         helper = text.split('private fun toolbarGeometry()', 1)[1].split('private fun pressBackAndWait()', 1)[0]

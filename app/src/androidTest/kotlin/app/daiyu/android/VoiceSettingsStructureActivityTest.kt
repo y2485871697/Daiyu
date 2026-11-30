@@ -382,9 +382,14 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
             ui.onAllNodes(hasTestTag(tag) and isSelected() and isEnabled()).fetchSemanticsNodes().size == 1
         }
         val selected = node(tag).assertIsSelected().assertIsEnabled()
-        val host = selected.fetchSemanticsNode()
-        awaitNativeWindowDraw((host.root as androidx.compose.ui.platform.ViewRootForTest).view)
-        val pixels = node(tag).captureToImage().toPixelMap()
+        val autoAdvance = ui.mainClock.autoAdvance
+        val pixels = try {
+            ui.mainClock.autoAdvance = false
+            ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
+            val host = selected.fetchSemanticsNode()
+            awaitNativeWindowDraw((host.root as androidx.compose.ui.platform.ViewRootForTest).view)
+            node(tag).captureToImage().toPixelMap()
+        } finally { ui.mainClock.autoAdvance = autoAdvance }
         fun Color.matches(expected: Color) = abs(red - expected.red) < .035f &&
             abs(green - expected.green) < .035f && abs(blue - expected.blue) < .035f
         var backgroundCount = 0

@@ -80,7 +80,7 @@ class ChatMessageListMeasurePhaseTest : WiredActivityTestCase() {
                 ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
                 entered.count == 0L && protectionObserved.get()
             }
-            val host = ui.onNodeWithTag("chat-turn:terminal-clearance").fetchSemanticsNode()
+            val host = ui.onNodeWithTag("chat-turn:terminal-clearance", useUnmergedTree = true).fetchSemanticsNode()
             val nativeView = (host.root as androidx.compose.ui.platform.ViewRootForTest).view
             repeat(4) {
                 ui.mainClock.advanceTimeByFrame(); ui.waitForIdle(); awaitNativeWindowDraw(nativeView)

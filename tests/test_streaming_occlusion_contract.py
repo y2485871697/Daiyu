@@ -32,6 +32,7 @@ class StreamingOcclusionContract(unittest.TestCase):
                       'awaitNativeWindowDraw(nativeView)', 'original, answer.fetchSemanticsNode().id',
                       'finally { release.countDown(); ui.mainClock.autoAdvance = autoAdvance }'):
             self.assertIn(token, method)
+        self.assertIn('onNodeWithTag("chat-turn:terminal-clearance", useUnmergedTree = true)', method)
         self.assertLess(method.index('ui.mainClock.autoAdvance = false'), method.index('mount {'))
         before_release = method.split('release.countDown()', 1)[0]
         delayed_start = before_release.split('ui.waitUntil(5_000) {', 1)[1]

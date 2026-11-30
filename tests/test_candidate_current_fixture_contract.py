@@ -148,6 +148,9 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         self.assertIn('shown in resumed..400', run)
         resume = (DEVICE / 'ui/screens/chat/conversation/ChatResumeScrollTest.kt').read_text()
         self.assertIn('next in painted..(text.length + suffix.length)', resume)
+        self.assertIn('row.positionInRoot.y + row.size.height - list.fetchSemanticsNode().boundsInRoot.bottom', resume)
+        self.assertIn('Growing history must remain scrollable to its new last line', resume)
+        self.assertNotIn('performScrollToIndex(1,', resume)
         self.assertIn('assertTrue("Offscreen suffix must remain paced rather than jump to its end", sawIntermediate)', resume)
 
     def test_receipt_rows_reopen_the_current_outer_disclosure_before_each_final_status(self):

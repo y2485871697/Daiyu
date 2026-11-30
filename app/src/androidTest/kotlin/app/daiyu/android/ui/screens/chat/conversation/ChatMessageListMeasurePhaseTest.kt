@@ -33,7 +33,8 @@ import top.yukonga.miuix.kmp.basic.Text
 
 @Suppress("DEPRECATION")
 class ChatMessageListMeasurePhaseTest : WiredActivityTestCase() {
-    override val requiresWindowDraw get() = name == "testActiveShortCardKeepsItsBottomCornersAndLastLineAboveGrowingComposer"
+    override val requiresWindowDraw get() = name == "testActiveShortCardKeepsItsBottomCornersAndLastLineAboveGrowingComposer" ||
+        name == "testTerminalClearanceReactsToDelayedPaintWithoutAnotherListUpdate"
 
 
     private fun mount(content: @Composable () -> Unit) {
@@ -47,6 +48,57 @@ class ChatMessageListMeasurePhaseTest : WiredActivityTestCase() {
             }
         }
         ui.waitForIdle()
+    }
+
+    fun testTerminalClearanceReactsToDelayedPaintWithoutAnotherListUpdate() {
+        val source = "**Delayed terminal clearance**"
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val protectionObserved = java.util.concurrent.atomic.AtomicBoolean()
+        val released = java.util.concurrent.atomic.AtomicBoolean()
+        val parser: (String) -> List<app.daiyu.android.MarkdownBlock> = { text ->
+            if (text == source) { entered.countDown(); release.await() }
+            app.daiyu.android.MarkdownParser.parse(text)
+        }
+        val turn = ChatTurnUi.Assistant("terminal-clearance", finalText = source)
+        val autoAdvance = ui.mainClock.autoAdvance
+        try {
+            mount {
+                androidx.compose.runtime.CompositionLocalProvider(LocalMarkdownParser provides parser) {
+                    ChatMessageList(listOf(turn), ChatScreenActions(), scrollRequest = ChatScrollRequest(1),
+                        turnExtras = {
+                            val clearance = LocalStreamingTextClearance.current
+                            androidx.compose.runtime.SideEffect {
+                                if (clearance != null) protectionObserved.set(true)
+                                released.set(clearance == null)
+                            }
+                        })
+                }
+            }
+            ui.waitUntil(5_000) { entered.count == 0L && protectionObserved.get() }
+            val host = ui.onNodeWithTag("chat-turn:terminal-clearance").fetchSemanticsNode()
+            val nativeView = (host.root as androidx.compose.ui.platform.ViewRootForTest).view
+            ui.mainClock.autoAdvance = false
+            repeat(4) {
+                ui.mainClock.advanceTimeByFrame(); ui.waitForIdle(); awaitNativeWindowDraw(nativeView)
+                assertFalse("Unparsed terminal content must retain text protection", released.get())
+            }
+            ui.onNodeWithContentDescription("复制回答", useUnmergedTree = true).assertDoesNotExist()
+            release.countDown()
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame(); ui.waitForIdle(); awaitNativeWindowDraw(nativeView)
+                released.get() && ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size == 1
+            }
+            val answer = ui.onNodeWithText("Delayed terminal clearance")
+            answer.assertIsDisplayed()
+            val original = answer.fetchSemanticsNode().id
+            repeat(4) {
+                ui.mainClock.advanceTimeByFrame(); ui.waitForIdle(); awaitNativeWindowDraw(nativeView)
+                assertTrue("Terminal protection stays released without another list update", released.get())
+                assertEquals("Settled body retains its text node", original, answer.fetchSemanticsNode().id)
+            }
+        } finally { release.countDown(); ui.mainClock.autoAdvance = autoAdvance }
     }
 
     private fun mountStreamingViewport(

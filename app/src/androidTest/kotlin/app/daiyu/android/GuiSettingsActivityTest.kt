@@ -11,7 +11,6 @@ import app.daiyu.android.ui.FeatureDetails
 import app.daiyu.android.ui.FeatureRoute
 import app.daiyu.android.ui.screens.settings.SettingControl
 import app.daiyu.android.ui.screens.settings.SettingsCatalog
-import java.util.concurrent.TimeUnit
 
 /** Navigation-only coverage. Never enables the service, captures a screen or grants a run. */
 class GuiSettingsActivityTest : WiredActivityTestCase() {
@@ -79,9 +78,12 @@ class GuiSettingsActivityTest : WiredActivityTestCase() {
             ui.onAllNodes(hasTestTag("chat-send") and hasContentDescription("发送") and isEnabled())
                 .fetchSemanticsNodes().size == 1
         }
-        node("chat-send").assertIsEnabled().performClick()
+        node("chat-send").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { click ->
+            assertTrue("The existing task's send action must be accepted", click())
+            assertNotNull("The existing task must be queued", fixture.controller.textSendState())
+        }
         awaitTextSendResult(activity)
-        assertTrue("The existing task must enter its model before opening settings", session.entered.await(5, TimeUnit.SECONDS))
+        ui.waitUntil(5_000) { session.entered.count == 0L }
         val owner = checkNotNull(fixture.controller.active)
         setDraft("保留追加草稿")
         try {

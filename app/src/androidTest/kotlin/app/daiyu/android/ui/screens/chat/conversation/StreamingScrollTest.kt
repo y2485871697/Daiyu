@@ -32,6 +32,7 @@ class StreamingScrollTest : WiredActivityTestCase() {
 
     fun testReadingHistoryPacesActualBodyAndReturningDoesNotReplayIt() {
         val ticks = AtomicInteger()
+        val paintProbe = MarkdownPaintSlotsProbe()
         val history = (0..25).map { ChatTurnUi.Assistant("previous-$it", status = RunStatus.COMPLETED,
             finalText = "previous paragraph $it") }
         var body by mutableStateOf("")
@@ -45,6 +46,7 @@ class StreamingScrollTest : WiredActivityTestCase() {
                     ChatMessageList(history + tail.copy(finalText = body), ChatScreenActions(onVisibleTextAdvance = { key ->
                         if (key == tail.listKey) ticks.incrementAndGet()
                     }), scrollRequest = navigation, turnExtras = { turn ->
+                        if (turn.listKey == tail.listKey) paintProbe.Capture("history-body")
                         // Empty assistant content has zero height. Represent the pre-output
                         // waiting surface without seeding any text or triggering a body tick.
                         if (turn.listKey == tail.listKey && turn.finalText.isEmpty()) Box(Modifier.size(24.dp))
@@ -59,11 +61,16 @@ class StreamingScrollTest : WiredActivityTestCase() {
         mainThread { navigation = ChatScrollRequest(2, listKey = history.first().listKey, followBottom = false) }
         ui.waitUntil(5_000) { ui.onNodeWithText("previous paragraph 0", useUnmergedTree = true).isDisplayed() && !liveRow.isDisplayed() }
         assertEquals("Scrolling before output is silent", 0, ticks.get())
-        mainThread { navigation = ChatScrollRequest(3, listKey = tail.listKey, followBottom = false) }
+        mainThread { navigation = ChatScrollRequest(3) }
         ui.waitUntil(5_000) { liveRow.isDisplayed() }
         val prefix = "detached reply"
         ui.runOnUiThread { body = prefix }
-        ui.waitUntil(5_000) { ui.onNodeWithText(prefix, useUnmergedTree = true).isDisplayed() }
+        try {
+            ui.waitUntil(5_000) { ui.onNodeWithText(prefix, useUnmergedTree = true).isDisplayed() }
+        } catch (failure: Throwable) {
+            ui.runOnUiThread { failure.addSuppressed(AssertionError(paintProbe.sample("history-body"))) }
+            throw failure
+        }
         captureScreenNode(liveRow)
         ui.waitUntil(5_000) { ticks.get() > 0 }
         mainThread { navigation = ChatScrollRequest(4, listKey = history.first().listKey, followBottom = false) }

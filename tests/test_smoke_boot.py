@@ -110,7 +110,7 @@ class SourceTests(unittest.TestCase):
         def limits(indent):
             line = next(line.strip() for line in workflow.splitlines()
                         if line.startswith(' ' * indent + "timeout-minutes: $"))
-            match = re.fullmatch(r"timeout-minutes: \$\{\{ fromJSON\(inputs.mode == 'candidate' && '(\d+)' \|\| '(\d+)'\) \}\}", line)
+            match = re.fullmatch(r"timeout-minutes: \$\{\{ fromJSON\(\(inputs.mode == 'candidate' \|\| \(inputs.mode == 'smoke' && inputs.source_variant == 'candidate'\)\) && '(\d+)' \|\| '(\d+)'\) \}\}", line)
             self.assertIsNotNone(match)
             return tuple(int(minutes) * 60 for minutes in match.groups())
         candidate_step, step = limits(8)
@@ -581,7 +581,7 @@ class ProcessTests(unittest.TestCase):
 
     def smoke(self, api=26, case='ok', source_text=None, extra_source=None,
               source_name='Test.kt', extra_sources=None, expected_classes=None, reported_count=None, shard_count=1, shard_index=0,
-              test_classes=None, mode="smoke"):
+              test_classes=None, mode="smoke", source_variant=""):
         (self.root / 'delivery/tests').mkdir(parents=True, exist_ok=True)
         (self.root / 'delivery/app.apk').touch()
         (self.root / 'delivery/tests/platform-test.apk').touch()
@@ -678,10 +678,10 @@ case "$*" in
   [ "$CASE" != rcs-absent ] || exit 0
   if [ "$CASE" = rcs-wrong-package ]; then printf 'package:/system/app/Foreign/Foreign.apk=other.messaging\n'
   else printf 'package:/system/priv-app/PrebuiltBugle/PrebuiltBugle.apk=com.google.android.apps.messaging\n'; fi ;;
- 'shell pm disable-user --user 0 com.google.android.apps.messaging')
+ 'shell service call package 91 s16 com.google.android.apps.messaging i32 3 i32 0 i32 0 s16 shell:2000')
   [ "$CASE" != rcs-disable-fail ] || exit 7
   touch smoke/rcs-disabled
-  printf 'Package com.google.android.apps.messaging new state: disabled-user\n' ;;
+  printf "Result: Parcel(00000000    '....')\\n" ;;
  'shell cmd package list packages -d --user 0 com.google.android.apps.messaging')
   [ -f smoke/rcs-disabled ] || exit 8
   [ "$CASE" != rcs-state-fail ] || exit 0
@@ -737,7 +737,7 @@ case "$*" in
  'shell am instrument '*)
   printf '%s\n' "$@" > smoke/instrumentation-args.txt
   [ "$4" = -w ] && [ "$5" = -r ] || exit 11
-  if [ "$SMOKE_MODE" = candidate ]; then
+  if [ "$SMOKE_MODE" = candidate ] || { [ "$SMOKE_MODE" = smoke ] && [ "$SMOKE_SOURCE_VARIANT" = candidate ]; }; then
    [ "$#" -eq 12 ] && [ "$6" = -e ] && [ "$7" = timeout_msec ] && [ "$8" = 180000 ] || exit 11
    shift 3
   else
@@ -821,7 +821,8 @@ exit 0
             reported_count = 3 if case == 'multi' else 2 if case == 'count' else 1
         env = dict(self.env, API=str(api), CASE=case,
                    TEST_CLASSES=expected_classes, TEST_COUNT=str(reported_count), FAKE_UI=str(fake_ui),
-                   SMOKE_SHARD_COUNT=str(shard_count), SMOKE_SHARD_INDEX=str(shard_index), SMOKE_MODE=mode)
+                   SMOKE_SHARD_COUNT=str(shard_count), SMOKE_SHARD_INDEX=str(shard_index), SMOKE_MODE=mode,
+                   SMOKE_SOURCE_VARIANT=source_variant)
         env.pop('SMOKE_TEST_CLASSES', None)
         if test_classes is not None:
             env['SMOKE_TEST_CLASSES'] = test_classes
@@ -900,7 +901,7 @@ exit 0
         result = self.smoke(case='rcs-reboot-crash')
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
-        disable = 'shell pm disable-user --user 0 com.google.android.apps.messaging'
+        disable = 'shell service call package 91 s16 com.google.android.apps.messaging i32 3 i32 0 i32 0 s16 shell:2000'
         self.assertLess(calls.index('logcat -d -b all'), calls.index(disable))
         self.assertLess(calls.index(disable), calls.index('reboot'))
         self.assertEqual(calls.count(disable), 1)
@@ -918,7 +919,7 @@ exit 0
         result = self.smoke(case='rcs-disable-crash')
         self.assertNotEqual(result.returncode, 0)
         calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
-        self.assertIn('shell pm disable-user --user 0 com.google.android.apps.messaging', calls)
+        self.assertIn('shell service call package 91 s16 com.google.android.apps.messaging i32 3 i32 0 i32 0 s16 shell:2000', calls)
         self.assertNotIn('reboot', calls)
         self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
         self.assertIn('FATAL EXCEPTION', (self.root / 'smoke/logcat-pre-reboot.txt').read_text())
@@ -1034,7 +1035,7 @@ exit 0
                     self.assertNotIn('shell cmd package list packages -f jp.co.omronsoft.openwnn', calls)
                 self.assertTrue(any(call.startswith('shell cmd package list packages') for call in calls))
                 self.assertEqual([call for call in calls if call.startswith('shell pm ')],
-                                 ['shell pm disable-user --user 0 com.google.android.apps.messaging'] if api == 26 else [])
+                                 ['shell service call package 91 s16 com.google.android.apps.messaging i32 3 i32 0 i32 0 s16 shell:2000'] if api == 26 else [])
                 self.assertFalse(any(call.startswith('shell cmd package path ') for call in calls))
                 self.assertTrue((self.root / 'smoke/instrumentation-args.txt').exists())
                 if api == 26:
@@ -1244,6 +1245,16 @@ exit 0
         result = self.smoke(mode="candidate", test_classes='app.daiyu.android.FirstTest')
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         self.assertIn('phase=instrumentation budget=3000s', (self.root / 'smoke/stages.txt').read_text())
+        self.assertTrue(json.loads((self.root / 'smoke/instrumentation-result.json').read_text())['valid'])
+
+    def test_reused_candidate_keeps_original_stage_and_method_budgets(self):
+        result = self.smoke(mode='smoke', source_variant='candidate',
+                            test_classes='app.daiyu.android.FirstTest')
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertIn('phase=instrumentation budget=3000s',
+                      (self.root / 'smoke/stages.txt').read_text())
+        args = (self.root / 'smoke/instrumentation-args.txt').read_text().splitlines()
+        self.assertEqual(args[5:9], ['-e', 'timeout_msec', '180000', '-e'])
         self.assertTrue(json.loads((self.root / 'smoke/instrumentation-result.json').read_text())['valid'])
 
     def test_candidate_runs_new_selected_class_on_both_apis(self):

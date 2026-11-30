@@ -48,9 +48,9 @@ class CandidateSourceTests(unittest.TestCase):
         # Reconstruct only their exact reviewed inputs, not today's workflow policy.
         historical = self.current
         for old, new in [
-            ("timeout-minutes: ${{ fromJSON(inputs.mode == 'candidate' && '75' || '255') }}",
+            ("timeout-minutes: ${{ fromJSON((inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '75' || '255') }}",
              'timeout-minutes: 255'),
-            ("timeout-minutes: ${{ fromJSON(inputs.mode == 'candidate' && '60' || '245') }}",
+            ("timeout-minutes: ${{ fromJSON((inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '60' || '245') }}",
              'timeout-minutes: 245'),
             ('pre-emulator-launch-script: timeout --kill-after=5 90 bash scripts/prepare_smoke_emulator.sh',
              'pre-emulator-launch-script: bash scripts/prepare_smoke_emulator.sh'),
@@ -94,19 +94,34 @@ class CandidateSourceTests(unittest.TestCase):
                 self.verify()
             path.write_bytes(original)
 
+    def test_reused_candidate_budget_and_frozen_tool_wiring_preserve_legacy_identity(self):
+        previous = self.current.replace(
+            "(inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate'))",
+            "inputs.mode == 'candidate'")
+        previous = previous.replace('          SMOKE_SOURCE_VARIANT: ${{ inputs.source_variant }}\n', '')
+        previous = previous.replace('if test "$SMOKE_MODE" = smoke && test "$SMOKE_SOURCE_VARIANT" = candidate; then smoke_script=.smoke-validation-tools/scripts/smoke_boot.sh; fi; ', '')
+        self.verify(source_workflow=previous)
+        for old, new in [
+            ('SMOKE_SOURCE_VARIANT: ${{ inputs.source_variant }}', 'SMOKE_SOURCE_VARIANT: candidate'),
+            ('then smoke_script=.smoke-validation-tools/scripts/smoke_boot.sh; fi; test -s',
+             'then smoke_script=scripts/unreviewed.sh; fi; test -s'),
+        ]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.verify(current_workflow=self.replace_present(self.current, old, new))
+
     def test_workflow_only_permits_reviewed_infrastructure_diff(self):
         for old, new in [(':app:assembleRelease', ':app:assembleDebug'),
                          ("-gpu ${{ matrix.api == '26' && 'swiftshader_indirect' || 'swiftshader' }}", '-gpu host'),
                          ('pre-emulator-launch-script: timeout --kill-after=5 90 bash scripts/prepare_smoke_emulator.sh',
                           'pre-emulator-launch-script: timeout --kill-after=5 90 bash scripts/unreviewed.sh'),
-                         ("inputs.mode == 'candidate' && '60' || '245'",
-                          "inputs.mode == 'candidate' && '60' || '246'"),
-                         ("inputs.mode == 'candidate' && '75' || '255'",
-                          "inputs.mode == 'candidate' && '75' || '256'"),
-                         ("inputs.mode == 'candidate' && '60' || '245'",
-                          "inputs.mode == 'candidate' && '61' || '245'"),
-                         ("inputs.mode == 'candidate' && '75' || '255'",
-                          "inputs.mode == 'candidate' && '76' || '255'"),
+                         ("(inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '60' || '245'",
+                          "(inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '60' || '246'"),
+                         ("(inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '75' || '255'",
+                          "(inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '75' || '256'"),
+                         ("(inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '60' || '245'",
+                          "(inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '61' || '245'"),
+                         ("(inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '75' || '255'",
+                          "(inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '76' || '255'"),
                          ('timeout --kill-after=5 90 bash scripts/prepare_smoke_emulator.sh',
                           'bash scripts/prepare_smoke_emulator.sh'),
                          ('      - name: 安装模拟器宿主依赖\n        timeout-minutes: 4',

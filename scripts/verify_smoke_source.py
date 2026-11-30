@@ -89,6 +89,8 @@ def candidate_workflow_inputs(workflow):
     prefix = prefix.replace('options: [debug, release, candidate]', 'options: [debug, release]')
     smoke = smoke.replace('"api":"26","target":"default"', '"api":"26","target":"google_apis"')
     smoke = smoke.replace("(inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate'))", "inputs.mode == 'candidate'")
+    smoke = smoke.replace('          SMOKE_SOURCE_VARIANT: ${{ inputs.source_variant }}\n', '')
+    smoke = smoke.replace('if test "$SMOKE_MODE" = smoke && test "$SMOKE_SOURCE_VARIANT" = candidate; then smoke_script=.smoke-validation-tools/scripts/smoke_boot.sh; fi; ', '')
     # Match the complete legacy expressions; arbitrary matrix/env edits stay rejected.
     def matrix(api, shards):
         return json.dumps([dict(api=api, target='google_apis' if api == '26' else 'google_apis_ps16k',

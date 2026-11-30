@@ -384,7 +384,7 @@ class VoiceSettingsStructureActivityTest : WiredActivityTestCase() {
         val selected = node(tag).assertIsSelected().assertIsEnabled()
         val host = selected.fetchSemanticsNode()
         awaitNativeWindowDraw((host.root as androidx.compose.ui.platform.ViewRootForTest).view)
-        val pixels = selected.captureToImage().toPixelMap()
+        val pixels = node(tag).captureToImage().toPixelMap()
         fun Color.matches(expected: Color) = abs(red - expected.red) < .035f &&
             abs(green - expected.green) < .035f && abs(blue - expected.blue) < .035f
         var backgroundCount = 0

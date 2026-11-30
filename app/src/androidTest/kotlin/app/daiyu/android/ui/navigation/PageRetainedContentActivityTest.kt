@@ -712,6 +712,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         var marker by mutableStateOf(Color.Green)
         var messagesIdentity: Any? = null
         var composerIdentity: Any? = null
+        val terminalClearanceReleased = java.util.concurrent.atomic.AtomicBoolean()
         var liveDraws = 0
         data class LiveFrame(val attached: Boolean, val position: Offset, val size: IntSize,
             val messages: Any?, val composer: Any?)
@@ -785,7 +786,13 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
                                                 SideEffect { messagesIdentity = identity }
                                                 ChatMessageList(turns, actions,
                                                     composerBottomInset = inset,
-                                                    scrollRequest = ChatScrollRequest(1))
+                                                    scrollRequest = ChatScrollRequest(1),
+                                                    turnExtras = { turn ->
+                                                        if (turn.id == "retained-answer") {
+                                                            val clearance = LocalStreamingTextClearance.current
+                                                            SideEffect { terminalClearanceReleased.set(clearance == null) }
+                                                        }
+                                                    })
                                             },
                                             composer = {
                                                 val identity = remember { Any() }
@@ -825,7 +832,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
                 ui.onAllNodes(hasContentDescription("复制回答") and
                     hasAnyAncestor(hasTestTag("chat-turn:retained-answer")), useUnmergedTree = true)
                     .fetchSemanticsNodes().size == 1 &&
-                    ui.onAllNodesWithTag("markdown-pending").fetchSemanticsNodes().isEmpty()
+                    terminalClearanceReleased.get()
             }
             val baselinePixels = captureScreenNode(ui.onNodeWithTag("page-back-host")).toPixelMap()
             val baselineHost = ui.onNodeWithTag("page-back-host").fetchSemanticsNode().boundsInRoot
@@ -1030,7 +1037,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
             ui.onNodeWithTag("chat-draft").assert(SemanticsMatcher.expectValue(
                 androidx.compose.ui.semantics.SemanticsProperties.TextSelectionRange,
                 androidx.compose.ui.text.TextRange(2, 5)))
-            ui.onAllNodesWithTag("markdown-pending").assertCountEquals(0)
+            assertTrue("terminal text clearance stays released after return", terminalClearanceReleased.get())
             assertEquals(if (nested) 2 else 1, detailBacks)
             assertEquals(0, rootBacks)
             assertEquals(1, mounts)

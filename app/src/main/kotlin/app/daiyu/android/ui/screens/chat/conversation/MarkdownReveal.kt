@@ -318,6 +318,13 @@ internal class MarkdownTypingState(private val baseline: List<MarkdownTypingSour
         resuming = true
     }
 
+    fun detach(expected: MarkdownTypingTarget) {
+        if (target !== expected) return
+        pause(expected)
+        receiptPaused = true
+        receiptNanos = 0L
+    }
+
     fun finish(expected: MarkdownTypingTarget): Int {
         if (target !== expected) return expected.start
         position = expected.total.toDouble()

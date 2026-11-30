@@ -63,8 +63,9 @@ class StreamingScrollTest : WiredActivityTestCase() {
         ui.waitUntil(5_000) { liveRow.isDisplayed() }
         val prefix = "detached reply"
         ui.runOnUiThread { body = prefix }
-        ui.waitUntil(5_000) { ui.onNodeWithText(prefix, useUnmergedTree = true).isDisplayed() && ticks.get() > 0 }
+        ui.waitUntil(5_000) { ui.onNodeWithText(prefix, useUnmergedTree = true).isDisplayed() }
         captureScreenNode(liveRow)
+        ui.waitUntil(5_000) { ticks.get() > 0 }
         mainThread { navigation = ChatScrollRequest(4, listKey = history.first().listKey, followBottom = false) }
         ui.waitUntil(5_000) { !liveRow.isDisplayed() }
         val beforeDetached = ticks.get()

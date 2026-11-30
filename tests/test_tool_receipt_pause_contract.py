@@ -19,7 +19,16 @@ class ToolReceiptPauseContract(unittest.TestCase):
         self.assertIn('toolReceiptRequested?.canDisplayFor(key) == true', prepare)
         complete = prepare.split('private fun completeToolReceipts(', 1)[1]
         self.assertLess(complete.index('toolReceiptRequest = null'), complete.index('publishChat()'))
-        self.assertIn('if (activityUsable() && currentToolReceiptKey() != key) publishChat()', prepare)
+        self.assertIn('if (activityUsable() && !key.canDisplayFor(currentToolReceiptKey())) publishChat()', prepare)
+
+    def test_fast_failed_io_cannot_publish_before_its_job_is_registered(self):
+        host = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()
+        prepare = host.split('private fun prepareToolReceipts()', 1)[1].split('private fun completeToolReceipts(', 1)[0]
+        self.assertIn('val task = lifecycleScope.launch(start = CoroutineStart.LAZY)', prepare)
+        self.assertLess(prepare.index('toolReceiptRead = task'), prepare.index('task.start()'))
+        self.assertIn('toolReceiptRead?.isActive == true', prepare)
+        self.assertIn('toolReceiptRequest === request', prepare)
+        self.assertIn('toolReceiptRead = null; toolReceiptRequested = null; toolReceiptRequest = null', prepare)
 
     def test_real_host_completion_regression_keeps_source_fences_and_latest_refresh(self):
         test = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ToolReceiptPauseActivityTest.kt').read_text()

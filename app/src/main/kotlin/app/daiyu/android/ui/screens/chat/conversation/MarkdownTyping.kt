@@ -346,7 +346,7 @@ internal fun rememberMarkdownReveal(
     SideEffect { playback?.control?.reportPending(motion, presentationPending) }
     DisposableEffect(playback?.control, motion, retainedLane) {
         onDispose {
-            motion.target?.let(motion::pause)
+            motion.target?.let { if (retainedLane == null) motion.pause(it) else motion.detach(it) }
             if (retainedLane == null) playback?.control?.reportPending(motion, false)
         }
     }

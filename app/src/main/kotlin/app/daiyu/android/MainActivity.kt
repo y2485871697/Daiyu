@@ -7812,7 +7812,7 @@ class MainActivity : ComponentActivity() {
         val rows = shown.map { it.second }
         val display = displayWindow
         val read = toolReceiptReader
-        toolReceiptRead = lifecycleScope.launch {
+        val task = lifecycleScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val snapshot = withContext(Dispatchers.IO) {
                     RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PREPARE) { read(rows, display) }
@@ -7828,10 +7828,12 @@ class MainActivity : ComponentActivity() {
             } finally {
                 if (toolReceiptRequest === request) {
                     toolReceiptRead = null; toolReceiptRequested = null; toolReceiptRequest = null
-                    if (activityUsable() && currentToolReceiptKey() != key) publishChat()
+                    if (activityUsable() && !key.canDisplayFor(currentToolReceiptKey())) publishChat()
                 }
             }
         }
+        toolReceiptRead = task
+        task.start()
         return false
     }
 

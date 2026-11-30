@@ -287,6 +287,7 @@ internal fun StreamingTailContainer(
     reserveNextLine: Boolean = true,
     trackViewport: Boolean = true,
     onContentPositioned: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val questionArrival = remember(state, initialContent) {
@@ -307,7 +308,7 @@ internal fun StreamingTailContainer(
     LaunchedEffect(follows(), state.bounded) {
         if (follows() || !state.bounded) innerScroll.stopScroll(MutatePriority.PreventUserInput)
     }
-    Layout(modifier = Modifier.then(state).then(if (!trackViewport) Modifier else Modifier.onPlaced { coordinates ->
+    Layout(modifier = modifier.then(state).then(if (!trackViewport) Modifier else Modifier.onPlaced { coordinates ->
         val list = listCoordinates()
         if (list != null && list.isAttached && coordinates.isAttached) {
             state.itemOrigin = list.localPositionOf(coordinates, Offset.Zero).y
@@ -1625,40 +1626,39 @@ internal fun ChatMessageList(
                             label = "${activity.agentLabel} • ${if (activity.waiting) "等待压缩" else "正在压缩上下文"}") }
                     }
                 }
-                Column(Modifier.testTag("chat-turn:${turn.id}").then(if (turn.listKey == currentTailKey) Modifier.onGloballyPositioned { coordinates ->
+                val turnModifier = Modifier.testTag("chat-turn:${turn.id}").then(if (turn.listKey == currentTailKey) Modifier.onGloballyPositioned { coordinates ->
                     if (coordinates.isAttached) scheduleFollowClearance()
-                } else Modifier)) {
-                    val viewportState = nestedStates[turn.listKey]
-                    if (turn is ChatTurnUi.Assistant && viewportState != null) {
-                        var releasedClearanceTurn by remember(viewportState) { mutableStateOf<ChatTurnUi.Assistant?>(null) }
-                        SideEffect {
-                            if (turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn)
-                                releasedClearanceTurn = turn
-                        }
-                        val tailViewportHeight = {
-                            viewportHeightPx.intValue - currentOcclusionPx - with(density) { 11.dp.roundToPx() + currentFollowClearancePx }
-                        }
-                        StreamingTailContainer(viewportState, { clearanceLayout.coordinates }, turn.listKey,
-                            userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive,
-                            follows = { turn.listKey == assistantOwnerKey && followBottom && (initialPositionPending || canFollowBottom()) },
-                            clearance = { currentOcclusionPx + currentFollowClearancePx },
-                            protectClearance = { turn.listKey == assistantOwnerKey && followBottom },
-                            viewportHeight = tailViewportHeight,
-                            // Once the terminal row has ink receipts, the outer viewport clip is enough.
-                            preserveTextClearance = turn.listKey == currentTailKey &&
-                                (turn.status == RunStatus.RUNNING || releasedClearanceTurn != turn),
-                            documentFollow = turn.listKey == documentFollowOwner,
-                            paceDocumentFollow = turn.listKey == pacedDocumentOwner,
-                            reserveNextLine = turn.listKey != reasoningDocumentOwner && turn.listKey != workflowTailOwner,
-                            trackViewport = viewportState.bounded || viewportState.migrating ||
-                                turn.listKey == currentTailKey || turn.listKey == assistantOwnerKey,
-                            listViewportHeight = { viewportHeightPx.intValue },
-                            initialContent = initialQuestionContent,
-                            followIntent = { turn.listKey == assistantOwnerKey && followBottom },
-                            onContentPositioned = { if (turn.listKey == currentTailKey) scheduleFollowClearance() },
-                            content = turnContent)
-                    } else turnContent()
-                }
+                } else Modifier)
+                val viewportState = nestedStates[turn.listKey]
+                if (turn is ChatTurnUi.Assistant && viewportState != null) {
+                    var releasedClearanceTurn by remember(viewportState) { mutableStateOf<ChatTurnUi.Assistant?>(null) }
+                    SideEffect {
+                        if (turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn)
+                            releasedClearanceTurn = turn
+                    }
+                    val tailViewportHeight = {
+                        viewportHeightPx.intValue - currentOcclusionPx - with(density) { 11.dp.roundToPx() + currentFollowClearancePx }
+                    }
+                    StreamingTailContainer(viewportState, { clearanceLayout.coordinates }, turn.listKey,
+                        userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive,
+                        follows = { turn.listKey == assistantOwnerKey && followBottom && (initialPositionPending || canFollowBottom()) },
+                        clearance = { currentOcclusionPx + currentFollowClearancePx },
+                        protectClearance = { turn.listKey == assistantOwnerKey && followBottom },
+                        viewportHeight = tailViewportHeight,
+                        // Once the terminal row has ink receipts, the outer viewport clip is enough.
+                        preserveTextClearance = turn.listKey == currentTailKey &&
+                            (turn.status == RunStatus.RUNNING || releasedClearanceTurn != turn),
+                        documentFollow = turn.listKey == documentFollowOwner,
+                        paceDocumentFollow = turn.listKey == pacedDocumentOwner,
+                        reserveNextLine = turn.listKey != reasoningDocumentOwner && turn.listKey != workflowTailOwner,
+                        trackViewport = viewportState.bounded || viewportState.migrating ||
+                            turn.listKey == currentTailKey || turn.listKey == assistantOwnerKey,
+                        listViewportHeight = { viewportHeightPx.intValue },
+                        initialContent = initialQuestionContent,
+                        followIntent = { turn.listKey == assistantOwnerKey && followBottom },
+                        onContentPositioned = { if (turn.listKey == currentTailKey) scheduleFollowClearance() },
+                        modifier = turnModifier, content = turnContent)
+                } else Column(turnModifier) { turnContent() }
             }
             tailCompressions.forEach { activity ->
                 item(key = "chat-context-compressing:${activity.id}", contentType = "compression") {

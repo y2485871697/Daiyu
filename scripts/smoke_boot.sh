@@ -40,6 +40,8 @@ from smoke_method import diagnostic_selection
 diagnostic = diagnostic_selection(Path("."), os.environ)
 raw_filter = os.environ.get("SMOKE_TEST_CLASSES", "")
 mode = os.environ.get("SMOKE_MODE", "")
+if mode == "smoke" and os.environ.get("SMOKE_SOURCE_VARIANT") == "candidate":
+    mode = "candidate"
 if mode == "daily":
     import sys
     sys.path.insert(0, os.environ["SMOKE_SCRIPT_DIR"])

@@ -1439,9 +1439,10 @@ internal fun ChatMessageList(
                 it.size > 0 && it.offset < visibleBottom &&
                     it.offset + it.size in (layout.viewportStartOffset + 1)..visibleBottom
             }.map { it.key }.toSet()
-            currentReadAction to if (!presentationActive || !scrollResumed || initialPositionPending || !pageActive || currentRetainingRows) emptyList() else
+            val completed = if (!presentationActive || !scrollResumed || initialPositionPending || !pageActive || currentRetainingRows) emptyList() else
                 completedVisibleTurns(visibleKeys, currentAssistants, readyTurns, revealedTurns)
-        }.collect { (_, completed) ->
+            Triple(currentReadAction, layout, completed)
+        }.collect { (_, _, completed) ->
             if (presentationActive && scrollResumed && pageActive && !initialPositionPending && !currentRetainingRows && completed.isNotEmpty()) {
                 // Wait for the formatted terminal body, not a shorter raw-text placeholder.
                 withFrameNanos { }

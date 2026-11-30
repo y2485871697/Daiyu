@@ -207,14 +207,16 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertEqual(1, self.chat.count(raw))
         self.assertLess(self.chat.index(raw), self.chat.index(stable))
         receipts = self.chat.split('// Read confirmation', 1)[1].split('SideEffect { onViewportReady(', 1)[0]
-        self.assertIn('currentReadAction to if (!presentationActive', receipts)
-        self.assertIn('}.collect { (_, completed) ->', receipts)
+        self.assertIn('val completed = if (!presentationActive', receipts)
+        self.assertIn('Triple(currentReadAction, layout, completed)', receipts)
+        self.assertIn('}.collect { (_, _, completed) ->', receipts)
         self.assertEqual(2, receipts.count('withFrameNanos { }'))
         self.assertIn('actions.onVisibleCompleted(completed.filter {', receipts)
         self.assertIn('current[it.listKey] == it && readyTurns[it.listKey] == it && revealedTurns[it.listKey] == it', receipts)
         self.assertNotIn('collectLatest', receipts)
         self.assertNotIn('readAction(completed', receipts)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageListMeasurePhaseTest.kt').read_text()
+        self.assertIn('mainThread { accepted.set(0); viewportHeight = 240.dp }', device)
         for name in ('testReadAuthorizationChangeRechecksAlreadyMeasuredCompletedTurn',
                      'testReadConfirmationDoesNotStarveWhileCallbackChangesEveryFrame'):
             self.assertIn('fun ' + name + '()', device)

@@ -710,6 +710,7 @@ class ChatMessageListMeasurePhaseTest : WiredActivityTestCase() {
         val terminal = ChatTurnUi.Assistant("completed", finalText = "already measured answer",
             status = app.daiyu.android.domain.RunStatus.COMPLETED)
         var allowed by mutableStateOf(false)
+        var viewportHeight by mutableStateOf(200.dp)
         val refused = java.util.concurrent.atomic.AtomicInteger()
         val accepted = java.util.concurrent.atomic.AtomicInteger()
         val deny: (Set<String>) -> Unit = { keys ->
@@ -720,12 +721,16 @@ class ChatMessageListMeasurePhaseTest : WiredActivityTestCase() {
         }
         mount {
             ChatMessageList(listOf(terminal),
-                ChatScreenActions(onVisibleCompleted = if (allowed) accept else deny))
+                ChatScreenActions(onVisibleCompleted = if (allowed) accept else deny),
+                modifier = Modifier.height(viewportHeight))
         }
         ui.waitUntil(5_000) { refused.get() > 0 }
         assertEquals(0, accepted.get())
         ui.onNodeWithText("already measured answer").assertIsDisplayed()
         mainThread { allowed = true }
+        ui.waitUntil(5_000) { accepted.get() > 0 }
+        ui.onNodeWithText("already measured answer").assertIsDisplayed()
+        mainThread { accepted.set(0); viewportHeight = 240.dp }
         ui.waitUntil(5_000) { accepted.get() > 0 }
         ui.onNodeWithText("already measured answer").assertIsDisplayed()
     }

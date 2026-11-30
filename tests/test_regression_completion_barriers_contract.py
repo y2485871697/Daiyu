@@ -11,8 +11,9 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         self.assertIn('override val requiresWindowDraw = true', source)
         order = ('val previousAutoAdvance = ui.mainClock.autoAdvance',
                  'ui.mainClock.autoAdvance = false', 'setDraft(text)',
+                 'dismissIme()', 'awaitImeFrame(send, visible = false)',
                  'ui.waitUntil(5_000)', 'ui.mainClock.advanceTimeByFrame()',
-                 'send.isDisplayed()', 'dismissIme()', 'awaitImeFrame(send, visible = false)',
+                 'awaitNativeWindowDraw(activity.window.decorView)', 'send.isDisplayed()',
                  'ui.mainClock.advanceTimeByFrame()', 'awaitNodeTouchReady(send)',
                  'send.assertIsDisplayed().assertIsEnabled()',
                  'performSemanticsAction', 'send semantics action must be accepted',
@@ -38,6 +39,31 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         self.assertEqual(1, method.count('awaitTextSendResult(activity)'))
         self.assertEqual(1, method.count('ui.mainClock.autoAdvance = previousAutoAdvance'))
         for forbidden in ('Thread.sleep', 'catch (', 'performTouchInput'):
+            self.assertNotIn(forbidden, method)
+
+    def test_cancelled_image_successor_waits_for_real_terminal_paint_before_editor_assertion(self):
+        source = (TESTS / 'ImageChatHostActivityTest.kt').read_text()
+        name = 'testCurrentPageCancelPreparationWinsBeforeCommitAndStaleAttemptCannotCancelNext'
+        self.assertIn('override val requiresWindowDraw get() = name == "' + name + '"', source)
+        method = source.split('fun ' + name + '()', 1)[1].split('fun testRealPickerOrderedImportUsesCatalogCapabilityAndHistoryRead()', 1)[0]
+        order = ('!host().sending && calls.get() == 1 && controller.active == null',
+                 'val previousAutoAdvance = ui.mainClock.autoAdvance',
+                 'ui.mainClock.autoAdvance = false', 'ui.waitUntil(5_000)',
+                 'ui.mainClock.advanceTimeByFrame()', 'awaitNativeWindowDraw(activity.window.decorView)',
+                 'ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true).fetchSemanticsNodes().size == 1',
+                 'assertDraft("")', '} finally { ui.mainClock.autoAdvance = previousAutoAdvance }')
+        positions = [method.index(token) for token in order]
+        self.assertEqual(sorted(positions), positions)
+        for oracle in ('host().cancelPreparation(session, oldAttempt)',
+                       'assertTrue(controller.database.conversations().isEmpty())',
+                       'assertEquals(0, calls.get())',
+                       'assertEquals(1, session.attachments.state.value.ready.size)',
+                       'assertNull(host().cancelPreparation(session, oldAttempt))',
+                       'assertFalse(checkNotNull(session.attempt).cancelled)',
+                       'finally { release.countDown() }', 'finally { nextRelease.countDown() }'):
+            self.assertIn(oracle, method)
+        self.assertEqual(2, method.count('node("chat-send").performClick()'))
+        for forbidden in ('Thread.sleep', 'performSemanticsAction', 'catch ('):
             self.assertNotIn(forbidden, method)
 
     def test_deferred_delivery_counts_wait_for_the_actual_delayed_messages(self):

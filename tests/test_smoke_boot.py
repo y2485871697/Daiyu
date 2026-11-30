@@ -1255,6 +1255,10 @@ exit 0
                       (self.root / 'smoke/stages.txt').read_text())
         args = (self.root / 'smoke/instrumentation-args.txt').read_text().splitlines()
         self.assertEqual(args[5:9], ['-e', 'timeout_msec', '180000', '-e'])
+        selection = json.loads((self.root / 'smoke/selection.json').read_text())
+        self.assertEqual(selection['mode'], 'candidate')
+        self.assertFalse(selection['formal_acceptance'])
+        self.assertFalse(selection['full_regression_passed'])
         self.assertTrue(json.loads((self.root / 'smoke/instrumentation-result.json').read_text())['valid'])
 
     def test_candidate_runs_new_selected_class_on_both_apis(self):

@@ -406,5 +406,37 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
             self.assertIn(f'node("terminal-key:{key}").assertIsEnabled().performClick()', body)
         self.assertNotIn('activity.currentFocus', body)
 
+    def test_question_arrival_dismisses_only_verified_system_education_before_first_live_draw(self):
+        text = (TESTS / 'ui/screens/chat/conversation/WorkflowDisclosureDirectionTest.kt').read_text()
+        body = text.split('private fun verifyQuestionArrival(', 1)[1]
+        order = ['testTag("question-arrival-composer").pointerInput(Unit)',
+                 'while (true) awaitPointerEvent().changes.forEach { it.consume() }',
+                 'dismissDesktopEducationTooltip(instrumentation, ui, ui.onNodeWithTag("question-arrival-composer"))',
+                 'val arrivalHost =', 'ui.mainClock.autoAdvance = false',
+                 'ui.runOnUiThread { presented = true }', 'repeat(160) { frame ->',
+                 'captureScreenNode(ui.onNodeWithTag("question-arrival-root"), advanceAnimationClock = false)',
+                 'colored > pixels.width / 2']
+        cursor = 0
+        for token in order:
+            position = body.index(token, cursor)
+            cursor = position + len(token)
+        self.assertEqual(1, body.count('dismissDesktopEducationTooltip('))
+        for token in ('320f * density', '420f * density',
+                      'first.top!! >= rootTop && first.top!! + 3f * density < safe',
+                      '(p.red - (1f - opacity)) / opacity > .8f',
+                      '(p.blue - (1f - opacity)) / opacity > .8f',
+                      '(p.green - (1f - opacity)) / opacity < .3f',
+                      'assertEquals("Physical follow must still finish at the original safe edge", safeBottom, tailBottom, 2f)',
+                      'Arrival must not submit'):
+            self.assertIn(token, body)
+        helper = (TESTS / 'DesktopEducationTooltip.kt').read_text()
+        for token in ('TYPE_SYSTEM', 'owner == "com.android.systemui"',
+                      'Tap handle to access menu and display options',
+                      'automation.windows.none { it.id == windowId } && educationWindows().isEmpty()',
+                      'flags = originalFlags'):
+            self.assertIn(token, helper)
+        for forbidden in ('Thread.sleep', 'pressBack', 'KEYCODE_BACK', 'catch ('):
+            self.assertNotIn(forbidden, body)
+
 if __name__ == '__main__':
     unittest.main()

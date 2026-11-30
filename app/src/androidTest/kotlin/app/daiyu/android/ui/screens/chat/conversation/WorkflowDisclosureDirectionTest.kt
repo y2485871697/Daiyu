@@ -51,11 +51,13 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.WiredActivityTestCase
+import app.daiyu.android.dismissDesktopEducationTooltip
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.ui.app.AgentAppTheme
@@ -1321,11 +1323,18 @@ class WorkflowDisclosureDirectionTest : WiredActivityTestCase() {
                                     true
                                 }
                             })
-                    }, composer = { Box(Modifier.fillMaxWidth().height(96.dp).testTag("question-arrival-composer")) })
+                    }, composer = {
+                        Box(Modifier.fillMaxWidth().height(96.dp).testTag("question-arrival-composer").pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        })
+                    })
                 }
             }
         } } }
         ui.waitForIdle()
+        dismissDesktopEducationTooltip(instrumentation, ui, ui.onNodeWithTag("question-arrival-composer"))
         val arrivalHost = ui.onNodeWithTag("question-arrival-root").fetchSemanticsNode()
         assertEquals("Keep the original question-arrival viewport width", 320f * density, arrivalHost.size.width.toFloat(), 1f)
         assertEquals("Keep the original question-arrival viewport height", 420f * density, arrivalHost.size.height.toFloat(), 1f)

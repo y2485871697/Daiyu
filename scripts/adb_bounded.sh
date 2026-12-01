@@ -44,7 +44,8 @@ if test "$boot_probe" = 1; then
     if test "$consecutive" -eq 3 && ! test -e "$recovery"; then
       printf '%s first-boot reconnect serial=%s budget=5s\n' "$(date -u +%FT%TZ)" "$2" >> "$log"
       timeout --kill-after=1 5 "$real" -s "$2" reconnect > "$recovery" 2>&1
-      printf '%s first-boot reconnect exit=%s\n' "$(date -u +%FT%TZ)" "$?" >> "$log"
+      recovery_code=$?
+      printf '%s first-boot reconnect exit=%s\n' "$(date -u +%FT%TZ)" "$recovery_code" >> "$log"
     fi
   else
     consecutive=0

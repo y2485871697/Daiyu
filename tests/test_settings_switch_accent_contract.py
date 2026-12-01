@@ -35,7 +35,7 @@ class SettingsSwitchAccentContractTest(unittest.TestCase):
                          'else Modifier.clickable(enabled = enabled && !busy, role = Role.Button, onClick = onRowClick)',
                          'onCheckedChange = if (onRowClick != null && !busy) onCheckedChange else null',
                          'modifier = if (onRowClick != null) Modifier.testTag("$tag:toggle") else Modifier',
-                         'accessory?.invoke()')):
+                         'accessory?.invoke()'):
             self.assertIn(retained, row)
         self.assertNotIn('disabledChecked', row)
 

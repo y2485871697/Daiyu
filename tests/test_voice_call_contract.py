@@ -279,6 +279,21 @@ class FloatingVoiceCallContract(unittest.TestCase):
         fixture = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/VoiceCallFloatingWindowTest.kt').read_text()
         fade = fixture.split('private fun awaitNativeFade(', 1)[1].split('private fun assertTouchDispatch(', 1)[0]
         self.assertIn('await("complete visible baseline before external close") { drewBaseline }', fade)
+        order = ('HardwareRendererCompat.isDrawingEnabled()',
+                 'if (!drawing) androidx.test.platform.graphics.HardwareRendererCompat.setDrawingEnabled(true)',
+                 'await("complete visible baseline before external close") { drewBaseline }',
+                 'awaitCommittedDraw(root)',
+                 'main { closing = true; root.postOnAnimation(redrawWhileClosing); close() }',
+                 'await(message) { drewIntermediateFrame }',
+                 'root.removeCallbacks(redrawWhileClosing); windows.onDraw = null',
+                 'if (!drawing) androidx.test.platform.graphics.HardwareRendererCompat.setDrawingEnabled(false)')
+        self.assertEqual([fade.index(token) for token in order],
+                         sorted(fade.index(token) for token in order))
+        committed = fixture.split('private fun awaitCommittedDraw(', 1)[1].split('private fun panel(', 1)[0]
+        self.assertIn('registerFrameCommitCallback { frame.countDown() }', committed)
+        self.assertIn('frame.await(2, java.util.concurrent.TimeUnit.SECONDS)', committed)
+        for forbidden in ('setDuration(', 'setUpdateListener(', 'setDurationScale(', 'SystemClock.sleep('):
+            self.assertNotIn(forbidden, fade)
         self.assertIn('root.postOnAnimation(redrawWhileClosing)', fade)
         self.assertIn('if (!closing || drewIntermediateFrame || !root.isAttachedToWindow) return', fade)
         self.assertIn('root.postOnAnimation(this)', fade)

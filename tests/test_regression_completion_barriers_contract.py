@@ -71,11 +71,20 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         method = source.split('fun ' + name + '()', 1)[1].split('fun testRealPickerOrderedImportUsesCatalogCapabilityAndHistoryRead()', 1)[0]
         order = ('!host().sending && calls.get() == 1 && controller.active == null',
                  'val previousAutoAdvance = ui.mainClock.autoAdvance',
-                 'ui.mainClock.autoAdvance = false', 'ui.waitUntil(5_000)',
-                 'ui.mainClock.advanceTimeByFrame()', 'awaitNativeWindowDraw(activity.window.decorView)',
-                 'ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true).fetchSemanticsNodes().size == 1',
-                 'ui.onAllNodesWithTag("chat-draft").fetchSemanticsNodes().size == 1',
-                 'assertDraft("")', '} finally { ui.mainClock.autoAdvance = previousAutoAdvance }')
+                 'ui.mainClock.autoAdvance = false',
+                 'val wallStartedAt = android.os.SystemClock.uptimeMillis()',
+                 'val clockStartedAt = ui.mainClock.currentTime', 'ui.waitUntil(5_000)',
+                 'ui.mainClock.advanceTimeByFrame()',
+                 'val clockLag = (android.os.SystemClock.uptimeMillis() - wallStartedAt) -',
+                 '(ui.mainClock.currentTime - clockStartedAt)',
+                 'if (clockLag > 0) ui.mainClock.advanceTimeBy(clockLag)',
+                 'awaitNativeWindowDraw(activity.window.decorView)',
+                 'val copies = ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true).fetchSemanticsNodes().size',
+                 'val editors = ui.onAllNodesWithTag("chat-draft").fetchSemanticsNodes().size',
+                 'copies == 1 && editors == 1',
+                 'assertDraft("")', '} finally {',
+                 'ui.mainClock.autoAdvance = previousAutoAdvance',
+                 'android.util.Log.i("ImageHostReadiness", terminalState)')
         positions = [method.index(token) for token in order]
         self.assertEqual(sorted(positions), positions)
         for oracle in ('host().cancelPreparation(session, oldAttempt)',

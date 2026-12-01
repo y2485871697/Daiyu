@@ -46,6 +46,7 @@ internal class SupplementQueueStore(private val preferences: SharedPreferences) 
     @Synchronized fun state(id: MessageId, state: State) {
         val entry = entries[id] ?: return
         val next = entry.copy(state = state)
+        save(entries.values.map { if (it.message.id == id) next else it })
         entries[id] = next
     }
 

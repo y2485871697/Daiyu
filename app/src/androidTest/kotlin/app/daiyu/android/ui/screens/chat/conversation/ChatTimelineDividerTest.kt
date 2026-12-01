@@ -204,7 +204,10 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
         mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
             ChatTimelineDivider(entry)
         } } }
-        ui.onNodeWithText("上下文超限").assertIsDisplayed().assertIsNotEnabled()
+        ui.onNodeWithText("上下文超限").assertIsDisplayed().assertHasNoClickAction()
+        ui.onNodeWithContentDescription("上下文超限").assertHasNoClickAction()
+        ui.onNodeWithText("上下文超限").performTouchInput { click() }
+        ui.onNodeWithText("错误详情").assertDoesNotExist()
         ui.onNodeWithTag("timeline-details").assertDoesNotExist()
     }
     fun testCompressionDetailShowsCompleteSummaryActualModelAndCopyCloseActions() {

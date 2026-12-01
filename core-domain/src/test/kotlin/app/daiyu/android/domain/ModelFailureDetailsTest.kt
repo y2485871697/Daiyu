@@ -49,4 +49,17 @@ class ModelFailureDetailsTest {
         assertTrue(detail.contains("请求 ID：req-low"))
     }
 
+    @Test fun providerBillingExplanationSurvivesGenericPayloadStatus() {
+        val diagnostic = ModelRequestDiagnostic(413, RequestRejection.PAYLOAD_TOO_LARGE,
+            providerDetail = ModelProviderDetail.sanitized(code = "vendor_901", type = "billing_error",
+                message = "Insufficient balance", requestId = "req-456"))
+        val details = modelFailureDetails(ModelFailure.REQUEST, diagnostic)
+        assertTrue(details.startsWith("vendor_901 · HTTP 413\n\n账户余额或可用额度不足"))
+        assertTrue(details.contains("服务商原文：Insufficient balance"))
+        assertTrue(details.contains("请求 ID：req-456"))
+        assertEquals(RequestRejection.PAYLOAD_TOO_LARGE, diagnostic.rejection)
+        assertEquals("REQUEST · HTTP 413\n\n" + RequestRejection.PAYLOAD_TOO_LARGE.userMessage,
+            modelFailureDetails(ModelFailure.REQUEST, diagnostic.copy(providerDetail = null)))
+    }
+
 }

@@ -61,8 +61,7 @@ fun modelFailureDetails(reason: ModelFailure, diagnostic: ModelRequestDiagnostic
             ModelFailure.INCOMPLETE -> "模型回复未完整结束，已接收内容保留。"
             ModelFailure.TLS -> "模型 HTTPS 安全连接失败，请检查服务证书和网络。"
         }
-    val chinese = if (diagnostic?.unsupportedReasoningEffort != null ||
-        diagnostic?.rejection?.let { it != RequestRejection.UNSPECIFIED } == true) explanation
+    val chinese = if (diagnostic?.unsupportedReasoningEffort != null) explanation
         else provider?.message?.let { providerErrorExplanation(it, reason) } ?: explanation
     return buildString {
         append(code).append("\n\n").append(chinese)

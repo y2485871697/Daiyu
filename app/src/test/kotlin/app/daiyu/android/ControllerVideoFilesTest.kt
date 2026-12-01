@@ -251,7 +251,7 @@ class ControllerVideoFilesTest {
         }, provider, attempt.conversationId, workspace) { false }
         port.open(source).cancel()
         assertEquals(1, opened)
-        assertNotNull(runCatching { port.open(listOf(value.user.copy(createdAt = value.user.createdAt + 1))) }.exceptionOrNull())
+        assertNotNull(runCatching { port.open(listOf(value.user.copy(createdAt = checkNotNull(value.user.createdAt) + 1))) }.exceptionOrNull())
         assertEquals(1, opened)
         assertEquals(value.user, database.messages(attempt.conversationId).first().second)
         assertEquals(value.inputs, database.videoInputs(listOf(value.user)))

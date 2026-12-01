@@ -20,6 +20,31 @@ class ModalPixelFixtureContractTest(unittest.TestCase):
         self.assertIn('assertDoesNotExist()', closed)
         self.assertNotIn('Thread.sleep', opened + closed)
 
+    def test_subagent_draft_back_waits_for_sheet_and_native_ime_before_single_delivery(self):
+        text = (TESTS / 'SubAgentDialogAffordanceTest.kt').read_text()
+        helper = text.split('fun backFromDraft(title: String)', 1)[1].split('fun openDraft(', 1)[0]
+        order = ['val current = ui.onNodeWithText(title)', 'awaitNodeWindowFocus(current)',
+                 'awaitDialogEnter(current)', 'dismissIme()',
+                 'awaitDialogImeFrame(current, visible = false)', 'pressBack()']
+        for before, after in zip(order, order[1:]):
+            self.assertLess(helper.index(before), helper.index(after))
+        self.assertEqual(1, helper.count('pressBack()'))
+        for forbidden in ('Thread.sleep', 'SystemClock.sleep', 'repeat(', 'active = null', 'session.dismiss()'):
+            self.assertNotIn(forbidden, helper)
+        closed = text.split('fun awaitDraftClosed()', 1)[1].split('fun backFromDraft(', 1)[0]
+        self.assertIn('ui.waitUntil(5_000) { active == null }', closed)
+        self.assertIn('node("subagent-config-body").assertDoesNotExist()', closed)
+        draft = text.split('private fun draftThinkingSlider(', 1)[1]
+        self.assertEqual(3, draft.count('backFromDraft(') - 1)
+        self.assertEqual(5, draft.count('awaitDraftClosed()') - 1)
+        for oracle in ('assertEquals(initialPreferences, preferences.all.toMap())',
+                       'assertEquals(savedHigh, preferences.all.toMap())',
+                       'repository.snapshot(owner).profiles.singleOrNull()?.reasoning == ReasoningEffort.HIGH',
+                       'repository.snapshot(owner).profiles.singleOrNull()?.reasoning == ReasoningEffort.OFF',
+                       'assertEquals(1, repository.snapshot(owner).profiles.size)',
+                       'assertEquals(0, fixture.opens.get())'):
+            self.assertIn(oracle, draft)
+
     def test_switch_screen_pixels_are_below_system_status_bar(self):
         text = (TESTS / 'ui/screens/settings/SettingsSwitchOffStateTest.kt').read_text()
         self.assertIn('Column(Modifier.statusBarsPadding())', text)

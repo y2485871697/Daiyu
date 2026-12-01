@@ -169,8 +169,11 @@ class SubAgentDialogAffordanceTest : WiredActivityTestCase() {
             node("subagent-config-body").assertDoesNotExist()
         }
         fun backFromDraft(title: String) {
-            awaitNodeWindowFocus(ui.onNodeWithText(title))
+            val current = ui.onNodeWithText(title)
+            awaitNodeWindowFocus(current)
+            awaitDialogEnter(current)
             dismissIme()
+            awaitDialogImeFrame(current, visible = false)
             pressBack()
         }
         fun openDraft(newProfile: Boolean) {

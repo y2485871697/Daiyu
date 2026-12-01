@@ -4,6 +4,26 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object DaiyuPromptCaching {
+    internal fun wireMarkers(request: JSONObject): Pair<Int, Int> {
+        var total = 0
+        var oneHour = 0
+        fun marker(block: JSONObject?) {
+            val control = block?.optJSONObject("cache_control") ?: return
+            total++
+            if (control.optString("ttl") == "1h") oneHour++
+        }
+        fun blocks(array: JSONArray?) {
+            if (array != null) for (index in 0 until array.length()) marker(array.optJSONObject(index))
+        }
+        marker(request)
+        blocks(request.optJSONArray("tools"))
+        blocks(request.optJSONArray("system"))
+        request.optJSONArray("messages")?.let { messages ->
+            for (index in 0 until messages.length()) blocks(messages.optJSONObject(index)?.optJSONArray("content"))
+        }
+        return total to oneHour
+    }
+
     fun apply(request: JSONObject, retention: DaiyuPromptCacheRetention,
         stableSystemBlockIndex: Int = 0): JSONObject {
         val result = JSONObject(request.toString())

@@ -41,9 +41,8 @@ internal fun ReconnectedAssistantTurn(
         onContentDisplayed(parts.parts.all { displayed[it.turn.listKey] == it })
         onRevealSettled(parts.parts.all { settled[it.turn.listKey] == it })
     }
-    val actionsReady = turn.status == RunStatus.RUNNING || turn.status == RunStatus.STOPPED ||
-        LocalReplyPlayback.current?.control?.stopped == true ||
-        parts.parts.all { ready[it.turn.listKey] == it && settled[it.turn.listKey] == it }
+    val actionsReady = turn.status == RunStatus.STOPPED || LocalReplyPlayback.current?.control?.stopped == true ||
+        turn.status != RunStatus.RUNNING && parts.parts.all { ready[it.turn.listKey] == it && settled[it.turn.listKey] == it }
     val identityIndex = parts.parts.indexOfFirst { it.turn.hasVisibleResponse() }.coerceAtLeast(0)
     val liveScope = LocalWorkflowVisualScope.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

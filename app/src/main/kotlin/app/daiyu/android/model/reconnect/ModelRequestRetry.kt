@@ -23,7 +23,7 @@ internal class ModelRequestRetry {
     fun failed(failure: Exception, authenticationRetry: Boolean = false) {
         available = restore != null && (authenticationRetry || failure is ModelDeliveryRejectedException ||
             failure is ModelRequestException && failure.failure in setOf(
-            ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT))
+            ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT, ModelFailure.PROTOCOL))
     }
     fun completed() { available = false; restore = null; outputs = emptyList() }
     var replaying = false

@@ -137,4 +137,13 @@ class DaiyuPromptCachingTest {
         assertFalse(actual.has("system")); assertFalse(actual.has("tools"))
         assertEquals("hello", source.getJSONArray("messages").getJSONObject(0).getString("content"))
     }
+    @Test fun finalWireMarkerCountsIncludeOnlyScopedControlsAndNoPayloadText() {
+        val request = JSONObject().put("system", JSONArray().put(JSONObject().put("type", "text")
+            .put("text", "private cache_control 1h").put("cache_control", JSONObject().put("type", "ephemeral").put("ttl", "1h"))))
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray().put(
+                JSONObject().put("type", "text").put("text", "private").put("cache_control", JSONObject().put("type", "ephemeral"))))))
+        assertEquals(2 to 1, DaiyuPromptCaching.wireMarkers(request))
+        assertEquals(0 to 0, DaiyuPromptCaching.wireMarkers(JSONObject().put("unrelated", request)))
+    }
+
 }

@@ -1254,4 +1254,42 @@ class MarkdownRevealTest {
         }
     }
 
+    @Test fun newNarrationDoesNotChargeToolWaitingOrEmptyPlaceholderTime() {
+        fun frames(wait: Long, placeholder: Boolean): List<Int> {
+            val first = MarkdownTypingSource("first", "前文")
+            val second = MarkdownTypingSource("next", "LocalConversationDrawerBlocksIme 看着是关键，查它的使用处。")
+            val state = MarkdownTypingState(emptyList())
+            state.receive(listOf(first), 1_000_000_000L)
+            val initial = state.update(listOf(MarkdownTypingPart(first, first.text.length)), 0, true, false)!!
+            drain(state, initial)
+            if (placeholder) state.receive(listOf(first, second.copy(text = "")), 2_000_000_000L)
+            val at = 3_000_000_000L + wait
+            state.receive(listOf(first, second), at)
+            val target = state.update(listOf(first, second).map { MarkdownTypingPart(it, it.text.length) }, 0, true, false)!!
+            return (0..60).map { state.advance(target, at + it * 16_000_000L) }.also {
+                assertEquals(target.total, it.last())
+                assertTrue(it.first() < target.total)
+                it.zipWithNext().forEach { (before, after) -> assertTrue(after - before in 0..1) }
+            }
+        }
+        assertEquals(frames(0, false), frames(60_000_000_000L, false))
+        assertEquals(frames(0, false), frames(60_000_000_000L, true))
+    }
+
+    @Test fun subsequentDeltasInNewNarrationStillUseTheirActualReceiptInterval() {
+        fun frontier(interval: Long): Int {
+            val first = MarkdownTypingSource("first", "前文")
+            val state = MarkdownTypingState(listOf(first))
+            val next = MarkdownTypingSource("next", "字".repeat(10))
+            state.receive(listOf(first, next), 60_000_000_000L)
+            val grown = next.copy(text = "字".repeat(110))
+            state.receive(listOf(first, grown), 60_000_000_000L + interval)
+            val target = state.update(listOf(first, grown).map { MarkdownTypingPart(it, it.text.length) }, first.text.length, true, false)!!
+            val at = 90_000_000_000L
+            state.advance(target, at)
+            return state.advance(target, at + 16_000_000L)
+        }
+        assertTrue(frontier(10_000_000L) > frontier(20_000_000_000L))
+    }
+
 }

@@ -42,4 +42,27 @@ class MessagesProtocolCompatibilityTest {
             responsesPath = "/responses", protocol = ProviderProtocol.MESSAGES)
         assertEquals("https://example.invalid/v1/messages", MessagesRequest.endpoint(settings))
     }
+    @Test fun protocolDiagnosticsIdentifyShapeAndValidationWithoutRetainingPayloads() {
+        val canary = "PRIVATE_CONTENT_UNKNOWN_EVENT"
+        val fixtures = listOf(
+            "data: {invalid $canary}\n\n" to (ModelStreamStage.JSON_ENVELOPE to ModelStreamIssue.JSON_SHAPE),
+            frame(canary) to (ModelStreamStage.UNKNOWN_EVENT to ModelStreamIssue.VALIDATION),
+            frame("error", JSONObject().put("error", JSONObject().put("message", canary))) to
+                (ModelStreamStage.ERROR to ModelStreamIssue.JSON_SHAPE))
+        for ((wire, expected) in fixtures) {
+            val trace = ProviderRequestTrace()
+            val failure = trace.reader(wire.byteInputStream()).use { reader ->
+                assertThrows(ModelRequestException::class.java) { MessagesStream.read(reader, { false }, {}) }
+            }
+            val diagnosed = providerTransportFailure(failure, false, trace) as ModelRequestException
+            val transport = diagnosed.diagnostic!!.transport!!
+            assertEquals(expected.first, transport.streamStage)
+            assertEquals(expected.second, transport.streamIssue)
+            assertEquals(ModelFailure.PROTOCOL, diagnosed.failure)
+            assertFalse(transport.toString().contains(canary))
+            assertFalse(diagnosed.detailedMessage.contains(canary))
+            assertFalse(diagnosed.detailedMessage.contains("streamStage"))
+        }
+    }
+
 }

@@ -1831,8 +1831,8 @@ internal fun AssistantTurn(
     val actionResponseVisible = if (actionTurn === turn) responseVisible
         else remember(actionTurn) { actionTurn.hasVisibleResponse() }
     val actionsVisible = showActions && when {
+        actionRunning && !stoppedFooter -> false
         stoppedFooter -> actionResponseVisible
-        actionRunning -> hasTextActions
         else -> actionResponseVisible && generationComplete && revealSettled
     }
     if (previousActionSlotSources != actionSlotSources) {
@@ -1869,9 +1869,7 @@ internal fun AssistantTurn(
             revealResetEpoch, onVisibleAdvance, handoff, imageLoader, dedicatedTool, toolContent,
             firstReplyPart = showIdentity, replyEntranceActive = replyEntranceActive)
         if (!turn.error.isNullOrBlank()) {
-            Text(turn.error, color = conversationColors().error,
-                style = MiuixTheme.textStyles.body2.copy(fontSize = 14.sp, lineHeight = 22.sp),
-                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            ChatFailureDivider(turn.listKey, turn.error)
         }
         if (actionsVisible) {
             MessageActionBar(actionTurn.actionKey, actions, timestamp = actionTurn.timestamp,

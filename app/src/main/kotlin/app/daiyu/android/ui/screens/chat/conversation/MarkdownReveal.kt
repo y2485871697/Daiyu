@@ -256,7 +256,11 @@ internal class MarkdownTypingState(private val baseline: List<MarkdownTypingSour
         if (added <= 0) return
         if (activeReceiptNanos == null && target?.let { position >= it.total } == true)
             activeReceiptNanos = nowNanos
-        val seconds = if (receiptNanos != 0L && nowNanos > receiptNanos)
+        // A new narration block starts after tool/model waiting, not a slow text receipt.
+        val newBlock = sources.indexOfLast { it.text.isNotEmpty() } > previous.indexOfLast { it.text.isNotEmpty() } &&
+            previous.indices.all { previous[it].text.isEmpty() ||
+                sources[it].id == previous[it].id && sources[it].text == previous[it].text }
+        val seconds = if (!newBlock && receiptNanos != 0L && nowNanos > receiptNanos)
             ((nowNanos - receiptNanos) / 1_000_000_000.0).coerceAtLeast(.001) else .12
         if (!receiptReanchoring || receiptRate == 0.0) receiptRate = added / seconds
         receiptHasLiveRate = true

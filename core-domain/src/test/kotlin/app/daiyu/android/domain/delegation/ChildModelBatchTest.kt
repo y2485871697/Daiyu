@@ -446,7 +446,7 @@ class ChildModelBatchTest {
                 assertEquals(ChildTaskStatus.UNKNOWN, records.rows.values.single().status)
                 val detail = requireNotNull(records.rows.values.single().detail)
                 assertTrue(detail.startsWith(kind.userMessage + ";phase=MODEL_REQUEST;type="))
-                assertTrue(detail.contains("本地错误码：" + kind.name)); assertTrue(detail.length <= ChildTaskRecord.MAX_DETAIL_CHARS); assertEquals(1, calls.get())
+                assertTrue(detail.contains(kind.name + "\n\n")); assertTrue(detail.length <= ChildTaskRecord.MAX_DETAIL_CHARS); assertEquals(1, calls.get())
             } finally { batch.close() }
         }
     }

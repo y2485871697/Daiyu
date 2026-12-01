@@ -501,4 +501,19 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
         ui.onNodeWithTag("chat-context-compressing").assertIsDisplayed()
         ui.onNodeWithText("主代理 • 正在压缩上下文").assertIsDisplayed()
     }
+    fun testUnretriedFailureUsesSameCompactDetailsSheetAndCopyWithoutModelCalls() {
+        val detail = "PROTOCOL\n\n模型服务未返回兼容的事件流，请检查接口协议。"
+        mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+            ChatFailureDivider("failed-message", detail)
+        } } }
+        ui.onNodeWithText("请求失败").assertIsDisplayed().performClick()
+        ui.onNodeWithText("错误详情").assertIsDisplayed()
+        ui.onNodeWithText(detail).assertIsDisplayed()
+        ui.onNodeWithTag("timeline-copy").performClick()
+        ui.onNodeWithContentDescription("已复制").assertExists()
+        ui.onNodeWithTag("timeline-close").performClick()
+        ui.onNodeWithTag("timeline-details").assertDoesNotExist()
+        assertEquals(0, fixture.opens.get())
+    }
+
 }

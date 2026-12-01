@@ -68,8 +68,7 @@ class ModelRequestDiagnosticTest {
         val result = ChatRunner(model, object : ConversationStore {
             override fun save(message: Message) { rows += message }
         }, BatteryTool { fail("no tool"); "" }, {}).run(initial, emptyList())
-        assertEquals("模型不支持超高思考", result.error!!.lineSequence().first())
-        assertTrue(result.error!!.contains("错误分类：请求被拒绝"))
+        assertEquals("REQUEST · HTTP 400\n\n模型不支持超高思考（reasoning）", result.error)
         assertEquals(RunStatus.FAILED, result.status)
         assertEquals(1, requests)
     }

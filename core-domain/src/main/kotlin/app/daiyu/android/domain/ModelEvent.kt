@@ -189,6 +189,11 @@ enum class ModelTransportCause { DNS, CONNECT, TIMEOUT, TLS, SOCKET, IO, PREMATU
 enum class ModelRequestKind { POST, RESUME }
 enum class ModelSocketDetail { UNKNOWN, RESET, CLOSED, ABORTED, BROKEN_PIPE, END_OF_STREAM, NETWORK_UNREACHABLE }
 
+enum class ModelStreamStage { JSON_ENVELOPE, ERROR, MESSAGE_START, BLOCK_START, TEXT_DELTA,
+    THINKING_DELTA, SIGNATURE_DELTA, INPUT_JSON_DELTA, CITATIONS_DELTA, UNKNOWN_DELTA,
+    BLOCK_STOP, MESSAGE_DELTA, MESSAGE_STOP, UNKNOWN_EVENT, SAVED_ENVELOPE }
+enum class ModelStreamIssue { VALIDATION, JSON_SHAPE, JSON_VALUE }
+
 data class ModelTransportDiagnostic(
     val phase: ModelTransportPhase,
     val cause: ModelTransportCause,
@@ -203,6 +208,8 @@ data class ModelTransportDiagnostic(
     val partialFrame: Boolean = false,
     val localDisconnectRequested: Boolean = false,
     val socketDetail: ModelSocketDetail = ModelSocketDetail.UNKNOWN,
+    val streamStage: ModelStreamStage? = null,
+    val streamIssue: ModelStreamIssue? = null,
 ) {
     init {
         require(requestElapsedMs >= 0 && sseFrames >= 0)
@@ -235,7 +242,7 @@ open class ModelRequestException(
     val diagnostic: ModelRequestDiagnostic? = null,
     val transportInterrupted: Boolean = false,
 ) : RuntimeException("Model request failed") {
-    val detailedMessage: String get() = userMessage + "\n\n" + modelFailureDetails(failure, diagnostic)
+    val detailedMessage: String get() = modelFailureDetails(failure, diagnostic)
     val userMessage: String get() {
         val detail = diagnostic ?: return failure.userMessage
         detail.unsupportedReasoningEffort?.let { return it.unsupportedMessage }

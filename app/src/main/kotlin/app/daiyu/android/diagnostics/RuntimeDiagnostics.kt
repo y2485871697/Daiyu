@@ -27,7 +27,7 @@ internal object RuntimeDiagnostics {
         GUI_OBSERVE, GUI_CAPTURE, GUI_WINDOW_WITNESS, GUI_PLATFORM_CAPTURE, GUI_ENCODE, GUI_PIXEL_EXTRACT, GUI_VALIDATE,
         GUI_ACTION, GUI_GESTURE_SUBMIT, GUI_GESTURE_WAIT, UI_PREPARE, UI_DISPATCH, UI_PUBLISH,
         SPEECH_SYNTHESIS, VOICE_SEARCH, REPLY_HAPTIC, REPLY_WAIT_PROJECTION, REPLY_WAIT_REVEAL,
-        REPLY_WAIT_DRAW, REPLY_PARSE, REPLY_PARSE_QUEUE }
+        REPLY_WAIT_DRAW, REPLY_PARSE, REPLY_PARSE_QUEUE, PROMPT_CACHE_WIRE }
     enum class Code {
         INPUT_TEXT_DELTA, INPUT_TEXT_FINAL, INPUT_REASON_DELTA, INPUT_REASON_FINAL, INPUT_OTHER,
         BODY_NO_SOURCE, BODY_WAIT_WORK, BODY_WAIT_REASON, BODY_WAIT_PARSE, BODY_NO_CURSOR, BODY_NO_PAINT,
@@ -505,6 +505,8 @@ internal object RuntimeDiagnostics {
                         .put("eof_seen", transport.eofSeen).put("partial_sse_frame", transport.partialFrame)
                         .put("local_disconnect_requested", transport.localDisconnectRequested)
                         .put("socket_detail", transport.socketDetail.name)
+                        .put("stream_stage", transport.streamStage?.name ?: "NONE")
+                        .put("stream_issue", transport.streamIssue?.name ?: "NONE")
                 }
             }
         }

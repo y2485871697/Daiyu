@@ -55,7 +55,6 @@ internal fun reconnectLabel(status: String, elapsedMs: Long): String = when (sta
 @Composable
 internal fun ChatTimelineDivider(entry: ChatTimelineEntry, nowMs: () -> Long = SystemClock::elapsedRealtime) {
     if (entry is ChatTimelineEntry.Compression && entry.messages <= 0 && entry.failure == null) return
-    var showDetails by remember(entry.id) { mutableStateOf(false) }
     val supplied = (entry as? ChatTimelineEntry.Reconnect)?.elapsedMs ?: 0L
     var elapsed by remember(entry.id) { mutableLongStateOf(supplied) }
     val status = (entry as? ChatTimelineEntry.Reconnect)?.status
@@ -80,26 +79,8 @@ internal fun ChatTimelineDivider(entry: ChatTimelineEntry, nowMs: () -> Long = S
     }
     val hasDetails = entry !is ChatTimelineEntry.ContextLimit && entry !is ChatTimelineEntry.Stopped
     val title = if (entry is ChatTimelineEntry.Compression && entry.failure == null) "压缩摘要" else "错误详情"
-    val line = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .5f)
-    val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-    Row(Modifier.fillMaxWidth().testTag("timeline:${entry.id}").padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-left:${entry.id}"))
-        Row(Modifier.clip(RoundedCornerShape(8.dp)).then(if (entry is ChatTimelineEntry.Stopped) Modifier else Modifier.clickable(
-            interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = hasDetails, onClick = { showDetails = true }))
-            .semantics { contentDescription = if (hasDetails) "$label. $title" else label }.padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            if (entry is ChatTimelineEntry.Compression) {
-                Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(12.dp), tint = color)
-                Spacer(Modifier.width(4.dp))
-            }
-            Text(label, style = MiuixTheme.textStyles.footnote2, color = color, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-        }
-        Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-right:${entry.id}"))
-    }
-    if (showDetails && hasDetails) {
-        val summary = when (entry) {
+    val summary = {
+        when (entry) {
             is ChatTimelineEntry.Compression -> entry.failure ?: entry.summary
             is ChatTimelineEntry.ContextLimit, is ChatTimelineEntry.Stopped -> ""
             is ChatTimelineEntry.Reconnect -> {
@@ -108,8 +89,41 @@ internal fun ChatTimelineDivider(entry: ChatTimelineEntry, nowMs: () -> Long = S
                     legacy?.let { app.daiyu.android.model.reconnect.reconnectErrorDetails(it) } ?: entry.reason)
             }
         }
-        val model = (entry as? ChatTimelineEntry.Compression)?.model
-        TimelineDetailsSheet(summary, { showDetails = false }, title,
-            if (entry is ChatTimelineEntry.Compression) model?.displayLabel ?: "压缩模型：未记录" else "")
+    }
+    val model = (entry as? ChatTimelineEntry.Compression)?.model
+    TimelineNotice(entry.id, label, title, hasDetails, entry is ChatTimelineEntry.Compression, summary,
+        if (entry is ChatTimelineEntry.Compression) model?.displayLabel ?: "压缩模型：未记录" else "")
+}
+
+@Composable
+internal fun ChatFailureDivider(id: String, details: String) {
+    TimelineNotice("request-error:$id", "请求失败", "错误详情", true, false,
+        { app.daiyu.android.model.reconnect.reconnectErrorDetailsForDisplay(details) })
+}
+
+@Composable
+private fun TimelineNotice(id: String, label: String, title: String, hasDetails: Boolean,
+    compression: Boolean, summary: () -> String, compressorLabel: String = "") {
+    var showDetails by remember(id) { mutableStateOf(false) }
+    val line = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .5f)
+    val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    Row(Modifier.fillMaxWidth().testTag("timeline:$id").padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-left:$id"))
+        Row(Modifier.clip(RoundedCornerShape(8.dp)).then(if (!hasDetails) Modifier else Modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = hasDetails, onClick = { showDetails = true }))
+            .semantics { contentDescription = if (hasDetails) "$label. $title" else label }.padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (compression) {
+                Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(12.dp), tint = color)
+                Spacer(Modifier.width(4.dp))
+            }
+            Text(label, style = MiuixTheme.textStyles.footnote2, color = color, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        }
+        Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-right:$id"))
+    }
+    if (showDetails && hasDetails) {
+        TimelineDetailsSheet(summary(), { showDetails = false }, title, compressorLabel)
     }
 }

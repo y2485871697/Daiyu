@@ -10,9 +10,10 @@ class ModelFailureDetailsTest {
             transport = ModelTransportDiagnostic(ModelTransportPhase.READING_STREAM, ModelTransportCause.SOCKET,
                 ModelRequestKind.RESUME, 1200, 1000, 3, 400, true, false, socketDetail = ModelSocketDetail.RESET))
         val value = modelFailureDetails(ModelFailure.RATE_LIMIT, detail)
-        for (part in listOf("HTTP 429", "quota_exceeded_123", "req-42", "账户余额或可用额度不足", "恢复原请求", "读取流式回复", "连接被对端重置", "1200 毫秒", "服务商原文：Insufficient balance")) assertTrue(part, value.contains(part))
+        for (part in listOf("HTTP 429", "quota_exceeded_123", "req-42", "账户余额或可用额度不足", "服务商原文：Insufficient balance")) assertTrue(part, value.contains(part))
         assertFalse(value.contains("READING_STREAM")); assertFalse(value.contains("true"))
-        assertTrue(modelFailureDetails(ModelFailure.NETWORK).startsWith("网络连接错误\n"))
+        assertTrue(modelFailureDetails(ModelFailure.NETWORK).startsWith("NETWORK\n"))
+        for (noise in listOf("传输诊断", "错误分类", "本地错误码", "1200 毫秒")) assertFalse(value.contains(noise))
     }
     @Test fun selectedFieldsAreBoundedAndCredentialsAreRemovedBeforeGenericRules() {
         val input = "联系 Alice https://internal.invalid/A123"
@@ -21,7 +22,7 @@ class ModelFailureDetailsTest {
         assertEquals("E123", detail.code)
         assertNull(ModelProviderDetail.sanitized(message = "x".repeat(4097)))
         assertNull(ModelProviderDetail.sanitized(message = "private", secrets = listOf("")))
-        assertEquals("NETWORK", ModelRequestException(ModelFailure.NETWORK).detailedMessage.substringAfter("本地错误码：").lineSequence().first())
+        assertEquals("NETWORK", ModelRequestException(ModelFailure.NETWORK).detailedMessage.lineSequence().first())
     }
     @Test fun childDetailsUseOneBoundAcrossRunningAndFailedRecords() {
         val owner = app.daiyu.android.domain.delegation.ChildRunOwner("conversation", "run", "group", 1, "child", "message")
@@ -38,4 +39,14 @@ class ModelFailureDetailsTest {
         assertTrue(failure.detailedMessage.startsWith(failure.userMessage + "\n\n"))
         assertTrue(failure.detailedMessage.contains("HTTP 503"))
     }
+    @Test fun exactUnsupportedReasoningIsNotReplacedByGenericProviderTranslation() {
+        val diagnostic = ModelRequestDiagnostic(422, RequestRejection.UNSUPPORTED_VALUE, RequestField.REASONING,
+            RequestReasoningEffort.LOW, providerDetail = ModelProviderDetail.sanitized(
+                code = "unsupported_value", message = "This model does not support low reasoning", requestId = "req-low"))
+        val detail = modelFailureDetails(ModelFailure.REQUEST, diagnostic)
+        assertTrue(detail.startsWith("unsupported_value · HTTP 422\n\n模型不支持低思考（reasoning）"))
+        assertTrue(detail.contains("服务商原文：This model does not support low reasoning"))
+        assertTrue(detail.contains("请求 ID：req-low"))
+    }
+
 }

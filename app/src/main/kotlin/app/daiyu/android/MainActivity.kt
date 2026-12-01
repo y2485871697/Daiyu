@@ -5924,7 +5924,7 @@ class MainActivity : ComponentActivity() {
         val images by session.attachments.state.collectAsStateWithLifecycle()
         val ownerGeneration = editorGeneration
         val enabled = activityUsable() && retainedPage == "chat" && !sidebarVisible && selectionReady &&
-            controller.ready && !controller.dataBusy && controller.active == null && !imageHost.busy
+            controller.ready && !controller.dataBusy && !imageHost.busy
         Column(Modifier.fillMaxWidth()) {
             ImageAttachments(images, imageHost.actions(::launchImagePicker), imageHost.draftLoader,
                 enabled = enabled, compact = true)
@@ -5942,7 +5942,7 @@ class MainActivity : ComponentActivity() {
     private fun launchImagePicker() { imagePicker.launch("image/*") }
     private fun pickImages() {
         if (videoHost.state.items.isNotEmpty() || videoSending) return
-        if (!selectionReady || sidebarVisible || retainedPage != "chat" || controller.active != null || imageHost.busy) return
+        if (!selectionReady || sidebarVisible || retainedPage != "chat" || imageHost.busy) return
         if (shizukuWritesBlocked) return
         cancelShizukuEditor()
         cancelBrowserEditor()

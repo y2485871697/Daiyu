@@ -23,6 +23,7 @@ internal object MessagesStream {
 
     fun readWithStopReason(reader: BufferedReader, cancelled: () -> Boolean, sink: (ModelEvent) -> Unit,
                            stopReason: ((String) -> Unit)?, summaryRequest: Boolean = false): String {
+        val trace = (reader as? ProviderRequestTrace.Reader)?.trace
         var deliveryFailure: Exception? = null
         fun deliver(event: ModelEvent) {
             if (cancelled()) throw InterruptedException()
@@ -51,8 +52,21 @@ internal object MessagesStream {
             }
             SseReader.read(reader) frame@ { data ->
                 if (cancelled()) throw InterruptedException()
+                trace?.streamStage = ModelStreamStage.JSON_ENVELOPE
                 val event = MessagesRequest.jsonObject(data)
-                when (event.getString("type")) {
+                val type = event.getString("type")
+                trace?.streamStage = when (type) {
+                    "ping" -> null
+                    "error" -> ModelStreamStage.ERROR
+                    "message_start" -> ModelStreamStage.MESSAGE_START
+                    "content_block_start" -> ModelStreamStage.BLOCK_START
+                    "content_block_delta" -> ModelStreamStage.UNKNOWN_DELTA
+                    "content_block_stop" -> ModelStreamStage.BLOCK_STOP
+                    "message_delta" -> ModelStreamStage.MESSAGE_DELTA
+                    "message_stop" -> ModelStreamStage.MESSAGE_STOP
+                    else -> ModelStreamStage.UNKNOWN_EVENT
+                }
+                when (type) {
                     "ping" -> Unit
                     "error" -> {
                         val type = event.getJSONObject("error").getString("type")
@@ -132,7 +146,16 @@ internal object MessagesStream {
                         val block = blocks[index] ?: throw ModelRequestException(ModelFailure.PROTOCOL)
                         protocol(!block.stopped)
                         val delta = event.getJSONObject("delta")
-                        when (delta.getString("type")) {
+                        val deltaType = delta.getString("type")
+                        trace?.streamStage = when (deltaType) {
+                            "text_delta" -> ModelStreamStage.TEXT_DELTA
+                            "thinking_delta" -> ModelStreamStage.THINKING_DELTA
+                            "signature_delta" -> ModelStreamStage.SIGNATURE_DELTA
+                            "input_json_delta" -> ModelStreamStage.INPUT_JSON_DELTA
+                            "citations_delta" -> ModelStreamStage.CITATIONS_DELTA
+                            else -> ModelStreamStage.UNKNOWN_DELTA
+                        }
+                        when (deltaType) {
                             "text_delta" -> {
                                 protocol(block.wire.getString("type") == "text")
                                 val text = delta.getString("text")
@@ -220,6 +243,7 @@ internal object MessagesStream {
             }
             if (cancelled()) throw InterruptedException()
             if (!terminal) throw ModelRequestException(ModelFailure.INCOMPLETE, transportInterrupted = true)
+            trace?.streamStage = ModelStreamStage.SAVED_ENVELOPE
             val content = JSONArray()
             blocks.values.forEach { content.put(it.wire) }
             // Validate the complete saved envelope (including unknown retained wire fields)
@@ -262,10 +286,16 @@ internal object MessagesStream {
             return saved
         } catch (failure: JSONException) {
             if (failure === deliveryFailure) throw failure
+            trace?.streamIssue = ModelStreamIssue.JSON_SHAPE
             throw ModelRequestException(ModelFailure.PROTOCOL)
         } catch (failure: IllegalArgumentException) {
             if (failure === deliveryFailure) throw failure
+            trace?.streamIssue = ModelStreamIssue.JSON_VALUE
             throw ModelRequestException(ModelFailure.PROTOCOL)
+        } catch (failure: ModelRequestException) {
+            if (failure !== deliveryFailure && failure.failure == ModelFailure.PROTOCOL)
+                trace?.streamIssue = ModelStreamIssue.VALIDATION
+            throw failure
         }
     }
 }

@@ -226,6 +226,9 @@ object ChatTurnMapper {
                     listKey = listKey,
                     ownerMessageId = databaseOwners[owner] ?: message.id.value,
                     segmentIndex = segment,
+                    error = message.error?.takeUnless { reconnects.any { entry -> entry.status == "failed" &&
+                        entry.anchor.conversationId == owner.conversationId && entry.anchor.runId == owner.runId &&
+                        entry.anchor.messageId == owner.messageId } },
                     assistantIdentity = assistantIdentity(message, databaseOwners[owner] ?: message.id.value),
                     sourceListKeys = source.keys, sourceSegmentIndices = source.segments,
                     reconnectSource = if (reconnects.any { it.position != null &&

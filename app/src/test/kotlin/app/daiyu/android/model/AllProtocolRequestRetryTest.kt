@@ -249,4 +249,66 @@ class AllProtocolRequestRetryTest {
             assertEquals(connections[0].sent.toString("UTF-8"), connections[1].sent.toString("UTF-8"))
         }
     }
+    @Test fun protocolFailureUsesExistingReconnectAndNoneStillStopsForEveryProtocol() {
+        for (protocol in ProviderProtocol.entries.filter { it != ProviderProtocol.UNKNOWN }) {
+            for (duration in listOf(ReconnectDurationPreset.WINDOW_30S, ReconnectDurationPreset.NONE)) {
+                val config = ModelSettings("https://fixture.invalid/v1", "fixture", "synthetic", false, protocol = protocol)
+                val connections = mutableListOf<Connection>()
+                val connect: (URL) -> HttpsURLConnection = { url -> Connection(url,
+                    if (connections.isEmpty()) "data: {invalid}\n\n" else stream(protocol, "answer", false)).also(connections::add) }
+                val raw = when (protocol) {
+                    ProviderProtocol.RESPONSES -> ResponsesModel(config, connect)
+                    ProviderProtocol.MESSAGES -> MessagesModel(config, connect)
+                    else -> NativeCompletionModel(config, connect)
+                }
+                val result = run(config, raw, duration)
+                assertEquals(protocol.name, if (duration == ReconnectDurationPreset.NONE) RunStatus.FAILED else RunStatus.COMPLETED, result.status)
+                assertEquals(protocol.name, if (duration == ReconnectDurationPreset.NONE) 1 else 2, connections.size)
+                if (connections.size == 2) assertEquals(connections[0].sent.toString("UTF-8"), connections[1].sent.toString("UTF-8"))
+            }
+        }
+    }
+
+    @Test fun rejectedCredentialsPermissionsAndConfigurationNeverBlindlyRepost() {
+        for (protocol in ProviderProtocol.entries.filter { it != ProviderProtocol.UNKNOWN }) {
+            for (status in listOf(400, 401, 403, 404)) {
+                val config = ModelSettings("https://fixture.invalid/v1", "fixture", "synthetic", false, protocol = protocol)
+                var requests = 0
+                val connect: (URL) -> HttpsURLConnection = { url -> requests++; Connection(url, "", status) }
+                val raw = when (protocol) {
+                    ProviderProtocol.RESPONSES -> ResponsesModel(config, connect)
+                    ProviderProtocol.MESSAGES -> MessagesModel(config, connect)
+                    else -> NativeCompletionModel(config, connect)
+                }
+                assertEquals(protocol.name, RunStatus.FAILED, run(config, raw, ReconnectDurationPreset.WINDOW_30S).status)
+                assertEquals("$protocol HTTP $status", 1, requests)
+            }
+        }
+    }
+
+    @Test fun requestRetryKeepsUnsafeAndConfigurationFailuresOutOfRecovery() {
+        val retry = ModelRequestRetry()
+        for (failure in ModelFailure.entries) {
+            retry.capture(emptyList()) {}
+            retry.failed(ModelRequestException(failure))
+            assertEquals(failure.name, failure in setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT,
+                ModelFailure.SERVER, ModelFailure.RATE_LIMIT, ModelFailure.PROTOCOL), retry.available)
+        }
+    }
+
+    @Test fun explicitRefusalAndOutputLimitDoNotResubmitMessagesRequest() {
+        for (reason in listOf("refusal", "max_tokens")) {
+            val config = ModelSettings("https://fixture.invalid/v1", "fixture", "synthetic", false, protocol = ProviderProtocol.MESSAGES)
+            var requests = 0
+            val raw = MessagesModel(config, { url ->
+                requests++
+                Connection(url, messages("partial", false).replace("end_turn", reason))
+            })
+            val result = run(config, raw, ReconnectDurationPreset.WINDOW_30S)
+            assertEquals(reason, RunStatus.FAILED, result.status)
+            assertEquals(reason, 1, requests)
+            assertEquals("partial", result.blocks.filterIsInstance<MessageBlock.Text>().joinToString("") { it.text })
+        }
+    }
+
 }

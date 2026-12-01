@@ -41,7 +41,7 @@ data class ModelProviderDetail private constructor(
 /** Shared by the conversation error sheet, reconnect timeline and retained child results. */
 fun modelFailureDetails(reason: ModelFailure, diagnostic: ModelRequestDiagnostic? = null): String {
     val provider = diagnostic?.providerDetail
-    val code = listOfNotNull(provider?.code ?: diagnostic?.providerCode?.wireName ?: modelFailureLabel(reason),
+    val code = listOfNotNull(provider?.code ?: diagnostic?.providerCode?.wireName ?: reason.name,
         diagnostic?.httpStatus?.let { "HTTP $it" }).joinToString(" · ")
     val explanation = diagnostic?.unsupportedReasoningEffort?.unsupportedMessage
         ?: diagnostic?.rejection?.takeUnless { it == RequestRejection.UNSPECIFIED }?.userMessage
@@ -61,46 +61,16 @@ fun modelFailureDetails(reason: ModelFailure, diagnostic: ModelRequestDiagnostic
             ModelFailure.INCOMPLETE -> "模型回复未完整结束，已接收内容保留。"
             ModelFailure.TLS -> "模型 HTTPS 安全连接失败，请检查服务证书和网络。"
         }
+    val chinese = if (diagnostic?.unsupportedReasoningEffort != null ||
+        diagnostic?.rejection?.let { it != RequestRejection.UNSPECIFIED } == true) explanation
+        else provider?.message?.let { providerErrorExplanation(it, reason) } ?: explanation
     return buildString {
-        append(code).append("\n\n").append(explanation)
-        diagnostic?.field?.let { append("，涉及字段：").append(it.wireName) }
-        append("\n错误分类：").append(modelFailureLabel(reason))
-        append("\n本地错误码：").append(reason.name)
-        provider?.type?.let { append("\n服务商类型码：").append(it) }
-        provider?.message?.let { append("\n中文解释：").append(providerErrorExplanation(it, reason))
-            append("\n服务商原文：").append(it) }
+        append(code).append("\n\n").append(chinese)
+        diagnostic?.field?.let { append("（").append(it.wireName).append("）") }
+        provider?.message?.takeUnless { it == chinese }?.let { append("\n\n服务商原文：").append(it) }
+        provider?.type?.takeUnless { it == provider?.code || it == diagnostic?.providerCode?.wireName }
+            ?.let { append("\n服务商类型：").append(it) }
         provider?.requestId?.let { append("\n请求 ID：").append(it) }
-        diagnostic?.transport?.let {
-            append("\n\n传输诊断：").append(when (it.requestKind) {
-                ModelRequestKind.POST -> "发送请求"; ModelRequestKind.RESUME -> "恢复原请求" })
-            append(" · ").append(when (it.phase) {
-                ModelTransportPhase.PREPARING -> "准备请求"; ModelTransportPhase.SENDING -> "发送中"
-                ModelTransportPhase.WAITING_HEADERS -> "等待响应头"; ModelTransportPhase.READING_STREAM -> "读取流式回复"
-                ModelTransportPhase.DECODING -> "解析回复" })
-            append("\n网络原因：").append(when (it.cause) {
-                ModelTransportCause.DNS -> "域名解析失败"; ModelTransportCause.CONNECT -> "无法建立连接"
-                ModelTransportCause.TIMEOUT -> "连接或读取超时"; ModelTransportCause.TLS -> "安全连接失败"
-                ModelTransportCause.SOCKET -> "套接字连接中断"; ModelTransportCause.IO -> "网络读写失败"
-                ModelTransportCause.PREMATURE_EOF -> "回复尚未完成，连接已结束"
-                ModelTransportCause.PARTIAL_SSE_FRAME -> "流式事件帧未完整接收"
-                ModelTransportCause.PROTOCOL -> "回复协议不兼容"; ModelTransportCause.HTTP -> "服务端返回 HTTP 错误"
-                ModelTransportCause.PROVIDER_REJECTION -> "服务商拒绝请求"
-                ModelTransportCause.CONFIGURATION -> "请求配置错误" })
-            append("\n请求耗时：").append(it.requestElapsedMs).append(" 毫秒")
-            it.streamElapsedMs?.let { elapsed -> append("；流读取耗时：").append(elapsed).append(" 毫秒") }
-            append("\n已接收完整事件帧：").append(it.sseFrames)
-            it.lastFrameAgeMs?.let { age -> append("；距末帧：").append(age).append(" 毫秒") }
-            append("\n响应头：").append(if (it.responseHeadersSeen) "已收到" else "未收到")
-            append("；完成事件：").append(if (it.completionReceived) "已收到" else "未收到")
-            append("\n连接结束：").append(if (it.eofSeen) "是" else "否")
-            append("；残缺事件帧：").append(if (it.partialFrame) "有" else "无")
-            append("；本地断开：").append(if (it.localDisconnectRequested) "是" else "否")
-            append("\n连接细节：").append(when (it.socketDetail) {
-                ModelSocketDetail.UNKNOWN -> "未取得更具体的连接原因"; ModelSocketDetail.RESET -> "连接被对端重置"
-                ModelSocketDetail.CLOSED -> "连接已关闭"; ModelSocketDetail.ABORTED -> "连接被中止"
-                ModelSocketDetail.BROKEN_PIPE -> "连接已断开，无法继续写入"; ModelSocketDetail.END_OF_STREAM -> "数据流意外结束"
-                ModelSocketDetail.NETWORK_UNREACHABLE -> "网络不可达" })
-        }
     }
 }
 

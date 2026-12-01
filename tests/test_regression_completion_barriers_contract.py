@@ -70,16 +70,16 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         self.assertIn('override val requiresWindowDraw get() = name == "' + name + '"', source)
         method = source.split('fun ' + name + '()', 1)[1].split('fun testRealPickerOrderedImportUsesCatalogCapabilityAndHistoryRead()', 1)[0]
         order = ('!host().sending && calls.get() == 1 && controller.active == null',
+                 'val conversation = controller.database.conversations().single()',
+                 'val rows = controller.database.messages(conversation.id).map { it.second }',
+                 'assertEquals(2, rows.size)',
+                 'val replyId = rows.single { it.role == Message.ASSISTANT_ROLE }.id.value',
+                 'val replyCopy = hasContentDescription("复制回答") and hasAnyAncestor(hasTestTag("chat-turn:$replyId"))',
                  'val previousAutoAdvance = ui.mainClock.autoAdvance',
-                 'ui.mainClock.autoAdvance = false',
-                 'val wallStartedAt = android.os.SystemClock.uptimeMillis()',
-                 'val clockStartedAt = ui.mainClock.currentTime', 'ui.waitUntil(5_000)',
+                 'ui.mainClock.autoAdvance = false', 'ui.waitUntil(5_000)',
                  'ui.mainClock.advanceTimeByFrame()',
-                 'val clockLag = (android.os.SystemClock.uptimeMillis() - wallStartedAt) -',
-                 '(ui.mainClock.currentTime - clockStartedAt)',
-                 'if (clockLag > 0) ui.mainClock.advanceTimeBy(clockLag)',
                  'awaitNativeWindowDraw(activity.window.decorView)',
-                 'val copies = ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true).fetchSemanticsNodes().size',
+                 'val copies = ui.onAllNodes(replyCopy, useUnmergedTree = true).fetchSemanticsNodes().size',
                  'val editors = ui.onAllNodesWithTag("chat-draft").fetchSemanticsNodes().size',
                  'copies == 1 && editors == 1',
                  'assertDraft("")',
@@ -96,7 +96,8 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                        'finally { release.countDown() }', 'finally { nextRelease.countDown() }'):
             self.assertIn(oracle, method)
         self.assertEqual(2, method.count('node("chat-send").performClick()'))
-        for forbidden in ('Thread.sleep', 'performSemanticsAction', 'catch ('):
+        for forbidden in ('Thread.sleep', 'performSemanticsAction', 'catch (',
+                          'onAllNodesWithContentDescription("复制回答"', 'clockLag'):
             self.assertNotIn(forbidden, method)
 
     def test_deferred_delivery_counts_wait_for_the_actual_delayed_messages(self):

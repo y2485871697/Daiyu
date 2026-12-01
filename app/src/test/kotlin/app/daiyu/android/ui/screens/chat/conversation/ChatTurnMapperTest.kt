@@ -507,4 +507,19 @@ class ChatTurnMapperTest {
         assertTrue(turns.all { !it.hasBodyTextActions() })
     }
 
+    @Test fun exactFailedReconnectOwnsErrorNoticeWithoutHidingOtherOwners() {
+        val error = "PROTOCOL\n\n模型服务未返回兼容的事件流。"
+        val failed = message(text("p", "部分正文"), status = RunStatus.FAILED).copy(error = error)
+        val reconnect = app.daiyu.android.timeline.ChatTimelineEntry.Reconnect("retry",
+            app.daiyu.android.timeline.TimelineAnchor("conversation", "run", "assistant", 0), 1L,
+            "failed", 10L, error, 0, "model")
+        fun render(entries: List<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>) =
+            ChatTurnMapper.map(listOf(failed), reconnects = entries).single() as ChatTurnUi.Assistant
+        assertNull(render(listOf(reconnect)).error)
+        assertEquals(error, render(emptyList()).error)
+        assertEquals(error, render(listOf(reconnect.copy(anchor = reconnect.anchor.copy(runId = "other")))).error)
+        assertEquals(error, render(listOf(reconnect.copy(status = "succeeded"))).error)
+        assertEquals("部分正文", render(listOf(reconnect)).finalText)
+    }
+
 }

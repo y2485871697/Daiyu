@@ -116,7 +116,7 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertEqual(2, divider.count('Modifier.weight(1f).height(.5.dp).background(line)'))
         self.assertIn('val color = MiuixTheme.colorScheme.onSurfaceVariantSummary', divider)
         status_divider = divider.split('internal fun ChatTimelineDivider(', 1)[1]
-        self.assertIn('.testTag("timeline:${entry.id}").padding(vertical = 10.dp)', status_divider)
+        self.assertIn('.testTag("timeline:$id").padding(vertical = 10.dp)', status_divider)
         self.assertNotIn('.padding(horizontal = 20.dp', status_divider)
         self.assertIn('style = MiuixTheme.textStyles.footnote2, color = color', divider)
 
@@ -150,8 +150,10 @@ class ChatTimelineContractTest(unittest.TestCase):
 
     def test_reconnect_details_use_live_actual_errors_without_lifecycle_text(self):
         divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')
+        summary = divider.split('val summary = {', 1)[1].split('val model =', 1)[0]
+        self.assertIn('?: entry.reason', summary)
+        self.assertIn('reconnectErrorDetailsForDisplay(', summary)
         body = divider.split('if (showDetails && hasDetails)', 1)[1]
-        self.assertIn('?: entry.reason', body)
         self.assertNotIn('reconnectLabel(', body)
         self.assertNotIn('累计耗时', body)
         self.assertIn('TimelineDetailsSheet(summary', body)
@@ -162,6 +164,18 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertLess(runner.index('reconnectBudget?.updateReason(reported.failure, reported.diagnostic)'),
                         runner.index('classified !in options.reconnect.failures'))
         self.assertIn('attemptFence != pauseEpoch', runner)
+
+    def test_unretried_errors_share_the_notice_sheet_and_reconnect_errors_are_not_duplicated(self):
+        divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')
+        self.assertIn('TimelineNotice("request-error:$id", "请求失败", "错误详情", true, false,', divider)
+        self.assertIn('TimelineDetailsSheet(summary(), { showDetails = false }, title, compressorLabel)', divider)
+        listing = source('ui/screens/chat/conversation/ChatMessageList.kt')
+        self.assertIn('ChatFailureDivider(turn.listKey, turn.error)', listing)
+        self.assertNotIn('Text(turn.error', listing)
+        mapper = source('ui/screens/chat/conversation/ChatTurnMapper.kt')
+        self.assertIn('entry.status == "failed"', mapper)
+        for identity in ('conversationId', 'runId', 'messageId'):
+            self.assertIn(f'entry.anchor.{identity} == owner.{identity}', mapper)
 
     def test_backup_v7_validates_display_payload_and_authoritative_anchor(self):
         backup = source('backup/NeutralBackupService.kt')

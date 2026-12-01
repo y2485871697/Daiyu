@@ -123,4 +123,41 @@ class ReconnectRunnerTimelineTest {
         assertEquals("failed", events.last().status)
         assertTrue(answer.blocks.filterIsInstance<MessageBlock.Text>().none { "must not" in it.text })
     }
+    @Test fun protocolRecoveryRetainsCompletedToolReceiptAndNeverExecutesUnconfirmedCall() {
+        val events = mutableListOf<ReconnectChanged>()
+        val policy = FrozenReconnectAdapter.freeze(ReconnectSettings(ReconnectDurationPreset.WINDOW_30S),
+            ProviderProtocol.MESSAGES).runnerPolicyWithDiagnostics(events::add).copy(delayMillis = 0)
+        var nexts = 0; var resumes = 0; var executions = 0
+        val session = object : RequestRetryModelSession {
+            override val canResume = true
+            override fun prepareContinuation(continuation: RequestContinuation) {
+                assertEquals("", continuation.textPrefix)
+            }
+            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                if (++nexts == 1) {
+                    sink(ModelEvent.ToolReady(ToolInvocation(ToolCallId("done"), "get_battery_status", "{}")))
+                } else {
+                    assertEquals(listOf(ToolOutput(ToolCallId("done"), "saved-result")), outputs)
+                    sink(ModelEvent.ToolReady(ToolInvocation(ToolCallId("unconfirmed"), "get_battery_status", "{}")))
+                    throw ModelRequestException(ModelFailure.PROTOCOL)
+                }
+            }
+            override fun resume(sink: (ModelEvent) -> Unit) { resumes++; sink(ModelEvent.TextFinal("answer", "continued")) }
+            override fun disconnectTransport() {}
+            override fun cancel() {}
+        }
+        val runner = ChatRunner(ModelPort { session },
+            object : ConversationStore { override fun save(message: Message) = error("atomic only") },
+            BatteryTool { executions++; "saved-result" }, RunnerOptions(runtimeStore = Runtime(), reconnect = policy)) {}
+        val result = runner.run(Message(MessageId("a"), ConversationId("c"), RunId("r"),
+            Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING), emptyList())
+        assertEquals(RunStatus.COMPLETED, result.status)
+        assertEquals(2, nexts); assertEquals(1, resumes); assertEquals(1, executions)
+        assertEquals("saved-result", result.blocks.filterIsInstance<MessageBlock.Tool>().single { it.output != null }.output)
+        assertTrue(result.blocks.none { it is MessageBlock.Tool && it.invocation.id.value == "unconfirmed" })
+        assertEquals(1, events.map { it.reconnectId }.distinct().size)
+        assertTrue(events.all { it.reason == ModelFailure.PROTOCOL })
+        assertEquals("succeeded", events.last().status)
+    }
+
 }

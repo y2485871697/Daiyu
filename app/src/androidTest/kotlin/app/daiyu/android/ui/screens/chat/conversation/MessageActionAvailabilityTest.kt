@@ -55,7 +55,7 @@ class MessageActionAvailabilityTest : WiredActivityTestCase() {
     }
 
 
-    fun testLiveAndStoppedWorkflowProseRetainCopyAndSpeak() {
+    fun testLiveWorkflowHidesAllActionsAndStoppedProseRetainsCopyAndSpeak() {
         var status by mutableStateOf(RunStatus.RUNNING)
         val tool = WorkStepUi("tool", "工具", "结果不朗读", WorkStepState.OK)
         val content = listOf(MessageContentUi.Tool(tool), MessageContentUi.Text("prose", "这是卡片外的文本"),
@@ -67,12 +67,13 @@ class MessageActionAvailabilityTest : WiredActivityTestCase() {
                 }
             }
         } }
-        for (label in listOf("重新生成", "删除")) ui.onNodeWithContentDescription(label).assertIsNotEnabled()
-        ui.onNodeWithContentDescription("朗读").assertIsEnabled().performClick()
+        for (label in listOf("复制回答", "朗读", "分支", "重新生成", "删除"))
+            ui.onNodeWithContentDescription(label).assertDoesNotExist()
+        assertTrue(clicked.isEmpty())
         mainThread { status = RunStatus.STOPPED; enabled = true }
         ui.onNodeWithContentDescription("朗读").assertIsEnabled().performClick()
         ui.onNodeWithContentDescription("复制回答").assertIsEnabled().performClick()
-        assertEquals(listOf("speak", "speak", "copy"), clicked)
+        assertEquals(listOf("speak", "copy"), clicked)
         assertEquals(0, fixture.opens.get())
     }
 
@@ -180,4 +181,20 @@ class MessageActionAvailabilityTest : WiredActivityTestCase() {
         ui.onNodeWithText("分支").assertIsEnabled().performClick()
         assertEquals(listOf("copy", "branch"), clicked)
     }
+    fun testStoppedToolOnlyReplyHasNoCopyOrSpeechAndCompletedTextWaitsForGeneration() {
+        var reply by mutableStateOf(ChatTurnUi.Assistant("tool-only", status = RunStatus.STOPPED,
+            content = listOf(MessageContentUi.Tool(WorkStepUi("tool", "工具", "仅工具结果", WorkStepState.OK)))))
+        mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+            AssistantTurn(reply, actions())
+        } } }
+        for (label in listOf("复制回答", "朗读")) ui.onNodeWithContentDescription(label).assertDoesNotExist()
+        mainThread { reply = ChatTurnUi.Assistant("text", status = RunStatus.RUNNING, finalText = "完整回答") }
+        for (label in listOf("复制回答", "朗读", "重新生成")) ui.onNodeWithContentDescription(label).assertDoesNotExist()
+        mainThread { reply = reply.copy(status = RunStatus.COMPLETED); enabled = true }
+        ui.onNodeWithContentDescription("复制回答").assertIsEnabled().performClick()
+        ui.onNodeWithContentDescription("朗读").assertIsEnabled().performClick()
+        assertEquals(listOf("copy", "speak"), clicked)
+        assertEquals(0, fixture.opens.get())
+    }
+
 }

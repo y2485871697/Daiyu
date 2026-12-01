@@ -30,7 +30,7 @@ class FrozenReconnectAdapter private constructor(
 
     internal fun runnerPolicyWithDiagnostics(emit: (ReconnectChanged) -> Unit): ReconnectPolicy {
         if (!settings.enabled || !capability.supported) return ReconnectPolicy()
-        return ReconnectPolicy(delayMillis = 1_000, failures = setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT, ModelFailure.AUTHENTICATION), budgetFactory = app.daiyu.android.domain.runtime.TransportReconnectBudgetFactory { round, reason, diagnostic ->
+        return ReconnectPolicy(delayMillis = 1_000, failures = setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT, ModelFailure.PROTOCOL, ModelFailure.AUTHENTICATION), budgetFactory = app.daiyu.android.domain.runtime.TransportReconnectBudgetFactory { round, reason, diagnostic ->
             val retained = ModelErrorReconnect(round, windowMillis, SystemReconnectTiming, emit, reason, diagnostic)
             retained.start()
             object : app.daiyu.android.domain.runtime.TransportReconnectBudget {

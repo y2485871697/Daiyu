@@ -176,6 +176,11 @@ class MessagesModel internal constructor(
                 configuringRequest = false
                 trace.phase = ModelTransportPhase.SENDING
                 conn.send(requestBytes.size.toLong()) { requestBytes.writeTo(it, cancelled::get) }
+                val cacheMarkers = DaiyuPromptCaching.wireMarkers(request)
+                app.daiyu.android.diagnostics.RuntimeDiagnostics.event(
+                    app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.PROMPT_CACHE_WIRE,
+                    app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.END,
+                    count = cacheMarkers.first.toLong(), size = cacheMarkers.second.toLong())
                 checkCancelled()
                 val status = conn.responseCode {
                     ChildModelPostObservation.sent()

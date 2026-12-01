@@ -17,7 +17,7 @@ class ReconnectErrorDetailsTest {
         assertEquals(reconnectErrorDetails(ModelFailure.NETWORK), detail)
         assertFalse(detail.contains("传输诊断")); assertFalse(detail.contains("请求耗时"))
         assertFalse(detail.contains("HTTP ")); assertFalse(detail.contains("READING_STREAM"))
-        assertTrue(modelFailureDetails(ModelFailure.NETWORK, ModelRequestDiagnostic(transport = trace)).contains("连接被对端重置"))
+        assertEquals(detail, modelFailureDetails(ModelFailure.NETWORK, ModelRequestDiagnostic(transport = trace)))
     }
     @Test fun legacyTechnicalSuffixIsHiddenButUnrelatedProviderTextRemains() {
         val summary = "NETWORK\n\n模型连接中断\n请求 ID：req-history"
@@ -40,7 +40,7 @@ class ReconnectErrorDetailsTest {
         assertEquals(reconnectErrorDetails(ModelFailure.SERVER, diagnostic), displayed)
         for (value in listOf("HTTP 503", "vendor_busy", "req-latest", "Server overloaded")) assertTrue(displayed.contains(value))
         assertFalse(displayed.contains("传输诊断")); assertFalse(displayed.contains("事件帧"))
-        assertTrue(stored.contains("传输诊断"))
+        assertFalse(stored.contains("传输诊断"))
     }
     @Test fun typedParameterReasonAndExactFieldRemainVisible() {
         val detail = reconnectErrorDetails(ModelFailure.REQUEST, ModelRequestDiagnostic(422,
@@ -49,4 +49,21 @@ class ReconnectErrorDetailsTest {
         assertTrue(detail.startsWith("unsupported_value · HTTP 422"))
         assertTrue(detail.contains("模型不支持低思考")); assertTrue(detail.contains("reasoning"))
     }
+    @Test fun oldStoredDetailsCollapseToOneExplanationAndKeepOriginalEvidence() {
+        val old = "模型服务端错误\n\nvendor_busy · HTTP 503\n\n模型服务端发生错误。\n错误分类：服务端错误\n本地错误码：SERVER\n中文解释：服务商暂时过载。\n服务商原文：Overloaded\n请求 ID：req-old"
+        val compact = reconnectErrorDetailsForDisplay(old)
+        assertEquals("vendor_busy · HTTP 503\n\n服务商暂时过载。\n\n服务商原文：Overloaded\n请求 ID：req-old", compact)
+        assertEquals(compact, reconnectErrorDetailsForDisplay(compact))
+        assertEquals("RUN_FAILED\n\n模型接口第2轮返回为空：refusal", reconnectErrorDetailsForDisplay("RUN_FAILED\n\n模型接口第2轮返回为空：refusal"))
+    }
+
+    @Test fun legacyCompactionKeepsTheExactRejectedFieldAndDistinctProviderType() {
+        val stored = "unsupported_value · HTTP 422\n\n模型不支持低思考，涉及字段：reasoning" +
+            "\n错误分类：请求被拒绝\n本地错误码：REQUEST\n服务商类型码：invalid_request_error" +
+            "\n服务商原文：Unsupported low reasoning\n请求 ID：req-legacy"
+        assertEquals("unsupported_value · HTTP 422\n\n模型不支持低思考（reasoning）" +
+            "\n\n服务商原文：Unsupported low reasoning\n服务商类型：invalid_request_error\n请求 ID：req-legacy",
+            reconnectErrorDetailsForDisplay(stored))
+    }
+
 }

@@ -74,6 +74,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
     private val calls = AtomicInteger()
     private lateinit var model: ModelPort
     private var beforeFactory: () -> Unit = {}
+    private var answer: ((ModelEvent) -> Unit) -> Unit = { sink -> sink(ModelEvent.TextFinal("answer", "done")) }
     private val histories = java.util.concurrent.CopyOnWriteArrayList<List<Message>>()
 
     override fun setUp() {
@@ -101,7 +102,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
                 histories.add(history); calls.incrementAndGet()
                 return object : ModelSession {
                     override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
-                        sink(ModelEvent.TextFinal("answer", "done"))
+                        answer(sink)
                     }
                     override fun cancel() {}
                 }
@@ -1046,4 +1047,35 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             handlerField.set(controller, originalHandler)
         }
     }
+    fun testStreamingAllowsNextImageDraftWithoutSendingOrLosingIt() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        answer = { sink ->
+            sink(ModelEvent.TextDelta("answer", "正在输出"))
+            entered.countDown()
+            check(release.await(45, TimeUnit.SECONDS))
+            sink(ModelEvent.TextFinal("answer", "正在输出，完成"))
+        }
+        setImageCapability()
+        pick(1); waitImages(1)
+        mainThread { retainedControls(activity).onSend("") }
+        try {
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            awaitControl("first image receipt settled while model remains running") { !host().sending && controller.active != null }
+            pick(1); waitImages(1)
+            val next = host().session.attachments.state.value.ready.single().attachment
+            assertEquals(1, calls.get())
+            assertNotNull(controller.active)
+            mainThread { retainedControls(activity).onSend("") }
+            assertEquals(1, calls.get())
+            assertEquals(next, host().session.attachments.state.value.ready.single().attachment)
+            release.countDown()
+            awaitControl("original model completes without consuming next attachment") { controller.active == null }
+            assertEquals(1, calls.get())
+            assertEquals(next, host().session.attachments.state.value.ready.single().attachment)
+            assertDraft("")
+            assertEquals(2, controller.database.messages(controller.database.conversations().single().id).size)
+        } finally { release.countDown() }
+    }
+
 }

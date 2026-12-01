@@ -31,6 +31,8 @@ internal class ProviderRequestTrace(
     private var completed = false
     @Volatile private var locallyDisconnected = false
     var phase = ModelTransportPhase.PREPARING
+    var streamStage: ModelStreamStage? = null
+    var streamIssue: ModelStreamIssue? = null
 
     fun localDisconnectRequested() { locallyDisconnected = true }
     fun headersReceived() { headersSeen = true }
@@ -69,7 +71,9 @@ internal class ProviderRequestTrace(
         }
         return ModelTransportDiagnostic(phase, cause, kind, elapsed(started), streamStarted?.let(::elapsed),
             frames, lastFrame?.let(::elapsed), headersSeen, completed, eofSeen = eof, partialFrame = partialFrame,
-            localDisconnectRequested = locallyDisconnected, socketDetail = socketDetail(failure))
+            localDisconnectRequested = locallyDisconnected, socketDetail = socketDetail(failure),
+            streamStage = streamStage.takeIf { reason == ModelFailure.PROTOCOL },
+            streamIssue = streamIssue.takeIf { reason == ModelFailure.PROTOCOL })
     }
 
     private fun socketDetail(failure: Throwable): ModelSocketDetail {

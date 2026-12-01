@@ -31,7 +31,11 @@ class SettingsSwitchAccentContractTest(unittest.TestCase):
                          'uncheckedTrackColor = colors.surface',
                          'uncheckedBorderColor = colors.onSurfaceVariantSummary',
                          'enabled = enabled && !busy', 'enabled = enabled,',
-                         'onCheckedChange = null', 'accessory?.invoke()'):
+                         'if (onRowClick == null) Modifier.toggleable(',
+                         'else Modifier.clickable(enabled = enabled && !busy, role = Role.Button, onClick = onRowClick)',
+                         'onCheckedChange = if (onRowClick != null && !busy) onCheckedChange else null',
+                         'modifier = if (onRowClick != null) Modifier.testTag("$tag:toggle") else Modifier',
+                         'accessory?.invoke()')):
             self.assertIn(retained, row)
         self.assertNotIn('disabledChecked', row)
 

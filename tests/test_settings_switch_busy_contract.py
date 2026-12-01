@@ -16,7 +16,8 @@ class SettingsSwitchBusyContractTest(unittest.TestCase):
         self.assertIn('enabled = enabled && !busy', row)
         switch = row.split('        Switch(', 1)[1]
         self.assertIn('enabled = enabled,', switch)
-        self.assertIn('onCheckedChange = null', switch)
+        self.assertIn('onCheckedChange = if (onRowClick != null && !busy) onCheckedChange else null', switch)
+        self.assertIn('enabled = enabled && !busy, role = Role.Button, onClick = onRowClick', row)
         self.assertNotIn('enabled = true', row)
         self.assertNotIn('disabledChecked', row)
 

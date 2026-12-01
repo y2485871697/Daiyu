@@ -223,16 +223,29 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         } finally { nextRelease.countDown() }
         ui.waitUntil(10_000) { !host().sending && calls.get() == 1 && controller.active == null }
         val previousAutoAdvance = ui.mainClock.autoAdvance
+        var terminalState = "not sampled"
         try {
             ui.mainClock.autoAdvance = false
+            val wallStartedAt = android.os.SystemClock.uptimeMillis()
+            val clockStartedAt = ui.mainClock.currentTime
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
+                val clockLag = (android.os.SystemClock.uptimeMillis() - wallStartedAt) -
+                    (ui.mainClock.currentTime - clockStartedAt)
+                if (clockLag > 0) ui.mainClock.advanceTimeBy(clockLag)
                 awaitNativeWindowDraw(activity.window.decorView)
-                ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true).fetchSemanticsNodes().size == 1 &&
-                    ui.onAllNodesWithTag("chat-draft").fetchSemanticsNodes().size == 1
+                val copies = ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true).fetchSemanticsNodes().size
+                val editors = ui.onAllNodesWithTag("chat-draft").fetchSemanticsNodes().size
+                terminalState = "copies=$copies, editors=$editors, " +
+                    "wall=${android.os.SystemClock.uptimeMillis() - wallStartedAt}, " +
+                    "compose=${ui.mainClock.currentTime - clockStartedAt}"
+                copies == 1 && editors == 1
             }
             assertDraft("")
-        } finally { ui.mainClock.autoAdvance = previousAutoAdvance }
+        } finally {
+            ui.mainClock.autoAdvance = previousAutoAdvance
+            android.util.Log.i("ImageHostReadiness", terminalState)
+        }
     }
 
     fun testRealPickerOrderedImportUsesCatalogCapabilityAndHistoryRead() {

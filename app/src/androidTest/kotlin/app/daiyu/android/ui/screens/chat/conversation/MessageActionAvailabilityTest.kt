@@ -18,6 +18,7 @@ import app.daiyu.android.data.model.AppearanceThemeMode
 import app.daiyu.android.ui.app.AgentAppTheme
 
 class MessageActionAvailabilityTest : WiredActivityTestCase() {
+    override val requiresWindowDraw get() = name == "testStoppedToolOnlyReplyHasNoCopyOrSpeechAndCompletedTextWaitsForGeneration"
     private var enabled by mutableStateOf(false)
     private var theme by mutableStateOf(AppearanceThemeMode.LIGHT)
     private val clicked = mutableListOf<String>()
@@ -184,13 +185,23 @@ class MessageActionAvailabilityTest : WiredActivityTestCase() {
     fun testStoppedToolOnlyReplyHasNoCopyOrSpeechAndCompletedTextWaitsForGeneration() {
         var reply by mutableStateOf(ChatTurnUi.Assistant("tool-only", status = RunStatus.STOPPED,
             content = listOf(MessageContentUi.Tool(WorkStepUi("tool", "工具", "仅工具结果", WorkStepState.OK)))))
+        val settled = java.util.concurrent.atomic.AtomicBoolean()
         mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-            AssistantTurn(reply, actions())
+            AssistantTurn(reply, actions(), onRevealSettled = settled::set)
         } } }
         for (label in listOf("复制回答", "朗读")) ui.onNodeWithContentDescription(label).assertDoesNotExist()
         mainThread { reply = ChatTurnUi.Assistant("text", status = RunStatus.RUNNING, finalText = "完整回答") }
         for (label in listOf("复制回答", "朗读", "重新生成")) ui.onNodeWithContentDescription(label).assertDoesNotExist()
-        mainThread { reply = reply.copy(status = RunStatus.COMPLETED); enabled = true }
+        val wasAdvancing = ui.mainClock.autoAdvance
+        try {
+            ui.mainClock.autoAdvance = false
+            instrumentation.runOnMainSync { reply = reply.copy(status = RunStatus.COMPLETED); enabled = true }
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                awaitNativeWindowDraw(activity.window.decorView)
+                settled.get() && ui.onAllNodesWithContentDescription("复制回答").fetchSemanticsNodes().size == 1
+            }
+        } finally { ui.mainClock.autoAdvance = wasAdvancing }
         ui.onNodeWithContentDescription("复制回答").assertIsEnabled().performClick()
         ui.onNodeWithContentDescription("朗读").assertIsEnabled().performClick()
         assertEquals(listOf("copy", "speak"), clicked)

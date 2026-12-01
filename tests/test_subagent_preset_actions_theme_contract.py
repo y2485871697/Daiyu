@@ -41,6 +41,27 @@ class SubAgentPresetActionsThemeContractTest(unittest.TestCase):
         self.assertIn('正在读取子代理组配置…', source)
         self.assertIn('editor.retry()', source)
 
+    def test_group_card_pixels_follow_verified_system_education_dismissal(self):
+        source = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/SubAgentPresetActionsSheetTest.kt").read_text()
+        body = source.split("fun testGroupCardIconUsesTheSamePrimaryAsDoneAndKeepsItsClick()", 1)[1]
+        order = ['SubAgentPresetCard(SubAgentPreset("card-fixture"',
+                 'Box(Modifier.matchParentSize().safeDrawingPadding())',
+                 'Box(Modifier.align(Alignment.BottomStart).size(32.dp).testTag("group-card-education-blank").pointerInput(Unit)',
+                 'while (true) awaitPointerEvent().changes.forEach { it.consume() }',
+                 'ui.waitForIdle()',
+                 'if (android.os.Build.VERSION.SDK_INT >= 36)',
+                 'dismissDesktopEducationTooltip(instrumentation, ui, ui.onNodeWithTag("group-card-education-blank"))',
+                 'captureScreenNode(icon)',
+                 'assertTrue("Group card uses the same primary as Done", hasPrimaryPixel)',
+                 'performClick()', 'assertEquals(1, clicks)']
+        cursor = 0
+        for token in order:
+            cursor = body.index(token, cursor) + len(token)
+        self.assertEqual(1, body.count("dismissDesktopEducationTooltip("))
+        self.assertIn("< .01f", body)
+        for forbidden in ("Thread.sleep", "KEYCODE_BACK", "catch (", "executeShellCommand"):
+            self.assertNotIn(forbidden, body)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,8 +24,10 @@ internal class SupplementQueueStore(private val preferences: SharedPreferences) 
             repeat(rows.length()) { index ->
                 val row = rows.getJSONObject(index)
                 val message = ArchiveCodec.decodeCheckpointArray(row.getJSONArray("message")).single()
+                val savedState = State.valueOf(row.optString("state", State.QUEUED.name))
                 val entry = Entry(MessageId(row.getString("assistant")), message,
-                    MessageVideoInputCodec.decode(message, row.getString("videos")), State.INTERRUPTED)
+                    MessageVideoInputCodec.decode(message, row.getString("videos")),
+                    if (savedState == State.UNCONFIRMED) savedState else State.INTERRUPTED)
                 require(entries.put(message.id, entry) == null)
             }
         }
@@ -73,7 +75,7 @@ internal class SupplementQueueStore(private val preferences: SharedPreferences) 
     private fun save(values: Collection<Entry>) {
         val rows = JSONArray()
         values.forEach { entry -> rows.put(JSONObject()
-            .put("assistant", entry.assistantId.value)
+            .put("assistant", entry.assistantId.value).put("state", entry.state.name)
             .put("message", ArchiveCodec.checkpointArray(listOf(entry.message)))
             .put("videos", MessageVideoInputCodec.encode(entry.message, entry.videos))) }
         val encoded = rows.toString()

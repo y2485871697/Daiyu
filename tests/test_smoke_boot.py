@@ -680,6 +680,7 @@ case "$*" in *reconnect) exit 17 ;; *) exit 124 ;; esac
         (self.root / 'smoke/boot-id-polls').unlink(missing_ok=True)
         (self.root / 'smoke/fixture-ime-selected').unlink(missing_ok=True)
         (self.root / 'smoke/rcs-disabled').unlink(missing_ok=True)
+        (self.root / 'smoke/video-disabled').unlink(missing_ok=True)
         (self.root / 'smoke/ime-enabled-corrupted').unlink(missing_ok=True)
         fake_ui = self.root / 'fake-ui.xml'
         fake_ui.write_text('<broken' if case == 'malformed-ui' else
@@ -746,6 +747,23 @@ case "$*" in
   [ -f smoke/rcs-disabled ] || exit 8
   [ "$CASE" != rcs-state-fail ] || exit 0
   printf 'package:com.google.android.apps.messaging\n' ;;
+ 'shell cmd package list packages -s -f com.google.android.videos')
+  [ "$CASE" != video-query-fail ] || exit 7
+  case "$CASE" in video-absent|video-absent-post-crash) exit 0 ;; esac
+  case "$CASE" in
+   video-wrong-package) printf 'package:/system/app/Videos/Videos.apk=other.videos\n' ;;
+   video-wrong-path) printf 'package:/data/app/Videos/base.apk=com.google.android.videos\n' ;;
+   video-duplicate) printf 'package:/system/app/Videos/Videos.apk=com.google.android.videos\npackage:/system/app/Videos/Videos.apk=com.google.android.videos\n' ;;
+   *) printf 'package:/system/app/Videos/Videos.apk=com.google.android.videos\n' ;;
+  esac ;;
+ 'shell service call package 91 s16 com.google.android.videos i32 3 i32 0 i32 0 s16 shell:2000')
+  [ "$CASE" != video-disable-fail ] || exit 7
+  touch smoke/video-disabled
+  printf "Result: Parcel(00000000    '....')\n" ;;
+ 'shell cmd package list packages -d --user 0 com.google.android.videos')
+  [ -f smoke/video-disabled ] || exit 8
+  [ "$CASE" != video-state-fail ] || exit 0
+  printf 'package:com.google.android.videos\n' ;;
  'shell cmd package list packages -f jp.co.omronsoft.openwnn')
   [ "$CASE" != fixture-package-missing ] || exit 0
   printf 'package:/system/app/OpenWnn/OpenWnn.apk=jp.co.omronsoft.openwnn\n' ;;
@@ -860,6 +878,10 @@ case "$*" in
    pre-crash) printf 'FATAL EXCEPTION\n' ;;
    rcs-disable-crash) [ ! -f smoke/rcs-disabled ] || [ -f smoke/rebooted ] || printf 'FATAL EXCEPTION: after disable before reboot\n' ;;
    rcs-reboot-crash) [ ! -f smoke/rebooted ] || [ -f smoke/rcs-disabled ] || printf 'FATAL EXCEPTION: AsyncTask #2\nProcess: com.google.android.apps.messaging:rcs\n' ;;
+   video-absent-post-crash) [ ! -f smoke/rebooted ] || printf 'FATAL EXCEPTION: unrelated post reboot crash\n' ;;
+   video-first-boot-crash) [ -f smoke/rebooted ] || printf 'FATAL EXCEPTION: main\nProcess: com.google.android.videos\n' ;;
+   video-disable-crash) [ ! -f smoke/video-disabled ] || [ -f smoke/rebooted ] || printf 'FATAL EXCEPTION: after videos disable before reboot\n' ;;
+   video-reboot-crash) [ ! -f smoke/rebooted ] || [ -f smoke/video-disabled ] || printf 'FATAL EXCEPTION: main\nProcess: com.google.android.videos\njava.util.concurrent.RejectedExecutionException\n' ;;
    reboot-crash) [ ! -f smoke/rebooted ] || printf 'Fatal signal 6 (SIGABRT)\n' ;;
 
    pre-native-crash) printf 'Fatal signal 6 (SIGABRT)\n' ;;
@@ -974,6 +996,69 @@ exit 0
                 self.assertEqual(result.returncode, 0, result.stderr.decode())
                 calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
                 self.assertNotIn(disable, calls)
+
+    def test_api26_isolates_exact_preinstalled_videos_before_single_reboot(self):
+        result = self.smoke(case='video-reboot-crash')
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+        query = 'shell cmd package list packages -s -f com.google.android.videos'
+        disable = 'shell service call package 91 s16 com.google.android.videos i32 3 i32 0 i32 0 s16 shell:2000'
+        self.assertLess(calls.index('shell getprop ro.kernel.qemu'), calls.index(query))
+        self.assertLess(calls.index('logcat -d -b all'), calls.index(query))
+        self.assertLess(calls.index(query), calls.index(disable))
+        self.assertLess(calls.index(disable), calls.index('reboot'))
+        self.assertEqual(calls.count(disable), 1)
+        self.assertEqual(calls.count('reboot'), 1)
+        self.assertEqual((self.root / 'smoke/video-fixture-disabled.txt').read_text(),
+                         'package:com.google.android.videos\n')
+        self.assertFalse(any('logcat -c' in call or 'force-stop' in call for call in calls))
+        for api, case in ((37, 'ok'), (26, 'video-absent')):
+            with self.subTest(api=api, case=case):
+                result = self.smoke(api=api, case=case)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+                self.assertNotIn(disable, calls)
+                if api == 37:
+                    self.assertNotIn(query, calls)
+
+    def test_videos_identity_command_and_readback_failures_stop_before_reboot(self):
+        for case in ('video-query-fail', 'video-wrong-package', 'video-wrong-path',
+                     'video-duplicate', 'video-disable-fail', 'video-state-fail'):
+            with self.subTest(case=case):
+                result = self.smoke(case=case)
+                self.assertNotEqual(result.returncode, 0)
+                calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+                self.assertNotIn('reboot', calls)
+                self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
+                if case in ('video-query-fail', 'video-wrong-package', 'video-wrong-path', 'video-duplicate'):
+                    self.assertNotIn('shell service call package 91 s16 com.google.android.videos i32 3 i32 0 i32 0 s16 shell:2000', calls)
+
+    def test_videos_first_boot_and_disable_interval_crashes_remain_fatal(self):
+        for case in ('video-first-boot-crash', 'video-disable-crash'):
+            with self.subTest(case=case):
+                result = self.smoke(case=case)
+                self.assertNotEqual(result.returncode, 0)
+                calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+                self.assertNotIn('reboot', calls)
+                self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
+                log = 'logcat-before.txt' if case == 'video-first-boot-crash' else 'logcat-pre-reboot.txt'
+                self.assertIn('FATAL EXCEPTION', (self.root / 'smoke' / log).read_text())
+
+    def test_absent_videos_cannot_hide_post_reboot_crashes(self):
+        result = self.smoke(case='video-absent-post-crash')
+        self.assertNotEqual(result.returncode, 0)
+        calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+        self.assertIn('reboot', calls)
+        self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
+        self.assertIn('FATAL EXCEPTION', (self.root / 'smoke/logcat-before.txt').read_text())
+        self.assertNotIn('shell service call package 91 s16 com.google.android.videos i32 3 i32 0 i32 0 s16 shell:2000', calls)
+
+    def test_videos_receipts_are_removed_before_following_api37_run(self):
+        self.assertEqual(self.smoke().returncode, 0)
+        self.assertTrue((self.root / 'smoke/video-fixture-disabled.txt').exists())
+        self.assertEqual(self.smoke(api=37).returncode, 0)
+        for name in ('before', 'disable', 'disabled'):
+            self.assertFalse((self.root / f'smoke/video-fixture-{name}.txt').exists())
 
     def test_rcs_disable_interval_crash_is_retained_and_stops_before_reboot(self):
         result = self.smoke(case='rcs-disable-crash')
@@ -1096,7 +1181,8 @@ exit 0
                 self.assertTrue(any(call.startswith('shell cmd package list packages') for call in calls))
                 self.assertEqual([call for call in calls if call.startswith('shell pm ')], [])
                 self.assertEqual([call for call in calls if call.startswith('shell service call ')],
-                                 ['shell service call package 91 s16 com.google.android.apps.messaging i32 3 i32 0 i32 0 s16 shell:2000'] if api == 26 else [])
+                                 ['shell service call package 91 s16 com.google.android.apps.messaging i32 3 i32 0 i32 0 s16 shell:2000',
+                                  'shell service call package 91 s16 com.google.android.videos i32 3 i32 0 i32 0 s16 shell:2000'] if api == 26 else [])
                 self.assertFalse(any(call.startswith('shell cmd package path ') for call in calls))
                 self.assertTrue((self.root / 'smoke/instrumentation-args.txt').exists())
                 if api == 26:

@@ -418,6 +418,29 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                       'assertEquals(0, fixture.opens.get())'):
             self.assertIn(token, method)
 
+    def test_assistant_edit_waits_for_the_actions_sheet_before_one_real_touch(self):
+        source = (TESTS / 'AssistantNavigationActivityTest.kt').read_text()
+        helper = source.split('private fun edit()', 1)[1].split('private fun back(', 1)[0]
+        order = ('val action = node("assistant-action-edit")',
+                 'awaitDialogTouchReady(action)', 'action.performClick()',
+                 'awaitUniqueTag("assistant-editor")',
+                 'ui.onNodeWithContentDescription("关闭").assertDoesNotExist()',
+                 'ui.onNodeWithTag("assistant-action-edit").assertDoesNotExist()')
+        self.assertEqual([helper.index(token) for token in order],
+                         sorted(helper.index(token) for token in order))
+        self.assertEqual(1, helper.count('.performClick()'))
+        for forbidden in ('performSemanticsAction', 'Thread.sleep', 'catch (', 'repeat('):
+            self.assertNotIn(forbidden, helper)
+        method = source.split('fun testHeaderAndSystemBackReturnThroughActionsAndListWithoutSaving()', 1)[1].split('    fun ', 1)[0]
+        for oracle in ('for (fromSettings in listOf(true, false))',
+                       'for (system in listOf(false, true))',
+                       'ui.onNodeWithText("Unsaved name").assertDoesNotExist()',
+                       'assertEquals(profile, fixture.controller.assistantStore.read(profile.id))',
+                       'assertEquals(selected, fixture.controller.assistantStore.selectedId.value)',
+                       'assertEquals(before, fixture.database.exportBackup())',
+                       'assertEquals(0, fixture.opens.get())'):
+            self.assertIn(oracle, method)
+
     def test_empty_projection_cannot_replace_the_first_pending_body(self):
         text = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         self.assertIn('val hasDisplayBody = projection?.sources?.any { it.isNotBlank() } == true', text)

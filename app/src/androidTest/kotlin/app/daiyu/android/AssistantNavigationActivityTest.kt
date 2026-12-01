@@ -65,7 +65,9 @@ class AssistantNavigationActivityTest : WiredActivityTestCase() {
     }
 
     private fun edit() {
-        node("assistant-action-edit").performClick()
+        val action = node("assistant-action-edit")
+        awaitDialogTouchReady(action)
+        action.performClick()
         awaitUniqueTag("assistant-editor")
         ui.onNodeWithContentDescription("关闭").assertDoesNotExist()
         ui.onNodeWithTag("assistant-action-edit").assertDoesNotExist()

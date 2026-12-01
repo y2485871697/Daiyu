@@ -28,7 +28,7 @@ adb_stage() {
 APK=$(find delivery -maxdepth 1 -name '*.apk' -print -quit)
 test -n "$APK"
 mkdir -p smoke
-rm -f smoke/stages.txt smoke/readiness-command.txt smoke/platform-tests.txt smoke/instrumentation-result.json smoke/selection.json smoke/instrumentation-shards.json smoke/instrumentation-targets.txt smoke/shard-plan.json smoke/webview.txt smoke/webview-package.txt smoke/logcat-before.txt smoke/properties-before.txt smoke/hwui-renderer.txt smoke/logcat-first-boot.txt smoke/ime-default-restored.txt smoke/readiness.txt smoke/ime-enabled-before.txt smoke/ime-enabled-selected.txt smoke/ime-enabled-after.txt smoke/ime-fixture-{path,enable,set,selected,package,after}.txt smoke/rcs-fixture-{emulator,before,disable,disabled}.txt smoke/video-fixture-{before,disable,disabled}.txt smoke/logcat-pre-reboot.txt
+rm -f smoke/stages.txt smoke/readiness-command.txt smoke/platform-tests.txt smoke/instrumentation-result.json smoke/selection.json smoke/instrumentation-shards.json smoke/instrumentation-targets.txt smoke/shard-plan.json smoke/webview.txt smoke/webview-package.txt smoke/logcat-before.txt smoke/properties-before.txt smoke/hwui-renderer.txt smoke/logcat-first-boot.txt smoke/ime-default-restored.txt smoke/readiness.txt smoke/ime-enabled-before.txt smoke/ime-enabled-selected.txt smoke/ime-enabled-after.txt smoke/ime-fixture-{path,enable,set,selected,package,after}.txt smoke/rcs-fixture-{emulator,before,disable,disabled}.txt smoke/video-fixture-{before,disable,disabled}.txt smoke/gmail-fixture-{before,disable,disabled}.txt smoke/logcat-pre-reboot.txt
 rm -rf smoke/settings-ui smoke/visual-diagnostics smoke/instrumentation-progress
 # Explicitly name every source test class: legacy default discovery scans all dependency DEX.
 target_spec=$(python3 - <<'PYCOUNT'
@@ -765,6 +765,14 @@ if test "$api" = 26; then
     adb_stage video-fixture-disable 15 shell service call package 91 s16 com.google.android.videos i32 3 i32 0 i32 0 s16 shell:2000 > smoke/video-fixture-disable.txt
     adb_stage video-fixture-disabled 15 shell cmd package list packages -d --user 0 com.google.android.videos | tr -d '\r' > smoke/video-fixture-disabled.txt
     test "$(cat smoke/video-fixture-disabled.txt)" = 'package:com.google.android.videos'
+  fi
+  adb_stage gmail-fixture-state 15 shell cmd package list packages -s -f com.google.android.gm | tr -d '\r' > smoke/gmail-fixture-before.txt
+  if test -s smoke/gmail-fixture-before.txt; then
+    grep -Fx 'package:/system/app/PrebuiltGmail/PrebuiltGmail.apk=com.google.android.gm' smoke/gmail-fixture-before.txt
+    test "$(wc -l < smoke/gmail-fixture-before.txt)" -eq 1
+    adb_stage gmail-fixture-disable 15 shell service call package 91 s16 com.google.android.gm i32 3 i32 0 i32 0 s16 shell:2000 > smoke/gmail-fixture-disable.txt
+    adb_stage gmail-fixture-disabled 15 shell cmd package list packages -d --user 0 com.google.android.gm | tr -d '\r' > smoke/gmail-fixture-disabled.txt
+    test "$(cat smoke/gmail-fixture-disabled.txt)" = 'package:com.google.android.gm'
   fi
   previous_boot_id=$(adb_stage boot-id 15 shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')
   [[ "$previous_boot_id" =~ ^[0-9a-fA-F-]{36}$ ]]

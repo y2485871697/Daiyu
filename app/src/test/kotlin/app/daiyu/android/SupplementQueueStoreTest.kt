@@ -46,7 +46,8 @@ class SupplementQueueStoreTest {
         assertEquals("other", SupplementQueueStore(preferences).list().single().message.id.value)
     }
     @Test fun queueStateDoesNotMutateContentAndRemovalDoesNotAffectOtherOwners() {
-        val store = SupplementQueueStore(preferences())
+        val preferences = preferences()
+        val store = SupplementQueueStore(preferences)
         val a = entry("a"); val b = entry("b")
         store.add(a); store.add(b)
         store.state(a.message.id, SupplementQueueStore.State.UNCONFIRMED)

@@ -4,6 +4,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
@@ -83,7 +84,7 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
             lineContrast = distance(conversationColors().line.compositeOver(background), background)
             success = conversationColors().success
             error = conversationColors().error
-            Column(Modifier.safeDrawingPadding()) {
+            Column(Modifier.safeDrawingPadding().then(if (incoming != null) Modifier.fillMaxHeight() else Modifier)) {
                 Box(Modifier.width(300.dp).background(background).testTag("motion-raster")) {
                     CompositionLocalProvider(LocalWorkflowNodeMotions provides motions, LocalWorkflowNodeMotionEnabled provides motionEnabled,
                         LocalWorkflowVisualScope provides visualScope) {
@@ -101,11 +102,14 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
                     }
                 }
                 Box(Modifier.width(1.dp).height(1.dp).testTag("motion-following"))
-                if (incoming != null) Box(Modifier.width(32.dp).height(32.dp).testTag("workflow-education-blank").pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) awaitPointerEvent().changes.forEach { it.consume() }
-                    }
-                })
+                if (incoming != null) {
+                    Box(Modifier.weight(1f))
+                    Box(Modifier.width(32.dp).height(32.dp).testTag("workflow-education-blank").pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                        }
+                    })
+                }
             }
         } } }
         ui.waitForIdle()

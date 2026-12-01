@@ -89,9 +89,12 @@ class WorkTimelineConnectorContractTest(unittest.TestCase):
     def test_motion_regression_dismisses_verified_system_education_in_each_held_fixture(self):
         source = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/WorkflowNodeMotionTest.kt').read_text()
         show = source.split('private fun show(', 1)[1].split('private fun change(', 1)[0]
-        order = ('testTag("motion-raster")',
+        order = ('Column(Modifier.safeDrawingPadding().then(if (incoming != null) Modifier.fillMaxHeight() else Modifier))',
+                 'testTag("motion-raster")',
                  'testTag("motion-following")',
-                 'if (incoming != null) Box(',
+                 'if (incoming != null) {',
+                 'Box(Modifier.weight(1f))',
+                 'Box(Modifier.width(32.dp).height(32.dp)',
                  'testTag("workflow-education-blank").pointerInput(Unit)',
                  'while (true) awaitPointerEvent().changes.forEach { it.consume() }',
                  'ui.waitForIdle()',
@@ -99,6 +102,7 @@ class WorkTimelineConnectorContractTest(unittest.TestCase):
                  'dismissDesktopEducationTooltip(instrumentation, ui, ui.onNodeWithTag("workflow-education-blank"))')
         positions = [show.index(token) for token in order]
         self.assertEqual(sorted(positions), positions)
+        self.assertEqual(1, show.count('Box(Modifier.weight(1f))'))
         self.assertEqual(1, show.count('dismissDesktopEducationTooltip('))
         self.assertNotIn('desktopEducationDismissed', source)
         held = source.split('private fun heldPixels(', 1)[1].split('private fun distance(', 1)[0]

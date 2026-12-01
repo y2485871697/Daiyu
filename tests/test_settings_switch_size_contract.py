@@ -61,7 +61,9 @@ class SettingsSwitchSizeContractTest(unittest.TestCase):
 
     def test_row_busy_guard_and_independent_row_actions_are_preserved(self):
         row = (SETTINGS / 'SettingsUiComponents.kt').read_text().split('internal fun SettingsSwitchRow(', 1)[1].split('internal fun SettingsRadioRow(', 1)[0]
-        for text in ('enabled = enabled && !busy', 'enabled = enabled,', 'onCheckedChange = null', 'accessory?.invoke()'):
+        for text in ('enabled = enabled && !busy', 'enabled = enabled,',
+                     'onCheckedChange = if (onRowClick != null && !busy) onCheckedChange else null',
+                     'accessory?.invoke()'):
             self.assertIn(text, row)
         haptics = (SETTINGS / 'HapticsSettingsScreen.kt').read_text()
         self.assertIn('if (canAct()) intensityDialog = true', haptics)

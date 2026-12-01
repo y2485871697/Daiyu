@@ -22,11 +22,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.WiredActivityTestCase
+import app.daiyu.android.dismissDesktopEducationTooltip
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.domain.*
 import androidx.compose.ui.graphics.compositeOver
@@ -99,9 +101,17 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
                     }
                 }
                 Box(Modifier.width(1.dp).height(1.dp).testTag("motion-following"))
+                if (incoming != null) Box(Modifier.width(32.dp).height(32.dp).testTag("workflow-education-blank").pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                })
             }
         } } }
         ui.waitForIdle()
+        if (incoming != null && android.os.Build.VERSION.SDK_INT >= 36) {
+            dismissDesktopEducationTooltip(instrumentation, ui, ui.onNodeWithTag("workflow-education-blank"))
+        }
     }
 
     private fun change(value: List<WorkStepUi>) {

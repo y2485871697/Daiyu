@@ -57,7 +57,7 @@ class StopDisclosureContractTest(unittest.TestCase):
     def test_stopped_divider_never_installs_a_click_action_or_error_sheet(self):
         divider = (CHAT / 'ChatTimelineDivider.kt').read_text()
         self.assertIn('is ChatTimelineEntry.Stopped -> "已停止"', divider)
-        self.assertIn('if (entry is ChatTimelineEntry.Stopped) Modifier else Modifier.clickable', divider)
+        self.assertIn('if (!hasDetails) Modifier else Modifier.clickable', divider)
         self.assertIn('entry !is ChatTimelineEntry.ContextLimit && entry !is ChatTimelineEntry.Stopped', divider)
         self.assertIn('if (showDetails && hasDetails)', divider)
         self.assertIn('"stopped" -> "已停止重连"', divider)

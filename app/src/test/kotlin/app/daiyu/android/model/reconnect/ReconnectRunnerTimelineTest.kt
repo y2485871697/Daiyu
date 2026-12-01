@@ -153,7 +153,7 @@ class ReconnectRunnerTimelineTest {
             Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING), emptyList())
         assertEquals(RunStatus.COMPLETED, result.status)
         assertEquals(2, nexts); assertEquals(1, resumes); assertEquals(1, executions)
-        assertEquals("saved-result", result.blocks.filterIsInstance<MessageBlock.Tool>().single { it.output != null }.output)
+        assertEquals("saved-result", result.blocks.filterIsInstance<MessageBlock.Tool>().single { it.result != null }.result)
         assertTrue(result.blocks.none { it is MessageBlock.Tool && it.invocation.id.value == "unconfirmed" })
         assertEquals(1, events.map { it.reconnectId }.distinct().size)
         assertTrue(events.all { it.reason == ModelFailure.PROTOCOL })

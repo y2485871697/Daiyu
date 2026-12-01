@@ -342,7 +342,7 @@ class ControllerReconnectIntegrationTest : InstrumentationTestCase() {
             val initial = line()
             assertEquals("running", initial.status)
             assertNotNull(initial.position)
-            assertTrue(initial.reason.startsWith("服务端错误 · HTTP 503"))
+            assertEquals("SERVER · HTTP 503\n\n模型服务端发生错误，请检查服务状态。", initial.reason)
             repeat(2) { index ->
                 controlMain { assertTrue(f.controller.pause(owner)) }
                 val paused = line()

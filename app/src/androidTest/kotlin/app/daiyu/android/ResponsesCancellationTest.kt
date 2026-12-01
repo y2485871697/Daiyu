@@ -258,11 +258,12 @@ class ResponsesCancellationTest:InstrumentationTestCase() {
             assertEquals(1,opened.get());assertTrue(connection.disconnected.get())
         } finally {runner.stop();connection.released.countDown();worker.join()}
     }
-    private fun assertFailure(result: Message, kind: ModelFailure, summary: String = kind.userMessage) {
+    private fun assertFailure(result: Message, kind: ModelFailure, diagnostic: ModelRequestDiagnostic? = null) {
         assertEquals(RunStatus.FAILED, result.status)
         val error = requireNotNull(result.error)
-        assertEquals(summary, error.substringBefore("\n\n"))
-        assertTrue("Expected the exact local error code for $kind", error.lineSequence().any { it == "本地错误码：${kind.name}" })
+        assertEquals(ModelRequestException(kind, diagnostic).detailedMessage, error)
+        assertEquals(kind.name + (diagnostic?.httpStatus?.let { " · HTTP $it" } ?: ""), error.substringBefore("\n\n"))
+        assertFalse(error.contains("本地错误码："))
     }
 
     fun testRunnerFailuresKeepTextButDoNotExecutePreviouslyReadyTool() {
@@ -286,7 +287,10 @@ class ResponsesCancellationTest:InstrumentationTestCase() {
             val opened=AtomicInteger();var executions=0
             val result=ChatRunner(model(connection,opened),object:ConversationStore {override fun save(message:Message) {}},
                 BatteryTool {executions++;"{}"},{}).run(initial(),listOf(input))
-            assertFailure(result, failure)
+            val diagnostic = if (failure == ModelFailure.REQUEST) ModelRequestDiagnostic(
+                providerDetail = ModelProviderDetail.sanitized(message = "$sensitiveBody ${settings.apiKey}",
+                    secrets = listOf(sensitiveBody, settings.apiKey))) else null
+            assertFailure(result, failure, diagnostic)
             assertEquals("accepted",result.blocks.filterIsInstance<MessageBlock.Text>().single().text)
             assertTrue(result.protocolItems.isEmpty());assertEquals(0,executions)
             assertEquals(1,opened.get());assertTrue(connection.disconnected.get())
@@ -327,7 +331,7 @@ class ResponsesCancellationTest:InstrumentationTestCase() {
         val opened=AtomicInteger();var executions=0
         val result=ChatRunner(model(connection,opened),object:ConversationStore {override fun save(message:Message) {}},
             BatteryTool {executions++;"{}"},{}).run(initial(),emptyList())
-        assertFailure(result, ModelFailure.REDIRECT, ModelFailure.REDIRECT.userMessage + "（HTTP 302）")
+        assertFailure(result, ModelFailure.REDIRECT, ModelRequestDiagnostic(302))
         assertEquals(1,opened.get());assertEquals(0,executions)
         assertFalse(connection.instanceFollowRedirects);assertTrue(connection.disconnected.get())
         assertTrue(result.blocks.isEmpty());assertTrue(result.protocolItems.isEmpty())

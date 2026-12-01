@@ -31,7 +31,7 @@ class ProviderDetailedFailureTest {
             assertEquals(status, error.diagnostic!!.httpStatus)
             assertEquals("vendor_901", error.diagnostic!!.providerDetail!!.code)
             assertEquals("req-456", error.diagnostic!!.providerDetail!!.requestId)
-            assertTrue(error.detailedMessage.contains("余额"))
+            assertTrue("HTTP $status: ${error.detailedMessage}", error.detailedMessage.contains("余额"))
             assertFalse(error.detailedMessage.contains("ZyX654321")); assertFalse(error.detailedMessage.contains("bare-key-123"))
         }
     }

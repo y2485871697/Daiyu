@@ -145,8 +145,9 @@ class ResponsesTest:InstrumentationTestCase() {
         assertEquals(RunStatus.FAILED, result.status)
         val report = checkNotNull(result.error)
         val expected = ModelRequestException(reason, httpStatus?.let { ModelRequestDiagnostic(it) })
-        assertEquals(expected.userMessage, report.substringBefore("\n\n"))
-        assertEquals(listOf("本地错误码：${reason.name}"), report.lines().filter { it.startsWith("本地错误码：") })
+        assertEquals(expected.detailedMessage, report)
+        assertEquals(reason.name + (httpStatus?.let { " · HTTP $it" } ?: ""), report.substringBefore("\n\n"))
+        assertFalse(report.contains("本地错误码："))
         assertFalse(report.contains("synthetic-secret"))
         assertFalse(report.contains(settings.apiKey))
     }

@@ -287,7 +287,7 @@ class ResponsesWebSearchTest {
         assertFalse(gatewayConnection.instanceFollowRedirects)
         assertTrue(gatewayConnection.closed)
     }
-    @Test fun deepseekFlashUsesItsServerNativeToolWithoutChangingGptOrTheModelsSwitch() {
+    @Test fun allModelNamesUseTheSelectedResponsesSearchToolWithoutChangingTheSwitch() {
         for (model in listOf("deepseek-flash", "deepseek-v4-flash", "deepseek-v4.1-flash", "gpt-6-astra", "gpt-6.1-sol", "deepseek-v4-pro")) {
             for (enabled in listOf(false, true)) {
                 val request = ResponsesRequest.body(model, JSONArray(), emptyList(), enabled)
@@ -296,8 +296,7 @@ class ResponsesWebSearchTest {
                 if (enabled) {
                     val tools = request.getJSONArray("tools")
                     assertEquals(1, tools.length())
-                    assertEquals(if (model.endsWith("flash")) "deepseek_web_search" else "web_search",
-                        tools.getJSONObject(0).getString("type"))
+                    assertEquals("web_search", tools.getJSONObject(0).getString("type"))
                 }
             }
         }

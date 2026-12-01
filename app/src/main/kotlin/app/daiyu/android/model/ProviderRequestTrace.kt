@@ -33,6 +33,7 @@ internal class ProviderRequestTrace(
     var phase = ModelTransportPhase.PREPARING
     var streamStage: ModelStreamStage? = null
     var streamIssue: ModelStreamIssue? = null
+    var promptCache: PromptCacheRequestTrace? = null
 
     fun localDisconnectRequested() { locallyDisconnected = true }
     fun headersReceived() { headersSeen = true }

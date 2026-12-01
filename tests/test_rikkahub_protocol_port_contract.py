@@ -89,6 +89,9 @@ class RikkaHubProtocolPortContractTest(unittest.TestCase):
         self.assertIn('ChatCompletionsStreamDecoder.kt', notice)
         self.assertIn('Interactions', notice)
         self.assertIn('Vertex', notice)
+        self.assertIn('17739023ec1b0785cce58256d09ac0ede3301da8', notice)
+        self.assertIn('supportsBuiltInSearch', notice)
+        self.assertIn('倒数第二条非tool_result', notice)
 
 if __name__ == '__main__':
     unittest.main()

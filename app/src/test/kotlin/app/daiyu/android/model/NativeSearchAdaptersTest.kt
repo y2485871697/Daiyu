@@ -25,37 +25,6 @@ class NativeSearchAdaptersTest {
         try { block(); fail("Expected rejection") } catch (_: IllegalArgumentException) { }
     }
 
-    @Test fun responsesKeepsLocalFunctionsAndAddsBothGrokSearchTools() {
-        assertEquals(listOf("function", "web_search", "x_search"), types(body(ProviderProtocol.RESPONSES,
-            "https://api.x.ai/v1", tools = listOf(lookup))))
-        assertEquals(listOf("function"), types(body(ProviderProtocol.RESPONSES, "https://api.x.ai/v1",
-            enabled = false, tools = listOf(lookup))))
-        assertEquals(listOf("web_search"), types(body(ProviderProtocol.RESPONSES, "https://api.x.ai.attacker.invalid/v1")))
-    }
-
-    @Test fun chatAdaptersNeverSendOpenAiOptionsToUnrelatedProviders() {
-        val qwen = body(ProviderProtocol.CHAT_COMPLETIONS, "https://dashscope.aliyuncs.com/compatible-mode/v1")
-        assertTrue(qwen.getBoolean("enable_search")); assertFalse(qwen.has("web_search_options"))
-        assertEquals(NativeSearchPolicy.Family.QWEN, NativeSearchPolicy.family("https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"))
-        val glm = body(ProviderProtocol.CHAT_COMPLETIONS, "https://open.bigmodel.cn/api/paas/v4")
-        assertTrue(glm.getJSONArray("tools").getJSONObject(0).getJSONObject("web_search").getBoolean("search_result"))
-        assertFalse(glm.has("web_search_options"))
-        assertFalse(body(ProviderProtocol.CHAT_COMPLETIONS, "https://api.perplexity.ai").has("web_search_options"))
-        rejected { body(ProviderProtocol.CHAT_COMPLETIONS, "https://api.x.ai/v1") }
-        rejected { body(ProviderProtocol.CHAT_COMPLETIONS, "https://api.minimax.io/v1") }
-        rejected { body(ProviderProtocol.CHAT_COMPLETIONS, "https://ark.cn-beijing.volces.com/api/v3", tools = listOf(lookup)) }
-    }
-
-    @Test fun deepSeekWireSelectionIsProtocolSpecificAndNotAppliedToArkHosting() {
-        for (protocol in listOf(ProviderProtocol.RESPONSES, ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.MESSAGES)) {
-            val result = body(protocol, "https://api.deepseek.com", "deepseek-flash")
-            assertEquals(listOf("deepseek_web_search"), types(result))
-            assertFalse(result.has("web_search_options"))
-        }
-        assertEquals(listOf("web_search"), types(body(ProviderProtocol.RESPONSES,
-            "https://ark.cn-beijing.volces.com/api/v3", "deepseek-flash")))
-    }
-
     @Test fun messagesSearchIsVersionedAndLeavesClientFunctionsIntact() {
         val result = MessagesRequest.body("claude-fixture", JSONArray(), listOf(lookup), 8192, true,
             "https://api.anthropic.com/v1")
@@ -65,18 +34,6 @@ class NativeSearchAdaptersTest {
         assertEquals("web_search", search.getString("name"))
         assertEquals(listOf("web_search_20250305"), types(body(ProviderProtocol.MESSAGES, "https://api.minimax.io/anthropic/v1")))
         rejected { body(ProviderProtocol.MESSAGES, "https://api.anthropic.com/v1", tools = listOf(lookup.copy(name = "web_search"))) }
-    }
-
-    @Test fun geminiUsesRestSpellingAndCannotSilentlyDiscardFunctions() {
-        val settings = ModelSettings("https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash", "synthetic", false,
-            protocol = ProviderProtocol.GEMINI, requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))
-        val request = NativeCompletionRequest.body(settings, JSONArray(), emptyList(), null)
-        assertTrue(request.getJSONArray("tools").getJSONObject(0).has("googleSearch"))
-        val mixed = NativeCompletionRequest.body(settings, JSONArray(), listOf(lookup), null)
-        assertTrue(mixed.getJSONArray("tools").getJSONObject(0).has("functionDeclarations"))
-        assertFalse(mixed.toString().contains("googleSearch"))
-        val disabled = NativeCompletionRequest.body(settings.copy(requestOptions = ProviderRequestOptions()), JSONArray(), listOf(lookup), null)
-        assertTrue(disabled.getJSONArray("tools").getJSONObject(0).has("functionDeclarations"))
     }
 
     @Test fun sonarAndGlmSourcesAreAcceptedInMetadataOnlyTailButNeverExecuteTools() {
@@ -127,34 +84,6 @@ class NativeSearchAdaptersTest {
         } catch (failure: ModelRequestException) { assertEquals(ModelFailure.PROTOCOL, failure.failure) }
         assertTrue(events.none { it is ModelEvent.TextFinal || it is ModelEvent.ToolReady })
     }
-    @Test fun additionalOfficialChatFamiliesUseTheirOwnFlagsAndKeepClientFunctions() {
-        val hunyuan = body(ProviderProtocol.CHAT_COMPLETIONS, "https://api.hunyuan.cloud.tencent.com/v1", tools = listOf(lookup))
-        assertTrue(hunyuan.getBoolean("enable_enhancement"))
-        assertTrue(hunyuan.getBoolean("search_info")); assertTrue(hunyuan.getBoolean("citation"))
-        assertFalse(hunyuan.has("web_search_options")); assertEquals(listOf("function"), types(hunyuan))
-        val baidu = body(ProviderProtocol.CHAT_COMPLETIONS, "https://qianfan.baidubce.com/v2", tools = listOf(lookup))
-        val options = baidu.getJSONObject("web_search")
-        for (key in listOf("enable", "enable_trace", "enable_status", "enable_citation")) assertTrue(options.getBoolean(key))
-        assertFalse(baidu.has("web_search_options")); assertEquals(listOf("function"), types(baidu))
-        val step = body(ProviderProtocol.CHAT_COMPLETIONS, "https://api.stepfun.com/v1", "step-3.7-flash", tools = listOf(lookup))
-        assertEquals(listOf("function", "web_search"), types(step))
-        assertFalse(step.has("web_search_options"))
-        rejected { body(ProviderProtocol.CHAT_COMPLETIONS, "https://api.stepfun.com/v1", "step-5-preview") }
-        for (endpoint in listOf("https://api.stepfun.com/v1", "https://qianfan.baidubce.com/v2", "https://api.hunyuan.cloud.tencent.com/v1"))
-            rejected { body(ProviderProtocol.RESPONSES, endpoint) }
-        for (key in listOf("enable_enhancement", "search_info", "citation", "web_search")) {
-            val custom = JSONObject().put(key, false).toString()
-            rejected { ProviderRequestOptions(customBody = custom, openAiWebSearchEnabled = true).validate(ProviderProtocol.CHAT_COMPLETIONS) }
-            ProviderRequestOptions(customBody = custom).validate(ProviderProtocol.CHAT_COMPLETIONS)
-        }
-        val baiduRoot = ModelSettings("https://qianfan.baidubce.com", "ernie-5.1", "synthetic", false,
-            protocol = ProviderProtocol.CHAT_COMPLETIONS)
-        assertEquals("https://qianfan.baidubce.com/v1/chat/completions", NativeCompletionRequest.endpoint(baiduRoot))
-        assertEquals("https://qianfan.baidubce.com/v2/chat/completions", NativeCompletionRequest.endpoint(
-            baiduRoot.copy(requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))))
-        assertEquals(NativeSearchPolicy.Family.COMPATIBLE, NativeSearchPolicy.family("https://qianfan.baidubce.com.attacker.invalid/v2"))
-    }
-
     @Test fun stepServerSearchResultsAreNotLocalCallsAndFunctionsStillCommitAtTerminal() {
         val events = mutableListOf<ModelEvent>()
         val server = JSONObject().put("index", 0).put("type", "web_search").put("id", "server-search")
@@ -214,26 +143,6 @@ class NativeSearchAdaptersTest {
         assertTrue(events.none { it is ModelEvent.ToolReady || it is ModelEvent.NativeSearch })
     }
 
-    @Test fun newlyRecognizedOfficialHostsUseOnlyTheirOwnAdapters() {
-        val qwenHosts = listOf("dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com", "cn-hongkong.dashscope.aliyuncs.com") +
-            listOf("cn-beijing", "ap-southeast-1", "us-east-1", "cn-hongkong", "eu-central-1", "ap-northeast-1").map { "workspace.$it.maas.aliyuncs.com" }
-        for (host in qwenHosts) {
-            val endpoint = "https://$host/compatible-mode/v1"
-            assertEquals(host, NativeSearchPolicy.Family.QWEN, NativeSearchPolicy.family(endpoint))
-            assertEquals(NativeSearchPolicy.Family.COMPATIBLE, NativeSearchPolicy.family("https://$host.attacker.invalid/v1"))
-            assertTrue(ModelNativeSearchSupport.supports(ProviderProtocol.RESPONSES, "qwen4-max", endpoint))
-            assertTrue(body(ProviderProtocol.CHAT_COMPLETIONS, endpoint, "qwen-plus").getBoolean("enable_search"))
-        }
-        for (host in listOf("api.minimax.io", "api.minimax.cn", "api.minimaxi.com")) {
-            val endpoint = "https://$host/v1"
-            assertEquals(NativeSearchPolicy.Family.MINIMAX, NativeSearchPolicy.family(endpoint))
-            for (protocol in listOf(ProviderProtocol.RESPONSES, ProviderProtocol.MESSAGES))
-                assertTrue(ModelNativeSearchSupport.supports(protocol, "MiniMax-M3.1-Flash", endpoint))
-            assertFalse(ModelNativeSearchSupport.supports(ProviderProtocol.CHAT_COMPLETIONS, "MiniMax-M3.1-Flash", endpoint))
-            assertEquals(NativeSearchPolicy.Family.COMPATIBLE, NativeSearchPolicy.family("https://$host.attacker.invalid/v1"))
-        }
-    }
-
     @Test fun qwenAndArkHostedResponsesAppendStandardSearchWithoutLosingFunctions() {
         for ((endpoint, model) in listOf("https://dashscope.aliyuncs.com/compatible-mode/v1/responses" to "qwen4-max",
             "https://workspace.cn-hongkong.maas.aliyuncs.com/compatible-mode/v1/responses" to "deepseek-v4.1-flash-1017",
@@ -254,59 +163,49 @@ class NativeSearchAdaptersTest {
             "https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-2-1-pro-260915")))
     }
 
-    @Test fun deepSeekVisionAliasAndProMessagesUseTheCorrectServerTools() {
-        for (protocol in listOf(ProviderProtocol.RESPONSES, ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.MESSAGES)) {
-            val result = body(protocol, "https://api.deepseek.com", "deepseek-v4-flash-vision-exp", tools = listOf(lookup))
-            assertEquals(listOf("function", "deepseek_web_search"), types(result))
-            assertFalse(result.has("web_search_options"))
-        }
-        val pro = body(ProviderProtocol.MESSAGES, "https://api.deepseek.com", "deepseek-v4-pro", tools = listOf(lookup))
-        assertEquals(listOf("function", "web_search_20250305"), types(pro))
-        assertEquals("web_search", pro.getJSONArray("tools").getJSONObject(1).getString("name"))
-        assertEquals(listOf("function", "web_search"), types(body(ProviderProtocol.RESPONSES,
-            "https://api.deepseek.com", "deepseek-v4-pro", tools = listOf(lookup))))
-    }
 
-    @Test fun qwenOmniAgentSearchCannotBeOverriddenOrRestoredAfterDisabling() {
-        val endpoint = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-        for (model in listOf("qwen3.8-omni-flash", "qwen3.5-omni-plus")) {
-            val settings = ModelSettings(endpoint, model, "synthetic", false, protocol = ProviderProtocol.CHAT_COMPLETIONS,
-                requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))
-            val result = NativeCompletionRequest.body(settings, JSONArray(), listOf(lookup), null)
-            assertTrue(result.getBoolean("enable_search"))
-            assertEquals("agent", result.getJSONObject("search_options").getString("search_strategy"))
-            assertEquals(listOf("function"), types(result))
-        }
-        assertFalse(body(ProviderProtocol.CHAT_COMPLETIONS, endpoint, "qwen-plus").has("search_options"))
-        val custom = """{"search_options":{"search_strategy":"agent"}}"""
-        rejected { ProviderRequestOptions(customBody = custom, openAiWebSearchEnabled = true).validate(ProviderProtocol.CHAT_COMPLETIONS) }
-        val options = ProviderRequestOptions(customBody = custom, openAiWebSearchEnabled = true, preferNativeSearch = false)
-        val settings = ModelSettings(endpoint, "qwen3.8-omni-flash", "synthetic", false,
-            protocol = ProviderProtocol.CHAT_COMPLETIONS, requestOptions = options)
-        val merged = options.apply(NativeCompletionRequest.body(settings, JSONArray(), listOf(lookup), null),
-            ProviderProtocol.CHAT_COMPLETIONS, false)
-        assertFalse(merged.has("enable_search")); assertFalse(merged.has("search_options"))
-        assertEquals(custom, options.customBody)
-    }
-
-    @Test fun deepSeekMessagesCompatibilityAliasesSelectTheMappedSearchTool() {
-        for ((model, type) in listOf("claude-opus-4-5" to "web_search_20250305", "claude-sonnet-4-5" to "deepseek_web_search")) {
-            val result = body(ProviderProtocol.MESSAGES, "https://api.deepseek.com/anthropic", model)
-            assertEquals(listOf(type), types(result))
-            assertEquals(if (type == "deepseek_web_search") type else "web_search",
-                result.getJSONArray("tools").getJSONObject(0).getString("name"))
+    @Test fun allProviderHostsUseTheSameProtocolNativeSearchTools() {
+        for (host in listOf("https://api.openai.com/v1", "https://api.x.ai/v1", "https://api.deepseek.com",
+            "https://api.minimax.io/v1", "https://api.mistral.ai/v1", "https://api.moonshot.cn/v1",
+            "https://tokenhub.tencentmaas.com/v1", "https://custom.invalid/v1")) {
+            for (model in listOf("fixture-model", "deepseek-v4.1-flash", "claude-sonnet-4-5", "alias")) {
+                val response = body(ProviderProtocol.RESPONSES, host, model, tools = listOf(lookup))
+                assertEquals(listOf("function", "web_search"), types(response))
+                assertFalse(response.has("enable_search")); assertFalse(response.has("search_parameters"))
+                assertEquals(listOf("function", "web_search_20250305"),
+                    types(body(ProviderProtocol.MESSAGES, host, model, tools = listOf(lookup))))
+                assertEquals(listOf("function"), types(body(ProviderProtocol.RESPONSES, host, model,
+                    enabled = false, tools = listOf(lookup))))
+                rejected { body(ProviderProtocol.CHAT_COMPLETIONS, host, model, tools = listOf(lookup)) }
+            }
         }
     }
 
-    @Test fun tokenHubIsNotMisidentifiedAsAGenericDeepSeekGateway() {
-        for (host in listOf("tokenhub.tencentmaas.com", "tokenhub-intl.tencentmaas.com")) {
-            val endpoint = "https://$host/v1"
-            assertEquals(NativeSearchPolicy.Family.TOKENHUB, NativeSearchPolicy.family(endpoint))
-            for (model in listOf("hy3", "hy4", "deepseek-v4.1-flash"))
-                assertFalse(ModelNativeSearchSupport.supports(ProviderProtocol.RESPONSES, model, endpoint))
-            rejected { body(ProviderProtocol.RESPONSES, endpoint, "deepseek-v4.1-flash") }
-            assertEquals(NativeSearchPolicy.Family.COMPATIBLE, NativeSearchPolicy.family("https://$host.attacker.invalid/v1"))
-        }
+    @Test fun geminiSearchAndFunctionDeclarationsAreBothSentWithoutDiscardingEither() {
+        val settings = ModelSettings("https://generativelanguage.googleapis.com/v1beta", "unlisted-alias", "synthetic", false,
+            protocol = ProviderProtocol.GEMINI, requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))
+        val mixed = NativeCompletionRequest.body(settings, JSONArray(), listOf(lookup), null)
+        val tools = mixed.getJSONArray("tools")
+        assertEquals(2, tools.length())
+        val function = tools.getJSONObject(0).getJSONArray("functionDeclarations").getJSONObject(0)
+        assertEquals("lookup", function.getString("name"))
+        assertTrue(function.has("parametersJsonSchema"))
+        assertTrue(tools.getJSONObject(1).has("googleSearch"))
+        val disabled = NativeCompletionRequest.body(settings.copy(requestOptions = ProviderRequestOptions()), JSONArray(), listOf(lookup), null)
+        assertEquals(1, disabled.getJSONArray("tools").length())
+        assertTrue(disabled.getJSONArray("tools").getJSONObject(0).has("functionDeclarations"))
     }
 
+    @Test fun chatPreferenceNeverAddsNativeSearchFieldsOrChangesTheEndpoint() {
+        for (host in listOf("api.openai.com", "api.x.ai", "dashscope.aliyuncs.com", "open.bigmodel.cn", "api.deepseek.com",
+            "ark.cn-beijing.volces.com", "api.perplexity.ai", "api.stepfun.com", "qianfan.baidubce.com", "api.hunyuan.cloud.tencent.com")) {
+            val settings = ModelSettings("https://$host", "fixture-model", "synthetic", false,
+                protocol = ProviderProtocol.CHAT_COMPLETIONS, requestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true))
+            val request = NativeCompletionRequest.body(settings, JSONArray(), listOf(lookup), null)
+            assertEquals(listOf("function"), types(request))
+            for (field in listOf("web_search_options", "enable_search", "search_options", "enable_enhancement", "web_search"))
+                assertFalse(field, request.has(field))
+            assertEquals("https://$host/v1/chat/completions", NativeCompletionRequest.endpoint(settings))
+        }
+    }
 }

@@ -36,77 +36,22 @@ internal object NativeSearchPolicy {
     fun apply(body: JSONObject, protocol: ProviderProtocol, model: String, endpoint: String?,
               enabled: Boolean, localTools: List<app.daiyu.android.domain.ToolDefinition>): JSONObject {
         if (!enabled) return body
-        val family = family(endpoint)
-        require(family !in setOf(Family.MISTRAL, Family.MOONSHOT, Family.TOKENHUB)) {
-            "当前接口的原生搜索协议尚未接入，请使用本轮提供的浏览器工具"
-        }
-        require(family !in setOf(Family.STEPFUN, Family.HUNYUAN, Family.BAIDU) || protocol == ProviderProtocol.CHAT_COMPLETIONS) {
-            "该提供商的原生搜索请使用 Chat Completions 格式"
+        require(ModelNativeSearchSupport.supports(protocol, model, endpoint)) {
+            "当前协议不支持原生搜索，请使用搜索工具或切换 Responses 格式"
         }
         fun append(tool: JSONObject) {
             val tools = body.optJSONArray("tools") ?: JSONArray().also { body.put("tools", it) }
             tools.put(tool)
         }
-        val flash = isDeepSeekFlash(model)
         when (protocol) {
-            ProviderProtocol.RESPONSES -> {
-                val kind = if ((family == Family.DEEPSEEK || family == Family.COMPATIBLE) && flash)
-                    "deepseek_web_search" else "web_search"
-                append(JSONObject().put("type", kind))
-                if (family == Family.XAI) append(JSONObject().put("type", "x_search"))
-            }
-            ProviderProtocol.CHAT_COMPLETIONS -> when (family) {
-                Family.MINIMAX -> throw IllegalArgumentException("MiniMax 原生搜索请使用 Messages 或 Responses 格式")
-                Family.XAI -> throw IllegalArgumentException("Grok 原生搜索请使用 Responses 格式")
-                Family.QWEN -> {
-                    body.put("enable_search", true)
-                    if (model.trim().lowercase(Locale.ROOT).let { it == "qwen3.8-omni-flash" || it.startsWith("qwen3.5-omni-") })
-                        body.put("search_options", JSONObject().put("search_strategy", "agent"))
-                }
-                Family.HUNYUAN -> body.put("enable_enhancement", true).put("search_info", true).put("citation", true)
-                Family.BAIDU -> body.put("web_search", JSONObject().put("enable", true).put("enable_trace", true)
-                    .put("enable_status", true).put("enable_citation", true))
-                Family.STEPFUN -> {
-                    require(!model.lowercase(Locale.ROOT).startsWith("step-5-preview")) { "此型号不支持内置原生搜索" }
-                    append(JSONObject().put("type", "web_search").put("function", JSONObject().put("description", "搜索互联网信息")))
-                }
-                Family.GLM -> append(JSONObject().put("type", "web_search")
-                    .put("web_search", JSONObject().put("enable", true).put("search_result", true)))
-                Family.DEEPSEEK -> append(JSONObject().put("type", "deepseek_web_search"))
-                Family.PERPLEXITY -> Unit // Sonar's search is server-side and intrinsic to its model.
-                else -> {
-                    require(family != Family.ARK || localTools.isEmpty()) {
-                        "火山 Chat 的原生搜索与自定义工具互斥；请切换 Responses 格式"
-                    }
-                    require(family != Family.OPENAI || localTools.isEmpty()) {
-                        "OpenAI Chat 搜索专用模型不支持自定义工具；请使用 Responses 格式"
-                    }
-                    body.put("web_search_options", JSONObject())
-                }
-            }
-            ProviderProtocol.GEMINI -> {
-                require(localTools.isEmpty()) {
-                    "Gemini generateContent 的原生搜索与自定义工具不能混用；请关闭该助手的自定义工具"
-                }
-                append(JSONObject().put("googleSearch", JSONObject()))
-            }
+            ProviderProtocol.RESPONSES -> append(JSONObject().put("type", "web_search"))
+            ProviderProtocol.GEMINI -> append(JSONObject().put("googleSearch", JSONObject()))
             ProviderProtocol.MESSAGES -> {
-                val name = messagesSearchName(model, endpoint)
-                require(localTools.none { it.name == name }) { "自定义工具名称与原生搜索冲突：$name" }
-                append(JSONObject().put("type", if (name == "deepseek_web_search") name else "web_search_20250305")
-                    .put("name", name))
+                require(localTools.none { it.name == "web_search" }) { "自定义工具名称与原生搜索冲突：web_search" }
+                append(JSONObject().put("type", "web_search_20250305").put("name", "web_search"))
             }
             else -> throw IllegalArgumentException("当前协议未接入原生搜索")
         }
         return body
     }
-    internal fun isDeepSeekFlash(model: String) = model.trim().lowercase(Locale.ROOT) in setOf(
-        "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp", "deepseek-v4.1-flash")
-
-    internal fun messagesSearchName(model: String, endpoint: String?): String {
-        val id = model.trim().lowercase(Locale.ROOT)
-        val flash = isDeepSeekFlash(id) || id.startsWith("claude") && !id.startsWith("claude-opus")
-        return if (family(endpoint) == Family.DEEPSEEK && flash) "deepseek_web_search" else "web_search"
-    }
-
 }

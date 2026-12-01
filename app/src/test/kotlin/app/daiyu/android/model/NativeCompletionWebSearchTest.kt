@@ -82,13 +82,13 @@ class NativeCompletionWebSearchTest {
         }
     }
 
-    @Test fun searchIsOptInPerFrozenModelAndNeverAFunctionTool() {
+    @Test fun chatOmitsSearchWhileResponsesAndGeminiHonorTheFrozenPreference() {
         val tool = ToolDefinition("lookup", "lookup", "{\"type\":\"object\",\"properties\":{}}")
         for (enabled in listOf(false, true)) {
             val value = settings(enabled)
             val body = NativeCompletionRequest.body(value, JSONArray(), listOf(tool), null)
-            assertEquals(enabled, body.has("enable_search"))
-            if (enabled) assertTrue(body.getBoolean("enable_search"))
+            assertFalse(body.has("enable_search"))
+            assertFalse(body.has("web_search_options"))
             assertEquals("function", body.getJSONArray("tools").getJSONObject(0).getString("type"))
             val responses = ResponsesRequest.body(value.model, JSONArray(), listOf(tool), enabled)
             assertEquals(if (enabled) 2 else 1, responses.getJSONArray("tools").length())
@@ -121,7 +121,7 @@ class NativeCompletionWebSearchTest {
         fun body() = JSONObject(sent.toString("UTF-8"))
     }
 
-    @Test fun nativeTransportSendsFrozenSearchAndRetainsCitationsThroughToolContinuation() {
+    @Test fun chatRetainsFrozenPreferencesAndCitationsWithoutSendingPrivateSearchFlags() {
         val tool = ToolDefinition("lookup", "lookup", "{\"type\":\"object\",\"properties\":{}}")
         val call = JSONArray().put(JSONObject().put("index", 0).put("id", "call")
             .put("type", "function").put("function", JSONObject().put("name", "lookup").put("arguments", "{}")))
@@ -145,8 +145,8 @@ class NativeCompletionWebSearchTest {
                 "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"), urls)
             for (connection in listOf(first, second)) {
                 assertTrue(connection.closed)
-                assertEquals(search, connection.body().has("enable_search"))
-                if (search) assertTrue(connection.body().getBoolean("enable_search"))
+                assertFalse(connection.body().has("enable_search"))
+                assertFalse(connection.body().has("web_search_options"))
                 assertEquals("function", connection.body().getJSONArray("tools").getJSONObject(0).getString("type"))
             }
             val history = second.body().getJSONArray("messages")

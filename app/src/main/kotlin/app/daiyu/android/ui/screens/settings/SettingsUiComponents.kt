@@ -142,17 +142,18 @@ internal fun SettingsRow(
 internal fun SettingsSwitchRow(title: String, checked: Boolean, enabled: Boolean = true,
     tag: String = "settings-switch:$title", summary: String? = null,
     leading: (@Composable () -> Unit)? = null, accessory: (@Composable () -> Unit)? = null,
-    busy: Boolean = false,
+    busy: Boolean = false, onRowClick: (() -> Unit)? = null,
     onCheckedChange: (Boolean) -> Unit) {
     val colors = MiuixTheme.colorScheme
-    SettingsRow(title = title, tag = tag, summary = summary, leading = leading, modifier = Modifier.toggleable(
+    SettingsRow(title = title, tag = tag, summary = summary, leading = leading, modifier = if (onRowClick == null) Modifier.toggleable(
         value = checked, role = Role.Switch, enabled = enabled && !busy, onValueChange = onCheckedChange
-    ), trailing = {
+    ) else Modifier.clickable(enabled = enabled && !busy, role = Role.Button, onClick = onRowClick), trailing = {
         accessory?.invoke()
         Switch(
             checked = checked,
             enabled = enabled,
-            onCheckedChange = null,
+            onCheckedChange = if (onRowClick != null && !busy) onCheckedChange else null,
+            modifier = if (onRowClick != null) Modifier.testTag("$tag:toggle") else Modifier,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = colors.onPrimary,
                 checkedTrackColor = DaiyuPalette.switchTrack,

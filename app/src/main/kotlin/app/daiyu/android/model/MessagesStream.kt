@@ -49,6 +49,7 @@ internal object MessagesStream {
                 output = tokens("output_tokens", output)
                 cached = tokens("cache_read_input_tokens", cached)
                 creation = tokens("cache_creation_input_tokens", creation)
+                trace?.promptCache?.usage(input, cached, creation, value.optJSONObject("cache_creation"))
             }
             SseReader.read(reader) frame@ { data ->
                 if (cancelled()) throw InterruptedException()
@@ -227,13 +228,22 @@ internal object MessagesStream {
                         if (event.has("usage")) usage(event.getJSONObject("usage"))
                     }
                     "message_stop" -> {
+                        trace?.promptCache?.messageStop(blocks.size, blocks.values.all { it.stopped }, id != null, reason)
+                        trace?.streamIssue = when {
+                            blocks.values.any { !it.stopped } -> ModelStreamIssue.UNCLOSED_BLOCK
+                            reason == null -> ModelStreamIssue.MISSING_STOP_REASON
+                            blocks.isEmpty() -> ModelStreamIssue.EMPTY_RESPONSE
+                            else -> null
+                        }
                         protocol(id != null && reason != null && blocks.isNotEmpty() && blocks.values.all { it.stopped })
                         if (summaryRequest && reason == "max_tokens" && blocks.values.all {
                             it.wire.getString("type") in setOf("text", "thinking", "redacted_thinking")
                         }) throw ModelRequestException(ModelFailure.INCOMPLETE, ModelRequestDiagnostic(confirmedOutputLimit = true))
                         if (reason !in setOf("end_turn", "tool_use", "stop_sequence") && !(reason == "pause_turn" && stopReason != null))
                             throw ModelRequestException(ModelFailure.INCOMPLETE)
-                        protocol((reason == "tool_use") == blocks.values.any { it.wire.getString("type") == "tool_use" })
+                        val toolsMatch = (reason == "tool_use") == blocks.values.any { it.wire.getString("type") == "tool_use" }
+                        if (!toolsMatch) trace?.streamIssue = ModelStreamIssue.TOOL_STOP_MISMATCH
+                        protocol(toolsMatch)
                         terminal = true
                         return@frame false
                     }
@@ -294,7 +304,7 @@ internal object MessagesStream {
             throw ModelRequestException(ModelFailure.PROTOCOL)
         } catch (failure: ModelRequestException) {
             if (failure !== deliveryFailure && failure.failure == ModelFailure.PROTOCOL)
-                trace?.streamIssue = ModelStreamIssue.VALIDATION
+                trace?.let { if (it.streamIssue == null) it.streamIssue = ModelStreamIssue.VALIDATION }
             throw failure
         }
     }

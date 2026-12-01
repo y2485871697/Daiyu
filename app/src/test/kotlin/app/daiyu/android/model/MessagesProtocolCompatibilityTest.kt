@@ -65,4 +65,30 @@ class MessagesProtocolCompatibilityTest {
         }
     }
 
+    @Test fun rejectedMessageStopsNameTheMissingConditionWithoutConfirmingOutput() {
+        val text = JSONObject().put("type", "text").put("text", "PRIVATE_TEXT_CANARY")
+        val complete = stream(listOf(text))
+        val fixtures = listOf(
+            complete.replace(frame("message_delta", JSONObject().put("delta", JSONObject().put("stop_reason", "end_turn"))), "") to
+                ModelStreamIssue.MISSING_STOP_REASON,
+            stream(emptyList()) to ModelStreamIssue.EMPTY_RESPONSE,
+            complete.replace(frame("content_block_stop", JSONObject().put("index", 0)), "")
+                .replace(frame("message_delta", JSONObject().put("delta", JSONObject().put("stop_reason", "end_turn"))), "") to
+                ModelStreamIssue.UNCLOSED_BLOCK,
+            stream(listOf(text), "tool_use") to ModelStreamIssue.TOOL_STOP_MISMATCH)
+        for ((wire, issue) in fixtures) {
+            val trace = ProviderRequestTrace()
+            val events = mutableListOf<ModelEvent>()
+            val failure = trace.reader(wire.byteInputStream()).use { reader ->
+                assertThrows(ModelRequestException::class.java) { MessagesStream.read(reader, { false }, events::add) }
+            }
+            val diagnosed = providerTransportFailure(failure, false, trace) as ModelRequestException
+            assertEquals(ModelFailure.PROTOCOL, diagnosed.failure)
+            assertEquals(ModelStreamStage.MESSAGE_STOP, diagnosed.diagnostic!!.transport!!.streamStage)
+            assertEquals(issue, diagnosed.diagnostic!!.transport!!.streamIssue)
+            assertFalse(diagnosed.detailedMessage.contains("PRIVATE_TEXT_CANARY"))
+            assertTrue(events.none { it is ModelEvent.Usage || it is ModelEvent.ToolReady || it is ModelEvent.TextFinal })
+        }
+    }
+
 }

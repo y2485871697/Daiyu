@@ -31,3 +31,15 @@
 未原样引入整个 ai/common 模块、上游 AgentLoop、凭据轮换、原始日志、品牌推广头、EOF成功收束或失败自动重发。没有复制 Square SSE 实现。当前四种文本 Endpoint 的兼容移植不代表额外能力接通：Interactions、Vertex/账户登录鉴权、embedding/图像生成和 Gemini 图片输入不在本增量入口；Messages pause_turn 仍明确中断，不伪装完整结束，也未启用上游自动续发。
 
 修改者：代鱼项目，2026-10-26。对应完整修改源码随 main 公布；Android/供应商实测状态按重构清单与对应验证记录说明。
+
+## 2026-12-02：现有API原生搜索入口与Messages缓存断点对齐
+
+行为核对来源：`rikkahub/rikkahub@17739023ec1b0785cce58256d09ac0ede3301da8`（2026-12-01），AGPL-3.0。保留以上既有源码改编及许可记录；本增量根据行为独立实现，没有整文件复制。
+
+- `ai/.../provider/ProviderSetting.kt`的`supportsBuiltInSearch`、`app/.../ui/components/ai/SearchPicker.kt`的协议级入口与已开启残留关闭规则：OpenAI兼容仅Responses、Google、Claude；没有模型名称白名单。
+- `ai/.../provider/providers/openai/ResponseAPI.kt`、`google/GoogleProvider.kt`、`claude/ClaudeProvider.kt`的web_search/googleSearch/web_search_20250305请求工具；本地保留完整客户端工具和严格终态确认，不将服务商搜索当本地调用。
+- `claude/ClaudeProvider.kt`的顶层cache_control、最后工具和system断点、倒数第二条非tool_result用户消息断点。本地沿用用户既有NONE/5m/1h设置、显式控制优先、四点预算和TTL顺序保护；新诊断仅数值，不复制上游原始请求或响应日志。
+
+目标为ModelNativeSearchSupport、NativeSearchPolicy、DaiyuPromptCaching及设置入口；现有四种API的思考、传输和历史实现复用既有移植。不加入账户提供商、Google Interactions/Vertex或新鉴权方式。原有Chat Completions厂商特例不再作为原生搜索入口；保留原生来源元数据的安全解析和历史验证。端点具体模型的可用性以服务商响应为准，不把协议入口等同于型号能力认证。
+
+修改者：代鱼项目，2026-12-02；完整源码随main公开。对应云端检查和设备结果见重构清单。

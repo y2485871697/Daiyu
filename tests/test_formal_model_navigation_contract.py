@@ -22,7 +22,7 @@ class FormalModelNavigationContractTests(unittest.TestCase):
             cursor = position + len(token)
         production = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/settings/CatalogModelEditorDialog.kt').read_text()
         self.assertIn('mutableStateOf(false)', production)
-        self.assertIn('SettingsExpandableContent(nativeSupported && searchExpanded)', production)
+        self.assertIn('SettingsExpandableContent(showNativeSearch && searchExpanded)', production)
         for token in ('node("dialog-cancel").assertIsDisplayed().assertIsEnabled().performTouchInput { click(center) }',
                       'assertEquals(0, fixture.opens.get())'):
             self.assertIn(token, source)

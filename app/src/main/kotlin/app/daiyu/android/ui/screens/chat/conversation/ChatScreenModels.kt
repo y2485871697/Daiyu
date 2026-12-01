@@ -184,6 +184,9 @@ internal fun composerPhaseForRun(pauseRequested: Boolean?): ComposerPhase = when
     false -> ComposerPhase.RUNNING
 }
 
+data class QueuedMessageUi(val id: String, val text: String, val attachments: List<String> = emptyList(),
+    val status: String = "等待请求边界", val cancellable: Boolean = true)
+
 data class ComposerUi(
     val text: String = "",
     val selectionStart: Int = text.length,
@@ -205,6 +208,7 @@ data class ComposerUi(
     val mainContextCompressing: Boolean = false,
     val supplementAvailable: Boolean = false,
     val supplementPending: Boolean = false,
+    val queuedMessages: List<QueuedMessageUi> = emptyList(),
     /** Ready owned images only; never file/folder/path strings or video approval. Idle only. */
     val imageSendAvailable: Boolean = false,
     val editingMessageCanSubmit: Boolean = false,
@@ -228,5 +232,5 @@ data class ComposerUi(
 
 internal fun ComposerUi.textActionEnabled(): Boolean = enabled && !mainContextCompressing && preparingSendKey == null && mediaSubmissionKey == null && !editingMessageBlocked && !imageSendBlocked && !videoSendBlocked && !supplementPending && !dictationPreview && when {
     phase == ComposerPhase.IDLE || presentationOnly -> text.isNotBlank() || editingMessageCanSubmit || imageSendAvailable || videoSendAvailable
-    else -> text.isNotBlank() && supplementAvailable
+    else -> (text.isNotBlank() || imageSendAvailable || videoSendAvailable) && supplementAvailable
 }

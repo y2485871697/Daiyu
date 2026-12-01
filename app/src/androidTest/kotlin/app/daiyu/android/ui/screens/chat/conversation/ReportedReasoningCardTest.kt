@@ -467,7 +467,13 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
         ui.onNodeWithTag("reply-identity:text-progress").assertDoesNotExist()
         mainThread { turn = turn.copy(status = RunStatus.FAILED, error = "connection failed", isStreaming = false) }
         ui.onNodeWithTag("reply-identity:text-progress").assertIsDisplayed()
+        ui.onNodeWithText("connection failed").assertDoesNotExist()
+        ui.onNodeWithText("请求失败").assertIsDisplayed().performClick()
+        ui.onNodeWithText("错误详情").assertIsDisplayed()
         ui.onNodeWithText("connection failed").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-close").performClick()
+        ui.onNodeWithText("connection failed").assertDoesNotExist()
+        ui.onNodeWithTag("reply-identity:text-progress").assertIsDisplayed()
     }
 
     fun testPlaceholderIsReadableProgressInsteadOfADisabledButton() {

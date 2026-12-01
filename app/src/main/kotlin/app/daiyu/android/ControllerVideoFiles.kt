@@ -153,6 +153,45 @@ internal class ControllerVideoFiles(private val database: ConversationDatabase,
     private val assets: VideoAssetStore, private val images: ControllerMessageImages) {
     private val history = ControllerVideoHistory(database)
 
+    fun wrapLive(delegate: ModelPort, provider: ProviderSnapshot, conversation: ConversationId,
+        workspace: ConversationWorkspaceRun, cancelled: () -> Boolean): ModelPort = object : ModelPort {
+        private fun openPlan(source: List<Message>, definitions: List<ToolDefinition>): ModelSession {
+            require(source.all { it.conversationId == conversation })
+            val plan = images.freeze(source, provider)
+            val projected = projectLiveVideos(source, source, conversation, workspace, cancelled)
+            val imagePlan = if (projected === source) plan else plan.withAppendedUserText(projected)
+            check(!cancelled())
+            return if (imagePlan.hasImages) delegate.open(projected, definitions, imagePlan)
+                else delegate.open(projected, definitions)
+        }
+        override fun open(history: List<Message>): ModelSession = open(history, provider.asModelSettings().enabledTools())
+        override fun open(history: List<Message>, tools: Set<ReadOnlyTool>): ModelSession = openPlan(history, tools.map {
+            ToolDefinition(it.toolName, it.description,
+                "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}")
+        })
+        override fun open(history: List<Message>, definitions: List<ToolDefinition>): ModelSession = openPlan(history, definitions)
+    }
+
+    fun projectLiveVideos(raw: List<Message>, projected: List<Message>, conversation: ConversationId,
+        workspace: ConversationWorkspaceRun, cancelled: () -> Boolean): List<Message> {
+        val users = MessageHistory.expand(raw).filter { it.role == Message.USER_ROLE }
+        if (users.none { row -> row.blocks.any { it is MessageBlock.Text && it.itemId == "queued-video-attachments" } })
+            return projected
+        val snapshot = history.capture(conversation)
+        val persisted = MessageHistory.expand(snapshot.rows)
+        val inputs = snapshot.inputs.filter { input -> users.any { user ->
+            user.id.value == input.owner.messageId && user.conversationId.value == input.owner.conversationId
+        } }
+        inputs.forEach { input ->
+            val user = users.single { it.id.value == input.owner.messageId }
+            check(persisted.single { it.id == user.id } == user) { "video_supplement_owner_changed" }
+        }
+        val files = ControllerVideoFileExporter(assets, workspace.resolved.hostDirectory,
+            workspace.resolved.guestDirectory ?: "/workspace").export(inputs, cancelled)
+        check(!cancelled())
+        return if (files.isEmpty()) projected else videoFileModelHistory(projected, files)
+    }
+
     fun preflight(snapshot: ControllerVideoHistorySnapshot, provider: ProviderSnapshot, user: Message,
         pending: PreparedControllerVideoSend?, workspace: ConversationWorkspaceRun,
         cancelled: () -> Boolean): ControllerVideoModelPlan {

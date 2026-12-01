@@ -46,7 +46,7 @@ class AssistantPickerClickCompletionContractTest(unittest.TestCase):
     def test_action_rows_are_sampled_in_one_stable_native_frame(self):
         source = SOURCE.read_text(encoding='utf-8')
         helper = source.split('private fun actionGeometry(): List<Rect>', 1)[1].split('private fun layout(', 1)[0]
-        self.assertIn('awaitDialogEnter(ui.onNodeWithTag("assistant-action-edit"))', helper)
+        self.assertIn('awaitDialogEnter(ui.onNodeWithTag("assistant-action-edit", useUnmergedTree = true))', helper)
         self.assertLess(helper.index('awaitDialogEnter('), helper.index('fetchSemanticsNode()'))
         self.assertLess(helper.index('fetchSemanticsNode()'), helper.index('awaitStableWindowFrame(view)'))
         self.assertIn('rows.forEach { assertSame(root, it.root) }', helper)
@@ -78,7 +78,10 @@ class AssistantPickerClickCompletionContractTest(unittest.TestCase):
             'assertType(text(R.string.ui_edit_assistant), 14.sp, 20.sp)',
             'assertEquals(if (dark) Color(0xFFDF9CA9) else Color(0xFFAE687A),',
             'ui.onNodeWithText(text(R.string.assistant_back_to_list)).performClick()',
-            'ui.onNodeWithTag("assistant-item-visual-a").assertIsDisplayed()',
+            'val returnedCard = ui.onNodeWithTag("assistant-item-visual-a", useUnmergedTree = true)',
+            'returnedCard.assertIsDisplayed()',
+            'awaitDialogTouchReady(returnedCard)',
+            'returnedCard.performTouchInput { longClick() }',
             'assertNull(selected)',
             'assertEquals("visual-a", edited)',
         ]:

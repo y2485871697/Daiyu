@@ -60,6 +60,54 @@ class RunnerSupplementAdmissionTest {
         fun result() = checkNotNull(results.poll(5, TimeUnit.SECONDS))
         override fun close() { runner.stop(); task.get(5, TimeUnit.SECONDS) }
     }
+    @Test fun cancellationRemovesOnlyWaitingMessageWithoutCancellingTransportOrOpeningAnotherRun() {
+        Fixture(pauseOnFirst = false).use { f ->
+            assertTrue(f.offer("one")); assertTrue(f.offer("cancelled")); assertTrue(f.offer("two"))
+            assertTrue(f.runner.cancelSupplement(MessageId("cancelled")))
+            assertEquals(SupplementAdmission.Rejected(MessageId("cancelled")), f.result())
+            assertFalse(f.runner.cancelSupplement(MessageId("cancelled")))
+            assertEquals(0, f.cancels.get()); assertEquals(1, f.opens.get())
+            f.releaseFirst.countDown()
+            assertEquals(SupplementAdmission.Accepted(MessageId("one")), f.result())
+            assertEquals(SupplementAdmission.Accepted(MessageId("two")), f.result())
+            assertEquals(RunStatus.COMPLETED, f.task.get(5, TimeUnit.SECONDS).status)
+            assertEquals(2, f.opens.get())
+            assertEquals(listOf("original", "one", "two"), f.histories.last().filter { it.role == Message.USER_ROLE }.map { it.id.value })
+            assertFalse(f.runner.cancelSupplement(MessageId("one")))
+            assertEquals(initial.runId, f.histories.last().last().runId)
+        }
+    }
+
+    @Test fun imageOnlySupplementKeepsOwnedReferenceAndForeignImageIsRejected() {
+        Fixture(pauseOnFirst = false).use { f ->
+            val image = MessageImageReference(MessageImageOwner(initial.conversationId.value, "image"),
+                "00000000-0000-0000-0000-000000000001", "image/png", 4, "a".repeat(64), 1, 1)
+            val message = user("image").copy(blocks = listOf(MessageBlock.Image(image)))
+            assertFalse(f.runner.admitSupplement(message.copy(id = MessageId("foreign")), f.results::add))
+            assertEquals(SupplementAdmission.Rejected(MessageId("foreign")), f.result())
+            assertTrue(f.runner.admitSupplement(message, f.results::add))
+            f.releaseFirst.countDown()
+            assertEquals(SupplementAdmission.Accepted(message.id), f.result())
+            assertEquals(RunStatus.COMPLETED, f.task.get(5, TimeUnit.SECONDS).status)
+            assertEquals(listOf(MessageBlock.Image(image)), f.histories.last().single { it.id == message.id }.blocks)
+            assertEquals(listOf(message), f.runtime.admissions.single().supplements)
+        }
+    }
+
+    @Test fun cancellationCannotWithdrawMessageAlreadyInsideAtomicCommit() {
+        val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        val runtime = Runtime().apply { before = { entered.countDown(); check(release.await(5, TimeUnit.SECONDS)) } }
+        Fixture(runtime).use { f ->
+            try {
+                assertTrue(f.offer("committing")); assertTrue(entered.await(5, TimeUnit.SECONDS))
+                assertFalse(f.runner.cancelSupplement(MessageId("committing")))
+                release.countDown()
+                assertEquals(SupplementAdmission.Accepted(MessageId("committing")), f.result())
+                assertEquals(1, runtime.admissions.size)
+            } finally { release.countDown() }
+        }
+    }
+
     @Test fun pausedCommitPrecedesAcceptanceAndAutomaticResumeConsumesOnce() {
         Fixture().use { f ->
             assertTrue(f.offer("added")); assertEquals(SupplementAdmission.Accepted(MessageId("added")), f.result())

@@ -299,6 +299,24 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         }
     }
 
+    fun beginSupplement(): ImageAttachmentSubmission? {
+        if (closed || !visible || busy) return null
+        val ticket = session.attachments.beginSubmission() ?: return null
+        outstanding++
+        changed()
+        return ticket
+    }
+
+    /** Called only after the queue has durably saved independent message-owned copies. */
+    fun finishSupplement(ticket: ImageAttachmentSubmission, queued: Boolean) {
+        val target = sessions.values.firstOrNull { it.attachments.state.value.submission == ticket } ?: return
+        target.attachments.finishSubmission(ticket, if (queued) ImageAttachmentAcceptance.Accepted else ImageAttachmentAcceptance.Rejected)
+        val saved = persist()
+        if (queued && saved) delete(ticket.attachments)
+        outstanding--
+        changed()
+    }
+
     /** Persist before admitting a newer text edit. Activity counters can repeat after process
      * death; equal text/revision numbers alone never prove this is the submitted editor.
      */

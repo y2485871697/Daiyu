@@ -33,6 +33,20 @@ internal class PausedSupplementDraft {
     var pending: Ticket? = null
         private set
 
+    var queuedReceipt: Pair<Ticket, Boolean>? = null
+        private set
+
+    fun receiveQueued(messageId: MessageId, queued: Boolean) {
+        val ticket = pending ?: return
+        if (ticket.messageId == messageId && queuedReceipt == null) queuedReceipt = ticket to queued
+    }
+
+    fun finishQueued(ticket: Ticket) {
+        if (pending !== ticket) return
+        pending = null
+        queuedReceipt = null
+    }
+
     var receipt: Pair<Ticket, SupplementAdmission>? = null
         private set
 
@@ -41,8 +55,8 @@ internal class PausedSupplementDraft {
         if (result.messageId == ticket.messageId && receipt == null) receipt = ticket to result
     }
 
-    fun begin(messageId: MessageId, editor: SupplementEditor): Ticket? {
-        if (pending != null || editor.conversationId == null || editor.text.isBlank()) return null
+    fun begin(messageId: MessageId, editor: SupplementEditor, allowEmpty: Boolean = false): Ticket? {
+        if (pending != null || editor.conversationId == null || !allowEmpty && editor.text.isBlank()) return null
         return Ticket(messageId, editor).also { pending = it }
     }
 

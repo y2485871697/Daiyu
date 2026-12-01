@@ -236,7 +236,9 @@ internal class MarkdownPaintSlotsProbe {
                         (it.key as Int) + (it.value as Double).toInt()
                     } ?: 0
                     onInk?.invoke(InkSample(sourceId, ink, painted))
-                    appendLine("INK source=$sourceId position=${ink.position} painted=$painted glyph=${ink.hasPaintedGlyph}")
+                    appendLine("INK source=$sourceId position=${ink.position} painted=$painted glyph=${ink.hasPaintedGlyph} " +
+                        "baseline=${ink.baselineEnd} tickFrontier=${field(ink, "tickFrontier")} " +
+                        "listener=${id(ink.onGlyphDrawn)} detached=${ink.detached} bodyFeedback=${sourceId in publication.bodyInkIds}")
                 }
                 val pending = field(publication, "pending") as? Map<*, *>
                 val published = field(publication, "published") as? Map<*, *>

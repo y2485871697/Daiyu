@@ -32,6 +32,7 @@ internal class ControllerAuxiliaryVision private constructor(
     private val bridge: AuxiliaryVisionBridge,
     private val auxiliary: AuxiliaryVisionModelAdapter,
     private val authorizeHistory: (List<Message>) -> List<AuthorizedVisionObservation>,
+    private val projectMainHistory: (List<Message>, List<Message>) -> List<Message>,
 ) : ModelPort, AutoCloseable {
     private val lifecycle = Any()
     private var cancelled = false
@@ -81,7 +82,7 @@ internal class ControllerAuxiliaryVision private constructor(
             checkUsable()
             // Never hold lifecycle while an external callback/transport may block. Cancellation
             // seals the run immediately, and a session returned late is cancelled, never published.
-            val session = openMain(projection)
+            val session = openMain(projectMainHistory(raw, projection))
             opened = session
             synchronized(lifecycle) {
                 checkUsable()
@@ -184,11 +185,12 @@ internal class ControllerAuxiliaryVision private constructor(
             connect: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
             encoder: ImageInputEncoder = ImageInputEncoder(),
             beginUsage: (() -> app.daiyu.android.model.usage.AuxiliaryUsageAttempt)? = null,
+            projectMainHistory: (List<Message>, List<Message>) -> List<Message> = { _, projected -> projected },
         ): ControllerAuxiliaryVision {
             val binding = selection.copy().resolve(frozenCandidates.toList())
             val adapter = AuxiliaryVisionModelAdapter(binding, connect, beginUsage)
             return ControllerAuxiliaryVision(main, AuxiliaryVisionBridge(binding, resolver, adapter, encoder),
-                adapter, authorizeHistory)
+                adapter, authorizeHistory, projectMainHistory)
         }
 
         private fun <T> immutable(items: List<T>): List<T> = Collections.unmodifiableList(items.toList())

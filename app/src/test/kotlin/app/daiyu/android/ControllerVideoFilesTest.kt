@@ -220,4 +220,41 @@ class ControllerVideoFilesTest {
         assertEquals(physical, nativeTextView.modelHistory())
     }
 
+    @Test fun queuedVideoIsProjectedOnlyAfterItsExactMessageAndSidecarAreCommitted() {
+        val draft = request()
+        val (attempt, original) = prepared(draft)
+        val marker = MessageBlock.Text("queued-video-attachments", "queued original")
+        val value = PreparedControllerVideoSend(original.user.copy(blocks = original.user.blocks + marker),
+            original.assistant, original.inputs)
+        val adapter = ControllerVideoFiles(database, assets, images)
+        val snapshot = ControllerVideoHistory(database).capture(attempt.conversationId)
+        val plan = adapter.preflight(snapshot, provider, value.user, value, workspace) { false }
+        assertEquals(VideoDraftOutcome.ACCEPTED, attempt.commit(database, snapshot, value, plan,
+            "default", draft.text, { false }).outcome)
+        var opened = 0
+        val source = listOf(value.user)
+        val port = adapter.wrapLive(object : ModelPort {
+            override fun open(history: List<Message>): ModelSession = error("tool definitions required")
+            override fun open(history: List<Message>, definitions: List<ToolDefinition>): ModelSession {
+                opened++
+                assertEquals(source.single().blocks, history.single().blocks.dropLast(1))
+                val manifest = (history.single().blocks.last() as MessageBlock.Text).text
+                assertTrue(manifest.contains("Linux 路径:"))
+                assertTrue(manifest.contains("Android 路径:"))
+                assertFalse(manifest.contains("data:video/"))
+                assertArrayEquals(bytes, File(plan.files.single().hostPath).readBytes())
+                return object : ModelSession {
+                    override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {}
+                    override fun cancel() {}
+                }
+            }
+        }, provider, attempt.conversationId, workspace) { false }
+        port.open(source).cancel()
+        assertEquals(1, opened)
+        assertNotNull(runCatching { port.open(listOf(value.user.copy(createdAt = value.user.createdAt + 1))) }.exceptionOrNull())
+        assertEquals(1, opened)
+        assertEquals(value.user, database.messages(attempt.conversationId).first().second)
+        assertEquals(value.inputs, database.videoInputs(listOf(value.user)))
+    }
+
 }

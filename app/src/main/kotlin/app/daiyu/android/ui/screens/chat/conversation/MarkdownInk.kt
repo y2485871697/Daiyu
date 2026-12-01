@@ -150,6 +150,7 @@ internal fun rememberPartInk(reveal: MarkdownReveal, id: String, bodyPaintFeedba
         val ticks = ReplyCharacterTicks(android.os.SystemClock::uptimeMillis,
             { task, time -> handler.postAtTime(task, time) }, { handler.removeCallbacks(it) }) {
             if (!paused && currentPlayback?.let { it.paused || it.control.stopped } != true) latestFeedback()
+            else HapticTrace.mark(HC.INK_CALLBACK_BLOCKED)
         }
         reveal.publication.bodyInkIds.add(id)
         ink.onGlyphDrawn = if (paused) null else ticks::offer

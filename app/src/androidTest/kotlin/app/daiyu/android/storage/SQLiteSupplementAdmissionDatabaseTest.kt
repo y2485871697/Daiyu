@@ -42,6 +42,51 @@ class SQLiteSupplementAdmissionDatabaseTest : InstrumentationTestCase() {
         try { runtime.commitSupplement(checkpoint, user); fail("admission accepted") } catch (_: Exception) {}
         assertUnchanged()
     }
+    fun testMediaSupplementCommitsImagesVideoSidecarAndCheckpointInTheSameTransaction() {
+        val image = MessageBlock.Image(MessageImageReference(MessageImageOwner(extra.conversationId.value, extra.id.value),
+            "00000000-0000-0000-0000-000000000001", "image/png", 4, "a".repeat(64), 1, 1))
+        extra = extra.copy(blocks = extra.blocks + image)
+        val owner = app.daiyu.android.media.video.MessageVideoOwner(extra.conversationId.value, extra.id.value)
+        val ref = app.daiyu.android.media.video.MessageVideoReference(owner,
+            "00000000-0000-0000-0000-000000000002", "video/mp4", 12, "b".repeat(64), 1000, 2, 2)
+        val inputs = listOf(app.daiyu.android.model.videos.MessageVideoInput(owner, listOf(ref)))
+        runtime.supplementVideos = { row -> assertEquals(extra, row); inputs }
+        database.writableDatabase.execSQL("CREATE TRIGGER reject_media BEFORE INSERT ON message_video_inputs BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        try { rejected() } finally { database.writableDatabase.execSQL("DROP TRIGGER reject_media") }
+        runtime.commitSupplement(next, extra)
+        assertEquals(next, saved())
+        assertEquals(inputs, database.videoInputs(listOf(extra)))
+        assertEquals(extra, database.messages(extra.conversationId).single { it.second.id == extra.id }.second)
+        assertEquals("draft remains", database.conversations().single().draft)
+    }
+
+    fun testQueueRecoveryRemovesOnlyExactCommittedMessageAndVideoSidecar() {
+        val prefs = context.getSharedPreferences("queued", android.content.Context.MODE_PRIVATE)
+        val queue = app.daiyu.android.SupplementQueueStore(prefs)
+        val owner = app.daiyu.android.media.video.MessageVideoOwner(extra.conversationId.value, extra.id.value)
+        val video = app.daiyu.android.media.video.MessageVideoReference(owner,
+            "00000000-0000-0000-0000-000000000002", "video/mp4", 12, "b".repeat(64), 1000, 2, 2)
+        val inputs = listOf(app.daiyu.android.model.videos.MessageVideoInput(owner, listOf(video)))
+        val queued = app.daiyu.android.SupplementQueueStore.Entry(first.message.id, extra, inputs)
+        queue.add(queued)
+        val other = extra.copy(id = MessageId("not-committed"))
+        queue.add(queued.copy(message = other, videos = emptyList()))
+        runtime.commitSupplement(next, extra)
+        queue.recover(database)
+        assertEquals(2, queue.list().size) // message alone is not proof of the video sidecar
+        // Revise the sidecar without replaying the admission.
+        database.writableDatabase.beginTransaction()
+        try {
+            SQLiteMessageVideoStore.reviseKnown(database.writableDatabase, extra, extra, emptyList(), inputs)
+            database.writableDatabase.setTransactionSuccessful()
+        } finally { database.writableDatabase.endTransaction() }
+        queue.recover(database)
+        assertEquals(listOf(other), queue.list().map { it.message })
+        assertEquals(listOf(other), app.daiyu.android.SupplementQueueStore(prefs).list().map { it.message })
+        assertEquals(3, database.messages(extra.conversationId).size)
+        assertEquals(next, saved())
+    }
+
     fun testAdmissionAtomicallyPersistsUserCheckpointAndLeavesDraft() {
         runtime.commitSupplement(next, extra)
         assertEquals(next, saved())

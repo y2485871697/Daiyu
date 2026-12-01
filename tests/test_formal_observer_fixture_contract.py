@@ -69,6 +69,11 @@ class FormalObserverFixtureContractTests(unittest.TestCase):
                       'if (editAfterRecreate) setDraft("newer draft")',
                       'first.release.countDown()',
                       'assertEquals(1, fixture.database.messages(owner.conversationId).count { it.second.id == pendingId })',
-                      'assertEquals(2, fixture.opens.get())'):
+                      'assertEquals(2, fixture.opens.get())',
+                      'gate = TextSendDeliveryGate(fixture.controller); gate.hold()',
+                      'assertNull(fixture.controller.supplementDraft.queuedReceipt)',
+                      'gate.deliveredCount == released',
+                      'fixture.controller.queuedSupplements(owner.conversationId).single().message.id',
+                      'ui.onNodeWithTag("queued-message:${pendingId.value}").assertExists()'):
             self.assertIn(token, body)
         self.assertNotIn('first.cancelled.await', body)

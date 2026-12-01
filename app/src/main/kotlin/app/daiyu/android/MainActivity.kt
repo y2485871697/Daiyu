@@ -2611,9 +2611,14 @@ class MainActivity : ComponentActivity() {
                                                 if (voiceSettings.enabled("conversation")) add(ChatMenuAction.VOICE_CHAT)
                                                 if (voiceSettings.enabled("realtime")) add(ChatMenuAction.VOICE_DOUBAO)
                                             },
-                                            videoSendAvailable = inlineMessageEditor == null && videoComposerControls?.canSubmit == true,
-                                            videoSendBlocked = inlineMessageEditor == null && (videoComposerControls?.blocked == true ||
-                                                videoHost.state.items.isNotEmpty() && videoComposerControls?.canSubmit != true)))
+                                            videoSendAvailable = inlineMessageEditor == null &&
+                                                (if (controlOwner?.let(controller::canSupplement) == true) videoHost.state.canSubmit
+                                                else videoComposerControls?.canSubmit == true),
+                                            videoSendBlocked = inlineMessageEditor == null &&
+                                                (if (controlOwner?.let(controller::canSupplement) == true) videoSending ||
+                                                    videoHost.state.items.isNotEmpty() && !videoHost.state.canSubmit
+                                                else videoComposerControls?.blocked == true ||
+                                                    videoHost.state.items.isNotEmpty() && videoComposerControls?.canSubmit != true)))
                             val pageCompression = app.daiyu.android.ui.screens.chat.conversation.ChatAutomaticCompressionState(
                                 automaticCompression, automaticCompressionPending)
                             val pageActions = chatActions(completionReadAction())
@@ -3876,6 +3881,14 @@ class MainActivity : ComponentActivity() {
             else if (imageHost.hasAttachments) { stopCascadeVoice(); sendImageDraft(text) }
             else if (!imageHost.busy && !videoSending) sendDraft(text)
         } },
+        onCancelQueuedSupplement = { id ->
+            if (currentChat()) guard {
+                selected?.id?.let { conversation ->
+                    if (!controller.cancelQueuedSupplement(conversation, MessageId(id))) toast("该消息已进入请求边界或结果未确认，未取消")
+                    publishChat()
+                }
+            }
+        },
         onSupplement = supplement@{ text ->
             if (!currentChat()) return@supplement false
             if (compressionSendBlocked()) return@supplement false
@@ -7440,6 +7453,20 @@ class MainActivity : ComponentActivity() {
     }
     private fun settleSupplementReceipt() {
         if (!selectionReady || !activityUsable()) return
+        supplementDraft.queuedReceipt?.let { (ticket, queued) ->
+            val current = receiptSupplementEditor()
+            if (ticket.editor == current && (sidebarVisible || controller.dataBusy || !controller.ready ||
+                    imageHost.sending || pendingTextSend != null || shizukuWritesBlocked)) return
+            if (queued && ticket.editor == current) {
+                updateDraft("")
+                if (draft.isNotEmpty()) return
+                selectionStart = 0; selectionEnd = 0; editorGeneration++
+            }
+            supplementDraft.finishQueued(ticket)
+            restoredSupplementEditor = null; supplementMountEditor = null
+            if (!queued) toast(controller.problem ?: "排队消息未受理，原草稿已保留")
+            return
+        }
         val (ticket, result) = supplementDraft.receipt ?: return
         val current = receiptSupplementEditor()
         if (ticket.editor == current && (sidebarVisible || controller.dataBusy || !controller.ready ||
@@ -7465,32 +7492,45 @@ class MainActivity : ComponentActivity() {
             is SupplementAdmission.Unconfirmed -> toast("追加结果未确认")
         }
     }
-    private fun supplementMediaBlocked() = imageHost.hasAttachments || imageHost.busy ||
-        videoHost.state.items.isNotEmpty() || videoSending || videoComposerControls?.blocked == true
+    private fun supplementMediaBlocked(): Boolean = imageHost.busy ||
+        imageHost.hasAttachments && !imageHost.session.attachments.state.value.canSubmit ||
+        videoSending || videoHost.state.items.isNotEmpty() && !videoHost.state.canSubmit
+
     private fun submitSupplement(owner: Message, text: String): Boolean {
-        if (compressionSendBlocked(owner.conversationId)) return false
-        if (text != draft) return false
-        if (supplementMediaBlocked()) {
-            toast("当前任务不支持追加图片或原视频")
+        if (compressionSendBlocked(owner.conversationId) || text != draft || supplementMediaBlocked()) return false
+        if (!controller.canSupplement(owner)) { toast("当前任务暂不能追加"); return false }
+        val images = imageHost.session.attachments.state.value.ready.map { it.attachment }
+        val videos = videoHost.state.items.filterIsInstance<VideoChatHost.Item.Ready>().map { it.video }
+        val ticket = supplementDraft.begin(MessageId(java.util.UUID.randomUUID().toString()), supplementEditor(),
+            allowEmpty = images.isNotEmpty() || videos.isNotEmpty()) ?: return false
+        val imageTicket = if (images.isEmpty()) null else imageHost.beginSupplement()
+        if (images.isNotEmpty() && imageTicket == null) {
+            supplementDraft.finishQueued(ticket)
             return false
         }
-        if (!controller.canSupplement(owner)) {
-            toast("当前任务暂不能追加")
+        var videoTicket: VideoDraftRequest? = null
+        if (videos.isNotEmpty()) videoTicket = videoHost.submit(text) { }
+        if (videos.isNotEmpty() && videoTicket == null) {
+            imageTicket?.let { imageHost.finishSupplement(it, false) }
+            supplementDraft.finishQueued(ticket)
             return false
         }
-        val ticket = supplementDraft.begin(MessageId(java.util.UUID.randomUUID().toString()), supplementEditor()) ?: return false
-        userEntranceSupplementId = ticket.messageId
+        // These retained hosts settle even if this Activity has been recreated or another chat is selected.
+        val retainedImages = imageHost
+        val retainedVideos = videoHost
+        val retainedDraft = supplementDraft
+        val frozenVideoTicket = videoTicket
+        fun settle(queued: Boolean) {
+            try {
+                imageTicket?.let { retainedImages.finishSupplement(it, queued) }
+                frozenVideoTicket?.let { retainedVideos.settleSupplement(it, queued) }
+            } finally { retainedDraft.receiveQueued(ticket.messageId, queued) }
+        }
+        val submitted = try { controller.queueSupplement(owner, ticket.messageId, text, images, videos, ::settle) }
+            catch (_: Exception) { false }
+        if (!submitted) settle(false)
         publishChat()
-        return try {
-            controller.admitSupplement(owner, ticket.messageId, text) {
-                if (activityUsable()) refresh()
-            }
-        } catch (_: Exception) {
-            supplementDraft.receive(SupplementAdmission.Unconfirmed(ticket.messageId))
-            settleSupplementReceipt()
-            publishChat()
-            false
-        }
+        return submitted
     }
     private fun currentControlOwner(): Message? =
         (if (controlTouchActive) controlTouchOwner else controlOwner)?.takeIf { it.conversationId == selected?.id }
@@ -8046,10 +8086,31 @@ class MainActivity : ComponentActivity() {
                     }?.let { "video:${it.owner}:${it.revision}" },
                     editorGeneration = editorGeneration,
                     phase = phase, controlOwnerKey = controlOwner?.id?.value,
+                    queuedMessages = selected?.id?.let { conversation -> controller.queuedSupplements(conversation).map { entry ->
+                        val text = entry.message.blocks.filterIsInstance<app.daiyu.android.domain.MessageBlock.Text>()
+                            .filterNot { it.itemId == "queued-video-attachments" }.joinToString("\n") { it.text }
+                        val references = ComposerReferences(text)
+                        app.daiyu.android.ui.screens.chat.conversation.QueuedMessageUi(entry.message.id.value,
+                            references.text, buildList {
+                                entry.message.blocks.filterIsInstance<app.daiyu.android.domain.MessageBlock.Image>().forEachIndexed { index, image ->
+                                    add("图片 ${index + 1} · ${image.reference.width} × ${image.reference.height}")
+                                }
+                                entry.videos.flatMap { it.references }.forEachIndexed { index, video ->
+                                    add("视频 ${index + 1} · ${video.width} × ${video.height} · ${video.durationMs / 1000} 秒")
+                                }
+                                references.references.forEach { add("${it.kind} · ${it.label}") }
+                            }, when (entry.state) {
+                                SupplementQueueStore.State.QUEUED -> "等待请求边界"
+                                SupplementQueueStore.State.REJECTED -> "未发送，任务已结束或拒绝接入"
+                                SupplementQueueStore.State.UNCONFIRMED -> "接入结果未确认，请核对聊天记录"
+                                SupplementQueueStore.State.INTERRUPTED -> "任务已中断，未自动重发"
+                            }, entry.state != SupplementQueueStore.State.UNCONFIRMED)
+                    } }.orEmpty(),
                     imageSendAvailable = inlineMessageEditor == null && imageHost.session.attachments.state.value.canSubmit && !imageHost.busy &&
-                        videoHost.state.items.isEmpty() && !videoSending && controller.active == null,
+                        videoHost.state.items.isEmpty() && !videoSending &&
+                        (controller.active == null || controlOwner?.let(controller::canSupplement) == true),
                     imageSendBlocked = inlineMessageEditor?.let { it.uncertain || it.additions.blocked || editReferencePending(it) } ?: (imageHost.busy || imageHost.hasAttachments &&
-                        (!imageHost.session.attachments.state.value.canSubmit || state != null)),
+                        (!imageHost.session.attachments.state.value.canSubmit || state != null && controlOwner?.let(controller::canSupplement) != true)),
                     modelLabel = savedModelLabel(),
                     reasoningLabel = try { ReasoningEffort.textPreference(reasoningPreference.snapshot(selected?.id?.value), model = confirmedReasoningModel).displayName } catch (_: Exception) { "配置无效，需重存" },
                     gptSpeedMode = confirmedGptSpeed?.mode,

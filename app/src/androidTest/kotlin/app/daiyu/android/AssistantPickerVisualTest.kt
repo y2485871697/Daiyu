@@ -73,7 +73,7 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     private fun actionGeometry(): List<Rect> {
         awaitVisualIdle()
-        awaitDialogEnter(ui.onNodeWithTag("assistant-action-edit"))
+        awaitDialogEnter(ui.onNodeWithTag("assistant-action-edit", useUnmergedTree = true))
         val rows = listOf("assistant-action-copy", "assistant-action-edit", "assistant-action-delete")
             .map { ui.onNodeWithTag(it, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode() }
         val root = rows.first().root
@@ -228,9 +228,11 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
             assertEquals(if (dark) Color(0xFFDF9CA9) else Color(0xFFAE687A),
                 layout(text(R.string.ui_delete_assistant)).layoutInput.style.color)
             ui.onNodeWithText(text(R.string.assistant_back_to_list)).performClick()
-            ui.onNodeWithTag("assistant-item-visual-a").assertIsDisplayed()
+            val returnedCard = ui.onNodeWithTag("assistant-item-visual-a", useUnmergedTree = true)
+            returnedCard.assertIsDisplayed()
             assertNull(selected)
-            ui.onNodeWithTag("assistant-item-visual-a").performTouchInput { longClick() }
+            awaitDialogTouchReady(returnedCard)
+            returnedCard.performTouchInput { longClick() }
             actionGeometry()
             ui.onNodeWithTag("assistant-action-edit").performClick()
             awaitVisualIdle()

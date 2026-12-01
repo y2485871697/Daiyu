@@ -183,7 +183,7 @@ class ChatResumeScrollContract(unittest.TestCase):
 
     def test_profile_wrapper_keeps_canonical_deadline_without_dense_sampler_interference(self):
         profile = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatResumeScrollProfileTest.kt').read_text()
-        self.assertIn('val intervalMicros = 20_000', profile)
+        self.assertIn('val intervalMicros = 100_000', profile)
         self.assertIn('val bufferBytes = 64 * 1024 * 1024', profile)
         self.assertIn('Debug.startMethodTracingSampling(trace.absolutePath, bufferBytes, intervalMicros)', profile)
         self.assertEqual(1, profile.count('original.runBare()'))
@@ -194,6 +194,9 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('throw failure', profile)
         self.assertNotIn('mainClock', profile)
         self.assertNotIn('Thread.sleep', profile)
+        self.assertNotIn('SystemClock.sleep', profile)
+        self.assertNotIn('repeat(', profile)
+        self.assertIn('if (primary == null) throw failure else primary.addSuppressed(failure)', profile)
 
     def test_page_readiness_does_not_wait_for_inactive_terminal_typing(self):
         callback = self.chat.split(

@@ -219,8 +219,15 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
             val tail = screen.turns.last() as ChatTurnUi.Assistant
             screen = screen.copy(turns = screen.turns.dropLast(1) + tail.copy(finalText = tail.finalText + suffix))
         }
-        append("甲")
-        ui.waitUntil(5_000) { pulses.size == 1 }
+        traceFirstGrowth("first painted character tick") {
+            append("甲")
+            try {
+                ui.waitUntil(5_000) { pulses.size == 1 }
+            } catch (failure: Throwable) {
+                failure.addSuppressed(AssertionError("First glyph callbacks: $pulses"))
+                throw failure
+            }
+        }
         append("乙丙丁戊己庚辛壬癸")
         val expectedLength = markdownBlocksLength(app.daiyu.android.MarkdownParser.parse(
             answer("初始末尾") + "甲乙丙丁戊己庚辛壬癸"))

@@ -17,7 +17,7 @@ class ChatResumeScrollProfileTest : InstrumentationTestCase() {
             name = "testInactiveTerminalAppendIsPresentationReadyBeforeReveal"
         }
         val bufferBytes = 64 * 1024 * 1024
-        val intervalMicros = 20_000
+        val intervalMicros = 100_000
         var primary: Throwable? = null
         val started = System.nanoTime()
         Debug.startMethodTracingSampling(trace.absolutePath, bufferBytes, intervalMicros)

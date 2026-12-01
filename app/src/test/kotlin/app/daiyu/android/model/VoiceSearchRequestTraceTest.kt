@@ -81,13 +81,12 @@ class VoiceSearchRequestTraceTest {
                     request(protocol, enabled, connection, events::add)
                     val wire = JSONObject(connection.sent.toString("UTF-8"))
                     if (protocol == ProviderProtocol.CHAT_COMPLETIONS) {
-                        assertEquals(enabled, wire.has("web_search_options"))
+                        assertFalse(wire.has("web_search_options"))
                         assertEquals("text", wire.getJSONArray("modalities").getString(0))
                     } else assertEquals(enabled, wire.has("tools"))
                     assertFalse(wire.has("audio"))
                     val codes = codes()
-                    val expected = if (!enabled) "SEARCH_WIRE_NONE" else if (protocol == ProviderProtocol.CHAT_COMPLETIONS)
-                        "SEARCH_WIRE_CHAT" else "SEARCH_WIRE_RESPONSES"
+                    val expected = if (enabled && protocol == ProviderProtocol.RESPONSES) "SEARCH_WIRE_RESPONSES" else "SEARCH_WIRE_NONE"
                     assertTrue(codes.contains(expected))
                     assertEquals(1, codes.count { it == "SEARCH_SEND_ATTEMPTED" })
                     assertEquals(1, codes.count { it == "SEARCH_SEND_COMPLETED" })
@@ -198,11 +197,15 @@ class VoiceSearchRequestTraceTest {
                     .filter { it.optString("code") == "SEARCH_POLICY_WIRE" }
                 assertEquals(1, policies.size)
                 assertEquals((protocol.ordinal.toLong() shl 2) or 2L, policies.single().getLong("revision_or_count"))
-                assertTrue(codes().contains(if (protocol == ProviderProtocol.RESPONSES) "SEARCH_WIRE_RESPONSES" else "SEARCH_WIRE_CHAT"))
+                if (protocol == ProviderProtocol.RESPONSES) {
+                    assertTrue(codes().contains("SEARCH_WIRE_RESPONSES"))
+                    assertTrue(codes().contains("SEARCH_NO_RECEIPT"))
+                } else {
+                    assertFalse(codes().any { it in setOf("SEARCH_WIRE_CHAT", "SEARCH_SEND_ATTEMPTED", "SEARCH_NO_RECEIPT") })
+                }
                 assertFalse(events.any { it is ModelEvent.NativeSearch })
                 assertFalse(codes().contains("SEARCH_RUNNING"))
                 assertFalse(codes().contains("SEARCH_COMPLETED"))
-                assertTrue(codes().contains("SEARCH_NO_RECEIPT"))
             }
         } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
     }

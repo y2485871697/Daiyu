@@ -4,13 +4,23 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object DaiyuPromptCaching {
-    internal fun wireMarkers(request: JSONObject): Pair<Int, Int> {
+    data class WireMarkers(val total: Int, val fiveMinutes: Int, val oneHour: Int, val invalid: Int)
+
+    internal fun wireMarkers(request: JSONObject): WireMarkers {
         var total = 0
+        var fiveMinutes = 0
         var oneHour = 0
+        var invalid = 0
         fun marker(block: JSONObject?) {
-            val control = block?.optJSONObject("cache_control") ?: return
+            if (block?.has("cache_control") != true) return
             total++
-            if (control.optString("ttl") == "1h") oneHour++
+            val control = block.optJSONObject("cache_control")
+            if (control == null || control.optString("type") != "ephemeral") invalid++
+            else when (control.optString("ttl", "5m")) {
+                "5m" -> fiveMinutes++
+                "1h" -> oneHour++
+                else -> invalid++
+            }
         }
         fun blocks(array: JSONArray?) {
             if (array != null) for (index in 0 until array.length()) marker(array.optJSONObject(index))
@@ -21,11 +31,10 @@ internal object DaiyuPromptCaching {
         request.optJSONArray("messages")?.let { messages ->
             for (index in 0 until messages.length()) blocks(messages.optJSONObject(index)?.optJSONArray("content"))
         }
-        return total to oneHour
+        return WireMarkers(total, fiveMinutes, oneHour, invalid)
     }
 
-    fun apply(request: JSONObject, retention: DaiyuPromptCacheRetention,
-        stableSystemBlockIndex: Int = 0): JSONObject {
+    fun apply(request: JSONObject, retention: DaiyuPromptCacheRetention): JSONObject {
         val result = JSONObject(request.toString())
         result.remove(DaiyuPromptCacheRetention.STORAGE_KEY)
         if (retention == DaiyuPromptCacheRetention.NONE || result.has("cache_control")) return result
@@ -45,15 +54,21 @@ internal object DaiyuPromptCaching {
         val tools = result.optJSONArray("tools")
         val system = blocks(result, "system")
         val messages = result.optJSONArray("messages")
-        val user = messages?.let { array -> (array.length() - 1 downTo 0).firstNotNullOfOrNull { index ->
-            array.optJSONObject(index)?.takeIf { it.optString("role") == "user" }
-        } }
-        val userContent = user?.let { blocks(it, "content") }
+        val users = buildList {
+            if (messages != null) for (index in 0 until messages.length()) {
+                val message = messages.getJSONObject(index)
+                if (message.optString("role") == "user") {
+                    val content = blocks(message, "content")
+                    if (content != null && (0 until content.length()).none {
+                        content.optJSONObject(it)?.optString("type") == "tool_result"
+                    }) add(content)
+                }
+            }
+        }
         val candidates = listOfNotNull(
             tools?.optJSONObject(tools.length() - 1),
-            cacheable(system, stableSystemBlockIndex),
             lastCacheable(system),
-            lastCacheable(userContent),
+            users.getOrNull(users.size - 2)?.let(::lastCacheable),
         ).distinct()
         val orderedBlocks = buildList {
             fun read(array: JSONArray?) {
@@ -65,9 +80,10 @@ internal object DaiyuPromptCaching {
                 read(messages.optJSONObject(index)?.optJSONArray("content"))
             }
         }
+        if (orderedBlocks.isEmpty()) return result
         var count = orderedBlocks.count { it.has("cache_control") }
         for (block in candidates) {
-            if (count >= 4) break
+            if (count >= 3) break
             if (!block.has("cache_control")) {
                 val position = orderedBlocks.indexOf(block)
                 val conflicts = if (retention == DaiyuPromptCacheRetention.ONE_HOUR) {
@@ -83,6 +99,12 @@ internal object DaiyuPromptCaching {
                 block.put("cache_control", JSONObject().put("type", "ephemeral").put("ttl", retention.wireValue))
                 count++
             }
+        }
+        val shortBeforeLong = retention == DaiyuPromptCacheRetention.ONE_HOUR && orderedBlocks.any {
+            it.has("cache_control") && it.optJSONObject("cache_control")?.optString("ttl", "5m") != "1h"
+        }
+        if (count < 4 && !shortBeforeLong) {
+            result.put("cache_control", JSONObject().put("type", "ephemeral").put("ttl", retention.wireValue))
         }
         return result
     }

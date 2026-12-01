@@ -275,13 +275,19 @@ class CatalogModelEditorLayoutTest : WiredActivityTestCase() {
     fun testSearchDisclosureIsSupportedOnlyAndIndependentFromMaster() {
         show(nativeSupported = true)
         open()
-        revealEditor("settings-switch:搜索工具").assertIsOff()
+        revealEditor("settings-switch:搜索工具:toggle").assertIsOff()
         revealEditor("catalog-model-search-expand").performClick()
-        revealEditor("settings-switch:搜索工具").assertIsOff()
+        revealEditor("settings-switch:原生搜索").assertExists()
+        revealEditor("settings-switch:搜索工具").performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(width * .25f, centerY))
+        }
+        node("settings-switch:原生搜索").assertDoesNotExist()
+        revealEditor("settings-switch:搜索工具").performClick()
+        revealEditor("settings-switch:搜索工具:toggle").assertIsOff()
         revealEditor("settings-switch:原生搜索").assertIsOn().assertIsNotEnabled()
-        revealEditor("settings-switch:搜索工具").performClick().assertIsOn()
+        revealEditor("settings-switch:搜索工具:toggle").performClick().assertIsOn()
         revealEditor("settings-switch:原生搜索").assertIsEnabled().performClick().assertIsOff()
-        revealEditor("settings-switch:搜索工具").performClick().assertIsOff()
+        revealEditor("settings-switch:搜索工具:toggle").performClick().assertIsOff()
         revealEditor("settings-switch:原生搜索").assertIsOff().assertIsNotEnabled()
         node("dialog-confirm").performClick()
         val configured = checkNotNull(saved)
@@ -298,6 +304,27 @@ class CatalogModelEditorLayoutTest : WiredActivityTestCase() {
         revealEditor("settings-switch:搜索工具").assertIsOff()
         node("catalog-model-search-expand").assertDoesNotExist()
         node("settings-switch:原生搜索").assertDoesNotExist()
+        assertEquals(0, fixture.opens.get())
+    }
+
+    fun testUnsupportedProtocolOnlyRetainsTheEntryToTurnAnExistingNativePreferenceOff() {
+        show(nativeSupported = false, initial = CatalogModelEdit("layout-model", "布局模型", "8192",
+            searchTools = true, preferNativeSearch = true))
+        open()
+        revealEditor("settings-switch:搜索工具:toggle").assertIsOn()
+        revealEditor("settings-switch:搜索工具").performClick()
+        revealEditor("settings-switch:原生搜索").assertIsOn().assertIsEnabled().performClick()
+        node("settings-switch:原生搜索").assertDoesNotExist()
+        node("catalog-model-search-expand").assertDoesNotExist()
+        revealEditor("settings-switch:搜索工具").assertIsOn()
+        node("dialog-confirm").performClick()
+        val configured = checkNotNull(saved)
+        assertTrue(configured.searchTools)
+        assertFalse(configured.preferNativeSearch)
+        node("dialog-cancel").performClick()
+        show(nativeSupported = false, initial = configured)
+        open()
+        node("catalog-model-search-expand").assertDoesNotExist()
         assertEquals(0, fixture.opens.get())
     }
 

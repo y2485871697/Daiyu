@@ -1,6 +1,8 @@
 package app.daiyu.android.model
 
 import app.daiyu.android.domain.*
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import java.nio.file.Files
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.title.TitleModelCoordinator
 import org.json.JSONObject
@@ -50,8 +52,9 @@ class DaiyuPromptCacheWireTest {
             protocol = ProviderProtocol.MESSAGES)
         assertEquals("", config.requestOptions.customBody)
         val body = capture(config)
-        val blocks = listOf(body.getJSONArray("system").getJSONObject(0),
-            body.getJSONArray("messages").getJSONObject(0).getJSONArray("content").getJSONObject(0))
+        val blocks = listOf(body, body.getJSONArray("system").getJSONObject(0))
+        assertFalse(body.getJSONArray("messages").getJSONObject(0).getJSONArray("content")
+            .getJSONObject(0).has("cache_control"))
         blocks.forEach {
             val control = it.getJSONObject("cache_control")
             assertEquals("ephemeral", control.getString("type"))
@@ -70,10 +73,44 @@ class DaiyuPromptCacheWireTest {
             } else {
                 assertEquals("assistant rules", body.getJSONArray("system").getJSONObject(0).getString("text"))
                 val block = body.getJSONArray("messages").getJSONObject(0).getJSONArray("content").getJSONObject(0)
-                assertEquals(value.wireValue, block.getJSONObject("cache_control").getString("ttl"))
+                assertFalse(block.has("cache_control"))
+                assertEquals(value.wireValue, body.getJSONObject("cache_control").getString("ttl"))
+                assertEquals(value.wireValue, body.getJSONArray("system").getJSONObject(0)
+                    .getJSONObject("cache_control").getString("ttl"))
             }
         }
     }
+    @Test fun bothDurationsAreDiagnosedOnTheActualFailedPostWithoutChangingTheFrozenChoice() {
+        RuntimeDiagnostics.install(Files.createTempDirectory("messages-cache-wire").toFile())
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true
+        try {
+            for (retention in listOf(DaiyuPromptCacheRetention.FIVE_MINUTES, DaiyuPromptCacheRetention.ONE_HOUR)) {
+                RuntimeDiagnostics.clear()
+                val config = settings(ProviderProtocol.MESSAGES, retention)
+                val frozen = config.requestSnapshot()
+                val body = capture(frozen.asModelSettings())
+                assertEquals(retention, frozen.requestOptions.promptCacheRetention)
+                assertEquals(retention.wireValue, body.getJSONObject("cache_control").getString("ttl"))
+                RuntimeDiagnostics.awaitWrites()
+                val exported = RuntimeDiagnostics.export()
+                val rows = (0 until exported.length()).map(exported::getJSONObject)
+                    .filter { it.optString("stage") == "PROMPT_CACHE_WIRE" }
+                assertEquals(1, rows.map { it.getLong("span") }.distinct().size)
+                assertEquals(1, rows.count { it.getString("code") == "CACHE_REQUEST_SENT" })
+                assertEquals(500, rows.single { it.getString("code") == "CACHE_HTTP_STATUS" }.getInt("revision_or_count"))
+                assertEquals("FAILURE", rows.last().getString("code"))
+                val policy = if (retention == DaiyuPromptCacheRetention.FIVE_MINUTES) "CACHE_POLICY_5M" else "CACHE_POLICY_1H"
+                assertEquals(1, rows.count { it.getString("code") == policy })
+                val markers = DaiyuPromptCaching.wireMarkers(body)
+                assertEquals(markers.fiveMinutes, rows.single { it.getString("code") == "CACHE_MARKERS_5M" }.getInt("revision_or_count"))
+                assertEquals(markers.oneHour, rows.single { it.getString("code") == "CACHE_MARKERS_1H" }.getInt("revision_or_count"))
+                assertFalse(rows.any { it.getString("code") == "CACHE_USAGE" })
+                for (secret in listOf("synthetic-key", "fixture-model", "assistant rules", "question", "offline fixture"))
+                    assertFalse(rows.toString().contains(secret))
+            }
+        } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
+    }
+
     @Test fun titleSnapshotsRetainEveryChoiceAndStillStripChatBody() {
         for (value in DaiyuPromptCacheRetention.entries) {
             val source = settings(ProviderProtocol.MESSAGES, value).copy(requestOptions = ProviderRequestOptions(

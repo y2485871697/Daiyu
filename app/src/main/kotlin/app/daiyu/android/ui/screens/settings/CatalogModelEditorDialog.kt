@@ -52,7 +52,8 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
     var value by remember(initial) { mutableStateOf(initial) }
     var contextInput by remember(initial) { mutableStateOf(ModelContextWindowInput.fromTokens(initial.contextWindow)) }
     val nativeSupported = nativeSearchSupported(value.id)
-    LaunchedEffect(nativeSupported) { if (!nativeSupported) searchExpanded = false }
+    val showNativeSearch = nativeSupported || value.searchTools && value.preferNativeSearch
+    LaunchedEffect(showNativeSearch) { if (!showNativeSearch) searchExpanded = false }
     val editedValue = contextInput.tokenText()?.let { value.copy(contextWindow = it) }
     val formValid = editedValue != null && runCatching { editedValue.validate() }.isSuccess
     val accent = assistantPreviewPalette()
@@ -94,7 +95,8 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
                             .clip(RoundedCornerShape(16.dp)).background(colors.surfaceContainerHigh)) {
                             SettingsSwitchRow("支持视觉", value.vision, interactive) { value = value.copy(vision = it) }
                             SettingsSwitchRow("搜索工具", value.searchTools, interactive,
-                                accessory = if (!nativeSupported) null else ({
+                                onRowClick = if (showNativeSearch) ({ searchExpanded = !searchExpanded }) else null,
+                                accessory = if (!showNativeSearch) null else ({
                                     Box(Modifier.size(32.dp).testTag("catalog-model-search-expand")
                                         .clip(RoundedCornerShape(8.dp)).semantics {
                                             contentDescription = if (searchExpanded) "收起原生搜索选项" else "展开原生搜索选项"
@@ -105,10 +107,10 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
                                             modifier = Modifier.settingsDisclosureRotation(searchExpanded))
                                     }
                                 })) { value = value.copy(searchTools = it) }
-                            SettingsExpandableContent(nativeSupported && searchExpanded) {
+                            SettingsExpandableContent(showNativeSearch && searchExpanded) {
                                 SettingsSwitchRow("原生搜索", value.preferNativeSearch,
-                                    interactive && value.searchTools && nativeSupported && searchExpanded) {
-                                    value = value.copy(preferNativeSearch = it)
+                                    interactive && value.searchTools && searchExpanded) {
+                                    if (nativeSupported || !it) value = value.copy(preferNativeSearch = it)
                                 }
                             }
                         }

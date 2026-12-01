@@ -40,7 +40,7 @@ class ResponsesSearchSettingsActivityTest : WiredActivityTestCase() {
     }
 
     private fun changeSearchDraft(enabled: Boolean) {
-        val switch = hasTestTag("settings-switch:搜索工具") and
+        val switch = hasTestTag("settings-switch:搜索工具:toggle") and
             hasAnyAncestor(hasTestTag("catalog-model-editor"))
         val before = if (enabled) ToggleableState.Off else ToggleableState.On
         val after = if (enabled) ToggleableState.On else ToggleableState.Off

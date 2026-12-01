@@ -157,6 +157,9 @@ class MessagesModel internal constructor(
             val deliver: (ModelEvent) -> Unit = eventBuffer::accept
             var ownedConnection: ModelHttpConnection? = null
             val trace = ProviderRequestTrace().also { it.redactRequest(request) }
+            val cacheTrace = PromptCacheRequestTrace(request, settings.requestOptions.promptCacheRetention, requestBytes.size)
+            trace.promptCache = cacheTrace
+            var cacheFailure: Throwable? = null
             var configuringRequest = true
             try {
                 checkCancelled()
@@ -176,16 +179,13 @@ class MessagesModel internal constructor(
                 configuringRequest = false
                 trace.phase = ModelTransportPhase.SENDING
                 conn.send(requestBytes.size.toLong()) { requestBytes.writeTo(it, cancelled::get) }
-                val cacheMarkers = DaiyuPromptCaching.wireMarkers(request)
-                app.daiyu.android.diagnostics.RuntimeDiagnostics.event(
-                    app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.PROMPT_CACHE_WIRE,
-                    app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.END,
-                    count = cacheMarkers.first.toLong(), size = cacheMarkers.second.toLong())
                 checkCancelled()
                 val status = conn.responseCode {
+                    cacheTrace.sent()
                     ChildModelPostObservation.sent()
                     trace.phase = ModelTransportPhase.WAITING_HEADERS
                 }
+                cacheTrace.status(status)
                 trace.headersReceived(); trace.responseHeaders(conn)
                 checkCancelled()
                 if (status !in 200..299) throw ProviderHttpFailure.from(conn, status, cancelled::get, request = request)
@@ -217,6 +217,7 @@ class MessagesModel internal constructor(
                 }
                 checkCancelled()
             } catch (original: Exception) {
+                cacheFailure = original
                 var failure = original
                 if (failure !== deliveryFailure && failure !is ModelDeliveryRejectedException && !cancelled.get()) {
                     try { eventBuffer.flush() } catch (delivery: Exception) {
@@ -233,6 +234,7 @@ class MessagesModel internal constructor(
                 retry.failed(classified)
                 throw classified
             } finally {
+                cacheTrace.close(cacheFailure)
                 requestBytes.close()
                 // Do not read or expose provider error bodies. Close any already available error stream.
                 try { ownedConnection?.errorStream?.close() } catch (_: Exception) {}

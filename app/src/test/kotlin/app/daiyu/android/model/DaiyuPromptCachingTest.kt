@@ -47,7 +47,9 @@ class DaiyuPromptCachingTest {
             val actual = DaiyuPromptCaching.apply(original, value)
             assertEquals(before, original.toString())
             assertEquals("rules", actual.getJSONArray("system").getJSONObject(0).getString("text"))
-            assertEquals(2, controls(actual).size)
+            assertEquals(1, controls(actual).size)
+            assertEquals(control(value.wireValue).toString(), actual.getJSONObject("cache_control").toString())
+            assertFalse(block(actual).has("cache_control"))
             controls(actual).forEach { assertEquals(control(value.wireValue).toString(), it.getJSONObject("cache_control").toString()) }
             block(actual).put("text", "changed")
             assertEquals("question", block(original).getString("text"))
@@ -62,17 +64,25 @@ class DaiyuPromptCachingTest {
         assertFalse(actual.has(DaiyuPromptCacheRetention.STORAGE_KEY))
         assertTrue(source.has(DaiyuPromptCacheRetention.STORAGE_KEY))
     }
-    @Test fun fourDistinctCandidatesAndRepeatedApplicationAreBounded() {
+    @Test fun lastToolLastSystemAndAutomaticTailAreBoundedAndIdempotent() {
         val source = request().put("tools", JSONArray().put(JSONObject().put("name", "read")))
             .put("system", JSONArray().put(text("stable")).put(text("dynamic")))
         val actual = DaiyuPromptCaching.apply(source, DaiyuPromptCacheRetention.ONE_HOUR)
-        assertEquals(4, controls(actual).size)
+        assertEquals(2, controls(actual).size)
+        assertTrue(actual.has("cache_control"))
+        assertFalse(actual.getJSONArray("system").getJSONObject(0).has("cache_control"))
+        assertTrue(actual.getJSONArray("system").getJSONObject(1).has("cache_control"))
+        assertFalse(block(actual).has("cache_control"))
         assertEquals(actual.toString(), DaiyuPromptCaching.apply(actual, DaiyuPromptCacheRetention.ONE_HOUR).toString())
         assertEquals(0, controls(source).size)
     }
-    @Test fun equalTextAtDifferentPositionsIsNotDeduplicated() {
+    @Test fun onlyTheFinalSystemBlockGetsABreakpointEvenWithIdenticalText() {
         val source = request().put("system", JSONArray().put(text("same")).put(text("same")))
-        assertEquals(3, controls(DaiyuPromptCaching.apply(source, DaiyuPromptCacheRetention.FIVE_MINUTES)).size)
+        val actual = DaiyuPromptCaching.apply(source, DaiyuPromptCacheRetention.FIVE_MINUTES)
+        assertEquals(1, controls(actual).size)
+        assertFalse(actual.getJSONArray("system").getJSONObject(0).has("cache_control"))
+        assertTrue(actual.getJSONArray("system").getJSONObject(1).has("cache_control"))
+        assertEquals(2, actual.getJSONArray("system").length())
     }
     @Test fun explicitValuesWinAndConsumeTheFourPointBudget() {
         for (value in listOf<Any>(control(), JSONObject.NULL, "explicit")) {
@@ -104,14 +114,17 @@ class DaiyuPromptCachingTest {
         val actual = DaiyuPromptCaching.apply(source, DaiyuPromptCacheRetention.ONE_HOUR)
         val batch = actual.getJSONArray("messages").getJSONObject(1).getJSONArray("content")
         assertEquals(2, batch.length()); assertFalse(batch.getJSONObject(0).has("cache_control"))
-        assertEquals("b", batch.getJSONObject(1).getString("tool_use_id")); assertTrue(batch.getJSONObject(1).has("cache_control"))
+        assertEquals("b", batch.getJSONObject(1).getString("tool_use_id")); assertFalse(batch.getJSONObject(1).has("cache_control"))
+        assertEquals("1h", actual.getJSONObject("cache_control").getString("ttl"))
         assertFalse(actual.getJSONArray("messages").getJSONObject(2).getJSONArray("content").getJSONObject(0).has("cache_control"))
         val image = JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("data", "placeholder"))
         results.put(image)
         val imageActual = DaiyuPromptCaching.apply(source, DaiyuPromptCacheRetention.FIVE_MINUTES)
             .getJSONArray("messages").getJSONObject(1).getJSONArray("content").getJSONObject(2)
         assertEquals(image.getJSONObject("source").toString(), imageActual.getJSONObject("source").toString())
-        assertEquals("5m", imageActual.getJSONObject("cache_control").getString("ttl"))
+        assertFalse(imageActual.has("cache_control"))
+        assertEquals("5m", DaiyuPromptCaching.apply(source, DaiyuPromptCacheRetention.FIVE_MINUTES)
+            .getJSONObject("cache_control").getString("ttl"))
     }
     @Test fun explicitShortTtlBeforeTheUserPreventsAnInvalidAutomaticLongTtl() {
         for (cache in listOf(control(), JSONObject().put("type", "ephemeral"))) {
@@ -121,13 +134,14 @@ class DaiyuPromptCachingTest {
             assertEquals(cache.toString(), actual.getJSONArray("system").getJSONObject(0).getJSONObject("cache_control").toString())
         }
     }
-    @Test fun automaticShortTtlBeforeAnExplicitLongSystemTtlIsSkippedButUserCanCache() {
+    @Test fun automaticShortTtlBeforeAnExplicitLongSystemTtlIsSkippedButAutomaticTailCanCache() {
         val source = request().put("tools", JSONArray().put(JSONObject().put("name", "read")))
             .put("system", JSONArray().put(text("rules").put("cache_control", control("1h"))))
         val actual = DaiyuPromptCaching.apply(source, DaiyuPromptCacheRetention.FIVE_MINUTES)
         assertFalse(actual.getJSONArray("tools").getJSONObject(0).has("cache_control"))
         assertEquals("1h", actual.getJSONArray("system").getJSONObject(0).getJSONObject("cache_control").getString("ttl"))
-        assertEquals("5m", block(actual).getJSONObject("cache_control").getString("ttl"))
+        assertFalse(block(actual).has("cache_control"))
+        assertEquals("5m", actual.getJSONObject("cache_control").getString("ttl"))
     }
     @Test fun emptyRequestAndStringUserAreHandledWithoutInventingSystemOrTools() {
         assertEquals("{}", DaiyuPromptCaching.apply(JSONObject(), DaiyuPromptCacheRetention.ONE_HOUR).toString())
@@ -142,8 +156,38 @@ class DaiyuPromptCachingTest {
             .put("text", "private cache_control 1h").put("cache_control", JSONObject().put("type", "ephemeral").put("ttl", "1h"))))
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray().put(
                 JSONObject().put("type", "text").put("text", "private").put("cache_control", JSONObject().put("type", "ephemeral"))))))
-        assertEquals(2 to 1, DaiyuPromptCaching.wireMarkers(request))
-        assertEquals(0 to 0, DaiyuPromptCaching.wireMarkers(JSONObject().put("unrelated", request)))
+        assertEquals(DaiyuPromptCaching.WireMarkers(2, 1, 1, 0), DaiyuPromptCaching.wireMarkers(request))
+        assertEquals(DaiyuPromptCaching.WireMarkers(0, 0, 0, 0), DaiyuPromptCaching.wireMarkers(JSONObject().put("unrelated", request)))
+        request.put("cache_control", control("unsupported"))
+        request.put("tools", JSONArray().put(JSONObject().put("name", "lookup").put("cache_control", JSONObject.NULL)))
+        assertEquals(DaiyuPromptCaching.WireMarkers(4, 1, 1, 2), DaiyuPromptCaching.wireMarkers(request))
+    }
+
+    @Test fun penultimateUserExcludesToolResultsAndKeepsTheFourPointWireBudget() {
+        for (ttl in listOf(DaiyuPromptCacheRetention.FIVE_MINUTES, DaiyuPromptCacheRetention.ONE_HOUR)) {
+            val source = request().put("tools", JSONArray().put(JSONObject().put("name", "first"))
+                .put(JSONObject().put("name", "last")))
+            val messages = source.getJSONArray("messages")
+            messages.put(JSONObject().put("role", "assistant").put("content", JSONArray().put(text("prior answer"))))
+            messages.put(JSONObject().put("role", "user").put("content", JSONArray().put(text("second question"))))
+            messages.put(JSONObject().put("role", "user").put("content", JSONArray().put(
+                JSONObject().put("type", "tool_result").put("tool_use_id", "call").put("content", "result"))))
+            messages.put(JSONObject().put("role", "user").put("content", "latest question"))
+            val before = source.toString()
+            val actual = DaiyuPromptCaching.apply(source, ttl)
+            assertEquals(before, source.toString())
+            assertEquals(DaiyuPromptCaching.WireMarkers(4, if (ttl == DaiyuPromptCacheRetention.FIVE_MINUTES) 4 else 0,
+                if (ttl == DaiyuPromptCacheRetention.ONE_HOUR) 4 else 0, 0), DaiyuPromptCaching.wireMarkers(actual))
+            assertFalse(actual.getJSONArray("tools").getJSONObject(0).has("cache_control"))
+            assertTrue(actual.getJSONArray("tools").getJSONObject(1).has("cache_control"))
+            val rows = actual.getJSONArray("messages")
+            for (i in 0 until rows.length()) {
+                val parts = rows.getJSONObject(i).getJSONArray("content")
+                assertEquals("message $i", i == 2, parts.getJSONObject(0).has("cache_control"))
+            }
+            assertEquals(ttl.wireValue, actual.getJSONObject("cache_control").getString("ttl"))
+            assertEquals(actual.toString(), DaiyuPromptCaching.apply(actual, ttl).toString())
+        }
     }
 
 }

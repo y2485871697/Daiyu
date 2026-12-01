@@ -20,20 +20,23 @@ ABIS = ('arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86')
 LIBS = ('libsherpa-ncnn-jni.so', 'libncnn.so')
 MAX_TAR_BYTES = 12 * 1024 * 1024
 DOWNLOAD_ATTEMPTS = 5
-RETRYABLE_HTTP_CODES = frozenset((408, 429, 500, 502, 503, 504))
+RETRYABLE_HTTP_CODES = frozenset((408, 429, 500, 502, 503, 504, 618))
 
 
 def download_archive():
     """Fetch the pinned archive through brief transient upstream outages."""
+    download_url = URL
     for attempt in range(DOWNLOAD_ATTEMPTS):
         try:
-            with urllib.request.urlopen(URL, timeout=120) as response:
+            with urllib.request.urlopen(download_url, timeout=120) as response:
                 return response.read(MAX_TAR_BYTES + 1)
         except urllib.error.HTTPError as error:
             retry = error.code in RETRYABLE_HTTP_CODES and attempt + 1 < DOWNLOAD_ATTEMPTS
             error.close()
             if not retry:
                 raise
+            if error.code == 618:
+                download_url = f'{URL}?cache_bust={time.time_ns()}'
         except (urllib.error.URLError, TimeoutError):
             if attempt + 1 == DOWNLOAD_ATTEMPTS:
                 raise

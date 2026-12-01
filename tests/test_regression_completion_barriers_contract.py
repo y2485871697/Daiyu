@@ -82,8 +82,8 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                  'val copies = ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true).fetchSemanticsNodes().size',
                  'val editors = ui.onAllNodesWithTag("chat-draft").fetchSemanticsNodes().size',
                  'copies == 1 && editors == 1',
-                 'assertDraft("")', '} finally {',
-                 'ui.mainClock.autoAdvance = previousAutoAdvance',
+                 'assertDraft("")',
+                 '} finally {\n            ui.mainClock.autoAdvance = previousAutoAdvance',
                  'android.util.Log.i("ImageHostReadiness", terminalState)')
         positions = [method.index(token) for token in order]
         self.assertEqual(sorted(positions), positions)

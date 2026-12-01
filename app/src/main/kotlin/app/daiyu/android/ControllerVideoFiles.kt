@@ -175,13 +175,19 @@ internal class ControllerVideoFiles(private val database: ConversationDatabase,
     fun projectLiveVideos(raw: List<Message>, projected: List<Message>, conversation: ConversationId,
         workspace: ConversationWorkspaceRun, cancelled: () -> Boolean): List<Message> {
         val users = MessageHistory.expand(raw).filter { it.role == Message.USER_ROLE }
-        if (users.none { row -> row.blocks.any { it is MessageBlock.Text && it.itemId == "queued-video-attachments" } })
-            return projected
+        val queued = users.filter { row -> row.blocks.any { it is MessageBlock.Text && it.itemId == "queued-video-attachments" } }
+        if (queued.isEmpty()) return projected
         val snapshot = history.capture(conversation)
         val persisted = MessageHistory.expand(snapshot.rows)
         val inputs = snapshot.inputs.filter { input -> users.any { user ->
             user.id.value == input.owner.messageId && user.conversationId.value == input.owner.conversationId
         } }
+        queued.forEach { user ->
+            check(persisted.singleOrNull { it.id == user.id } == user) { "video_supplement_owner_changed" }
+            check(inputs.any { it.owner.messageId == user.id.value && it.references.isNotEmpty() }) {
+                "video_supplement_sidecar_missing"
+            }
+        }
         inputs.forEach { input ->
             val user = users.single { it.id.value == input.owner.messageId }
             check(persisted.single { it.id == user.id } == user) { "video_supplement_owner_changed" }

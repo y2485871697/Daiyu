@@ -199,7 +199,8 @@ class MessageActionAvailabilityTest : WiredActivityTestCase() {
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
                 awaitNativeWindowDraw(activity.window.decorView)
-                settled.get() && ui.onAllNodesWithContentDescription("复制回答").fetchSemanticsNodes().size == 1
+                settled.get() && ui.onAllNodesWithContentDescription("复制回答", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size == 1
             }
         } finally { ui.mainClock.autoAdvance = wasAdvancing }
         ui.onNodeWithContentDescription("复制回答").assertIsEnabled().performClick()

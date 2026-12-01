@@ -2,6 +2,14 @@ package app.daiyu.android
 
 import android.view.KeyEvent
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -230,12 +238,25 @@ class SubAgentPresetActionsSheetTest : WiredActivityTestCase() {
                     AgentAppTheme(AppearanceSettings(themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
                         val primary = assistantPreviewPalette().primary
                         SideEffect { expectedGlyph = primary }
-                        SubAgentPresetCard(SubAgentPreset("card-fixture", "Fixture", ConversationSubAgentConfig(emptyList())),
-                            enabled = true, actionLabel = "打开组", settingsStyle = true, onClick = { clicks++ })
+                        Box(Modifier.fillMaxSize()) {
+                            SubAgentPresetCard(SubAgentPreset("card-fixture", "Fixture", ConversationSubAgentConfig(emptyList())),
+                                enabled = true, actionLabel = "打开组", settingsStyle = true, onClick = { clicks++ })
+                            Box(Modifier.matchParentSize().safeDrawingPadding()) {
+                                Box(Modifier.align(Alignment.BottomStart).size(32.dp).testTag("group-card-education-blank").pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                                    }
+                                })
+                            }
+                        }
                     }
                 }
             }
             ui.waitForIdle()
+            // A preceding physical-width fixture can leave SystemUI's desktop education over the card.
+            if (android.os.Build.VERSION.SDK_INT >= 36) {
+                dismissDesktopEducationTooltip(instrumentation, ui, ui.onNodeWithTag("group-card-education-blank"))
+            }
             val icon = ui.onNodeWithTag("subagent-preset-card-glyph", useUnmergedTree = true).assertIsDisplayed()
             val pixels = captureScreenNode(icon).toPixelMap()
             val hasPrimaryPixel = (0 until pixels.width).any { x -> (0 until pixels.height).any { y ->

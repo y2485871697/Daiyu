@@ -86,6 +86,46 @@ class WorkTimelineConnectorContractTest(unittest.TestCase):
             (CHAT / 'WorkflowNodeMotion.kt').read_text())
 
 
+    def test_motion_regression_dismisses_verified_system_education_in_each_held_fixture(self):
+        source = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/WorkflowNodeMotionTest.kt').read_text()
+        show = source.split('private fun show(', 1)[1].split('private fun change(', 1)[0]
+        order = ('testTag("motion-raster")',
+                 'testTag("motion-following")',
+                 'if (incoming != null) Box(',
+                 'testTag("workflow-education-blank").pointerInput(Unit)',
+                 'while (true) awaitPointerEvent().changes.forEach { it.consume() }',
+                 'ui.waitForIdle()',
+                 'if (incoming != null && android.os.Build.VERSION.SDK_INT >= 36)',
+                 'dismissDesktopEducationTooltip(instrumentation, ui, ui.onNodeWithTag("workflow-education-blank"))')
+        positions = [show.index(token) for token in order]
+        self.assertEqual(sorted(positions), positions)
+        self.assertEqual(1, show.count('dismissDesktopEducationTooltip('))
+        self.assertNotIn('desktopEducationDismissed', source)
+        held = source.split('private fun heldPixels(', 1)[1].split('private fun distance(', 1)[0]
+        self.assertIn('captureScreenNode(ui.onNodeWithTag("motion-raster"))', held)
+        self.assertNotIn('dismissDesktopEducationTooltip(', held)
+        pending = source.split('fun testNewPendingToolAndFastCompletionShareActualArrival()', 1)[1].split('fun testExistingToolReceiptUpdateDoesNotReplayItsBody()', 1)[0]
+        reasoning = source.split('private fun verifyHeldReasoningArrival(', 1)[1].split('fun testMixedLiveToolReasoningToolReasoningWaitsForEachFrontier()', 1)[0]
+        for body, setup, capture in ((pending, 'show(incoming = arrival, baseline = false)', 'heldPixels("held-pending")'),
+                                     (reasoning, 'show(thought = true, incoming = arrival, baseline = false)', 'heldPixels(if (terminal)')):
+            self.assertLess(body.index(setup), body.index(capture))
+            self.assertIn('ui.mainClock.advanceTimeBy(1_000)', body)
+            self.assertIn('assertEquals(.99f, arrival.value, 0f)', body)
+        for token in ('"pending tool body cannot overtake its line", 0f, bodyInk(pending, "tool-step:motion-a"), .03f',
+                      '"fast completion must remain behind actual incoming", 0f, green(completed), .03f',
+                      '"glyph must pop in with body", middleGlyph > 0 && middleGlyph < green(end)',
+                      '"body must fade in with glyph", middleBody > 0 && middleBody < bodyInk(end, "tool-step:motion-a")'):
+            self.assertIn(token, pending)
+        for token in ('"typewriter must not advance before arrival", 0, visibleAdvances.get()',
+                      '"all node colors must wait for incoming", 0f, nodeInk(p, tag), .1f',
+                      '"brain, status and summary must wait for incoming", 0f, bodyInk(p, tag), .03f',
+                      '"arrival must start the completion spring"',
+                      'middle > 0f && middle < coverage(end, success, tag)'):
+            self.assertIn(token, reasoning)
+        for body in (show, held, pending, reasoning):
+            for forbidden in ('Thread.sleep', 'SystemClock.sleep', 'catch (', 'captureToImage()'):
+                self.assertNotIn(forbidden, body)
+
     def test_motion_regression_requires_physical_extent_and_following_content(self):
         source = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/WorkflowNodeMotionTest.kt').read_text()
         chain = source[source.index('private fun verifyLiveChain('):source.index('fun testNewEdgesWaitForUpstreamIncoming(')]

@@ -106,6 +106,7 @@ class VoiceCallFloatingWindowTest {
         assertTrue(message, satisfied)
     }
     private fun awaitNativeFade(root: View, message: String, close: () -> Unit) {
+        val drawing = androidx.test.platform.graphics.HardwareRendererCompat.isDrawingEnabled()
         var drewBaseline = false
         var drewIntermediateFrame = false
         var closing = false
@@ -118,6 +119,7 @@ class VoiceCallFloatingWindowTest {
             }
         }
         try {
+            if (!drawing) androidx.test.platform.graphics.HardwareRendererCompat.setDrawingEnabled(true)
             main {
                 check(windows.onDraw == null)
                 windows.onDraw = { view ->
@@ -133,18 +135,20 @@ class VoiceCallFloatingWindowTest {
                 root.invalidate()
             }
             await("complete visible baseline before external close") { drewBaseline }
+            awaitCommittedDraw(root)
             main { closing = true; root.postOnAnimation(redrawWhileClosing); close() }
             await(message) { drewIntermediateFrame }
         } catch (failure: AssertionError) {
             var snapshot = ""
             main {
-                snapshot = "baseline=$drewBaseline closing=$closing frames=$frames " +
+                snapshot = "drawingWasEnabled=$drawing baseline=$drewBaseline closing=$closing frames=$frames " +
                     "finalAttached=${root.isAttachedToWindow} finalAlpha=${root.alpha} " +
                     "finalScale=${root.scaleX},${root.scaleY} removals=${windows.removals.size} completed=$completed"
             }
             throw AssertionError("$message; $snapshot", failure)
         } finally {
-            main { root.removeCallbacks(redrawWhileClosing); windows.onDraw = null }
+            try { main { root.removeCallbacks(redrawWhileClosing); windows.onDraw = null } }
+            finally { if (!drawing) androidx.test.platform.graphics.HardwareRendererCompat.setDrawingEnabled(false) }
         }
     }
     private fun assertTouchDispatch(root: View, expected: List<Int>, transition: () -> Unit = {}) {

@@ -82,6 +82,10 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
             choreographer = android.view.Choreographer.getInstance()
             choreographer.postFrameCallback(callback)
         }
+        val diagnostics = app.daiyu.android.diagnostics.RuntimeDiagnostics
+        val previousDiagnostics = diagnostics.enabled
+        val traceStarted = System.currentTimeMillis()
+        diagnostics.enabled = true
         var original: Throwable? = null
         try {
             block()
@@ -100,12 +104,18 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
                         dump = frames.toList().asReversed().joinToString("\n---\n")
                     }
                 }
-                original?.addSuppressed(AssertionError(
-                    "Same-item append diagnostics ($label; max 32 samples)\n$admissionDump\n$dump"))
+                if (original != null) {
+                    val events = diagnostics.export()
+                    val haptics = (0 until events.length()).map { events.getJSONObject(it) }
+                        .filter { it.optString("stage") == "REPLY_HAPTIC" && it.optLong("time_ms") >= traceStarted }
+                        .takeLast(64).joinToString("\n")
+                    original.addSuppressed(AssertionError(
+                        "Same-item append diagnostics ($label; max 32 samples)\n$admissionDump\n$dump\nHaptic pipeline:\n$haptics"))
+                }
             } catch (diagnosticFailure: Throwable) {
                 val failure = original
                 if (failure != null) failure.addSuppressed(diagnosticFailure) else throw diagnosticFailure
-            }
+            } finally { diagnostics.enabled = previousDiagnostics }
         }
     }
 

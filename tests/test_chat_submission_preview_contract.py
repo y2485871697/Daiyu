@@ -18,7 +18,11 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertIn('is SupplementAdmission.Unconfirmed -> toast("追加结果未确认")', settlement)
         self.assertLess(settlement.index('updateDraft("")'), settlement.index('supplementDraft.finish('))
         self.assertIn('if (draft.isNotEmpty()) return', settlement)
-        self.assertIn('controller.admitSupplement(owner, ticket.messageId, text)', admission)
+        self.assertIn('controller.queueSupplement(owner, ticket.messageId, text, images, videos, ::settle)', admission)
+        self.assertIn('retainedDraft.receiveQueued(ticket.messageId, queued)', admission)
+        self.assertIn('supplementDraft.queuedReceipt?.let', settlement)
+        self.assertIn('ticket.editor == current', settlement)
+        self.assertIn('supplementDraft.finishQueued(ticket)', settlement)
         self.assertNotIn('window.decorView.postDelayed(', admission)
         self.assertIn('等待接入引导', (CHAT / 'ChatComposer.kt').read_text())
 

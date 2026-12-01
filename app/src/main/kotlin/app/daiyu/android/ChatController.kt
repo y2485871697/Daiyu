@@ -424,6 +424,9 @@ class ChatController internal constructor(private val application:Application,
         }
     }
     private val messageBranchExecutor=Executors.newSingleThreadExecutor()
+    private val supplementQueue by lazy { SupplementQueueStore(preferences) }
+    private val supplementWorker = Executors.newSingleThreadExecutor()
+    private var supplementReaders = 0
     private val executor=Executors.newSingleThreadExecutor()
     private val screenshotExecutor=Executors.newSingleThreadExecutor()
     private val conversationConfigurationExecutor=Executors.newSingleThreadExecutor()
@@ -1755,7 +1758,8 @@ class ChatController internal constructor(private val application:Application,
     private class RunResources(val initial:Message,val runner:ChatRunner,val tools:RunCatalogTools,
         val auxiliary: ControllerAuxiliaryVision? = null,
         val summaryPreparation: app.daiyu.android.context.RuntimeSummaryPreparation? = null,
-        val provider: ProviderSnapshot, val modelBinding: Pair<String, String>? = null) {
+        val provider: ProviderSnapshot, val modelBinding: Pair<String, String>? = null,
+        val supplementImageProvider: ProviderSnapshot = provider) {
         var balanceRefreshRequested = false
         var browserVisual: ControllerBrowserVisual? = null
         var reconnectNotice: String? = null
@@ -2424,9 +2428,11 @@ class ChatController internal constructor(private val application:Application,
             database.initializeModelBindings(providers.selectedConversationModel())
             val runtime=SQLiteRuntimeStore.acquire(database, contextService)
             runtimeStore=runtime
+            runtime.supplementVideos = supplementQueue::inputs
             val questions=PrivateQuestionStore(application)
             questionStore=questions
             runtime.recoverPending {questions.interruptPending(it.ownerPrefix)}
+            supplementQueue.recover(database)
             while (true) {
                 val abandoned = database.temporaryVoiceConversations()
                 if (abandoned.isEmpty()) break
@@ -4450,12 +4456,17 @@ class ChatController internal constructor(private val application:Application,
             val background = frozenReconnect.responsesBackground.takeIf { auxiliaryFrozen == null }
             val delegate = if (background != null && assembledDelegate is app.daiyu.android.model.ResponsesModel)
                 assembledDelegate.withBackgroundResume(background) else assembledDelegate
-            if (auxiliaryFrozen == null) messageImages.wrap(delegate,provider,conversationId)
+            if (auxiliaryFrozen == null) messageVideoFiles.wrapLive(delegate, provider, conversationId, workspace) {
+                !isRunUnfenced(assistant)
+            }
             else {
                 ControllerAuxiliaryVision.create(delegate, auxiliarySelection,
                     listOf(independentModels.visionCandidate(auxiliaryFrozen)), messageImageResolver(conversationId),
                     checkNotNull(authorization)::authorize,
-                    beginUsage = { checkNotNull(runtimeStore).auxiliaryUsage(assistant) }).also { auxiliaryPort = it }
+                    beginUsage = { checkNotNull(runtimeStore).auxiliaryUsage(assistant) },
+                    projectMainHistory = { raw, projection ->
+                        messageVideoFiles.projectLiveVideos(raw, projection, conversationId, workspace) { !isRunUnfenced(assistant) }
+                    }).also { auxiliaryPort = it }
             }
             }
         } catch (_:Exception) {
@@ -5028,7 +5039,7 @@ class ChatController internal constructor(private val application:Application,
         synchronized(this) { virtualDisplay?.accepted = true; gui?.accepted = true }
         generation?.session?.recordPersistence(generation.identity, GenerationPersistenceReceipt.Accepted(saved))
         val lifetime=RunResources(assistant,owned,tools,auxiliaryPort,token.summaryPreparation, requestProvider,
-            frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it })
+            frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it }, auxiliaryFrozen?.provider ?: provider)
         if (browserBinding?.visibleSupported == true) {
             lifetime.browserVisual = ControllerBrowserVisual(assistant, browserBinding,
                 ownerCurrent = { isRunUnfenced(assistant) },
@@ -5303,7 +5314,7 @@ class ChatController internal constructor(private val application:Application,
         if (browserChildren.isNotEmpty()) return // Child workers/UNKNOWN still own the DB and ledger.
         pruneBackgroundRuns()
         if(conversationConfigurations.occupied || resources!=null || preparing || generationEntry!=null || virtualDisplayEntry!=null || guiEntry!=null || generationReaders!=0 ||
-            catalogDeletionReaders!=0 || unacceptedTools.isNotEmpty() || messageActionReaders!=0 || imageReaders!=0 || videoReaders!=0 || childCommandReaders!=0 || titleReaders!=0 || timelineWriters!=0 || contextManagementReaders!=0 || closingStorage) return
+            supplementReaders!=0 || catalogDeletionReaders!=0 || unacceptedTools.isNotEmpty() || messageActionReaders!=0 || imageReaders!=0 || videoReaders!=0 || childCommandReaders!=0 || titleReaders!=0 || timelineWriters!=0 || contextManagementReaders!=0 || closingStorage) return
         if(!childrenClosed) {
             if(!childrenClosing) {
                 childrenClosing=true
@@ -5336,7 +5347,7 @@ class ChatController internal constructor(private val application:Application,
                 } catch (_: Exception) { problem = "临时语音清理未完成" }
                 questionStore?.close(); database.close(); runtimeStore?.close(); runtimeStore=null
             }
-            finally {conversationConfigurationExecutor.shutdown();modelDeletionWorker.shutdown();timelineExecutor.shutdown();contextManagementExecutor.shutdown();titleExecutor.shutdown();screenshotExecutor.shutdown();messageBranchExecutor.shutdown();executor.shutdown();closeDone.countDown()}
+            finally {supplementWorker.shutdown();conversationConfigurationExecutor.shutdown();modelDeletionWorker.shutdown();timelineExecutor.shutdown();contextManagementExecutor.shutdown();titleExecutor.shutdown();screenshotExecutor.shutdown();messageBranchExecutor.shutdown();executor.shutdown();closeDone.countDown()}
         }
     }
     private val staticGenerationAssets by lazy { app.daiyu.android.media.StaticGenerationAssets(
@@ -6196,6 +6207,116 @@ class ChatController internal constructor(private val application:Application,
     }
     internal val supplementDraft = app.daiyu.android.ui.actions.PausedSupplementDraft()
 
+    internal fun queuedSupplements(conversation: ConversationId) = supplementQueue.list(conversation)
+
+    /** Local preparation only. A durable queue handoff is not a committed chat message. */
+    internal fun queueSupplement(owner: Message, messageId: MessageId, text: String,
+        images: List<app.daiyu.android.media.ImageAttachment>,
+        videos: List<app.daiyu.android.media.video.VideoAttachment>, complete: (Boolean) -> Unit): Boolean {
+        if (text.isBlank() && images.isEmpty() && videos.isEmpty()) return false
+        val lifetime = synchronized(this) { resources?.takeIf { canSupplement(owner) }?.also { supplementReaders++ } } ?: return false
+        try { supplementWorker.execute {
+            var queued = false
+            var prepared: Message? = null
+            var videoInputs = emptyList<app.daiyu.android.model.videos.MessageVideoInput>()
+            try {
+                check(canSupplement(owner)) { "当前任务暂不能追加" }
+                prepared = Message(messageId, owner.conversationId, owner.runId, Message.USER_ROLE,
+                    emptyList(), RunStatus.COMPLETED, createdAt = System.currentTimeMillis())
+                val blocks = mutableListOf<MessageBlock>()
+                if (text.isNotEmpty() || images.isEmpty()) blocks += MessageBlock.Text("user",
+                    text.ifBlank { "[用户视频附件]" })
+                if (images.isNotEmpty()) {
+                    val draftOwner = images.first().owner
+                    require(images.all { it.owner == draftOwner } && draftOwner.conversationId == owner.conversationId.value)
+                    val frozen = imageAttachments.store.freeze(draftOwner, images,
+                        lifetime.supplementImageProvider.imageInputSupported == true) { !canSupplement(owner) }
+                    val refs = messageImageAssets.prepare(app.daiyu.android.media.MessageImageOwner(
+                        owner.conversationId.value, messageId.value), draftOwner, frozen) { !canSupplement(owner) }
+                    refs.forEach { ref -> blocks += MessageBlock.Image(MessageImageReference(
+                        MessageImageOwner(ref.owner.conversationId, ref.owner.messageId), ref.id, ref.mime,
+                        ref.bytes, ref.sha256, ref.width, ref.height)) }
+                }
+                if (videos.isNotEmpty()) blocks += MessageBlock.Text("queued-video-attachments", buildString {
+                    append("[用户视频附件：本地原视频，按需读取]")
+                    videos.forEachIndexed { index, video -> append("\n视频 ${index + 1} · ${video.mime} · ${video.sha256}") }
+                })
+                val user = Message(messageId, owner.conversationId, owner.runId, Message.USER_ROLE,
+                    blocks.toList(), RunStatus.COMPLETED, createdAt = System.currentTimeMillis())
+                prepared = user
+                if (videos.isNotEmpty()) {
+                    val videoOwner = app.daiyu.android.media.video.MessageVideoOwner(owner.conversationId.value, messageId.value)
+                    require(videos.all { it.owner.conversationId == owner.conversationId.value })
+                    val refs = videos.map { videoAttachments.store.prepare(videoOwner, it) { !canSupplement(owner) } }
+                    videoInputs = listOf(app.daiyu.android.model.videos.MessageVideoInput(videoOwner, refs))
+                }
+                check(canSupplement(owner))
+                supplementQueue.add(SupplementQueueStore.Entry(owner.id, user, videoInputs))
+                queued = admitSupplementMessage(owner, user) { result ->
+                    try {
+                        when (result) {
+                            is SupplementAdmission.Accepted -> supplementQueue.remove(messageId)
+                            is SupplementAdmission.Rejected -> supplementQueue.state(messageId, SupplementQueueStore.State.REJECTED)
+                            is SupplementAdmission.Unconfirmed -> supplementQueue.state(messageId, SupplementQueueStore.State.UNCONFIRMED)
+                        }
+                    } catch (_: Exception) {
+                        supplementQueue.state(messageId, SupplementQueueStore.State.UNCONFIRMED)
+                        problem = "排队消息状态保存失败，内容已保留"
+                    }
+                    synchronized(this) { notifyChanged() }
+                }
+                if (!queued) supplementQueue.remove(messageId)
+            } catch (failure: Exception) {
+                problem = failure.message?.take(160) ?: "排队消息准备失败"
+                runCatching { supplementQueue.state(messageId, SupplementQueueStore.State.UNCONFIRMED) }
+            }
+            // Rejection never consumes the original draft. Published copies belong to this exact ID only.
+            if (!queued && supplementQueue.list().none { it.message.id == messageId }) prepared?.let { user ->
+                runCatching { discardQueuedMedia(SupplementQueueStore.Entry(owner.id, user, videoInputs)) }
+            }
+            handler.post {
+                try { complete(queued) } finally { synchronized(this) {
+                    supplementReaders--
+                    if (closed) closeStorageWhenIdle() else notifyChanged()
+                } }
+            }
+        } } catch (_: java.util.concurrent.RejectedExecutionException) {
+            synchronized(this) { supplementReaders--; if (closed) closeStorageWhenIdle() }
+            return false
+        }
+        return true
+    }
+
+    internal fun cancelQueuedSupplement(conversation: ConversationId, id: MessageId): Boolean {
+        val entry = supplementQueue.list(conversation).firstOrNull { it.message.id == id } ?: return false
+        if (entry.state == SupplementQueueStore.State.UNCONFIRMED) return false
+        val owned = synchronized(this) { resources?.takeIf { it.initial.id == entry.assistantId &&
+            it.initial.runId == entry.message.runId && it.initial.conversationId == conversation }?.runner }
+        if (entry.state == SupplementQueueStore.State.QUEUED && owned?.cancelSupplement(id) != true) return false
+        val removed = supplementQueue.remove(id) ?: return false
+        synchronized(this) { supplementReaders++ }
+        supplementWorker.execute {
+            try { discardQueuedMedia(removed) }
+            catch (_: Exception) { problem = "消息已取消，附件副本清理未完成" }
+            finally { handler.post { synchronized(this) { supplementReaders--; if (closed) closeStorageWhenIdle() } } }
+        }
+        synchronized(this) { notifyChanged() }
+        return true
+    }
+
+    private fun discardQueuedMedia(entry: SupplementQueueStore.Entry) {
+        val user = entry.message
+        val present = database.readableDatabase.rawQuery("SELECT 1 FROM messages WHERE id=?", arrayOf(user.id.value))
+            .use { it.moveToFirst() }
+        if (present) return
+        val imageOwner = app.daiyu.android.media.MessageImageOwner(user.conversationId.value, user.id.value)
+        val refs = messageImageAssets.preparedReferences(imageOwner)
+        if (refs.isNotEmpty()) messageImageAssets.discardUnreferenced(imageOwner, refs)
+        val videoOwner = app.daiyu.android.media.video.MessageVideoOwner(user.conversationId.value, user.id.value)
+        videoAttachments.store.preparedReferences(videoOwner).forEach { videoAttachments.store.discardUnreferenced(videoOwner, it) }
+    }
+
+
     private fun ownedRunner(owner:Message):ChatRunner? {
         val current=active ?: return null
         return if(!closed && ready && !dataBusy && resources?.let { !it.fenced && it.runner === runner } == true &&
@@ -6219,6 +6340,17 @@ class ChatController internal constructor(private val application:Application,
      * Callers retain the messageId and draft until Accepted for the matching editor owner. */
     internal fun admitSupplement(owner:Message, messageId:MessageId, text:String,
         complete:(SupplementAdmission)->Unit):Boolean {
+        val user = Message(messageId, owner.conversationId, owner.runId, Message.USER_ROLE,
+            listOf(MessageBlock.Text("user", text)), RunStatus.COMPLETED, createdAt = System.currentTimeMillis())
+        return admitSupplementMessage(owner, user) { result ->
+            supplementDraft.receive(result)
+            complete(result)
+        }
+    }
+
+    private fun admitSupplementMessage(owner: Message, user: Message,
+        complete: (SupplementAdmission) -> Unit): Boolean {
+        val messageId = user.id
         val lifetime = synchronized(this) { resources?.takeIf { canSupplement(owner) } }
         val owned = lifetime?.runner
         val pausedChildrenEpoch = synchronized(this) { lifetime?.childPauseEpoch }
@@ -6236,17 +6368,13 @@ class ChatController internal constructor(private val application:Application,
                 if (result is SupplementAdmission.Accepted && lifetime != null && pausedChildrenEpoch != null) synchronized(this) {
                     resumePausedChildren(lifetime, pausedChildrenEpoch)
                 }
-                supplementDraft.receive(result)
                 try {complete(result)} catch (_:Exception) { }
                 synchronized(this) {if(owned!=null && ownedRunner(owner)===owned) notifyChanged()}
             }
         }
-        if(owned==null || text.isBlank()) {
+        if(owned==null) {
             deliver(SupplementAdmission.Rejected(messageId));return false
         }
-        val acceptedAt = System.currentTimeMillis()
-        val user=Message(messageId,owner.conversationId,owner.runId,Message.USER_ROLE,
-            listOf(MessageBlock.Text("user",text)),RunStatus.COMPLETED,createdAt=acceptedAt)
         return try {
             owned.admitSupplement(user, ::deliver).also { if (it) trace.mark(RuntimeDiagnostics.Code.SUPPLEMENT_QUEUED) }
         } catch (failure: Exception) {

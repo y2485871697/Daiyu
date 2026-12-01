@@ -38,23 +38,27 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
-internal fun ComposerCancelEdit(enabled: Boolean, onCancel: () -> Unit) {
+internal fun ComposerCancelEdit(enabled: Boolean, onCancel: () -> Unit) =
+    ComposerHeaderButton("取消编辑", "message-edit-cancel", enabled, onCancel)
+
+@Composable
+internal fun ComposerHeaderButton(label: String, tag: String, enabled: Boolean, onClick: () -> Unit) {
     val colors = resolveAppearanceActions(LocalAppearanceDark.current)
     Box(
         Modifier.widthIn(min = 72.dp).heightIn(min = 40.dp)
-            .testTag("message-edit-cancel")
-            .conversationClickable(enabled = enabled, onClickLabel = "取消编辑", onClick = onCancel)
+            .testTag(tag)
+            .conversationClickable(enabled = enabled, onClickLabel = label, onClick = onClick)
             .padding(vertical = 3.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             Modifier.widthIn(min = 72.dp).heightIn(min = 26.dp)
-                .testTag("message-edit-cancel-background")
+                .testTag("$tag-background")
                 .clip(RoundedCornerShape(12.dp)).background(colors.secondaryContainer)
                 .padding(horizontal = 8.dp, vertical = 3.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text("取消编辑", color = colors.onSecondary,
+            Text(label, color = colors.onSecondary,
                 style = MiuixTheme.textStyles.footnote1.copy(fontSize = 14.sp, lineHeight = 20.sp,
                     platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
                     lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(

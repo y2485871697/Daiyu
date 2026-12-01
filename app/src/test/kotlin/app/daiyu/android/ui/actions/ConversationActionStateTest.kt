@@ -113,4 +113,26 @@ class ConversationActionStateTest {
         assertNull(state.begin(message, editor.copy(conversationId = null)))
         assertNull(state.pending)
     }
+    @Test fun durableQueueReceiptIsIdentityBoundOnceAndAllowsMediaOnlyDraft() {
+        val state = PausedSupplementDraft()
+        val ticket = state.begin(message, editor.copy(text = ""), allowEmpty = true)!!
+        state.receiveQueued(MessageId("another"), true)
+        assertNull(state.queuedReceipt)
+        state.receiveQueued(message, true)
+        state.receiveQueued(message, false)
+        assertEquals(ticket to true, state.queuedReceipt)
+        assertNull(state.receipt)
+        state.finishQueued(ticket)
+        assertNull(state.pending); assertNull(state.queuedReceipt)
+        val next = state.begin(MessageId("next"), editor)!!
+        state.receiveQueued(message, true)
+        state.finishQueued(ticket)
+        assertSame(next, state.pending); assertNull(state.queuedReceipt)
+        state.receiveQueued(next.messageId, false)
+        assertEquals(next to false, state.queuedReceipt)
+        state.finishQueued(next)
+        assertNull(state.pending)
+        assertNull(state.begin(message, editor.copy(conversationId = null, text = ""), allowEmpty = true))
+    }
+
 }

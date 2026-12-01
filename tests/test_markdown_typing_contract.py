@@ -46,7 +46,7 @@ class MarkdownTypingContract(unittest.TestCase):
                       'sample("preTraversal", frameTimeNanos)', 'if (--remaining > 0)',
                       'sample("failure", null)', 'frames.toList().asReversed()',
                       'paintSlots.traceAdmission { ui.mainClock.currentTime }',
-                      'admissionDump = admission.finish()', 'original?.addSuppressed(AssertionError('):
+                      'admissionDump = admission.finish()', 'original.addSuppressed(AssertionError('):
             self.assertIn(token, trace)
         probe = (device / 'MarkdownPaintSlotsProbe.kt').read_text()
         observer = probe.split('internal inner class AdmissionTrace(', 1)[1].split('    private val compositions', 1)[0]

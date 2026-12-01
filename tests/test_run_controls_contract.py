@@ -16,7 +16,7 @@ class RunControlsContractTest(unittest.TestCase):
         self.assertIn('else actions.onSupplement(state.text)', composer)
         self.assertIn('onLongClick = if (mediaSubmitting) null else if (preparingSend) actions.onCancelSend else if (textAction) ({}) else if (state.phase != ComposerPhase.IDLE) controlActions.onPrimaryLongPress', composer)
         self.assertIn('phase == ComposerPhase.IDLE || presentationOnly -> text.isNotBlank() || editingMessageCanSubmit || imageSendAvailable || videoSendAvailable', model)
-        self.assertIn('else -> text.isNotBlank() && supplementAvailable', model)
+        self.assertIn('else -> (text.isNotBlank() || imageSendAvailable || videoSendAvailable) && supplementAvailable', model)
         self.assertIn('if (state.phase == ComposerPhase.IDLE || state.presentationOnly) actions.onSend(state.text)', composer)
         self.assertIn('textAction && state.phase != ComposerPhase.IDLE && !state.presentationOnly -> ChatPreviewIcons.Append', composer)
 

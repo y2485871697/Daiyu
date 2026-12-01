@@ -498,7 +498,14 @@ internal class VideoChatHost internal constructor(
      * UNKNOWN and malformed receipts grant NO deletion, revision change or resend authority.
      * ACCEPTED must use owner.conversationId, including when migrating the stable null slot.
      */
-    fun settle(receipt: VideoDraftReceipt): Boolean {
+    fun settleSupplement(request: VideoDraftRequest, queued: Boolean): Boolean = applyReceipt(
+        VideoDraftReceipt(request.conversation, request.owner, request.revision, request.videos,
+            if (queued) VideoDraftOutcome.ACCEPTED else VideoDraftOutcome.REJECTED,
+            if (queued) request.owner.conversationId else null))
+
+    fun settle(receipt: VideoDraftReceipt): Boolean = applyReceipt(receipt)
+
+    private fun applyReceipt(receipt: VideoDraftReceipt): Boolean {
         checkThread()
         if (storageFailed) return false
         val target = sessions[receipt.conversation] ?: return false

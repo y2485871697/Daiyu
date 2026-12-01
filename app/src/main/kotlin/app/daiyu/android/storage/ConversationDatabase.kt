@@ -593,14 +593,16 @@ class ConversationDatabase internal constructor(context: Context, private val af
             require(it.runId == expected.runId && it.role == Message.ASSISTANT_ROLE)
         }
     }
-    internal fun insertRuntimeSupplement(db: SQLiteDatabase, assistant: Message, supplement: Message) {
+    internal fun insertRuntimeSupplement(db: SQLiteDatabase, assistant: Message, supplement: Message,
+        videos: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList()) {
         check(db.inTransaction())
         require(supplement.conversationId == assistant.conversationId && supplement.runId == assistant.runId &&
             supplement.id != assistant.id && supplement.role == Message.USER_ROLE && supplement.status == RunStatus.COMPLETED &&
             supplement.error == null && supplement.historySegments.isEmpty() && supplement.protocolItems.isEmpty() &&
-            supplement.blocks.isNotEmpty() && supplement.blocks.all { it is MessageBlock.Text })
+            supplement.blocks.isNotEmpty() && supplement.blocks.all { it is MessageBlock.Text || it is MessageBlock.Image })
+        MessageImages.validate(supplement)
         check(db.insertOrThrow("messages", null, values(supplement)) != -1L)
-        SQLiteMessageVideoStore.insert(db, supplement, emptyList())
+        SQLiteMessageVideoStore.insert(db, supplement, videos)
     }
     internal fun writeRuntimeMessage(db: SQLiteDatabase, message: Message,
         decodeReuse: CommitMessageDecodeReuse? = null, writer: CheckpointJsonWriter = CheckpointJsonWriter()) {

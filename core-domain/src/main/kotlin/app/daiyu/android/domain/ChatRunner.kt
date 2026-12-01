@@ -304,10 +304,16 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 frozen.role != Message.USER_ROLE || frozen.status != RunStatus.COMPLETED ||
                 frozen.conversationId != owner.conversationId || frozen.runId != owner.runId || frozen.id == owner.id ||
                 frozen.error != null || frozen.historySegments.isNotEmpty() || frozen.protocolItems.isNotEmpty() ||
-                frozen.blocks.isEmpty() || frozen.blocks.any { it !is MessageBlock.Text } || text.isBlank() ||
+                frozen.blocks.isEmpty() || frozen.blocks.any { it !is MessageBlock.Text && it !is MessageBlock.Image } ||
+                runCatching { MessageImages.validate(frozen) }.isFailure ||
+                text.isBlank() && frozen.blocks.none { it is MessageBlock.Image } ||
                 rawText.length > 64_000 || queued.size >= 16 ||
                 queued.sumOf { it.blocks.filterIsInstance<MessageBlock.Text>().sumOf { block -> block.text.length } } + rawText.length > 192_000 ||
-                queued.any { it.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { block -> block.text }.trim() == text } ||
+                queued.any { previous ->
+                    previous.blocks == frozen.blocks ||
+                        frozen.blocks.all { it is MessageBlock.Text } && previous.blocks.all { it is MessageBlock.Text } &&
+                        previous.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }.trim() == text
+                } ||
                 frozen.id in supplementIds || frozen.id in sourceMessageIds) false to null
             else {
                 supplementIds.add(frozen.id)
@@ -326,6 +332,17 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         waiter?.let { LockSupport.unpark(it) }
         return true
     }
+    /** Cancellation wins only while the message is still waiting, never during a durable commit. */
+    fun cancelSupplement(messageId: MessageId): Boolean {
+        val pending = synchronized(terminalLock) {
+            val item = pendingSupplements.firstOrNull { it.message.id == messageId } ?: return false
+            pendingSupplements.remove(item)
+            item
+        }
+        completeAdmission(pending, SupplementAdmission.Rejected(messageId))
+        return true
+    }
+
     private fun completeAdmission(pending: PendingSupplement, result: SupplementAdmission) {
         try { pending.complete(result) } catch (_: Exception) { /* Observers cannot undo a committed admission. */ }
     }

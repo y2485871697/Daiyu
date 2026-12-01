@@ -122,35 +122,59 @@ class RunControlActivityTest : WiredActivityTestCase() {
         assertEquals(2, fixture.opens.get()); assertEquals(2, fixture.database.messages(owner.conversationId).size)
     }
     private fun streamingAppendAcrossRecreation(editAfterRecreate: Boolean) {
-        val first = fixture.session("cancelled", releaseOnCancel = false)
-        val second = fixture.session("after append")
+        val first = fixture.session("cancelled", holdSeconds = 120, releaseOnCancel = false)
+        val second = fixture.session("after append", holdSeconds = 120)
         val owner = send(); assertTrue(first.entered.await(5, TimeUnit.SECONDS))
         setDraft("additional instruction")
-        awaitAppendEnabled(); node("chat-send").performClick()
-        val pendingId = checkNotNull(fixture.controller.supplementDraft.pending).messageId
-        controlMain {
-            assertEquals("queued steering must not cancel the current stream", 1L, first.cancelled.count)
+        lateinit var gate: TextSendDeliveryGate
+        controlMain { gate = TextSendDeliveryGate(fixture.controller); gate.hold() }
+        try {
+            awaitAppendEnabled(); node("chat-send").performClick()
+            val pendingId = checkNotNull(fixture.controller.supplementDraft.pending).messageId
+            awaitControl("message durably queued before delivery") {
+                fixture.controller.queuedSupplements(owner.conversationId).any { it.message.id == pendingId }
+            }
+            controlMain {
+                assertEquals("queued steering must not cancel the current stream", 1L, first.cancelled.count)
+                assertEquals(1L, first.release.count)
+                assertNull(fixture.controller.supplementDraft.receipt)
+                assertNull(fixture.controller.supplementDraft.queuedReceipt)
+                assertEquals(0, fixture.database.messages(owner.conversationId).count { it.second.id == pendingId })
+                assertEquals(owner.id, fixture.controller.active!!.id)
+                assertEquals(owner.runId, fixture.controller.active!!.runId)
+                assertEquals(1, fixture.opens.get())
+            }
+            assertDraft("additional instruction")
+            activity = recreateActivity(activity)
+            assertDraft("additional instruction")
+            assertEquals(pendingId, fixture.controller.supplementDraft.pending?.messageId)
+            if (editAfterRecreate) setDraft("newer draft")
+            var released = 0
+            controlMain { released = gate.release() }
+            assertTrue(released > 0)
+            awaitControl("queue callbacks delivered") { gate.deliveredCount == released }
+            awaitControl("retained queue receipt consumed") { fixture.controller.supplementDraft.pending == null }
+            ui.waitForIdle(); assertDraft(if (editAfterRecreate) "newer draft" else "")
             assertEquals(1L, first.release.count)
-            assertNull(fixture.controller.supplementDraft.receipt)
-            assertEquals(0, fixture.database.messages(owner.conversationId).count { it.second.id == pendingId })
-            assertEquals(owner.id, fixture.controller.active!!.id)
-            assertEquals(owner.runId, fixture.controller.active!!.runId)
             assertEquals(1, fixture.opens.get())
-        }
-        assertDraft("additional instruction")
-        activity = recreateActivity(activity)
-        assertDraft("additional instruction")
-        assertEquals(pendingId, fixture.controller.supplementDraft.pending?.messageId)
-        if (editAfterRecreate) setDraft("newer draft")
-        first.release.countDown()
-        assertTrue(second.entered.await(5, TimeUnit.SECONDS))
-        awaitControl("retained supplement receipt consumed") { fixture.controller.supplementDraft.pending == null }
-        ui.waitForIdle(); assertDraft(if (editAfterRecreate) "newer draft" else "")
-        assertEquals(1, fixture.database.messages(owner.conversationId).count { it.second.id == pendingId })
-        assertEquals(owner.runId, fixture.controller.active!!.runId)
-        second.release.countDown()
-        awaitControl("appended owner completes") { fixture.controller.active == null }
-        assertEquals(2, fixture.opens.get())
+            assertEquals(0, fixture.database.messages(owner.conversationId).count { it.second.id == pendingId })
+            assertEquals(pendingId, fixture.controller.queuedSupplements(owner.conversationId).single().message.id)
+            node("queued-messages-open").performClick()
+            ui.onNodeWithTag("queued-message:${pendingId.value}").assertExists()
+            ui.onNodeWithText("additional instruction").assertExists()
+            ui.onNodeWithTag("queued-messages-done").performClick()
+            first.release.countDown()
+            assertTrue(second.entered.await(5, TimeUnit.SECONDS))
+            awaitControl("queued message leaves after boundary receipt") {
+                fixture.controller.queuedSupplements(owner.conversationId).isEmpty()
+            }
+            ui.waitForIdle(); assertDraft(if (editAfterRecreate) "newer draft" else "")
+            assertEquals(1, fixture.database.messages(owner.conversationId).count { it.second.id == pendingId })
+            assertEquals(owner.runId, fixture.controller.active!!.runId)
+            second.release.countDown()
+            awaitControl("appended owner completes") { fixture.controller.active == null }
+            assertEquals(2, fixture.opens.get())
+        } finally { controlMain { gate.close() }; first.release.countDown(); second.release.countDown() }
     }
     fun testStreamingAppendReceiptSurvivesRecreationAndClearsOriginalDraftOnce() =
         streamingAppendAcrossRecreation(editAfterRecreate = false)

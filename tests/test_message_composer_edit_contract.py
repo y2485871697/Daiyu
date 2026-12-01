@@ -68,22 +68,26 @@ class MessageComposerEditContract(unittest.TestCase):
         self.assertIn('if (editing) ComposerCancelEdit(pageActive && state.enabled, actions.onCancelMessageEdit)', head)
         self.assertIn('Modifier.weight(1f).wrapContentWidth(Alignment.End)', head)
         self.assertNotIn('.offset(', head)
-        button = (UI / 'ComposerMessageEdit.kt').read_text().split('internal fun ComposerCancelEdit', 1)[1].split('/**', 1)[0]
+        source = (UI / 'ComposerMessageEdit.kt').read_text()
+        self.assertIn('ComposerHeaderButton("取消编辑", "message-edit-cancel", enabled, onCancel)', source)
+        button = source.split('internal fun ComposerHeaderButton', 1)[1].split('/**', 1)[0]
         for expected in ('widthIn(min = 72.dp)', 'heightIn(min = 40.dp)', 'Alignment.Center', 'colors.secondaryContainer', 'colors.onSecondary'):
             self.assertIn(expected, button)
         self.assertNotIn('.height(', button)
         self.assertNotIn('max =', button)
 
     def test_cancel_background_is_compact_without_reducing_the_touch_slot(self):
-        button = (UI / 'ComposerMessageEdit.kt').read_text().split('internal fun ComposerCancelEdit', 1)[1].split('/**', 1)[0]
+        source = (UI / 'ComposerMessageEdit.kt').read_text()
+        self.assertIn('ComposerHeaderButton("取消编辑", "message-edit-cancel", enabled, onCancel)', source)
+        button = source.split('internal fun ComposerHeaderButton', 1)[1].split('/**', 1)[0]
         touch, background = button.split('        Box(', 1)
-        for expected in ('heightIn(min = 40.dp)', '.testTag("message-edit-cancel")',
-                         '.conversationClickable(enabled = enabled', 'onClick = onCancel',
+        for expected in ('heightIn(min = 40.dp)', '.testTag(tag)',
+                         '.conversationClickable(enabled = enabled', 'onClick = onClick',
                          '.padding(vertical = 3.dp)'):
             self.assertIn(expected, touch)
         self.assertNotIn('.background(', touch)
         self.assertNotIn('.clip(', touch)
-        for expected in ('heightIn(min = 26.dp)', '.testTag("message-edit-cancel-background")',
+        for expected in ('heightIn(min = 26.dp)', '.testTag("$tag-background")',
                          '.background(colors.secondaryContainer)', 'horizontal = 8.dp, vertical = 3.dp'):
             self.assertIn(expected, background)
         self.assertNotIn('.conversationClickable(', background)

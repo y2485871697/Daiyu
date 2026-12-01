@@ -147,7 +147,10 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     var attachments by remember(state.editorGeneration, actions.editingMessageKey, state.enabled, pageActive) { mutableStateOf(false) }
     var voiceModes by remember(state.editorGeneration, state.enabled, state.voiceModes, callUi?.sessionKey, pageActive) { mutableStateOf(false) }
     val voiceMenuEnabled = toolbarEnabled && state.voiceModes.isNotEmpty()
-    val hasText = state.text.isNotBlank() || state.editingMessageCanSubmit || ((state.phase == ComposerPhase.IDLE || state.presentationOnly) && (state.imageSendAvailable || state.videoSendAvailable))
+    var queueOpened by rememberSaveable { mutableStateOf(false) }
+    if (queueOpened && pageActive) QueuedMessagesDialog(state.queuedMessages,
+        onCancel = actions.onCancelQueuedSupplement, onDismiss = { queueOpened = false })
+    val hasText = state.text.isNotBlank() || state.editingMessageCanSubmit || state.imageSendAvailable || state.videoSendAvailable
     val preparingSend = state.preparingSendKey != null
     val mediaSubmitting = state.mediaSubmissionKey != null
     val submitting = preparingSend || mediaSubmitting
@@ -195,6 +198,8 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                 Modifier.weight(1f).testTag("chat-model"),
                 onLongClick = if (editing) null else ({ actions.onMenuAction(ChatMenuAction.COLLABORATION) }), visualEnabled = visualEnabled)
             if (editing) ComposerCancelEdit(pageActive && state.enabled, actions.onCancelMessageEdit)
+            else if (state.phase != ComposerPhase.IDLE && !state.presentationOnly || state.queuedMessages.isNotEmpty())
+                ComposerHeaderButton("排队消息", "queued-messages-open", pageActive) { queueOpened = true }
             Row(Modifier.then(if (editing) Modifier.weight(1f).wrapContentWidth(Alignment.End) else Modifier)
                 .widthIn(max = 120.dp).heightIn(min = 22.dp).testTag("chat-context").clip(RoundedCornerShape(11.dp))
                 .border(1.dp, chrome.line, RoundedCornerShape(11.dp))

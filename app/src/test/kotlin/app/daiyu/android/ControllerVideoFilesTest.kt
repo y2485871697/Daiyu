@@ -229,8 +229,6 @@ class ControllerVideoFilesTest {
         val adapter = ControllerVideoFiles(database, assets, images)
         val snapshot = ControllerVideoHistory(database).capture(attempt.conversationId)
         val plan = adapter.preflight(snapshot, provider, value.user, value, workspace) { false }
-        assertEquals(VideoDraftOutcome.ACCEPTED, attempt.commit(database, snapshot, value, plan,
-            "default", draft.text, { false }).outcome)
         var opened = 0
         val source = listOf(value.user)
         val port = adapter.wrapLive(object : ModelPort {
@@ -249,12 +247,22 @@ class ControllerVideoFilesTest {
                 }
             }
         }, provider, attempt.conversationId, workspace) { false }
+        assertNotNull(runCatching { port.open(source) }.exceptionOrNull())
+        assertEquals(0, opened)
+        database.send(value.user, value.assistant, newConversation = true)
+        assertNotNull(runCatching { port.open(source) }.exceptionOrNull())
+        assertEquals(0, opened)
+        app.daiyu.android.context.DatabaseTransactions { database.writableDatabase }.run { db ->
+            app.daiyu.android.storage.SQLiteMessageVideoStore.reviseKnown(db, value.user, value.user,
+                emptyList(), value.inputs)
+        }
         port.open(source).cancel()
         assertEquals(1, opened)
         assertNotNull(runCatching { port.open(listOf(value.user.copy(createdAt = checkNotNull(value.user.createdAt) + 1))) }.exceptionOrNull())
         assertEquals(1, opened)
         assertEquals(value.user, database.messages(attempt.conversationId).first().second)
-        assertEquals(value.inputs, database.videoInputs(listOf(value.user)))
+        assertEquals(value.inputs.map { it.owner to it.references },
+            database.videoInputs(listOf(value.user)).map { it.owner to it.references })
     }
 
 }

@@ -39,7 +39,8 @@ class SupplementQueueStoreTest {
         assertTrue(store.inputs(full.message.copy(runId = RunId("another"))).isEmpty())
         val restored = SupplementQueueStore(preferences)
         assertEquals(full.message, restored.list().first().message)
-        assertEquals(full.videos, restored.list().first().videos)
+        assertEquals(full.videos.map { it.owner to it.references },
+            restored.list().first().videos.map { it.owner to it.references })
         assertTrue(restored.list().all { it.state == SupplementQueueStore.State.INTERRUPTED })
         assertEquals(full.message, restored.remove(full.message.id)?.message)
         assertNull(restored.remove(full.message.id))

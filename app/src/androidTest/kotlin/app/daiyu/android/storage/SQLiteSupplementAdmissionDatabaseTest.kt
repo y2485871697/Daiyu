@@ -55,7 +55,8 @@ class SQLiteSupplementAdmissionDatabaseTest : InstrumentationTestCase() {
         try { rejected() } finally { database.writableDatabase.execSQL("DROP TRIGGER reject_media") }
         runtime.commitSupplement(next, extra)
         assertEquals(next, saved())
-        assertEquals(inputs, database.videoInputs(listOf(extra)))
+        assertEquals(inputs.map { it.owner to it.references },
+            database.videoInputs(listOf(extra)).map { it.owner to it.references })
         assertEquals(extra, database.messages(extra.conversationId).single { it.second.id == extra.id }.second)
         assertEquals("draft remains", database.conversations().single().draft)
     }
@@ -74,12 +75,15 @@ class SQLiteSupplementAdmissionDatabaseTest : InstrumentationTestCase() {
         runtime.commitSupplement(next, extra)
         queue.recover(database)
         assertEquals(2, queue.list().size) // message alone is not proof of the video sidecar
-        // Revise the sidecar without replaying the admission.
-        database.writableDatabase.beginTransaction()
-        try {
-            SQLiteMessageVideoStore.reviseKnown(database.writableDatabase, extra, extra, emptyList(), inputs)
-            database.writableDatabase.setTransactionSuccessful()
-        } finally { database.writableDatabase.endTransaction() }
+        val changed = listOf(app.daiyu.android.model.videos.MessageVideoInput(owner, listOf(video.copy(bytes = 13))))
+        DatabaseTransactions { database.writableDatabase }.run { db ->
+            SQLiteMessageVideoStore.reviseKnown(db, extra, extra, emptyList(), changed)
+        }
+        queue.recover(database)
+        assertEquals(2, queue.list().size)
+        DatabaseTransactions { database.writableDatabase }.run { db ->
+            SQLiteMessageVideoStore.reviseKnown(db, extra, extra, changed, inputs)
+        }
         queue.recover(database)
         assertEquals(listOf(other), queue.list().map { it.message })
         assertEquals(listOf(other), app.daiyu.android.SupplementQueueStore(prefs).list().map { it.message })

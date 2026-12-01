@@ -8,26 +8,45 @@ import org.junit.Test
 
 class ComposerTextActionTest {
     private val composer = ComposerUi(text = "new text")
-    @Test fun pureImagesEnableOnlyIdleSendAndNeverAnEmptySupplement() {
+    @Test fun pureImagesEnableIdleSendAndExplicitMediaSupplement() {
         val images = ComposerUi(imageSendAvailable = true)
         assertTrue(images.textActionEnabled())
         assertFalse(images.copy(enabled = false).textActionEnabled())
         assertFalse(images.copy(text = "editable frozen draft", imageSendBlocked = true).textActionEnabled())
         assertFalse(images.copy(supplementPending = true).textActionEnabled())
         assertFalse(images.copy(phase = ComposerPhase.RUNNING).textActionEnabled())
-        assertFalse(images.copy(phase = ComposerPhase.PAUSED, supplementAvailable = true).textActionEnabled())
+        assertTrue(images.copy(phase = ComposerPhase.PAUSED, supplementAvailable = true).textActionEnabled())
+        assertTrue(images.copy(phase = ComposerPhase.RUNNING, supplementAvailable = true).textActionEnabled())
+        assertFalse(images.copy(phase = ComposerPhase.PAUSED).textActionEnabled())
         assertTrue(images.copy(text = "append", phase = ComposerPhase.PAUSED,
             supplementAvailable = true).textActionEnabled())
         assertFalse(ComposerUi().textActionEnabled()) // no video/file/path capability inference
     }
-    @Test fun videoAvailabilityUsesTheSameIdleActionAndKeepsBlockedDraftsUnsent() {
+    @Test fun videoAvailabilityUsesTheSameSendAndSupplementGatesAndKeepsBlockedDraftsUnsent() {
         val video = ComposerUi(videoSendAvailable = true)
         assertTrue(video.textActionEnabled())
         assertFalse(video.copy(enabled = false).textActionEnabled())
         assertFalse(video.copy(videoSendBlocked = true, text = "caption").textActionEnabled())
         assertFalse(video.copy(imageSendBlocked = true).textActionEnabled())
-        assertFalse(video.copy(phase = ComposerPhase.PAUSED, supplementAvailable = true).textActionEnabled())
+        assertTrue(video.copy(phase = ComposerPhase.PAUSED, supplementAvailable = true).textActionEnabled())
+        assertTrue(video.copy(phase = ComposerPhase.RUNNING, supplementAvailable = true).textActionEnabled())
+        assertFalse(video.copy(phase = ComposerPhase.PAUSED).textActionEnabled())
         assertFalse(video.copy(phase = ComposerPhase.RUNNING).textActionEnabled())
+    }
+    @Test fun pureMediaSupplementsRetainAllSubmissionGuards() {
+        for (phase in listOf(ComposerPhase.PAUSED, ComposerPhase.RUNNING)) {
+            for (media in listOf(ComposerUi(imageSendAvailable = true), ComposerUi(videoSendAvailable = true))) {
+                val ready = media.copy(phase = phase, supplementAvailable = true)
+                assertTrue(ready.textActionEnabled())
+                assertFalse(ready.copy(supplementAvailable = false).textActionEnabled())
+                assertFalse(ready.copy(enabled = false).textActionEnabled())
+                assertFalse(ready.copy(supplementPending = true).textActionEnabled())
+                assertFalse(ready.copy(preparingSendKey = "ticket").textActionEnabled())
+                assertFalse(ready.copy(mediaSubmissionKey = "media").textActionEnabled())
+                assertFalse(ready.copy(imageSendBlocked = true).textActionEnabled())
+                assertFalse(ready.copy(videoSendBlocked = true).textActionEnabled())
+            }
+        }
     }
     @Test fun borrowedMessageAttachmentsEnableOnlyExplicitIdleEditSubmission() {
         val edit = ComposerUi(editingMessageCanSubmit = true)

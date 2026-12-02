@@ -40,6 +40,18 @@ class PageNavigationRegressionContract(unittest.TestCase):
                       'assertNotSame(owner, returnedOwner)', 'invokeHost(activity, "terminalPageCurrent", owner!!)', 'assertEquals(0, fixture.opens.get())'):
             self.assertIn(token, source)
 
+    def test_system_return_waits_for_async_pixel_copy_and_route_before_owner_assertions(self):
+        source = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/PageNavigationRegressionActivityTest.kt').read_text()
+        body = source.split('fun testTerminalEnvironmentEntryAndSystemReturnKeepTheChatParentAndFreshOwner()', 1)[1]
+        order = ('activity.onBackPressedDispatcher.onBackPressed()',
+                 'awaitMotion("terminal-screen")', 'node("terminal-screen").assertExists()',
+                 'val returnedOwner', 'assertNotSame(owner, returnedOwner)')
+        cursor = 0
+        for token in order:
+            cursor = body.index(token, cursor) + len(token)
+        self.assertIn('assertEquals(false, invokeHost(activity, "terminalPageCurrent", owner!!))', body)
+        self.assertIn('assertEquals(true, invokeHost(activity, "terminalPageCurrent", returnedOwner!!))', body)
+
 
 if __name__ == '__main__':
     unittest.main()

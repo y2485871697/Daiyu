@@ -142,6 +142,7 @@ class PageNavigationRegressionActivityTest : WiredActivityTestCase() {
                     node("page-back-departure-scrim").assertExists()
                 }
                 ui.mainClock.advanceTimeBy(1_000)
+                awaitMotion("terminal-screen")
                 node("terminal-screen").assertExists()
                 val returnedOwner = invokeHost(activity, "getTerminalPageOwner")
                 assertNotNull(returnedOwner)

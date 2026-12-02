@@ -417,8 +417,11 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
             ui.onNodeWithTag("page-back-host").performTouchInput {
                 down(Offset(width * .05f, height * .5f))
                 moveTo(Offset(width * .8f, height * .5f), 180)
-                up()
             }
+            ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithTag("page-back-target").assertExists()
+            captureScreenNode(ui.onNodeWithTag("page-back-surface"), advanceAnimationClock = false)
+            ui.onNodeWithTag("page-back-host").performTouchInput { up() }
             ui.mainClock.advanceTimeByFrame()
             assertEquals("chat", invokeHost(activity, "getRetainedPage"))
             assertNotNull("heavy refresh still waits for motion idle", invokeHost(activity, "getChatReturnRefresh"))

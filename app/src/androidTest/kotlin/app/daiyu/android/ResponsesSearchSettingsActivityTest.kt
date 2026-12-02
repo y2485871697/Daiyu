@@ -44,19 +44,25 @@ class ResponsesSearchSettingsActivityTest : WiredActivityTestCase() {
     }
 
     private fun changeSearchDraft(enabled: Boolean, nativeOptionExpected: Boolean = true) {
-        val switch = hasTestTag("settings-switch:搜索工具:toggle") and
+        val row = hasTestTag("settings-switch:搜索工具") and
             hasAnyAncestor(hasTestTag("catalog-model-editor"))
+        val independent = hasTestTag("settings-switch:搜索工具:toggle") and
+            hasAnyAncestor(hasTestTag("catalog-model-editor"))
+        val switch = if (ui.onAllNodes(independent).fetchSemanticsNodes(
+                atLeastOneRootRequired = false).isNotEmpty()) independent else row
+        node("catalog-model-editor").scrollToDescendant(switch)
         val before = if (enabled) ToggleableState.Off else ToggleableState.On
         val after = if (enabled) ToggleableState.On else ToggleableState.Off
         ui.onNode(switch).assertIsDisplayed().assertIsEnabled().assert(
             SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, before))
         ui.onNode(switch).performTouchInput { click(center) }
-        val expected = switch and SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, after)
+        val expected = (independent or row) and
+            SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, after)
         ui.waitUntil(5_000) {
             ui.mainClock.advanceTimeByFrame()
             ui.onAllNodes(expected).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
         }
-        ui.onNode(switch).assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, after))
+        ui.onNode(expected).assertIsDisplayed().assertIsEnabled()
         if (nativeOptionExpected) {
             node("settings-switch:原生搜索").assertIsOn()
             if (enabled) node("settings-switch:原生搜索").assertIsEnabled()

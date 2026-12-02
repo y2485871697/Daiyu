@@ -25,6 +25,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.input.pointer.pointerInput
+import app.daiyu.android.dismissDesktopEducationTooltip
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
@@ -373,6 +375,12 @@ class DoubaoCallOverlayTest : ComposeActivityTestCase() {
                                 },
                             ), anchor, composerTop = composerTopPx, motion = motion)
                         }
+                        if (safeDrawingFixture) Box(Modifier.align(Alignment.BottomStart).size(32.dp)
+                            .testTag("doubao-shadow-education-blank").pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                                }
+                            })
                         // A real chat may also draw other content below the overlay; this fixture
                         // intentionally leaves the non-panel region completely unobstructed.
                     }
@@ -850,6 +858,15 @@ class DoubaoCallOverlayTest : ComposeActivityTestCase() {
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     fun testFrozenEntranceAndLiveSurfaceHaveTheSameUnclippedShadowAtFullSize() {
         mount(safeDrawingFixture = true)
+        val educationClock = ui.mainClock.currentTime
+        if (android.os.Build.VERSION.SDK_INT >= 36) {
+            dismissDesktopEducationTooltip(instrumentation, ui, ui.onNodeWithTag("doubao-shadow-education-blank"))
+        }
+        ui.runOnIdle {
+            assertEquals(educationClock, ui.mainClock.currentTime)
+            assertEquals(0, outsideClicks + hangUps + muteToggles + speakerToggles + captionToggles)
+            assertTrue(completed.isEmpty())
+        }
         ui.mainClock.advanceTimeBy(96L)
         mainThread { fixtureScope.launch { motion.progress.stop(); motion.progress.snapTo(1f) } }
         ui.waitForIdle()

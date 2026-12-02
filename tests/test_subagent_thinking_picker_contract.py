@@ -77,6 +77,31 @@ class SubAgentThinkingPickerContractTest(unittest.TestCase):
             self.assertNotIn('description =', picker)
         self.assertNotIn('仅修改当前草稿，确认后保存', (COMPONENTS / "SubAgentProfileConfigDialog.kt").read_text())
 
+    def test_saved_catalog_thinking_entry_waits_for_parent_window_and_child_sheet(self):
+        source = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/SubAgentCatalogActivityTest.kt').read_text()
+        method = source.split('fun testPresetPickerUsesSavedDirectoryWithoutDecryptingKeyAndRefreshesAfterResume()', 1)[1].split('fun testConversationPickerReceives', 1)[0]
+        order = ('dismissWindow("chat-model-picker")',
+                 'val configWindow = node("subagent-config-window")',
+                 'awaitDialogEnter(configWindow)', 'awaitNodeWindowFocus(configWindow)',
+                 'val thinkingRow = ui.onNodeWithContentDescription("草稿思考深度").scrollToVisible()',
+                 'awaitDialogTouchReady(thinkingRow)',
+                 'thinkingRow.assertIsDisplayed().assertIsEnabled().performClick()',
+                 'awaitUniqueTag("subagent-thinking-title")',
+                 'awaitDialogEnter(node("subagent-thinking-title"))',
+                 'awaitUniqueTag("thinking-depth-slider")',
+                 'awaitNodeWindowFocus(node("thinking-depth-slider"))')
+        cursor = 0
+        for token in order:
+            cursor = method.index(token, cursor) + len(token)
+        self.assertEqual(1, method.count('thinkingRow.assertIsDisplayed().assertIsEnabled().performClick()'))
+        for token in ('ProgressBarRangeInfo(0f, 0f..6f, 5)',
+                      'SemanticsActions.SetProgress) { assertTrue(it(4f)) }',
+                      'node("subagent-thinking-value").assertTextEquals("高")',
+                      'assertTrue(repo.snapshot(SubAgentConfigKey.Preset(preset.id)).profiles.isEmpty())',
+                      'assertEquals(before, fixture.database.exportBackup())',
+                      'assertEquals(0, fixture.opens.get())'):
+            self.assertIn(token, method)
+
     def test_draft_and_row_keep_distinct_save_ownership(self):
         draft = (COMPONENTS / "SubAgentProfileConfigDialog.kt").read_text()
         row = (COMPONENTS / "SubAgentProfileRow.kt").read_text()

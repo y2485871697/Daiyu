@@ -31,7 +31,7 @@ import kotlinx.coroutines.withContext
 internal class MarkdownReveal(
     private val target: MarkdownTypingTarget?,
     private val frame: State<MarkdownTypingFrame>,
-    exact: Boolean,
+    private val exact: Boolean,
     budgets: MarkdownRevealBudgets = MarkdownRevealBudgets(derivedStateOf { target }, frame),
     internal val publication: MarkdownPaintPublication = MarkdownPaintPublication(),
     val inkEnabled: Boolean = false,
@@ -49,6 +49,7 @@ internal class MarkdownReveal(
     }
     private val completion = derivedStateOf { exact && target != null && visible() >= target.total }
     val settled: Boolean get() = completion.value && publication.settled(target)
+    fun settledAtVisibleFrontier() = exact && target != null && publication.settledAtVisibleFrontier()
     fun bodyInkComplete() = !inkEnabled || target?.parts?.all { part -> part.length == 0 ||
         publication.inks[part.source.id]?.covers(part.source, part.length) == true } == true
     fun applied(id: String, visible: Int) {
@@ -157,8 +158,9 @@ internal class MarkdownPaintPublication(val inks: MutableMap<String, MarkdownInk
         }
     }
     fun presented(id: String, source: MarkdownTypingSource) { published[id] = source }
-    fun settled(target: MarkdownTypingTarget?): Boolean = !active || target != null &&
-        activeInk.isEmpty() && ready && target.parts.all { it.length == 0 || published[it.source.id] == it.source }
+    fun settledAtVisibleFrontier(): Boolean = !active || activeInk.isEmpty() && ready
+    fun settled(target: MarkdownTypingTarget?): Boolean = settledAtVisibleFrontier() &&
+        (!active || target != null && target.parts.all { it.length == 0 || published[it.source.id] == it.source })
 }
 
 internal val LocalMarkdownPaintPublication = staticCompositionLocalOf<MarkdownPaintPublication?> { null }

@@ -146,7 +146,11 @@ class PreviewDialogStatusBarActivityTest : WiredActivityTestCase() {
     }
 
     private fun closeOuter() {
-        Espresso.pressBack()
+        awaitDialogEnter(node("modal-outer"))
+        awaitNodeWindowFocus(node("modal-outer"))
+        dismissIme()
+        awaitDialogImeFrame(node("modal-outer"), visible = false)
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         ui.waitUntil(5_000) { !outerOpen.value }
         node("modal-outer").assertDoesNotExist()
         awaitNodeWindowFocus(node("modal-page"))

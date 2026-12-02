@@ -240,7 +240,9 @@ class MarkdownTypingContract(unittest.TestCase):
 
     def test_projection_ready_and_reveal_settled_are_separate_current_turn_gates(self):
         self.assertIn("SideEffect { onContentReady(contentReady) }", self.chat)
-        self.assertIn("val revealSettled = reveal.settled", self.chat)
+        self.assertIn("else reveal.settled &&", self.chat)
+        self.assertIn("val revealSettled = textSettled && reasoningReady", self.chat)
+        self.assertIn("if (stoppedAtVisible) generationComplete && reveal.settledAtVisibleFrontier()", self.chat)
         self.assertIn("SideEffect { onRevealSettled(revealSettled) }", self.chat)
         self.assertEqual(1, self.chat.count("revealedTurns[it.listKey] == it"))
         self.assertIn("completedVisibleTurns(visibleKeys, currentAssistants, readyTurns, revealedTurns)", self.chat)

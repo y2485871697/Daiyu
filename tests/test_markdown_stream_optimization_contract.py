@@ -16,7 +16,9 @@ class MarkdownStreamOptimizationContract(unittest.TestCase):
         self.assertIn("remember(target, frame, exact, budgets, streamSnapshot)", typing)
         self.assertNotIn("reveal.limit(", chat)
         self.assertIn("reveal.limit(partId)", ui)
-        self.assertIn("val revealSettled = reveal.settled", chat)
+        self.assertIn("else reveal.settled &&", chat)
+        self.assertIn("val revealSettled = textSettled && reasoningReady", chat)
+        self.assertIn("if (stoppedAtVisible) generationComplete && reveal.settledAtVisibleFrontier()", chat)
 
     def test_network_target_keeps_budgets_and_uses_worker_prepared_coordinates(self):
         typing = (BASE / "MarkdownTyping.kt").read_text()

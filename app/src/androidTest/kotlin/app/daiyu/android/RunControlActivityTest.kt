@@ -24,6 +24,8 @@ class RunControlActivityTest : WiredActivityTestCase() {
             "testGestureOwnerCannotRetargetNextRunBeforeRelease",
             "testPresentationGestureCannotRetargetNextRunBeforeRelease",
             "testPresentationLongPressCannotFinishTheNextReply",
+            "testStreamingAppendReceiptAfterRecreationPreservesNewEdits",
+            "testStreamingAppendReceiptSurvivesRecreationAndClearsOriginalDraftOnce",
         )
     private class ParserGate : AutoCloseable {
         val entered = CountDownLatch(1)
@@ -164,7 +166,12 @@ class RunControlActivityTest : WiredActivityTestCase() {
             ui.onNodeWithText("additional instruction").assertExists()
             ui.onNodeWithTag("queued-messages-done").performClick()
             first.release.countDown()
-            assertTrue(second.entered.await(5, TimeUnit.SECONDS))
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.waitForIdle()
+                second.entered.count == 0L
+            }
+            assertEquals(0L, second.entered.count)
             awaitControl("queued message leaves after boundary receipt") {
                 fixture.controller.queuedSupplements(owner.conversationId).isEmpty()
             }

@@ -25,6 +25,8 @@ class ChatThinkingPickerActivityTest : WiredActivityTestCase() {
 
     private fun closePicker() {
         awaitNodeWindowFocus(node("chat-thinking-title"))
+        dismissIme()
+        awaitDialogImeFrame(node("chat-thinking-title"), visible = false)
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         ui.waitUntil(5_000) {
             ui.mainClock.advanceTimeByFrame()

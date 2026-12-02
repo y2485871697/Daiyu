@@ -77,7 +77,9 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     var overrideFinished by rememberSaveable(ownerKey) { mutableStateOf(finishing) }
     var overrideStopped by rememberSaveable(ownerKey) { mutableStateOf(stopped) }
     val currentOverride = expandedOverride.takeIf { overrideFinished == finishing && overrideStopped == stopped }
-    val expanded = currentOverride ?: (!stopped && !finished)
+    var automaticallyClosed by rememberSaveable(ownerKey, finishing, stopped) { mutableStateOf(false) }
+    androidx.compose.runtime.SideEffect { if (finished) automaticallyClosed = true }
+    val expanded = currentOverride ?: (!stopped && !finished && !automaticallyClosed)
     val visibility = remember(ownerKey) { MutableTransitionState(expanded) }
     val detailExtent = remember(ownerKey) { WorkflowCardExtent(expanded) }
     visibility.targetState = detailExtent.keepsContent(expanded)

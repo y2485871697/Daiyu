@@ -30,7 +30,7 @@ class ReasoningFlowStabilityContractTest(unittest.TestCase):
         work = self.read('WorkProcessCard.kt')
         self.assertIn('rememberSaveable(ownerKey, finishing, stopped)', work)
         self.assertIn('val finished = finishing && reasoningReady', work)
-        self.assertIn('val expanded = currentOverride ?: (!stopped && !finished)', work)
+        self.assertIn('val expanded = currentOverride ?: (!stopped && !finished && !automaticallyClosed)', work)
         self.assertIn('rememberSaveable(ownerKey) { mutableStateOf(finishing) }', work)
         self.assertIn('rememberSaveable(ownerKey) { mutableStateOf(stopped) }', work)
         self.assertNotIn('rememberSaveable(step.owner, step.toolCallId)', work)
@@ -43,6 +43,23 @@ class ReasoningFlowStabilityContractTest(unittest.TestCase):
         self.assertNotIn('rememberSaveable(ownerKey, isThinking)', card)
         self.assertIn('key(ownerKey, summary.itemId)', card)
         self.assertNotIn('key(ownerKey, summary.itemId, disclosureExpanded)', card)
+
+    def test_display_request_completion_does_not_finish_the_workflow(self):
+        host = self.read('ChatMessageList.kt')
+        boundary = host.split('val ordered = remember(sourceWorkflow, requestComplete)', 1)[1].split('val bodySources', 1)[0]
+        self.assertNotIn('running = false', boundary)
+        self.assertIn('source.copy(body = source.body + source.pending, pending = emptyList())', boundary)
+        self.assertIn('running = work.running && !requestComplete', host)
+        self.assertIn('(!requestComplete || workflowSettled.value)', host)
+        work = self.read('WorkProcessCard.kt')
+        self.assertIn('var automaticallyClosed by rememberSaveable(ownerKey, finishing, stopped)', work)
+        self.assertIn('SideEffect { if (finished) automaticallyClosed = true }', work)
+        runtime = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ReasoningWorkflowTest.kt').read_text()
+        for token in ('testRequestDisplayBoundariesAndNewStepsDoNotToggleWorkflowDisclosure',
+                      'testAutomaticClosureDoesNotReopenWhenContentSettlementChanges',
+                      'repeat(20) { ui.mainClock.advanceTimeByFrame(); assertDisclosure',
+                      'for (expanded in listOf(true, false, true))'):
+            self.assertIn(token, runtime)
 
     def test_reasoning_has_no_empty_loading_body_and_keeps_its_parser_owner(self):
         s = self.read('ReportedReasoningCard.kt')

@@ -68,8 +68,17 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
                       'actions.onReplyAdmissionReady(receipt.revision)', 'reveal.bodyInkComplete()',
                       'replyPlayback?.control?.finish()'):
             self.assertIn(token, listing)
+        boundary = listing.split('val ordered = remember(sourceWorkflow, requestComplete)', 1)[1].split('val bodySources', 1)[0]
+        self.assertIn('source.copy(body = source.body + source.pending, pending = emptyList())', boundary)
+        self.assertNotIn('running = false', boundary)
+        for token in ('(!requestComplete || workflowSettled.value)',
+                      'running = work.running && !requestComplete',
+                      'SideEffect { onWorkflowSettled(workflowTextSettled) }',
+                      'narration.reveal.settled && narration.reveal.bodyInkComplete()'):
+            self.assertIn(token, listing)
         runtime = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/MessageMarkdownTest.kt').read_text()
         for token in ('testRequestDisplayAdmissionWaitsForCurrentParsePauseAndNativeFinalDraw',
+                      'testRequestDisplayReceiptWaitsForOpenWorkflowNarrationWithoutCollapsing',
                       'control.pause(true)', 'control.pause(false)', 'assertEquals(listOf(2L), receipts.map { it.first })',
                       'assertTrue(receipts.single().second > beforeFinalDraw)'):
             self.assertIn(token, runtime)

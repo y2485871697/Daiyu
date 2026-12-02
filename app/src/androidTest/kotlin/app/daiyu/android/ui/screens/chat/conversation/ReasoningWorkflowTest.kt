@@ -1079,6 +1079,77 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         assertDisclosure(header, expanded = true)
     }
 
+    fun testRequestDisplayBoundariesAndNewStepsDoNotToggleWorkflowDisclosure() {
+        var source by mutableStateOf(message(listOf(tool("t1")), emptyList()).copy(status = RunStatus.RUNNING))
+        var requestComplete by mutableStateOf(false)
+        mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                val turn = mapped(source)
+                AssistantTurn(turn, ChatScreenActions(replyAdmissionKeys = if (requestComplete) setOf(turn.listKey) else emptySet()))
+            }
+        } }
+        awaitHeader()
+        ui.mainClock.autoAdvance = false
+        try {
+            for (expanded in listOf(true, false, true)) {
+                assertDisclosure("work-process-header", expanded)
+                repeat(3) { round ->
+                    mainThread { requestComplete = true }
+                    repeat(20) { ui.mainClock.advanceTimeByFrame(); assertDisclosure("work-process-header", expanded) }
+                    mainThread {
+                        requestComplete = false
+                        source = source.copy(blocks = source.blocks + tool("step-$expanded-$round-${source.blocks.size}"))
+                    }
+                    repeat(20) { ui.mainClock.advanceTimeByFrame(); assertDisclosure("work-process-header", expanded) }
+                }
+                ui.onNodeWithTag("work-process-header").performClick()
+                ui.mainClock.advanceTimeBy(300)
+            }
+            mainThread { source = source.copy(status = RunStatus.COMPLETED) }
+            ui.mainClock.advanceTimeBy(300)
+            assertDisclosure("work-process-header", expanded = false)
+            ui.onNodeWithTag("work-process-header").performClick()
+            ui.mainClock.advanceTimeBy(300)
+            assertDisclosure("work-process-header", expanded = true)
+            assertEquals(0, fixture.opens.get())
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    fun testAutomaticClosureDoesNotReopenWhenContentSettlementChanges() {
+        val step = mapped(message(listOf(tool("t1")), emptyList())).workProcess!!.segments.single().steps.single()
+        var running by mutableStateOf(true)
+        var settled by mutableStateOf(true)
+        mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                WorkProcessCard(WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(step))), "流程", running),
+                    "settled-flow", workflowTextSettled = settled)
+            }
+        } }
+        awaitHeader()
+        ui.mainClock.autoAdvance = false
+        try {
+            assertDisclosure("work-process-header", expanded = true)
+            mainThread { running = false }
+            ui.mainClock.advanceTimeBy(300)
+            assertDisclosure("work-process-header", expanded = false)
+            repeat(3) {
+                mainThread { settled = false }
+                repeat(20) { ui.mainClock.advanceTimeByFrame(); assertDisclosure("work-process-header", expanded = false) }
+                mainThread { settled = true }
+                ui.mainClock.advanceTimeBy(100)
+                assertDisclosure("work-process-header", expanded = false)
+            }
+            ui.onNodeWithTag("work-process-header").performClick()
+            ui.mainClock.advanceTimeBy(300)
+            for (value in listOf(false, true, false)) {
+                mainThread { settled = value }
+                ui.mainClock.advanceTimeBy(100)
+                assertDisclosure("work-process-header", expanded = true)
+            }
+            assertEquals(0, fixture.opens.get())
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
     fun testTerminalWorkflowRestoresOnlyAnOverrideFromItsCurrentPhase() {
         var mounted by mutableStateOf(true)
         var running by mutableStateOf(true)

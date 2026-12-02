@@ -149,6 +149,9 @@ data class ChatScreenActions(
     /** Actual typewriter growth in a visible row, never a network chunk or recomposition. */
     val onVisibleTextAdvance: (String) -> Unit = {},
     val onVisibleToolCard: (String, String) -> Unit = { _, _ -> },
+    val replyAdmissionRevision: Long? = null,
+    val replyAdmissionKeys: Set<String> = emptySet(),
+    val onReplyAdmissionReady: (Long) -> Unit = {},
     val hasCompletionToRead: Boolean = true,
     val onTerminalTextAdvance: (String) -> Unit = onVisibleTextAdvance,
 )
@@ -157,7 +160,7 @@ data class ChatScreenActions(
 @Composable
 internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions {
     val latest = rememberUpdatedState(a)
-    return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.messageSpeechEnabled, a.messageActionsCovered, a.editingMessageKey, a.hasCompletionToRead, a.onProjectedDraftEdit == null) { ChatScreenActions(
+    return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.messageSpeechEnabled, a.messageActionsCovered, a.editingMessageKey, a.hasCompletionToRead, a.replyAdmissionRevision, a.replyAdmissionKeys, a.onProjectedDraftEdit == null) { ChatScreenActions(
         onOpenSidebar = { latest.value.onOpenSidebar() },
         onMore = { latest.value.onMore() },
         onCompressionSendBlocked = { latest.value.onCompressionSendBlocked() },
@@ -201,6 +204,9 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
         onOpenWorkspace = { latest.value.onOpenWorkspace() },
         onVisibleTextAdvance = { p0 -> latest.value.onVisibleTextAdvance(p0) },
         onTerminalTextAdvance = { key -> latest.value.onTerminalTextAdvance(key) },
+        replyAdmissionRevision = a.replyAdmissionRevision,
+        replyAdmissionKeys = a.replyAdmissionKeys,
+        onReplyAdmissionReady = { revision -> latest.value.onReplyAdmissionReady(revision) },
         hasCompletionToRead = a.hasCompletionToRead,
     ) }
 }
@@ -271,6 +277,7 @@ internal fun DaiyuChatScreen(
         if (runtimePhase != ComposerPhase.IDLE || reply?.status == app.daiyu.android.domain.RunStatus.RUNNING)
             presentation.observeLive()
         if (reply?.reasoningStopped == true) presentation.stopAtVisible()
+        if (state.composer.preparingSendKey != null) presentation.pause(false)
         when (runtimePhase) {
             ComposerPhase.PAUSED -> presentation.pause(true)
             ComposerPhase.RUNNING -> presentation.pause(false)

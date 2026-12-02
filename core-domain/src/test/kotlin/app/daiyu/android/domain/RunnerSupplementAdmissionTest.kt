@@ -22,7 +22,7 @@ class RunnerSupplementAdmissionTest {
         override fun readCommittedCheckpoint(checkpoint: RunCheckpoint) = latest
     }
     private inner class Fixture(val runtime: Runtime = Runtime(), val answer: Message = initial,
-        val pauseOnFirst: Boolean = true) : AutoCloseable {
+        val pauseOnFirst: Boolean = true, val gate: ReplyAdmissionGate? = null) : AutoCloseable {
         val firstStarted = CountDownLatch(1)
         val releaseFirst = CountDownLatch(1)
         val opens = AtomicInteger()
@@ -47,7 +47,7 @@ class RunnerSupplementAdmissionTest {
                     }
                     override fun cancel() { cancels.incrementAndGet(); releaseFirst.countDown() }
                 }
-            }, object : ConversationStore { override fun save(message: Message) {} }, BatteryTool { "ok" }, RunnerOptions(runtimeStore = runtime)) {}
+            }, object : ConversationStore { override fun save(message: Message) {} }, BatteryTool { "ok" }, RunnerOptions(runtimeStore = runtime, replyAdmission = gate)) {}
             task = FutureTask { runner.run(answer, listOf(user("original"))) }
             Thread(task).apply { isDaemon = true; start() }
             if (pauseOnFirst) {
@@ -75,6 +75,43 @@ class RunnerSupplementAdmissionTest {
             assertEquals(listOf("original", "one", "two"), f.histories.last().filter { it.role == Message.USER_ROLE }.map { it.id.value })
             assertFalse(f.runner.cancelSupplement(MessageId("one")))
             assertEquals(initial.runId, f.histories.last().last().runId)
+        }
+    }
+
+    @Test fun queuedUserWaitsForExactDisplayReceiptBeforeCommitOrNextOpen() {
+        val gate = ReplyAdmissionGate().apply { surface(Any(), initial.conversationId) }
+        Fixture(pauseOnFirst = false, gate = gate).use { f ->
+            assertTrue(f.offer("queued"))
+            f.releaseFirst.countDown()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (gate.target() == null && System.nanoTime() < deadline) Thread.yield()
+            val target = checkNotNull(gate.target())
+            assertEquals(1, f.opens.get())
+            assertTrue(f.runtime.admissions.isEmpty())
+            assertTrue(f.results.isEmpty())
+            assertFalse(f.task.isDone)
+            assertFalse(gate.complete(target.revision - 1))
+            assertTrue(gate.complete(target.revision))
+            assertEquals(SupplementAdmission.Accepted(MessageId("queued")), f.result())
+            assertEquals(RunStatus.COMPLETED, f.task.get(5, TimeUnit.SECONDS).status)
+            assertEquals(2, f.opens.get())
+            assertEquals(1, f.runtime.admissions.size)
+        }
+    }
+
+    @Test fun cancellingLastQueuedUserWhileDisplayWaitsDoesNotHoldTheRun() {
+        val gate = ReplyAdmissionGate().apply { surface(Any(), initial.conversationId) }
+        Fixture(pauseOnFirst = false, gate = gate).use { f ->
+            assertTrue(f.offer("withdrawn"))
+            f.releaseFirst.countDown()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (gate.target() == null && System.nanoTime() < deadline) Thread.yield()
+            assertNotNull(gate.target())
+            assertTrue(f.runner.cancelSupplement(MessageId("withdrawn")))
+            assertEquals(SupplementAdmission.Rejected(MessageId("withdrawn")), f.result())
+            assertEquals(RunStatus.COMPLETED, f.task.get(5, TimeUnit.SECONDS).status)
+            assertTrue(f.runtime.admissions.isEmpty())
+            assertEquals(1, f.opens.get())
         }
     }
 

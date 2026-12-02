@@ -1,0 +1,89 @@
+package app.daiyu.android.domain.runtime
+
+import app.daiyu.android.domain.*
+import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.locks.LockSupport
+
+/** An in-process display receipt, never permission to replay a request after recovery. */
+class ReplyAdmissionGate {
+    data class Source(val id: MessageId, val role: String, val blocks: List<MessageBlock>,
+        val reasoning: List<Pair<String, String>>)
+    data class Target(val revision: Long, val conversation: ConversationId, val run: RunId,
+        val message: MessageId, val sources: List<Source>) {
+        fun matches(value: Message) = conversation == value.conversationId && run == value.runId &&
+            message == value.id && sources == snapshotSources(value)
+    }
+
+    private val lock = Any()
+    private var surface: Any? = null
+    private var conversation: ConversationId? = null
+    private var revision = 0L
+    private var target: Target? = null
+    private var completed = true
+    private val waiters = CopyOnWriteArraySet<Thread>()
+
+    fun surface(owner: Any, visibleConversation: ConversationId?) {
+        synchronized(lock) {
+            surface = owner
+            conversation = visibleConversation
+            if (target?.conversation != visibleConversation) completed = true
+        }
+        wake()
+    }
+    fun detach(owner: Any) {
+        synchronized(lock) {
+            if (surface !== owner) return
+            surface = null; conversation = null; completed = true
+        }
+        wake()
+    }
+    fun publish(message: Message) {
+        synchronized(lock) {
+            val sources = snapshotSources(message)
+            target = Target(++revision, message.conversationId, message.runId, message.id, sources)
+            completed = surface == null || conversation != message.conversationId ||
+                sources.none { row -> row.blocks.any { it !is MessageBlock.Text || it.text.isNotBlank() } ||
+                    row.reasoning.any { it.second.isNotBlank() } }
+        }
+        wake()
+    }
+    fun supersede() {
+        synchronized(lock) { completed = true }
+        wake()
+    }
+    fun target(): Target? = synchronized(lock) { target.takeUnless { completed } }
+    fun pending(owner: ConversationId? = null): Boolean = synchronized(lock) {
+        !completed && target != null && (owner == null || target?.conversation == owner)
+    }
+    fun complete(expected: Long): Boolean {
+        synchronized(lock) {
+            if (target?.revision != expected || completed) return false
+            completed = true
+        }
+        wake()
+        return true
+    }
+    fun wake() { waiters.forEach(LockSupport::unpark) }
+
+    /** No control/domain lock is held while waiting. Cancellation and queue withdrawal wake us. */
+    fun awaitReady(owner: ConversationId? = null, cancelled: () -> Boolean,
+        needed: () -> Boolean = { true }) {
+        val thread = Thread.currentThread()
+        waiters.add(thread)
+        try {
+            while (!cancelled() && needed() && pending(owner)) {
+                if (thread.isInterrupted) throw InterruptedException()
+                // Notifications are the fast path; bounded parking also observes cancellation
+                // from preparation owners that do not hold a display-waiter reference.
+                LockSupport.parkNanos(250_000_000L)
+            }
+        } finally { waiters.remove(thread) }
+    }
+
+    companion object {
+        private fun snapshotSources(value: Message): List<Source> = MessageHistory.expand(listOf(value)).map { row ->
+            Source(row.id, row.role, row.blocks.map { if (it is MessageBlock.Tool) it.copy(result = null) else it },
+                row.reportedReasoning.map { it.itemId to it.text })
+        }
+    }
+}

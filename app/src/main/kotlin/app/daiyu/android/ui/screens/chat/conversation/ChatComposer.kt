@@ -170,6 +170,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     }
     val primaryLabel = when {
         mediaSubmitting -> "正在发送"
+        preparingSend && state.waitingForPresentation -> "取消排队发送"
         preparingSend -> "取消发送"
         state.phase == ComposerPhase.PAUSED && !hasText -> "继续"
         textAction && state.supplementPending && !state.presentationOnly -> "等待接入引导"

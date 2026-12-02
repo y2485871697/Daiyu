@@ -211,6 +211,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         }
         captured.second?.let { LockSupport.unpark(it) }
         wakeToolWaiters()
+        options.replyAdmission?.wake()
         reconnectBudget?.finish("stopped")
         cancelSession(captured.first)
         options.contextRuntime?.cancel()
@@ -340,6 +341,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             item
         }
         completeAdmission(pending, SupplementAdmission.Rejected(messageId))
+        options.replyAdmission?.wake()
         return true
     }
 
@@ -481,9 +483,17 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         val unknownOperations = mutableSetOf<Pair<String, String>>()
         fun awaitPause(admitSteering: Boolean = false) {
             while (true) {
+                if (admitSteering) options.replyAdmission?.awaitReady(initial.conversationId,
+                    cancelled = { stopped.get() || terminalReserved },
+                    needed = { synchronized(terminalLock) { pendingSupplements.isNotEmpty() } })
+                var waitingForPresentation = false
                 var pending: PendingSupplement? = null
                 val needsCheckpoint = synchronized(terminalLock) {
                     if (stopped.get() || terminalReserved) { boundaryWaiter = null; return }
+                    if (admitSteering && pendingSupplements.isNotEmpty() && options.replyAdmission?.pending(initial.conversationId) == true) {
+                        waitingForPresentation = true
+                        return@synchronized false
+                    }
                     if (admitSteering) pending = pendingSupplements.pollFirst()
                     admittingSupplement = pending?.message
                     if (pending != null) { setPhase(ExecutionPhase.BOUNDARY); false }
@@ -517,6 +527,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     continue
                 }
                 if (needsCheckpoint) checkpoint()
+                if (waitingForPresentation) continue
                 LockSupport.park()
             }
         }
@@ -718,6 +729,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     else { requestOpening = true; generation to pauseEpoch }
                 } ?: continue
                 // A supplement starts a new provider session, never a resume of the old cursor.
+                options.replyAdmission?.supersede()
                 transportCheckpoint = null
                 request = RequestCheckpoint(UUID.randomUUID().toString(), UUID.randomUUID().toString(), owner, RequestOperation.OPEN)
                 requestUnconfirmed = true
@@ -877,6 +889,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     if (boundary()) { cancelSession(active); active = open() }
                     continue
                 }
+                // A tool continuation is serialized by next(), not by text playback.
+                options.replyAdmission?.supersede()
                 transportCheckpoint = null
                 request = RequestCheckpoint(UUID.randomUUID().toString(), UUID.randomUUID().toString(), owner, RequestOperation.NEXT)
                 usageRequests = usageRequests + checkNotNull(request)
@@ -1382,6 +1396,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 round++
                 synchronized(terminalLock) { setPhase(ExecutionPhase.BOUNDARY) }
                 checkpoint()
+                options.replyAdmission?.publish(current)
                 options.onRequestCompletedBoundary()
                 require(pending.none { it.name == "ask_user" } || pending.size == 1) { "ask_user必须独占工具批次" }
                 options.validateBatch(pending.toList())

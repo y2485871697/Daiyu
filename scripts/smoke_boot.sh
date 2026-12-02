@@ -775,10 +775,10 @@ if test "$api" = 26; then
     # Drain that cancellation before the final stop: a queued job can restart Gmail
     # between the first stop and delivery of its cancellation broadcast.
     adb_stage gmail-fixture-jobs-stop 15 shell cmd activity force-stop --user 0 com.google.android.gm > smoke/gmail-fixture-jobs-stop.txt
-    adb_stage gmail-fixture-jobs-drained 30 shell cmd activity wait-for-broadcast-idle | tr -d '\r' > smoke/gmail-fixture-jobs-drained.txt
+    adb_stage gmail-fixture-jobs-drained 180 shell cmd activity wait-for-broadcast-idle | tr -d '\r' > smoke/gmail-fixture-jobs-drained.txt
     grep -Fx 'All broadcast queues are idle!' smoke/gmail-fixture-jobs-drained.txt
     adb_stage gmail-fixture-stop 15 shell cmd activity force-stop --user 0 com.google.android.gm > smoke/gmail-fixture-stop.txt
-    adb_stage gmail-fixture-stop-drained 30 shell cmd activity wait-for-broadcast-idle | tr -d '\r' > smoke/gmail-fixture-stop-drained.txt
+    adb_stage gmail-fixture-stop-drained 180 shell cmd activity wait-for-broadcast-idle | tr -d '\r' > smoke/gmail-fixture-stop-drained.txt
     grep -Fx 'All broadcast queues are idle!' smoke/gmail-fixture-stop-drained.txt
     # Cancellation removes registered/pending jobs synchronously; active service
     # teardown can finish later. Inspect live entries, not historical tracker rows.

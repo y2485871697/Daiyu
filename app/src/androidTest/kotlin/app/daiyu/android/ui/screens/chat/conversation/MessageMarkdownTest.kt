@@ -68,7 +68,8 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             name == "testBodyPaintReflectsEachReceivedSnapshot" ||
             name == "testEmptyProjectionDoesNotCountAsPreviouslyDisplayedBody" ||
             name == "testNewMixedTextUsesTurnMountBaselineAndLiveRemountDoesNotReplay" ||
-            name == "testCompletedReadWaitsForCurrentReceivedTextPublicationWithCachedProjection"
+            name == "testCompletedReadWaitsForCurrentReceivedTextPublicationWithCachedProjection" ||
+            name == "testRequestDisplayAdmissionWaitsForCurrentParsePauseAndNativeFinalDraw"
     private val opened = CopyOnWriteArrayList<String>()
     private val uriHandler = object : UriHandler {
         override fun openUri(uri: String) { opened += uri }
@@ -805,6 +806,56 @@ class MessageMarkdownTest : WiredActivityTestCase() {
                 ui.onNodeWithText("old", useUnmergedTree = true).assertDoesNotExist()
             } finally { release.countDown() }
         }
+    }
+
+    fun testRequestDisplayAdmissionWaitsForCurrentParsePauseAndNativeFinalDraw() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val receipts = CopyOnWriteArrayList<Pair<Long, Int>>()
+        val draws = AtomicInteger()
+        val source = "ADMISSION " + "body ".repeat(12) + "END"
+        val display = markdownBlocksDisplayText(MarkdownParser.parse(source))
+        var revision by mutableStateOf<Long?>(null)
+        var turn by mutableStateOf(ChatTurnUi.Assistant("admission", status = RunStatus.RUNNING, isStreaming = true))
+        val control = ReplyPresentationControl(turn.listKey, true)
+        val parser: (String) -> List<MarkdownBlock> = { text ->
+            if (text == source) { entered.countDown(); release.await() }
+            MarkdownParser.parse(text)
+        }
+        show {
+            CompositionLocalProvider(LocalMarkdownParser provides parser) {
+                ChatMessageList(listOf(turn), ChatScreenActions(
+                    replyAdmissionRevision = revision,
+                    replyAdmissionKeys = if (revision != null) setOf(turn.listKey) else emptySet(),
+                    onReplyAdmissionReady = { value -> receipts += value to draws.get(); revision = null }),
+                    modifier = Modifier.drawWithContent { drawContent(); draws.incrementAndGet() },
+                    replyPlayback = ReplyPlayback(control, false))
+            }
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnUiThread {
+                control.pause(true)
+                turn = turn.copy(finalText = source, isStreaming = false)
+                revision = 1L
+            }
+            ui.mainClock.advanceTimeBy(100)
+            ui.waitUntil(timeoutMillis = 5_000) { entered.count == 0L }
+            assertTrue(receipts.isEmpty())
+            ui.runOnUiThread { revision = 2L }
+            release.countDown()
+            repeat(15) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
+            assertTrue(receipts.isEmpty())
+            val beforeFinalDraw = draws.get()
+            ui.runOnUiThread { control.pause(false) }
+            advanceUntilObserved("request source fully published and native final draw", maxFrames = display.length * 4 + 12) {
+                receipts.isNotEmpty()
+            }
+            assertEquals(listOf(2L), receipts.map { it.first })
+            assertTrue(receipts.single().second > beforeFinalDraw)
+            ui.onNodeWithText(display, useUnmergedTree = true).assertTextEquals(display)
+            assertTrue(opened.isEmpty())
+        } finally { release.countDown(); ui.mainClock.autoAdvance = true }
     }
 
     fun testCompletedTurnCannotConfirmReadUntilCurrentMarkdownIsReady() {

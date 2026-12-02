@@ -107,6 +107,8 @@ internal val LocalChatBottomFollowIntent = staticCompositionLocalOf { true }
 
 internal val ChatTailClearance = 8.dp
 private val ChatTurnSpacing = 26.dp
+private data class ReplyAdmissionFrame(val revision: Long, val turns: List<ChatTurnUi.Assistant>, val hidden: Boolean)
+
 
 private class FollowClearanceLayout : RemeasurementModifier {
     var remeasurement: Remeasurement? = null
@@ -547,6 +549,7 @@ internal fun ChatMessageList(
                 when (event) {
                     Lifecycle.Event.ON_PAUSE -> {
                         scrollResumed = false
+                        replyPlayback?.control?.finish()
                         resumeFollowPending = true
                         wasDragged = false
                     }
@@ -1429,6 +1432,34 @@ internal fun ChatMessageList(
             }
         }.collect { prefetch.update(it) }
     }
+    // Only new-user admission consumes this receipt. Tool continuations never wait here.
+    val replyDraw = remember { mutableStateOf<ReplyAdmissionFrame?>(null) }
+    fun admissionFrame(): ReplyAdmissionFrame? {
+        val revision = actions.replyAdmissionRevision ?: return null
+        val keys = actions.replyAdmissionKeys
+        if (keys.isEmpty() || !presentationActive || !scrollResumed || !pageActive ||
+            initialPositionPending || currentRetainingRows) return null
+        val layout = listState.layoutInfo
+        if (layout.visibleItemsInfo.isEmpty()) return null
+        val bottom = layout.viewportEndOffset - currentOcclusionPx
+        val visible = layout.visibleItemsInfo.filter { it.size > 0 && it.offset < bottom &&
+            it.offset + it.size > layout.viewportStartOffset }.map { it.key }.toSet()
+        val targets = keys.map { currentAssistants[it] ?: return null }
+        if (targets.any { it.listKey in visible &&
+            (readyTurns[it.listKey] != it || revealedTurns[it.listKey] != it) }) return null
+        return ReplyAdmissionFrame(revision, targets, targets.none { it.listKey in visible })
+    }
+    LaunchedEffect(listState, actions.replyAdmissionRevision, actions.replyAdmissionKeys) {
+        snapshotFlow { admissionFrame() }.collect { frame ->
+            replyDraw.value = frame
+            if (frame != null) chatView.invalidate()
+        }
+    }
+    var admissionWasVisible by remember(replyPlayback?.control) { mutableStateOf(false) }
+    SideEffect {
+        if (presentationActive && pageActive) admissionWasVisible = true
+        else if (admissionWasVisible) replyPlayback?.control?.finish()
+    }
     // Read confirmation observes existing measured layout only; it never changes follow/scroll.
     LaunchedEffect(listState, actions.hasCompletionToRead) {
         if (!actions.hasCompletionToRead) return@LaunchedEffect
@@ -1528,7 +1559,19 @@ internal fun ChatMessageList(
                             "tail_bounded" to currentNestedTail.bounded, "tail_viewport_offset_px" to currentNestedTail.viewportOffset,
                             "tail_inner_scroll_px" to currentNestedTail.scrollOffset)
                     }
-                    if (!initialPositionPending) drawContent()
+                    if (!initialPositionPending) {
+                        drawContent()
+                        val receipt = replyDraw.value
+                        if (receipt != null && admissionFrame() == receipt) chatView.post {
+                            // Posting from this actual draw waits until the final frame's draw
+                            // has returned. A newer source/revision cannot consume the receipt.
+                            if (replyDraw.value === receipt && admissionFrame() == receipt) {
+                                replyDraw.value = null
+                                if (receipt.hidden) replyPlayback?.control?.finish()
+                                actions.onReplyAdmissionReady(receipt.revision)
+                            }
+                        }
+                    }
                 }
                 .then(if (initialPositionPending) Modifier.clearAndSetSemantics {} else Modifier)
                 .then(if (exposeSemantics) Modifier else Modifier.clearAndSetSemantics {})
@@ -1771,7 +1814,13 @@ internal fun AssistantTurn(
     actionSlotOwner: Boolean = showActions,
 ) = key(turn.listKey) {
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
-    val ordered = remember(sourceWorkflow) { sourceWorkflow.withResolvedTerminalCards() }
+    val requestComplete = turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
+    val ordered = remember(sourceWorkflow, requestComplete) {
+        sourceWorkflow.withResolvedTerminalCards().let { source ->
+            if (!requestComplete) source else source.copy(work = source.work?.copy(running = false),
+                body = source.body + source.pending, pending = emptyList())
+        }
+    }
     val bodySources = remember(ordered.leading, ordered.body) {
         (ordered.leading + ordered.body).filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }
     }
@@ -1784,13 +1833,13 @@ internal fun AssistantTurn(
         visualScope?.handoff(turn.listKey, reportedReasoning) ?: ReasoningHandoff(reportedReasoning)
     }
     SideEffect {
-        reportedReasoning.filter { turn.reasoningStopped || it.activeSinceNanos == null && !hasReportedReasoningText(it.text) }
+        reportedReasoning.filter { requestComplete || turn.reasoningStopped || it.activeSinceNanos == null && !hasReportedReasoningText(it.text) }
             .forEach(handoff::complete)
     }
     val reasoningReady = turn.reasoningStopped || handoff.ready(reportedReasoning)
-    val projection = rememberMarkdownProjection(sources, streaming = turn.status == RunStatus.RUNNING, windows = bodySources.map { it.window })
+    val projection = rememberMarkdownProjection(sources, streaming = turn.status == RunStatus.RUNNING && !requestComplete, windows = bodySources.map { it.window })
     val contentReady = projection?.sources == sources && projection?.windows.orEmpty() == bodySources.map { it.window }.takeIf { it.any { window -> window != null } }.orEmpty()
-    val generationComplete = turn.status != RunStatus.RUNNING && ordered.pending.isEmpty() && contentReady
+    val generationComplete = (turn.status != RunStatus.RUNNING || requestComplete) && ordered.pending.isEmpty() && contentReady
     var answerReleased by rememberSaveable(turn.listKey, ordered.work != null) {
         mutableStateOf(ordered.work == null && reasoningReady && ordered.body.isNotEmpty())
     }
@@ -1811,7 +1860,7 @@ internal fun AssistantTurn(
     val hasDisplayBody = projection?.sources?.any { it.isNotBlank() } == true
     SideEffect { onContentReady(contentReady) }
     SideEffect { onContentDisplayed(hasDisplayBody || contentReady) }
-    val revealSettled = reveal.settled && (turn.status != RunStatus.COMPLETED || generationComplete && reveal.bodyInkComplete()) && reasoningReady && (bodyVisible || ordered.body.isEmpty())
+    val revealSettled = reveal.settled && (!(turn.status == RunStatus.COMPLETED || requestComplete) || generationComplete && reveal.bodyInkComplete()) && reasoningReady && (bodyVisible || ordered.body.isEmpty())
     SideEffect { onRevealSettled(revealSettled) }
     DisposableEffect(turn.listKey) { onDispose { onContentReady(false); onRevealSettled(false); onContentDisplayed(false) } }
     val actionSlotSources = remember(actionTurn) {
@@ -1921,7 +1970,7 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
         AssistantWorkflow(it, ordered.steps, turn.listKey, actions, imageLoader,
             modifier = workflowEntrance,
             live = turn.isStreaming && turn.status == RunStatus.RUNNING, observedLive = observedLive,
-            generationComplete = turn.status != RunStatus.RUNNING, stopped = turn.reasoningStopped,
+            generationComplete = generationComplete, stopped = turn.reasoningStopped,
             revealResetEpoch = revealResetEpoch, onVisibleAdvance = notifyVisibleAdvance, handoff = handoff,
             entrances = entrances, answerPending = answerPending,
             onAnswerReleased = { if (reasoningReady && answerPending) onAnswerReleased() },

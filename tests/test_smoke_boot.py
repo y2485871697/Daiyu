@@ -1210,6 +1210,14 @@ exit 0
                       (self.root / 'smoke/gmail-fixture-stopped.txt').read_text())
         self.assertTrue(json.loads((self.root / 'smoke/instrumentation-result.json').read_text())['valid'])
 
+    def test_gmail_broadcast_drain_has_bounded_boot_backlog_budget(self):
+        script = (ROOT / 'scripts/smoke_boot.sh').read_text()
+        for phase, receipt in (('gmail-fixture-jobs-drained', 'gmail-fixture-jobs-drained.txt'),
+                              ('gmail-fixture-stop-drained', 'gmail-fixture-stop-drained.txt')):
+            self.assertIn(f'adb_stage {phase} 180 shell cmd activity wait-for-broadcast-idle', script)
+            self.assertIn(f"grep -Fx 'All broadcast queues are idle!' smoke/{receipt}", script)
+        self.assertEqual(script.count('shell cmd activity wait-for-broadcast-idle'), 2)
+
     def test_gmail_queued_job_restart_is_cancelled_before_final_stop(self):
         result = self.smoke(case='gmail-job-restart-race')
         self.assertEqual(result.returncode, 0, result.stderr.decode())

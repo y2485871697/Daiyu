@@ -225,6 +225,7 @@ data class ComposerUi(
     /** Keep colors steady during the owned speed write; enabled still gates every operation. */
     val gptSpeedSaving: Boolean = false,
     val preparingSendKey: String? = null,
+    val waitingForPresentation: Boolean = false,
     /** Display-only submission ownership; does not grant cancellation or run control. */
     val mediaSubmissionKey: String? = null,
     val presentationOnly: Boolean = false,

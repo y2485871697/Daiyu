@@ -1,0 +1,67 @@
+"""New user admission waits for the exact drawn response; tools retain request serialization."""
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+DOMAIN = ROOT / 'core-domain/src/main/kotlin/app/daiyu/android/domain'
+APP = ROOT / 'app/src/main/kotlin/app/daiyu/android'
+CHAT = APP / 'ui/screens/chat/conversation'
+
+
+class ReplyAdmissionGateContractTest(unittest.TestCase):
+    def test_wait_is_cancellable_and_receipts_are_versioned_not_recovery_authority(self):
+        gate = (DOMAIN / 'runtime/ReplyAdmissionGate.kt').read_text()
+        for token in ('target?.revision != expected', 'sources == snapshotSources(value)', 'sources.none { row ->',
+                      'surface !== owner', 'completed = true', 'waiters.add(thread)',
+                      'thread.isInterrupted', 'LockSupport.parkNanos(250_000_000L)',
+                      'waiters.remove(thread)', 'it.copy(result = null)'):
+            self.assertIn(token, gate)
+        self.assertNotIn('LockSupport.park()', gate)
+        self.assertNotIn('SQLite', gate)
+        tests = (ROOT / 'core-domain/src/test/kotlin/app/daiyu/android/domain/ReplyAdmissionGateTest.kt').read_text()
+        for method in ('receiptsBindExactSourceAndRevisionNotStatusOrToolResult',
+                       'surfaceSwitchBackgroundAndOldOwnerDetachNeverRearmOrReleaseNewReceipt',
+                       'cancellationIsObservedEvenWithoutNotificationAndEmptyRepliesDoNotWait',
+                       'aReceiptWakesTheWaiterAndWithdrawalDoesNotNeedAReceipt'):
+            self.assertIn(method, tests)
+
+    def test_only_user_admission_waits_and_request_continuation_supersedes_old_receipt(self):
+        runner = (DOMAIN / 'ChatRunner.kt').read_text()
+        self.assertIn('if (admitSteering) options.replyAdmission?.awaitReady', runner)
+        self.assertIn('needed = { synchronized(terminalLock) { pendingSupplements.isNotEmpty() } }', runner)
+        self.assertIn('options.replyAdmission?.publish(current)', runner)
+        self.assertIn('options.replyAdmission?.supersede()', runner)
+        self.assertIn('awaitPause(admitSteering = true)', runner)
+        self.assertIn('options.replyAdmission?.wake()', runner.split('fun stop()', 1)[1].split('fun pause()', 1)[0])
+        controller = (APP / 'ChatController.kt').read_text()
+        wait = controller.index('replyAdmission.awaitReady(it, cancelled = { preparationCancelled(token) })')
+        self.assertIn('if (preparationCancelled(token)) return null', controller[wait:wait + 250])
+        runtime = ROOT / 'core-domain/src/test/kotlin/app/daiyu/android/domain'
+        self.assertIn('queuedUserWaitsForExactDisplayReceiptBeforeCommitOrNextOpen',
+                      (runtime / 'RunnerSupplementAdmissionTest.kt').read_text())
+        self.assertIn('cancellingLastQueuedUserWhileDisplayWaitsDoesNotHoldTheRun',
+                      (runtime / 'RunnerSupplementAdmissionTest.kt').read_text())
+        self.assertIn('toolContinuationDoesNotWaitForDisplayWithoutQueuedUser',
+                      (runtime / 'ChatRunnerContinuationTest.kt').read_text())
+
+    def test_surface_and_draw_receipt_are_connected_to_current_source(self):
+        main = (APP / 'MainActivity.kt').read_text()
+        for token in ('controller.replyAdmission.surface(this@MainActivity, visibleConversation)',
+                      'controller.replyAdmission.detach(this)', 'shown.any { target.matches(it.second) }',
+                      'editorGeneration == renderedEditorGeneration', 'controller.replyAdmission.complete(revision)'):
+            self.assertIn(token, main)
+        screen = (CHAT / 'ChatScreen.kt').read_text()
+        self.assertIn('onReplyAdmissionReady = { revision -> latest.value.onReplyAdmissionReady(revision) }', screen)
+        self.assertIn('if (state.composer.preparingSendKey != null) presentation.pause(false)', screen)
+        listing = (CHAT / 'ChatMessageList.kt').read_text()
+        for token in ('readyTurns[it.listKey] != it || revealedTurns[it.listKey] != it',
+                      'val receipt = replyDraw.value', 'admissionFrame() == receipt) chatView.post',
+                      'replyDraw.value === receipt && admissionFrame() == receipt',
+                      'actions.onReplyAdmissionReady(receipt.revision)', 'reveal.bodyInkComplete()',
+                      'replyPlayback?.control?.finish()'):
+            self.assertIn(token, listing)
+        runtime = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/MessageMarkdownTest.kt').read_text()
+        for token in ('testRequestDisplayAdmissionWaitsForCurrentParsePauseAndNativeFinalDraw',
+                      'control.pause(true)', 'control.pause(false)', 'assertEquals(listOf(2L), receipts.map { it.first })',
+                      'assertTrue(receipts.single().second > beforeFinalDraw)'):
+            self.assertIn(token, runtime)

@@ -491,7 +491,7 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         self.assertIn('val hasDisplayBody = projection?.sources?.any { it.isNotBlank() } == true', text)
         self.assertIn('val contentReady = projection?.sources == sources &&', text)
         self.assertIn('onContentDisplayed(hasDisplayBody || contentReady)', text)
-        self.assertIn('val generationComplete = turn.status != RunStatus.RUNNING && ordered.pending.isEmpty() && contentReady', text)
+        self.assertIn('val generationComplete = (turn.status != RunStatus.RUNNING || requestComplete) && ordered.pending.isEmpty() && contentReady', text)
         test = (TESTS / 'ui/screens/chat/conversation/MessageMarkdownTest.kt').read_text()
         method = test.split('fun testEmptyProjectionDoesNotCountAsPreviouslyDisplayedBody()', 1)[1].split('fun testColdPendingTurnReplacement', 1)[0]
         for oracle in ('MarkdownProjection(listOf(""),', 'entered.count == 0L',

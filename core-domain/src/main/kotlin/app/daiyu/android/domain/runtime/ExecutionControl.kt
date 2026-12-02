@@ -171,6 +171,7 @@ class RunnerOptions(
     /** A completed request drained; the child may wait before tools or final publication. */
     val onRequestCompletedBoundary: () -> Unit = {},
     val onTerminalTargetChanged: (RunExecutionOwner) -> Unit = {},
+    val replyAdmission: ReplyAdmissionGate? = null,
 ) {
     init {
         require(batchExecutor == null || receiptBatchExecutor == null)

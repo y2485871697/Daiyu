@@ -3486,6 +3486,9 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable private fun chatActions(onVisibleCompleted: (Set<String>) -> Unit): ChatScreenActions {
+        val visibleConversation = selected?.id?.takeIf { completionPageReadable() }
+        SideEffect { controller.replyAdmission.surface(this@MainActivity, visibleConversation) }
+        DisposableEffect(controller) { onDispose { controller.replyAdmission.detach(this@MainActivity) } }
         val turns = chatState.turns
         val renderedRevealTurns = remember(turns) { indexRevealTurns(turns) }
         return buildChatActions(onVisibleCompleted, renderedRevealTurns)
@@ -3634,7 +3637,20 @@ class MainActivity : ComponentActivity() {
         val renderedSpeed = confirmedGptSpeed
         val renderedSpeedConversation = selected?.id?.value
         val behindCompressionDialog = retainedPage == "context-management"
+        val replyTarget = controller.replyAdmission.target()?.takeIf { target ->
+            target.conversation.value == renderedConversation && shown.any { target.matches(it.second) }
+        }
+        val replyKeys = if (replyTarget == null) emptySet() else renderedRevealTurns.values
+            .filter { it.ownerMessageId == replyTarget.message.value }.map { it.listKey }.toSet()
         return ChatScreenActions(
+        replyAdmissionRevision = replyTarget?.revision,
+        replyAdmissionKeys = replyKeys,
+        onReplyAdmissionReady = { revision ->
+            if (replyTarget != null && revision == replyTarget.revision &&
+                selected?.id == replyTarget.conversation && editorGeneration == renderedEditorGeneration &&
+                shown.any { replyTarget.matches(it.second) } && controller.replyAdmission.complete(revision))
+                publishChat(rowsChanged = false)
+        },
         messageActionsEnabled = controller.messageMutationsAvailable(behindCompressionDialog),
         messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog),
         messageSpeechEnabled = displayWindow == null && controller.ready,
@@ -6345,6 +6361,7 @@ class MainActivity : ComponentActivity() {
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.ACTIVITY_RESUME, RuntimeDiagnostics.Code.BEGIN,
             count = lifecycleTraceId, size = if (selectionReady) 1 else 0)
         super.onResume(); chatReturnRefresh = null; suspendMessageActionEditor(); voiceForeground = true; speechHost.setForeground(true)
+        controller.replyAdmission.surface(this, selected?.id?.takeIf { completionPageReadable() })
         if (continuingVoiceCall() && !microphoneGranted()) invalidateConfiguredVoice()
         val pendingCall = pendingFloatingCallAction
         pendingFloatingCallAction = null
@@ -6430,6 +6447,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     override fun onPause() {
+        controller.replyAdmission.detach(this)
         voiceForeground = false
         if (voiceCallModelPicker) dismissChatModels()
         voiceThinkingVisit = null
@@ -6550,6 +6568,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
     override fun onDestroy() {
+        controller.replyAdmission.detach(this)
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.ACTIVITY_DESTROY, RuntimeDiagnostics.Code.BEGIN,
             count = lifecycleTraceId, size = if (isChangingConfigurations) 1 else 0)
         floatingCallClosed = true
@@ -8080,6 +8099,9 @@ class MainActivity : ComponentActivity() {
                     preparingSendKey = pendingTextSend?.takeIf { pending ->
                         controller.textSendState()?.let { it.ticket === pending.ticket } == true
                     }?.ticket?.previewKey,
+                    waitingForPresentation = controller.textSendState()?.let { sending ->
+                        sending.owner.conversationId == selected?.id && sending.waitingForPresentation
+                    } == true,
                     mediaSubmissionKey = imageHost.submissionVisualKey ?: videoReceiptRequest?.takeIf {
                         videoSending && videoReceiptEditor == videoUi.editor() &&
                             videoReceiptEditor?.conversation == selected?.id?.value

@@ -37,6 +37,9 @@ class PromptCacheWireDiagnosticsContractTest(unittest.TestCase):
         source = (M / 'MessagesStream.kt').read_text()
         self.assertIn('trace?.promptCache?.usage(input, cached, creation, value.optJSONObject("cache_creation"))', source)
         self.assertIn('trace?.promptCache?.messageStop(', source)
+        self.assertIn('if (reason == null && id != null && blocks.values.all { it.stopped }', source)
+        self.assertIn('it.wire.getString("type") in setOf("text", "thinking", "redacted_thinking")', source)
+        self.assertIn('it.wire.getString("type") == "text" && it.text.isNotBlank()', source)
         for issue in ('MISSING_STOP_REASON', 'EMPTY_RESPONSE', 'UNCLOSED_BLOCK', 'TOOL_STOP_MISMATCH'):
             self.assertIn('ModelStreamIssue.' + issue, source)
         runtime = (T / 'PromptCacheRequestTraceTest.kt').read_text()

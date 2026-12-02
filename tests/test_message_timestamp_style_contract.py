@@ -31,7 +31,7 @@ class MessageTimestampStyleContractTest(unittest.TestCase):
         self.assertIn('endAligned = true', user)
         self.assertNotIn('endAligned = true', assistant)
         self.assertIn('val hasDisplayBody = projection?.sources?.any { it.isNotBlank() } == true', assistant)
-        self.assertIn('val generationComplete = turn.status != RunStatus.RUNNING && ordered.pending.isEmpty() && contentReady', assistant)
+        self.assertIn('val generationComplete = (turn.status != RunStatus.RUNNING || requestComplete) && ordered.pending.isEmpty() && contentReady', assistant)
         self.assertIn(
             '    val actionsVisible = showActions && when {\n',
             assistant)

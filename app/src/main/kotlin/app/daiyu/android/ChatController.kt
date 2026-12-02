@@ -358,7 +358,8 @@ class ChatController internal constructor(private val application:Application,
     internal data class TextSendOwner(val conversationId: ConversationId?, val editorGeneration: Long,
         val draftRevision: Long)
     internal data class TextSendState(val ticket: TextSendTicket, val owner: TextSendOwner,
-        val text: String, val result: TextSendResult? = null)
+        val text: String, val result: TextSendResult? = null, val waitingForPresentation: Boolean = false)
+    internal val replyAdmission = app.daiyu.android.domain.runtime.ReplyAdmissionGate()
     private var pendingTextState: TextSendState? = null
     @Synchronized internal fun textSendState(): TextSendState? = pendingTextState
     @Synchronized internal fun acknowledgeTextSend(ticket: TextSendTicket) {
@@ -744,6 +745,7 @@ class ChatController internal constructor(private val application:Application,
             }
         }
         token?.cancellation?.cancel()
+        replyAdmission.wake()
         token?.browser?.cancel()
         token?.mcp?.cancel()
         if (token != null && !token.submitted && (token.browser != null || token.mcp != null || token.terminal != null || token.terminalJob != null ||
@@ -2764,7 +2766,7 @@ class ChatController internal constructor(private val application:Application,
         val token = synchronized(this) {
             if(isMainContextCompressing(conversation?.id) || pendingTextState != null || !idleAvailable() || text.isBlank() || editorGeneration < 0 || draftRevision < 0) return false
             reservePreparation(conversation?.id, ticket).also {
-                pendingTextState = TextSendState(ticket, owner, text)
+                pendingTextState = TextSendState(ticket, owner, text, waitingForPresentation = conversation?.id?.let(replyAdmission::pending) == true)
                 it.videoEditor = ControllerVideoEditor(conversation?.id?.value, editorGeneration, draftRevision, text, true)
             }
         }
@@ -2805,6 +2807,7 @@ class ChatController internal constructor(private val application:Application,
             preparation?.takeIf { it.textTicket === ticket }?.also { it.revoked = true; it.video?.revoke() }
         } ?: return false
         token.cancellation.cancel()
+        replyAdmission.wake()
         token.browser?.cancel()
         token.mcp?.cancel()
         return true
@@ -3868,7 +3871,7 @@ class ChatController internal constructor(private val application:Application,
                 owner != pending.editor || text != pending.text || pendingTextState != null) return false
             if (!pending.authorizeForSubmission(owner, text)) return false
             candidate.submitted = true; candidate.textTicket = ticket
-            pendingTextState = TextSendState(ticket, owner, text)
+            pendingTextState = TextSendState(ticket, owner, text, waitingForPresentation = conversation?.id?.let(replyAdmission::pending) == true)
             candidate
         }
         try { executor.execute {
@@ -4131,6 +4134,14 @@ class ChatController internal constructor(private val application:Application,
         require(shizukuPreparation==null || (imageAttempt==null && shizukuAuthorization!=null))
         require(generation == null || (shizukuPreparation == null && browserBinding == null && imageAttempt == null))
         if(preparationCancelled(token) || !beginExecution(token)) return null
+        conversation?.id?.let { replyAdmission.awaitReady(it, cancelled = { preparationCancelled(token) }) }
+        if (preparationCancelled(token)) return null
+        synchronized(this) {
+            if (token.textTicket != null && pendingTextState?.ticket === token.textTicket) {
+                pendingTextState = pendingTextState?.copy(waitingForPresentation = false)
+                notifyChanged()
+            }
+        }
         // All callers, including direct Controller sends, recheck the ORIGINAL location run
         // before draft/history/model preparation or SQLite acceptance. No preference reload here.
         if (gui != null && gui.taskSurface.ready(TaskSurface.FOREGROUND) == null) return null
@@ -4822,7 +4833,9 @@ class ChatController internal constructor(private val application:Application,
                 frozenProvider.contextReceiptIdentity))
             checkNotNull(runtimeStore).bindCompressionModel(assistant, preparedContext.frozen.summaryIdentity)
             val owned = ChatRunner(observedModel, database, tools,
-                RunnerOptions(diagnostics = app.daiyu.android.diagnostics.RuntimeDiagnosticBridge, reconnect=frozenReconnect.runnerPolicyWithDiagnostics { event ->
+                RunnerOptions(replyAdmission = replyAdmission,
+                    onRequestCompletedBoundary = { synchronized(this) { notifyChanged() } },
+                    diagnostics = app.daiyu.android.diagnostics.RuntimeDiagnosticBridge, reconnect=frozenReconnect.runnerPolicyWithDiagnostics { event ->
                     // Capture before enqueueing UI work so a later fence cannot erase an emitted terminal.
                     synchronized(this) {
                         val original = reconnectResources
@@ -6479,6 +6492,7 @@ class ChatController internal constructor(private val application:Application,
             if (!entry.submitted) abandonGeneration(entry) else entry.session?.revokeAdmission()
         }
         cancelPreparation()
+        replyAdmission.wake()
         synchronized(this) {pendingImage}?.cancel()
         synchronized(this) {pendingPlatformAction}?.let(::rejectPlatformAction)
         synchronized(this) {pendingShizuku}?.let(::rejectShizuku)

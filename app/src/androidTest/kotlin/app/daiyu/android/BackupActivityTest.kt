@@ -671,6 +671,7 @@ class BackupActivityTest:ComposeActivityTestCase() {
         assertEquals(before,modelPreferences().all)
         node("dialog-confirm").assertTextEquals("确认恢复")
         restorePress(DialogInterface.BUTTON_POSITIVE)
+        awaitState { !controller.dataBusy && controller.dataNotice == "配置已恢复" }
         assertEquals("https://imported.invalid",modelPreferences().getString("endpoint",null))
         assertEquals("imported-model",modelPreferences().getString("model",null))
         assertFalse(modelPreferences().getBoolean("battery",true));assertFalse(modelPreferences().getBoolean("device-status",true))

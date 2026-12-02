@@ -100,6 +100,11 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
         self.assertIn('ui.onNodeWithTag("chat-reasoning").performTouchInput { click() }', regression)
         self.assertIn('getThinkingPicker', regression)
         self.assertIn('page-back-departure', regression)
+        self.assertIn('ui.onNodeWithTag("page-back-target").assertExists()', regression)
+        capture = regression.index('captureScreenNode(ui.onNodeWithTag("page-back-surface"), advanceAnimationClock = false)')
+        release = regression.index('ui.onNodeWithTag("page-back-host").performTouchInput { up() }', capture)
+        self.assertLess(capture, release)
+        self.assertLess(release, regression.index('ui.onNodeWithTag("page-back-departure").assertExists()'))
         self.assertIn('first drawer swipe opens the sidebar', regression)
         self.assertIn('fun testReturnAdmissionKeepsUnsynchronizedDataAndEditorDisabled()', source)
 

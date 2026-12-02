@@ -60,6 +60,7 @@ class WorkspaceNameDialogsActivityTest : WiredActivityTestCase() {
         if (rename) { awaitUniqueTag("workspace-entry-action:rename"); node("workspace-entry-action:rename").performClick() }
         awaitUniqueTag("prompt-input")
         awaitNodeWindowFocus(node("prompt-input"))
+        awaitDialogEnter(node("prompt-input"))
         ui.waitForIdle()
     }
 
@@ -163,6 +164,9 @@ class WorkspaceNameDialogsActivityTest : WiredActivityTestCase() {
                 val dismissalsBefore = dismissals.get()
                 mount(rename)
                 node("prompt-input").performTextReplacement("../invalid")
+                node("prompt-input").assertEditableText("../invalid")
+                dismissIme()
+                awaitDialogEnter(node("prompt-input"))
                 node("dialog-confirm").performClick()
                 node("prompt-input").assertTextContains("../invalid")
                 assertEquals(confirmsBefore, confirmations.get())

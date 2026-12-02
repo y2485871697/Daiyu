@@ -137,8 +137,35 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         reveal("local-model:extra-local")
         ui.onNodeWithText("8K 上下文").assertExists()
         ui.onNodeWithText("支持视觉").assertDoesNotExist()
+        ui.onNodeWithText("搜索工具").assertDoesNotExist()
+        ui.onNodeWithText("原生搜索").assertExists()
+        reveal("local-model-rename:extra-local").performClick()
+        awaitUniqueTag("catalog-model-editor")
+        awaitDialogEnter(node("catalog-model-editor"))
+        node("catalog-model-editor").scrollToDescendant(hasTestTag("catalog-model-search-expand"))
+        node("catalog-model-search-expand").performClick()
+        node("catalog-model-editor").scrollToDescendant(hasTestTag("settings-switch:原生搜索"))
+        node("settings-switch:原生搜索").assertIsOn().performClick().assertIsOff()
+        editorSwitch("settings-switch:搜索工具").assertIsOn()
+        node("dialog-confirm").performClick()
+        awaitControl("explicit search tool badge saved") {
+            fixture.settings.localModelCatalogSnapshot()!!.models.single { it.id == "extra-local" }
+                .settings.requestOptions.let { it.openAiWebSearchEnabled && !it.preferNativeSearch }
+        }
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty() }
+        reveal("local-model:extra-local")
         ui.onNodeWithText("搜索工具").assertExists()
         ui.onNodeWithText("原生搜索").assertDoesNotExist()
+        reveal("local-model-rename:extra-local").performClick()
+        awaitUniqueTag("catalog-model-editor")
+        awaitDialogEnter(node("catalog-model-editor"))
+        editorSwitch("settings-switch:搜索工具").assertIsOn()
+        node("catalog-model-editor").scrollToDescendant(hasTestTag("catalog-model-search-expand"))
+        node("catalog-model-search-expand").performClick()
+        node("catalog-model-editor").scrollToDescendant(hasTestTag("settings-switch:原生搜索"))
+        node("settings-switch:原生搜索").assertIsOff()
+        node("dialog-cancel").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty() }
         node("local-model-search").performTextReplacement(current)
         dismissIme()
         reveal("local-model:$current")

@@ -321,6 +321,40 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         self.assertEqual(2, method.count('pick(1); waitImages(1); setImageCapability()'))
         self.assertIn('ui.mainClock.advanceTimeByFrame()\n            assertFalse(host().fenced)\n            assertDraft("")', cold)
 
+    def test_workspace_invalid_confirmation_reads_committed_draft_after_sheet_entry(self):
+        source = (TESTS / 'WorkspaceNameDialogsActivityTest.kt').read_text()
+        mount = source.split('private fun mount(', 1)[1].split('@OptIn', 1)[0]
+        self.assertIn('awaitDialogEnter(node("prompt-input"))', mount)
+        method = source.split('fun testInvalidNameRetainsDraftAndDismissalsNeverConfirm()', 1)[1].split('fun testRetainedRenameInput', 1)[0]
+        order = ('mount(rename)', 'performTextReplacement("../invalid")',
+                 'assertEditableText("../invalid")', 'dismissIme()',
+                 'awaitDialogEnter(node("prompt-input"))', 'node("dialog-confirm").performClick()',
+                 'node("prompt-input").assertTextContains("../invalid")',
+                 'assertEquals(confirmsBefore, confirmations.get())',
+                 'assertEquals(dismissalsBefore, dismissals.get())')
+        cursor = 0
+        for token in order:
+            cursor = method.index(token, cursor) + len(token)
+        for action in ('"cancel"', '"back"', '"outside"', '"confirm"'):
+            self.assertIn(action, method)
+        self.assertIn('assertEquals(0, fixture.opens.get())', method)
+
+    def test_configuration_restore_waits_for_worker_receipt_before_exact_preference_assertions(self):
+        source = (TESTS / 'BackupActivityTest.kt').read_text()
+        method = source.split('fun testRealCompleteImportOffersConfigurationConfirmationWithoutApplying()', 1)[1].split('\n    fun ', 1)[0]
+        order = ('assertEquals(before,modelPreferences().all)',
+                 'node("dialog-confirm").assertTextEquals("确认恢复")',
+                 'restorePress(DialogInterface.BUTTON_POSITIVE)',
+                 'awaitState { !controller.dataBusy && controller.dataNotice == "配置已恢复" }',
+                 'assertEquals("https://imported.invalid",modelPreferences().getString("endpoint",null))')
+        cursor = 0
+        for token in order:
+            cursor = method.index(token, cursor) + len(token)
+        for token in ('assertEquals(before[name],modelPreferences().all[name])',
+                      'assertTrue(modelPreferences().getBoolean("credential-rebind-required",false))',
+                      'assertEquals(0,modelCalls.get())'):
+            self.assertIn(token, method)
+
     def test_model_editor_uses_fresh_state_queries_after_single_click(self):
         text = (TESTS / 'LocalCatalogModelsActivityTest.kt').read_text()
         self.assertIn('private fun awaitEditorSwitch', text)

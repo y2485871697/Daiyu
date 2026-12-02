@@ -154,6 +154,41 @@ class HapticsActivityHostTest : InstrumentationTestCase() {
         assertEquals(0, f.ports.sumOf { it.plays })
     }
 
+    fun testToolPaintReceiptRequiresTheArrivedCallAndExactLiveOwner() = withHost { f ->
+        f.sync()
+        val run = f.bindings.single().beginRun("run", "message")
+        assertFalse(f.host.toolCardDrawn("c", "run", "message", "call"))
+        run.toolAppeared("call")
+        assertEquals(0, f.ports.sumOf { it.plays })
+        assertFalse(f.host.toolCardDrawn("other", "run", "message", "call"))
+        assertFalse(f.host.toolCardDrawn("c", "other", "message", "call"))
+        assertFalse(f.host.toolCardDrawn("c", "run", "other", "call"))
+        assertTrue(f.host.toolCardDrawn("c", "run", "message", "call"))
+        assertEquals(1, f.ports.sumOf { it.plays })
+        assertFalse(f.host.toolCardDrawn("c", "run", "message", "call"))
+        f.afterDrain = { assertEquals(1, f.ports.sumOf { it.plays }) }
+    }
+
+    fun testReplacementStopAndConversationChangeRejectStaleCardReceipts() = withHost { f ->
+        f.sync()
+        val binding = f.bindings.single()
+        val first = binding.beginRun("old", "old-message")
+        first.toolAppeared("call")
+        val next = binding.beginRun("new", "new-message")
+        assertFalse(f.host.toolCardDrawn("c", "old", "old-message", "call"))
+        assertFalse(first.toolCardDrawn("call"))
+        next.toolAppeared("call")
+        next.stop()
+        assertFalse(f.host.toolCardDrawn("c", "new", "new-message", "call"))
+        val last = binding.beginRun("last", "last-message")
+        last.toolAppeared("last-call")
+        f.sync("other")
+        assertFalse(f.host.toolCardDrawn("c", "last", "last-message", "last-call"))
+        f.host.close()
+        assertFalse(f.host.toolCardDrawn("other", "last", "last-message", "last-call"))
+        f.afterDrain = { assertEquals(0, f.ports.sumOf { it.plays }) }
+    }
+
     fun testForegroundChatUsesPresentationProgressAcrossControllerSync() = withHost { f ->
         f.sync()
         val run = f.bindings.single().beginRun("r", "m")

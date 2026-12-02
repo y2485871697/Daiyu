@@ -32,7 +32,7 @@ internal class ReplyCharacterTicks(private val now: () -> Long,
         scheduled = false
         if (closed || credits == 0) return
         val time = now()
-        if (time - offered > BURST * PERIOD) { HapticTrace.mark(HC.TICK_EXPIRED, credits); credits = 0; return }
+        if (time - offered > BURST * PERIOD) { HapticTrace.mark(HC.TICK_EXPIRED, credits); credits = 1 }
         credits--
         due = time + PERIOD
         HapticTrace.mark(HC.TICK_FIRE)

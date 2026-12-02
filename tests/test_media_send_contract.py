@@ -120,6 +120,21 @@ class MediaSendContract(unittest.TestCase):
         self.assertNotIn("MediaMetadataRetriever", source)
         self.assertNotIn("OpenRouterVideoCapability", source)
 
+    def test_video_reopens_validate_logical_order_but_freeze_physical_owners(self):
+        for name, freeze in (("ControllerVideoFiles.kt", "val plan = freeze(physicalVideoHistoryCopy(physical)"),
+                             ("ControllerVideoHistory.kt", "val rows = physicalVideoHistoryCopy(ModelHistory.project(expected)")):
+            source = (SRC / name).read_text()
+            self.assertLess(source.index('check(normalized(source) == normalized(expected))'), source.index(freeze))
+            self.assertIn("video_baseline_sidecar_changed", source)
+            self.assertIn("supplied.validate(provider.asModelSettings(), provider.protocol, provider.imageInputSupported, source)", source)
+        files = (ROOT / "app/src/test/kotlin/app/daiyu/android/ControllerVideoFilesTest.kt").read_text()
+        self.assertIn("queuedSegmentsFreezeTheirPhysicalOwnerAndKeepExactExpandedOrder", files)
+        self.assertIn("logical.dropLast(1)", files)
+        self.assertIn("logical.reversed()", files)
+        self.assertIn("it.copy(createdAt = 9999L)", files)
+        native = (ROOT / "app/src/test/kotlin/app/daiyu/android/ControllerVideoSendingTest.kt").read_text()
+        self.assertIn("nativeVideoReopensExpandedQueuedSegmentsUsingTheVerifiedPhysicalOwner", native)
+
     def test_video_frame_temporary_files_use_linux_tmp_and_cleanup_only_analysis_outputs(self):
         source = (SRC / "ControllerVideoFiles.kt").read_text()
         manifest = source.split("val manifest = buildString", 1)[1].split("row.copy(blocks", 1)[0]

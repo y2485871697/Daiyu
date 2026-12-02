@@ -238,7 +238,13 @@ internal class ControllerVideoFiles(private val database: ConversationDatabase,
             val expected = if (active != null && active.blocks.isEmpty() && active.protocolItems.isEmpty() &&
                 active.historySegments.isEmpty()) snapshot.rows.filterNot { it.id == activeAssistant } else snapshot.rows
             check(normalized(source) == normalized(expected)) { "video_model_requires_full_physical_history" }
-            val plan = freeze(physicalVideoHistoryCopy(source), snapshot.inputs, provider, null, workspace, cancelled)
+            // Runner may supply expanded segments with repeated assistant ids. Freeze the
+            // verified physical owner, not that logical model projection.
+            val physical = ModelHistory.project(expected).map { row ->
+                if (row.id == activeAssistant && row.role == Message.ASSISTANT_ROLE)
+                    row.copy(status = RunStatus.COMPLETED, error = null) else row
+            }
+            val plan = freeze(physicalVideoHistoryCopy(physical), snapshot.inputs, provider, null, workspace, cancelled)
             if (supplied != null) {
                 require(supplied is FrozenMessageImagePlan)
                 supplied.validate(provider.asModelSettings(), provider.protocol, provider.imageInputSupported, source)

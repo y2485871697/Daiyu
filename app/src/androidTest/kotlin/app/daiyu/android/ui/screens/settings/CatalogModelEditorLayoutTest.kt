@@ -234,6 +234,11 @@ class CatalogModelEditorLayoutTest : WiredActivityTestCase() {
         }
     }
 
+    private fun capabilitySwitch(tag: String): SemanticsNodeInteraction {
+        val target = if (ui.onAllNodesWithTag("$tag:toggle").fetchSemanticsNodes().isNotEmpty()) "$tag:toggle" else tag
+        return revealEditor(target)
+    }
+
     fun testTwoCapabilityRowsSaveAndPreserveHiddenReasoningAcrossReopen() {
         for (dark in listOf(false, true)) for (fontScale in listOf(1f, 1.3f)) for (reasoning in listOf(false, true)) {
             show(dark = dark, fontScale = fontScale,
@@ -246,15 +251,17 @@ class CatalogModelEditorLayoutTest : WiredActivityTestCase() {
             node("settings-switch:支持推理").assertDoesNotExist()
             ui.onNodeWithText("支持推理").assertDoesNotExist()
             for ((title, on) in listOf("支持视觉" to true, "搜索工具" to false)) {
-                val control = revealEditor("settings-switch:$title")
+                val rowControl = revealEditor("settings-switch:$title")
+                val control = capabilitySwitch("settings-switch:$title")
                 if (on) control.assertIsOn() else control.assertIsOff()
-                val row = control.fetchSemanticsNode().boundsInRoot
+                val row = rowControl.fetchSemanticsNode().boundsInRoot
                 val label = ui.onNode(hasText(title) and hasAnyAncestor(hasTestTag("catalog-model-capabilities")),
                     useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
                 assertEquals("$title vertical center", row.center.y, label.center.y, 1f)
                 assertTrue("$title fits row", label.left >= row.left && label.right <= row.right)
             }
-            revealEditor("settings-switch:搜索工具").assertIsOff().performClick().assertIsOn()
+            capabilitySwitch("settings-switch:搜索工具").assertIsOff().performClick()
+            capabilitySwitch("settings-switch:搜索工具").assertIsOn()
             revealEditor("settings-switch:支持视觉").performClick().assertIsOff()
             node("dialog-confirm").performClick()
             val configured = checkNotNull(saved)
@@ -266,7 +273,7 @@ class CatalogModelEditorLayoutTest : WiredActivityTestCase() {
             open()
             node("settings-switch:支持推理").assertDoesNotExist()
             revealEditor("settings-switch:支持视觉").assertIsOff()
-            revealEditor("settings-switch:搜索工具").assertIsOn()
+            capabilitySwitch("settings-switch:搜索工具").assertIsOn()
             node("dialog-cancel").performClick()
         }
         assertEquals(0, fixture.opens.get())
@@ -316,7 +323,7 @@ class CatalogModelEditorLayoutTest : WiredActivityTestCase() {
         revealEditor("settings-switch:原生搜索").assertIsOn().assertIsEnabled().performClick()
         node("settings-switch:原生搜索").assertDoesNotExist()
         node("catalog-model-search-expand").assertDoesNotExist()
-        revealEditor("settings-switch:搜索工具").assertIsOn()
+        capabilitySwitch("settings-switch:搜索工具").assertIsOn()
         node("dialog-confirm").performClick()
         val configured = checkNotNull(saved)
         assertTrue(configured.searchTools)

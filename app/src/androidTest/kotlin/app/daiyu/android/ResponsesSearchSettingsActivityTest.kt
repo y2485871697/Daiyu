@@ -20,7 +20,7 @@ class ResponsesSearchSettingsActivityTest : WiredActivityTestCase() {
         }
     }
 
-    private fun openCurrentModelSearchEditor(): String {
+    private fun openCurrentModelSearchEditor(expandNative: Boolean = true): String {
         selectProviderTab("模型")
         val id = fixture.settings.load().model
         awaitLocalCatalogReady()
@@ -31,6 +31,10 @@ class ResponsesSearchSettingsActivityTest : WiredActivityTestCase() {
         awaitUniqueTag("catalog-model-editor")
         awaitNodeWindowFocus(node("catalog-model-editor"))
         awaitDialogEnter(node("catalog-model-editor"))
+        if (!expandNative) {
+            node("catalog-model-editor").scrollToDescendant(hasTestTag("settings-switch:搜索工具"))
+            return id
+        }
         node("catalog-model-editor").scrollToDescendant(hasTestTag("catalog-model-search-expand"))
         node("catalog-model-search-expand").assertIsDisplayed().assertIsEnabled()
             .performTouchInput { click(center) }
@@ -39,7 +43,7 @@ class ResponsesSearchSettingsActivityTest : WiredActivityTestCase() {
         return id
     }
 
-    private fun changeSearchDraft(enabled: Boolean) {
+    private fun changeSearchDraft(enabled: Boolean, nativeOptionExpected: Boolean = true) {
         val switch = hasTestTag("settings-switch:搜索工具:toggle") and
             hasAnyAncestor(hasTestTag("catalog-model-editor"))
         val before = if (enabled) ToggleableState.Off else ToggleableState.On
@@ -53,9 +57,11 @@ class ResponsesSearchSettingsActivityTest : WiredActivityTestCase() {
             ui.onAllNodes(expected).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
         }
         ui.onNode(switch).assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, after))
-        node("settings-switch:原生搜索").assertIsOn()
-        if (enabled) node("settings-switch:原生搜索").assertIsEnabled()
-        else node("settings-switch:原生搜索").assertIsNotEnabled()
+        if (nativeOptionExpected) {
+            node("settings-switch:原生搜索").assertIsOn()
+            if (enabled) node("settings-switch:原生搜索").assertIsEnabled()
+            else node("settings-switch:原生搜索").assertIsNotEnabled()
+        } else node("settings-switch:原生搜索").assertDoesNotExist()
     }
 
     private fun awaitModelSearchEditorClosed() {
@@ -66,9 +72,9 @@ class ResponsesSearchSettingsActivityTest : WiredActivityTestCase() {
         }
     }
 
-    private fun editCurrentModelSearch(enabled: Boolean) {
-        val id = openCurrentModelSearchEditor()
-        changeSearchDraft(enabled)
+    private fun editCurrentModelSearch(enabled: Boolean, expandNative: Boolean = true) {
+        val id = openCurrentModelSearchEditor(expandNative)
+        changeSearchDraft(enabled, nativeOptionExpected = expandNative)
         node("dialog-confirm").assertIsDisplayed().assertIsEnabled().performTouchInput { click(center) }
         awaitControl("model search saved") {
             fixture.settings.localModelCatalogSnapshot()?.models?.singleOrNull { it.id == id }
@@ -103,12 +109,20 @@ class ResponsesSearchSettingsActivityTest : WiredActivityTestCase() {
         chooseProviderProtocol("OpenAI Chat Completions")
         saveModel()
         awaitModelEditor()
-        editCurrentModelSearch(true)
-        assertEquals(app.daiyu.android.model.ProviderProtocol.CHAT_COMPLETIONS, fixture.settings.loadForRun().protocol)
-        assertTrue(fixture.settings.loadForRun().requestOptions.openAiWebSearchEnabled)
+        editCurrentModelSearch(true, expandNative = false)
+        val current = fixture.settings.loadForRun()
+        assertEquals(app.daiyu.android.model.ProviderProtocol.CHAT_COMPLETIONS, current.protocol)
+        assertTrue(current.requestOptions.openAiWebSearchEnabled)
+        assertFalse(current.requestOptions.nativeSearchEnabled(current.protocol, current.model, current.endpoint))
         assertEquals(before.endpoint, fixture.settings.load().endpoint)
-        editCurrentModelSearch(false)
+        editCurrentModelSearch(false, expandNative = false)
         assertFalse(fixture.settings.loadForRun().requestOptions.openAiWebSearchEnabled)
+        openCurrentModelSearchEditor(expandNative = false)
+        node("catalog-model-search-expand").assertDoesNotExist()
+        node("settings-switch:原生搜索").assertDoesNotExist()
+        node("dialog-cancel").performClick()
+        awaitModelSearchEditorClosed()
+        assertEquals(before.endpoint, fixture.settings.load().endpoint)
         assertEquals(0, fixture.opens.get())
     }
 

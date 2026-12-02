@@ -1,6 +1,7 @@
 package app.daiyu.android
 
 import android.content.SharedPreferences
+import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.context.ArchiveCodec
 import app.daiyu.android.domain.*
 import app.daiyu.android.model.videos.MessageVideoInput
@@ -61,14 +62,15 @@ internal class SupplementQueueStore(private val preferences: SharedPreferences) 
 
     /** Read after process recovery; a lost receipt never becomes a second send. */
     @Synchronized fun recover(database: ConversationDatabase) {
-        val accepted = entries.values.filter { entry ->
-            val db = database.readableDatabase
-            val present = db.rawQuery("SELECT 1 FROM messages WHERE id=?", arrayOf(entry.message.id.value))
-                .use { it.moveToFirst() }
-            present && database.storedMessage(db, entry.message.conversationId, entry.message.id.value) == entry.message &&
-                database.videoInputs(listOf(entry.message)).map { it.owner to it.references } ==
-                    entry.videos.map { it.owner to it.references }
-        }.map { it.message.id }.toSet()
+        val accepted = DatabaseTransactions { database.readableDatabase }.run { db ->
+            entries.values.filter { entry ->
+                val present = db.rawQuery("SELECT 1 FROM messages WHERE id=?", arrayOf(entry.message.id.value))
+                    .use { it.moveToFirst() }
+                present && database.storedMessage(db, entry.message.conversationId, entry.message.id.value) == entry.message &&
+                    database.videoInputs(listOf(entry.message)).map { it.owner to it.references } ==
+                        entry.videos.map { it.owner to it.references }
+            }.map { it.message.id }.toSet()
+        }
         save(entries.values.filter { it.message.id !in accepted })
         accepted.forEach(entries::remove)
     }

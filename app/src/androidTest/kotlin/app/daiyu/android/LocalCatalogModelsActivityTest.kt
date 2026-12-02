@@ -82,15 +82,18 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         assertDraft("model management stays unsent")
     }
 
+    private fun editorSwitchTag(tag: String): String = if (ui.onAllNodesWithTag("$tag:toggle")
+        .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()) "$tag:toggle" else tag
+
     private fun editorSwitch(tag: String) = ui.onNode(
-        hasTestTag(tag) and hasAnyAncestor(hasTestTag("catalog-model-editor")))
+        hasTestTag(editorSwitchTag(tag)) and hasAnyAncestor(hasTestTag("catalog-model-editor")))
 
     private fun awaitEditorSwitch(tag: String, on: Boolean) {
-        val expected = hasTestTag(tag) and hasAnyAncestor(hasTestTag("catalog-model-editor")) and
-            SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState,
-                if (on) ToggleableState.On else ToggleableState.Off)
         ui.waitUntil(5_000) {
             ui.mainClock.advanceTimeByFrame()
+            val expected = hasTestTag(editorSwitchTag(tag)) and hasAnyAncestor(hasTestTag("catalog-model-editor")) and
+                SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState,
+                    if (on) ToggleableState.On else ToggleableState.Off)
             ui.onAllNodes(expected).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
         }
         if (on) editorSwitch(tag).assertIsOn() else editorSwitch(tag).assertIsOff()
@@ -186,7 +189,8 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         node("catalog-model-editor").scrollToDescendant(hasTestTag("settings-switch:支持视觉"))
         node("settings-switch:支持视觉").assertIsOn()
         node("catalog-model-editor").scrollToDescendant(hasTestTag("settings-switch:搜索工具"))
-        node("settings-switch:搜索工具").assertIsOff().performClick().assertIsOn()
+        editorSwitch("settings-switch:搜索工具").assertIsOff().performClick()
+        awaitEditorSwitch("settings-switch:搜索工具", true)
         node("catalog-model-auto").assertDoesNotExist()
         assertEquals(before, fixture.settings.localModelCatalogSnapshot())
         node("dialog-confirm").assertIsEnabled().performClick()

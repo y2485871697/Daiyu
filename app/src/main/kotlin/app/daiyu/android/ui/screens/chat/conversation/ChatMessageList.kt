@@ -1862,7 +1862,10 @@ internal fun AssistantTurn(
     val workflowSettled = remember(turn.listKey, ordered.steps, ordered.work?.running, requestComplete) {
         mutableStateOf(ordered.work == null)
     }
-    val revealSettled = reveal.settled && (!(turn.status == RunStatus.COMPLETED || requestComplete) || generationComplete && reveal.bodyInkComplete()) && reasoningReady && (bodyVisible || ordered.body.isEmpty()) && (!requestComplete || workflowSettled.value)
+    val stoppedAtVisible = LocalReplyPlayback.current?.control?.let { it.matches(turn) && it.stopped } == true
+    val textSettled = if (stoppedAtVisible) generationComplete && reveal.settledAtVisibleFrontier()
+        else reveal.settled && (!(turn.status == RunStatus.COMPLETED || requestComplete) || generationComplete && reveal.bodyInkComplete())
+    val revealSettled = textSettled && reasoningReady && (bodyVisible || ordered.body.isEmpty()) && (!requestComplete || workflowSettled.value)
     SideEffect { onRevealSettled(revealSettled) }
     DisposableEffect(turn.listKey) { onDispose { onContentReady(false); onRevealSettled(false); onContentDisplayed(false) } }
     val actionSlotSources = remember(actionTurn) {

@@ -264,6 +264,7 @@ class ContextManagementEntryActivityTest : WiredActivityTestCase() {
         node("compression-dialog-custom").performClick().assertIsOn()
         node("compression-dialog-model").performClick()
         awaitUniqueTag("settings-model-picker")
+        awaitDialogEnter(node("settings-model-picker"))
         val pickerView = (node("settings-model-picker").fetchSemanticsNode().root
             as androidx.compose.ui.platform.ViewRootForTest).view
         ui.waitUntil(5_000) {
@@ -274,10 +275,18 @@ class ContextManagementEntryActivityTest : WiredActivityTestCase() {
             focused
         }
         dismissIme(pickerView)
+        awaitDialogImeFrame(node("settings-model-picker"), visible = false)
         awaitNodeWindowFocus(node("settings-model-picker"))
         instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.onAllNodesWithTag("settings-model-picker", useUnmergedTree = true)
+                .fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+        }
         awaitUniqueTag("context-management")
+        awaitNodeWindowFocus(node("context-management"))
         node("compression-dialog-api:${protocol.wireName}").assertIsSelected()
+        awaitDialogTouchReady(node("context-close"))
         node("context-close").performClick()
         node("context-management").assertDoesNotExist()
         assertDraft("retained unsent draft")

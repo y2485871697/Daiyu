@@ -80,6 +80,18 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
         assertTrue(session.entered.await(5, TimeUnit.SECONDS))
         val owner = checkNotNull(fixture.controller.active)
         awaitShown { rows -> rows.any { it.second.id == owner.id } }
+        // Fence the acceptance reader too; refreshHistoryLoading only tracks the other IO lane.
+        var acceptedScroll = 0L
+        mainThread {
+            acceptedScroll = field("scrollSerial") as Long
+            call("loadAcceptedHistory", fixture.database.conversations().single { it.id == owner.conversationId }, false)
+        }
+        ui.waitUntil(5_000) {
+            var applied = false
+            mainThread { applied = (field("scrollSerial") as Long) > acceptedScroll }
+            applied
+        }
+        mainThread { call("refresh") }
         ui.waitUntil(5_000) {
             var idle = false
             mainThread { idle = field("refreshHistoryLoading") == false && field("refreshHistoryPending") == false }

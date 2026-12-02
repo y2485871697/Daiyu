@@ -70,7 +70,8 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             name == "testNewMixedTextUsesTurnMountBaselineAndLiveRemountDoesNotReplay" ||
             name == "testCompletedReadWaitsForCurrentReceivedTextPublicationWithCachedProjection" ||
             name == "testRequestDisplayAdmissionWaitsForCurrentParsePauseAndNativeFinalDraw" ||
-            name == "testRequestDisplayReceiptWaitsForOpenWorkflowNarrationWithoutCollapsing"
+            name == "testRequestDisplayReceiptWaitsForOpenWorkflowNarrationWithoutCollapsing" ||
+            name == "testStoppedPresentationAdmitsOnlyItsCurrentParsedPrefixAfterNativeDraw"
     private val opened = CopyOnWriteArrayList<String>()
     private val uriHandler = object : UriHandler {
         override fun openUri(uri: String) { opened += uri }
@@ -855,6 +856,59 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             assertEquals(listOf(2L), receipts.map { it.first })
             assertTrue(receipts.single().second > beforeFinalDraw)
             ui.onNodeWithText(display, useUnmergedTree = true).assertTextEquals(display)
+            assertTrue(opened.isEmpty())
+        } finally { release.countDown(); ui.mainClock.autoAdvance = true }
+    }
+
+    fun testStoppedPresentationAdmitsOnlyItsCurrentParsedPrefixAfterNativeDraw() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val receipts = CopyOnWriteArrayList<Pair<Long, Int>>()
+        val draws = AtomicInteger()
+        val prefix = "甲".repeat(20)
+        val source = prefix + "乙".repeat(160)
+        var revision by mutableStateOf<Long?>(null)
+        var turn by mutableStateOf(ChatTurnUi.Assistant("stopped-admission", finalText = prefix,
+            status = RunStatus.RUNNING, isStreaming = true))
+        val control = ReplyPresentationControl(turn.listKey, true)
+        val parser: (String) -> List<MarkdownBlock> = { text ->
+            if (text == source) { entered.countDown(); release.await() }
+            MarkdownParser.parse(text)
+        }
+        show {
+            CompositionLocalProvider(LocalMarkdownParser provides parser) {
+                ChatMessageList(listOf(turn), ChatScreenActions(
+                    replyAdmissionRevision = revision,
+                    replyAdmissionKeys = if (revision != null) setOf(turn.listKey) else emptySet(),
+                    onReplyAdmissionReady = { value -> receipts += value to draws.get(); revision = null }),
+                    modifier = Modifier.drawWithContent { drawContent(); draws.incrementAndGet() },
+                    replyPlayback = ReplyPlayback(control, false))
+            }
+        }
+        ui.onNodeWithText(prefix, useUnmergedTree = true).assertTextEquals(prefix)
+        captureScreenNode(node("chat-messages"))
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnUiThread {
+                turn = turn.copy(finalText = source, status = RunStatus.COMPLETED, isStreaming = false)
+                revision = 1L
+                control.stopAtVisible()
+            }
+            ui.mainClock.advanceTimeByFrame()
+            ui.waitUntil(5_000) { entered.count == 0L }
+            repeat(8) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
+            assertTrue("Stopping must not acknowledge an unparsed replacement", receipts.isEmpty())
+            val beforeFinalDraw = draws.get()
+            ui.runOnUiThread { revision = 2L }
+            release.countDown()
+            advanceUntilObserved("stopped prefix final draw", maxFrames = source.length * 4 + 12) {
+                receipts.isNotEmpty()
+            }
+            assertEquals(listOf(2L), receipts.map { it.first })
+            assertTrue(receipts.single().second > beforeFinalDraw)
+            ui.onNodeWithText(prefix, useUnmergedTree = true).assertTextEquals(prefix)
+            ui.onAllNodesWithText("乙", substring = true, useUnmergedTree = true).assertCountEquals(0)
+            assertTrue(control.stopped)
             assertTrue(opened.isEmpty())
         } finally { release.countDown(); ui.mainClock.autoAdvance = true }
     }

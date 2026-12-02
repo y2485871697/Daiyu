@@ -31,7 +31,9 @@ class MarkdownColdStartContract(unittest.TestCase):
         self.assertIn('val generationComplete = (turn.status != RunStatus.RUNNING || requestComplete) && ordered.pending.isEmpty() && contentReady', source)
         self.assertIn('else -> actionResponseVisible && generationComplete && revealSettled', source)
         self.assertIn('SideEffect { onContentReady(contentReady) }', source)
-        self.assertIn('val revealSettled = reveal.settled', source)
+        self.assertIn('else reveal.settled &&', source)
+        self.assertIn('val revealSettled = textSettled && reasoningReady', source)
+        self.assertIn('if (stoppedAtVisible) generationComplete && reveal.settledAtVisibleFrontier()', source)
         self.assertIn('SideEffect { onRevealSettled(revealSettled) }', source)
         self.assertIn(') = key(turn.listKey)', (BASE / 'ChatMessageList.kt').read_text())
 

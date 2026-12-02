@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.test.InstrumentationTestCase
 import app.daiyu.android.domain.*
+import app.daiyu.android.execution.UserExecutionLeases
 import app.daiyu.android.integration.tools.*
 import app.daiyu.android.storage.*
 import app.daiyu.android.tasksurface.*
@@ -85,7 +86,7 @@ class ControllerVirtualDisplayParentTest : InstrumentationTestCase() {
         val host = Host(initializedCleanup, loseCleanupReply)
         val root = app.cacheDir.canonicalFile.toPath().resolve("vd-parent-leases-$id")
         val gate = Semaphore(1)
-        val execution = app.daiyu.android.execution.UserExecutionLeases().apply { started(attach()) }
+        val execution = UserExecutionLeases().apply { started(attach()) }
         val allocations = AtomicInteger()
         val releases = AtomicInteger()
         val factoryEntered = CountDownLatch(1)

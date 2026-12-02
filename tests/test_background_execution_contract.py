@@ -52,6 +52,8 @@ class BackgroundExecutionContract(unittest.TestCase):
 
     def test_unknown_cleanup_fixture_keeps_local_lease_without_poisoning_process_service(self):
         fixture = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ControllerVirtualDisplayParentTest.kt").read_text()
+        self.assertIn("import app.daiyu.android.execution.UserExecutionLeases", fixture)
+        self.assertNotIn("val execution = app.daiyu.android.execution", fixture)
         self.assertIn("UserExecutionLeases().apply { started(attach()) }", fixture)
         self.assertIn("acquireExecution = { onStop -> execution.acquire(onStop) }", fixture)
         unknown = fixture.split("fun testReleaseReceiptUnknownRetainsSameSessionRunIdentityAndExclusiveLease()", 1)[1].split("fun testProductionCleanup", 1)[0]

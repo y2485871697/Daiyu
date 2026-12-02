@@ -41,7 +41,8 @@ class ReportedReasoningMarkdownContractTest(unittest.TestCase):
         self.assertIn("MessageContent(steps, actions, imageLoader, markdown = true", ordered)
         self.assertIn("ReasoningStepRow(ownerKey, reported, connector,", ordered)
         row = ordered.split("ReasoningStepRow(", 1)[1].split("}, entryBody", 1)[0]
-        self.assertIn("generationComplete = turn.status != RunStatus.RUNNING", ordered)
+        self.assertIn("generationComplete = generationComplete, stopped = turn.reasoningStopped,", ordered)
+        self.assertIn("val generationComplete = (turn.status != RunStatus.RUNNING || requestComplete)", caller)
         self.assertIn("generationComplete = generationComplete", row)
         self.assertIn("stopped = turn.reasoningStopped", ordered)
         self.assertIn("stopped = stopped", row)

@@ -100,8 +100,9 @@ class MarkdownCodeBlockContract(unittest.TestCase):
                       "sawOutput = false", "withFrameNanos { }", "vertical.scrollTo(vertical.maxValue)", "vertical.animateScrollTo(0, tween(300))", "horizontal.animateScrollTo(0, tween(300))"]:
             self.assertIn(token, self.code)
         chat = (BASE / "ChatMessageList.kt").read_text()
-        self.assertEqual(2, chat.count("generationComplete = turn.status != RunStatus.RUNNING"))
-        self.assertIn("turn.status != RunStatus.RUNNING && ordered.pending.isEmpty() && contentReady", chat)
+        self.assertIn("val generationComplete = (turn.status != RunStatus.RUNNING || requestComplete)", chat)
+        self.assertIn("generationComplete = generationComplete, stopped = turn.reasoningStopped,", chat)
+        self.assertIn("(turn.status != RunStatus.RUNNING || requestComplete) && ordered.pending.isEmpty() && contentReady", chat)
         self.assertIn("val currentComplete = rememberUpdatedState(generationComplete)", chat)
         self.assertIn("generationComplete = currentComplete.value && displayed == text.text, deferBlockReveal = true,", chat)
         self.assertEqual(3, chat.count("textBody = textBody"))

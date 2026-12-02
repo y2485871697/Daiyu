@@ -56,7 +56,12 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('} ?: followBottom', policy)
         list_draw = chat.split('LazyColumn(state = listState, userScrollEnabled', 1)[1].split('.then(if (initialPositionPending)', 1)[0]
         self.assertIn('.drawWithContent {', list_draw)
-        self.assertTrue(list_draw.strip().endswith('if (!initialPositionPending) drawContent()\n                }'))
+        draw = list_draw.split('if (!initialPositionPending) {', 1)[1]
+        self.assertIn('drawContent()', draw)
+        self.assertLess(draw.index('drawContent()'), draw.index('val receipt = replyDraw.value'))
+        self.assertIn('admissionFrame() == receipt) chatView.post', draw)
+        self.assertIn('replyDraw.value === receipt && admissionFrame() == receipt', draw)
+        self.assertEqual(1, draw.count('drawContent()'))
 
     def test_initial_alignment_waits_for_measured_ready_content_and_snaps(self):
         chat = CHAT.read_text()

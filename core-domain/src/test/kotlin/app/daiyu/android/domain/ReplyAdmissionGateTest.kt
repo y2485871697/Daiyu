@@ -29,6 +29,9 @@ class ReplyAdmissionGateTest {
         assertTrue(gate.pending(answer.conversationId))
         assertTrue(gate.complete(checkNotNull(gate.target()).revision))
         assertFalse(gate.pending())
+        assertNotNull(gate.displayTarget())
+        gate.supersede()
+        assertNull(gate.displayTarget())
     }
 
     @Test fun surfaceSwitchBackgroundAndOldOwnerDetachNeverRearmOrReleaseNewReceipt() {

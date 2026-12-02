@@ -48,9 +48,10 @@ class ReplyAdmissionGate {
         wake()
     }
     fun supersede() {
-        synchronized(lock) { completed = true }
+        synchronized(lock) { completed = true; target = null }
         wake()
     }
+    fun displayTarget(): Target? = synchronized(lock) { target }
     fun target(): Target? = synchronized(lock) { target.takeUnless { completed } }
     fun pending(owner: ConversationId? = null): Boolean = synchronized(lock) {
         !completed && target != null && (owner == null || target?.conversation == owner)

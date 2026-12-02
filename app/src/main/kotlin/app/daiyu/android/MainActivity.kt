@@ -3637,7 +3637,7 @@ class MainActivity : ComponentActivity() {
         val renderedSpeed = confirmedGptSpeed
         val renderedSpeedConversation = selected?.id?.value
         val behindCompressionDialog = retainedPage == "context-management"
-        val replyTarget = controller.replyAdmission.target()?.takeIf { target ->
+        val replyTarget = controller.replyAdmission.displayTarget()?.takeIf { target ->
             target.conversation.value == renderedConversation && shown.any { target.matches(it.second) }
         }
         val replyKeys = if (replyTarget == null) emptySet() else renderedRevealTurns.values
@@ -7967,7 +7967,9 @@ class MainActivity : ComponentActivity() {
                 app.daiyu.android.timeline.compressionActivitiesByAnchor(chatState.compressionActivities, chatState.timeline).keys.filterNotNull()
             val sendPreview = pendingTextSend?.takeIf {
                 it.editorOwner == ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision)
-            }?.let { pending ->
+            }?.takeUnless { pending -> controller.textSendState()?.let {
+                it.ticket === pending.ticket && it.waitingForPresentation
+            } == true }?.let { pending ->
                 val receipt = controller.textSendState()?.takeIf { it.ticket === pending.ticket }?.result
                     as? ChatController.TextSendResult.Accepted
                 app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview(pending.ticket.previewKey,

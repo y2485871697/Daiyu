@@ -340,9 +340,19 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
     def test_protocol_save_awaits_detail_reopen_before_alias_selection(self):
         text = (TESTS / 'ResponsesSearchSettingsActivityTest.kt').read_text()
         method = text.split('fun testChatModelSearchPersistsWithoutChangingEndpointOrSending()',1)[1].split('fun testSaveError',1)[0]
-        self.assertIn('saveModel()\n        awaitModelEditor()\n        editCurrentModelSearch(true)', method)
+        self.assertIn('saveModel()\n        awaitModelEditor()\n        editCurrentModelSearch(true, expandNative = false)', method)
         self.assertIn('assertEquals(before.endpoint, fixture.settings.load().endpoint)', method)
-        self.assertIn('editCurrentModelSearch(false)', method)
+        self.assertIn('editCurrentModelSearch(false, expandNative = false)', method)
+
+        for token in ('ProviderProtocol.CHAT_COMPLETIONS, current.protocol',
+                      'assertTrue(current.requestOptions.openAiWebSearchEnabled)',
+                      'assertFalse(current.requestOptions.nativeSearchEnabled(current.protocol, current.model, current.endpoint))',
+                      'assertFalse(fixture.settings.loadForRun().requestOptions.openAiWebSearchEnabled)',
+                      'openCurrentModelSearchEditor(expandNative = false)',
+                      'node("catalog-model-search-expand").assertDoesNotExist()',
+                      'node("settings-switch:原生搜索").assertDoesNotExist()',
+                      'awaitModelSearchEditorClosed()', 'assertEquals(0, fixture.opens.get())'):
+            self.assertIn(token, method)
 
     def test_sponsor_waits_for_entry_focus_and_native_dialog_removal(self):
         text = (TESTS / 'SettingsExternalLinksActivityTest.kt').read_text()

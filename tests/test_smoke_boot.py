@@ -115,7 +115,7 @@ class SourceTests(unittest.TestCase):
             return tuple(int(minutes) * 60 for minutes in match.groups())
         candidate_step, step = limits(8)
         candidate_job, job = limits(4)
-        self.assertEqual((step, job), (245 * 60, 255 * 60))
+        self.assertEqual((step, job), (255 * 60, 265 * 60))
         self.assertEqual((candidate_step, candidate_job), (60 * 60, 75 * 60))
         self.assertLess(budgets[1], budgets[0])
         self.assertLess(candidate_step, step)
@@ -129,6 +129,10 @@ class SourceTests(unittest.TestCase):
         maximum += 60 * (3 * (5 + 5) + 2) + 19 * (2 * (10 + 5) + 1)
         # EXIT diagnostics, two extra display-function calls, and final UI sleep.
         maximum += 240 + 80 + 1
+        # The first jobscheduler probe is in stages; count its nine retry slots.
+        self.assertIn('for gmail_job_poll in {1..10}; do', script)
+        self.assertIn('if test "$gmail_job_poll" -lt 10; then sleep 1; fi', script)
+        maximum += 9 * (15 + 5 + 1)
         self.assertGreater(step, maximum)
         self.assertGreaterEqual(job - step, 600)
 

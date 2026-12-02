@@ -344,8 +344,8 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         method = source.split('fun testRealCompleteImportOffersConfigurationConfirmationWithoutApplying()', 1)[1].split('\n    fun ', 1)[0]
         order = ('assertEquals(before,modelPreferences().all)',
                  'node("dialog-confirm").assertTextEquals("确认恢复")',
-                 'restorePress(DialogInterface.BUTTON_POSITIVE)',
-                 'awaitState { !controller.dataBusy && controller.dataNotice == "配置已恢复" }',
+                 'observedDataNotice.set(null)', 'restorePress(DialogInterface.BUTTON_POSITIVE)',
+                 'awaitState { !controller.dataBusy && observedDataNotice.get() == "配置已恢复" }',
                  'assertEquals("https://imported.invalid",modelPreferences().getString("endpoint",null))')
         cursor = 0
         for token in order:

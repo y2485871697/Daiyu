@@ -36,6 +36,12 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
         controller = (APP / 'ChatController.kt').read_text()
         wait = controller.index('replyAdmission.awaitReady(it, cancelled = { preparationCancelled(token) })')
         self.assertIn('if (preparationCancelled(token)) return null', controller[wait:wait + 250])
+        states = [line for line in controller.splitlines() if 'pendingTextState = TextSendState(' in line]
+        self.assertEqual(7, len(states))
+        self.assertTrue(all('waitingForPresentation =' in line for line in states))
+        mcp = controller.split('internal fun sendMcp(', 1)[1].split('try { executor.execute', 1)[0]
+        self.assertIn('owner.conversationId?.let(replyAdmission::pending)', mcp)
+        self.assertNotIn('= conversation?.id', mcp)
         runtime = ROOT / 'core-domain/src/test/kotlin/app/daiyu/android/domain'
         self.assertIn('queuedUserWaitsForExactDisplayReceiptBeforeCommitOrNextOpen',
                       (runtime / 'RunnerSupplementAdmissionTest.kt').read_text())

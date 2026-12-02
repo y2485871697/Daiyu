@@ -3189,7 +3189,7 @@ class ChatController internal constructor(private val application:Application,
             entry.textTicket = ticket
             current.submitted = true
             current.textTicket = ticket
-            pendingTextState = TextSendState(ticket, entry.editor, entry.text)
+            pendingTextState = TextSendState(ticket, entry.editor, entry.text, waitingForPresentation = entry.editor.conversationId?.let(replyAdmission::pending) == true)
             current
         }
         try { executor.execute {
@@ -3325,7 +3325,7 @@ class ChatController internal constructor(private val application:Application,
             entry.textTicket = ticket
             current.submitted = true
             current.textTicket = ticket
-            pendingTextState = TextSendState(ticket, entry.editor, entry.text)
+            pendingTextState = TextSendState(ticket, entry.editor, entry.text, waitingForPresentation = entry.editor.conversationId?.let(replyAdmission::pending) == true)
             current
         }
         try { executor.execute {
@@ -3676,7 +3676,7 @@ class ChatController internal constructor(private val application:Application,
             candidate.terminalJobRun = transferred
             candidate.submitted = true
             candidate.textTicket = ticket
-            pendingTextState = TextSendState(ticket, owner, current.text)
+            pendingTextState = TextSendState(ticket, owner, current.text, waitingForPresentation = owner.conversationId?.let(replyAdmission::pending) == true)
             candidate
         }
         try { executor.execute {
@@ -3793,7 +3793,7 @@ class ChatController internal constructor(private val application:Application,
             candidate.terminalRun = transferred
             candidate.submitted = true
             candidate.textTicket = ticket
-            pendingTextState = TextSendState(ticket, owner, current.text)
+            pendingTextState = TextSendState(ticket, owner, current.text, waitingForPresentation = owner.conversationId?.let(replyAdmission::pending) == true)
             candidate
         }
         try { executor.execute {
@@ -3871,7 +3871,7 @@ class ChatController internal constructor(private val application:Application,
                 owner != pending.editor || text != pending.text || pendingTextState != null) return false
             if (!pending.authorizeForSubmission(owner, text)) return false
             candidate.submitted = true; candidate.textTicket = ticket
-            pendingTextState = TextSendState(ticket, owner, text, waitingForPresentation = conversation?.id?.let(replyAdmission::pending) == true)
+            pendingTextState = TextSendState(ticket, owner, text, waitingForPresentation = owner.conversationId?.let(replyAdmission::pending) == true)
             candidate
         }
         try { executor.execute {
@@ -3979,7 +3979,7 @@ class ChatController internal constructor(private val application:Application,
             if (pending.state != ControllerBrowserPreparation.State.CONFIRMED) return false
             candidate.submitted = true
             candidate.textTicket = ticket
-            pendingTextState = TextSendState(ticket, owner, current.text)
+            pendingTextState = TextSendState(ticket, owner, current.text, waitingForPresentation = owner.conversationId?.let(replyAdmission::pending) == true)
             candidate
         }
         try { executor.execute {

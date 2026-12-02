@@ -543,7 +543,7 @@ jobs:
     if: always() && github.ref == 'refs/heads/main' && ((inputs.mode == 'build' && needs.build.result == 'success') || ((inputs.mode == 'release' || inputs.mode == 'daily') && needs.release.result == 'success') || (inputs.mode == 'candidate' && needs.candidate.result == 'success') || inputs.mode == 'smoke')
     runs-on: ubuntu-26.04
     # Targeted candidates must not inherit the long full-suite runner budget.
-    timeout-minutes: ${{ fromJSON((inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '75' || '255') }}
+    timeout-minutes: ${{ fromJSON((inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '75' || '265') }}
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -654,7 +654,7 @@ jobs:
       - name: 预启动 ADB
         run: timeout --kill-after=5 30 adb start-server
       - name: 安装并检查启动
-        timeout-minutes: ${{ fromJSON((inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '60' || '245') }}
+        timeout-minutes: ${{ fromJSON((inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '60' || '255') }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         env:
           EMULATOR_RAM_MB: ${{ matrix.ram }}

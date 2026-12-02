@@ -53,6 +53,8 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
         screen = (CHAT / 'ChatScreen.kt').read_text()
         self.assertIn('onReplyAdmissionReady = { revision -> latest.value.onReplyAdmissionReady(revision) }', screen)
         self.assertIn('if (state.composer.preparingSendKey != null) presentation.pause(false)', screen)
+        self.assertIn('controller.replyAdmission.displayTarget()', main)
+        self.assertIn('it.ticket === pending.ticket && it.waitingForPresentation', main)
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         for token in ('readyTurns[it.listKey] != it || revealedTurns[it.listKey] != it',
                       'val receipt = replyDraw.value', 'admissionFrame() == receipt) chatView.post',

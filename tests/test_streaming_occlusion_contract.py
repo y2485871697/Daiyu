@@ -664,7 +664,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         source = DEVICE.read_text()
         for token in ("minimumGap = ChatTailClearance.value - 2f / density",
                       "maximumGap = ChatTailClearance.value + if (settled) 64f else 26f",
-                      "ink > 2", "index < 90", "growthFrames > 120", "paintedGrowth >= 5",
+                      "0, differences)", "index < 90", "growthFrames > 120", "paintedGrowth >= 5",
                       "Lifecycle.State.CREATED", "Lifecycle.State.RESUMED",
                       "if (entering.isEmpty()) return bottom", "it.config.getOrNull(WorkflowEntryEntering)?.invoke() == true",
                       "it.positionInRoot.y + it.size.height"):
@@ -675,6 +675,25 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn("testNativeEntryMeasurementStillDetectsDrawOnlyClipping", source)
         self.assertIn("The strict latest-line ink probe must detect the deliberately clipped line", source)
 
+
+    def test_terminal_latest_line_uses_an_independent_fractional_raster_oracle(self):
+        source = DEVICE.read_text()
+        method = source.split('private fun verifyTerminalPacedText(', 1)[1]
+        probe = method.split('fun pixels(', 1)[1].split('var previousPixels =', 1)[0]
+        for token in ('paintSlots.sampleInk("paced-tail")', 'position = it.ink.position',
+                      'checkNotNull(position) - preceding', 'frontier = frontier',
+                      'captureScreenNode(host, advanceAnimationClock = false).toPixelMap()',
+                      'inkReference = true', 'inkReference = false; inkFrame = null',
+                      'latestLineRasterDifferences(image, reference, left, top, right, bottom)',
+                      '0, differences)'):
+            self.assertIn(token, probe)
+        self.assertNotIn('color.red < .8f', probe)
+        self.assertNotIn('advanceTimeBy', probe)
+        self.assertIn('InkReferenceLayer()', method)
+        negative = source.split('fun testLatestLineRasterOracleAcceptsFaintInkAndRejectsClipping()', 1)[1].split('@Composable', 1)[0]
+        self.assertIn('listOf(1, 8, 43, 128, 255)', negative)
+        self.assertIn('raster(alpha, clipped = true)', negative)
+        self.assertIn('> 2)', negative)
 
     def test_header_probe_subtracts_the_actual_editor_background_without_masking_pixels(self):
         source = DEVICE.read_text()

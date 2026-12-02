@@ -224,6 +224,7 @@ class QuestionBarrierIntegrationTest : ComposeActivityTestCase() {
         val identity=QuestionIdentity(owner.conversationId.value,owner.runId.value,pending.owner,CALL)
         await(f,"durable public question record",{waitingDiagnostic(f,owner)}) {PrivateQuestionStore(f.app).use {it.get(identity.storageKey)!=null}}
         waitForCard()
+        node("work-process-header").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已展开"))
         val saved=checkpoint(f,owner)
         assertEquals(ExecutionPhase.WAITING_USER,saved.phase);assertEquals(ToolCallId(CALL),saved.pending!!.callId)
         assertEquals(ToolDisposition.IN_FLIGHT,saved.tools.single().disposition)

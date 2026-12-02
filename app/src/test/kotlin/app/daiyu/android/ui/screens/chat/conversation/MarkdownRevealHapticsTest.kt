@@ -133,6 +133,28 @@ class MarkdownRevealHapticsTest {
         pacer.offer(2); pacer.close(); assertNull(next)
     }
 
+    @Test fun callbackWorkCannotShortenTheNextMotorInterval() {
+        var time = 0L
+        var next: Pair<Runnable, Long>? = null
+        val pulses = mutableListOf<Long>()
+        val pacer = ReplyCharacterTicks({ time }, { r, at -> assertNull(next); next = r to at }, { next = null }) {
+            time += 12L
+            pulses += time
+        }
+        fun fire() {
+            val (r, at) = checkNotNull(next)
+            next = null
+            time = maxOf(time, at)
+            r.run()
+        }
+        pacer.offer(3)
+        fire(); fire(); fire()
+        assertEquals(listOf(12L, 74L, 136L), pulses)
+        assertTrue(pulses.zipWithNext().all { (a, b) -> b - a >= ReplyCharacterTicks.PERIOD })
+        assertNull(next)
+        pacer.close()
+    }
+
     private class Fixture {
         var now = 1000L
         val requests = mutableListOf<HapticRequest>()

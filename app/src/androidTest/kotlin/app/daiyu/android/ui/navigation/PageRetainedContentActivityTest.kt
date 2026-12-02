@@ -420,7 +420,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
             }
             ui.mainClock.advanceTimeByFrame()
             ui.onNodeWithTag("page-back-target").assertExists()
-            captureScreenNode(ui.onNodeWithTag("page-back-surface"), advanceAnimationClock = false)
+            captureScreenNode(ui.onNodeWithTag("page-back-host"), advanceAnimationClock = false)
             ui.onNodeWithTag("page-back-host").performTouchInput { up() }
             ui.mainClock.advanceTimeByFrame()
             assertEquals("chat", invokeHost(activity, "getRetainedPage"))

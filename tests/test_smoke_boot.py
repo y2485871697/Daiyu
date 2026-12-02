@@ -681,6 +681,8 @@ case "$*" in *reconnect) exit 17 ;; *) exit 124 ;; esac
         (self.root / 'smoke/fixture-ime-selected').unlink(missing_ok=True)
         (self.root / 'smoke/rcs-disabled').unlink(missing_ok=True)
         (self.root / 'smoke/video-disabled').unlink(missing_ok=True)
+        (self.root / 'smoke/gmail-disabled').unlink(missing_ok=True)
+        (self.root / 'smoke/gmail-stopped').unlink(missing_ok=True)
         (self.root / 'smoke/ime-enabled-corrupted').unlink(missing_ok=True)
         fake_ui = self.root / 'fake-ui.xml'
         fake_ui.write_text('<broken' if case == 'malformed-ui' else
@@ -773,7 +775,18 @@ case "$*" in
    gmail-duplicate) printf 'package:/system/app/PrebuiltGmail/PrebuiltGmail.apk=com.google.android.gm\npackage:/system/app/PrebuiltGmail/PrebuiltGmail.apk=com.google.android.gm\n' ;;
    *) printf 'package:/system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk=com.google.android.gms\npackage:/system/app/PrebuiltGmail/PrebuiltGmail.apk=com.google.android.gm\n' ;;
   esac ;;
+ 'shell cmd activity force-stop --user 0 com.google.android.gm')
+  [ "$CASE" != gmail-stop-fail ] || exit 7
+  touch smoke/gmail-stopped ;;
+ 'shell dumpsys package com.google.android.gm')
+  [ "$CASE" != gmail-stop-query-fail ] || exit 7
+  if [ -f smoke/gmail-stopped ] && [ "$CASE" != gmail-stop-state-fail ] && [ "$CASE" != gmail-stop-wrong-user ]; then
+   printf '    User 0: installed=true hidden=false stopped=true notLaunched=false enabled=0\n'
+  elif [ "$CASE" = gmail-stop-wrong-user ]; then
+   printf '    User 10: installed=true stopped=true\n    User 0: installed=true stopped=false\n'
+  else printf '    User 0: installed=true stopped=false\n'; fi ;;
  'shell service call package 91 s16 com.google.android.gm i32 3 i32 0 i32 0 s16 shell:2000')
+  [ -f smoke/gmail-stopped ] || exit 9
   [ "$CASE" != gmail-disable-fail ] || exit 7
   touch smoke/gmail-disabled
   printf "Result: Parcel(00000000    '....')\n" ;;
@@ -901,6 +914,8 @@ case "$*" in
    video-reboot-crash) [ ! -f smoke/rebooted ] || [ -f smoke/video-disabled ] || printf 'FATAL EXCEPTION: main\nProcess: com.google.android.videos\njava.util.concurrent.RejectedExecutionException\n' ;;
    gmail-absent-post-crash) [ ! -f smoke/rebooted ] || printf 'FATAL EXCEPTION: unrelated post reboot crash\n' ;;
    gmail-first-boot-crash) [ -f smoke/rebooted ] || printf 'FATAL EXCEPTION: main\nProcess: com.google.android.gm\n' ;;
+   gmail-stop-crash) [ ! -f smoke/gmail-stopped ] || [ -f smoke/rebooted ] || printf 'FATAL EXCEPTION: during Gmail stop before disable\n' ;;
+   gmail-receiver-race) [ -f smoke/gmail-stopped ] || [ ! -f smoke/gmail-disabled ] || printf 'FATAL EXCEPTION: main\nProcess: com.google.android.gm\njava.lang.IllegalArgumentException: No such service ProviderCreatedJobService\n' ;;
    gmail-disable-crash) [ ! -f smoke/gmail-disabled ] || [ -f smoke/rebooted ] || printf 'FATAL EXCEPTION: after Gmail disable before reboot\n' ;;
    gmail-reboot-crash) [ ! -f smoke/rebooted ] || [ -f smoke/gmail-disabled ] || printf 'FATAL EXCEPTION: main\nProcess: com.google.android.gm\njava.lang.SecurityException: Failed to find PID 3255\n' ;;
    reboot-crash) [ ! -f smoke/rebooted ] || printf 'Fatal signal 6 (SIGABRT)\n' ;;
@@ -998,7 +1013,9 @@ exit 0
                     self.assertTrue((self.root / 'smoke/logcat-first-boot.txt').exists())
                     self.assertEqual((self.root / 'smoke/ime-default-before.txt').read_bytes(),
                                      (self.root / 'smoke/ime-default-restored.txt').read_bytes())
-                self.assertFalse(any('logcat -c' in c or 'force-stop' in c for c in calls))
+                self.assertFalse(any('logcat -c' in c for c in calls))
+                self.assertEqual([c for c in calls if 'force-stop' in c],
+                                 ['shell cmd activity force-stop --user 0 com.google.android.gm'] if api == 26 else [])
 
     def test_api26_isolates_only_exact_preinstalled_rcs_before_reboot(self):
         result = self.smoke(case='rcs-reboot-crash')
@@ -1010,7 +1027,9 @@ exit 0
         self.assertEqual(calls.count(disable), 1)
         self.assertEqual((self.root / 'smoke/rcs-fixture-disabled.txt').read_text(),
                          'package:com.google.android.apps.messaging\n')
-        self.assertFalse(any('logcat -c' in call or 'force-stop' in call for call in calls))
+        self.assertFalse(any('logcat -c' in call for call in calls))
+        self.assertEqual([call for call in calls if 'force-stop' in call],
+                         ['shell cmd activity force-stop --user 0 com.google.android.gm'])
         for api, case in ((37, 'ok'), (26, 'rcs-absent')):
             with self.subTest(api=api, case=case):
                 result = self.smoke(api=api, case=case)
@@ -1032,7 +1051,9 @@ exit 0
         self.assertEqual(calls.count('reboot'), 1)
         self.assertEqual((self.root / 'smoke/video-fixture-disabled.txt').read_text(),
                          'package:com.google.android.videos\n')
-        self.assertFalse(any('logcat -c' in call or 'force-stop' in call for call in calls))
+        self.assertFalse(any('logcat -c' in call for call in calls))
+        self.assertEqual([call for call in calls if 'force-stop' in call],
+                         ['shell cmd activity force-stop --user 0 com.google.android.gm'])
         for api, case in ((37, 'ok'), (26, 'video-absent')):
             with self.subTest(api=api, case=case):
                 result = self.smoke(api=api, case=case)
@@ -1086,10 +1107,15 @@ exit 0
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
         query = 'shell cmd package list packages -s -f com.google.android.gm'
+        stop = 'shell cmd activity force-stop --user 0 com.google.android.gm'
+        stopped = 'shell dumpsys package com.google.android.gm'
         disable = 'shell service call package 91 s16 com.google.android.gm i32 3 i32 0 i32 0 s16 shell:2000'
         self.assertLess(calls.index('shell getprop ro.kernel.qemu'), calls.index(query))
         self.assertLess(calls.index('logcat -d -b all'), calls.index(query))
-        self.assertLess(calls.index(query), calls.index(disable))
+        self.assertLess(calls.index(query), calls.index(stop))
+        self.assertLess(calls.index(stop), calls.index(stopped))
+        self.assertLess(calls.index(stopped), calls.index(disable))
+        self.assertEqual(calls.count(stop), 1)
         self.assertLess(calls.index(disable), calls.index('reboot'))
         self.assertEqual(calls.count(disable), 1)
         self.assertEqual(calls.count('reboot'), 1)
@@ -1098,13 +1124,17 @@ exit 0
         self.assertIn('=com.google.android.gms', (self.root / 'smoke/gmail-fixture-query.txt').read_text())
         self.assertEqual((self.root / 'smoke/gmail-fixture-before.txt').read_text(),
                          'package:/system/app/PrebuiltGmail/PrebuiltGmail.apk=com.google.android.gm\n')
-        self.assertFalse(any('logcat -c' in call or 'force-stop' in call for call in calls))
+        self.assertFalse(any('logcat -c' in call for call in calls))
+        self.assertEqual([call for call in calls if 'force-stop' in call],
+                         ['shell cmd activity force-stop --user 0 com.google.android.gm'])
         for api, case in ((37, 'ok'), (26, 'gmail-absent'), (26, 'gmail-near-package')):
             with self.subTest(api=api, case=case):
                 result = self.smoke(api=api, case=case)
                 self.assertEqual(result.returncode, 0, result.stderr.decode())
                 calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
                 self.assertNotIn(disable, calls)
+                self.assertNotIn(stop, calls)
+                self.assertNotIn(stopped, calls)
                 if api == 37:
                     self.assertNotIn(query, calls)
 
@@ -1119,9 +1149,32 @@ exit 0
                 self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
                 if case in ('gmail-query-fail', 'gmail-wrong-path', 'gmail-duplicate'):
                     self.assertNotIn('shell service call package 91 s16 com.google.android.gm i32 3 i32 0 i32 0 s16 shell:2000', calls)
+                    self.assertNotIn('shell cmd activity force-stop --user 0 com.google.android.gm', calls)
+
+    def test_gmail_boot_receiver_is_stopped_before_services_are_disabled(self):
+        result = self.smoke(case='gmail-receiver-race')
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+        stop = 'shell cmd activity force-stop --user 0 com.google.android.gm'
+        disable = 'shell service call package 91 s16 com.google.android.gm i32 3 i32 0 i32 0 s16 shell:2000'
+        self.assertLess(calls.index('logcat -d -b all'), calls.index(stop))
+        self.assertLess(calls.index(stop), calls.index(disable))
+        self.assertIn('User 0: installed=true hidden=false stopped=true',
+                      (self.root / 'smoke/gmail-fixture-stopped.txt').read_text())
+        self.assertTrue(json.loads((self.root / 'smoke/instrumentation-result.json').read_text())['valid'])
+
+    def test_gmail_stop_command_and_exact_user_readback_fail_closed(self):
+        for case in ('gmail-stop-fail', 'gmail-stop-query-fail', 'gmail-stop-state-fail', 'gmail-stop-wrong-user'):
+            with self.subTest(case=case):
+                result = self.smoke(case=case)
+                self.assertNotEqual(result.returncode, 0)
+                calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+                self.assertNotIn('shell service call package 91 s16 com.google.android.gm i32 3 i32 0 i32 0 s16 shell:2000', calls)
+                self.assertNotIn('reboot', calls)
+                self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
 
     def test_gmail_first_boot_and_disable_interval_crashes_remain_fatal(self):
-        for case in ('gmail-first-boot-crash', 'gmail-disable-crash'):
+        for case in ('gmail-first-boot-crash', 'gmail-stop-crash', 'gmail-disable-crash'):
             with self.subTest(case=case):
                 result = self.smoke(case=case)
                 self.assertNotEqual(result.returncode, 0)
@@ -1144,7 +1197,7 @@ exit 0
         self.assertEqual(self.smoke().returncode, 0)
         self.assertTrue((self.root / 'smoke/gmail-fixture-disabled.txt').exists())
         self.assertEqual(self.smoke(api=37).returncode, 0)
-        for name in ('query', 'before', 'disable', 'disabled'):
+        for name in ('query', 'before', 'stop', 'stopped', 'disable', 'disabled'):
             self.assertFalse((self.root / f'smoke/gmail-fixture-{name}.txt').exists())
 
     def test_rcs_disable_interval_crash_is_retained_and_stops_before_reboot(self):

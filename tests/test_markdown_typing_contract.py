@@ -144,7 +144,9 @@ class MarkdownTypingContract(unittest.TestCase):
         self.assertIn(reserve, callback)
         self.assertLess(callback.index("motion.advance("), callback.index(reserve))
         self.assertLess(callback.index(reserve), callback.index("value = MarkdownTypingFrame(current, shown)"))
-        self.assertIn("ready && target.parts.all", publication)
+        self.assertIn("fun settledAtVisibleFrontier(): Boolean = !active || activeInk.isEmpty() && ready", publication)
+        self.assertIn("fun settled(target: MarkdownTypingTarget?): Boolean = settledAtVisibleFrontier() &&", publication)
+        self.assertIn("target != null && target.parts.all { it.length == 0 || published[it.source.id] == it.source }", publication)
         markdown = (BASE / "MessageMarkdown.kt").read_text()
         renderer = markdown.split("internal fun RevealedMessageMarkdown(", 1)[1].split("private class MarkdownBodyGeometry", 1)[0]
         self.assertEqual(2, renderer.count("onCurrentBodyInstalled = { MarkdownPaintApplied(reveal, partId) }"))

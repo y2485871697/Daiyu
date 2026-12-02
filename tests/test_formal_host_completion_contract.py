@@ -12,22 +12,24 @@ def method(source, name):
 
 
 class FormalHostCompletionContractTests(unittest.TestCase):
-    def test_direct_send_acknowledges_its_exact_receipt_before_branching(self):
+    def test_activity_send_consumes_its_exact_receipt_before_branching(self):
         body = method((DEVICE / 'MessageActionsActivityTest.kt').read_text(),
                       'testGeneratingActivityOnlyAllowsCopyAndActualBranchWithoutTheSnapshotDialog')
-        order = ('val ticket = ChatController.TextSendTicket()', 'try {',
-                 'ticket = ticket) { result ->', 'receipt.set(result)',
-                 'fixture.controller.acknowledgeTextSend(ticket)', 'accepted.countDown()',
-                 'assertTrue(accepted.await(15, java.util.concurrent.TimeUnit.SECONDS))',
-                 'assertTrue(receipt.get() is ChatController.TextSendResult.Accepted)',
+        order = ('try {', 'setDraft("held message")',
+                 'performSemanticsAction(SemanticsActions.OnClick)',
+                 'awaitTextSendResult(activity)',
                  'assertTrue(session.entered.await(15, java.util.concurrent.TimeUnit.SECONDS))',
-                 'awaitTextSendResult(activity)', 'awaitControl("generating controls disabled")')
+                 'assertDraft("")', 'assertEquals("held message", fixture.database.messages(conversation.id)',
+                 'awaitControl("generating controls disabled")')
         cursor = 0
         for token in order:
             position = body.find(token, cursor)
             self.assertGreaterEqual(position, cursor, token)
             cursor = position + len(token)
-        for token in ('branch selected while model remains held', 'finally {', 'session.release.countDown()'):
+        self.assertNotIn('controller.acknowledgeTextSend(', body)
+        self.assertNotIn('controller.sendText(', body)
+        for token in ('branch selected while model remains held', 'finally {', 'session.release.countDown()',
+                      'assertEquals(source.id, fixture.controller.active?.id)', 'assertEquals(1, fixture.opens.get())'):
             self.assertIn(token, body)
 
     def test_lazy_tone_header_is_materialized_by_its_production_key_before_click(self):

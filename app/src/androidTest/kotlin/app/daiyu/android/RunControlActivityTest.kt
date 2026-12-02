@@ -215,6 +215,29 @@ class RunControlActivityTest : WiredActivityTestCase() {
         assertDraft(""); node("chat-control").assertDoesNotExist()
         assertEquals("other draft", fixture.database.conversations().single { it.id == other.id }.draft)
     }
+    private fun sendReplacementAfterDisplay(conversation: app.daiyu.android.domain.Conversation): Message {
+        val pending = java.util.concurrent.FutureTask { fixture.controller.send(conversation, "next user") }
+        val worker = kotlin.concurrent.thread(name = "replacement-display-admission") { pending.run() }
+        try {
+            for (frame in 0 until 400 * 4 + 24) {
+                controlMain {
+                    if (fixture.controller.replyAdmission.pending(conversation.id))
+                        assertEquals("Replacement cannot open before the old display receipt", 1, fixture.opens.get())
+                }
+                ui.mainClock.advanceTimeByFrame()
+                awaitNativeWindowDraw(activity.window.decorView)
+                if (pending.isDone) break
+            }
+            assertTrue("Replacement must enter after actual display frames, not block the manual clock", pending.isDone)
+            assertNotNull(pending.get(5, TimeUnit.SECONDS))
+            return checkNotNull(fixture.controller.active)
+        } finally {
+            if (!pending.isDone) { worker.interrupt(); fixture.controller.replyAdmission.wake() }
+            worker.join(5_000)
+            assertFalse("Replacement admission worker must not leak", worker.isAlive)
+        }
+    }
+
     fun testGestureOwnerCannotRetargetNextRunBeforeRelease() {
         val first = fixture.session(holdSeconds = 120); val old = send(); assertTrue(first.entered.await(5, TimeUnit.SECONDS))
         val target = node("chat-control")
@@ -224,8 +247,8 @@ class RunControlActivityTest : WiredActivityTestCase() {
             target.performTouchInput { down(center) }
             first.release.countDown(); awaitControl("old owner completed") { fixture.controller.active == null }
             val second = fixture.session("乙".repeat(320), holdSeconds = 120); val conversation = fixture.database.conversations().single()
-            assertNotNull(fixture.controller.send(conversation, "next user"))
-            val next = checkNotNull(fixture.controller.active); assertTrue(second.entered.await(5, TimeUnit.SECONDS))
+            val next = sendReplacementAfterDisplay(conversation)
+            assertTrue(second.entered.await(5, TimeUnit.SECONDS))
             receivedBaseline(second, '乙')
             holdParser()
             ui.mainClock.advanceTimeBy(32)
@@ -298,10 +321,9 @@ class RunControlActivityTest : WiredActivityTestCase() {
             node("chat-control").performTouchInput { down(center) }
             val nextSession = fixture.session("乙".repeat(320), holdSeconds = 120)
             val conversation = fixture.database.conversations().single()
-            assertNotNull(fixture.controller.send(conversation, "next user"))
-            val next = checkNotNull(fixture.controller.active)
-            assertTrue(nextSession.entered.await(5, TimeUnit.SECONDS))
             parserGates.last().release.countDown()
+            val next = sendReplacementAfterDisplay(conversation)
+            assertTrue(nextSession.entered.await(5, TimeUnit.SECONDS))
             receivedBaseline(nextSession, '乙')
             holdParser()
             ui.mainClock.advanceTimeBy(32)
@@ -399,17 +421,22 @@ class RunControlActivityTest : WiredActivityTestCase() {
             assertDraft("next user")
             SnapshotWriteTraceProbe.around {
                 node("chat-send").assertContentDescriptionEquals("发送").assertIsEnabled().performClick()
-                // The next session is intentionally held: settle its receipt with the
-                // manual clock, not by running the loading animation until global idle.
-                ui.waitUntil(5_000) {
+                parserGates.last().release.countDown()
+                var acknowledged = false
+                for (frame in 0 until 400 * 4 + 24) {
+                    controlMain {
+                        if (fixture.controller.replyAdmission.pending(old.conversationId))
+                            assertEquals("A new draft waits for the old reply's final draw", 1, fixture.opens.get())
+                    }
                     ui.mainClock.advanceTimeByFrame()
-                    var acknowledged = false
+                    awaitNativeWindowDraw(activity.window.decorView)
                     controlMain {
                         acknowledged = invokeHost(activity, "getPendingTextSend") == null &&
                             fixture.controller.textSendState() == null
                     }
-                    acknowledged
+                    if (acknowledged) break
                 }
+                assertTrue("The exact Activity receipt must follow old-display completion", acknowledged)
                 awaitTextSendResult(activity)
                 assertTrue(next.entered.await(5, TimeUnit.SECONDS))
                 assertEquals(2, fixture.opens.get())

@@ -44,7 +44,8 @@ class StopDisclosureContractTest(unittest.TestCase):
     def test_workflow_lifetime_is_independent_of_each_thought_and_leaf_details(self):
         work = (CHAT / 'WorkProcessCard.kt').read_text()
         for marker in ('val finished = finishing && reasoningReady', 'rememberSaveable(ownerKey, finishing, stopped)',
-                       'val expanded = currentOverride ?: (!stopped && !finished)',
+                       'val expanded = currentOverride ?: (!stopped && !finished && !automaticallyClosed)',
+                       'SideEffect { if (finished) automaticallyClosed = true }',
                        'reasoningReady && fullyClosed',
                        'rememberSaveable(step.renderKey) { mutableStateOf(false) }'):
             self.assertIn(marker, work)

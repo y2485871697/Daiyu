@@ -10,6 +10,47 @@ import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.ui.app.AgentAppTheme
 
 class QueuedMessagesDialogTest : WiredActivityTestCase() {
+    fun testQueueEntryRequiresActualRowsAndRemainsCenteredAcrossComposerPhases() {
+        var composer by mutableStateOf(ComposerUi(modelLabel = "a very long selected model label", phase = ComposerPhase.RUNNING,
+            supplementAvailable = true, contextFraction = .108f))
+        var sends = 0
+        val cancelled = mutableListOf<String>()
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                DaiyuChatScreen(ChatScreenState("Queue", composer = composer), ChatScreenActions(
+                    onSend = { sends++ }, onSupplement = { sends++; true },
+                    onCancelQueuedSupplement = { id ->
+                        cancelled += id
+                        composer = composer.copy(queuedMessages = composer.queuedMessages.filterNot { it.id == id })
+                    }))
+            }
+        } }
+        for (phase in ComposerPhase.entries) {
+            mainThread { composer = composer.copy(phase = phase) }
+            ui.onNodeWithTag("queued-messages-open").assertDoesNotExist()
+        }
+        for (phase in ComposerPhase.entries) {
+            mainThread { composer = composer.copy(phase = phase, queuedMessages = listOf(QueuedMessageUi("one", "真实追加"))) }
+            val header = ui.onNodeWithTag("chat-composer-header").fetchSemanticsNode().boundsInRoot
+            val button = ui.onNodeWithTag("queued-messages-open").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val background = ui.onNodeWithTag("queued-messages-open-background", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val model = ui.onNodeWithTag("chat-model").fetchSemanticsNode().boundsInRoot
+            val context = ui.onNodeWithTag("chat-context").fetchSemanticsNode().boundsInRoot
+            assertEquals("queue touch slot centered", header.center.x, button.center.x, 1f)
+            assertEquals("queue background centered", header.center.x, background.center.x, 1f)
+            assertTrue(model.right <= button.left)
+            assertTrue(button.right <= context.left)
+        }
+        ui.onNodeWithTag("queued-messages-open").performClick()
+        ui.onNodeWithTag("queued-message-cancel:one").performClick()
+        ui.onNodeWithTag("queued-message:one").assertDoesNotExist()
+        ui.onNodeWithTag("queued-messages-done").performClick()
+        ui.onNodeWithTag("queued-messages-open").assertDoesNotExist()
+        assertEquals(listOf("one"), cancelled)
+        assertEquals(0, sends)
+        assertEquals(0, fixture.opens.get())
+    }
+
     fun testHeaderOpensThemedQueueWithMediaAndReferencesAndCancelsOnlyChosenCard() {
         var rows by mutableStateOf(listOf(
             QueuedMessageUi("one", "追加一", listOf("图片 1 · 8 × 8", "视频 1 · 8 × 8 · 1 秒", "文件 · a.txt", "目录 · src")),

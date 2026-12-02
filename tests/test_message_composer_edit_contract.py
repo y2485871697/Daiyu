@@ -76,6 +76,20 @@ class MessageComposerEditContract(unittest.TestCase):
         self.assertNotIn('.height(', button)
         self.assertNotIn('max =', button)
 
+    def test_queue_requires_rows_and_shares_the_centered_header_slot(self):
+        composer = (UI / 'ChatComposer.kt').read_text()
+        self.assertIn('val headerActionVisible = editing || state.queuedMessages.isNotEmpty()', composer)
+        head = composer.split('.testTag("chat-composer-header")', 1)[1].split('.testTag("chat-composer-divider")', 1)[0]
+        self.assertIn('else if (state.queuedMessages.isNotEmpty())', head)
+        self.assertNotIn('state.phase != ComposerPhase.IDLE', head)
+        self.assertIn('if (headerActionVisible) Modifier.weight(1f).wrapContentWidth(Alignment.End)', head)
+        runtime = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/QueuedMessagesDialogTest.kt').read_text()
+        for token in ('testQueueEntryRequiresActualRowsAndRemainsCenteredAcrossComposerPhases',
+                      'for (phase in ComposerPhase.entries)', 'header.center.x, button.center.x, 1f',
+                      'header.center.x, background.center.x, 1f', 'assertEquals(0, sends)',
+                      '"queued-messages-open").assertDoesNotExist()'):
+            self.assertIn(token, runtime)
+
     def test_cancel_background_is_compact_without_reducing_the_touch_slot(self):
         source = (UI / 'ComposerMessageEdit.kt').read_text()
         self.assertIn('ComposerHeaderButton("取消编辑", "message-edit-cancel", enabled, onCancel)', source)

@@ -69,7 +69,8 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             name == "testEmptyProjectionDoesNotCountAsPreviouslyDisplayedBody" ||
             name == "testNewMixedTextUsesTurnMountBaselineAndLiveRemountDoesNotReplay" ||
             name == "testCompletedReadWaitsForCurrentReceivedTextPublicationWithCachedProjection" ||
-            name == "testRequestDisplayAdmissionWaitsForCurrentParsePauseAndNativeFinalDraw"
+            name == "testRequestDisplayAdmissionWaitsForCurrentParsePauseAndNativeFinalDraw" ||
+            name == "testRequestDisplayReceiptWaitsForOpenWorkflowNarrationWithoutCollapsing"
     private val opened = CopyOnWriteArrayList<String>()
     private val uriHandler = object : UriHandler {
         override fun openUri(uri: String) { opened += uri }
@@ -854,6 +855,60 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             assertEquals(listOf(2L), receipts.map { it.first })
             assertTrue(receipts.single().second > beforeFinalDraw)
             ui.onNodeWithText(display, useUnmergedTree = true).assertTextEquals(display)
+            assertTrue(opened.isEmpty())
+        } finally { release.countDown(); ui.mainClock.autoAdvance = true }
+    }
+
+    fun testRequestDisplayReceiptWaitsForOpenWorkflowNarrationWithoutCollapsing() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val receipts = CopyOnWriteArrayList<Pair<Long, Int>>()
+        val draws = AtomicInteger()
+        val source = "NARRATION " + "body ".repeat(12) + "END"
+        val first = WorkStepUi("first", "first tool", "done", WorkStepState.OK)
+        val last = WorkStepUi("last", "last tool", "done", WorkStepState.OK)
+        var revision by mutableStateOf<Long?>(null)
+        var turn by mutableStateOf(ChatTurnUi.Assistant("admission-flow", status = RunStatus.RUNNING, isStreaming = true,
+            content = listOf(MessageContentUi.Tool(first))))
+        val control = ReplyPresentationControl(turn.listKey, true)
+        val parser: (String) -> List<MarkdownBlock> = { text ->
+            if (text == source) { entered.countDown(); release.await() }
+            MarkdownParser.parse(text)
+        }
+        show {
+            CompositionLocalProvider(LocalMarkdownParser provides parser) {
+                ChatMessageList(listOf(turn), ChatScreenActions(
+                    replyAdmissionRevision = revision,
+                    replyAdmissionKeys = if (revision != null) setOf(turn.listKey) else emptySet(),
+                    onReplyAdmissionReady = { value -> receipts += value to draws.get(); revision = null }),
+                    modifier = Modifier.drawWithContent { drawContent(); draws.incrementAndGet() },
+                    replyPlayback = ReplyPlayback(control, false))
+            }
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnUiThread {
+                control.pause(true)
+                turn = turn.copy(content = listOf(MessageContentUi.Tool(first), MessageContentUi.Text("narration", source), MessageContentUi.Tool(last)))
+                revision = 1L
+            }
+            ui.mainClock.advanceTimeBy(100)
+            ui.waitUntil(timeoutMillis = 5_000) { entered.count == 0L }
+            assertTrue(receipts.isEmpty())
+            ui.runOnUiThread { revision = 2L }
+            release.countDown()
+            repeat(15) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
+            assertTrue(receipts.isEmpty())
+            val beforeFinalDraw = draws.get()
+            ui.runOnUiThread { control.pause(false) }
+            advanceUntilObserved("open workflow narration final draw", maxFrames = source.length * 4 + 24) {
+                ui.onNodeWithTag("work-process-header").assert(SemanticsMatcher.expectValue(
+                    androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "已展开"))
+                receipts.isNotEmpty()
+            }
+            assertEquals(listOf(2L), receipts.map { it.first })
+            assertTrue(receipts.single().second > beforeFinalDraw)
+            ui.onNodeWithText(source, useUnmergedTree = true).assertTextEquals(source)
             assertTrue(opened.isEmpty())
         } finally { release.countDown(); ui.mainClock.autoAdvance = true }
     }

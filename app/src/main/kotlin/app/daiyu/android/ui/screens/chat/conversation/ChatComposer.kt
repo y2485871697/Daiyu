@@ -180,6 +180,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
         state.phase == ComposerPhase.RUNNING -> "暂停"
         else -> "发送"
     }
+    val headerActionVisible = editing || state.queuedMessages.isNotEmpty()
     val workspaceGestureEnabled = state.text.isEmpty()
     val workspacePointers = remember(state.editorGeneration) { WorkspacePullUpPointers() }
     Column(modifier.observeWorkspacePointers(workspacePointers).managedInput().fillMaxWidth().padding(start = 9.dp, end = 9.dp, top = ChatComposerVisualTopInset, bottom = 16.dp)) {
@@ -199,9 +200,9 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                 Modifier.weight(1f).testTag("chat-model"),
                 onLongClick = if (editing) null else ({ actions.onMenuAction(ChatMenuAction.COLLABORATION) }), visualEnabled = visualEnabled)
             if (editing) ComposerCancelEdit(pageActive && state.enabled, actions.onCancelMessageEdit)
-            else if (state.phase != ComposerPhase.IDLE && !state.presentationOnly || state.queuedMessages.isNotEmpty())
+            else if (state.queuedMessages.isNotEmpty())
                 ComposerHeaderButton("排队消息", "queued-messages-open", pageActive) { queueOpened = true }
-            Row(Modifier.then(if (editing) Modifier.weight(1f).wrapContentWidth(Alignment.End) else Modifier)
+            Row(Modifier.then(if (headerActionVisible) Modifier.weight(1f).wrapContentWidth(Alignment.End) else Modifier)
                 .widthIn(max = 120.dp).heightIn(min = 22.dp).testTag("chat-context").clip(RoundedCornerShape(11.dp))
                 .border(1.dp, chrome.line, RoundedCornerShape(11.dp))
                 .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null,

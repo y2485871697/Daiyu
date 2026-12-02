@@ -148,7 +148,7 @@ data class ChatScreenActions(
     val onOpenWorkspace: () -> Unit = {},
     /** Actual typewriter growth in a visible row, never a network chunk or recomposition. */
     val onVisibleTextAdvance: (String) -> Unit = {},
-    val onVisibleToolCard: (String, String) -> Unit = { _, _ -> },
+    val onVisibleToolCard: (String, String) -> Boolean = { _, _ -> false },
     val replyAdmissionRevision: Long? = null,
     val replyAdmissionKeys: Set<String> = emptySet(),
     val onReplyAdmissionReady: (Long) -> Unit = {},
@@ -203,6 +203,7 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
         onVisibleCompleted = { p0 -> latest.value.onVisibleCompleted(p0) },
         onOpenWorkspace = { latest.value.onOpenWorkspace() },
         onVisibleTextAdvance = { p0 -> latest.value.onVisibleTextAdvance(p0) },
+        onVisibleToolCard = { key, callId -> latest.value.onVisibleToolCard(key, callId) },
         onTerminalTextAdvance = { key -> latest.value.onTerminalTextAdvance(key) },
         replyAdmissionRevision = a.replyAdmissionRevision,
         replyAdmissionKeys = a.replyAdmissionKeys,

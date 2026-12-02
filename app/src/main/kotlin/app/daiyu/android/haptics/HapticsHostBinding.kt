@@ -31,9 +31,9 @@ class HapticsHostBinding(
     private val closeListeners = linkedSetOf<() -> Unit>()
     internal val acceptsRuns: Boolean get() = !closed && enabled
 
-    internal fun toolCardDrawn(runId: String, messageId: String, callId: String) {
+    internal fun toolCardDrawn(runId: String, messageId: String, callId: String): Boolean {
         checkMain()
-        current?.takeIf { it.runId == runId && it.messageId == messageId }?.toolCardDrawn(callId)
+        return current?.takeIf { it.runId == runId && it.messageId == messageId }?.toolCardDrawn(callId) == true
     }
 
     internal fun onClosed(listener: () -> Unit): AutoCloseable {
@@ -111,11 +111,12 @@ class HapticsHostBinding(
                 session.toolAppeared(key("tool", stableCallId))
             }
         }
-        internal fun toolCardDrawn(stableCallId: String) = deliver {
-            if (cardDrawsPending.remove(stableCallId)) {
-                HapticTrace.mark(HC.TOOL_CARD_DRAW)
-                session.toolCardDrawn(key("tool", stableCallId))
-            }
+        internal fun toolCardDrawn(stableCallId: String): Boolean {
+            checkMain()
+            if (closed || !enabled || ended || current !== this || !cardDrawsPending.remove(stableCallId)) return false
+            HapticTrace.mark(HC.TOOL_CARD_DRAW)
+            session.toolCardDrawn(key("tool", stableCallId))
+            return true
         }
         fun reasoningCompleted(stableItemId: String) = deliver {
             if (stableItemId.isNotBlank()) session.reasoningCompleted(key("reasoning", stableItemId))

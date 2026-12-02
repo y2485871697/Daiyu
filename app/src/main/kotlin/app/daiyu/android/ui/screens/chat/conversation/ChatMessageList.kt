@@ -610,6 +610,7 @@ internal fun ChatMessageList(
     assistantTurns.values.forEach { turn ->
         workflowAdmissions.scope(turn.listKey, initialPositionPending && turn.listKey != sentReplyKey,
             live = turn.status == RunStatus.RUNNING || replyPlayback?.control?.pending(turn) == true)
+            .seedToolPaint { turn.workflowContent().steps.filterIsInstance<MessageContentUi.Tool>().map { it.step.renderKey } }
     }
     replyPlayback?.let { playback ->
         (turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf(playback.control::matches)?.let { turn ->
@@ -1622,7 +1623,6 @@ internal fun ChatMessageList(
                                     if (headerBounds.width > 0f && headerBounds.height > 0f &&
                                         headerBounds.bottom > listBounds.top && headerBounds.top < visibleBottom) {
                                         actions.onVisibleToolCard(turn.listKey, callId)
-                                        true
                                     } else false
                                 } else false
                             },

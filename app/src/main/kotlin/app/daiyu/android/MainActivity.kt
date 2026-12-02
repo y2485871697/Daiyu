@@ -3679,13 +3679,15 @@ class MainActivity : ComponentActivity() {
         onVisibleToolCard = { key, callId ->
             val active = controller.active
             val turn = renderedRevealTurns[key]
-            if (activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
+            val accepted = if (activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
                 selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
                 active != null && renderedRevealOwner != null && active.id == renderedRevealOwner.id && active.runId == renderedRevealOwner.runId &&
                 active.conversationId.value == renderedConversation && active.id.value == turn?.ownerMessageId &&
                 active.status == RunStatus.RUNNING && controller.isRunUnfenced(active)) {
-                hapticsHost?.toolCardDrawn(renderedConversation, active.runId.value, active.id.value, callId)
-            }
+                hapticsHost?.toolCardDrawn(renderedConversation, active.runId.value, active.id.value, callId) == true
+            } else false
+            HapticTrace.mark(if (accepted) HC.TOOL_CARD_PAINT_ACCEPTED else HC.TOOL_CARD_PAINT_REJECTED)
+            accepted
         },
         onTerminalTextAdvance = { key ->
             val tail = chatState.turns.lastOrNull() as? ChatTurnUi.Assistant

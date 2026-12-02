@@ -83,10 +83,11 @@ internal class HapticsActivityHost(
         }
     }
 
-    fun toolCardDrawn(conversationId: String?, runId: String, messageId: String, callId: String) {
+    fun toolCardDrawn(conversationId: String?, runId: String, messageId: String, callId: String): Boolean {
         checkMain()
-        if (!closed) chat?.binding?.takeIf { it.conversationId == conversationId }
-            ?.toolCardDrawn(runId, messageId, callId)
+        if (closed) return false
+        return chat?.binding?.takeIf { it.conversationId == conversationId }
+            ?.toolCardDrawn(runId, messageId, callId) == true
     }
 
     fun isCurrentSettings(owner: HapticsHostBinding): Boolean = !closed && settingsOwner === owner

@@ -18,7 +18,7 @@ class ChatRunnerContinuationTest {
         override fun reconcileCheckpoint(checkpoint: RunCheckpoint): RunCheckpoint = error("unexpected recovery")
     }
 
-    private class Fixture(val completeAt: Int? = null, val stopAfter: Int? = null, val pauseAfter: Int? = null) {
+    private class Fixture(val completeAt: Int? = null, val stopAfter: Int? = null, val pauseAfter: Int? = null, val gate: ReplyAdmissionGate? = null) {
         val runtime = Runtime()
         val executions = mutableListOf<ToolCallId>()
         var requests = 0
@@ -41,7 +41,7 @@ class ChatRunnerContinuationTest {
             }
             runner = ChatRunner(port, object : ConversationStore {
                 override fun save(message: Message) = error("atomic store required")
-            }, BatteryTool(::execute), RunnerOptions(runtimeStore = runtime)) {}
+            }, BatteryTool(::execute), RunnerOptions(runtimeStore = runtime, replyAdmission = gate)) {}
         }
         private fun execute(call: ToolInvocation): String {
             assertFalse(executions.contains(call.id))
@@ -52,6 +52,19 @@ class ChatRunnerContinuationTest {
         }
         fun run() = runner.run(Message(MessageId("assistant"), ConversationId("conversation"), RunId("run"),
             Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING), emptyList())
+    }
+
+    @Test fun toolContinuationDoesNotWaitForDisplayWithoutQueuedUser() {
+        val gate = ReplyAdmissionGate().apply { surface(Any(), ConversationId("conversation")) }
+        val fixture = Fixture(completeAt = 3, gate = gate)
+        val task = FutureTask { fixture.run() }
+        Thread(task).apply { isDaemon = true; start() }
+        try {
+            assertEquals(RunStatus.COMPLETED, task.get(5, TimeUnit.SECONDS).status)
+            assertEquals(3, fixture.requests)
+            assertEquals(2, fixture.executions.size)
+            assertTrue(gate.pending())
+        } finally { fixture.runner.stop() }
     }
 
     @Test fun continuesPastAllFormerRoundCapsAndCompletesWithoutReexecutingTools() {

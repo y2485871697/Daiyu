@@ -1,0 +1,96 @@
+package app.daiyu.android.domain
+
+import app.daiyu.android.domain.runtime.ReplyAdmissionGate
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+class ReplyAdmissionGateTest {
+    private val answer = Message(MessageId("answer"), ConversationId("conversation"), RunId("run"),
+        Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("body", "shown")), RunStatus.RUNNING)
+
+    @Test fun receiptsBindExactSourceAndRevisionNotStatusOrToolResult() {
+        val gate = ReplyAdmissionGate()
+        gate.surface(Any(), answer.conversationId)
+        val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("call"), "read", "{}"))
+        val message = answer.copy(blocks = answer.blocks + tool)
+        gate.publish(message)
+        val first = checkNotNull(gate.target())
+        assertTrue(first.matches(message.copy(status = RunStatus.COMPLETED,
+            blocks = answer.blocks + tool.copy(result = "done"))))
+        assertFalse(first.matches(message.copy(blocks = listOf(MessageBlock.Text("body", "new")) + tool)))
+        assertFalse(first.matches(message.copy(runId = RunId("other"))))
+        assertFalse(first.matches(message.copy(conversationId = ConversationId("other"))))
+        gate.publish(message)
+        assertFalse(gate.complete(first.revision))
+        assertTrue(gate.pending(answer.conversationId))
+        assertTrue(gate.complete(checkNotNull(gate.target()).revision))
+        assertFalse(gate.pending())
+    }
+
+    @Test fun surfaceSwitchBackgroundAndOldOwnerDetachNeverRearmOrReleaseNewReceipt() {
+        val gate = ReplyAdmissionGate()
+        gate.publish(answer)
+        assertFalse(gate.pending())
+        val old = Any(); val owner = Any()
+        gate.surface(old, answer.conversationId)
+        assertFalse(gate.pending())
+        gate.publish(answer)
+        gate.surface(owner, answer.conversationId)
+        gate.detach(old)
+        assertTrue(gate.pending())
+        gate.surface(owner, ConversationId("other"))
+        assertFalse(gate.pending())
+        gate.surface(owner, answer.conversationId)
+        assertFalse(gate.pending())
+        gate.publish(answer)
+        gate.detach(owner)
+        assertFalse(gate.pending())
+        gate.surface(owner, answer.conversationId)
+        assertFalse(gate.pending())
+        gate.publish(answer)
+        gate.supersede()
+        assertFalse(gate.pending())
+    }
+
+    @Test fun cancellationIsObservedEvenWithoutNotificationAndEmptyRepliesDoNotWait() {
+        val gate = ReplyAdmissionGate()
+        gate.surface(Any(), answer.conversationId)
+        gate.publish(answer.copy(blocks = emptyList()))
+        assertFalse(gate.pending())
+        gate.publish(answer)
+        val entered = CountDownLatch(1)
+        val cancelled = AtomicBoolean()
+        val task = FutureTask {
+            entered.countDown()
+            gate.awaitReady(answer.conversationId, cancelled::get)
+        }
+        val thread = Thread(task).apply { isDaemon = true; start() }
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        cancelled.set(true)
+        task.get(5, TimeUnit.SECONDS)
+        thread.join(1000)
+        assertFalse(thread.isAlive)
+        assertTrue(gate.pending())
+    }
+
+    @Test fun aReceiptWakesTheWaiterAndWithdrawalDoesNotNeedAReceipt() {
+        val gate = ReplyAdmissionGate()
+        gate.surface(Any(), answer.conversationId)
+        gate.publish(answer)
+        val entered = CountDownLatch(1)
+        val task = FutureTask {
+            gate.awaitReady(answer.conversationId, { false }, needed = { entered.countDown(); true })
+        }
+        Thread(task).apply { isDaemon = true; start() }
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        gate.complete(checkNotNull(gate.target()).revision)
+        task.get(5, TimeUnit.SECONDS)
+        gate.publish(answer)
+        gate.awaitReady(answer.conversationId, { false }, needed = { false })
+        assertTrue(gate.pending())
+    }
+}

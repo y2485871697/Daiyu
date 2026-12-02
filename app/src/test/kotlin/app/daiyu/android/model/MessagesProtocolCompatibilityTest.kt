@@ -65,11 +65,34 @@ class MessagesProtocolCompatibilityTest {
         }
     }
 
+    @Test fun closedProseCanFinishAtMessageStopWithoutStopReasonButNotAtEof() {
+        val complete = stream(listOf(JSONObject().put("type", "text").put("text", "complete prose")))
+        val wire = complete.replace(frame("message_delta", JSONObject().put("delta", JSONObject().put("stop_reason", "end_turn"))), "")
+        val events = mutableListOf<ModelEvent>()
+        var reason: String? = null
+        val saved = MessagesStream.readWithStopReason(wire.reader().buffered(), { false }, events::add, { reason = it })
+        assertEquals("end_turn", reason)
+        assertTrue(saved.contains("complete prose"))
+        assertEquals("complete prose", events.filterIsInstance<ModelEvent.TextFinal>().single().text)
+        assertTrue(events.none { it is ModelEvent.ToolReady })
+        for (invalid in listOf(wire.removeSuffix(frame("message_stop")),
+            wire.replace(frame("content_block_stop", JSONObject().put("index", 0)), ""),
+            wire.replace("complete prose", ""))) {
+            val rejected = mutableListOf<ModelEvent>()
+            assertThrows(ModelRequestException::class.java) {
+                MessagesStream.read(invalid.reader().buffered(), { false }, rejected::add)
+            }
+            assertTrue(rejected.none { it is ModelEvent.TextFinal || it is ModelEvent.ToolReady || it is ModelEvent.Usage })
+        }
+    }
+
     @Test fun rejectedMessageStopsNameTheMissingConditionWithoutConfirmingOutput() {
         val text = JSONObject().put("type", "text").put("text", "PRIVATE_TEXT_CANARY")
         val complete = stream(listOf(text))
         val fixtures = listOf(
-            complete.replace(frame("message_delta", JSONObject().put("delta", JSONObject().put("stop_reason", "end_turn"))), "") to
+            stream(listOf(JSONObject().put("type", "tool_use").put("id", "call").put("name", "read")
+                .put("input", JSONObject())), "tool_use")
+                .replace(frame("message_delta", JSONObject().put("delta", JSONObject().put("stop_reason", "tool_use"))), "") to
                 ModelStreamIssue.MISSING_STOP_REASON,
             stream(emptyList()) to ModelStreamIssue.EMPTY_RESPONSE,
             complete.replace(frame("content_block_stop", JSONObject().put("index", 0)), "")

@@ -229,6 +229,12 @@ internal object MessagesStream {
                     }
                     "message_stop" -> {
                         trace?.promptCache?.messageStop(blocks.size, blocks.values.all { it.stopped }, id != null, reason)
+                        // Some Messages-compatible servers omit message_delta's stop_reason.
+                        // Only a closed, nonempty prose response can infer end_turn; a tool
+                        // still needs explicit authorization and complete replayable input.
+                        if (reason == null && id != null && blocks.values.all { it.stopped } &&
+                            blocks.values.all { it.wire.getString("type") in setOf("text", "thinking", "redacted_thinking") } &&
+                            blocks.values.any { it.wire.getString("type") == "text" && it.text.isNotBlank() }) reason = "end_turn"
                         trace?.streamIssue = when {
                             blocks.values.any { !it.stopped } -> ModelStreamIssue.UNCLOSED_BLOCK
                             reason == null -> ModelStreamIssue.MISSING_STOP_REASON

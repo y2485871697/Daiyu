@@ -83,8 +83,16 @@ class SubAgentCatalogActivityTest : WiredActivityTestCase() {
                 }
             }
             dismissWindow("chat-model-picker")
-            awaitNodeWindowFocus(node("subagent-config-window"))
-            ui.onNodeWithContentDescription("草稿思考深度").scrollToVisible().assertIsEnabled().performClick()
+            val configWindow = node("subagent-config-window")
+            awaitDialogEnter(configWindow)
+            awaitNodeWindowFocus(configWindow)
+            val thinkingRow = ui.onNodeWithContentDescription("草稿思考深度").scrollToVisible()
+            awaitDialogTouchReady(thinkingRow)
+            thinkingRow.assertIsDisplayed().assertIsEnabled().performClick()
+            awaitUniqueTag("subagent-thinking-title") {
+                "directoryRefreshing=${source().refreshing.value} models=${source().models.map { it.modelId }}"
+            }
+            awaitDialogEnter(node("subagent-thinking-title"))
             awaitUniqueTag("thinking-depth-slider")
             awaitNodeWindowFocus(node("thinking-depth-slider"))
             ui.onNode(hasTestTag("conversation-agent-sheet") and

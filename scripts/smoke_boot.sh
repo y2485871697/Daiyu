@@ -28,7 +28,7 @@ adb_stage() {
 APK=$(find delivery -maxdepth 1 -name '*.apk' -print -quit)
 test -n "$APK"
 mkdir -p smoke
-rm -f smoke/stages.txt smoke/readiness-command.txt smoke/platform-tests.txt smoke/instrumentation-result.json smoke/selection.json smoke/instrumentation-shards.json smoke/instrumentation-targets.txt smoke/shard-plan.json smoke/webview.txt smoke/webview-package.txt smoke/logcat-before.txt smoke/properties-before.txt smoke/hwui-renderer.txt smoke/logcat-first-boot.txt smoke/ime-default-restored.txt smoke/readiness.txt smoke/ime-enabled-before.txt smoke/ime-enabled-selected.txt smoke/ime-enabled-after.txt smoke/ime-fixture-{path,enable,set,selected,package,after}.txt smoke/rcs-fixture-{emulator,before,disable,disabled}.txt smoke/video-fixture-{before,disable,disabled}.txt smoke/gmail-fixture-{query,before,stop,stopped,disable,disabled}.txt smoke/logcat-pre-reboot.txt
+rm -f smoke/stages.txt smoke/readiness-command.txt smoke/platform-tests.txt smoke/instrumentation-result.json smoke/selection.json smoke/instrumentation-shards.json smoke/instrumentation-targets.txt smoke/shard-plan.json smoke/webview.txt smoke/webview-package.txt smoke/logcat-before.txt smoke/properties-before.txt smoke/hwui-renderer.txt smoke/logcat-first-boot.txt smoke/ime-default-restored.txt smoke/readiness.txt smoke/ime-enabled-before.txt smoke/ime-enabled-selected.txt smoke/ime-enabled-after.txt smoke/ime-fixture-{path,enable,set,selected,package,after}.txt smoke/rcs-fixture-{emulator,before,disable,disabled}.txt smoke/video-fixture-{before,disable,disabled}.txt smoke/gmail-fixture-{query,before,jobs-stop,jobs-drained,stop,stop-drained,jobs,stopped,disable,disabled}.txt smoke/logcat-pre-reboot.txt
 rm -rf smoke/settings-ui smoke/visual-diagnostics smoke/instrumentation-progress
 # Explicitly name every source test class: legacy default discovery scans all dependency DEX.
 target_spec=$(python3 - <<'PYCOUNT'
@@ -771,8 +771,30 @@ if test "$api" = 26; then
   if test -s smoke/gmail-fixture-before.txt; then
     grep -Fx 'package:/system/app/PrebuiltGmail/PrebuiltGmail.apk=com.google.android.gm' smoke/gmail-fixture-before.txt
     test "$(wc -l < smoke/gmail-fixture-before.txt)" -eq 1
-    # Drain Gmail's boot receiver before disabling services it can still schedule.
+    # API26 cancels jobs through the asynchronous PACKAGE_RESTARTED receiver.
+    # Drain that cancellation before the final stop: a queued job can restart Gmail
+    # between the first stop and delivery of its cancellation broadcast.
+    adb_stage gmail-fixture-jobs-stop 15 shell cmd activity force-stop --user 0 com.google.android.gm > smoke/gmail-fixture-jobs-stop.txt
+    adb_stage gmail-fixture-jobs-drained 30 shell cmd activity wait-for-broadcast-idle | tr -d '\r' > smoke/gmail-fixture-jobs-drained.txt
+    grep -Fx 'All broadcast queues are idle!' smoke/gmail-fixture-jobs-drained.txt
     adb_stage gmail-fixture-stop 15 shell cmd activity force-stop --user 0 com.google.android.gm > smoke/gmail-fixture-stop.txt
+    adb_stage gmail-fixture-stop-drained 30 shell cmd activity wait-for-broadcast-idle | tr -d '\r' > smoke/gmail-fixture-stop-drained.txt
+    grep -Fx 'All broadcast queues are idle!' smoke/gmail-fixture-stop-drained.txt
+    # Cancellation removes registered/pending jobs synchronously; active service
+    # teardown can finish later. Inspect live entries, not historical tracker rows.
+    gmail_jobs_clear=false
+    for gmail_job_poll in {1..10}; do
+      adb_stage gmail-fixture-jobs 15 shell dumpsys jobscheduler | tr -d '\r' > smoke/gmail-fixture-jobs.txt
+      grep -Eq '^Registered [0-9]+ jobs:' smoke/gmail-fixture-jobs.txt
+      grep -Fx 'Pending queue:' smoke/gmail-fixture-jobs.txt
+      grep -Fx 'Active jobs:' smoke/gmail-fixture-jobs.txt
+      if ! grep -Eq '^[[:space:]]*(JOB #[^:]+:|Pending #[0-9]+:|Slot #[0-9]+:).*[[:space:]]com\.google\.android\.gm/' smoke/gmail-fixture-jobs.txt; then
+        gmail_jobs_clear=true
+        break
+      fi
+      if test "$gmail_job_poll" -lt 10; then sleep 1; fi
+    done
+    test "$gmail_jobs_clear" = true
     adb_stage gmail-fixture-stopped 15 shell dumpsys package com.google.android.gm > smoke/gmail-fixture-stopped.txt
     grep -Eq '^[[:space:]]*User 0:.* stopped=true([[:space:]]|$)' smoke/gmail-fixture-stopped.txt
     adb_stage gmail-fixture-disable 15 shell service call package 91 s16 com.google.android.gm i32 3 i32 0 i32 0 s16 shell:2000 > smoke/gmail-fixture-disable.txt

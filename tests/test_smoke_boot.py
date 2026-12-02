@@ -683,6 +683,9 @@ case "$*" in *reconnect) exit 17 ;; *) exit 124 ;; esac
         (self.root / 'smoke/video-disabled').unlink(missing_ok=True)
         (self.root / 'smoke/gmail-disabled').unlink(missing_ok=True)
         (self.root / 'smoke/gmail-stopped').unlink(missing_ok=True)
+        (self.root / 'smoke/gmail-jobs-drained').unlink(missing_ok=True)
+        (self.root / 'smoke/gmail-stop-count').unlink(missing_ok=True)
+        (self.root / 'smoke/gmail-job-polls').unlink(missing_ok=True)
         (self.root / 'smoke/ime-enabled-corrupted').unlink(missing_ok=True)
         fake_ui = self.root / 'fake-ui.xml'
         fake_ui.write_text('<broken' if case == 'malformed-ui' else
@@ -776,8 +779,43 @@ case "$*" in
    *) printf 'package:/system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk=com.google.android.gms\npackage:/system/app/PrebuiltGmail/PrebuiltGmail.apk=com.google.android.gm\n' ;;
   esac ;;
  'shell cmd activity force-stop --user 0 com.google.android.gm')
-  [ "$CASE" != gmail-stop-fail ] || exit 7
-  touch smoke/gmail-stopped ;;
+  stops=$(cat smoke/gmail-stop-count 2>/dev/null || echo 0)
+  stops=$((stops + 1))
+  printf '%s\n' "$stops" > smoke/gmail-stop-count
+  [ "$CASE" != gmail-jobs-stop-fail ] || exit 7
+  [ "$CASE" != gmail-stop-fail ] || [ "$stops" -ne 2 ] || exit 7
+  touch smoke/gmail-stopped
+  if [ "$CASE" = gmail-job-restart-race ] && [ ! -f smoke/gmail-jobs-drained ]; then
+   rm -f smoke/gmail-stopped
+  fi ;;
+ 'shell cmd activity wait-for-broadcast-idle')
+  stops=$(cat smoke/gmail-stop-count)
+  [ "$CASE" != gmail-jobs-drain-fail ] || exit 7
+  [ "$CASE" != gmail-final-drain-fail ] || [ "$stops" -ne 2 ] || exit 7
+  [ "$CASE" != gmail-jobs-drain-invalid ] || exit 0
+  [ "$CASE" != gmail-final-drain-invalid ] || [ "$stops" -ne 2 ] || exit 0
+  touch smoke/gmail-jobs-drained
+  printf 'All broadcast queues are idle!\n' ;;
+ 'shell dumpsys jobscheduler')
+  [ -f smoke/gmail-jobs-drained ] || exit 9
+  [ "$(cat smoke/gmail-stop-count)" -eq 2 ] || exit 9
+  [ "$CASE" != gmail-jobs-query-fail ] || exit 7
+  [ "$CASE" != gmail-jobs-invalid ] || exit 0
+  polls=$(cat smoke/gmail-job-polls 2>/dev/null || echo 0)
+  polls=$((polls + 1))
+  printf '%s\n' "$polls" > smoke/gmail-job-polls
+  printf 'Registered 1 jobs:\n'
+  if [ "$CASE" = gmail-jobs-registered ]; then
+   printf '  JOB #u0a68/2: abc com.google.android.gm/.job.ProviderCreatedJob$ProviderCreatedJobService\n'
+  else printf '  JOB #u0a69/2: abc com.google.android.gms/.OtherJob\n'; fi
+  printf 'Historical jobs: com.google.android.gm/.job.ProviderCreatedJob$ProviderCreatedJobService\nPending queue:\n'
+  if [ "$CASE" = gmail-jobs-pending ]; then
+   printf '  Pending #0: JobStatus{abc u0a68/2 com.google.android.gm/.job.ProviderCreatedJob$ProviderCreatedJobService}\n'
+  fi
+  printf 'Active jobs:\n'
+  if [ "$CASE" = gmail-jobs-active ] || { [ "$CASE" = gmail-jobs-delayed-teardown ] && [ "$polls" -lt 3 ]; }; then
+   printf '  Slot #0: JobStatus{abc u0a68/2 com.google.android.gm/.job.ProviderCreatedJob$ProviderCreatedJobService}\n'
+  fi ;;
  'shell dumpsys package com.google.android.gm')
   [ "$CASE" != gmail-stop-query-fail ] || exit 7
   if [ -f smoke/gmail-stopped ] && [ "$CASE" != gmail-stop-state-fail ] && [ "$CASE" != gmail-stop-wrong-user ]; then
@@ -914,6 +952,7 @@ case "$*" in
    video-reboot-crash) [ ! -f smoke/rebooted ] || [ -f smoke/video-disabled ] || printf 'FATAL EXCEPTION: main\nProcess: com.google.android.videos\njava.util.concurrent.RejectedExecutionException\n' ;;
    gmail-absent-post-crash) [ ! -f smoke/rebooted ] || printf 'FATAL EXCEPTION: unrelated post reboot crash\n' ;;
    gmail-first-boot-crash) [ -f smoke/rebooted ] || printf 'FATAL EXCEPTION: main\nProcess: com.google.android.gm\n' ;;
+   gmail-jobs-cancel-crash) [ ! -f smoke/gmail-jobs-drained ] || [ -f smoke/rebooted ] || printf 'FATAL EXCEPTION: during Gmail job cancellation\n' ;;
    gmail-stop-crash) [ ! -f smoke/gmail-stopped ] || [ -f smoke/rebooted ] || printf 'FATAL EXCEPTION: during Gmail stop before disable\n' ;;
    gmail-receiver-race) [ -f smoke/gmail-stopped ] || [ ! -f smoke/gmail-disabled ] || printf 'FATAL EXCEPTION: main\nProcess: com.google.android.gm\njava.lang.IllegalArgumentException: No such service ProviderCreatedJobService\n' ;;
    gmail-disable-crash) [ ! -f smoke/gmail-disabled ] || [ -f smoke/rebooted ] || printf 'FATAL EXCEPTION: after Gmail disable before reboot\n' ;;
@@ -1015,7 +1054,7 @@ exit 0
                                      (self.root / 'smoke/ime-default-restored.txt').read_bytes())
                 self.assertFalse(any('logcat -c' in c for c in calls))
                 self.assertEqual([c for c in calls if 'force-stop' in c],
-                                 ['shell cmd activity force-stop --user 0 com.google.android.gm'] if api == 26 else [])
+                                 ['shell cmd activity force-stop --user 0 com.google.android.gm'] * 2 if api == 26 else [])
 
     def test_api26_isolates_only_exact_preinstalled_rcs_before_reboot(self):
         result = self.smoke(case='rcs-reboot-crash')
@@ -1029,7 +1068,7 @@ exit 0
                          'package:com.google.android.apps.messaging\n')
         self.assertFalse(any('logcat -c' in call for call in calls))
         self.assertEqual([call for call in calls if 'force-stop' in call],
-                         ['shell cmd activity force-stop --user 0 com.google.android.gm'])
+                         ['shell cmd activity force-stop --user 0 com.google.android.gm'] * 2)
         for api, case in ((37, 'ok'), (26, 'rcs-absent')):
             with self.subTest(api=api, case=case):
                 result = self.smoke(api=api, case=case)
@@ -1053,7 +1092,7 @@ exit 0
                          'package:com.google.android.videos\n')
         self.assertFalse(any('logcat -c' in call for call in calls))
         self.assertEqual([call for call in calls if 'force-stop' in call],
-                         ['shell cmd activity force-stop --user 0 com.google.android.gm'])
+                         ['shell cmd activity force-stop --user 0 com.google.android.gm'] * 2)
         for api, case in ((37, 'ok'), (26, 'video-absent')):
             with self.subTest(api=api, case=case):
                 result = self.smoke(api=api, case=case)
@@ -1115,7 +1154,7 @@ exit 0
         self.assertLess(calls.index(query), calls.index(stop))
         self.assertLess(calls.index(stop), calls.index(stopped))
         self.assertLess(calls.index(stopped), calls.index(disable))
-        self.assertEqual(calls.count(stop), 1)
+        self.assertEqual(calls.count(stop), 2)
         self.assertLess(calls.index(disable), calls.index('reboot'))
         self.assertEqual(calls.count(disable), 1)
         self.assertEqual(calls.count('reboot'), 1)
@@ -1126,7 +1165,7 @@ exit 0
                          'package:/system/app/PrebuiltGmail/PrebuiltGmail.apk=com.google.android.gm\n')
         self.assertFalse(any('logcat -c' in call for call in calls))
         self.assertEqual([call for call in calls if 'force-stop' in call],
-                         ['shell cmd activity force-stop --user 0 com.google.android.gm'])
+                         ['shell cmd activity force-stop --user 0 com.google.android.gm'] * 2)
         for api, case in ((37, 'ok'), (26, 'gmail-absent'), (26, 'gmail-near-package')):
             with self.subTest(api=api, case=case):
                 result = self.smoke(api=api, case=case)
@@ -1135,6 +1174,8 @@ exit 0
                 self.assertNotIn(disable, calls)
                 self.assertNotIn(stop, calls)
                 self.assertNotIn(stopped, calls)
+                self.assertNotIn('shell cmd activity wait-for-broadcast-idle', calls)
+                self.assertNotIn('shell dumpsys jobscheduler', calls)
                 if api == 37:
                     self.assertNotIn(query, calls)
 
@@ -1150,6 +1191,8 @@ exit 0
                 if case in ('gmail-query-fail', 'gmail-wrong-path', 'gmail-duplicate'):
                     self.assertNotIn('shell service call package 91 s16 com.google.android.gm i32 3 i32 0 i32 0 s16 shell:2000', calls)
                     self.assertNotIn('shell cmd activity force-stop --user 0 com.google.android.gm', calls)
+                    self.assertNotIn('shell cmd activity wait-for-broadcast-idle', calls)
+                    self.assertNotIn('shell dumpsys jobscheduler', calls)
 
     def test_gmail_boot_receiver_is_stopped_before_services_are_disabled(self):
         result = self.smoke(case='gmail-receiver-race')
@@ -1163,6 +1206,55 @@ exit 0
                       (self.root / 'smoke/gmail-fixture-stopped.txt').read_text())
         self.assertTrue(json.loads((self.root / 'smoke/instrumentation-result.json').read_text())['valid'])
 
+    def test_gmail_queued_job_restart_is_cancelled_before_final_stop(self):
+        result = self.smoke(case='gmail-job-restart-race')
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+        stop = 'shell cmd activity force-stop --user 0 com.google.android.gm'
+        drain = 'shell cmd activity wait-for-broadcast-idle'
+        jobs = 'shell dumpsys jobscheduler'
+        stopped = 'shell dumpsys package com.google.android.gm'
+        disable = 'shell service call package 91 s16 com.google.android.gm i32 3 i32 0 i32 0 s16 shell:2000'
+        first = calls.index(stop)
+        self.assertEqual(calls[first:first + 6], [stop, drain, stop, drain, jobs, stopped])
+        self.assertLess(calls.index(stopped), calls.index(disable))
+        self.assertEqual(calls.count(stop), 2)
+        self.assertEqual(calls.count(drain), 2)
+        for receipt in ('jobs-drained', 'stop-drained'):
+            self.assertEqual((self.root / f'smoke/gmail-fixture-{receipt}.txt').read_text(),
+                             'All broadcast queues are idle!\n')
+        self.assertIn('User 0: installed=true hidden=false stopped=true',
+                      (self.root / 'smoke/gmail-fixture-stopped.txt').read_text())
+        self.assertTrue(json.loads((self.root / 'smoke/instrumentation-result.json').read_text())['valid'])
+        self.assertFalse(any('logcat -c' in call for call in calls))
+        self.assertEqual([call for call in calls if 'force-stop' in call], [stop, stop])
+
+    def test_gmail_job_cancellation_failures_stop_before_disable_and_reboot(self):
+        for case in ('gmail-jobs-stop-fail', 'gmail-jobs-drain-fail', 'gmail-jobs-drain-invalid',
+                     'gmail-final-drain-fail', 'gmail-final-drain-invalid',
+                     'gmail-jobs-query-fail', 'gmail-jobs-invalid',
+                     'gmail-jobs-registered', 'gmail-jobs-pending', 'gmail-jobs-active'):
+            with self.subTest(case=case):
+                result = self.smoke(case=case)
+                self.assertNotEqual(result.returncode, 0)
+                calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+                self.assertNotIn('shell service call package 91 s16 com.google.android.gm i32 3 i32 0 i32 0 s16 shell:2000', calls)
+                self.assertNotIn('reboot', calls)
+                self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
+                if case in ('gmail-jobs-registered', 'gmail-jobs-pending', 'gmail-jobs-active'):
+                    self.assertEqual(calls.count('shell dumpsys jobscheduler'), 10)
+                if case in ('gmail-jobs-drain-fail', 'gmail-jobs-drain-invalid'):
+                    self.assertEqual(calls.count('shell cmd activity force-stop --user 0 com.google.android.gm'), 1)
+
+    def test_gmail_active_job_teardown_is_polled_without_repeating_stop(self):
+        result = self.smoke(case='gmail-jobs-delayed-teardown')
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+        self.assertEqual(calls.count('shell dumpsys jobscheduler'), 3)
+        self.assertEqual(calls.count('shell cmd activity force-stop --user 0 com.google.android.gm'), 2)
+        self.assertEqual(calls.count('shell cmd activity wait-for-broadcast-idle'), 2)
+        self.assertTrue(json.loads((self.root / 'smoke/instrumentation-result.json').read_text())['valid'])
+
     def test_gmail_stop_command_and_exact_user_readback_fail_closed(self):
         for case in ('gmail-stop-fail', 'gmail-stop-query-fail', 'gmail-stop-state-fail', 'gmail-stop-wrong-user'):
             with self.subTest(case=case):
@@ -1174,7 +1266,7 @@ exit 0
                 self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
 
     def test_gmail_first_boot_and_disable_interval_crashes_remain_fatal(self):
-        for case in ('gmail-first-boot-crash', 'gmail-stop-crash', 'gmail-disable-crash'):
+        for case in ('gmail-first-boot-crash', 'gmail-jobs-cancel-crash', 'gmail-stop-crash', 'gmail-disable-crash'):
             with self.subTest(case=case):
                 result = self.smoke(case=case)
                 self.assertNotEqual(result.returncode, 0)
@@ -1197,7 +1289,7 @@ exit 0
         self.assertEqual(self.smoke().returncode, 0)
         self.assertTrue((self.root / 'smoke/gmail-fixture-disabled.txt').exists())
         self.assertEqual(self.smoke(api=37).returncode, 0)
-        for name in ('query', 'before', 'stop', 'stopped', 'disable', 'disabled'):
+        for name in ('query', 'before', 'jobs-stop', 'jobs-drained', 'stop', 'stop-drained', 'jobs', 'stopped', 'disable', 'disabled'):
             self.assertFalse((self.root / f'smoke/gmail-fixture-{name}.txt').exists())
 
     def test_rcs_disable_interval_crash_is_retained_and_stops_before_reboot(self):

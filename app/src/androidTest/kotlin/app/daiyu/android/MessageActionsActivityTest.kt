@@ -2,8 +2,8 @@ package app.daiyu.android
 
 import app.daiyu.android.domain.*
 import java.util.UUID
-import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.*
 
 /** Real Activity callbacks, Controller worker and SQLite; no provider or external tool requests. */
 class MessageActionsActivityTest : WiredActivityTestCase() {
@@ -38,22 +38,15 @@ class MessageActionsActivityTest : WiredActivityTestCase() {
         val (conversation, user) = seed()
         mainThread { activity.select(conversation) }; readySnapshot()
         val session = fixture.session("source answer", held = true, holdSeconds = 60)
-        fixture.database.draft(conversation.id, "held message")
-        val accepted = java.util.concurrent.CountDownLatch(1)
-        val ticket = ChatController.TextSendTicket()
-        val receipt = java.util.concurrent.atomic.AtomicReference<ChatController.TextSendResult>()
         try {
-            mainThread {
-                assertTrue(fixture.controller.sendText(conversation, 1, 1, "held message", ticket = ticket) { result ->
-                    receipt.set(result)
-                    fixture.controller.acknowledgeTextSend(ticket)
-                    accepted.countDown()
-                })
-            }
-            assertTrue(accepted.await(15, java.util.concurrent.TimeUnit.SECONDS))
-            assertTrue(receipt.get() is ChatController.TextSendResult.Accepted)
-            assertTrue(session.entered.await(15, java.util.concurrent.TimeUnit.SECONDS))
+            setDraft("held message")
+            node("chat-send").assertIsDisplayed().assertIsEnabled()
+                .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
             awaitTextSendResult(activity)
+            assertTrue(session.entered.await(15, java.util.concurrent.TimeUnit.SECONDS))
+            assertDraft("")
+            assertEquals("held message", fixture.database.messages(conversation.id).map { it.second }
+                .last { it.role == Message.USER_ROLE }.blocks.filterIsInstance<MessageBlock.Text>().single().text)
             awaitControl("generating controls disabled") { !retainedControls(activity).messageActionsEnabled }
             val source = checkNotNull(fixture.controller.active)
             val controls = retainedControls(activity)

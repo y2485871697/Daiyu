@@ -25,7 +25,10 @@ class ConversationPaneProjectionActivityTest : WiredActivityTestCase() {
     fun testStreamingRefreshPublishesBeforeTheActiveRunCompletes() {
         val session = fixture.session("stream complete", holdSeconds = 120)
         setDraft("streaming pane projection")
-        node("chat-send").performClick()
+        dismissIme()
+        awaitImeFrame(node("chat-send"), visible = false)
+        awaitNodeTouchReady(node("chat-send"))
+        node("chat-send").assertIsEnabled().performClick()
         awaitTextSendResult(activity)
         assertTrue(session.entered.await(5, TimeUnit.SECONDS))
         val owner = checkNotNull(fixture.controller.active)

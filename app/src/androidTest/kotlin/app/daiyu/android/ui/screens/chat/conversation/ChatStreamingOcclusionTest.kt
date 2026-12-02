@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.toArgb
@@ -86,6 +87,32 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
     private fun inkDark(c: Color) = c.red < .8f && c.green < .8f && c.blue < .8f
     private fun inkDelta(a: Color, b: Color) =
         maxOf(abs(a.red - b.red), abs(a.green - b.green), abs(a.blue - b.blue))
+
+    private fun latestLineRasterDifferences(actual: PixelMap, reference: PixelMap,
+        left: Int, top: Int, right: Int, bottom: Int): Int {
+        var differences = 0
+        for (y in top until bottom) for (x in left until right) {
+            val contrast = inkDelta(reference[x, y], Color.White)
+            if (inkDelta(actual[x, y], reference[x, y]) > maxOf(2f / 255f, contrast * .15f)) differences++
+        }
+        return differences
+    }
+
+    fun testLatestLineRasterOracleAcceptsFaintInkAndRejectsClipping() {
+        fun raster(alpha: Int, clipped: Boolean = false): PixelMap {
+            val bitmap = android.graphics.Bitmap.createBitmap(12, 12, android.graphics.Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.WHITE)
+            if (!clipped) android.graphics.Canvas(bitmap).drawRect(2f, 2f, 10f, 10f,
+                android.graphics.Paint().apply { color = android.graphics.Color.argb(alpha, 0, 0, 0) })
+            return bitmap.asImageBitmap().toPixelMap()
+        }
+        for (alpha in listOf(1, 8, 43, 128, 255)) {
+            val expected = raster(alpha)
+            assertEquals(0, latestLineRasterDifferences(raster(alpha), expected, 0, 0, 12, 12))
+            if (alpha >= 8) assertTrue("Even faint expected ink must detect a blank or clipped actual line",
+                latestLineRasterDifferences(raster(alpha, clipped = true), expected, 0, 0, 12, 12) > 2)
+        }
+    }
 
     @Composable
     private fun InkEditor() {
@@ -1444,6 +1471,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                                 Box(Modifier.fillMaxWidth().height(96.dp).testTag("paced-composer"))
                             })
                         }
+                        InkReferenceLayer()
                     }
                 }
                 }
@@ -1503,14 +1531,32 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 val right = (node.positionInRoot.x + result.getLineRight(line) - bounds.left).toInt().coerceIn(0, image.width)
                 val top = (node.positionInRoot.y + result.getLineTop(line) - bounds.top).toInt().coerceIn(0, image.height)
                 val bottom = (node.positionInRoot.y + result.getLineBottom(line) - bounds.top).toInt().coerceIn(0, image.height)
-                var ink = 0
-                for (y in top until bottom) for (x in left until right) {
-                    val color = image[x, y]
-                    if (color.red < .8f && color.green < .8f && color.blue < .8f) ink++
+                assertTrue("The latest line must intersect the captured page", left < right && top < bottom)
+                var position: Double? = null
+                ui.runOnUiThread {
+                    paintSlots.sampleInk("paced-tail") {
+                        if (it.sourceId == if (withTools) "paced-answer" else "final") position = it.ink.position
+                    }
                 }
-                if (ink <= 2) saveDiagnostic(bitmap, "ink-${ui.mainClock.currentTime}",
-                    "ink=$ink roi=$left,$top,$right,$bottom " + frameDiagnostic(-1, Float.NaN, layouts))
-                assertTrue("The latest revealed line must actually paint in its own bounds: ${geometry()}", ink > 2)
+                val preceding = layouts.takeWhile { it.first.id != node.id }.sumOf { it.second.layoutInput.text.length }
+                val frontier = (checkNotNull(position) - preceding).coerceIn(0.0, result.layoutInput.text.length.toDouble())
+                val region = androidx.compose.ui.geometry.Rect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+                val clock = ui.mainClock.currentTime
+                val reference = try {
+                    ui.runOnUiThread {
+                        inkFrame = InkFrame(listOf(InkGlyph(result, node.positionInRoot - bounds.topLeft, frontier = frontier)),
+                            listOf(region), 0f, image.height.toFloat())
+                        inkReference = true
+                    }
+                    captureScreenNode(host, advanceAnimationClock = false).toPixelMap()
+                } finally { ui.runOnUiThread { inkReference = false; inkFrame = null } }
+                assertEquals("The independent ink reference must not advance typing", clock, ui.mainClock.currentTime)
+                val differences = latestLineRasterDifferences(image, reference, left, top, right, bottom)
+                if (differences != 0) saveDiagnostic(bitmap, "ink-${ui.mainClock.currentTime}",
+                    "differences=$differences frontier=$frontier roi=$left,$top,$right,$bottom " +
+                        frameDiagnostic(-1, Float.NaN, layouts))
+                assertEquals("The latest revealed line must match its independently rasterized fractional ink: ${geometry()}",
+                    0, differences)
             }
             return IntArray(image.width * image.height) { index ->
                 image[index % image.width, index / image.width].hashCode()

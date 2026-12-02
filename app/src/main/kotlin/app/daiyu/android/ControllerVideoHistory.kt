@@ -217,8 +217,6 @@ internal class ControllerMessageVideos(
             check(signature(baseline.inputs) == signature(snapshot.inputs.filter { it.owner in baselineUsers })) {
                 "video_baseline_sidecar_changed"
             }
-            val rows = physicalVideoHistoryCopy(source)
-            validateVideoHistory(rows, emptyList())
             fun normalized(values: List<Message>): List<Message> = MessageHistory.expand(ModelHistory.project(values)).map { row ->
                 if (row.id == activeAssistant && row.role == Message.ASSISTANT_ROLE)
                     row.copy(status = RunStatus.COMPLETED, error = null) else row
@@ -226,13 +224,17 @@ internal class ControllerMessageVideos(
             val active = snapshot.rows.singleOrNull { it.id == activeAssistant && it.role == Message.ASSISTANT_ROLE }
             val expected = if (active != null && active.blocks.isEmpty() && active.protocolItems.isEmpty() && active.historySegments.isEmpty())
                 snapshot.rows.filterNot { it.id == activeAssistant } else snapshot.rows
-            check(normalized(rows) == normalized(expected)) { "video_model_requires_full_physical_history" }
+            check(normalized(source) == normalized(expected)) { "video_model_requires_full_physical_history" }
+            val rows = physicalVideoHistoryCopy(ModelHistory.project(expected).map { row ->
+                if (row.id == activeAssistant && row.role == Message.ASSISTANT_ROLE)
+                    row.copy(status = RunStatus.COMPLETED, error = null) else row
+            })
             validateVideoHistory(rows, snapshot.inputs)
             val plan = freeze(rows, snapshot.inputs, provider, capability, null, runtimeCancelled)
             // An explicit image overload must not discard or silently accept an unrelated plan.
             if (supplied != null) {
                 require(supplied is FrozenMessageImagePlan) { "video_unknown_image_plan" }
-                supplied.validate(provider.asModelSettings(), provider.protocol, provider.imageInputSupported, rows)
+                supplied.validate(provider.asModelSettings(), provider.protocol, provider.imageInputSupported, source)
             }
             history.assertUnchanged(snapshot)
             if (runtimeCancelled()) throw InterruptedException("video_model_cancelled")

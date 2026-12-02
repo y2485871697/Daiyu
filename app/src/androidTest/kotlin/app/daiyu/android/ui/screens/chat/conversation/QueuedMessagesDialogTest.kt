@@ -25,7 +25,7 @@ class QueuedMessagesDialogTest : WiredActivityTestCase() {
             }
         } }
         ui.onNodeWithTag("queued-messages-open").assertIsDisplayed().performClick()
-        ui.onNodeWithText("排队消息").assertIsDisplayed()
+        ui.onNode(hasText("排队消息") and hasAnyAncestor(hasTestTag("assistant-sheet-heading"))).assertIsDisplayed()
         ui.onNodeWithText("追加一").assertIsDisplayed()
         for (label in listOf("图片 1 · 8 × 8", "视频 1 · 8 × 8 · 1 秒", "文件 · a.txt", "目录 · src"))
             ui.onNodeWithText(label).assertExists()

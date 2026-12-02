@@ -76,6 +76,71 @@ class ControllerVideoFilesEntryTest : InstrumentationTestCase() {
             fixture.close()
         }
     }
+    fun testQueuedTextOnVideoRunReopensOnlyAtBoundaryAndKeepsOriginalPaths() {
+        val fixture = RunControlFixture(instrumentation.targetContext)
+        val clip = File(fixture.application.filesDir, "queued-video-fixture.mp4")
+        var ui: ControllerVideoUi? = null
+        try {
+            awaitControl("controller ready") { fixture.controller.ready }
+            encodeOfflineBackupMp4(clip)
+            val draftOwner = VideoAttachmentOwner(UUID.randomUUID().toString(), UUID.randomUUID().toString())
+            val video = fixture.controller.videoAttachments.store.import(draftOwner, clip.inputStream())
+            val text = "initial video"
+            fixture.database.draft(text)
+            val request = VideoDraftRequest(null, draftOwner, 7, text, listOf(video))
+            val editor = ControllerVideoEditor(null, 1, 1, text, true)
+            ui = object : ControllerVideoUi { override fun editor() = editor }
+            val first = fixture.session(text = "first answer", holdSeconds = 120)
+            val second = fixture.session(text = "second answer", holdSeconds = 120)
+            val third = fixture.session(text = "third answer", held = false)
+            controlMain {
+                fixture.controller.attachVideoUi(checkNotNull(ui))
+                assertTrue(fixture.controller.sendVideos(null, request, editor) { _, _ -> })
+            }
+            assertTrue(first.entered.await(20, TimeUnit.SECONDS))
+            val owner = checkNotNull(fixture.controller.active)
+            fun enqueue(id: String) {
+                val receipt = java.util.concurrent.CountDownLatch(1)
+                var accepted = false
+                controlMain {
+                    assertTrue(fixture.controller.queueSupplement(owner, MessageId(id), id,
+                        emptyList(), emptyList()) { accepted = it; receipt.countDown() })
+                }
+                assertTrue(receipt.await(5, TimeUnit.SECONDS))
+                assertTrue(accepted)
+            }
+            enqueue("queued-first")
+            assertEquals(1, fixture.opens.get())
+            assertEquals(1L, first.cancelled.count)
+            first.release.countDown()
+            assertTrue(second.entered.await(20, TimeUnit.SECONDS))
+            enqueue("queued-second")
+            assertEquals(2, fixture.opens.get())
+            assertEquals(1L, second.cancelled.count)
+            second.release.countDown()
+            assertTrue(third.entered.await(20, TimeUnit.SECONDS))
+            awaitControl("video queue completed") { fixture.controller.active == null }
+            assertEquals(3, fixture.opens.get())
+            val histories = fixture.histories.map(MessageHistory::expand)
+            assertEquals(listOf("queued-first", "queued-second"), histories.last().filter {
+                it.id.value.startsWith("queued-") }.map { it.id.value })
+            assertTrue(histories.last().count { it.id == owner.id } >= 2)
+            val manifests = histories.map { history -> history.first().blocks.filterIsInstance<MessageBlock.Text>().last().text }
+            assertEquals(1, manifests.distinct().size)
+            val hostPath = JSONTokener(manifests.first().lineSequence().single { it.startsWith("Android 路径: ") }
+                .removePrefix("Android 路径: ")).nextValue() as String
+            assertTrue(clip.readBytes().contentEquals(File(hostPath).readBytes()))
+            assertTrue(fixture.controller.queuedSupplements(owner.conversationId).isEmpty())
+            val stored = ControllerVideoHistory(fixture.database).capture(owner.conversationId)
+            assertEquals(1, stored.inputs.size)
+            assertEquals(listOf("queued-first", "queued-second"), stored.rows.single { it.id == owner.id }
+                .historySegments.filter { it.role == Message.USER_ROLE }.map { it.messageId.value })
+        } finally {
+            controlMain { ui?.let(fixture.controller::detachVideoUi) }
+            fixture.close()
+        }
+    }
+
     fun testVideoThumbnailResolvesLogicalOwnerThroughPhysicalHistorySidecar() {
         val fixture = RunControlFixture(instrumentation.targetContext)
         val clip = File(fixture.application.filesDir, "history-thumbnail-fixture.mp4")

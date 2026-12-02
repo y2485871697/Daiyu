@@ -265,4 +265,60 @@ class ControllerVideoFilesTest {
             database.videoInputs(listOf(value.user)).map { it.owner to it.references })
     }
 
+    @Test fun queuedSegmentsFreezeTheirPhysicalOwnerAndKeepExactExpandedOrder() {
+        val draft = request(); database.draft(draft.text)
+        val (attempt, value) = prepared(draft)
+        val adapter = ControllerVideoFiles(database, assets, images)
+        val snapshot = ControllerVideoHistory(database).capture(attempt.conversationId)
+        val baseline = adapter.preflight(snapshot, provider, value.user, value, workspace) { false }
+        assertEquals(VideoDraftOutcome.ACCEPTED, attempt.commit(database, snapshot, value, baseline,
+            "default", draft.text, { false }).outcome)
+        val first = value.user.copy(id = MessageId("queued-one"),
+            blocks = listOf(MessageBlock.Text("first", "first queued")), createdAt = 1235L)
+        val second = first.copy(id = MessageId("queued-two"),
+            blocks = listOf(MessageBlock.Text("second", "second queued")), createdAt = 1236L)
+        val body = MessageBlock.Text("body", "first answer")
+        val tail = MessageBlock.Text("tail", "second answer")
+        val owner = value.assistant.copy(blocks = listOf(body, tail), historySegments = listOf(
+            MessageHistorySegment(value.assistant.id, Message.ASSISTANT_ROLE, listOf(body), createdAt = value.assistant.createdAt),
+            MessageHistorySegment(first.id, Message.USER_ROLE, first.blocks, createdAt = first.createdAt),
+            MessageHistorySegment(value.assistant.id, Message.ASSISTANT_ROLE, listOf(tail), createdAt = value.assistant.createdAt),
+            MessageHistorySegment(second.id, Message.USER_ROLE, second.blocks, createdAt = second.createdAt)))
+        app.daiyu.android.context.DatabaseTransactions { database.writableDatabase }.run { sql ->
+            database.insertRuntimeSupplement(sql, value.assistant, first)
+            database.insertRuntimeSupplement(sql, value.assistant, second)
+            database.writeRuntimeMessage(sql, owner)
+        }
+        val physical = listOf(value.user, owner.copy(status = RunStatus.COMPLETED), first, second)
+        val logical = MessageHistory.expand(physical)
+        assertEquals(listOf(value.user.id, owner.id, first.id, owner.id, second.id), logical.map { it.id })
+        val expected = videoFileModelHistory(physical, baseline.files)
+        var opens = 0
+        val port = adapter.wrap(object : ModelPort {
+            override fun open(history: List<Message>): ModelSession = error("definitions required")
+            override fun open(history: List<Message>, definitions: List<ToolDefinition>): ModelSession {
+                opens++
+                assertEquals(expected, history)
+                return object : ModelSession {
+                    override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {}
+                    override fun cancel() {}
+                }
+            }
+        }, provider, attempt.conversationId, owner.id, baseline, workspace) { false }
+        port.open(logical).cancel()
+        port.open(physical).cancel()
+        port.open(logical, emptyList(), images.freeze(logical, provider)).cancel()
+        assertEquals(3, opens)
+        val invalid = listOf(logical.dropLast(1), logical.reversed(),
+            logical.map { if (it.id == first.id) it.copy(createdAt = 9999L) else it },
+            logical.map { if (it.id == second.id) it.copy(blocks = first.blocks) else it })
+        invalid.forEach { rows ->
+            assertNotNull(runCatching { port.open(rows) }.exceptionOrNull())
+            assertEquals(3, opens)
+        }
+        val stored = ControllerVideoHistory(database).capture(attempt.conversationId)
+        assertEquals(owner, stored.rows.single { it.id == owner.id })
+        assertEquals(baseline.inputs.map { it.owner to it.references }, stored.inputs.map { it.owner to it.references })
+    }
+
 }

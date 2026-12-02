@@ -36,6 +36,7 @@ import app.daiyu.android.ui.components.*
 import app.daiyu.android.ui.screens.settings.SettingsTextField
 
 class ManagedInputActivityTest : WiredActivityTestCase() {
+    override val requiresWindowDraw = true
     private var fieldToolbar: androidx.compose.ui.platform.TextToolbar? = null
     private val cursorlessTag = mutableStateOf<String?>(null)
     private var fieldsInDialog = false
@@ -212,6 +213,11 @@ class ManagedInputActivityTest : WiredActivityTestCase() {
         awaitNodeWindowFocus(interaction)
         val target = interaction.fetchSemanticsNode()
         val view = (target.root as androidx.compose.ui.platform.ViewRootForTest).view
+        val autoAdvance = ui.mainClock.autoAdvance
+        try {
+            ui.mainClock.autoAdvance = false
+            awaitNativeWindowDraw(view)
+        } finally { ui.mainClock.autoAdvance = autoAdvance }
         val stable = stableScreenBounds(view, touchBounds) {
             val coordinates = target.layoutInfo.coordinates
             if (!target.layoutInfo.isPlaced || !coordinates.isAttached) null else {

@@ -85,6 +85,7 @@ class ControllerVirtualDisplayParentTest : InstrumentationTestCase() {
         val host = Host(initializedCleanup, loseCleanupReply)
         val root = app.cacheDir.canonicalFile.toPath().resolve("vd-parent-leases-$id")
         val gate = Semaphore(1)
+        val execution = app.daiyu.android.execution.UserExecutionLeases().apply { started(attach()) }
         val allocations = AtomicInteger()
         val releases = AtomicInteger()
         val factoryEntered = CountDownLatch(1)
@@ -146,7 +147,7 @@ class ControllerVirtualDisplayParentTest : InstrumentationTestCase() {
                     retention, store) { host }
                 if (throwAfterRetain) throw IOException("test late factory loss")
                 session
-            }, providerBalanceHost = { app.balances })
+            }, providerBalanceHost = { app.balances }, acquireExecution = { onStop -> execution.acquire(onStop) })
             awaitControl("controller ready") { controller.ready }
         }
         fun submit(): ControllerVirtualDisplayEntry {
@@ -216,6 +217,7 @@ class ControllerVirtualDisplayParentTest : InstrumentationTestCase() {
             assertEquals(TaskSurface.BACKGROUND, entry.taskSurface.ready(TaskSurface.BACKGROUND)?.surface)
             controlMain { f.controller.cancelVirtualDisplay(entry) }
             awaitControl("original location run ends only after catalog drain") { f.controller.virtualDisplayEntry() == null }
+            assertEquals(0, f.execution.count())
             assertTrue(entry.taskSurface.decision() is TaskSurfaceDecision.NotExecuted)
             assertEquals(1, f.gate.availablePermits())
         } finally { f.dispose() }
@@ -318,10 +320,12 @@ class ControllerVirtualDisplayParentTest : InstrumentationTestCase() {
             assertSame(request.plan.owner, entry.owner)
             assertEquals(0, f.gate.availablePermits())
             assertEquals(0, f.host.starts.get())
+            assertEquals(1, f.execution.count())
             controlMain { assertTrue(f.controller.observeVirtualDisplayClose(entry)) }
             // Drain observation never retries the uncertain durable release mutation.
             awaitControl("still retained") { f.controller.virtualDisplayEntry() === entry }
             assertEquals(1, f.releases.get())
+            assertEquals(1, f.execution.count())
         } finally { f.dispose() }
     }
 

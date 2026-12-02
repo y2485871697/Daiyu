@@ -638,4 +638,45 @@ class ControllerVideoSendingTest {
         rejected { port.open(rows) } // missing metadata cannot become a text-only request mid-run
         assertEquals(4, connections.size)
     }
+    @Test fun nativeVideoReopensExpandedQueuedSegmentsUsingTheVerifiedPhysicalOwner() {
+        val draft = request(); db.draft(draft.text)
+        val ready = ready(draft, createdAt = 1234L)
+        assertEquals(VideoDraftOutcome.ACCEPTED, commit(ready).outcome)
+        val assistant = ready.prepared.assistant
+        val queued = ready.prepared.user.copy(id = MessageId("native-queued"),
+            blocks = listOf(MessageBlock.Text("queued", "follow up")), createdAt = 1235L)
+        val body = MessageBlock.Text("body", "first answer")
+        val tail = MessageBlock.Text("tail", "next answer")
+        val owner = assistant.copy(blocks = listOf(body, tail), historySegments = listOf(
+            MessageHistorySegment(assistant.id, Message.ASSISTANT_ROLE, listOf(body), createdAt = assistant.createdAt),
+            MessageHistorySegment(queued.id, Message.USER_ROLE, queued.blocks, createdAt = queued.createdAt),
+            MessageHistorySegment(assistant.id, Message.ASSISTANT_ROLE, listOf(tail), createdAt = assistant.createdAt)))
+        DatabaseTransactions { db.writableDatabase }.run { sql ->
+            db.insertRuntimeSupplement(sql, assistant, queued)
+            db.writeRuntimeMessage(sql, owner)
+        }
+        val expected = listOf(ready.prepared.user, owner.copy(status = RunStatus.COMPLETED), queued)
+        val logical = MessageHistory.expand(expected)
+        var opens = 0
+        val postUi = PostUi(expected, ready.plan.inputs)
+        val port = adapter.wrap(provider, permission, assistant.conversationId, assistant.id, ready.plan,
+            null, { false }, postUi.approval, onFrozenPlan = { plan ->
+                assertEquals(expected, plan.history)
+                assertNotNull(plan.videos)
+                assertEquals(ready.plan.inputs.map { it.owner to it.references }, plan.inputs.map { it.owner to it.references })
+            }, modelFactory = { p, instructions, grant, approval ->
+                opens++
+                ResponsesModel(p, instructions, grant, approval)
+            })
+        port.open(logical).cancel()
+        port.open(expected).cancel()
+        port.open(logical, emptyList(), ControllerMessageImages(db, imageAssets).freeze(logical, provider)).cancel()
+        assertEquals(3, opens)
+        rejected { port.open(logical.dropLast(1)) }
+        rejected { port.open(logical.reversed()) }
+        rejected { port.open(logical.map { if (it.id == queued.id) it.copy(blocks = emptyList()) else it }) }
+        assertEquals(3, opens)
+        assertEquals(owner, adapter.history.capture(assistant.conversationId).rows.single { it.id == assistant.id })
+    }
+
 }

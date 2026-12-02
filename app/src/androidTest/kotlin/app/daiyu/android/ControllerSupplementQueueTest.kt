@@ -44,13 +44,16 @@ class ControllerSupplementQueueTest : InstrumentationTestCase() {
                 fixture.controller.active == null && fixture.controller.queuedSupplements(conversation.id).isEmpty()
             }
             assertEquals(2, fixture.opens.get())
-            val nextHistory = fixture.histories.last()
+            val physicalHistory = fixture.histories.last()
+            val nextHistory = app.daiyu.android.domain.MessageHistory.expand(physicalHistory)
             assertEquals(listOf("queued-one", "queued-two"), nextHistory.filter {
                 it.id.value.startsWith("queued-") }.map { it.id.value })
             assertEquals("first queued\n$references", (nextHistory.single { it.id.value == "queued-one" }
                 .blocks.single() as MessageBlock.Text).text)
             assertTrue(nextHistory.none { it.id.value == "cancelled" })
             val stored = fixture.database.messages(conversation.id).map { it.second }
+            assertEquals(listOf("queued-one", "queued-two"), stored.single { it.id == owner.id }.historySegments
+                .filter { it.role == app.daiyu.android.domain.Message.USER_ROLE }.map { it.messageId.value })
             assertEquals(4, stored.size)
             assertTrue(stored.none { it.id.value == "cancelled" })
             controlMain { assertFalse(fixture.controller.cancelQueuedSupplement(conversation.id, MessageId("queued-one"))) }

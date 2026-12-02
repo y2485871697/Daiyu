@@ -166,7 +166,10 @@ class ChatController internal constructor(private val application:Application,
     internal val diagnostics: app.daiyu.android.diagnostics.DiagnosticLogStore? = null,
     private val providerBalanceHost: () -> app.daiyu.android.balance.ProviderBalanceRuntimeHost =
         { (application as ChatApplication).providerBalanceHost },
-    shizukuAuthorizationOverride: app.daiyu.android.shizuku.ShizukuAuthorization? = null) {
+    shizukuAuthorizationOverride: app.daiyu.android.shizuku.ShizukuAuthorization? = null,
+    private val acquireExecution: (() -> Unit) -> app.daiyu.android.execution.UserExecutionLeases.Lease? = { onStop ->
+        app.daiyu.android.execution.UserExecutionService.acquire(application, onStop)
+    }) {
     // Voice credentials remain independent from chat settings.
     internal val voiceAccounts by lazy { app.daiyu.android.voice.account.VoiceAccountResources.forContext(application) }
     internal val voiceRuntime by lazy {
@@ -1787,7 +1790,7 @@ class ChatController internal constructor(private val application:Application,
     private val executionLeases = linkedMapOf<RunId, app.daiyu.android.execution.UserExecutionLeases.Lease>()
     private fun beginExecution(token: Preparation): Boolean {
         if (token.execution != null) return !preparationCancelled(token)
-        val lease = app.daiyu.android.execution.UserExecutionService.acquire(application) {
+        val lease = acquireExecution {
             val admitted = synchronized(this) { token.revoked = true; token.admittedVoiceOwner }
             token.cancellation.cancel()
             token.browser?.cancel()

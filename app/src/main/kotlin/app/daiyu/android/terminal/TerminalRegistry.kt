@@ -424,6 +424,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
     }
     private fun page(job:Job,offset:Long,limit:Int):JSONObject = synchronized(job) {
         if (job.memoryOnly) return@synchronized error("job_output_not_terminal_log").put("job_id", job.id)
+        val outputComplete = job.outputComplete
         val completion = job.completion
         val process=job.handle?.process; val running=process?.isAlive ?: false
         val exitCode = if (completion != null) completion.exitCode else if (process == null || running) null else if (process is RootScopeCommandProcess)
@@ -436,10 +437,10 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             .put("state",completion?.state ?: if(process==null) job.state else if(running) "running" else "exited")
             .put("exit_code",exitCode ?: JSONObject.NULL)
             .put("scope_drain_confirmed", completion?.scopeDrained ?: (process is RootScopeCommandProcess && !running))
-            .put("execution",completion?.execution ?: if(process==null) (if(job.state in setOf("start_failed", "cancelled_before_dispatch")) "not_executed" else "unknown") else if(running || exitCode == null || job.unknown || !job.outputComplete) "unknown" else "executed")
+            .put("execution",completion?.execution ?: if(process==null) (if(job.state in setOf("start_failed", "cancelled_before_dispatch")) "not_executed" else "unknown") else if(running || exitCode == null || job.unknown || !outputComplete) "unknown" else "executed")
             .put("wait_pending", job.mode == "sync" && process != null && !job.unknown && !job.cancelRequested &&
-                (running || (exitCode != null && !job.outputComplete)))
-            .put("stderr_merged",true).put("log_truncated",job.truncated).put("output_complete",job.outputComplete)
+                (running || (exitCode != null && !outputComplete)))
+            .put("stderr_merged",true).put("log_truncated",job.truncated).put("output_complete",outputComplete)
     }
     private fun readLog(file:File,offset:Long,limit:Int):JSONObject {
         if(!file.exists()) return JSONObject().put("ok",true).put("stdout","").put("stdout_base64","").put("total_bytes",0).put("log_available",false)

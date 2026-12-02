@@ -125,7 +125,11 @@ class MarkdownRevealHapticsTest {
         pacer.offer(1); fire(); time = 120; pacer.offer(1); fire()
         time = 250; repeat(300) { pacer.offer(10) }; fire(); fire(); fire(); assertNull(next)
         assertEquals(listOf(0L, 120L, 250L, 300L, 350L), pulses)
-        pacer.offer(20); time += 500; fire(); assertNull(next); assertEquals(5, pulses.size)
+        pacer.offer(20); time += 500; fire(); assertNull(next)
+        assertEquals(listOf(0L, 120L, 250L, 300L, 350L, 850L), pulses)
+        time += 120; pacer.offer(1); time += 192; fire(); assertNull(next)
+        assertEquals(1162L, pulses.last())
+        assertEquals(7, pulses.size)
         pacer.offer(2); pacer.close(); assertNull(next)
     }
 

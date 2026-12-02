@@ -81,9 +81,56 @@ class FormalDisplayCompletionContractTest(unittest.TestCase):
             self.assertEqual(1, body.count('sendKeyDownUpSync('))
             self.assertIn('assertDoesNotExist()', body)
             self.assertNotIn('Espresso.pressBack()', body)
-        self.assertLess(preview.index('awaitDialogEnter('), preview.index('sendKeyDownUpSync('))
+        self.assertLess(preview.index('if (outerBottomSheet.value) awaitDialogEnter('), preview.index('sendKeyDownUpSync('))
         self.assertIn('assertEquals(1, dismissals)', preview)
         self.assertIn('assertEquals(0, fixture.opens.get())', preview)
+
+    def test_preview_return_waits_for_sheet_motion_without_requiring_it_from_centered_windows(self):
+        source = (DEVICE / 'PreviewDialogStatusBarActivityTest.kt').read_text()
+        close = method(source, 'closeOuter')
+        self.assertIn('if (outerBottomSheet.value) awaitDialogEnter(node("modal-outer"))', close)
+        self.assertEqual(1, close.count('awaitDialogEnter('))
+        preview = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/components/PreviewDialog.kt').read_text()
+        self.assertIn('val motion = if (bottomSheet) Modifier.dialogEnterMotion() else Modifier', preview)
+        self.assertIn('if (bottomSheet) window?.setWindowAnimations(0) else window?.usePlatformDialogFade()', preview)
+        centered = method(source, 'testCenteredAndBottomOverlaysRetainHostBarsAcrossThemesAndExactBackgrounds')
+        for token in ('for (bottomSheet in listOf(false, true))', 'show(dark, bottomSheet, pureBlack)', 'closeOuter()'):
+            self.assertIn(token, centered)
+
+    def test_call_shadow_clears_only_verified_education_before_the_unchanged_pixel_oracle(self):
+        source = (DEVICE / 'ui/screens/chat/conversation/DoubaoCallOverlayTest.kt').read_text()
+        fixture = method(source, 'mount')
+        blank = fixture.split('if (safeDrawingFixture) Box(', 1)[1]
+        for token in ('Alignment.BottomStart', '.size(32.dp)',
+                      'testTag("doubao-shadow-education-blank").pointerInput(Unit)',
+                      'while (true) awaitPointerEvent().changes.forEach { it.consume() }'):
+            self.assertIn(token, blank)
+        self.assertLess(fixture.index('anchor, composerTop = composerTopPx, motion = motion)'),
+                        fixture.index('testTag("doubao-shadow-education-blank")'))
+        body = method(source, 'testFrozenEntranceAndLiveSurfaceHaveTheSameUnclippedShadowAtFullSize')
+        order = ('mount(safeDrawingFixture = true)', 'val educationClock = ui.mainClock.currentTime',
+                 'if (android.os.Build.VERSION.SDK_INT >= 36)',
+                 'dismissDesktopEducationTooltip(instrumentation, ui, ui.onNodeWithTag("doubao-shadow-education-blank"))',
+                 'assertEquals(educationClock, ui.mainClock.currentTime)',
+                 'assertEquals(0, outsideClicks + hangUps + muteToggles + speakerToggles + captionToggles)',
+                 'assertTrue(completed.isEmpty())', 'ui.mainClock.advanceTimeBy(96L)',
+                 'motion.progress.snapTo(1f)', 'captureScreenNode(container)')
+        self.assertEqual(sorted(body.index(token) for token in order), [body.index(token) for token in order])
+        self.assertEqual(1, body.count('dismissDesktopEducationTooltip('))
+        for token in ('val outsideX = lightBackdrop.width / 2', 'val outsideY = 1',
+                      'assertTrue(outsideY < panel.top - 28 * ui.density.density)',
+                      'assertEquals(15, compared)', 'assertEquals(60, ringSamples)',
+                      'The padded raster must retain the shadow below the panel',
+                      'for (fraction in listOf(.15f, .35f, .5f, .65f, .85f))',
+                      'for (gap in listOf(2f, 4f, 7f))'):
+            self.assertIn(token, body)
+        for channel in ('red', 'green', 'blue'):
+            self.assertIn(f'assertEquals(1f, lightOutside.{channel}, .015f)', body)
+            self.assertIn(f'assertEquals(0f, darkOutside.{channel}, .015f)', body)
+            self.assertIn(f'assertEquals("shadow {channel} at $x,$y", a.{channel}, b.{channel}, .015f)', body)
+            self.assertIn(f'assertEquals("preserved shadow {channel} at $ix,$iy", a.{channel}, b.{channel}, .015f)', body)
+        for forbidden in ('catch (', 'Thread.sleep', 'SystemClock.sleep', 'pressBack', 'KEYCODE_BACK'):
+            self.assertNotIn(forbidden, body)
 
     def test_context_picker_returns_once_after_native_ime_and_keeps_local_choices(self):
         body = method((DEVICE / 'ContextManagementEntryActivityTest.kt').read_text(),

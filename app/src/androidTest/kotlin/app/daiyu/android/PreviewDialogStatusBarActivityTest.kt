@@ -146,7 +146,7 @@ class PreviewDialogStatusBarActivityTest : WiredActivityTestCase() {
     }
 
     private fun closeOuter() {
-        awaitDialogEnter(node("modal-outer"))
+        if (outerBottomSheet.value) awaitDialogEnter(node("modal-outer"))
         awaitNodeWindowFocus(node("modal-outer"))
         dismissIme()
         awaitDialogImeFrame(node("modal-outer"), visible = false)

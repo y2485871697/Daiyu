@@ -23,8 +23,8 @@ class MaximumParallelRegressionContractTest(unittest.TestCase):
                              {(api, i) for api in ('26', '37.2') for i in range(10)})
         self.assertIn('max-parallel: 20', smoke)
         self.assertIn('fail-fast: false', smoke)
-        self.assertIn("(inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '75' || '255'", smoke)
-        self.assertIn("(inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '60' || '245'", smoke)
+        self.assertIn("(inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '75' || '265'", smoke)
+        self.assertIn("(inputs.mode == 'candidate' || (inputs.mode == 'smoke' && inputs.source_variant == 'candidate')) && '60' || '255'", smoke)
         self.assertIn('test -z "$SMOKE_TEST_CLASSES" || test "$SMOKE_MODE" = smoke', smoke)
 
     def test_async_terminal_projection_keeps_exact_output_and_single_send(self):

@@ -44,6 +44,29 @@ class FormalFollowupReceiptsContract(unittest.TestCase):
         tokens = ['setDraft(', 'dismissIme()', 'awaitImeFrame(', 'awaitNodeTouchReady(', 'performClick()', 'awaitTextSendResult(activity)', 'session.entered.await(']
         self.assertEqual(sorted(prefix.index(t) for t in tokens), [prefix.index(t) for t in tokens])
 
+    def test_manual_clock_keeps_painting_while_the_replacement_awaits_display(self):
+        source = (DEVICE / 'RunControlActivityTest.kt').read_text()
+        helper = source.split('private fun sendReplacementAfterDisplay(', 1)[1].split('fun testGestureOwner', 1)[0]
+        for token in ('java.util.concurrent.FutureTask', 'kotlin.concurrent.thread(',
+                      'fixture.controller.replyAdmission.pending(conversation.id)',
+                      '1, fixture.opens.get()', 'ui.mainClock.advanceTimeByFrame()',
+                      'awaitNativeWindowDraw(activity.window.decorView)', 'pending.get(5, TimeUnit.SECONDS)',
+                      'worker.interrupt()', 'worker.join(5_000)', 'worker.isAlive'):
+            self.assertIn(token, helper)
+        self.assertNotIn('replyAdmission.complete(', source)
+        for name in ('testGestureOwnerCannotRetargetNextRunBeforeRelease', 'presentationGestureCannotRetargetNextRun'):
+            body = source.split('fun ' + name + '(', 1)[1].split('\n    private fun ', 1)[0].split('\n    fun ', 1)[0]
+            self.assertIn('sendReplacementAfterDisplay(conversation)', body)
+            self.assertNotIn('fixture.controller.send(', body)
+        body = source.split('private fun presentationGestureCannotRetargetNextRun(', 1)[1].split('fun testCompletedRunKeeps', 1)[0]
+        self.assertLess(body.index('parserGates.last().release.countDown()'), body.index('sendReplacementAfterDisplay(conversation)'))
+        body = source.split('fun testCompletedPresentationCanSendANewDraftWithoutAppendingToTheFinishedRun()', 1)[1]
+        for token in ('parserGates.last().release.countDown()', '400 * 4 + 24',
+                      'awaitNativeWindowDraw(activity.window.decorView)',
+                      'fixture.controller.replyAdmission.pending(old.conversationId)',
+                      'assertTrue("The exact Activity receipt must follow old-display completion", acknowledged)'):
+            self.assertIn(token, body)
+
     def test_live_question_barrier_retains_expanded_workflow_and_durable_safety(self):
         source = (DEVICE / 'QuestionBarrierIntegrationTest.kt').read_text()
         waiting = source.split('private fun waiting(', 1)[1].split('private fun recreate()', 1)[0]

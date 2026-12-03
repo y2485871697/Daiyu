@@ -390,7 +390,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertLess(placement.index("state.scrollOffset = if"), placement.index("state.viewportOffset = q"))
         self.assertLess(placement.index("state.viewportOffset = q"), placement.index("viewport.placeRelative(0, q)"))
         self.assertNotIn("if (state.bounded && follows()) maximum.toFloat()", viewport)
-        self.assertIn("clipRect(bottom = clipBottom)", viewport)
+        self.assertIn("clipRect(top = clipTop, bottom = clipBottom)", viewport)
         self.assertIn("state.viewportOffset.coerceIn(0, state.maxOffset)", viewport)
         device = DEVICE.read_text()
         for token in ("testAppendingShortWorkflowKeepsIdentityAndHeaderUnclippedInEveryFrame",
@@ -444,12 +444,25 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertLess(geometry, eligible)
         self.assertLess(eligible, sample)
 
+    def test_padded_inner_clip_keeps_the_real_list_top_without_moving_layout(self):
+        source = CHAT.read_text()
+        self.assertIn("contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 11.dp", source)
+        self.assertIn("11.dp.roundToPx() + currentFollowClearancePx", source)
+        device = DEVICE.read_text()
+        for token in ('testTag("follow-window-host")', 'captureToImage().toPixelMap()',
+                      'for (y in listOf(1, edge - 2))', 'pixels[x, edge + 2]',
+                      'Moving the clip must not move the document',
+                      'state.textClearance.whollyAboveViewport(leaf, leaf.size.height)'):
+            self.assertIn(token, device)
+
     def test_protected_drawing_caps_current_frame_without_clipping_manual_backdrop(self):
         source = CHAT.read_text()
         viewport = source.split("internal fun StreamingTailContainer(", 1)[1].split("internal fun ChatMessageList(", 1)[0]
         self.assertIn("val followingCatchup = state.bounded && state.followCatchup && followIntent()", viewport)
         self.assertIn("val clipBottom = if (protect && !followingCatchup) minOf(size.height, bottom) else bottom", viewport)
-        self.assertIn("clipRect(bottom = clipBottom)", viewport)
+        self.assertIn("val clipTop = if (state.bounded && list != null && viewport != null)", viewport)
+        self.assertIn("minOf(0f, list.boundsInWindow().top - viewport.positionInWindow().y) else 0f", viewport)
+        self.assertIn("clipRect(top = clipTop, bottom = clipBottom)", viewport)
         self.assertIn("internal val ChatTailClearance = 8.dp", source)
         device = DEVICE.read_text()
         for token in ("testProtectedTailClipsItsOwnBottomButManualReadingKeepsBackdrop",
@@ -528,7 +541,7 @@ class StreamingOcclusionContract(unittest.TestCase):
             "(list.size.height - actualTop - if (protect) drawClearance() else 0).coerceAtLeast(0f)",
             " ".join(geometry.split()),
         )
-        self.assertIn("clipRect(bottom = clipBottom)", drawing)
+        self.assertIn("clipRect(top = clipTop, bottom = clipBottom)", drawing)
         self.assertNotIn(".clipToBounds()", viewport)
         device = DEVICE.read_text()
         case = device.split("fun testManualReadingDrawsThroughClearanceInsteadOfExposingPageBackground()", 1)[1].split("fun testContinuousEveryFrameGrowth", 1)[0]

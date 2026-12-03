@@ -228,7 +228,7 @@ class DisclosureEvidenceContract(unittest.TestCase):
         self.assertIn('ChatGeometryTrace.sample("reply_text_draw"', chat)
         self.assertIn('ChatGeometryTrace.sample("tail_clip_draw"', chat)
         for value in ('"source_chars" to text.text.length', '"visible_chars" to current.limit(text.itemId)',
-                      '"owner" to current.diagnosticOwner', '"clip_top_px" to 0',
+                      '"owner" to current.diagnosticOwner', '"clip_top_px" to clipTop',
                       '"clip_bottom_px" to clipBottom', '"body_visible" to bodyVisible'):
             self.assertIn(value, chat)
         for forbidden in ('"source_text" to', '"body_text" to', '"conversation_id" to'):

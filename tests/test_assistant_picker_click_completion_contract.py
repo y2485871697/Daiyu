@@ -18,13 +18,22 @@ class AssistantPickerClickCompletionContractTest(unittest.TestCase):
         self.assertEqual(1, body.count('awaitVisualIdle()'))
         completion = 'ui.waitUntil(5_000) { ui.runOnIdle { edited != null } }'
         self.assertEqual(1, body.count(completion))
-        self.assertEqual(1, body.count('ui.waitUntil'))
+        self.assertEqual(2, body.count('ui.waitUntil'))
+        readiness = 'ui.waitUntil(5_000) { ui.onAllNodesWithContentDescription("返回").fetchSemanticsNodes().size == 1 }'
+        self.assertIn(readiness, body)
+        self.assertLess(body.index(readiness), body.index(click))
         self.assertIn(click + '\n            awaitVisualIdle()\n            ' + completion +
                       '\n            assertEquals("visual-a", edited)', body)
-        self.assertIn('performTouchInput { longClick() }\n            actionGeometry()\n            ' + click, body)
+        self.assertIn('performTouchInput { longClick() }\n            awaitUniqueTag("assistant-action-edit")\n            actionGeometry()\n            ' + click, body)
         self.assertEqual(2, body.count('actionGeometry()'))
-        self.assertEqual(2, body.count('performTouchInput { longClick() }'))
-        for forbidden in ['Thread.sleep', 'SystemClock.sleep', 'performSemanticsAction', 'awaitDialogEnter', 'awaitNodeWindowFocus', 'mainThread {']:
+        self.assertEqual(3, body.count('performTouchInput { longClick() }'))
+        back = 'instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)'
+        self.assertEqual(1, body.count(back))
+        between = body.split(back, 1)[1].split('returnedCard.performTouchInput', 1)[0]
+        for oracle in ('awaitDialogEnter(returnedCard)', 'assertNull(selected)', 'assertNull(edited)',
+                       'assertNull(deleted)', 'assertFalse(dismissed)', 'awaitDialogTouchReady(returnedCard)'):
+            self.assertIn(oracle, between)
+        for forbidden in ['Thread.sleep', 'SystemClock.sleep', 'performSemanticsAction', 'awaitNodeWindowFocus', 'mainThread {']:
             self.assertNotIn(forbidden, body)
 
     def test_real_single_selection_click_completes_before_original_oracles(self):

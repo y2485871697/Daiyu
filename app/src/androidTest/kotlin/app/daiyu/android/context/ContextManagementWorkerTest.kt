@@ -33,6 +33,7 @@ class ContextManagementWorkerTest : InstrumentationTestCase() {
 
     private class Lease(override val owner: ContextManagementOwner) : ContextManagementLease {
         override val cancellation = ContextPreparationCancellation()
+        override val compressionActivityId = "manual-${UUID.randomUUID()}"
         var current = true
         override fun checkCurrent() { check(current); cancellation.check() }
         override fun finish() = Unit // Fixture only: adapter tests verify parent lease drain.
@@ -103,6 +104,23 @@ class ContextManagementWorkerTest : InstrumentationTestCase() {
     private fun priorArchive(lease: Lease): PreparedContext {
         service.compress(lease.owner.conversationId, CompressionPolicy(keepTurns = 2), ContextSummarizer { "旧有效摘要" })
         return service.prepareSend(lease.owner.conversationId)
+    }
+
+    fun testManualProgressAndPersistedArchiveReuseTheAdmittedActivityIdentity() {
+        val lease = seed()
+        val originals = service.displayHistory(lease.owner.conversationId)
+        val events = mutableListOf<app.daiyu.android.timeline.CompressionActivity>()
+        service.onCompression = { events += it }
+        val receipt = worker.compress(lease, worker.snapshot(lease))
+        assertNotNull(receipt.archiveId)
+        assertEquals(2, events.size)
+        assertEquals(listOf(lease.compressionActivityId, lease.compressionActivityId), events.map { it.id })
+        assertTrue(events.first().running)
+        assertFalse(events.last().running)
+        assertTrue(events.last().succeeded)
+        assertEquals(originals, service.displayHistory(lease.owner.conversationId))
+        assertEquals(1, requests)
+        assertEquals(1, resolutions)
     }
 
     fun testOneShotSelectionUsesNewBindingWithoutSavingOrChangingAutomaticPolicy() {

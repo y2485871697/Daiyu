@@ -597,12 +597,14 @@ class ChatController internal constructor(private val application:Application,
                 }
             })
         if (original != null && running != null) {
+            if (!running.canAcceptCompactionRequest()) return false
             val waiting = submitted.copy(waiting = true)
             val currentProvider = resources?.takeIf { it.runner === running && it.initial.id == original.id }?.provider ?: return false
             val cancellation = ContextPreparationCancellation()
             val lease = object : ContextManagementLease {
                 override val owner = owner
                 override val cancellation = cancellation
+                override val compressionActivityId = submitted.id
                 override fun checkCurrent() = synchronized(this@ChatController) {
                     if (closed || runner !== running || active?.id != original.id || active?.runId != original.runId ||
                         active?.conversationId != original.conversationId) throw java.util.concurrent.CancellationException("compression_owner_changed")
@@ -613,7 +615,6 @@ class ChatController internal constructor(private val application:Application,
             // Publish the queued state first: the runner can reach its boundary immediately.
             postCompressionActivity(waiting)
             val accepted = running.requestCompaction(create = { capacity ->
-                postCompressionActivity(waiting.copy(running = false, waiting = false))
                 val backend = contextManagementBackend(owner.conversationId)
                 val snapshot = expected ?: backend.snapshotForCompression(lease)
                 backend.runCompression(lease, snapshot, selection, original, capacity.windowTokens, capacity.sendBudgetTokens, currentProvider, systemPrompt = capacity.systemPrompt) { activity ->
@@ -639,6 +640,7 @@ class ChatController internal constructor(private val application:Application,
                 if (preparationCancelled(token)) throw java.util.concurrent.CancellationException("compression_cancelled")
             }
             override fun finish() = Unit
+            override val compressionActivityId = submitted.id
             override fun compressionStarted() { compressionStarted = true }
         }
         postCompressionActivity(submitted)
@@ -652,9 +654,9 @@ class ChatController internal constructor(private val application:Application,
                 activity = submitted.copy(anchor = logical.takeIf { it.isNotEmpty() }?.let {
                     app.daiyu.android.timeline.TimelineAnchor.at(it, it.lastIndex)
                 })
+                postCompressionActivity(activity)
                 val selected = if (selection == null) snapshot else backend.selectCompression(lease, snapshot, selection)
                 lease.checkCurrent()
-                postCompressionActivity(activity.copy(running = false))
                 val receipt = backend.compress(lease, selected)
                 if (selection != null && receipt.archiveId == null) synchronized(this) {
                     if (!preparationCancelled(token)) problem = "暂无可安全压缩的内容，原始上下文保留"

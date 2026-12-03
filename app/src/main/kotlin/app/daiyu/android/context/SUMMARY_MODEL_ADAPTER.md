@@ -52,7 +52,12 @@ One monotonic absolute deadline starts at `ModelContextSummarizer.summarize` ent
 **before** freezing originals, ArchiveCodec encoding, prompt construction and token
 budget checks. The bound registry entry supplies its duration and the adapter's
 clock; `SummaryModelTransport.openWithoutTools(history, deadline)` receives that
-same deadline, never a fresh duration. Adapter validation, history freezing and
+same deadline, never a fresh duration within that request. Each independent source
+chunk, format-repair request or merge starts its own configured duration before that
+request's prompt preparation; successful earlier requests do not consume later chunks'
+network budget. The first request still includes initial history planning. The same
+summarizer and deadline path serves automatic live-run compaction and explicit manual
+compression; a timeout fails that request and is not automatically replayed. Adapter validation, history freezing and
 provider/session construction consume it too. Provider policy/custom-body validation
 now occurs during this timed open, before any network connection. Direct legacy
 `ModelPort.open` calls start their deadline at adapter entry instead.

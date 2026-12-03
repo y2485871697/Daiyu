@@ -204,10 +204,10 @@ internal class StreamingTextClearance {
         if (!positioned || height <= 0) return false
         val current = viewportGeometry ?: return false
         val list = current.list?.takeIf { it.isAttached } ?: return false
-        val viewport = current.viewport?.takeIf { it.isAttached } ?: return false
+        if (current.viewport?.isAttached != true) return false
         val leaf = coordinates?.takeIf { it.isAttached } ?: return false
-        val viewportTop = list.localPositionOf(viewport, Offset.Zero).y
-        return list.localPositionOf(leaf, Offset.Zero).y + height <= maxOf(0f, viewportTop)
+        val visibleTop = list.boundsInWindow().top - list.positionInWindow().y
+        return list.localPositionOf(leaf, Offset.Zero).y + height <= visibleTop
     }
 
     fun fits(coordinates: LayoutCoordinates?, height: Int): Boolean =
@@ -353,15 +353,19 @@ internal fun StreamingTailContainer(
                 // A temporary follow gate must not shrink the physical safe edge during catchup.
                 val followingCatchup = state.bounded && state.followCatchup && followIntent()
                 val clipBottom = if (protect && !followingCatchup) minOf(size.height, bottom) else bottom
+                // The pinned viewport is shorter than the list by its content padding. Clip
+                // overflow at the list edge, not at that inset a second time; placement stays unchanged.
+                val clipTop = if (state.bounded && list != null && viewport != null)
+                    minOf(0f, list.boundsInWindow().top - viewport.positionInWindow().y) else 0f
                 if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
                     app.daiyu.android.diagnostics.ChatGeometryTrace.sample("tail_clip_draw",
                         "owner" to state.diagnosticOwner, "bounded" to state.bounded, "protect" to protect,
                         "viewport_top_px" to viewport?.positionInWindow()?.y,
-                        "viewport_height_px" to size.height, "clip_top_px" to 0,
+                        "viewport_height_px" to size.height, "clip_top_px" to clipTop,
                         "clip_bottom_px" to clipBottom, "list_visible_top_px" to list?.boundsInWindow()?.top,
                         "list_visible_bottom_px" to list?.boundsInWindow()?.bottom,
                         "viewport_offset_px" to state.viewportOffset, "inner_scroll_px" to state.scrollOffset)
-                clipRect(bottom = clipBottom) { this@drawWithContent.drawContent() }
+                clipRect(top = clipTop, bottom = clipBottom) { this@drawWithContent.drawContent() }
             }
             )
             .then(if (!trackViewport) Modifier else Modifier
@@ -558,7 +562,6 @@ internal fun ChatMessageList(
                 when (event) {
                     Lifecycle.Event.ON_PAUSE -> {
                         scrollResumed = false
-                        replyPlayback?.control?.finish()
                         resumeFollowPending = true
                         wasDragged = false
                     }

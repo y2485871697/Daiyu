@@ -451,6 +451,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
         var body: LayoutCoordinates? = null
         var edge = 0
         var origin = 0
+        var upperLeaf: LayoutCoordinates? = null
         mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
             val d = LocalDensity.current
             val height = with(d) { 360.dp.roundToPx() }
@@ -458,12 +459,15 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
             val topPadding = with(d) { 11.dp.roundToPx() }
             edge = height - clearance
             origin = edge - with(d) { 520.dp.roundToPx() }
-            Box(Modifier.size(320.dp, 360.dp).clipToBounds().onPlaced { host = it }) {
+            Box(Modifier.size(320.dp, 360.dp).background(Color.White).clipToBounds()
+                .testTag("follow-window-host").onPlaced { host = it }) {
                 Box(Modifier.offset { IntOffset(0, origin) }.wrapContentHeight(Alignment.Top, unbounded = true)) {
                     StreamingTailContainer(state, { host }, "follow-window", false, { true }, { clearance },
                         viewportHeight = { edge - topPadding }, listViewportHeight = { height },
                         preserveTextClearance = true, documentFollow = true) {
-                        Box(Modifier.fillMaxWidth().height(520.dp).onPlaced { body = it })
+                        Box(Modifier.fillMaxWidth().height(520.dp).background(Color.Red).onPlaced { body = it }) {
+                            Box(Modifier.offset { IntOffset(0, -origin + 2) }.size(1.dp).onPlaced { upperLeaf = it })
+                        }
                     }
                 }
             }
@@ -476,6 +480,22 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 list.localPositionOf(viewport, Offset.Zero).y + viewport.size.height, 1f)
             assertEquals("Moving the clip must not move the document", origin.toFloat(),
                 list.localPositionOf(checkNotNull(body), Offset.Zero).y, 1f)
+            val leaf = checkNotNull(upperLeaf)
+            assertFalse("Ink above the padded inner viewport is still on the real list and must not be acknowledged offscreen",
+                state.textClearance.whollyAboveViewport(leaf, leaf.size.height))
+        }
+        val pixels = ui.onNodeWithTag("follow-window-host").captureToImage().toPixelMap()
+        for (x in listOf(pixels.width / 4, pixels.width / 2, pixels.width * 3 / 4)) {
+            for (y in listOf(1, edge - 2)) {
+                val color = pixels[x, y]
+                assertEquals("The whole real viewport must paint, including above the padded inner clip", 1f, color.red, .01f)
+                assertEquals(0f, color.green, .01f)
+                assertEquals(0f, color.blue, .01f)
+            }
+            val below = pixels[x, edge + 2]
+            assertEquals("The lower safe edge remains clipped", 1f, below.red, .01f)
+            assertEquals(1f, below.green, .01f)
+            assertEquals(1f, below.blue, .01f)
         }
     }
 

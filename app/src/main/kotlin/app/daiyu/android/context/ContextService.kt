@@ -224,16 +224,16 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
     fun compress(id: ConversationId, policy: CompressionPolicy, summarizer: ContextSummarizer,
         pendingMessages: List<Message> = emptyList(), cancelled: () -> Boolean = { false },
         onStarted: () -> Unit = {}, retainTail: Boolean = true,
-        replayProtocol: app.daiyu.android.model.ProviderProtocol? = null): String? =
+        replayProtocol: app.daiyu.android.model.ProviderProtocol? = null, activityId: String? = null): String? =
         RuntimeDiagnostics.measure(
             Stage.SUMMARY_TOTAL,
             size = pendingMessages.size.toLong()) {
-            compressInternal(id, policy, summarizer, pendingMessages, cancelled, onStarted, retainTail, replayProtocol)
+            compressInternal(id, policy, summarizer, pendingMessages, cancelled, onStarted, retainTail, replayProtocol, activityId)
         }
 
     private fun compressInternal(id: ConversationId, policy: CompressionPolicy, summarizer: ContextSummarizer,
         pendingMessages: List<Message>, cancelled: () -> Boolean, onStarted: () -> Unit, retainTail: Boolean,
-        replayProtocol: app.daiyu.android.model.ProviderProtocol?): String? {
+        replayProtocol: app.daiyu.android.model.ProviderProtocol?, activityId: String?): String? {
         checkCancellation(cancelled)
         val pending = pendingMessages.toList()
         require(pending.all { it.conversationId == id }) { "待发送消息不属于当前会话" }
@@ -282,7 +282,7 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         // Run model outside the write transaction. Exception/empty/nonshrinking leaves originals untouched.
         checkCancellation(cancelled)
         val logicalHistory = MessageHistory.expand(snapshot)
-        val activity = app.daiyu.android.timeline.CompressionActivity(UUID.randomUUID().toString(), id.value,
+        val activity = app.daiyu.android.timeline.CompressionActivity(activityId ?: UUID.randomUUID().toString(), id.value,
             summaryInput.size, summarizer.displayIdentity,
             anchor = app.daiyu.android.timeline.TimelineAnchor.at(logicalHistory, logicalHistory.lastIndex))
         var terminal = activity.copy(running = false)

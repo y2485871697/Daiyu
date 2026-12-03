@@ -37,14 +37,17 @@ internal class HarnessContextSummarizer(
         if (inputTokens > budget || !evidence.replayable || !DaiyuSummaryEvidence.canReplay(replay, bound.outputPolicy?.protocol)) return ModelContextSummarizer(bound, cancellation, nextModel,
             planningBudget = budget).summarizePrepared(input.copy(originals = evidence.messages), deadline, sourceEvidence)
         val requests = DaiyuSummaryRequest(bound, cancellation, deadline, nextModel)
-        val candidate = requests.complete(replay, inputTokens, tools, systemPrompt)
+        val candidateDeadline = requests.startRequest()
+        val candidate = requests.complete(candidateDeadline, replay, inputTokens, tools, systemPrompt)
         if (!bound.requireCheckpointFormat) return candidate
         SummaryCheckpoint.validate(candidate)?.let { return finish(it) }
+        val repairDeadline = requests.startRequest()
         val repair = instruction.copy(blocks = listOf(MessageBlock.Text("compaction-repair",
             SummaryCheckpoint.repairPrompt(candidate))))
         val repairTokens = DaiyuCompaction.request(listOf(repair), emptyList(), "", includeScreen = false)
         require(repairTokens <= budget) { "摘要格式修复输入超限；保留原文" }
-        return finish(requireNotNull(SummaryCheckpoint.validate(requests.complete(listOf(repair), repairTokens))) {
+        repairDeadline.check()
+        return finish(requireNotNull(SummaryCheckpoint.validate(requests.complete(repairDeadline, listOf(repair), repairTokens))) {
             "摘要八节格式不完整；保留原文"
         })
     }

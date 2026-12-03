@@ -151,6 +151,62 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
         assertEquals(before, f.db.exportBackup())
     }
 
+    fun testManualProgressStaysMountedUntilTheActualSummaryFinishes() {
+        val entered = CountDownLatch(1)
+        val unblock = release()
+        val submittedId = AtomicReference<String>()
+        val compressions = AtomicInteger()
+        val notices = java.util.concurrent.CopyOnWriteArrayList<ChatController.VoiceCompressionNotice>()
+        lateinit var f: Fixture
+        f = fresh { context, service ->
+            object : ContextManagementBackend by ContextManagementWorker.production(context, service) {
+                override fun compress(lease: ContextManagementLease, expected: ContextManagementSnapshot): ContextCompressionReceipt {
+                    compressions.incrementAndGet()
+                    val submitted = f.controller.compressionActivities.single()
+                    assertEquals(submittedId.get(), submitted.id)
+                    assertEquals(submitted.id, lease.compressionActivityId)
+                    assertTrue(submitted.running)
+                    assertFalse(submitted.waiting)
+                    val activity = submitted.copy(model = app.daiyu.android.timeline.SummaryModelIdentity(
+                        "fixture", "summary", "RESPONSES"), messages = expected.originals.size)
+                    service.onCompression(activity)
+                    lease.compressionStarted()
+                    assertEquals(listOf(activity), f.controller.compressionActivities)
+                    entered.countDown()
+                    check(unblock.await(10, TimeUnit.SECONDS))
+                    service.onCompression(activity.copy(running = false, succeeded = true))
+                    return ContextCompressionReceipt(activity.id, expected.historyRevision)
+                }
+            }
+        }
+        val before = f.db.exportBackup()
+        val adapter = open(f)
+        val registration = f.controller.observeMainCompression { notices += it }
+        try {
+            controlMain {
+                synchronized(f.controller) {
+                    assertTrue(adapter.submitCompression(null))
+                    submittedId.set(f.controller.compressionActivities.single().id)
+                    assertFalse(adapter.submitCompression(null))
+                }
+            }
+            await(entered)
+            awaitControl("actual summary is continuously active") { notices.isNotEmpty() }
+            assertTrue(notices.all { it.running })
+            assertEquals(submittedId.get(), f.controller.compressionActivities.single().id)
+            unblock.countDown()
+            awaitControl("manual summary finishes and releases preparation") {
+                preparation(f) == null && f.controller.compressionActivities.isEmpty() && notices.lastOrNull()?.running == false
+            }
+            val firstEnd = notices.indexOfFirst { !it.running }
+            assertTrue(firstEnd > 0)
+            assertTrue(notices.drop(firstEnd).none { it.running })
+            assertEquals(1, compressions.get())
+            assertEquals(0, f.calls.get())
+            assertEquals(before, f.db.exportBackup())
+        } finally { unblock.countDown(); registration.close() }
+    }
+
     fun testSameIdNewVisitRejectsOldInvalidationAndOldCommands() {
         val creations = AtomicInteger()
         val f = fresh { c, s -> creations.incrementAndGet(); ContextManagementWorker.production(c, s) }

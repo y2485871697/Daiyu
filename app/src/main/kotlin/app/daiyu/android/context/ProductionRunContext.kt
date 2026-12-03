@@ -12,6 +12,11 @@ internal data class RuntimeCompressionConfiguration(
     val resolve: (BoundSummaryUsagePort) -> BoundSummaryModel,
 )
 
+internal class CompressionActivityState(initial: app.daiyu.android.timeline.CompressionActivity? = null) {
+    @Volatile var lastActivity: app.daiyu.android.timeline.CompressionActivity? = initial
+    @Volatile var boundary: app.daiyu.android.timeline.TimelineAnchor? = null
+}
+
 /** A narrow live-run projection. Original rows and the tool journal are never replaced. */
 internal class ProductionRunContext(
     private val policy: app.daiyu.android.domain.context.CompressionPolicy,
@@ -29,6 +34,7 @@ internal class ProductionRunContext(
     private val runtimeSnapshot: (() -> RuntimeCompressionConfiguration)? = null,
     private val videoInputs: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList(),
     private val progress: (app.daiyu.android.timeline.CompressionActivity) -> Unit = {},
+    private val activityState: CompressionActivityState = CompressionActivityState(),
 ) : RunContextRuntime {
     constructor(frozen: FrozenContextPreparation, parent: Message,
         systemPrompt: String = "", requestHeader: String = "", initialMeter: ContextMeterCheckpoint? = null,
@@ -45,8 +51,8 @@ internal class ProductionRunContext(
         return ProductionRunContext(policy, parent, current.resolve, current.automatic,
             agentLabel = agentLabel, taskId = taskId, canCompact = canCompact, systemPrompt = systemPrompt,
             requestHeader = requestHeader, initialMeter = initialMeter, replayProtocol = replayProtocol,
-            archiveToolResult = archiveToolResult, progress = progress, videoInputs = videoInputs)
-            .also { it.definitions = definitions.toList() }
+            archiveToolResult = archiveToolResult, progress = progress, videoInputs = videoInputs,
+            activityState = activityState).also { it.definitions = definitions.toList() }
     }
     override val windowTokens = checkNotNull(policy.contextTokens)
     override val sendBudgetTokens = checkNotNull(policy.sendBudgetTokens).coerceAtLeast(0)
@@ -72,31 +78,29 @@ internal class ProductionRunContext(
     override fun fixedSurfaceTokens(history: List<Message>): Long =
         DaiyuCompaction.request(MessageHistory.expand(history), emptyList(), systemPrompt, videoTokens = videoTokens)
     @Volatile private var cancellation: ContextPreparationCancellation? = null
-    @Volatile private var lastActivity: app.daiyu.android.timeline.CompressionActivity? = null
-    private var boundary: app.daiyu.android.timeline.TimelineAnchor? = null
     override fun waitingForCompaction(boundary: Message) {
-        if (lastActivity != null) return
+        if (activityState.lastActivity != null) return
         val logical = MessageHistory.expand(listOf(boundary))
         val activity = app.daiyu.android.timeline.CompressionActivity(UUID.randomUUID().toString(),
             parent.conversationId.value, 0, null, agentLabel = agentLabel, runId = parent.runId.value,
             taskId = taskId, waiting = true,
             anchor = app.daiyu.android.timeline.TimelineAnchor.at(logical, logical.lastIndex))
-        lastActivity = activity
+        activityState.lastActivity = activity
         progress(activity)
     }
     override fun clearCompactionWaiting() {
-        if (lastActivity?.waiting == true) finishedCompaction()
+        if (activityState.lastActivity?.waiting == true) finishedCompaction()
     }
     override fun beginCompaction(boundary: Message) {
         val logical = MessageHistory.expand(listOf(boundary))
-        this.boundary = app.daiyu.android.timeline.TimelineAnchor.at(logical, logical.lastIndex)
+        activityState.boundary = app.daiyu.android.timeline.TimelineAnchor.at(logical, logical.lastIndex)
     }
     override fun compactionApplied() {
-        lastActivity = lastActivity?.copy(succeeded = true)
+        activityState.lastActivity = activityState.lastActivity?.copy(succeeded = true)
     }
     override fun finishedCompaction() {
-        lastActivity?.takeIf { it.failure == null }?.let { progress(it.copy(running = false, waiting = false)) }
-        lastActivity = null
+        activityState.lastActivity?.takeIf { it.failure == null }?.let { progress(it.copy(running = false, waiting = false)) }
+        activityState.lastActivity = null
     }
     override fun cancel() { cancellation?.cancel() }
     override fun localTokens(history: List<Message>, tools: List<ToolDefinition>): Long {
@@ -119,10 +123,10 @@ internal class ProductionRunContext(
     }
 
     override fun failed(reason: String) {
-        val failed = lastActivity?.copy(running = false, waiting = false, failure = reason, succeeded = false) ?: app.daiyu.android.timeline.CompressionActivity(UUID.randomUUID().toString(),
+        val failed = activityState.lastActivity?.copy(running = false, waiting = false, failure = reason, succeeded = false) ?: app.daiyu.android.timeline.CompressionActivity(UUID.randomUUID().toString(),
             parent.conversationId.value, 0, null, running = false, agentLabel = agentLabel,
-            runId = parent.runId.value, taskId = taskId, failure = reason, anchor = boundary)
-        lastActivity = failed
+            runId = parent.runId.value, taskId = taskId, failure = reason, anchor = activityState.boundary)
+        activityState.lastActivity = failed
         progress(failed)
     }
 
@@ -154,10 +158,11 @@ internal class ProductionRunContext(
             val model = checkNotNull(resolve)(usage())
             val systemCount = logical.takeWhile { it.role == "system" }.size
             val prefix = logical.subList(systemCount, cut)
-            val activity = app.daiyu.android.timeline.CompressionActivity(UUID.randomUUID().toString(),
+            val activity = app.daiyu.android.timeline.CompressionActivity(
+                activityState.lastActivity?.takeIf { it.waiting }?.id ?: UUID.randomUUID().toString(),
                 parent.conversationId.value, prefix.size, model.displayIdentity, agentLabel = agentLabel, runId = parent.runId.value, taskId = taskId,
-                anchor = boundary ?: app.daiyu.android.timeline.TimelineAnchor.at(logical, logical.lastIndex))
-            lastActivity = activity
+                anchor = activityState.boundary ?: app.daiyu.android.timeline.TimelineAnchor.at(logical, logical.lastIndex))
+            activityState.lastActivity = activity
             progress(activity)
             val prefixTokens = DaiyuCompaction.history(prefix, includeScreen = false, videoTokens = videoTokens)
             val text = HarnessContextSummarizer(model, cancellation, definitions, systemPrompt,

@@ -77,6 +77,9 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
     @Volatile private var compactingRuntime: RunContextRuntime? = null
     private var compacting = false
     fun isCompacting(): Boolean = synchronized(terminalLock) { compacting }
+    fun canAcceptCompactionRequest(): Boolean = synchronized(terminalLock) {
+        options.contextRuntime?.canCompact == true && !terminal && !terminalReserved && !stopped.get() && pendingCompact == null
+    }
 
     /** Maintenance only: never cancel the streaming response or an executing tool batch. */
     fun requestCompaction(create: (RunContextRuntime) -> RunContextRuntime, completed: (Boolean, String?) -> Unit = { _, _ -> }): Boolean {
@@ -604,7 +607,6 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     contextState = state.copy(meter = meter.copy(cloudCompactionAttempted = true, pressureTokens = null))
                     persistSummary()
                 }
-                finishAutomaticWaiting()
                 selectedRuntime.beginCompaction(compactionBoundary)
                 val before = meterHistory()
                 val historyLocal = selectedRuntime.localTokens(before, (tool as? CatalogTool)?.definitions.orEmpty())

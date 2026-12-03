@@ -354,7 +354,7 @@ internal fun StreamingTailContainer(
                 val followingCatchup = state.bounded && state.followCatchup && followIntent()
                 val clipBottom = if (protect && !followingCatchup) minOf(size.height, bottom) else bottom
                 if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
-                    app.daiyu.android.diagnostics.ChatGeometryTrace.record("tail_clip_draw",
+                    app.daiyu.android.diagnostics.ChatGeometryTrace.sample("tail_clip_draw",
                         "owner" to state.diagnosticOwner, "bounded" to state.bounded, "protect" to protect,
                         "viewport_top_px" to viewport?.positionInWindow()?.y,
                         "viewport_height_px" to size.height, "clip_top_px" to 0,
@@ -2053,7 +2053,7 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
             val current = currentReveal.value
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
                 val ink = current.publication.inks[text.itemId]
-                app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_text_draw",
+                app.daiyu.android.diagnostics.ChatGeometryTrace.sample("reply_text_draw",
                     "owner" to current.diagnosticOwner, "part" to index, "lane" to if (streamAnswer) "body" else "workflow",
                     "source_chars" to text.text.length, "parsed_chars" to displayed.length,
                     "visible_chars" to current.limit(text.itemId), "ink_cursor_chars" to ink?.position,

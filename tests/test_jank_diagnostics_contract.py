@@ -225,6 +225,8 @@ class DisclosureEvidenceContract(unittest.TestCase):
         chat = (base / 'ChatMessageList.kt').read_text()
         for event in ('reply_text_draw', 'reply_body_state', 'tail_clip_draw'):
             self.assertIn('"' + event + '"', chat)
+        self.assertIn('ChatGeometryTrace.sample("reply_text_draw"', chat)
+        self.assertIn('ChatGeometryTrace.sample("tail_clip_draw"', chat)
         for value in ('"source_chars" to text.text.length', '"visible_chars" to current.limit(text.itemId)',
                       '"owner" to current.diagnosticOwner', '"clip_top_px" to 0',
                       '"clip_bottom_px" to clipBottom', '"body_visible" to bodyVisible'):

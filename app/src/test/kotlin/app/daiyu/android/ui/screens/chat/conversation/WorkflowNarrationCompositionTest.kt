@@ -187,8 +187,10 @@ class WorkflowNarrationCompositionTest {
             repeat(3) { frame() }
             text.value += "旧".repeat(100)
             val silent = advances
+            val retiredPublication = narration!!.reveal.publication
             expanded.value = true; exiting.value = false; mounted.value = true
-            until { narration!!.reveal.settled }
+            until { narration!!.reveal.publication !== retiredPublication &&
+                narration!!.projection?.sources == listOf(text.value) && narration!!.reveal.settled }
             assertEquals("A completed close still reopens as a silent baseline", text.value.length, narration!!.reveal.limit("n"))
             assertEquals(silent, advances)
         } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }

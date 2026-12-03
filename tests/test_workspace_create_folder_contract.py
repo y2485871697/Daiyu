@@ -91,10 +91,11 @@ class WorkspaceCreateFolderContract(unittest.TestCase):
         self.assertIn('createRootfsDirectory(rootfs, directory, name, cancelled)', read('ui/screens/settings/WorkspaceSettingsScreen.kt'))
 
     def test_page_and_file_scope_revocation_reaches_confirmation_and_worker_before_disposal(self):
-        for file in ['PrivateWorkspacePanel.kt', 'LinuxRootfsPanel.kt']:
-            panel = read('ui/screens/settings/' + file)
-            self.assertIn('parentVisit.get() && ownerCurrent()', panel)
-        self.assertIn('ownerCurrent() && epoch.get() == at', read('ui/screens/settings/PrivateWorkspacePanel.kt'))
+        panel = read('ui/screens/settings/PrivateWorkspacePanel.kt')
+        self.assertIn('val latestOwnerCurrent by rememberUpdatedState(ownerCurrent)', panel)
+        self.assertIn('visit.get() && parentVisit.get() && latestOwnerCurrent() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)', panel)
+        self.assertIn('visit.get() && parentVisit.get() && latestOwnerCurrent() && epoch.get() == at', panel)
+        self.assertIn('parentVisit.get() && ownerCurrent()', read('ui/screens/settings/LinuxRootfsPanel.kt'))
         self.assertIn('token.get() || !ownerCurrent()', read('ui/screens/settings/LinuxRootfsPanel.kt'))
         workspace = read('ui/screens/settings/WorkspaceSettingsScreen.kt')
         self.assertEqual(2, workspace.count('ownerCurrent() && fileScope === renderedScope'))

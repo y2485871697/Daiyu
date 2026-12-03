@@ -76,11 +76,16 @@ private class ChatHeaderGeometry {
         val barTop = bar.positionInWindow().y
         val barBottom = barTop + bar.size.height
         val listTop = list.positionInWindow().y
+        val barBounds = bar.boundsInWindow()
+        val listBounds = list.boundsInWindow()
         ChatGeometryTrace.record("chat_header_draw", "title_top_px" to barTop, "title_bottom_px" to barBottom,
+            "title_visible_top_px" to barBounds.top, "title_visible_bottom_px" to barBounds.bottom,
             "status_visible" to statusVisible, "status_height_px" to line?.size?.height,
             "status_top_px" to line?.positionInWindow()?.y,
-            "messages_top_px" to listTop, "messages_visible_top_px" to list.boundsInWindow().top,
-            "messages_visible_height_px" to list.boundsInWindow().height, "title_to_messages_px" to listTop - barBottom)
+            "messages_top_px" to listTop, "messages_height_px" to list.size.height,
+            "messages_visible_top_px" to listBounds.top, "messages_visible_bottom_px" to listBounds.bottom,
+            "messages_visible_height_px" to listBounds.height, "messages_top_clip_px" to listBounds.top - listTop,
+            "title_to_messages_px" to listTop - barBottom)
     }
 }
 

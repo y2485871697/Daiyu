@@ -124,6 +124,76 @@ class WorkflowNarrationCompositionTest {
         } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
     }
 
+    @Test fun closingNarrationRetainsItsPrefixAndReversalResumesTheSameOwner() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        val text = mutableStateOf("seed")
+        val expanded = mutableStateOf(true)
+        val exiting = mutableStateOf(false)
+        val mounted = mutableStateOf(true)
+        val running = mutableStateOf(true)
+        var narration: WorkflowNarration? = null
+        var advances = 0
+        var time = 1_000_000_000L
+        suspend fun frame() {
+            Snapshot.sendApplyNotifications()
+            repeat(12) { yield() }
+            time += 16_000_000L
+            if (clock.hasAwaiters) clock.sendFrame(time)
+            repeat(12) { yield() }
+        }
+        suspend fun until(ready: () -> Boolean) = withTimeout(10_000) { while (!ready()) frame() }
+        try {
+            composition.setContent {
+                if (mounted.value) {
+                    val steps = listOf(MessageContentUi.Text("n", text.value))
+                    WorkflowNarrationContent(steps, false, listOf(MarkdownTypingSource("n", text.value)),
+                        running.value, paused = false, expanded = expanded.value, stopped = false,
+                        revealResetEpoch = 0L, reasoningReady = { true }, onVisibleAdvance = { advances++ },
+                        exiting = exiting.value) { narration = it }
+                }
+            }
+            until { narration?.reveal?.settled == true }
+            text.value += "字".repeat(500)
+            until { advances > 0 }
+            assertTrue(narration!!.reveal.limit("n") in 5 until text.value.length)
+            val publication = narration!!.reveal.publication
+            expanded.value = false; exiting.value = true
+            frame()
+            val visibleAtExit = narration!!.reveal.limit("n")
+            val feedbackAtExit = advances
+            assertSame("Exit must not replace the reveal with a full-text baseline", publication, narration!!.reveal.publication)
+            assertTrue(visibleAtExit < text.value.length)
+            text.value += "终".repeat(100)
+            running.value = false
+            until { narration!!.projection?.sources == listOf(text.value) }
+            repeat(20) { frame() }
+            assertEquals("A final snapshot cannot pay the unshown suffix during exit", visibleAtExit, narration!!.reveal.limit("n"))
+            assertEquals(feedbackAtExit, advances)
+            assertFalse(narration!!.reveal.settled)
+
+            expanded.value = true; exiting.value = false
+            until { advances > feedbackAtExit }
+            assertSame(publication, narration!!.reveal.publication)
+            assertTrue(narration!!.reveal.limit("n") in visibleAtExit + 1 until text.value.length)
+            until { narration!!.reveal.settled }
+            assertEquals(text.value.length, narration!!.reveal.limit("n"))
+
+            expanded.value = false; exiting.value = true
+            frame()
+            mounted.value = false
+            repeat(3) { frame() }
+            text.value += "旧".repeat(100)
+            val silent = advances
+            expanded.value = true; exiting.value = false; mounted.value = true
+            until { narration!!.reveal.settled }
+            assertEquals("A completed close still reopens as a silent baseline", text.value.length, narration!!.reveal.limit("n"))
+            assertEquals(silent, advances)
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
+
     @Test fun terminalBeforeTheFullProjectionDoesNotSilentlyConsumeItsSuffix() = runBlocking {
         val clock = BroadcastFrameClock()
         val recomposer = Recomposer(coroutineContext + clock)

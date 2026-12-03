@@ -159,7 +159,16 @@ internal fun ReportedReasoningCard(
     val manualExpansion = currentOverride == true
     val handoffReady = stopped || !presenting || !paused && !isThinking && settled && !waitingForReveal &&
         (manualExpansion || visibility.isIdle && !visibility.currentState && !visibility.targetState)
-    SideEffect { onHandoffReady(appearance?.settled != false && handoffReady) }
+    SideEffect {
+        onHandoffReady(appearance?.settled != false && handoffReady)
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) disclosure.trace("reasoning_disclosure_state",
+            "thinking" to isThinking, "expanded" to expanded, "manual_override" to currentOverride,
+            "static" to staticExpansion, "parent_expanded" to parentExpanded, "paused" to paused,
+            "current" to visibility.currentState, "target" to visibility.targetState, "idle" to visibility.isIdle,
+            "handoff_ready" to handoffReady, "source_count" to summaries.size,
+            "source_chars" to summaries.sumOf { it.text.length },
+            "reveal_owners" to summaryDisplays.joinToString(",") { it.reveal.diagnosticOwner.toString() })
+    }
     val chevronRotation = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(ReasoningDisclosureDurationMillis, easing = FastOutSlowInEasing),

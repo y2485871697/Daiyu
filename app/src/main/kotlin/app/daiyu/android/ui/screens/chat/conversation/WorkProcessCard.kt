@@ -93,7 +93,14 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     var contentMounted by remember(ownerKey) { mutableStateOf(false) }
     val paused = work.controlActivity == ToolActivityUi.PAUSED || work.controlActivity == ToolActivityUi.PAUSING
     val disclosureHandoffReady = reasoningReady && fullyClosed && !contentMounted && !(work.running && paused)
-    androidx.compose.runtime.SideEffect { onDisclosureHandoffReady(disclosureHandoffReady); onExpandedChange(expanded) }
+    androidx.compose.runtime.SideEffect {
+        onDisclosureHandoffReady(disclosureHandoffReady); onExpandedChange(expanded)
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) disclosure.trace("workflow_disclosure_state",
+            "running" to work.running, "finished" to finished, "expanded" to expanded,
+            "fully_closed" to fullyClosed, "content_mounted" to contentMounted,
+            "handoff_ready" to disclosureHandoffReady, "reasoning_ready" to reasoningReady,
+            "text_settled" to workflowTextSettled, "paused" to paused)
+    }
     val manuallyClosed = currentOverride == false && fullyClosed
     androidx.compose.runtime.SideEffect {
         if (stopped) reasoning.forEach(sequence::complete)

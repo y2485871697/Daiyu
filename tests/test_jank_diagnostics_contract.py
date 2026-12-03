@@ -209,3 +209,30 @@ class JankDiagnosticsContract(unittest.TestCase):
                 result=subprocess.run(['awk','-v','name=daiyu-jank-10-1',rule],input=row+'\n',
                                       text=True,capture_output=True,check=True)
                 self.assertEqual(expected,bool(result.stdout.strip()))
+
+
+class DisclosureEvidenceContract(unittest.TestCase):
+    def test_reveal_and_geometry_share_bounded_metadata_without_text_payloads(self):
+        root = Path(__file__).resolve().parents[1]
+        base = root / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
+        trace = (root / 'app/src/main/kotlin/app/daiyu/android/diagnostics/ChatGeometryTrace.kt').read_text()
+        self.assertIn('.put("at_ns", now).put("time_ms", System.currentTimeMillis())', trace)
+        self.assertIn('MAX_ROWS_PER_SECOND = 240', trace)
+        self.assertIn('MAX_DETAIL_ROWS_PER_SECOND = 1500', trace)
+        typing = (base / 'MarkdownTyping.kt').read_text()
+        self.assertIn('"reply_reveal_source"', typing)
+        self.assertIn('"baseline_origin"', typing)
+        chat = (base / 'ChatMessageList.kt').read_text()
+        for event in ('reply_text_draw', 'reply_body_state', 'tail_clip_draw'):
+            self.assertIn('"' + event + '"', chat)
+        for value in ('"source_chars" to text.text.length', '"visible_chars" to current.limit(text.itemId)',
+                      '"owner" to current.diagnosticOwner', '"clip_top_px" to 0',
+                      '"clip_bottom_px" to clipBottom', '"body_visible" to bodyVisible'):
+            self.assertIn(value, chat)
+        for forbidden in ('"source_text" to', '"body_text" to', '"conversation_id" to'):
+            self.assertNotIn(forbidden, chat)
+        detail = (base / 'WorkflowExpandableContent.kt').read_text()
+        self.assertIn('motion.trace("disclosure_detail_draw"', detail)
+        self.assertIn('"fraction" to fraction.value', detail)
+        header = (base / 'ChatScreen.kt').read_text()
+        self.assertIn('"messages_top_clip_px" to listBounds.top - listTop', header)

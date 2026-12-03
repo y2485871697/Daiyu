@@ -378,6 +378,12 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         var acceptedContextSegments = 0
         var reopenAfterCompaction = false
         var pressureChecked = false
+        var automaticWaiting = false
+        fun finishAutomaticWaiting() {
+            if (!automaticWaiting) return
+            automaticWaiting = false
+            try { contextRuntime?.finishedCompaction() } catch (_: Exception) { }
+        }
         var sessionAwaitingFirstNext = false
         var requestDefinitions = emptyList<ToolDefinition>()
         fun effectiveHistory(message: Message = current): List<Message> = if (contextRuntime == null) modelHistory else modelHistory +
@@ -598,6 +604,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     contextState = state.copy(meter = meter.copy(cloudCompactionAttempted = true, pressureTokens = null))
                     persistSummary()
                 }
+                finishAutomaticWaiting()
                 selectedRuntime.beginCompaction(compactionBoundary)
                 val before = meterHistory()
                 val historyLocal = selectedRuntime.localTokens(before, (tool as? CatalogTool)?.definitions.orEmpty())
@@ -671,6 +678,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 checkpoint()
                 return false
             } finally {
+                finishAutomaticWaiting()
                 synchronized(terminalLock) { compacting = false }
                 try { (runtime ?: base).finishedCompaction() } catch (_: Exception) { }
                 compactingRuntime = null
@@ -945,6 +953,13 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             }
                             checkpoint(snapshot(usageSnapshot = nextUsage))
                             usage = nextUsage
+                            if (!automaticWaiting && contextState?.meter?.pressureTokens != null) {
+                                val configured = contextRuntime?.compressionSnapshot()
+                                if (configured?.automatic == true && configured.canCompact) {
+                                    automaticWaiting = true
+                                    try { contextRuntime?.waitingForCompaction(segmentHistory.project(current)) } catch (_: Exception) { }
+                                }
+                            }
                             try { if (!stagingTransportBatch) options.onUsage(event) } catch (_: Exception) { /* Observer failure cannot invalidate committed usage. */ }
                         }
                         is ModelEvent.ReasoningDelta -> {
@@ -1680,6 +1695,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             try { publish(current) } catch (_: Exception) { }
             return current
         } finally {
+            finishAutomaticWaiting()
             wakeToolWaiters()
             val toCancel = synchronized(terminalLock) {
                 val captured = session

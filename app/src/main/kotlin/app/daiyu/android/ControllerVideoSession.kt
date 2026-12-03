@@ -146,7 +146,7 @@ internal class ControllerVideoSession(
         // the original open's input. Use the parent-verified actual-open witness, not request data.
         val plan = frozenPlan ?: return null
         return ControllerVideoPostAuthority(this, runEpoch, epoch, provider.asModelSettings(),
-            plan.history, actual.inputs)
+            plan.history, plan.inputs)
     }
 }
 

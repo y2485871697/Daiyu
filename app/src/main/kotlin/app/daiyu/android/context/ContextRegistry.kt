@@ -92,6 +92,7 @@ class ContextRegistry(private val service: ContextService) {
                 JSONObject().put("ok", true).put("archive_id", id).put("total", page.total)
                     .put("next_offset", page.nextOffset ?: JSONObject.NULL)
                     .put("messages", JSONArray(String(ArchiveCodec.encode(page.messages), Charsets.UTF_8)))
+                    .put("video_sidecars", JSONObject(page.videoSidecars))
             }
             "context_usage" -> {
                 require(arguments.keys().asSequence().all { it in setOf("branch_id", "run_id") })

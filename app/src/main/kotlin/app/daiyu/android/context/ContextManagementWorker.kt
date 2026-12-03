@@ -120,7 +120,7 @@ internal class ContextManagementWorker(
         val originals = freezeContextMessages(read)
         val messages = if (prepared.messages === read) originals else freezeContextMessages(prepared.messages)
         val effective = prepared.copy(messages = messages,
-            estimatedTokens = app.daiyu.android.domain.context.estimateTokens(messages))
+            estimatedTokens = app.daiyu.android.domain.context.estimateTokens(messages) + prepared.videoTokens.values.sum())
         return ContextManagementSnapshot(id, ContextRevision.digest(originals), originals, effective, configuration, target)
     }
 
@@ -181,7 +181,8 @@ internal class ContextManagementWorker(
             else requireNotNull(profiles.freeze(checkNotNull(target), usage, selection?.protocol)) { "压缩模型不可用" }
         }, automatic = false, systemPrompt = systemPrompt, replayProtocol = currentProvider?.protocol,
             requestHeader = currentProvider?.let { HarnessRequestPolicy.header(it, systemPrompt) }.orEmpty(),
-            archiveToolResult = service::archiveToolResult, progress = progress)
+            archiveToolResult = service::archiveToolResult, videoInputs = service.videoInputs(parent.conversationId),
+            progress = progress)
     }
 
     override fun compress(lease: ContextManagementLease,

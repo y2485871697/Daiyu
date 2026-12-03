@@ -86,6 +86,8 @@ class SubAgentCatalogActivityTest : WiredActivityTestCase() {
             val configWindow = node("subagent-config-window")
             awaitDialogEnter(configWindow)
             awaitNodeWindowFocus(configWindow)
+            dismissIme()
+            awaitImeFrame(configWindow, false)
             val thinkingRow = ui.onNodeWithContentDescription("草稿思考深度").scrollToVisible()
             awaitDialogTouchReady(thinkingRow)
             thinkingRow.assertIsDisplayed().assertIsEnabled().performClick()

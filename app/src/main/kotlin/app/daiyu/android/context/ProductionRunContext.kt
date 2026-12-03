@@ -27,21 +27,25 @@ internal class ProductionRunContext(
     private val replayProtocol: app.daiyu.android.model.ProviderProtocol? = null,
     private val archiveToolResult: ((Message, ContextPreparationCancellation) -> String)? = null,
     private val runtimeSnapshot: (() -> RuntimeCompressionConfiguration)? = null,
+    private val videoInputs: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList(),
     private val progress: (app.daiyu.android.timeline.CompressionActivity) -> Unit = {},
 ) : RunContextRuntime {
     constructor(frozen: FrozenContextPreparation, parent: Message,
         systemPrompt: String = "", requestHeader: String = "", initialMeter: ContextMeterCheckpoint? = null,
         replayProtocol: app.daiyu.android.model.ProviderProtocol? = null,
         archiveToolResult: ((Message, ContextPreparationCancellation) -> String)? = null,
+        videoInputs: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList(),
         progress: (app.daiyu.android.timeline.CompressionActivity) -> Unit = {}) :
         this(frozen.policy, parent, frozen.runtimeModel, frozen.policy.enabled && frozen.runtimeModel != null,
             systemPrompt = systemPrompt, requestHeader = requestHeader, initialMeter = initialMeter,
-            runtimeSnapshot = frozen.runtimeSnapshot, replayProtocol = replayProtocol, archiveToolResult = archiveToolResult, progress = progress)
+            runtimeSnapshot = frozen.runtimeSnapshot, replayProtocol = replayProtocol,
+            archiveToolResult = archiveToolResult, progress = progress, videoInputs = videoInputs)
     override fun compressionSnapshot(): RunContextRuntime {
         val current = runtimeSnapshot?.invoke() ?: return this
         return ProductionRunContext(policy, parent, current.resolve, current.automatic,
             agentLabel = agentLabel, taskId = taskId, canCompact = canCompact, systemPrompt = systemPrompt,
-            requestHeader = requestHeader, initialMeter = initialMeter, replayProtocol = replayProtocol, archiveToolResult = archiveToolResult, progress = progress)
+            requestHeader = requestHeader, initialMeter = initialMeter, replayProtocol = replayProtocol,
+            archiveToolResult = archiveToolResult, progress = progress, videoInputs = videoInputs)
             .also { it.definitions = definitions.toList() }
     }
     override val windowTokens = checkNotNull(policy.contextTokens)
@@ -52,6 +56,12 @@ internal class ProductionRunContext(
             if (attempted) RuntimeDiagnostics.Code.BEGIN else RuntimeDiagnostics.Code.THROTTLED,
             size = threshold, count = input)
     }
+    private val videoTokens = DaiyuCompaction.videoTokens(videoInputs)
+    private fun summaryProjection(history: List<Message>): List<Message> = MessageHistory.expand(history).map { row ->
+        if (row.role == Message.USER_ROLE && videoTokens[row.id.value] != null)
+            row.copy(blocks = row.blocks + MessageBlock.Text("summary-video-media",
+                "[embedded video; original retained, content not interpreted]")) else row
+    }
     private var definitions = emptyList<ToolDefinition>()
     override fun headerIdentity(tools: List<ToolDefinition>): String {
         definitions = tools.toList()
@@ -60,10 +70,20 @@ internal class ProductionRunContext(
             .joinToString("") { "%02x".format(it.toInt() and 255) }
     }
     override fun fixedSurfaceTokens(history: List<Message>): Long =
-        DaiyuCompaction.request(MessageHistory.expand(history), emptyList(), systemPrompt)
+        DaiyuCompaction.request(MessageHistory.expand(history), emptyList(), systemPrompt, videoTokens = videoTokens)
     @Volatile private var cancellation: ContextPreparationCancellation? = null
     @Volatile private var lastActivity: app.daiyu.android.timeline.CompressionActivity? = null
     private var boundary: app.daiyu.android.timeline.TimelineAnchor? = null
+    override fun waitingForCompaction(boundary: Message) {
+        if (lastActivity != null) return
+        val logical = MessageHistory.expand(listOf(boundary))
+        val activity = app.daiyu.android.timeline.CompressionActivity(UUID.randomUUID().toString(),
+            parent.conversationId.value, 0, null, agentLabel = agentLabel, runId = parent.runId.value,
+            taskId = taskId, waiting = true,
+            anchor = app.daiyu.android.timeline.TimelineAnchor.at(logical, logical.lastIndex))
+        lastActivity = activity
+        progress(activity)
+    }
     override fun beginCompaction(boundary: Message) {
         val logical = MessageHistory.expand(listOf(boundary))
         this.boundary = app.daiyu.android.timeline.TimelineAnchor.at(logical, logical.lastIndex)
@@ -72,13 +92,13 @@ internal class ProductionRunContext(
         lastActivity = lastActivity?.copy(succeeded = true)
     }
     override fun finishedCompaction() {
-        lastActivity?.takeIf { it.failure == null }?.let { progress(it.copy(running = false)) }
+        lastActivity?.takeIf { it.failure == null }?.let { progress(it.copy(running = false, waiting = false)) }
         lastActivity = null
     }
     override fun cancel() { cancellation?.cancel() }
     override fun localTokens(history: List<Message>, tools: List<ToolDefinition>): Long {
         definitions = tools.toList()
-        return DaiyuCompaction.request(MessageHistory.expand(history), tools, systemPrompt)
+        return DaiyuCompaction.request(MessageHistory.expand(history), tools, systemPrompt, videoTokens = videoTokens)
     }
 
     override fun compact(history: List<Message>, billedTokens: Long?, localTokens: Long,
@@ -96,7 +116,7 @@ internal class ProductionRunContext(
     }
 
     override fun failed(reason: String) {
-        val failed = lastActivity?.copy(running = false, failure = reason, succeeded = false) ?: app.daiyu.android.timeline.CompressionActivity(UUID.randomUUID().toString(),
+        val failed = lastActivity?.copy(running = false, waiting = false, failure = reason, succeeded = false) ?: app.daiyu.android.timeline.CompressionActivity(UUID.randomUUID().toString(),
             parent.conversationId.value, 0, null, running = false, agentLabel = agentLabel,
             runId = parent.runId.value, taskId = taskId, failure = reason, anchor = boundary)
         lastActivity = failed
@@ -115,7 +135,8 @@ internal class ProductionRunContext(
     private fun compactRegion(history: List<Message>, billedTokens: Long?, localTokens: Long,
         requests: RunSummaryRequests, cancelled: () -> Boolean, overflow: Boolean): List<Message>? {
         val logical = MessageHistory.expand(history)
-        val cut = DaiyuCompaction.cut(logical, windowTokens, billedTokens, localTokens, overflow = overflow, protocol = replayProtocol)
+        val cut = DaiyuCompaction.cut(logical, windowTokens, billedTokens, localTokens, overflow = overflow,
+            protocol = replayProtocol, videoTokens = videoTokens)
         if (cut <= 0 || cancelled()) return null
         fun usage(): BoundSummaryUsagePort {
             val request = requests.create()
@@ -135,10 +156,10 @@ internal class ProductionRunContext(
                 anchor = boundary ?: app.daiyu.android.timeline.TimelineAnchor.at(logical, logical.lastIndex))
             lastActivity = activity
             progress(activity)
-            val prefixTokens = DaiyuCompaction.history(prefix, includeScreen = false)
+            val prefixTokens = DaiyuCompaction.history(prefix, includeScreen = false, videoTokens = videoTokens)
             val text = HarnessContextSummarizer(model, cancellation, definitions, systemPrompt,
                 nextModel = model.rebind?.let { rebind -> { rebind(usage()) } }, archiveToolResult = archiveToolResult).summarize(
-                CompressionInput(logical.take(cut), ContextRevision.digest(prefix),
+                CompressionInput(summaryProjection(logical.take(cut)), ContextRevision.digest(prefix),
                     checkpointTargetTokens = compactionCheckpointTarget(prefixTokens))).trim()
             if (cancelled()) return null
             require(text.isNotEmpty()) { "摘要为空；保留原文" }
@@ -147,10 +168,10 @@ internal class ProductionRunContext(
             val summary = Message(MessageId(id), parent.conversationId, RunId(id), Message.USER_ROLE,
                 listOf(MessageBlock.Text("summary", SummaryCheckpoint.frame(replay))), RunStatus.COMPLETED)
             val result = logical.take(systemCount) + summary + logical.drop(cut)
-            val candidateTokens = DaiyuCompaction.history(listOf(summary), includeScreen = false)
+            val candidateTokens = DaiyuCompaction.history(listOf(summary), includeScreen = false, videoTokens = videoTokens)
             val originalTokens = prefixTokens
             val reduced = DaiyuCompaction.reduced(logical.drop(systemCount), result.drop(systemCount),
-                logical.size - cut, windowTokens, replayProtocol)
+                logical.size - cut, windowTokens, replayProtocol, videoTokens)
             RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SUMMARY_REDUCTION,
                 if (reduced) RuntimeDiagnostics.Code.SUMMARY_REDUCED else RuntimeDiagnostics.Code.SUMMARY_NOT_REDUCED,
                 count = originalTokens, size = candidateTokens)

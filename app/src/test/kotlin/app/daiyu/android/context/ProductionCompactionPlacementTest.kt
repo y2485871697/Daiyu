@@ -8,6 +8,89 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProductionCompactionPlacementTest {
+    @Test fun waitingIsDeduplicatedAndClearedOnStopFailureAndEmptyBoundary() {
+        val parent = Message(MessageId("assistant"), ConversationId("c"), RunId("r"),
+            Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
+        for (failure in listOf(false, true)) {
+            val events = mutableListOf<CompressionActivity>()
+            val runtime = ProductionRunContext(CompressionPolicy(true, 4096, reserveTokens = 64, tokenTail = true),
+                parent, null, automatic = true, progress = { events += it })
+            runtime.waitingForCompaction(parent)
+            runtime.waitingForCompaction(parent)
+            val waiting = events.single()
+            assertTrue(waiting.running)
+            assertTrue(waiting.waiting)
+            assertFalse(waiting.succeeded)
+            if (failure) runtime.failed("summary unavailable") else runtime.cancel()
+            runtime.finishedCompaction()
+            runtime.finishedCompaction()
+            assertEquals(2, events.size)
+            val terminal = events.last()
+            assertEquals(waiting.id, terminal.id)
+            assertEquals(waiting.anchor, terminal.anchor)
+            assertFalse(terminal.running)
+            assertFalse(terminal.waiting)
+            assertFalse(terminal.succeeded)
+            assertEquals(if (failure) "summary unavailable" else null, terminal.failure)
+        }
+    }
+
+    @Test fun videoEstimateSurvivesConfigurationSnapshotWithoutChangingCloudThreshold() {
+        val owner = app.daiyu.android.media.video.MessageVideoOwner("c", "video-user")
+        val reference = app.daiyu.android.media.video.MessageVideoReference(owner,
+            "12345678-1234-1234-1234-123456789abc", "video/mp4", 987654, "ab".repeat(32), 1000, 32, 24)
+        val inputs = listOf(app.daiyu.android.model.videos.MessageVideoInput(owner, listOf(reference)))
+        val parent = Message(MessageId("assistant"), ConversationId("c"), RunId("r"),
+            Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
+        val user = parent.copy(id = MessageId(owner.messageId), role = Message.USER_ROLE, status = RunStatus.COMPLETED)
+        val runtime = ProductionRunContext(CompressionPolicy(true, 4096, reserveTokens = 64, tokenTail = true),
+            parent, null, automatic = true, videoInputs = inputs,
+            runtimeSnapshot = { RuntimeCompressionConfiguration(true) { error("estimate never resolves summary model") } })
+        val textOnly = DaiyuCompaction.request(listOf(user), emptyList(), "")
+        assertEquals(textOnly + 1200, runtime.localTokens(listOf(user), emptyList()))
+        val snapshot = runtime.compressionSnapshot()
+        assertEquals(runtime.localTokens(listOf(user), emptyList()), snapshot.localTokens(listOf(user), emptyList()))
+        assertEquals(runtime.pressureThresholdTokens, snapshot.pressureThresholdTokens)
+        assertTrue(snapshot.canCompact)
+        assertTrue(snapshot.automatic)
+    }
+
+    @Test fun videoSummaryUsesOpaqueProjectionAndLeavesOnlyTheRetainedOwnersInTheEstimate() {
+        val owner = app.daiyu.android.media.video.MessageVideoOwner("c", "u0")
+        val input = app.daiyu.android.model.videos.MessageVideoInput(owner, listOf(
+            app.daiyu.android.media.video.MessageVideoReference(owner, "12345678-1234-1234-1234-123456789abc",
+                "video/mp4", 987654, "ab".repeat(32), 1000, 32, 24)))
+        val parent = Message(MessageId("assistant"), ConversationId("c"), RunId("r"),
+            Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
+        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), role = Message.USER_ROLE,
+            status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Text("body", "original evidence ".repeat(120)))) }
+        val original = history.toList()
+        var summaries = 0
+        val reply = SummaryCheckpoint.sections.joinToString("\n") { "## $it\n- kept" }
+        val runtime = ProductionRunContext(CompressionPolicy(true, 4096, reserveTokens = 64, tokenTail = true), parent, {
+            BoundSummaryModel(SummaryModelBinding("provider", "summary"), SummaryModelTransport { inputHistory, _ ->
+                assertTrue(inputHistory.flatMap { it.blocks }.filterIsInstance<MessageBlock.Text>().any {
+                    it.text.contains("[embedded video; original retained, content not interpreted]") })
+                object : ModelSession {
+                    override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                        summaries++
+                        sink(ModelEvent.TextFinal("summary", reply))
+                    }
+                    override fun cancel() {}
+                }
+            }, 20000, 15000, { SummaryRequestDeadline(10000) }, requireCheckpointFormat = true)
+        }, automatic = true, videoInputs = listOf(input))
+        val request = RequestCheckpoint("summary", "attempt", "owner", RequestOperation.NEXT)
+        runtime.beginCompaction(parent)
+        val result = checkNotNull(runtime.compact(history, null, runtime.localTokens(history, emptyList()), request, {}, {}, { false }))
+        assertEquals(1, summaries)
+        assertEquals(original, history)
+        assertFalse(result.any { it.id.value == owner.messageId })
+        assertEquals(DaiyuCompaction.request(result, emptyList(), ""), runtime.localTokens(result, emptyList()))
+        runtime.compactionApplied()
+        runtime.finishedCompaction()
+    }
+
     @Test fun failureKeepsTheOriginalBoundaryAndPublishesOneTerminalActivity() {
         val parent = Message(MessageId("assistant"), ConversationId("c"), RunId("r"),
             Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)

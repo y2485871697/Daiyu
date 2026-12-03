@@ -53,6 +53,8 @@ class ConversationWorkspaceActivityTest : WiredActivityTestCase() {
         awaitHostWindowFocus(activity)
         setDraft("")
         dismissIme()
+        awaitImeFrame(node("chat-draft"), false)
+        awaitNodeTouchReady(node("chat-workspace-gesture-area"))
         node("chat-workspace-gesture-area").performTouchInput {
             swipe(center, center + Offset(0f, -px(80)))
         }

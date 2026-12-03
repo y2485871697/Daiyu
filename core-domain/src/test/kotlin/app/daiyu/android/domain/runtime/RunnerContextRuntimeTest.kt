@@ -146,11 +146,18 @@ class RunnerContextRuntimeTest {
 
     @Test fun realUsageCompactsWithinToolRunWithSameRequestCalibrationAndNoOutputReplay() {
         val store = Store(); var opens = 0; var tools = 0; var summaries = 0
+        val waitingBoundaries = mutableListOf<Message>()
+        var waitingFinished = 0
         val retained = user("summary", "short")
         val runtime = object : RunContextRuntime {
             override val windowTokens = 1000L
             override val pressureThresholdTokens = 800L
             override fun headerIdentity(tools: List<ToolDefinition>) = "test-header"
+            override fun waitingForCompaction(boundary: Message) {
+                assertEquals(0, tools); assertEquals(0, summaries)
+                waitingBoundaries += boundary
+            }
+            override fun finishedCompaction() { waitingFinished++ }
             override fun localTokens(history: List<Message>, tools: List<ToolDefinition>) =
                 history.sumOf { 10L + it.blocks.size * 10L }
             override fun compact(history: List<Message>, billedTokens: Long?, localTokens: Long,
@@ -190,6 +197,9 @@ class RunnerContextRuntimeTest {
         val result = runner.run(initial, listOf(user("u", "long source")))
         assertEquals(RunStatus.COMPLETED, result.status)
         assertEquals(1, tools); assertEquals(1, summaries); assertEquals(2, opens)
+        assertEquals(1, waitingBoundaries.size)
+        assertEquals(2, waitingFinished)
+        assertTrue(waitingBoundaries.single().blocks.any { it is MessageBlock.Tool })
         assertTrue(result.blocks.any { it is MessageBlock.Tool && it.result == "done" })
         val last = store.snapshots.last()
         assertEquals(retained, last.history.first())

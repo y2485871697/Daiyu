@@ -309,8 +309,9 @@ class LinuxSettingsScreenTest : WiredActivityTestCase() {
             mainThread { oldImport(); oldRefresh() }
             assertEquals(0, pickerLaunches.get())
             awaitNodeTouchReady(node("workspace-private-import"))
-            node("workspace-private-import").assertIsEnabled().performClick()
+            node("workspace-private-import").assertIsEnabled().performTouchInput { click() }
             ui.waitUntil(5_000) { pickerLaunches.get() == 1 }
+            assertEquals(1, pickerLaunches.get())
             node("linux-tab:files").assertIsDisplayed()
             assertFalse(checkNotNull(owner).state.value.revoked)
             assertEquals(0, writes.get()); assertEquals(0, fixture.opens.get())

@@ -613,7 +613,7 @@ class ChatController internal constructor(private val application:Application,
             // Publish the queued state first: the runner can reach its boundary immediately.
             postCompressionActivity(waiting)
             val accepted = running.requestCompaction(create = { capacity ->
-                postCompressionActivity(waiting.copy(running = false))
+                postCompressionActivity(waiting.copy(running = false, waiting = false))
                 val backend = contextManagementBackend(owner.conversationId)
                 val snapshot = expected ?: backend.snapshotForCompression(lease)
                 backend.runCompression(lease, snapshot, selection, original, capacity.windowTokens, capacity.sendBudgetTokens, currentProvider, systemPrompt = capacity.systemPrompt) { activity ->
@@ -621,12 +621,12 @@ class ChatController internal constructor(private val application:Application,
                     postCompressionActivity(activity)
                 }
             }, completed = { applied, reason ->
-                postCompressionActivity(waiting.copy(running = false))
+                postCompressionActivity(waiting.copy(running = false, waiting = false))
                 if (!applied) handler.post { synchronized(this) {
                     if (!closed && runner === running) { problem = reason ?: "暂无可安全压缩的内容，原始上下文保留"; notifyChanged() }
                 } }
             })
-            if (!accepted) postCompressionActivity(waiting.copy(running = false))
+            if (!accepted) postCompressionActivity(waiting.copy(running = false, waiting = false))
             return accepted
         }
         if (!idleAvailable() || hasLiveChildTasks(owner.conversationId)) return false
@@ -4373,15 +4373,7 @@ class ChatController internal constructor(private val application:Application,
                 val history = contextService.prepareActionSend(conversationId, actionRevision.prefix, frozen.policy, listOf(modelUser))
                 app.daiyu.android.context.PreparedSendContext(frozen, history,
                     app.daiyu.android.domain.context.ContextRevision.digest(actionRevision.original))
-            } else if (videoPlan == null) coordinator.prepare(frozen) else {
-                // A video run must not silently replace physical/retained history with a text summary.
-                // Keep the same policy/budget and acceptance revision, but send every physical row.
-                val modelHistory = videoPlan.modelHistory()
-                app.daiyu.android.context.PreparedSendContext(frozen,
-                    app.daiyu.android.context.PreparedContext(physicalVideoHistory.rows,
-                        app.daiyu.android.context.estimateSendContextTokens(frozen.policy, modelHistory.dropLast(1)), null),
-                    app.daiyu.android.domain.context.ContextRevision.digest(contextService.displayHistory(conversationId)))
-            }
+            } else coordinator.prepare(frozen)
         } catch (failure: Exception) {
             problem = when (failure) {
                 is java.util.concurrent.CancellationException ->
@@ -4870,19 +4862,13 @@ class ChatController internal constructor(private val application:Application,
                 },
                     runtimeStore=checkNotNull(runtimeStore), receiptBatchExecutor=tools,
                     contextRuntime = if (preparedContext.frozen.policy.contextTokens == null) null
-                        else if (videoPlan != null || auxiliaryFrozen != null)
-                            app.daiyu.android.context.ProductionRunContext(preparedContext.frozen.policy, assistant,
-                                null, automatic = false, canCompact = false,
-                                systemPrompt = assistantContext.systemPrompt,
-                                requestHeader = app.daiyu.android.context.HarnessRequestPolicy.header(requestProvider, assistantContext.systemPrompt),
-                                initialMeter = app.daiyu.android.storage.CloudContextUsageStore.meter(database.readableDatabase,
-                                    conversationId, checkNotNull(runtimeStore).contextUsageModel(conversationId)))
                         else app.daiyu.android.context.ProductionRunContext(preparedContext.frozen, assistant,
                             replayProtocol = requestProvider.protocol, systemPrompt = assistantContext.systemPrompt,
                             archiveToolResult = contextService::archiveToolResult,
                             requestHeader = app.daiyu.android.context.HarnessRequestPolicy.header(requestProvider, assistantContext.systemPrompt),
                             initialMeter = app.daiyu.android.storage.CloudContextUsageStore.meter(database.readableDatabase,
-                                conversationId, checkNotNull(runtimeStore).contextUsageModel(conversationId))) { activity ->
+                                conversationId, checkNotNull(runtimeStore).contextUsageModel(conversationId)),
+                            videoInputs = videoPlan?.inputs ?: physicalVideoHistory.inputs) { activity ->
                             synchronized(this) {
                                 val original = reconnectResources
                                 if (original != null && resources === original && !original.fenced) {

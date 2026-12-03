@@ -382,7 +382,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         fun finishAutomaticWaiting() {
             if (!automaticWaiting) return
             automaticWaiting = false
-            try { contextRuntime?.finishedCompaction() } catch (_: Exception) { }
+            try { contextRuntime?.clearCompactionWaiting() } catch (_: Exception) { }
         }
         var sessionAwaitingFirstNext = false
         var requestDefinitions = emptyList<ToolDefinition>()

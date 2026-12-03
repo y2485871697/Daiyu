@@ -84,6 +84,9 @@ internal class ProductionRunContext(
         lastActivity = activity
         progress(activity)
     }
+    override fun clearCompactionWaiting() {
+        if (lastActivity?.waiting == true) finishedCompaction()
+    }
     override fun beginCompaction(boundary: Message) {
         val logical = MessageHistory.expand(listOf(boundary))
         this.boundary = app.daiyu.android.timeline.TimelineAnchor.at(logical, logical.lastIndex)

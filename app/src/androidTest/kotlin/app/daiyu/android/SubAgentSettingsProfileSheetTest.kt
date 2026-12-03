@@ -382,7 +382,12 @@ class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
         node("subagent-field:并行上限（0 为不限）").scrollToVisible().performTextReplacement("3")
         ui.onAllNodesWithText("本配置内相同提供商/API 模型共用此上限").assertCountEquals(0)
         assertEquals(before, repository.snapshot(owner))
-        confirm().assertIsEnabled().performClick()
+        val confirmButton = confirm()
+        awaitNodeWindowFocus(confirmButton)
+        dismissIme()
+        awaitImeFrame(confirmButton, visible = false)
+        awaitNodeTouchReady(confirmButton)
+        confirmButton.assertIsEnabled().performClick()
         ui.waitUntil(5_000) { repository.snapshot(owner).profiles.size == 2 }
         node("subagent-config-window").assertDoesNotExist()
         val added = repository.snapshot(owner).profiles.single { it.name == "Added worker" }

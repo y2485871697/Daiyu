@@ -543,12 +543,21 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
             mainThread { now = 99_000_000_000L }
             ui.mainClock.advanceTimeBy(300)
             ui.onNodeWithText("5.4s").assertExists()
+            val card = ui.onNodeWithTag("reported-reasoning:lifecycle")
+            val collapsedHeight = card.getUnclippedBoundsInRoot().height
             ui.onNodeWithTag("reported-reasoning-header:lifecycle").performClick()
             ui.mainClock.advanceTimeBy(300)
             ui.onNodeWithText("live body").assertIsDisplayed()
+            val expandedHeight = card.getUnclippedBoundsInRoot().height
             ui.onNodeWithText("live body").performTouchInput { click() }
+            ui.mainClock.advanceTimeBy(80)
+            val closingHeight = card.getUnclippedBoundsInRoot().height
+            assertTrue("Completed body taps must retain an intermediate exit extent", closingHeight > collapsedHeight + 1.dp)
+            assertTrue(closingHeight < expandedHeight - 1.dp)
+            ui.onNodeWithText("live body").assertExists()
             ui.mainClock.advanceTimeBy(300)
             ui.onNodeWithText("live body").assertDoesNotExist()
+            assertTrue(kotlin.math.abs(card.getUnclippedBoundsInRoot().height.value - collapsedHeight.value) <= 1f)
         } finally {
             ui.mainClock.autoAdvance = true
         }

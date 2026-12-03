@@ -35,6 +35,7 @@ internal class MarkdownReveal(
     budgets: MarkdownRevealBudgets = MarkdownRevealBudgets(derivedStateOf { target }, frame),
     internal val publication: MarkdownPaintPublication = MarkdownPaintPublication(),
     val inkEnabled: Boolean = false,
+    val diagnosticOwner: Long = 0L,
     val onDocumentAdvance: () -> Unit = {},
 ) {
     fun displayText(id: String) = target?.parts?.firstOrNull { it.source.id == id }?.displayed.orEmpty()
@@ -272,6 +273,16 @@ internal fun rememberMarkdownReveal(
         target?.let { markdownTypingAppends(it.parts.map { part -> part.source }, sources) } == true
     }
     val finishImmediately = playback?.control?.let { it.finished && !it.stopped } == true
+    val diagnosticOwner = remember(motion) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
+    SideEffect {
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+            app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_reveal_source",
+                "owner" to diagnosticOwner, "source_count" to sources.size,
+                "source_chars" to sources.sumOf { it.text.length }, "baseline_chars" to baseline.sumOf { it.text.length },
+                "baseline_origin" to when { retainedLane != null -> "retained"; initialBaseline != null -> "provided"; else -> "snapshot" },
+                "advance_limit" to advanceLimit, "enabled" to enabled, "terminal" to targetTerminal,
+                "finish_immediately" to finishImmediately)
+    }
     val canAdvance = enabled && sourcesCompatible && !typingPaused && playback?.control?.stopped != true
     val currentCanAdvance by rememberUpdatedState(canAdvance)
     val currentPlayback by rememberUpdatedState(playback)
@@ -362,7 +373,7 @@ internal fun rememberMarkdownReveal(
     val currentTarget = rememberUpdatedState(target)
     val budgets = remember(identity, resetEpoch, frame, publication) { MarkdownRevealBudgets(currentTarget, frame, publication) }
     return remember(target, frame, exact, budgets, streamSnapshot) {
-        MarkdownReveal(target, frame, exact, budgets, budgets.publication, streamSnapshot) { currentAdvance() }
+        MarkdownReveal(target, frame, exact, budgets, budgets.publication, streamSnapshot, diagnosticOwner) { currentAdvance() }
     }
 }
 

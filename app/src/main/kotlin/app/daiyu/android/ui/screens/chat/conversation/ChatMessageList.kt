@@ -231,6 +231,7 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementM
     var followCatchup by mutableStateOf(false)
     var viewportOffset by mutableIntStateOf(0)
     var itemOrigin by mutableStateOf<Float?>(null)
+    val diagnosticOwner = app.daiyu.android.diagnostics.ChatGeometryTrace.newId()
     // Coordinates are reused in place; publish only changes to the draw clip's geometry.
     var viewportCoordinates by mutableStateOf<LayoutCoordinates?>(null, neverEqualPolicy())
     private data class Placement(val viewportSize: androidx.compose.ui.unit.IntSize,
@@ -352,6 +353,14 @@ internal fun StreamingTailContainer(
                 // A temporary follow gate must not shrink the physical safe edge during catchup.
                 val followingCatchup = state.bounded && state.followCatchup && followIntent()
                 val clipBottom = if (protect && !followingCatchup) minOf(size.height, bottom) else bottom
+                if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+                    app.daiyu.android.diagnostics.ChatGeometryTrace.record("tail_clip_draw",
+                        "owner" to state.diagnosticOwner, "bounded" to state.bounded, "protect" to protect,
+                        "viewport_top_px" to viewport?.positionInWindow()?.y,
+                        "viewport_height_px" to size.height, "clip_top_px" to 0,
+                        "clip_bottom_px" to clipBottom, "list_visible_top_px" to list?.boundsInWindow()?.top,
+                        "list_visible_bottom_px" to list?.boundsInWindow()?.bottom,
+                        "viewport_offset_px" to state.viewportOffset, "inner_scroll_px" to state.scrollOffset)
                 clipRect(bottom = clipBottom) { this@drawWithContent.drawContent() }
             }
             )
@@ -1549,7 +1558,8 @@ internal fun ChatMessageList(
                         val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
                         app.daiyu.android.diagnostics.ChatGeometryTrace.record("chat_list_draw",
                             "drawing" to !initialPositionPending, "retaining_rows" to currentRetainingRows,
-                            "list_top_px" to coords?.positionInWindow()?.y, "list_visible_top_px" to coords?.boundsInWindow()?.top,
+                            "list_top_px" to coords?.positionInWindow()?.y, "list_height_px" to coords?.size?.height,
+                            "list_visible_top_px" to coords?.boundsInWindow()?.top, "list_visible_bottom_px" to coords?.boundsInWindow()?.bottom,
                             "viewport_start_px" to layout.viewportStartOffset, "top_padding_px" to layout.beforeContentPadding,
                             "first_index" to first?.index, "first_offset_px" to first?.offset, "first_size_px" to first?.size,
                             "last_visible_index" to layout.visibleItemsInfo.lastOrNull()?.index,
@@ -1856,6 +1866,16 @@ internal fun AssistantTurn(
         live = turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty(), paceTerminal = true,
         initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true, streamSnapshot = true)
     SideEffect { if (canReleaseWithoutWorkflow && ordered.body.isNotEmpty()) answerReleased = true }
+    SideEffect {
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+            app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_body_state",
+                "owner" to reveal.diagnosticOwner, "body_visible" to bodyVisible,
+                "answer_released" to answerReleased, "reasoning_ready" to reasoningReady,
+                "work_running" to ordered.work?.running, "request_complete" to requestComplete,
+                "generation_complete" to generationComplete, "content_ready" to contentReady,
+                "body_chars" to bodySources.sumOf { it.text.length },
+                "pending_chars" to ordered.pending.filterIsInstance<MessageContentUi.Text>().sumOf { it.text.length })
+    }
     val hasDisplayBody = projection?.sources?.any { it.isNotBlank() } == true
     SideEffect { onContentReady(contentReady) }
     SideEffect { onContentDisplayed(hasDisplayBody || contentReady) }
@@ -2028,10 +2048,19 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
         val index = currentSources.value.indexOfFirst { it.id == text.itemId }
         val accepted = currentProjection.value
         val displayed = accepted?.sources?.getOrNull(index)?.takeIf { text.text.startsWith(it) } ?: text.text
-        val drawReceipt = if (!reportNarrationDraw) modifier else modifier.drawWithContent {
+        val drawReceipt = if (!reportNarrationDraw && !app.daiyu.android.diagnostics.ChatGeometryTrace.active) modifier else modifier.drawWithContent {
             drawContent()
             val current = currentReveal.value
-            if (!current.wasDrawn(text.itemId, text.text, text.markdownWindow) &&
+            if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
+                val ink = current.publication.inks[text.itemId]
+                app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_text_draw",
+                    "owner" to current.diagnosticOwner, "part" to index, "lane" to if (streamAnswer) "body" else "workflow",
+                    "source_chars" to text.text.length, "parsed_chars" to displayed.length,
+                    "visible_chars" to current.limit(text.itemId), "ink_cursor_chars" to ink?.position,
+                    "ink_baseline_chars" to ink?.baselineEnd, "has_painted_glyph" to ink?.hasPaintedGlyph,
+                    "source_drawn" to current.wasDrawn(text.itemId, text.text, text.markdownWindow))
+            }
+            if (reportNarrationDraw && !current.wasDrawn(text.itemId, text.text, text.markdownWindow) &&
                 current.ready(text.itemId, text.text, text.markdownWindow)) current.drawn(text.itemId)
         }
         if (text.itemId in plainNarration) {
@@ -2069,6 +2098,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
     val visualAdmission = remember(ownerKey, visualScope) { visualScope?.owner(ownerKey, steps, work.running || observedLive) }
     val nodeMotions = remember(ownerKey, visualScope) { visualScope?.motions(ownerKey, steps, work.running) ?: WorkflowNodeMotions(steps) }
     val textPhase = textSources to (work.running && !requestComplete)
+    val playback = LocalReplyPlayback.current
     val entriesSettled = visualAdmission?.settled(steps) != false
     var settledPhase by remember(ownerKey) { mutableStateOf<Pair<List<MarkdownTypingSource>, Boolean>?>(null) }
     var disclosureExpanded by remember(ownerKey) { mutableStateOf((work.running || observedLive) && !stopped) }
@@ -2078,7 +2108,12 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
         allowLiveTiming = live, generationComplete = generationComplete, stopped = stopped,
         revealResetEpoch = revealResetEpoch, onVisibleAdvance = onVisibleAdvance, handoff = handoff,
         answerPending = answerPending, workflowTextSettled = workflowTextSettled,
-        onDisclosureHandoffReady = { if (it) onAnswerReleased() },
+        onDisclosureHandoffReady = { ready ->
+            if (ready) {
+                visualAdmission?.let { playback?.control?.skipLane(it) }
+                onAnswerReleased()
+            }
+        },
         onExpandedChange = { expanded ->
             disclosureExpanded = expanded
             if (!expanded) {
@@ -2090,7 +2125,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
                 running = work.running && !requestComplete, paused = work.controlActivity == ToolActivityUi.PAUSED || work.controlActivity == ToolActivityUi.PAUSING,
                 expanded = expanded, stopped = stopped, revealResetEpoch = revealResetEpoch,
                 reasoningReady = { stopped || handoff.ready(it) }, onVisibleAdvance = onVisibleAdvance,
-                admission = visualAdmission) { narration ->
+                admission = visualAdmission, exiting = !expanded) { narration ->
                 val narrationSettled = narration.reveal.settled && narration.reveal.bodyInkComplete()
                 SideEffect { if (narrationSettled) settledPhase = textPhase }
                 val textBody = rememberAssistantTextBody(plainNarration, textSources, narration.projection, narration.reveal, generationComplete, reportNarrationDraw = true)

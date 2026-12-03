@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -124,7 +125,13 @@ internal fun WorkflowAnimatedDetail(
         motion.animatedExtent = extent
         onDispose { if (motion.animatedExtent === extent) motion.animatedExtent = null }
     }
-    Column(modifier.fillMaxWidth().clipToBounds().layout { measurable, constraints ->
+    Column(modifier.fillMaxWidth().clipToBounds().drawWithContent {
+        drawContent()
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) motion.trace("disclosure_detail_draw",
+            "height_px" to size.height, "fraction" to fraction.value, "alpha" to alpha.value,
+            "current" to visibility.currentState, "target" to visibility.targetState, "idle" to visibility.isIdle,
+            "closing_limit_px" to motion.closingDetailHeight)
+    }.layout { measurable, constraints ->
         val detail = measurable.measure(constraints.copy(minHeight = 0))
         val height = extent.measure(detail.height, constraints.minHeight)
         layout(detail.width, height) {

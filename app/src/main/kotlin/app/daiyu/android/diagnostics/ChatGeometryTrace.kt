@@ -38,12 +38,15 @@ internal object ChatGeometryTrace {
     private fun publish(event: String, deduplicate: Boolean, values: Array<out Pair<String, Any?>>) {
         var target = sink
         val listeners = observers.iterator()
-        if (target != null && event == "disclosure_draw") {
-            // A stationary tall card must not evict the gesture that reproduced a jump.
+        if (target != null && (event == "disclosure_draw" || event == "tail_clip_draw" ||
+                event == "reply_text_draw" || event == "reply_reveal_source" || event == "reply_body_state" ||
+                event == "reasoning_disclosure_state" || event == "workflow_disclosure_state")) {
+            // Stationary owners must not evict the gesture that reproduced a jump.
             val owner = values.firstOrNull { it.first == "owner" }?.second
             if (owner != null) {
+                val key = Triple(event, owner, values.firstOrNull { it.first == "part" }?.second)
                 val geometry = values.filterNot { it.first == "traversal" || it.first == "gesture" }
-                if (lastProductionDraw.put(owner, geometry) == geometry) target = null
+                if (lastProductionDraw.put(key, geometry) == geometry) target = null
             }
         }
         if (target == null && !listeners.hasNext()) return
@@ -65,7 +68,8 @@ internal object ChatGeometryTrace {
         }
         try {
             val row = JSONObject().put("kind", "chat_geometry").put("event", event)
-                .put("seq", seq).put("at_ns", now).put("rate_dropped_total", droppedTotal.get())
+                .put("seq", seq).put("at_ns", now).put("time_ms", System.currentTimeMillis())
+                .put("clock", "monotonic").put("rate_dropped_total", droppedTotal.get())
             values.forEach { (name, value) ->
                 row.put(name, when {
                     value == null -> JSONObject.NULL

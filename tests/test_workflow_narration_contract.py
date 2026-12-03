@@ -19,6 +19,24 @@ class WorkflowNarrationContract(unittest.TestCase):
         self.assertIn('ordered.pending.isEmpty() && contentReady', chat)
         self.assertIn('live = turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()', chat)
 
+    def test_exit_keeps_the_same_owner_until_unmount_and_retires_only_the_closed_lane(self):
+        narration = (BASE / 'WorkflowNarration.kt').read_text()
+        chat = (BASE / 'ChatMessageList.kt').read_text()
+        self.assertIn('val displayExpanded = expanded || exiting', narration)
+        self.assertIn('val reveal = key(displayExpanded, stopped)', narration)
+        self.assertIn('val displayPaused = paused || exiting || playback?.paused == true', narration)
+        self.assertIn('val baselineOnly = !displayExpanded || stopped', narration)
+        self.assertIn('admission = visualAdmission, exiting = !expanded', chat)
+        handoff = chat.split('onDisclosureHandoffReady = { ready ->', 1)[1].split('onExpandedChange', 1)[0]
+        self.assertIn('if (ready)', handoff)
+        self.assertLess(handoff.index('skipLane(it)'), handoff.index('onAnswerReleased()'))
+        tests = (ROOT / 'app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/WorkflowNarrationCompositionTest.kt').read_text()
+        for assertion in ('closingNarrationRetainsItsPrefixAndReversalResumesTheSameOwner',
+                          'assertSame("Exit must not replace the reveal with a full-text baseline"',
+                          'A final snapshot cannot pay the unshown suffix during exit',
+                          'A completed close still reopens as a silent baseline'):
+            self.assertIn(assertion, tests)
+
     def test_real_source_identity_and_all_trailing_text_items_are_retained(self):
         mapper = (BASE / 'ChatTurnMapper.kt').read_text()
         self.assertIn('WorkSegmentUi(narration = block.text, narrationId = block.itemId)', mapper)
@@ -35,7 +53,7 @@ class WorkflowNarrationContract(unittest.TestCase):
         self.assertIn('onVisibleAdvance = onVisibleAdvance', narration)
         self.assertIn('allowBaselinePrefix = false, blockedSources = blocked', narration)
         self.assertIn('terminal = !running && projection?.sources == texts', narration)
-        self.assertIn('val reveal = key(expanded, stopped)', narration)
+        self.assertIn('val reveal = key(displayExpanded, stopped)', narration)
         self.assertIn('!reasoningReady(item.reported)', narration)
         self.assertIn('currentReveal.value.visibility(text.itemId)', chat)
         self.assertIn('boundaries.end(visibility.value)', chat)
@@ -57,9 +75,9 @@ class WorkflowNarrationContract(unittest.TestCase):
         self.assertIn('entryVisible = narration.entryVisible', chat)
         self.assertIn('precedingReady && entryVisible(block.workflowKey(index))', content)
         self.assertIn('val playback = LocalReplyPlayback.current', narration)
-        self.assertIn('val displayPaused = paused || playback?.paused == true', narration)
+        self.assertIn('val displayPaused = paused || exiting || playback?.paused == true', narration)
         self.assertIn('rememberMarkdownReveal(sources, projection, streaming = running && !displayPaused,', narration)
-        self.assertIn('if (!paused && playback?.paused != true) admission?.admit(if (waitFor < 0) keys else keys.take(waitFor + 1))', narration)
+        self.assertIn('if (!displayPaused) admission?.admit(if (waitFor < 0) keys else keys.take(waitFor + 1))', narration)
         self.assertIn('!this@WorkflowVisualAdmission.contains(item.workflowKey(index))', narration)
         self.assertIn('val entriesSettled = visualAdmission?.settled(steps) != false', chat)
         self.assertIn('(initialBaseline ?: sources).toList()', typing)
@@ -74,7 +92,7 @@ class WorkflowNarrationContract(unittest.TestCase):
         narration = (BASE / 'WorkflowNarration.kt').read_text()
         self.assertIn('SideEffect {', narration)
         self.assertIn('steps.mapIndexed { index, item -> item.workflowKey(index) }', narration)
-        self.assertIn('if (!paused && playback?.paused != true) admission?.admit(if (waitFor < 0) keys else keys.take(waitFor + 1))', narration)
+        self.assertIn('if (!displayPaused) admission?.admit(if (waitFor < 0) keys else keys.take(waitFor + 1))', narration)
         self.assertNotIn('withFrameNanos', narration)
         self.assertIn('!reveal.wasDrawn(it.itemId, it.text, it.markdownWindow)', narration)
         chat = (BASE / 'ChatMessageList.kt').read_text()

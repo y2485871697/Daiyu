@@ -100,8 +100,16 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
         composer = self.read(CHAT / 'ChatComposer.kt')
         change = composer.split('onValueChange = { value ->', 1)[1].split('enabled = state.enabled', 1)[0]
         guard = change.index('lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)')
-        for edit in ('actions.onTextChange(next)', 'actions.onSelectionChange(', 'editingValue = TextFieldValue('):
-            self.assertLess(guard, change.index(edit))
+        accepted = change.index('val accepted = editReferenceDraft(next,')
+        self.assertLess(guard, accepted)
+        self.assertLess(accepted, change.index('if (accepted) {'))
+        self.assertLess(change.index('if (accepted) {'), change.index('editingValue = TextFieldValue('))
+        self.assertNotIn('actions.onTextChange(', change)
+        self.assertNotIn('actions.onSelectionChange(', change)
+        fallback = composer.split('fun editReferenceDraft(', 1)[1].split('var showContextTokens', 1)[0]
+        self.assertLess(fallback.index('if (!pageActive) return false'), fallback.index('val edit ='))
+        self.assertLess(fallback.index('return edit(references.source, next, start, end)'), fallback.index('actions.onTextChange(next)'))
+        self.assertIn('actions.onSelectionChange(start, end)', fallback)
         self.assertNotIn('value.selection.collapsed', change)
 
     def test_programmatic_show_does_not_repeat_or_use_two_channels(self):

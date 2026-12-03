@@ -137,7 +137,7 @@ internal fun WorkflowNarrationContent(
             steps.indexOfFirst { it is MessageContentUi.Text && it.text.isNotBlank() &&
                 !reveal.wasDrawn(it.itemId, it.text, it.markdownWindow) }
         SideEffect {
-            if (!displayPaused) admission?.admit(if (waitFor < 0) keys else keys.take(waitFor + 1))
+            if (!paused && !exiting && playback?.paused != true) admission?.admit(if (waitFor < 0) keys else keys.take(waitFor + 1))
         }
         if (waitFor >= 0 && waitFor < steps.lastIndex) {
             val text = steps[waitFor] as MessageContentUi.Text

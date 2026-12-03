@@ -72,7 +72,7 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         self.assertNotIn('workflowToolAppearance', content)
         self.assertIn('val timelineIndices = visibleIndices.filter', content)
         narration = (CHAT / 'WorkflowNarration.kt').read_text()
-        self.assertIn('if (!displayPaused) admission?.admit(if (waitFor < 0) keys else keys.take(waitFor + 1))', narration)
+        self.assertIn('if (!paused && !exiting && playback?.paused != true) admission?.admit(if (waitFor < 0) keys else keys.take(waitFor + 1))', narration)
         self.assertNotIn('entry.precedingText.all { currentReveal.ready(it.id, it.text, it.window) }', narration)
         regression = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/WorkflowNodeMotionTest.kt').read_text()
         for name in ('testNewPendingToolAndFastCompletionShareActualArrival',

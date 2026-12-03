@@ -159,7 +159,7 @@ class RunnerContextRuntimeTest {
                 waitingBoundaries += boundary
             }
             override fun clearCompactionWaiting() {
-                assertEquals(1, tools); assertEquals(0, summaries)
+                assertEquals(1, tools); assertEquals(1, summaries)
                 waitingCleared++
             }
             override fun finishedCompaction() {

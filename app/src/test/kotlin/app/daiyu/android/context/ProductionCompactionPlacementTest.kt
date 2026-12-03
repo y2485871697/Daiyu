@@ -36,6 +36,73 @@ class ProductionCompactionPlacementTest {
         }
     }
 
+    @Test fun automaticWaitingHandsOffTheSameActivityAcrossTheConfigurationSnapshot() {
+        val parent = Message(MessageId("assistant"), ConversationId("c"), RunId("r"),
+            Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
+        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), role = Message.USER_ROLE,
+            status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Text("body", "original evidence ".repeat(120)))) }
+        val events = mutableListOf<CompressionActivity>()
+        val reply = SummaryCheckpoint.sections.joinToString("\n") { "## $it\n- preserved" }
+        val model = BoundSummaryModel(SummaryModelBinding("provider", "summary"), SummaryModelTransport { _, _ -> object : ModelSession {
+            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) { sink(ModelEvent.TextFinal("summary", reply)) }
+            override fun cancel() {}
+        } }, 20000, 15000, { SummaryRequestDeadline(10000) }, requireCheckpointFormat = true)
+        val runtime = ProductionRunContext(CompressionPolicy(true, 4096, reserveTokens = 64, tokenTail = true),
+            parent, null, automatic = true, progress = { events += it },
+            runtimeSnapshot = { RuntimeCompressionConfiguration(true) { model } })
+        runtime.waitingForCompaction(parent)
+        val waiting = events.single()
+        val selected = runtime.compressionSnapshot()
+        selected.beginCompaction(parent)
+        val request = RequestCheckpoint("summary", "attempt", "owner", RequestOperation.NEXT)
+        val result = checkNotNull(selected.compact(history, null, selected.localTokens(history, emptyList()),
+            request, {}, {}, { false }))
+        assertTrue(result.isNotEmpty())
+        assertEquals(2, events.size)
+        val running = events.last()
+        assertEquals(waiting.id, running.id)
+        assertTrue(running.running)
+        assertFalse(running.waiting)
+        runtime.clearCompactionWaiting()
+        assertEquals("Clearing the auto-wait must not remove a handed-off running activity", 2, events.size)
+        selected.compactionApplied()
+        selected.finishedCompaction()
+        assertEquals(waiting.id, events.last().id)
+        assertFalse(events.last().running)
+        assertTrue(events.last().succeeded)
+    }
+
+    @Test fun manualWaitingUsesTheAdmittedIdentityThroughTheSameCompactionPath() {
+        val parent = Message(MessageId("assistant"), ConversationId("c"), RunId("r"),
+            Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
+        val history = (0..7).map { index -> parent.copy(id = MessageId("u$index"), role = Message.USER_ROLE,
+            status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Text("body", "original evidence ".repeat(120)))) }
+        val waiting = CompressionActivity("manual-admitted", "c", 0, null, runId = "r", waiting = true)
+        val events = mutableListOf(waiting)
+        val reply = SummaryCheckpoint.sections.joinToString("\n") { "## $it\n- preserved" }
+        val model = BoundSummaryModel(SummaryModelBinding("provider", "summary"), SummaryModelTransport { _, _ -> object : ModelSession {
+            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) { sink(ModelEvent.TextFinal("summary", reply)) }
+            override fun cancel() {}
+        } }, 20000, 15000, { SummaryRequestDeadline(10000) }, requireCheckpointFormat = true)
+        val runtime = ProductionRunContext(CompressionPolicy(true, 4096, reserveTokens = 64, tokenTail = true),
+            parent, { model }, automatic = false, progress = { events += it }, activityState = CompressionActivityState(waiting))
+        runtime.beginCompaction(parent)
+        val request = RequestCheckpoint("summary", "attempt", "owner", RequestOperation.NEXT)
+        val result = checkNotNull(runtime.compact(history, null, runtime.localTokens(history, emptyList()),
+            request, {}, {}, { false }))
+        assertEquals(2, events.size)
+        assertEquals(waiting.id, events.last().id)
+        assertTrue(events.last().running)
+        assertFalse(events.last().waiting)
+        assertTrue(result.any { it.id.value == "summary-${waiting.id}" })
+        runtime.compactionApplied()
+        runtime.finishedCompaction()
+        assertEquals(3, events.size)
+        assertEquals(waiting.id, events.last().id)
+        assertFalse(events.last().running)
+        assertTrue(events.last().succeeded)
+    }
+
     @Test fun videoEstimateSurvivesConfigurationSnapshotWithoutChangingCloudThreshold() {
         val owner = app.daiyu.android.media.video.MessageVideoOwner("c", "video-user")
         val reference = app.daiyu.android.media.video.MessageVideoReference(owner,

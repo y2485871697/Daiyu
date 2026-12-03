@@ -11,6 +11,11 @@ class CompressionSendGateContractTest(unittest.TestCase):
         self.assertIn("if (conversationId == null) return false", gate)
         self.assertIn("it.running && !it.waiting && it.taskId == null && it.conversationId == conversationId.value", gate)
         self.assertIn("it.initial.conversationId == conversationId && it.runner.isCompacting()", gate)
+        submit = source.split("private fun submitContextCompression(", 1)[1].split("internal fun invalidateContextManagement", 1)[0]
+        self.assertLess(submit.index("canAcceptCompactionRequest()"), submit.index("postCompressionActivity(waiting)"))
+        self.assertEqual(2, submit.count("override val compressionActivityId = submitted.id"))
+        worker = (APP / "context/ContextManagementWorker.kt").read_text()
+        self.assertIn("activityState = CompressionActivityState(lease.compressionActivityId?.let", worker)
     def test_composer_stays_editable_but_no_send_alternative_is_enabled(self):
         models = (UI / "ChatScreenModels.kt").read_text()
         self.assertIn("textActionEnabled(): Boolean = enabled && !mainContextCompressing", models)
@@ -46,4 +51,5 @@ class CompressionSendGateContractTest(unittest.TestCase):
         compact = source.split("fun compactAtBoundary(", 1)[1].split("fun contextSize(", 1)[0]
         self.assertLess(compact.index("compacting = true"), compact.index("manual?.create?.invoke"))
         self.assertLess(compact.index("compacting = false"), compact.index("finishedCompaction()"))
+        self.assertNotIn("finishAutomaticWaiting()\n                selectedRuntime.beginCompaction", compact)
 if __name__ == "__main__": unittest.main()

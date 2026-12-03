@@ -62,6 +62,7 @@ internal interface ContextManagementLease {
     val cancellation: ContextPreparationCancellation
     fun checkCurrent()
     fun finish()
+    val compressionActivityId: String? get() = null
     fun compressionStarted() = Unit
 }
 
@@ -182,7 +183,10 @@ internal class ContextManagementWorker(
         }, automatic = false, systemPrompt = systemPrompt, replayProtocol = currentProvider?.protocol,
             requestHeader = currentProvider?.let { HarnessRequestPolicy.header(it, systemPrompt) }.orEmpty(),
             archiveToolResult = service::archiveToolResult, videoInputs = service.videoInputs(parent.conversationId),
-            progress = progress)
+            progress = progress, activityState = CompressionActivityState(lease.compressionActivityId?.let { id ->
+                app.daiyu.android.timeline.CompressionActivity(id, parent.conversationId.value, 0, null,
+                    runId = parent.runId.value, waiting = true)
+            }))
     }
 
     override fun compress(lease: ContextManagementLease,
@@ -218,7 +222,8 @@ internal class ContextManagementWorker(
             require(settings() == saved) { "压缩设置已改变；请刷新后重新确认" }
             val archive = service.compress(expected.conversationId, policy, summarizer,
                 pendingMessages = emptyList(), cancelled = { lease.cancellation.isCancelled },
-                onStarted = lease::compressionStarted, retainTail = false, replayProtocol = replayProtocol())
+                onStarted = lease::compressionStarted, retainTail = false, replayProtocol = replayProtocol(),
+                activityId = lease.compressionActivityId)
             // No post-publication history check or second request. Usage close remains in finally;
             // a close failure is an accounting error, never permission to repeat paid work.
             success = true

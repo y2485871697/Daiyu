@@ -220,7 +220,12 @@ class ContextRegistryScopeTest : InstrumentationTestCase() {
         db.writableDatabase.execSQL("UPDATE context_archives SET blob_hash=?,revision=? WHERE id=?",
             arrayOf(hash, ContextRevision.digest(mixed), a.archive))
         assertEquals(a.owner, service.archiveOwner(a.archive))
-        assertEquals(mixed, service.archivePage(a.archive).messages) // Integrity checks alone pass.
+        assertEquals(mixed, ArchiveCodec.decode(PrivateBlobs(context).read(hash)))
+        assertEquals(ContextRevision.digest(mixed), ArchiveCodec.decode(PrivateBlobs(context).read(hash)).let(ContextRevision::digest))
+        for (offset in listOf(0, 2, 4, mixed.size, 100, Int.MAX_VALUE)) {
+            try { service.archivePage(a.archive, offset, 2); fail("Mixed ownership must reject even unscoped reads") }
+            catch (_: IllegalArgumentException) { }
+        }
         assertTrue(mixed.take(2).all { it.conversationId == a.owner })
         val model = registry.forModel(ContextRegistryScope(a.owner))
         // Even granting both owners must not permit a mixed-owner archive under one metadata owner.

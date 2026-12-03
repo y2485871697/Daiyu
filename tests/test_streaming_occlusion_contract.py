@@ -168,9 +168,9 @@ class StreamingOcclusionContract(unittest.TestCase):
         source = CHAT.read_text()
         geometry = source.split("fun whollyAboveViewport(", 1)[1].split("fun fits(", 1)[0]
         for token in ("!positioned || height <= 0", "viewportGeometry ?: return false",
-                      "current.list?.takeIf { it.isAttached }", "current.viewport?.takeIf { it.isAttached }",
-                      "coordinates?.takeIf { it.isAttached }",
-                      "list.localPositionOf(leaf, Offset.Zero).y + height <= maxOf(0f, viewportTop)"):
+                      "current.list?.takeIf { it.isAttached }", "current.viewport?.isAttached != true",
+                      "coordinates?.takeIf { it.isAttached }", "list.boundsInWindow().top - list.positionInWindow().y",
+                      "list.localPositionOf(leaf, Offset.Zero).y + height <= visibleTop"):
             self.assertIn(token, geometry)
         self.assertIn("viewportGeometry = placed.takeIf { attached }", source)
         self.assertIn("geometry = if (protect) placed else null", source)

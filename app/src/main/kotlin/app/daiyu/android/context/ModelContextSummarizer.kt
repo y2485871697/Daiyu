@@ -65,7 +65,7 @@ data class BoundSummaryModel(
     val transport: SummaryModelTransport,
     val contextWindowTokens: Long,
     val inputBudgetTokens: Long,
-    /** Invoked once at summarize entry, never reset by open/next. */
+    /** Fresh for each chunk/merge request; never reset by open/next or its negotiation retries. */
     val startDeadline: () -> SummaryRequestDeadline,
     internal val displayIdentity: app.daiyu.android.timeline.SummaryModelIdentity? = null,
     internal val requireCheckpointFormat: Boolean = false,
@@ -110,7 +110,11 @@ class ModelContextSummarizer(
 
     internal fun summarizePrepared(input: CompressionInput, deadline: SummaryRequestDeadline,
         sourceEvidence: DaiyuCheckpointEvidence.Snapshot?): String {
-        fun checkLive() { cancellation.check(); deadline.check() }
+        val requests = DaiyuSummaryRequest(bound, cancellation, deadline, nextModel)
+        fun checkLive() {
+            cancellation.check()
+            if (requests.attempts == 0) deadline.check()
+        }
         require(input.originals.isNotEmpty()) { "摘要原文为空" }
         val originals = RuntimeDiagnostics.measure(Stage.SUMMARY_PREPARE) { freezeContextMessages(input.originals) }
         val conversation = originals.first().conversationId
@@ -129,26 +133,30 @@ class ModelContextSummarizer(
         fun fits(evidence: String, task: String): Boolean =
             price(prompt(evidence, task)) + 16 <= budget
         val task = "保留所给历史前缀的真实进度；未压缩的后续尾部优先。"
-        val requests = DaiyuSummaryRequest(bound, cancellation, deadline, nextModel)
-        fun request(evidence: String, taskText: String): String {
+        fun request(evidence: String, taskText: String, deadline: SummaryRequestDeadline): String {
             checkLive()
+            deadline.check()
             val body = prompt(evidence, taskText)
             val inputTokens = price(body) + 16
             require(inputTokens <= budget) { "摘要模型输入预算不足；保留原文" }
+            deadline.check()
             val id = UUID.randomUUID().toString()
             val rows = listOf(Message(MessageId("summary-input-$id"), conversation, RunId("summary-request-$id"),
                 Message.USER_ROLE, listOf(MessageBlock.Text("evidence", body)), RunStatus.COMPLETED))
-            return requests.complete(rows, inputTokens)
+            return requests.complete(deadline, rows, inputTokens)
         }
         fun checkpoint(evidence: String, taskText: String): String {
-            val candidate = request(evidence, taskText)
+            val candidateDeadline = requests.startRequest()
+            val candidate = request(evidence, taskText, candidateDeadline)
             if (!bound.requireCheckpointFormat) return candidate
             SummaryCheckpoint.validate(candidate)?.let { return it }
             RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.FORMAT_REPAIR, count = requests.attempts.toLong())
+            val repairDeadline = requests.startRequest()
             val repairTask = "只修复下列完整候选摘要的八节格式，不添加事实、不继续任务；保留所有有效事实。"
             require(fits(candidate, repairTask)) { "摘要格式修复输入超限；保留原文" }
+            repairDeadline.check()
             return RuntimeDiagnostics.measure(Stage.SUMMARY_REPAIR) {
-                requireNotNull(SummaryCheckpoint.validate(request(candidate, repairTask))) { "摘要八节格式不完整；保留原文" }
+                requireNotNull(SummaryCheckpoint.validate(request(candidate, repairTask, repairDeadline))) { "摘要八节格式不完整；保留原文" }
             }
         }
         fun groups(units: List<String>, taskText: String): List<String> {

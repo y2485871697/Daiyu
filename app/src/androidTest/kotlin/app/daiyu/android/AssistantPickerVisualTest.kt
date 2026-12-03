@@ -213,9 +213,12 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
         for (dark in listOf(false, true)) for (scale in listOf(1f, .8f)) {
             show(scale, dark)
             ui.onNodeWithTag("assistant-item-visual-a").performTouchInput { longClick() }
-            ui.onNodeWithContentDescription("关闭").assertDoesNotExist()
-            ui.onNodeWithContentDescription("返回").assertHasClickAction()
+            awaitUniqueTag("assistant-action-edit")
             val (copy, edit, delete) = actionGeometry()
+            ui.onNodeWithContentDescription("关闭").assertDoesNotExist()
+            ui.waitUntil(5_000) { ui.onAllNodesWithContentDescription("返回").fetchSemanticsNodes().size == 1 }
+            ui.onNodeWithContentDescription("返回").assertHasClickAction()
+            ui.onNodeWithText(text(R.string.assistant_back_to_list)).assertHasClickAction()
             for (row in listOf(copy, edit, delete)) assertEquals(48f, dp(row.height), .6f)
             assertEquals(6f, dp(edit.top - copy.bottom), .6f)
             assertEquals(6f, dp(delete.top - edit.bottom), .6f)
@@ -233,6 +236,17 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
             assertNull(selected)
             awaitDialogTouchReady(returnedCard)
             returnedCard.performTouchInput { longClick() }
+            awaitUniqueTag("assistant-action-edit")
+            awaitDialogTouchReady(ui.onNodeWithTag("assistant-action-edit"))
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            awaitDialogEnter(returnedCard)
+            assertNull(selected)
+            assertNull(edited)
+            assertNull(deleted)
+            assertFalse(dismissed)
+            awaitDialogTouchReady(returnedCard)
+            returnedCard.performTouchInput { longClick() }
+            awaitUniqueTag("assistant-action-edit")
             actionGeometry()
             ui.onNodeWithTag("assistant-action-edit").performClick()
             awaitVisualIdle()
@@ -245,9 +259,11 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
         show()
         fun openDelete() {
             ui.onNodeWithTag("assistant-item-visual-a").performTouchInput { longClick() }
-            awaitDialogEnter(ui.onNodeWithTag("assistant-action-delete"))
+            awaitUniqueTag("assistant-action-delete")
+            awaitDialogTouchReady(ui.onNodeWithTag("assistant-action-delete"))
             ui.onNodeWithTag("assistant-action-delete").performClick()
-            awaitNodeTouchReady(ui.onNodeWithText(text(R.string.assistant_delete_title)))
+            awaitUniqueTag("delete-confirm-dialog")
+            awaitDialogTouchReady(ui.onNodeWithText(text(R.string.assistant_delete_title)))
         }
         openDelete()
         ui.onNodeWithText(text(R.string.assistant_delete_body, "Visual A")).assertDoesNotExist()

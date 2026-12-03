@@ -16,18 +16,27 @@ internal interface DaiyuSummaryOutputPolicy {
         cancellation: ContextPreparationCancellation, outputLimit: Int, inputTokens: Long): ModelSession
 }
 
-/** Every attempt gets its own admitted usage identity. Only explicit provider decisions can retry. */
+/** Each chunk/merge request gets its own deadline; negotiation within it never resets that deadline.
+ * Every transport attempt retains its independent admitted usage identity. */
 internal class DaiyuSummaryRequest(
     private val bound: BoundSummaryModel,
     private val cancellation: ContextPreparationCancellation,
-    private val deadline: SummaryRequestDeadline,
+    private val initialDeadline: SummaryRequestDeadline,
     private val nextModel: (() -> BoundSummaryModel)?,
 ) {
     var attempts = 0
         private set
+    private var requests = 0
+
+    fun startRequest(): SummaryRequestDeadline =
+        if (requests++ == 0) initialDeadline else bound.startDeadline()
 
     fun complete(history: List<Message>, inputTokens: Long, tools: List<ToolDefinition> = emptyList(),
-        systemPrompt: String? = null, initialReasoning: Int = 0): String {
+        systemPrompt: String? = null, initialReasoning: Int = 0): String =
+        complete(startRequest(), history, inputTokens, tools, systemPrompt, initialReasoning)
+
+    fun complete(deadline: SummaryRequestDeadline, history: List<Message>, inputTokens: Long,
+        tools: List<ToolDefinition> = emptyList(), systemPrompt: String? = null, initialReasoning: Int = 0): String {
         var reasoning = initialReasoning
         val lastReasoning = if (bound.outputPolicy == null && systemPrompt != null)
             minOf(1, bound.reasoningLevels.lastIndex) else bound.reasoningLevels.lastIndex

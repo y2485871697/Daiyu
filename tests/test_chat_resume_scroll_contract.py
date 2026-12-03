@@ -19,7 +19,7 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('scrollResumed = false', pause)
         self.assertIn('resumeFollowPending = true', pause)
         self.assertIn('wasDragged = false', pause)
-        for forbidden in ('consumedScrollSerial =', 'followBottom = true', 'scrollToItem'):
+        for forbidden in ('consumedScrollSerial =', 'followBottom = true', 'scrollToItem', 'control?.finish()'):
             self.assertNotIn(forbidden, pause)
         self.assertIn('lifecycle.addObserver(observer)', self.chat)
         self.assertIn('onDispose { lifecycle.removeObserver(observer) }', self.chat)

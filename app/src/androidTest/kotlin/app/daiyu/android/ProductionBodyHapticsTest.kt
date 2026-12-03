@@ -71,6 +71,40 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
         } finally { session.release.countDown() }
     }
 
+    fun testReplyCompletedInBackgroundResumesPaintTicksWithoutReopeningTheModel() {
+        val session = fixture.session("后台完成后仍应继续逐字输出。".repeat(80), holdSeconds = 120)
+        try {
+            setDraft("后台返回触感连续性")
+            val send = node("chat-send")
+            awaitNodeWindowFocus(send)
+            send.performClick()
+            ui.waitUntil(10_000) { session.entered.count == 0L }
+            val emit = checkNotNull(session.sink.get())
+            emit(ModelEvent.TextDelta("body", "前台先显示一些文字。".repeat(20)))
+            ui.waitUntil(10_000) { times.size >= 2 }
+            val original = activity
+            mainThread { assertTrue(original.moveTaskToBack(true)) }
+            ui.waitUntil(5_000) { original.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED }
+            session.release.countDown()
+            ui.waitUntil(10_000) { fixture.controller.active == null }
+            val beforeResume = times.size
+            mainThread {
+                instrumentation.targetContext.startActivity(android.content.Intent(instrumentation.targetContext, MainActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            }
+            ui.waitUntil(5_000) { original.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED }
+            ui.waitUntil(10_000) { times.size >= beforeResume + 2 }
+            assertEquals("Resuming reveal must not open another request", 1, fixture.opens.get())
+            ui.waitUntil(20_000) { ui.onAllNodesWithTag("chat-send").fetchSemanticsNodes().size == 1 }
+            val settled = times.size
+            node("chat-messages").performTouchInput { swipeDown() }
+            node("chat-messages").performTouchInput { swipeUp() }
+            ui.waitForIdle()
+            assertEquals("Settled history remains silent", settled, times.size)
+        } finally { session.release.countDown() }
+    }
+
     fun testActualSendPaintsBodyAndDeliversGenerationTicksToMotorPort() {
         val session = fixture.session("结束", holdSeconds = 120)
         try {

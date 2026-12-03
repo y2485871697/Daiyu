@@ -9,6 +9,26 @@ class RunnerCompactionPlacementTest {
         Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
     private val user = initial.copy(id = MessageId("user"), role = Message.USER_ROLE, status = RunStatus.COMPLETED,
         blocks = listOf(MessageBlock.Text("user", "original evidence")))
+    @Test fun stoppedRunnerRejectsManualCompressionBeforeAnyWaitingCanBePublished() {
+        var opened = 0
+        val runtime = object : RunContextRuntime {
+            override val windowTokens = 1000L
+            override fun localTokens(history: List<Message>, tools: List<ToolDefinition>) = 0L
+            override fun compact(history: List<Message>, billedTokens: Long?, localTokens: Long,
+                request: RequestCheckpoint, observe: (ModelEvent.Usage) -> Unit,
+                admit: () -> Unit, cancelled: () -> Boolean): List<Message>? = error("stopped runner must not compress")
+        }
+        val runner = ChatRunner(ModelPort { opened++; error("stopped runner must not reopen the model") },
+            object : ConversationStore { override fun save(message: Message) {} }, BatteryTool { error("no tools") },
+            RunnerOptions(contextRuntime = runtime)) {}
+        runner.stop()
+        assertFalse(runner.canAcceptCompactionRequest())
+        var completed = false
+        assertFalse(runner.requestCompaction { _, _ -> completed = true })
+        assertFalse(completed)
+        assertEquals(0, opened)
+    }
+
     @Test fun boundaryIsCapturedAfterToolResultsAndActivityEndsOnlyAfterAcceptedCheckpoint() {
         val checkpoints = mutableListOf<RunCheckpoint>()
         var opens = 0; var nexts = 0; var tools = 0; var finished = false

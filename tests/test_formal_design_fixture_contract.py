@@ -87,7 +87,9 @@ class FormalDesignFixtureContractTests(unittest.TestCase):
     def test_direct_edits_keep_real_clicks_exact_persistence_and_owner_isolation(self):
         source = (TESTS / 'SubAgentSettingsProfileSheetTest.kt').read_text()
         body = method(source, 'testSettingsAddAndDirectEditsPersistOnlyTheSelectedPresetInDarkTheme')
-        for token in ('openGroup(dark = true)', 'confirm().assertIsEnabled().performClick()',
+        for token in ('openGroup(dark = true)', 'awaitNodeWindowFocus(confirmButton)',
+                      'dismissIme()', 'awaitImeFrame(confirmButton, visible = false)',
+                      'awaitNodeTouchReady(confirmButton)', 'confirmButton.assertIsEnabled().performClick()',
                       'assertEquals(3, added.parallelLimit)',
                       'ui.onNodeWithContentDescription("设置Existing worker任务分工").scrollToVisible().performClick()',
                       'ui.onNodeWithContentDescription("Existing worker模型").scrollToVisible().performClick()',

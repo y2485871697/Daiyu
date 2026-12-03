@@ -46,6 +46,7 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
     val context = LocalContext.current
     val files = suppliedFiles ?: remember(context) { PrivateWorkspaceFiles(context.applicationContext) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val latestOwnerCurrent by rememberUpdatedState(ownerCurrent)
     val scope = rememberCoroutineScope()
     val visit = remember(files, lifecycle) { AtomicBoolean(true) }
     val epoch = remember(files, lifecycle) { AtomicLong() }
@@ -67,8 +68,8 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
             delay(100)
         }
     }
-    fun current() = visit.get() && parentVisit.get() && ownerCurrent() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-    fun permitted(at: Long) = visit.get() && parentVisit.get() && ownerCurrent() && epoch.get() == at
+    fun current() = visit.get() && parentVisit.get() && latestOwnerCurrent() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    fun permitted(at: Long) = visit.get() && parentVisit.get() && latestOwnerCurrent() && epoch.get() == at
     fun load(directory: PrivateWorkspaceFiles.Entry? = listing?.directory, parent: Boolean = false, clearNotice: Boolean = true) {
         if (!current() || busy || pending != null || creating != null || sharedBusy()) return
         actions = null

@@ -36,6 +36,7 @@ internal class ControllerVisionAuthorization(
                 arrayOf(conversation.value)).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
             val physical = ids.map { database.storedMessage(db, conversation, it) }
             MessageHistory.validate(physical)
+            val compacted = candidate == null && matchesCompactedRunHistory(db, assistant, raw)
             raw.forEach { row ->
                 require(row.conversationId == conversation)
                 val saved = physical.singleOrNull { it.id == row.id }
@@ -49,7 +50,7 @@ internal class ControllerVisionAuthorization(
                 // The model may receive the deterministic terminal-UNKNOWN view, never an
                 // arbitrary rewritten owner. Compare against authoritative physical data first.
                 val historicalProjection = saved != null && row == ModelHistory.project(listOf(saved)).single()
-                check(row == saved || historicalProjection || summary || projection || candidate != null && saved == null && row == candidate) {
+                check(compacted || row == saved || historicalProjection || summary || projection || candidate != null && saved == null && row == candidate) {
                     "auxiliary_raw_row_not_authorized"
                 }
             }

@@ -14,21 +14,29 @@ internal object DaiyuCompaction {
     private fun plain(value: String) = text(if (value.contains("data:image", ignoreCase = true))
         inlineImage.replace(value, "[image]") else value)
 
-    fun history(history: List<Message>, includeScreen: Boolean = true): Long = weights(history, includeScreen).sum()
+    fun videoTokens(inputs: List<app.daiyu.android.model.videos.MessageVideoInput>): Map<String, Long> =
+        inputs.groupBy { it.owner.messageId }.mapValues { (_, owners) -> owners.sumOf { input ->
+            input.references.sumOf { maxOf(1200L, it.bytes / 1024L) }
+        } }
 
-    fun request(history: List<Message>, tools: List<ToolDefinition>, system: String, includeScreen: Boolean = true): Long {
+    fun history(history: List<Message>, includeScreen: Boolean = true,
+        videoTokens: Map<String, Long> = emptyMap()): Long = weights(history, includeScreen, videoTokens).sum()
+
+    fun request(history: List<Message>, tools: List<ToolDefinition>, system: String, includeScreen: Boolean = true,
+        videoTokens: Map<String, Long> = emptyMap()): Long {
         val leading = history.takeWhile { it.role == "system" }
         val systemText = listOf(system, leading.flatMap { it.blocks }.filterIsInstance<MessageBlock.Text>()
             .joinToString("") { it.text }).filter(String::isNotEmpty).joinToString("\n\n")
         val definitions = JSONArray()
         tools.forEach { tool -> definitions.put(JSONObject().put("type", "function").put("function",
             JSONObject().put("name", tool.name).put("description", tool.description).put("parameters", JSONObject(tool.parameters)))) }
-        return history(history.drop(leading.size), includeScreen) +
+        return history(history.drop(leading.size), includeScreen, videoTokens) +
             (if (systemText.isEmpty()) 0 else DaiyuContextEstimate.MESSAGE_OVERHEAD + plain(systemText)) +
             (if (definitions.length() == 0) 0 else text(definitions.toString()))
     }
 
-    private fun weights(history: List<Message>, includeScreen: Boolean): List<Long> {
+    private fun weights(history: List<Message>, includeScreen: Boolean,
+        videoTokens: Map<String, Long> = emptyMap()): List<Long> {
         val latestScreen = if (includeScreen) history.asReversed().firstNotNullOfOrNull { row ->
             row.blocks.lastOrNull { it is MessageBlock.Tool && it.invocation.name == "screen" && it.result != null }
         } else null
@@ -69,12 +77,14 @@ internal object DaiyuCompaction {
                 } else 0L
             }
             DaiyuContextEstimate.MESSAGE_OVERHEAD + plain(content.toString()) + results + images + reasoning +
+                (videoTokens[row.id.value] ?: 0L) +
                 (if (calls.length() == 0) 0 else text(calls.toString()))
         }
     }
 
     fun cut(history: List<Message>, window: Long?, billed: Long? = null, local: Long? = null,
-        overflow: Boolean = false, idle: Boolean = false, protocol: ProviderProtocol? = null): Int {
+        overflow: Boolean = false, idle: Boolean = false, protocol: ProviderProtocol? = null,
+        videoTokens: Map<String, Long> = emptyMap()): Int {
         val system = history.takeWhile { it.role == "system" }.size
         if (history.size <= system || window == null || window <= 0) return 0
         val available = TokenTailCompression.availableCuts(history)
@@ -88,7 +98,7 @@ internal object DaiyuCompaction {
         val protectedStart = opaqueTailCut(history, available, protocol)
         if (protectedStart != null) return protectedStart.takeIf { it in cuts } ?: 0
         if (idle) return cuts.last()
-        val weights = weights(history, includeScreen = true)
+        val weights = weights(history, includeScreen = true, videoTokens = videoTokens)
         fun boundary(budget: Long): Int {
             var total = 0L
             var start = history.lastIndex
@@ -132,13 +142,14 @@ internal object DaiyuCompaction {
             .coerceAtLeast(0))
 
     fun reduced(before: List<Message>, after: List<Message>, tailSize: Int,
-        window: Long, protocol: ProviderProtocol?): Boolean {
+        window: Long, protocol: ProviderProtocol?, videoTokens: Map<String, Long> = emptyMap()): Boolean {
         if (tailSize !in 0..minOf(before.size, after.size) || before.takeLast(tailSize) != after.takeLast(tailSize)) return false
         val replayedBefore = before.count { replayedOpaqueItems(it, protocol) > 0 }
         val replayedAfter = after.count { replayedOpaqueItems(it, protocol) > 0 }
         if (replayedAfter > replayedBefore) return false
-        if (history(after, includeScreen = false) < history(before, includeScreen = false)) return true
+        if (history(after, includeScreen = false, videoTokens = videoTokens) <
+            history(before, includeScreen = false, videoTokens = videoTokens)) return true
         return replayedAfter < replayedBefore &&
-            history(after.dropLast(tailSize), includeScreen = false) <= summaryProgressBudget(window)
+            history(after.dropLast(tailSize), includeScreen = false, videoTokens = videoTokens) <= summaryProgressBudget(window)
     }
 }

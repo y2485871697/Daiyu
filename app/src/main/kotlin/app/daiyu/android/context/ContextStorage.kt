@@ -166,15 +166,19 @@ object ArchiveCodec {
         }) } }
     }
 
-    data class Document(val messages: List<Message>, val logicalPrefixCount: Int? = null)
+    data class Document(val messages: List<Message>, val logicalPrefixCount: Int? = null,
+        val videoSidecars: Map<String, String> = emptyMap())
 
     /** Physical evidence stays intact; only the envelope records an intra-owner logical cut. */
-    fun encodeDocument(messages: List<Message>, logicalPrefixCount: Int): ByteArray {
+    fun encodeDocument(messages: List<Message>, logicalPrefixCount: Int,
+        videoSidecars: Map<String, String> = emptyMap()): ByteArray {
         val expanded = MessageHistory.expand(messages)
         require(logicalPrefixCount in 1..expanded.size)
-        val root = JSONObject().put("format", "daiyu-context-archive").put("version", 2)
+        validateVideoSidecars(messages, videoSidecars)
+        val root = JSONObject().put("format", "daiyu-context-archive").put("version", if (videoSidecars.isEmpty()) 2 else 3)
             .put("logical_prefix_count", logicalPrefixCount)
             .put("messages", checkpointArray(messages))
+        if (videoSidecars.isNotEmpty()) root.put("video_sidecars", JSONObject(videoSidecars))
         return app.daiyu.android.storage.CheckpointJsonWriter().writeJsonUtf8(root, MAX_ARCHIVE_BYTES.toInt()).also {
                 require(it.size.toLong() <= MAX_ARCHIVE_BYTES) { "归档超过大小上限" }
             }
@@ -190,12 +194,29 @@ object ArchiveCodec {
         require(parser.nextClean() == '\u0000') { "归档须为完整JSON" }
         if (parsed is JSONArray) return Document(decodeArray(parsed))
         require(parsed is JSONObject) { "归档格式无效" }
-        parsed.requireFields(setOf("format", "version", "logical_prefix_count", "messages"))
-        require(parsed.get("format") == "daiyu-context-archive" && parsed.configurationLong("version") == 2L)
+        val version = parsed.configurationLong("version")
+        require(version == 2L || version == 3L)
+        parsed.requireFields(setOf("format", "version", "logical_prefix_count", "messages") +
+            if (version == 3L) setOf("video_sidecars") else emptySet())
+        require(parsed.get("format") == "daiyu-context-archive")
         val messages = decodeArray(parsed.getJSONArray("messages"))
         val cut = parsed.configurationInt("logical_prefix_count")
         require(cut in 1..MessageHistory.expand(messages).size) { "归档逻辑截点无效" }
-        return Document(messages, cut)
+        val videos = if (version == 3L) parsed.getJSONObject("video_sidecars").let { value ->
+            value.keys().asSequence().associateWith { key -> value.get(key).also { require(it is String) } as String }
+        } else emptyMap()
+        validateVideoSidecars(messages, videos)
+        return Document(messages, cut, videos)
+    }
+
+    private fun validateVideoSidecars(messages: List<Message>, videos: Map<String, String>) {
+        videos.forEach { (id, encoded) ->
+            val row = messages.single { it.id.value == id }
+            val inputs = app.daiyu.android.storage.MessageVideoInputCodec.decode(row, encoded)
+            require(inputs.isNotEmpty() && app.daiyu.android.storage.MessageVideoInputCodec.encode(row, inputs) == encoded) {
+                "归档视频元数据不一致"
+            }
+        }
     }
 
     private fun decodeArray(array: JSONArray): List<Message> {

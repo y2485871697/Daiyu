@@ -3,7 +3,6 @@ package app.daiyu.android
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.domain.*
-import app.daiyu.android.media.video.MessageVideoOwner
 import app.daiyu.android.media.video.VideoAssetStore
 import app.daiyu.android.model.ProviderSnapshot
 import app.daiyu.android.model.ResponsesModel
@@ -12,6 +11,7 @@ import app.daiyu.android.model.reconnect.FrozenResponsesBackground
 import app.daiyu.android.model.reconnect.guardModelSession
 import app.daiyu.android.model.videos.*
 import app.daiyu.android.storage.ConversationDatabase
+import app.daiyu.android.media.video.MessageVideoOwner
 import app.daiyu.android.storage.MessageVideoInputCodec
 import app.daiyu.android.storage.SQLiteMessageVideoStore
 import java.util.Collections
@@ -224,13 +224,21 @@ internal class ControllerMessageVideos(
             val active = snapshot.rows.singleOrNull { it.id == activeAssistant && it.role == Message.ASSISTANT_ROLE }
             val expected = if (active != null && active.blocks.isEmpty() && active.protocolItems.isEmpty() && active.historySegments.isEmpty())
                 snapshot.rows.filterNot { it.id == activeAssistant } else snapshot.rows
-            check(normalized(source) == normalized(expected)) { "video_model_requires_full_physical_history" }
-            val rows = physicalVideoHistoryCopy(ModelHistory.project(expected).map { row ->
+            val full = normalized(source) == normalized(expected)
+            val authorized = full || DatabaseTransactions { database.readableDatabase }.run { db ->
+                val parent = snapshot.rows.single { it.id == activeAssistant }
+                matchesCompactedRunHistory(db, parent, source)
+            }
+            check(authorized) { "video_model_requires_full_physical_history" }
+            val rows = if (full) physicalVideoHistoryCopy(ModelHistory.project(expected).map { row ->
                 if (row.id == activeAssistant && row.role == Message.ASSISTANT_ROLE)
                     row.copy(status = RunStatus.COMPLETED, error = null) else row
-            })
-            validateVideoHistory(rows, snapshot.inputs)
-            val plan = freeze(rows, snapshot.inputs, provider, capability, null, runtimeCancelled)
+            }) else retainedVideoModelRows(source)
+            val retainedUsers = MessageHistory.expand(rows).filter { it.role == Message.USER_ROLE }
+                .map { MessageVideoOwner(it.conversationId.value, it.id.value) }.toSet()
+            val inputs = snapshot.inputs.filter { it.owner in retainedUsers }
+            validateVideoHistory(rows, inputs)
+            val plan = freeze(rows, inputs, provider, capability, null, runtimeCancelled)
             // An explicit image overload must not discard or silently accept an unrelated plan.
             if (supplied != null) {
                 require(supplied is FrozenMessageImagePlan) { "video_unknown_image_plan" }

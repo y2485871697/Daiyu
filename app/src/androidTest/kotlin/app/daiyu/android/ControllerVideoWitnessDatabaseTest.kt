@@ -324,6 +324,63 @@ class ControllerVideoWitnessDatabaseTest : InstrumentationTestCase() {
         assertWitness(target, turn.user, turn.inputs)
     }
 
+    fun testCompactedHistoryRequiresExactLiveCheckpointAndTrustedSummaryWithoutWriting() {
+        val f = fresh()
+        val conversation = f.db.create(f.db.selectedAssistantId()).id
+        val turn = pair(conversation, video = true)
+        f.db.send(turn.user, turn.assistant, videoInputs = turn.inputs)
+        val summaryId = "summary-fixture"
+        val summary = turn.user.copy(id = MessageId(summaryId), runId = RunId(summaryId),
+            blocks = listOf(MessageBlock.Text("summary", app.daiyu.android.context.SummaryCheckpoint.frame("retained evidence"))))
+        val history = listOf(summary, turn.user)
+        val checkpoint = RunCheckpoint(turn.assistant, history, ExecutionPhase.BOUNDARY,
+            owner = "compaction-fixture", revision = 1,
+            context = app.daiyu.android.domain.runtime.RunContextCheckpoint(compactions = 1))
+        val sql = f.db.writableDatabase
+        fun persist(value: RunCheckpoint) {
+            sql.delete("runtime_checkpoints", "message_id=?", arrayOf(turn.assistant.id.value))
+            sql.insertOrThrow("runtime_checkpoints", null, ContentValues().apply {
+                put("message_id", value.message.id.value); put("conversation_id", conversation.value)
+                put("run_id", value.message.runId.value); put("owner", value.owner)
+                put("revision", value.revision); put("phase", value.phase.name)
+                put("process_owner", "compaction-fixture")
+                put("payload", app.daiyu.android.storage.RunCheckpointCodec.encode(value))
+            })
+        }
+        fun matches(parent: Message, raw: List<Message>) = DatabaseTransactions { sql }.run {
+            matchesCompactedRunHistory(it, parent, raw)
+        }
+        assertFalse(matches(turn.assistant, history))
+        persist(checkpoint)
+        val before = snapshot(sql)
+        assertTrue(matches(turn.assistant, history))
+        assertTrue(matches(turn.assistant, history + turn.assistant.copy(status = RunStatus.COMPLETED)))
+        assertFalse(matches(turn.assistant, history.reversed()))
+        assertFalse(matches(turn.assistant, history.dropLast(1)))
+        assertFalse(matches(turn.assistant, listOf(summary.copy(blocks = listOf(MessageBlock.Text("summary",
+            app.daiyu.android.context.SummaryCheckpoint.frame("forged evidence")))), turn.user)))
+        assertFalse(matches(turn.assistant.copy(runId = RunId("different-run")), history))
+        assertEquals(before, snapshot(sql))
+        val invalidSummaries = listOf(
+            summary.copy(runId = RunId("unrelated")),
+            summary.copy(status = RunStatus.STOPPED),
+            summary.copy(error = "failure"),
+            summary.copy(role = Message.ASSISTANT_ROLE),
+            summary.copy(blocks = listOf(MessageBlock.Text("summary", "unframed"))),
+            summary.copy(blocks = listOf(MessageBlock.Text("other-item", (summary.blocks.single() as MessageBlock.Text).text))))
+        invalidSummaries.forEach { invalid ->
+            val raw = listOf(invalid, turn.user)
+            persist(checkpoint.copy(history = raw))
+            assertFalse(matches(turn.assistant, raw))
+        }
+        persist(checkpoint.copy(message = turn.assistant.copy(status = RunStatus.COMPLETED), phase = ExecutionPhase.TERMINAL))
+        assertFalse(matches(turn.assistant, history))
+        persist(checkpoint)
+        // Fault injection: a stale RUNNING checkpoint cannot authorize a terminal physical row.
+        sql.execSQL("UPDATE messages SET status='COMPLETED' WHERE id=?", arrayOf(turn.assistant.id.value))
+        assertFalse(matches(turn.assistant, history))
+    }
+
     fun testMigrationTriggerFailureRollsBackEarlierWitnessesSchemaVersionAndDrafts() {
         for (version in listOf(11, 12)) {
             val f = fresh()

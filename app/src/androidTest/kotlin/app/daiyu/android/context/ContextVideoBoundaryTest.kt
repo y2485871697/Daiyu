@@ -156,7 +156,7 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
         val prepared = service.prepareSend(owner)
         assertNull(prepared.archiveId)
         assertEquals(original, prepared.messages)
-        assertEquals(estimateTokens(original), prepared.estimatedTokens)
+        assertEquals(estimateTokens(original) + prepared.videoTokens.values.sum(), prepared.estimatedTokens)
         assertEquals(original, service.displayHistory(owner))
     }
 
@@ -167,31 +167,36 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
         assertEquals(archive, prepared.archiveId)
         assertEquals(original.drop(count), prepared.messages.drop(1))
         assertEquals(1 + original.size - count, prepared.messages.size)
-        assertEquals(estimateTokens(prepared.messages), prepared.estimatedTokens)
+        assertEquals(estimateTokens(prepared.messages) + prepared.videoTokens.values.sum(), prepared.estimatedTokens)
         assertEquals(original, service.displayHistory(owner))
     }
 
-    fun testFirstTurnVideoNeverCallsManualOrAutomaticSummarizer() {
+    fun testVideoHistoryCanBeSummarizedWithoutReadingMediaAndArchiveKeepsSidecar() {
         val owner = db.create("default").id
         val original = turn(owner, "first", video = true) +
             turn(owner, "second") + turn(owner, "third") + turn(owner, "fourth")
         assertSidecar(original.first())
-        val before = databaseState()
         var calls = 0
-        val summarizer = ContextSummarizer { calls++; "must not summarize video history" }
-        assertNull(service.compress(owner, CompressionPolicy(keepTurns = 1), summarizer))
-        val policy = triggeringPolicy(original)
-        assertTrue(policy.shouldCompress(estimateTokens(original)))
-        val prepared = service.prepareSend(owner, policy, summarizer)
-        assertNull(prepared.archiveId)
-        assertEquals(original, prepared.messages)
-        assertEquals(0, calls)
-        assertTrue(archiveRows(owner).isEmpty())
-        assertEquals(before, databaseState())
-        reopen()
-        assertRaw(owner, original)
+        val archive = service.compress(owner, CompressionPolicy(keepTurns = 1), ContextSummarizer { input ->
+            calls++
+            assertTrue(input.originals.flatMap { it.blocks }.filterIsInstance<MessageBlock.Text>()
+                .any { it.text.contains("embedded video; original retained, content not interpreted") })
+            "video attachment retained; visual content not interpreted"
+        })
+        assertNotNull(archive)
+        assertEquals(1, calls)
+        val count = archiveRows(owner).single().let { it[1].toInt() }
+        assertTrue(original.take(count).any { it.id == original.first().id })
+        assertArchived(owner, original, count, checkNotNull(archive))
+        val page = service.archivePage(checkNotNull(archive))
+        assertEquals(1, page.videoSidecars.size)
+        assertEquals(original.first().id.value, page.videoSidecars.keys.single())
+        assertTrue(page.videoSidecars.values.single().contains("12345678-1234-1234-1234-123456789abc"))
         assertSidecar(original.first())
-        assertEquals(before, databaseState())
+        reopen()
+        assertArchived(owner, original, count, checkNotNull(archive))
+        assertEquals(page.videoSidecars, service.archivePage(checkNotNull(archive)).videoSidecars)
+        assertSidecar(original.first())
     }
 
     fun testTextPrefixBeforeVideoArchivesOnlyCompleteRuns() {
@@ -202,16 +207,21 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
         var calls = 0
         val archive = service.compress(owner, CompressionPolicy(keepTurns = 1), ContextSummarizer { input ->
             calls++
-            assertEquals(prefix, input.originals)
-            assertEquals(ContextRevision.digest(prefix), input.revision)
-            assertTrue(input.originals.none { it.runId == video.first().runId })
-            "text-only factual summary"
+            assertTrue(input.originals.any { it.runId == video.first().runId })
+            assertTrue(input.originals.flatMap { it.blocks }.filterIsInstance<MessageBlock.Text>()
+                .any { it.text.contains("embedded video; original retained, content not interpreted") })
+            assertEquals(ContextRevision.digest(original.take(8)), input.revision)
+            "video remains opaque evidence"
         })!!
         assertEquals(1, calls)
-        assertArchived(owner, original, prefix.size, archive)
+        val count = archiveRows(owner).single().let { it[1].toInt() }
+        assertTrue(original.take(count).any { it.id == video.first().id })
+        assertArchived(owner, original, count, archive)
+        assertTrue(service.archivePage(archive).videoSidecars.isNotEmpty())
         assertSidecar(video.first())
         reopen()
-        assertArchived(owner, original, prefix.size, archive)
+        assertArchived(owner, original, count, archive)
+        assertTrue(service.archivePage(archive).videoSidecars.isNotEmpty())
         assertSidecar(video.first())
     }
 
@@ -241,14 +251,18 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
         var calls = 0
         val archive = service.compress(owner, CompressionPolicy(keepTurns = 1), ContextSummarizer { input ->
             calls++
-            assertEquals(MessageHistory.expand(prefix), input.originals)
-            assertEquals(ContextRevision.digest(prefix), input.revision)
-            "only earlier complete run"
+            assertTrue(input.originals.flatMap { it.blocks }.filterIsInstance<MessageBlock.Text>()
+                .any { it.text.contains("embedded video; original retained, content not interpreted") })
+            "closed video history summarized as opaque evidence"
         })!!
         assertEquals(1, calls)
-        assertArchived(owner, original, prefix.size, archive)
+        val count = archiveRows(owner).single().let { it[1].toInt() }
+        assertTrue(count >= prefix.size)
+        assertArchived(owner, original, count, archive)
+        assertTrue(service.archivePage(archive).videoSidecars.isNotEmpty())
         reopen()
-        assertArchived(owner, original, prefix.size, archive)
+        assertArchived(owner, original, count, archive)
+        assertTrue(service.archivePage(archive).videoSidecars.isNotEmpty())
         assertSidecar(videoRow, supplement.id)
     }
 

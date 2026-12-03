@@ -80,6 +80,7 @@ interface RunContextRuntime {
         requests: RunSummaryRequests, cancelled: () -> Boolean): List<Message>? =
         compactRequests(history, billedTokens, localTokens, requests, cancelled)
     fun automaticCompactionDecision(input: Long, threshold: Long, attempted: Boolean) {}
+    fun waitingForCompaction(boundary: Message) {}
     fun beginCompaction(boundary: Message) {}
     fun compactionApplied() {}
     fun finishedCompaction() {}

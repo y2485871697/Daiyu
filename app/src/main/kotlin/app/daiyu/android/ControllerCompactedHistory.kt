@@ -55,7 +55,8 @@ internal fun retainedVideoModelRows(source: List<Message>): List<Message> {
             require(segments.all { it.conversationId == row.conversationId && it.runId == row.runId &&
                 (it.role == Message.USER_ROLE || it.role == Message.ASSISTANT_ROLE && it.id == row.id) })
             result += logical[last].copy(historySegments = segments.map {
-                MessageHistorySegment(it.id, it.role, it.blocks, it.protocolItems, it.reportedReasoning, it.createdAt)
+                MessageHistorySegment(it.id, it.role, it.blocks, it.protocolItems,
+                    createdAt = it.createdAt, reportedReasoning = it.reportedReasoning)
             })
             index = last + 1
         }

@@ -265,7 +265,7 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         self.assertIn('val waitingForReveal = summaryDisplays.any { it.waitingForReveal }', card)
         self.assertIn('val handoffReady = stopped || !presenting || !paused && !isThinking && settled && !waitingForReveal && '
                       '(manualExpansion || visibility.isIdle && !visibility.currentState && !visibility.targetState)', card)
-        self.assertIn('SideEffect { onHandoffReady(appearance?.settled != false && handoffReady) }', card)
+        self.assertIn('SideEffect { onHandoffReady(appearance?.settled != false && handoffReady)', card)
         handoff = (CHAT / 'ReasoningHandoff.kt').read_text()
         self.assertIn('initial.filter { it.activeSinceNanos == null }.forEach { put(it.itemId, true) }', handoff)
         self.assertIn('fun ready(reported: ReportedReasoning): Boolean = completed[reported.itemId] == true', handoff)

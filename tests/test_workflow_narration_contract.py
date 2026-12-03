@@ -15,7 +15,11 @@ class WorkflowNarrationContract(unittest.TestCase):
         self.assertIn('if (work?.running == true) AssistantWorkflowContent(work, steps, emptyList(), narration, pending = body, leading = leadingContent)', workflow)
         self.assertIn('(ordered.leading + ordered.body).filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }', chat)
         self.assertIn('steps.filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }', chat)
-        self.assertNotIn('ordered.pending.filterIsInstance', chat)
+        body_sources = chat.split('val bodySources = remember(ordered.leading, ordered.body)', 1)[1].split('val sources =', 1)[0]
+        self.assertNotIn('ordered.pending', body_sources)
+        self.assertIn('if (ordered.body.isNotEmpty() && bodyVisible)', chat)
+        diagnostic = chat.split('"reply_body_state"', 1)[1].split('val hasDisplayBody', 1)[0]
+        self.assertIn('"pending_chars" to ordered.pending.filterIsInstance<MessageContentUi.Text>().sumOf { it.text.length }', diagnostic)
         self.assertIn('ordered.pending.isEmpty() && contentReady', chat)
         self.assertIn('live = turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()', chat)
 

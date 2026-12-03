@@ -335,7 +335,9 @@ class ControllerVideoWitnessDatabaseTest : InstrumentationTestCase() {
         val history = listOf(summary, turn.user)
         val checkpoint = RunCheckpoint(turn.assistant, history, ExecutionPhase.BOUNDARY,
             owner = "compaction-fixture", revision = 1,
-            context = app.daiyu.android.domain.runtime.RunContextCheckpoint(compactions = 1))
+            context = app.daiyu.android.domain.runtime.RunContextCheckpoint(compactions = 1, summaries = listOf(
+                app.daiyu.android.domain.runtime.RequestCheckpoint("summary-request", "summary-attempt",
+                    "compaction-fixture", app.daiyu.android.domain.runtime.RequestOperation.NEXT))))
         val sql = f.db.writableDatabase
         fun persist(value: RunCheckpoint) {
             sql.delete("runtime_checkpoints", "message_id=?", arrayOf(turn.assistant.id.value))

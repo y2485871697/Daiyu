@@ -274,11 +274,8 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                     val selection = TextRange(projected.toVisible(rawOffset(value.selection.start)),
                                         projected.toVisible(rawOffset(value.selection.end)))
                                     val composition = rawComposition?.let { TextRange(projected.toVisible(it.start), projected.toVisible(it.end)) }
-                                    val accepted = if (!state.dictationPreview && references.references.isEmpty() && projected.references.isEmpty()) {
-                                        if (next != state.text) actions.onTextChange(next)
-                                        actions.onSelectionChange(rawOffset(value.selection.start), rawOffset(value.selection.end))
-                                        true
-                                    } else editReferenceDraft(next, projected.toSource(selection.start), projected.toSource(selection.end))
+                                    val accepted = editReferenceDraft(next,
+                                        projected.toSource(selection.start), projected.toSource(selection.end))
                                     if (accepted) {
                                         composingSource = rawComposition?.let { next to it }
                                         editingValue = TextFieldValue(projected.text, selection, composition)

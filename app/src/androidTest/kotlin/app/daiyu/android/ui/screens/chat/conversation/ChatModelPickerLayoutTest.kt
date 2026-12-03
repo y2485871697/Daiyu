@@ -105,6 +105,10 @@ class ChatModelPickerLayoutTest : WiredActivityTestCase() {
         for (dark in listOf(false, true)) {
             val updates = mutableStateOf(state)
             show(updates = updates, dark = dark)
+            val sheet = node("chat-selection-sheet")
+            awaitDialogEnter(sheet)
+            dismissIme()
+            awaitDialogImeFrame(sheet, visible = false)
             awaitVisualIdle()
             val tags = listOf("chat-model-option:same", "chat-model-option:next")
             val before = tags.associateWith { captureScreenNode(node(it)).toPixelMap() }

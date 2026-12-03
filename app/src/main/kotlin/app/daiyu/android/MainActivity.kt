@@ -3847,6 +3847,10 @@ class MainActivity : ComponentActivity() {
             } else {
                 updateDraft(next)
                 if (draft != next) false else {
+                    if (selectionStart != start || selectionEnd != end) {
+                        offlineHost.invalidate()
+                        if (dictationDraft != null) { dictationHost.invalidate(); invalidateConfiguredVoice() }
+                    }
                     selectionStart = start.coerceIn(0, next.length)
                     selectionEnd = end.coerceIn(0, next.length)
                     publishChat(rowsChanged = false)

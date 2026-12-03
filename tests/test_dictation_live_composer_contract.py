@@ -38,11 +38,44 @@ class DictationLiveComposerContractTest(unittest.TestCase):
         self.assertIn('selectionEnd = end.coerceIn(0, draft.length)', main)
         self.assertIn('invalidateConfiguredVoice(); dictationHost.invalidate(); offlineHost.invalidate()\n                    updateDraft(next)', main)
         composer = (SRC / 'ui/screens/chat/conversation/ChatComposer.kt').read_text()
-        self.assertIn('if (!state.dictationPreview && references.references.isEmpty() && projected.references.isEmpty())', composer)
+        value_change = composer.split('onValueChange = { value ->', 1)[1].split('enabled = state.enabled,', 1)[0]
+        self.assertIn('val accepted = editReferenceDraft(next,', value_change)
+        self.assertNotIn('actions.onTextChange(', value_change)
+        self.assertNotIn('actions.onSelectionChange(', value_change)
+        self.assertIn('if (accepted) {', value_change)
+        self.assertIn('return edit(references.source, next, start, end)', composer)
         models = (SRC / 'ui/screens/chat/conversation/ChatScreenModels.kt').read_text()
         self.assertIn('!dictationPreview && when {', models)
         self.assertIn('if (currentDictationProjection() != null) return@send', main)
         self.assertIn('if (currentDictationProjection() != null) return@supplement', main)
+
+    def test_plain_input_uses_acknowledged_edits_and_rejects_the_pre_final_native_callback(self):
+        main = (SRC / 'MainActivity.kt').read_text()
+        editing = main.split('onProjectedDraftEdit = { expected, next, start, end ->', 1)[1].split('onSelectionChange =', 1)[0]
+        for fragment in ('renderedDraftRevision != draftRevision',
+                         '(dictationProjection?.text ?: editor?.text ?: draft) != expected',
+                         'if (selectionStart != start || selectionEnd != end)',
+                         'offlineHost.invalidate()', 'if (dictationDraft != null)'):
+            self.assertIn(fragment, editing)
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/DictationActivityTest.kt').read_text()
+        method = device.split('fun testRemoteCallbacksKeepTheirCapturedDraftWhileSidebarStaysOpen()', 1)[1].split('fun testGlobalCall', 1)[0]
+        for fragment in ('val staleEditor = retainedControls(activity)', 'val staleInput =',
+                         'SemanticsActions.SetText].action', 'apply(target, "c")',
+                         'assertFalse(checkNotNull(staleEditor.onProjectedDraftEdit).invoke("a", "a", 1, 1))',
+                         'staleInput(androidx.compose.ui.text.AnnotatedString("a"))',
+                         'assertDraft("ac"); assertSelection(2, 2)', 'activity = recreateActivity(activity)',
+                         'assertEquals("ac", fixture.database.draft())', 'assertEquals(0, platform.creates)',
+                         'assertEquals(0, fixture.opens.get())'):
+            self.assertIn(fragment, method)
+        self.assertLess(method.index('val staleInput ='), method.index('apply(target, "c")'))
+        self.assertLess(method.index('apply(target, "c")'), method.index('staleInput(androidx'))
+        plain = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatComposerReferencesActivityTest.kt').read_text()
+        for fragment in ('fun testPlainBodyAndSelectionUseTheSameAcknowledgedEditPathAsReferences()',
+                         'onTextChange = { error(', 'onSelectionChange = { _, _ -> error(',
+                         'if (reject || state.value.text != expected) false',
+                         'it(AnnotatedString("stale"))', 'assertDraft("ab"); assertSelection(1, 1)',
+                         '"ac" to "acd"'):
+            self.assertIn(fragment, plain)
 
     def test_normal_dictation_has_no_bottom_diagnostic_rows(self):
         main = (SRC / 'MainActivity.kt').read_text()

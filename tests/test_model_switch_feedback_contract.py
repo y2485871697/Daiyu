@@ -100,6 +100,16 @@ class ModelSwitchFeedbackContractTest(unittest.TestCase):
                      ".performTouchInput { click(center) }"):
             self.assertIn(part, method)
 
+    def test_pending_pixel_baseline_waits_for_real_sheet_and_native_ime_completion(self):
+        text = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatModelPickerLayoutTest.kt").read_text()
+        method = text.split("fun testModelSwitchKeepsPixelsAndSuppressesTaskHintWithoutAcceptingMoreSelections()", 1)[1].split("fun testHtmlStructure", 1)[0]
+        self.assertIn('val sheet = node("chat-selection-sheet")', method)
+        self.assertLess(method.index('awaitDialogEnter(sheet)'), method.index('dismissIme()'))
+        self.assertLess(method.index('dismissIme()'), method.index('awaitDialogImeFrame(sheet, visible = false)'))
+        self.assertLess(method.index('awaitDialogImeFrame(sheet, visible = false)'), method.index('val before ='))
+        self.assertIn('assertEquals("switching must not dim $tag (dark=$dark, enabled=$enabled)", 0, changed)', method)
+        self.assertNotIn('Thread.sleep', method)
+
     def test_voice_selection_uses_switching_without_reloading_or_dimming(self):
         text = (SRC / "VoiceSettingsDialogs.kt").read_text().split("internal fun VoiceModelDialog(", 1)[1].split("internal val SettingsSpeechModelChoice.speechPickerId", 1)[0]
         self.assertIn("loading = choices == null, enabled = choices != null && displayed.isNotEmpty()", text)

@@ -56,6 +56,43 @@ class ChatComposerReferencesActivityTest : WiredActivityTestCase() {
         node("chat-send").assertIsNotEnabled()
     }
 
+    fun testPlainBodyAndSelectionUseTheSameAcknowledgedEditPathAsReferences() {
+        val state = mutableStateOf(ComposerUi(text = "a", selectionStart = 1, selectionEnd = 1))
+        val edits = mutableListOf<Pair<String, String>>()
+        var reject = false
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                ChatMenuLayer { ChatComposer(state.value, ChatScreenActions(
+                    onTextChange = { error("Plain input bypassed its acknowledged editor") },
+                    onSelectionChange = { _, _ -> error("Selection bypassed its acknowledged editor") },
+                    onProjectedDraftEdit = { expected, next, start, end ->
+                        edits += expected to next
+                        if (reject || state.value.text != expected) false else {
+                            state.value = state.value.copy(text = next, selectionStart = start, selectionEnd = end)
+                            true
+                        }
+                    }), Modifier.requiredWidth(320.dp)) }
+            }
+        } }
+        node("chat-draft").performSemanticsAction(SemanticsActions.SetText) { assertTrue(it(AnnotatedString("ab"))) }
+        assertDraft("ab")
+        assertEquals("a" to "ab", edits.last())
+        setSelection(1, 1)
+        assertSelection(1, 1)
+        assertEquals("ab" to "ab", edits.last())
+        mainThread { reject = true }
+        node("chat-draft").performSemanticsAction(SemanticsActions.SetText) { assertTrue(it(AnnotatedString("stale"))) }
+        assertDraft("ab"); assertSelection(1, 1)
+        assertEquals("ab" to "stale", edits.last())
+        assertEquals("ab", state.value.text)
+        mainThread { reject = false; state.value = state.value.copy(text = "ac", selectionStart = 2, selectionEnd = 2) }
+        assertDraft("ac"); assertSelection(2, 2)
+        node("chat-draft").performSemanticsAction(SemanticsActions.SetText) { assertTrue(it(AnnotatedString("acd"))) }
+        assertDraft("acd")
+        assertEquals("ac" to "acd", edits.last())
+        assertEquals(0, fixture.opens.get())
+    }
+
     fun testLongNameStaysWithinComposerAndRemovalDoesNotOverlapMainActions() {
         val raw = "路径引用（未读取）：/workspace/" + "中文文件名".repeat(80) + ".txt"
         mainThread { activity.setContent {

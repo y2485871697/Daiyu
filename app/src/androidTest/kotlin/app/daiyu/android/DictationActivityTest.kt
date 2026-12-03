@@ -705,6 +705,9 @@ class DictationActivityTest : WiredActivityTestCase() {
     @Suppress("UNCHECKED_CAST")
     fun testRemoteCallbacksKeepTheirCapturedDraftWhileSidebarStaysOpen() {
         setDraft("a")
+        val staleEditor = retainedControls(activity)
+        val staleInput = checkNotNull(node("chat-draft").fetchSemanticsNode()
+            .config[androidx.compose.ui.semantics.SemanticsActions.SetText].action)
         mainThread {
             fun value(name: String): Any? = MainActivity::class.java.getDeclaredField(name)
                 .apply { isAccessible = true }.get(activity)
@@ -721,8 +724,18 @@ class DictationActivityTest : WiredActivityTestCase() {
             assertEquals("ac", fixture.database.draft())
             assertNull(value("dictationDraft"))
             call("dismissSidebarState")
+            assertFalse(checkNotNull(staleEditor.onProjectedDraftEdit).invoke("a", "a", 1, 1))
+            staleInput(androidx.compose.ui.text.AnnotatedString("a"))
+            assertEquals("ac", fixture.database.draft())
         }
         assertDraft("ac"); assertSelection(2, 2)
+        assertEquals("ac", fixture.database.draft())
+        mainThread { call("openSidebar") }
+        mainThread { call("dismissSidebarState") }
+        assertDraft("ac"); assertSelection(2, 2)
+        activity = recreateActivity(activity)
+        assertDraft("ac")
+        assertEquals("ac", fixture.database.draft())
         assertEquals(0, platform.creates)
         assertEquals(0, fixture.opens.get())
     }

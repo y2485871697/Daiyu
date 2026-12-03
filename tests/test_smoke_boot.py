@@ -682,6 +682,7 @@ case "$*" in *reconnect) exit 17 ;; *) exit 124 ;; esac
         ET.SubElement(ui, 'node', {'package': package, 'class': 'android.widget.TextView', 'text': '代鱼'})
         (self.root / 'smoke/rebooted').unlink(missing_ok=True)
         (self.root / 'smoke/boot-id-polls').unlink(missing_ok=True)
+        (self.root / 'smoke/framework-connected').unlink(missing_ok=True)
         (self.root / 'smoke/fixture-ime-selected').unlink(missing_ok=True)
         (self.root / 'smoke/rcs-disabled').unlink(missing_ok=True)
         (self.root / 'smoke/video-disabled').unlink(missing_ok=True)
@@ -844,10 +845,18 @@ case "$*" in
  'shell ime set jp.co.omronsoft.openwnn/.OpenWnnJAJP')
   [ "$CASE" != fixture-set-fail ] || exit 7
   touch smoke/fixture-ime-selected ;;
+ 'get-serialno')
+  if [ "$CASE" = reboot-physical-serial ]; then printf 'physical-device\n'; else printf 'emulator-5554\n'; fi ;;
+ '-s emulator-5554 reconnect')
+  [ "$CASE" != reboot-reconnect-fails ] || exit 17
+  touch smoke/framework-connected; printf 'reconnecting emulator-5554\n' ;;
  'reboot') [ "$CASE" != reboot-fail ] || exit 7; touch smoke/rebooted ;;
 
  *boot_id*system_server*surfaceflinger*)
-  [ "$CASE" != reboot-probe-fails ] || { printf 'adb shell transport failed\n' >&2; exit 124; }
+  if [ "$CASE" = reboot-probe-fails ] ||
+     { { [ "$CASE" = reboot-probe-recovers ] || [ "$CASE" = reboot-reconnect-fails ]; } && [ ! -f smoke/framework-connected ]; }; then
+   printf 'adb shell transport failed\n' >&2; exit 124
+  fi
   boot_id=$(fake_boot_id)
   printf 'boot_id=%s\n' "$boot_id"
   if [ "$CASE" = reboot-pids-missing ] && [ -f smoke/rebooted ]; then
@@ -1356,10 +1365,56 @@ exit 0
         self.assertNotEqual(result.returncode, 0)
         readiness = [row for row in (self.root / 'smoke/readiness.txt').read_text().splitlines()
                      if ' attempt=' in row]
-        self.assertEqual(len(readiness), 3)
-        self.assertIn('probe_exit=124', readiness[-1])
+        self.assertEqual(len(readiness), 6)
+        self.assertTrue(all('probe_exit=124' in row for row in readiness))
         self.assertIn('ADB framework probe failed', (self.root / 'smoke/readiness.txt').read_text())
         self.assertIn('adb shell transport failed', (self.root / 'smoke/readiness-command.txt').read_text())
+        calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+        self.assertEqual(calls.count('-s emulator-5554 reconnect'), 1)
+        self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
+
+    def test_api26_transport_reconnect_still_requires_a_new_boot_and_fifteen_stable_samples(self):
+        result = self.smoke(case='reboot-probe-recovers')
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        readiness = [row for row in (self.root / 'smoke/readiness.txt').read_text().splitlines()
+                     if ' attempt=' in row]
+        self.assertEqual(len(readiness), 19)
+        self.assertTrue(all('probe_exit=124' in row for row in readiness[:3]))
+        self.assertIn('stable=0 boot_changed=1 probe_exit=0', readiness[3])
+        self.assertIn('stable=15 boot_changed=1 probe_exit=0', readiness[-1])
+        calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+        self.assertEqual(calls.count('-s emulator-5554 reconnect'), 1)
+        self.assertEqual(calls.count('reboot'), 1)
+        self.assertLess(calls.index('get-serialno'), calls.index('reboot'))
+        self.assertLess(calls.index('-s emulator-5554 reconnect'), calls.index('install delivery/app.apk'))
+        self.assertFalse(any('kill-server' in call or 'logcat -c' in call for call in calls))
+        self.assertTrue(json.loads((self.root / 'smoke/instrumentation-result.json').read_text())['valid'])
+
+    def test_api26_reconnect_failure_preserves_evidence_and_never_installs(self):
+        result = self.smoke(case='reboot-reconnect-fails')
+        self.assertNotEqual(result.returncode, 0)
+        calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+        self.assertEqual(calls.count('-s emulator-5554 reconnect'), 1)
+        self.assertEqual(calls.count('reboot'), 1)
+        self.assertIn('phase=framework-reconnect exit=17', (self.root / 'smoke/stages.txt').read_text())
+        self.assertIn('probe_exit=124', (self.root / 'smoke/readiness.txt').read_text())
+        self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
+
+    def test_framework_reconnect_excludes_non_emulator_serials_and_api37(self):
+        for api, case in ((26, 'reboot-physical-serial'), (37, 'reboot-probe-fails')):
+            with self.subTest(api=api, case=case):
+                result = self.smoke(api=api, case=case)
+                self.assertNotEqual(result.returncode, 0)
+                calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+                self.assertFalse(any('reconnect' in call or call == 'reboot' for call in calls))
+                self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
+
+    def test_framework_reconnect_receipts_are_cleaned_before_following_api37_run(self):
+        self.assertEqual(self.smoke(case='reboot-probe-recovers').returncode, 0)
+        self.assertTrue((self.root / 'smoke/framework-reconnect.txt').exists())
+        self.assertEqual(self.smoke(api=37).returncode, 0)
+        self.assertFalse((self.root / 'smoke/framework-serial.txt').exists())
+        self.assertFalse((self.root / 'smoke/framework-reconnect.txt').exists())
 
     def test_api26_selects_one_preinstalled_real_ime_before_tests_without_disabling_original(self):
         for api in (26, 37):

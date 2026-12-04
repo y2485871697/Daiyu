@@ -62,18 +62,23 @@ class AssistantPickerClickCompletionContractTest(unittest.TestCase):
         self.assertIn('rows.any { !it.layoutInfo.isPlaced || !it.layoutInfo.coordinates.isAttached }', helper)
         for token in ('ViewCompat.getRootWindowInsets(view)', 'WindowInsetsCompat.Type.ime()',
                       'insets == null || insets.isVisible(ime) || insets.getInsets(ime).bottom != 0',
-                      'layoutRoot.localBoundingBoxOf(coordinates, clipBounds = false)',
+                      'Rect(node.positionInRoot, Size(node.size.width.toFloat(), node.size.height.toFloat()))',
                       'rows.map { it.boundsInRoot }.takeIf { bounds ->',
                       'bounds.none { it.isEmpty } && bounds == unclipped'):
             self.assertIn(token, helper)
         self.assertLess(helper.index('insets.getInsets(ime).bottom != 0'), helper.index('val unclipped ='))
+        self.assertNotIn('localBoundingBoxOf', helper)
+        self.assertIn('lastGeometry = bounds to unclipped', helper)
+        self.assertIn('Assistant action rectangles (clipped, unclipped)=$lastGeometry density=${density.get()}', helper)
+        self.assertIn('catch (failure: AssertionError)', helper)
+        self.assertIn(', failure)', helper)
         self.assertIn('val (copy, edit, delete) = actionGeometry()', self.body())
         self.assertNotIn('bounds("assistant-action-', self.body())
 
     def test_geometry_wait_does_not_filter_on_the_expected_oracle(self):
         source = SOURCE.read_text(encoding='utf-8')
         helper = source.split('private fun actionGeometry(): List<Rect>', 1)[1].split('private fun layout(', 1)[0]
-        for forbidden in ['48f', '6f', '.6f', 'positionInRoot', 'Thread.sleep', 'SystemClock.sleep', 'performSemanticsAction', 'repeat(', 'ui.waitUntil']:
+        for forbidden in ['48f', '6f', '.6f', 'return unclipped', 'Thread.sleep', 'SystemClock.sleep', 'performSemanticsAction', 'repeat(', 'ui.waitUntil']:
             self.assertNotIn(forbidden, helper)
 
     def test_theme_scale_geometry_and_original_selection_oracles_remain(self):

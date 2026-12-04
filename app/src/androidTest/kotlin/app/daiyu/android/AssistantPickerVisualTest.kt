@@ -80,8 +80,22 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
         val view = (root as ViewRootForTest).view
         return awaitStableWindowFrame(view) {
             rows.forEach { assertSame(root, it.root) }
-            if (rows.any { !it.layoutInfo.isPlaced }) return@awaitStableWindowFrame null
-            rows.map { it.boundsInRoot }.takeIf { bounds -> bounds.none { it.isEmpty } }
+            val insets = androidx.core.view.ViewCompat.getRootWindowInsets(view)
+            val ime = androidx.core.view.WindowInsetsCompat.Type.ime()
+            if (insets == null || insets.isVisible(ime) || insets.getInsets(ime).bottom != 0)
+                return@awaitStableWindowFrame null
+            if (rows.any { !it.layoutInfo.isPlaced || !it.layoutInfo.coordinates.isAttached })
+                return@awaitStableWindowFrame null
+            val unclipped = rows.map { node ->
+                val coordinates = node.layoutInfo.coordinates
+                var layoutRoot = coordinates
+                while (layoutRoot.parentLayoutCoordinates != null)
+                    layoutRoot = checkNotNull(layoutRoot.parentLayoutCoordinates)
+                layoutRoot.localBoundingBoxOf(coordinates, clipBounds = false)
+            }
+            rows.map { it.boundsInRoot }.takeIf { bounds ->
+                bounds.none { it.isEmpty } && bounds == unclipped
+            }
         }
     }
     private fun layout(text: String): TextLayoutResult {

@@ -19,7 +19,7 @@ internal object RuntimeDiagnostics {
         SQL_TEXT_READ, SQL_TEXT_PROOF, MESSAGE_DECODE, HISTORY_RECEIPT, APPS_QUERY, APPS_LABELS,
         CONTEXT_PREPARE, CONTEXT_READ, CONTEXT_REVISION, CONTEXT_PREFLIGHT, CONTEXT_PRESSURE,
         ACTIVITY_CREATE, ACTIVITY_FIRST_DRAW, ACTIVITY_RESUME, ACTIVITY_STOP, ACTIVITY_DESTROY,
-        CHAT_RESTORE, CHAT_CONTEXT_RECEIPT, TOOL_RECEIPT_PROJECTION, COMPOSER_ATTACHMENT,
+        CHAT_RESTORE, CHAT_PRESENTATION, CHAT_CONTEXT_RECEIPT, TOOL_RECEIPT_PROJECTION, COMPOSER_ATTACHMENT,
         SUMMARY_WAIT, SUMMARY_TOTAL, SUMMARY_SNAPSHOT, SUMMARY_SELECT, SUMMARY_SUMMARIZE, SUMMARY_PREPARE,
         SUMMARY_OPEN, SUMMARY_SESSION, SUMMARY_REQUEST, SUMMARY_REPAIR,
         SUMMARY_MERGE, SUMMARY_ARCHIVE, SUMMARY_COMMIT, SUMMARY_REDUCTION,
@@ -433,6 +433,16 @@ internal object RuntimeDiagnostics {
         emit(stage, code, 0, 0, count, size, critical = code == Code.REJECTED || code == Code.UNKNOWN,
             sourceEpoch = sourceEpoch)
 
+    internal fun chatPresentation(phase: ChatPresentationPhase, visit: Int, snapshot: ChatPresentationSnapshot) {
+        if (directory == null) return
+        try {
+            val detail = JSONObject().put("phase", phase.name).put("visit", visit).put("flags", snapshot.flags)
+                .put("rows", snapshot.rows).put("width", snapshot.width).put("height", snapshot.height)
+                .put("missing", snapshot.missing)
+            emit(Stage.CHAT_PRESENTATION, Code.END, 0, 0, visit.toLong(), snapshot.flags, presentation = detail)
+        } catch (_: Throwable) { dropped.incrementAndGet() }
+    }
+
     enum class AttachmentKind { REFERENCE, IMAGE, RASTER }
     enum class AttachmentPhase { REMOVE_REQUEST, REMOVE_APPLIED, REMOVE_REJECTED, PERSISTED, PERSIST_FAILED, PUBLISHED }
 
@@ -491,11 +501,11 @@ internal object RuntimeDiagnostics {
     }
 
     private fun emit(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
-        failure: Throwable? = null, owner: Thread = Thread.currentThread(), critical: Boolean = false, stack: Boolean = false, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, sourceEpoch: Long = generation.get(), attachment: JSONObject? = null) {
+        failure: Throwable? = null, owner: Thread = Thread.currentThread(), critical: Boolean = false, stack: Boolean = false, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, sourceEpoch: Long = generation.get(), attachment: JSONObject? = null, presentation: JSONObject? = null) {
         val epoch = sourceEpoch
-        if (directory == null || (!enabled && attachment == null) || epoch != generation.get()) return
+        if (directory == null || (!enabled && attachment == null && presentation == null) || epoch != generation.get()) return
         try {
-            val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment)
+            val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment, presentation)
             executor.execute {
                 try { lock.withLock {
                     if (generation.get() != epoch) return@withLock
@@ -508,7 +518,7 @@ internal object RuntimeDiagnostics {
     }
 
     private fun row(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
-        failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, attachment: JSONObject? = null): String {
+        failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, attachment: JSONObject? = null, presentation: JSONObject? = null): String {
         val runtime = Runtime.getRuntime()
         val value = JSONObject().put("time_ms", System.currentTimeMillis()).put("stage", stage.name).put("code", code.name)
             .put("process_id", processId).put("process_started_ns", processStartedNs)
@@ -516,6 +526,7 @@ internal object RuntimeDiagnostics {
             .put("thread_id", owner.id).put("heap_used", runtime.totalMemory() - runtime.freeMemory())
             .put("heap_max", runtime.maxMemory()).put("active_spans", active.size)
         if (attachment != null) value.put("attachment", attachment)
+        if (presentation != null) value.put("presentation", presentation)
         if (pixels != null) {
             fun bounds(region: app.daiyu.android.gui.GuiBounds) =
                 JSONArray(listOf(region.left, region.top, region.right, region.bottom))

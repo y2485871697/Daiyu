@@ -29,6 +29,18 @@ class BottomSheetEdgeContractTest(unittest.TestCase):
         self.assertNotIn("WindowInsetsSides", text)
         self.assertNotIn("bottomSheetContentInsets", text)
 
+    def test_sheet_window_owns_the_full_viewport_instead_of_retaining_ime_height(self):
+        text = source("ui/components/PreviewDialog.kt")
+        effect = text.split('DisposableEffect(window, bottomSheet)', 1)[1].split('onDispose', 1)[0]
+        self.assertIn('if (bottomSheet) {', effect)
+        self.assertIn('window?.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)', effect)
+        self.assertIn('} else window?.usePlatformDialogFade()', effect)
+        self.assertNotIn('SOFT_INPUT_ADJUST_NOTHING', effect)
+        self.assertNotIn('setSoftInputMode', effect)
+        fixture = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/AssistantPickerVisualTest.kt').read_text()
+        self.assertIn('assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, window?.attributes?.height)', fixture)
+        self.assertIn('bounds.none { it.isEmpty } && bounds == unclipped', fixture)
+
     def test_six_shells_restore_original_outer_margins_and_all_four_corners(self):
         for path, (margin, shape) in self.SHELLS.items():
             with self.subTest(path=path):

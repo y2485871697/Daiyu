@@ -123,8 +123,12 @@ class ConversationMessageDecodeReuseSQLiteTest {
                         assistant.copy(runId = RunId(value as String)), emptyList())
                 }
                 read()
-                // Returning to error=NULL can reuse the original exact key; all other changes are new.
-                assertEquals(if (index == 0) 2 else index + 1, reuse.decodeCount)
+                // A superseded row is no longer retained, even when a later revision returns to NULL.
+                assertEquals(index + 2, reuse.decodeCount)
+                val decoded = read()
+                assertSame(decoded, read())
+                assertEquals(index + 2, reuse.decodeCount)
+                assertEquals(1, reuse.retainedEntries)
             }
         }
     }

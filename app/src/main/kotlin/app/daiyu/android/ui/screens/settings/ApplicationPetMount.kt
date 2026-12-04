@@ -19,7 +19,7 @@ import app.daiyu.android.pet.PetApplicationHost
  * The Activity borrows only a mount lease; disposal never closes the application runtime. */
 @Composable
 internal fun ApplicationPetMount(pets: PetApplicationHost, owner: LifecycleOwner, modifier: Modifier = Modifier,
-    content: @Composable () -> Unit) {
+    activityVisit: Int = 0, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val latest = rememberUpdatedState(content)
     val chat = remember(pets, owner) {
@@ -37,7 +37,8 @@ internal fun ApplicationPetMount(pets: PetApplicationHost, owner: LifecycleOwner
     }
     AndroidView(modifier = modifier, factory = { layer })
     DisposableEffect(pets, owner, layer) {
+        val trace = app.daiyu.android.diagnostics.ChatViewPresentationTrace(chat, owner, activityVisit, content = true)
         val lease = pets.attach(layer, owner)
-        onDispose { lease.cancel(); chat.disposeComposition() }
+        onDispose { trace.close(); lease.cancel(); chat.disposeComposition() }
     }
 }

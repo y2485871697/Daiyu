@@ -76,6 +76,7 @@ internal fun ChatPageHost(
     modifier: Modifier = Modifier,
     motionInsets: WindowInsets = WindowInsets.ime,
     routeVisible: Boolean = true,
+    activityVisit: Int = 0,
     content: PageContent,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -111,6 +112,13 @@ internal fun ChatPageHost(
             val layer = rememberGraphicsLayer()
             val frame = remember { PageFrame() }
             val presentationTrace = remember(visit) { ChatPresentationTrace(System.identityHashCode(visit)) }
+            DisposableEffect(lifecycle, presentationTrace) {
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) presentationTrace.nextEpoch()
+                }
+                lifecycle.addObserver(observer)
+                onDispose { lifecycle.removeObserver(observer) }
+            }
             // PAGE bits: drawn/requested/active/parent/input/ready/placed/thumbnails/route/resumed.
             val presentationFlags = (if (drawn) 1L else 0L) or (if (requested) 2L else 0L) or
                 (if (active) 4L else 0L) or (if (parentAuthorized) 8L else 0L) or
@@ -118,7 +126,7 @@ internal fun ChatPageHost(
                 (if (visit.placed) 64L else 0L) or (if (visit.pendingThumbnails.isNotEmpty()) 128L else 0L) or
                 (if (routeVisible) 256L else 0L) or (if (resumed) 512L else 0L)
             SideEffect { presentationTrace.record(ChatPresentationPhase.PAGE,
-                ChatPresentationSnapshot(presentationFlags, missing = visit.pendingThumbnails.size)) }
+                ChatPresentationSnapshot(presentationFlags, missing = visit.pendingThumbnails.size, parent = activityVisit, epoch = presentationTrace.epoch)) }
             SideEffect { if (!routeVisible) frame.returning = true }
             DisposableEffect(visit) { onDispose { ChatPageHostProbe.observer?.onDisposed?.invoke(visit) } }
             CompositionLocalProvider(LocalPendingChatThumbnails provides visit.pendingThumbnails, LocalChatPresentationActive provides authorized, LocalPageInputOwned provides inputOwned) {
@@ -143,6 +151,10 @@ internal fun ChatPageHost(
                                 layer.record { this@drawWithContent.drawContent() }
                                 frame.recorded = true
                                 frame.imeBottom = imeBottom
+                                presentationTrace.record(ChatPresentationPhase.RECORD,
+                                    ChatPresentationSnapshot(presentationFlags or 1024L,
+                                        width = size.width.toInt(), height = size.height.toInt(),
+                                        missing = visit.pendingThumbnails.size, parent = activityVisit, epoch = presentationTrace.epoch))
                             }
                             if (frame.recorded) {
                                 drawLayer(layer)
@@ -151,7 +163,7 @@ internal fun ChatPageHost(
                         }
                         presentationTrace.record(ChatPresentationPhase.DRAW,
                             ChatPresentationSnapshot(presentationFlags or (if (frame.recorded) 1024L else 0L),
-                                width = size.width.toInt(), height = size.height.toInt(), missing = visit.pendingThumbnails.size))
+                                width = size.width.toInt(), height = size.height.toInt(), missing = visit.pendingThumbnails.size, parent = activityVisit, epoch = presentationTrace.epoch))
                     }) { body(authorized, report) }
             }
         } }

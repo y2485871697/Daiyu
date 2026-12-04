@@ -69,7 +69,7 @@ class AssistantPickerClickCompletionContractTest(unittest.TestCase):
         self.assertLess(helper.index('insets.getInsets(ime).bottom != 0'), helper.index('val unclipped ='))
         self.assertNotIn('localBoundingBoxOf', helper)
         self.assertIn('lastGeometry = bounds to unclipped', helper)
-        self.assertIn('Assistant action rectangles (clipped, unclipped)=$lastGeometry density=${density.get()}', helper)
+        self.assertIn('Assistant action rectangles (clipped, unclipped)=$lastGeometry density=${density.get()}; $lastViewport', helper)
         self.assertIn('catch (failure: AssertionError)', helper)
         self.assertIn(', failure)', helper)
         self.assertIn('val (copy, edit, delete) = actionGeometry()', self.body())

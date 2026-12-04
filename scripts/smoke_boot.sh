@@ -28,7 +28,7 @@ adb_stage() {
 APK=$(find delivery -maxdepth 1 -name '*.apk' -print -quit)
 test -n "$APK"
 mkdir -p smoke
-rm -f smoke/stages.txt smoke/readiness-command.txt smoke/platform-tests.txt smoke/instrumentation-result.json smoke/selection.json smoke/instrumentation-shards.json smoke/instrumentation-targets.txt smoke/shard-plan.json smoke/webview.txt smoke/webview-package.txt smoke/logcat-before.txt smoke/properties-before.txt smoke/hwui-renderer.txt smoke/logcat-first-boot.txt smoke/ime-default-restored.txt smoke/readiness.txt smoke/ime-enabled-before.txt smoke/ime-enabled-selected.txt smoke/ime-enabled-after.txt smoke/ime-fixture-{path,enable,set,selected,package,after}.txt smoke/rcs-fixture-{emulator,before,disable,disabled}.txt smoke/video-fixture-{before,disable,disabled}.txt smoke/gmail-fixture-{query,before,jobs-stop,jobs-drained,stop,stop-drained,jobs,stopped,disable,disabled}.txt smoke/logcat-pre-reboot.txt smoke/framework-serial.txt smoke/framework-reconnect.txt
+rm -f smoke/stages.txt smoke/readiness-command.txt smoke/platform-tests.txt smoke/instrumentation-result.json smoke/selection.json smoke/instrumentation-shards.json smoke/instrumentation-targets.txt smoke/shard-plan.json smoke/webview.txt smoke/webview-package.txt smoke/logcat-before.txt smoke/properties-before.txt smoke/hwui-renderer.txt smoke/logcat-first-boot.txt smoke/ime-default-restored.txt smoke/readiness.txt smoke/ime-enabled-before.txt smoke/ime-enabled-selected.txt smoke/ime-enabled-after.txt smoke/ime-fixture-{path,enable,set,selected,package,after}.txt smoke/rcs-fixture-{emulator,before,stop,stopped,disable,disabled}.txt smoke/video-fixture-{before,disable,disabled}.txt smoke/gmail-fixture-{query,before,jobs-stop,jobs-drained,stop,stop-drained,jobs,stopped,disable,disabled}.txt smoke/logcat-pre-reboot.txt smoke/framework-serial.txt smoke/framework-reconnect.txt
 rm -rf smoke/settings-ui smoke/visual-diagnostics smoke/instrumentation-progress
 # Explicitly name every source test class: legacy default discovery scans all dependency DEX.
 target_spec=$(python3 - <<'PYCOUNT'
@@ -763,6 +763,10 @@ if test "$api" = 26; then
   if test -s smoke/rcs-fixture-before.txt; then
     grep -Eq '^package:/[^[:space:]=]+\.apk=com\.google\.android\.apps\.messaging$' smoke/rcs-fixture-before.txt
     test "$(wc -l < smoke/rcs-fixture-before.txt)" -eq 1
+    # Stop the default-SMS receiver before disabling provider metadata it may be loading.
+    adb_stage rcs-fixture-stop 15 shell cmd activity force-stop --user 0 com.google.android.apps.messaging > smoke/rcs-fixture-stop.txt
+    adb_stage rcs-fixture-stopped 15 shell dumpsys package com.google.android.apps.messaging > smoke/rcs-fixture-stopped.txt
+    grep -Eq '^[[:space:]]*User 0:.* stopped=true([[:space:]]|$)' smoke/rcs-fixture-stopped.txt
     # Android 8.0 IPackageManager transaction 91 is setApplicationEnabledSetting.
     # Use the native client to avoid pm app_process Binder threads racing System.exit.
     adb_stage rcs-fixture-disable 15 shell service call package 91 s16 com.google.android.apps.messaging i32 3 i32 0 i32 0 s16 shell:2000 > smoke/rcs-fixture-disable.txt

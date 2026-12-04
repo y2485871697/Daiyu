@@ -45,7 +45,8 @@ class RunCommandToolsTest {
         var cancelled = false
         var onOpen: () -> Unit = {}
         var onExecute: () -> Unit = {}
-        var openIdentity = JSONObject()
+        var openIdentity = JSONObject().put("backend", "android").put("uid", 10444).put("root", false)
+        var readEvidence: (JSONObject) -> Unit = {}
         var openError: String? = null
         val configurations = mutableListOf<TerminalConfiguration>()
         val disclosures = mutableListOf<String>()
@@ -107,6 +108,11 @@ class RunCommandToolsTest {
                         return JSONObject().put("ok", true).put("execution", if (pendingReads > 0) "unknown" else "executed")
                             .put("wait_pending", pendingReads > 0).put("exit_code", exitCode ?: JSONObject.NULL)
                             .put("job_id", id).put("stdout", "exact\n")
+                            .put("owner", owner.conversationId.value).put("scope", "${owner.runId.value}-android")
+                            .put("session_id", "session").put("backend", "android").put("mode", "sync")
+                            .put("state", if (pendingReads > 0) "running" else "exited")
+                            .put("output_complete", pendingReads == 0).put("scope_drain_confirmed", true)
+                            .also(readEvidence)
                     }
                     override fun readLinuxTmpPng(path: String, cancelled: () -> Boolean): ByteArray {
                         assertFalse(cancelled())
@@ -125,9 +131,9 @@ class RunCommandToolsTest {
             dispatchOwner: RunExecutionOwner = owner) = dispatcher.dispatchOwned(task,
                 listOf(ToolInvocation(ToolCallId(id), "read_image", JSONObject().put("path", path).toString())),
                 dispatchOwner) { cancelled }.single().outcome
-        fun readJob() = dispatcher.dispatchOwned(task,
-            listOf(ToolInvocation(ToolCallId("read-job"), "terminal_read",
-                """{"job_id":"00000000-0000-0000-0000-000000000001"}""")), owner) { cancelled }.single().outcome
+        fun readJob(callId: String = "read-job", dispatchOwner: RunExecutionOwner = owner) = dispatcher.dispatchOwned(task,
+            listOf(ToolInvocation(ToolCallId(callId), "terminal_read",
+                """{"job_id":"00000000-0000-0000-0000-000000000001"}""")), dispatchOwner) { cancelled }.single().outcome
         fun hasImageTool() = leaf.tools().any { it.definition.name == "read_image" }
         fun dispatch(id: String = "call", environment: String = "android", timeout: Long = 30000,
             command: String = "echo exact", dispatchOwner: RunExecutionOwner = owner) = dispatcher.dispatchOwned(task,
@@ -187,9 +193,86 @@ class RunCommandToolsTest {
             val verified = fixture.readJob() as DispatchOutcome.Confirmed
             assertEquals("executed", JSONObject(verified.payload).getString("execution"))
             assertEquals(readsAtDeadline + 1, fixture.reads)
-            fixture.dispatch(id = "later-command", command = "echo not-a-retry")
-            assertEquals(1, fixture.executions)
+            assertTrue(fixture.dispatch(id = "later-command", command = "echo not-a-retry") is DispatchOutcome.Confirmed)
+            assertEquals(2, fixture.executions)
             assertEquals(readsAtDeadline + 1, fixture.reads)
+        } finally { fixture.leaf.close() }
+    }
+
+    @Test fun completionMustMatchEveryOriginalLocatorAndDrainFactBeforeNewCommands() {
+        val mutations: List<(JSONObject) -> Unit> = listOf(
+            { it.put("owner", "foreign") }, { it.put("scope", "other-run-android") },
+            { it.put("session_id", "foreign-session") }, { it.put("job_id", "00000000-0000-0000-0000-000000000002") },
+            { it.put("backend", "linux:debian") }, { it.put("mode", "daemon") },
+            { it.put("state", "running") }, { it.put("execution", "unknown") }, { it.put("ok", false) },
+            { it.put("output_complete", false) }, { it.put("exit_code", "0") },
+            { it.put("exit_code", 0.5) }, { it.put("exit_code", Long.MAX_VALUE) }, { it.put("error", "journal_commit_unknown_not_replayed") },
+            { it.remove("owner") }, { it.remove("scope") }, { it.remove("session_id") },
+        )
+        for ((index, mutation) in mutations.withIndex()) {
+            val fixture = Fixture().apply { execution = "unknown" }
+            try {
+                assertTrue(fixture.dispatch("unknown") is DispatchOutcome.Unknown)
+                fixture.readEvidence = mutation
+                fixture.readJob()
+                assertEquals("mutation $index", DispatchOutcome.NotExecuted("terminal_previous_outcome_unknown_no_resend"),
+                    fixture.dispatch("blocked", command = "different command"))
+                assertEquals(1, fixture.executions)
+                fixture.readEvidence = {}
+                assertTrue(fixture.readJob("verified") is DispatchOutcome.Confirmed)
+                fixture.execution = "executed"
+                assertTrue(fixture.dispatch("new", command = "new command") is DispatchOutcome.Confirmed)
+                assertEquals(2, fixture.executions)
+            } finally { fixture.leaf.close() }
+        }
+    }
+
+    @Test fun rootCompletionRequiresScopeDrainAndKnownCentralOutcomeDoesNotBecomeAHardFence() {
+        val fixture = Fixture().apply { execution = "unknown"; openIdentity.put("root", true).put("uid", 0) }
+        try {
+            val outcome = fixture.dispatch("unknown") as DispatchOutcome.Unknown
+            fixture.leaf.observeOutcomes(listOf(ToolDispatchResult(ToolCallId("unknown"), outcome)))
+            fixture.readEvidence = { it.put("scope_drain_confirmed", false) }
+            fixture.readJob()
+            assertTrue(fixture.dispatch("blocked", command = "blocked") is DispatchOutcome.NotExecuted)
+            fixture.readEvidence = {}
+            fixture.readJob("drained")
+            fixture.execution = "executed"
+            assertTrue(fixture.dispatch("new", command = "new command") is DispatchOutcome.Confirmed)
+            assertEquals(2, fixture.executions)
+        } finally { fixture.leaf.close() }
+    }
+
+    @Test fun validNonzeroCompletionReleasesOnlyItsJobFenceAndNeverTheHardFence() {
+        for (hardFence in listOf(false, true)) {
+            val fixture = Fixture().apply { execution = "unknown"; exitCode = 7 }
+            try {
+                assertTrue(fixture.dispatch("unknown") is DispatchOutcome.Unknown)
+                if (hardFence) fixture.leaf.markUnknown()
+                val page = JSONObject((fixture.readJob() as DispatchOutcome.Confirmed).payload)
+                assertEquals(7, page.getInt("exit_code"))
+                assertEquals(DispatchOutcome.Unknown("unknown_effect_protected"), fixture.dispatch("unknown"))
+                fixture.execution = "executed"; fixture.exitCode = 0
+                val next = fixture.dispatch("new", command = "new command")
+                if (hardFence) assertTrue(next is DispatchOutcome.NotExecuted)
+                else assertTrue(next is DispatchOutcome.Confirmed)
+                assertEquals(if (hardFence) 1 else 2, fixture.executions)
+            } finally { fixture.leaf.close() }
+        }
+    }
+
+    @Test fun foreignOwnerAndCentralPersistenceUncertaintyCannotBeClearedByAJobRead() {
+        val fixture = Fixture().apply { execution = "unknown" }
+        try {
+            val original = fixture.dispatch("unknown") as DispatchOutcome.Unknown
+            fixture.leaf.observeOutcomes(listOf(ToolDispatchResult(ToolCallId("unknown"), original)))
+            assertTrue(fixture.readJob("foreign", isolatedCommandOwner()) is DispatchOutcome.NotExecuted)
+            assertEquals(0, fixture.reads)
+            fixture.leaf.observeOutcomes(listOf(ToolDispatchResult(ToolCallId("unknown"),
+                DispatchOutcome.Unknown("receipt_persistence_failed"))))
+            fixture.readJob()
+            assertTrue(fixture.dispatch("blocked", command = "different command") is DispatchOutcome.NotExecuted)
+            assertEquals(1, fixture.executions)
         } finally { fixture.leaf.close() }
     }
 

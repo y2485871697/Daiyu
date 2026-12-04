@@ -340,6 +340,49 @@ class RunCatalogToolsTest {
         assertEquals(RunCatalogCloseResult.Drained, drained.get(3, TimeUnit.SECONDS))
     }
 
+    @Test fun originalJobCompletionReopensCommandAdmissionThroughTheCentralCatalogWithoutReplay() {
+        var commands = 0
+        var execution = "unknown"
+        val job = "00000000-0000-0000-0000-000000000001"
+        val caps = SessionCapabilities("run", setOf(RunCommandTools.CAPABILITY))
+        val tools = RunCatalogTools(ToolRegistry(), caps, ToolLedger(InMemoryToolLedgerStore()), owner.conversationId, owner.runId,
+            commandFactory = { token, task ->
+                RunCommandTools(app.daiyu.android.terminal.TerminalConfiguration(workingDirectory = File("/fixed")),
+                    token, task, null, approve = { _, _, _ -> true }, create = { _, _ ->
+                        object : CommandTransport {
+                            override fun execute(name: String, arguments: JSONObject): JSONObject =
+                                if (name == "terminal_open") JSONObject().put("ok", true).put("session_id", "fixed")
+                                    .put("backend", "android").put("uid", 10444).put("root", false)
+                                else { commands++; JSONObject().put("ok", true).put("job_id", job)
+                                    .put("execution", execution).put("exit_code", 0) }
+                            override fun read(id: String, offset: Long, limit: Int) = JSONObject().put("ok", true)
+                                .put("job_id", id).put("owner", token.conversationId.value)
+                                .put("scope", "${token.runId.value}-android").put("session_id", "fixed")
+                                .put("backend", "android").put("mode", "sync").put("state", "exited")
+                                .put("execution", "executed").put("exit_code", 0).put("output_complete", true)
+                            override fun close() {}
+                            override fun awaitTermination(timeoutMillis: Long) = true
+                        }
+                    })
+            }, capture = { capabilities, task -> SkillRunSession.create(task, capabilities.enabled, emptyList()) })
+        tools.bindOwner(liveOwners.issue(owner)); tools.definitions
+        fun command(id: String, text: String) = ToolInvocation(ToolCallId(id), "terminal_exec",
+            JSONObject().put("command", text).put("environment", "android").toString())
+        val original = command("first", "original command")
+        try {
+            assertTrue(tools.execute(owner, listOf(original)) { false }.single().outcome is DispatchOutcome.Unknown)
+            assertEquals(DispatchOutcome.NotExecuted("terminal_previous_outcome_unknown_no_resend"),
+                tools.execute(owner, listOf(command("blocked", "independent command"))) { false }.single().outcome)
+            val read = ToolInvocation(ToolCallId("read"), "terminal_read", JSONObject().put("job_id", job).toString())
+            assertTrue(tools.execute(owner, listOf(read)) { false }.single().outcome is DispatchOutcome.Confirmed)
+            execution = "executed"
+            assertTrue(tools.execute(owner, listOf(command("next", "new command"))) { false }.single().outcome is DispatchOutcome.Confirmed)
+            assertEquals(2, commands)
+            assertTrue(tools.execute(owner, listOf(original)) { false }.single().outcome is DispatchOutcome.Unknown)
+            assertEquals("original command must never be replayed", 2, commands)
+        } finally { tools.close() }
+    }
+
     @Test fun commandReceiptFailureFencesConcurrentDifferentEffectBeforeNextApproval() {
         val finishing = CountDownLatch(1); val release = CountDownLatch(1)
         var saved = emptyList<LedgerEntry>()

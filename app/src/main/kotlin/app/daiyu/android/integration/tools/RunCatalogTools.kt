@@ -439,7 +439,9 @@ internal class RunCatalogTools(
                     }
                 })
         }
-        fenceUncertainTools(uncertain)
+        commands?.observeOutcomes(invocations.zip(results).filter { it.first.name == "terminal_exec" }.map { it.second })
+        // Known original jobs retain their own completion fence; central/persistence uncertainty stays hard-fenced.
+        fenceUncertainTools(uncertain - "terminal_exec")
     }
 
     private fun fenceUncertainTools(names: Set<String>) {

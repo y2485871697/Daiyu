@@ -170,7 +170,8 @@ data class WorkStepUi(
         // A validated historical question can be read even with no confirmed dispatch receipt.
         (toolName == app.daiyu.android.domain.question.ASK_USER_TOOL_NAME && dedicatedKey != null &&
             state == WorkStepState.UNKNOWN) ||
-            (!awaitingDispatch && (category !in setOf("terminal", "background_job") || !executionTargetLabel.isNullOrBlank()))
+            (!awaitingDispatch && (category !in setOf("terminal", "background_job") ||
+                !executionTargetLabel.isNullOrBlank() || state == WorkStepState.UNKNOWN))
     val toolCallId: String get() = id
 }
 
@@ -220,6 +221,8 @@ data class ComposerUi(
     /** Actual runtime evidence, independent of pause-request/control-button projection. */
     val executionPhase: app.daiyu.android.domain.runtime.ExecutionPhase? = null,
     val editorGeneration: Long = 0,
+    val draftRevision: Long = 0,
+    val draftOwnerKey: String? = null,
     val voiceMode: ChatMenuAction = ChatMenuAction.VOICE_INPUT,
     val voiceModes: Set<ChatMenuAction> = setOf(ChatMenuAction.VOICE_INPUT, ChatMenuAction.VOICE_CHAT, ChatMenuAction.VOICE_DOUBAO),
     /** Keep colors steady during the owned speed write; enabled still gates every operation. */

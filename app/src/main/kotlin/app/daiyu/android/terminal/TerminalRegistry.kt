@@ -433,6 +433,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             .put("host_uid",android.os.Process.myUid()).put("host_root",job.backend.root)
             .put("guest_uid",if(job.backend.name.startsWith("linux:")) job.backend.uid else JSONObject.NULL)
             .put("environment_id",job.backend.environmentId).put("mode",job.mode)
+            .put("owner",job.owner).put("scope",job.scope).put("session_id",job.session)
             .put("lifetime",if(job.mode=="daemon") "independent_of_registry_only_while_same_app_process_lives" else "session")
             .put("state",completion?.state ?: if(process==null) job.state else if(running) "running" else "exited")
             .put("exit_code",exitCode ?: JSONObject.NULL)

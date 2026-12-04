@@ -2,8 +2,15 @@ package app.daiyu.android.terminal
 
 import org.json.JSONObject
 
-/** Historical exit facts only. Never restores a Process, a session or permission to control it. */
+/** Validated exit facts only. Never restores a Process, a session or permission to control it. */
 internal object TerminalJobCompletionEvidence {
+    /** Only the already-retained transport may supply live evidence; all locator fields are mandatory. */
+    fun observed(value: JSONObject, record: TerminalJobHistoryReader.Record): Int? = runCatching {
+        require(value.opt("owner") == record.owner && value.opt("scope") == record.scope &&
+            value.opt("session_id") == record.sessionId && !value.has("error"))
+        exit(value, record)
+    }.getOrNull()
+
     fun persisted(value: JSONObject?, record: TerminalJobHistoryReader.Record): Int? = runCatching {
         requireNotNull(value)
         require(value.opt("format") == 1)

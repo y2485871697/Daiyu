@@ -171,6 +171,28 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         assertEquals(supported, controller.providers.freezeActive().settings.visionOverride)
     }
 
+    fun testRemovingOneImagePersistsOnlySurvivorsAcrossActivityRecreationWithoutSending() {
+        setDraft("保留正文")
+        pick(3); waitImages(3)
+        val before = host().session.attachments.state.value.ready.toList()
+        val owner = host().session.owner
+        val survivors = before.drop(1).map { it.attachment }
+        node("image_attachments_remove:${before.first().key.id}").performClick()
+        waitImages(2)
+        assertEquals(survivors, host().session.attachments.state.value.ready.map { it.attachment })
+        assertEquals(survivors, ImageHostDraftStore(controller.preferences).read().single { it.owner == owner }.images)
+        node("image_attachments_item:${before.first().key.id}").assertDoesNotExist()
+        node("image_attachments_item:${before[1].key.id}").assertIsDisplayed()
+        assertDraft("保留正文")
+        activity = recreateActivity(activity)
+        waitImages(2)
+        assertEquals(owner, host().session.owner)
+        assertEquals(survivors, host().session.attachments.state.value.ready.map { it.attachment })
+        assertDraft("保留正文")
+        assertEquals(0, calls.get())
+        assertTrue(controller.database.conversations().isEmpty())
+    }
+
     fun testPureImageMainSendUsesRealImageDraftAndAcceptsExactlyOnce() {
         assertDraft("")
         pick(1); waitImages(1); setImageCapability()

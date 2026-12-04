@@ -80,6 +80,12 @@ internal fun ComposerAttachmentExit(content: @Composable () -> Unit) {
         .animateContentSize(tween(180, easing = FastOutSlowInEasing), alignment = Alignment.BottomCenter)
         .layout { measurable, constraints ->
             val child = measurable.measure(constraints)
+            if (frame.targetHeight != child.height) {
+                app.daiyu.android.diagnostics.RuntimeDiagnostics.composerAttachments(
+                    app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentKind.RASTER,
+                    app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentPhase.PUBLISHED,
+                    "composer-raster", frame.visualRevision.toLong(), visible = child.height > 0, height = child.height)
+            }
             frame.targetHeight = child.height
             layout(child.width, child.height) { child.placeRelative(0, 0) }
         }

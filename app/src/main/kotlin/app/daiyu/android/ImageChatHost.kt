@@ -1,5 +1,8 @@
 package app.daiyu.android
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentKind
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentPhase
 import android.net.Uri
 import android.os.CancellationSignal
 import androidx.compose.runtime.getValue
@@ -230,10 +233,24 @@ internal class ImageChatHost private constructor(controller: ChatController) {
 
     fun remove(key: ImageAttachmentItemKey) {
         val target = session
-        if (closed || !visible || target.uncertain || storageFailed || sending) return
-        val removed = target.attachments.remove(key) ?: return
+        val before = target.attachments.state.value.items.map { it.key.toString() }
+        RuntimeDiagnostics.composerAttachments(AttachmentKind.IMAGE, AttachmentPhase.REMOVE_REQUEST,
+            target.owner.toString(), target.attachments.state.value.draft.revision, key.toString(), before, before)
+        val removed = if (closed || !visible || target.uncertain || storageFailed || sending) null
+            else target.attachments.remove(key)
+        if (removed == null) {
+            RuntimeDiagnostics.composerAttachments(AttachmentKind.IMAGE, AttachmentPhase.REMOVE_REJECTED,
+                target.owner.toString(), target.attachments.state.value.draft.revision, key.toString(), before, before,
+                accepted = false)
+            return
+        }
         target.imports.remove(key)?.let { signal -> io.launch { signal.cancel() } }
-        if (persist() && removed is ImageAttachmentItem.Ready) delete(listOf(removed.attachment))
+        val saved = persist()
+        RuntimeDiagnostics.composerAttachments(AttachmentKind.IMAGE, AttachmentPhase.REMOVE_APPLIED,
+            target.owner.toString(), target.attachments.state.value.draft.revision, key.toString(), before,
+            target.attachments.state.value.items.map { it.key.toString() }, accepted = true, persisted = saved,
+            visible = visible && target === session)
+        if (saved && removed is ImageAttachmentItem.Ready) delete(listOf(removed.attachment))
         changed()
     }
 

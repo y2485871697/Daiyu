@@ -167,7 +167,10 @@ class ConversationWorkspaceActivityTest : WiredActivityTestCase() {
         ui.runOnIdle { assertEquals(1, opens) }
         node("chat-draft").performTouchInput { longClick() }
         ui.runOnIdle { assertEquals(1, opens) }
+        awaitImeFrame(node("chat-draft"), true)
+        node("chat-draft").assertIsFocused()
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        awaitImeFrame(node("chat-draft"), false)
         awaitHostWindowFocus(activity)
         node("chat-voice").performTouchInput { longClick() }
         awaitUniqueTag("chat-voice-mode-menu")

@@ -72,6 +72,12 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
     }
 
     fun testReplyCompletedInBackgroundResumesPaintTicksWithoutReopeningTheModel() {
+        mainThread {
+            val store = checkNotNull(recording).store
+            assertTrue(store.write(store.read().copy(background = false)))
+            assertFalse(store.read().backgroundOn)
+            assertTrue(store.read().generationOn)
+        }
         val session = fixture.session("后台完成后仍应继续逐字输出。".repeat(80), holdSeconds = 120)
         val states = java.util.ArrayDeque<String>()
         val draws = java.util.ArrayDeque<String>()

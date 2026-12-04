@@ -685,6 +685,7 @@ case "$*" in *reconnect) exit 17 ;; *) exit 124 ;; esac
         (self.root / 'smoke/framework-connected').unlink(missing_ok=True)
         (self.root / 'smoke/fixture-ime-selected').unlink(missing_ok=True)
         (self.root / 'smoke/rcs-disabled').unlink(missing_ok=True)
+        (self.root / 'smoke/rcs-stopped').unlink(missing_ok=True)
         (self.root / 'smoke/video-disabled').unlink(missing_ok=True)
         (self.root / 'smoke/gmail-disabled').unlink(missing_ok=True)
         (self.root / 'smoke/gmail-stopped').unlink(missing_ok=True)
@@ -749,6 +750,16 @@ case "$*" in
   [ "$CASE" != rcs-absent ] || exit 0
   if [ "$CASE" = rcs-wrong-package ]; then printf 'package:/system/app/Foreign/Foreign.apk=other.messaging\n'
   else printf 'package:/system/priv-app/PrebuiltBugle/PrebuiltBugle.apk=com.google.android.apps.messaging\n'; fi ;;
+ 'shell cmd activity force-stop --user 0 com.google.android.apps.messaging')
+  [ "$CASE" != rcs-stop-fail ] || exit 7
+  touch smoke/rcs-stopped ;;
+ 'shell dumpsys package com.google.android.apps.messaging')
+  [ "$CASE" != rcs-stop-query-fail ] || exit 7
+  if [ -f smoke/rcs-stopped ] && [ "$CASE" != rcs-stop-state-fail ] && [ "$CASE" != rcs-stop-wrong-user ]; then
+   printf '    User 0: installed=true hidden=false stopped=true notLaunched=false enabled=0\n'
+  elif [ "$CASE" = rcs-stop-wrong-user ]; then
+   printf '    User 10: installed=true stopped=true\n    User 0: installed=true stopped=false\n'
+  else printf '    User 0: installed=true stopped=false\n'; fi ;;
  'shell service call package 91 s16 com.google.android.apps.messaging i32 3 i32 0 i32 0 s16 shell:2000')
   [ "$CASE" != rcs-disable-fail ] || exit 7
   touch smoke/rcs-disabled
@@ -957,6 +968,8 @@ case "$*" in
  'logcat '*)
   case "$CASE" in
    pre-crash) printf 'FATAL EXCEPTION\n' ;;
+   rcs-provider-race) [ ! -f smoke/rcs-disabled ] || [ -f smoke/rcs-stopped ] || printf 'FATAL EXCEPTION: main\nProcess: com.google.android.apps.messaging\nUnable to get provider android.support.v4.content.FileProvider\n' ;;
+   rcs-stop-crash) [ ! -f smoke/rcs-stopped ] || [ -f smoke/rebooted ] || printf 'FATAL EXCEPTION: during SMS receiver stop\n' ;;
    rcs-disable-crash) [ ! -f smoke/rcs-disabled ] || [ -f smoke/rebooted ] || printf 'FATAL EXCEPTION: after disable before reboot\n' ;;
    rcs-reboot-crash) [ ! -f smoke/rebooted ] || [ -f smoke/rcs-disabled ] || printf 'FATAL EXCEPTION: AsyncTask #2\nProcess: com.google.android.apps.messaging:rcs\n' ;;
    video-absent-post-crash) [ ! -f smoke/rebooted ] || printf 'FATAL EXCEPTION: unrelated post reboot crash\n' ;;
@@ -1067,6 +1080,7 @@ exit 0
                                      (self.root / 'smoke/ime-default-restored.txt').read_bytes())
                 self.assertFalse(any('logcat -c' in c for c in calls))
                 self.assertEqual([c for c in calls if 'force-stop' in c],
+                                 ['shell cmd activity force-stop --user 0 com.google.android.apps.messaging'] +
                                  ['shell cmd activity force-stop --user 0 com.google.android.gm'] * 2 if api == 26 else [])
 
     def test_api26_isolates_only_exact_preinstalled_rcs_before_reboot(self):
@@ -1081,6 +1095,7 @@ exit 0
                          'package:com.google.android.apps.messaging\n')
         self.assertFalse(any('logcat -c' in call for call in calls))
         self.assertEqual([call for call in calls if 'force-stop' in call],
+                         ['shell cmd activity force-stop --user 0 com.google.android.apps.messaging'] +
                          ['shell cmd activity force-stop --user 0 com.google.android.gm'] * 2)
         for api, case in ((37, 'ok'), (26, 'rcs-absent')):
             with self.subTest(api=api, case=case):
@@ -1088,6 +1103,57 @@ exit 0
                 self.assertEqual(result.returncode, 0, result.stderr.decode())
                 calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
                 self.assertNotIn(disable, calls)
+
+    def test_rcs_live_provider_is_stopped_before_package_metadata_changes(self):
+        result = self.smoke(case='rcs-provider-race')
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+        query = 'shell cmd package list packages -s -f com.google.android.apps.messaging'
+        stop = 'shell cmd activity force-stop --user 0 com.google.android.apps.messaging'
+        stopped = 'shell dumpsys package com.google.android.apps.messaging'
+        disable = 'shell service call package 91 s16 com.google.android.apps.messaging i32 3 i32 0 i32 0 s16 shell:2000'
+        self.assertLess(calls.index('logcat -d -b all'), calls.index(query))
+        self.assertEqual(calls[calls.index(query):calls.index(disable) + 1],
+                         [query, stop, stopped, disable])
+        self.assertEqual(calls.count(stop), 1)
+        self.assertIn('User 0: installed=true hidden=false stopped=true',
+                      (self.root / 'smoke/rcs-fixture-stopped.txt').read_text())
+        self.assertTrue(json.loads((self.root / 'smoke/instrumentation-result.json').read_text())['valid'])
+        self.assertFalse(any('logcat -c' in call for call in calls))
+
+    def test_rcs_stop_command_and_exact_user_readback_fail_closed(self):
+        for case in ('rcs-stop-fail', 'rcs-stop-query-fail', 'rcs-stop-state-fail', 'rcs-stop-wrong-user'):
+            with self.subTest(case=case):
+                result = self.smoke(case=case)
+                self.assertNotEqual(result.returncode, 0)
+                calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+                self.assertEqual(calls.count('shell cmd activity force-stop --user 0 com.google.android.apps.messaging'), 1)
+                self.assertNotIn('shell service call package 91 s16 com.google.android.apps.messaging i32 3 i32 0 i32 0 s16 shell:2000', calls)
+                self.assertNotIn('reboot', calls)
+                self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
+
+    def test_rcs_stop_is_scoped_to_verified_api26_system_package(self):
+        stop = 'shell cmd activity force-stop --user 0 com.google.android.apps.messaging'
+        for api, case, success in ((37, 'ok', True), (26, 'rcs-absent', True),
+                                   (26, 'rcs-not-emulator', False), (26, 'rcs-query-fail', False),
+                                   (26, 'rcs-wrong-package', False)):
+            with self.subTest(api=api, case=case):
+                result = self.smoke(api=api, case=case)
+                self.assertEqual(result.returncode == 0, success, result.stderr.decode())
+                calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+                self.assertNotIn(stop, calls)
+                self.assertNotIn('shell dumpsys package com.google.android.apps.messaging', calls)
+
+    def test_rcs_stop_interval_crash_is_retained_before_reboot(self):
+        result = self.smoke(case='rcs-stop-crash')
+        self.assertNotEqual(result.returncode, 0)
+        calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+        self.assertIn('shell cmd activity force-stop --user 0 com.google.android.apps.messaging', calls)
+        self.assertIn('FATAL EXCEPTION: during SMS receiver stop',
+                      (self.root / 'smoke/logcat-pre-reboot.txt').read_text())
+        self.assertNotIn('reboot', calls)
+        self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
+        self.assertFalse(any('logcat -c' in call for call in calls))
 
     def test_api26_isolates_exact_preinstalled_videos_before_single_reboot(self):
         result = self.smoke(case='video-reboot-crash')
@@ -1105,6 +1171,7 @@ exit 0
                          'package:com.google.android.videos\n')
         self.assertFalse(any('logcat -c' in call for call in calls))
         self.assertEqual([call for call in calls if 'force-stop' in call],
+                         ['shell cmd activity force-stop --user 0 com.google.android.apps.messaging'] +
                          ['shell cmd activity force-stop --user 0 com.google.android.gm'] * 2)
         for api, case in ((37, 'ok'), (26, 'video-absent')):
             with self.subTest(api=api, case=case):
@@ -1178,6 +1245,7 @@ exit 0
                          'package:/system/app/PrebuiltGmail/PrebuiltGmail.apk=com.google.android.gm\n')
         self.assertFalse(any('logcat -c' in call for call in calls))
         self.assertEqual([call for call in calls if 'force-stop' in call],
+                         ['shell cmd activity force-stop --user 0 com.google.android.apps.messaging'] +
                          ['shell cmd activity force-stop --user 0 com.google.android.gm'] * 2)
         for api, case in ((37, 'ok'), (26, 'gmail-absent'), (26, 'gmail-near-package')):
             with self.subTest(api=api, case=case):
@@ -1248,7 +1316,8 @@ exit 0
                       (self.root / 'smoke/gmail-fixture-stopped.txt').read_text())
         self.assertTrue(json.loads((self.root / 'smoke/instrumentation-result.json').read_text())['valid'])
         self.assertFalse(any('logcat -c' in call for call in calls))
-        self.assertEqual([call for call in calls if 'force-stop' in call], [stop, stop])
+        self.assertEqual([call for call in calls if 'force-stop' in call],
+                         ['shell cmd activity force-stop --user 0 com.google.android.apps.messaging', stop, stop])
 
     def test_gmail_job_cancellation_failures_stop_before_disable_and_reboot(self):
         for case in ('gmail-jobs-stop-fail', 'gmail-jobs-drain-fail', 'gmail-jobs-drain-invalid',
@@ -1326,7 +1395,7 @@ exit 0
         self.assertEqual(self.smoke().returncode, 0)
         self.assertTrue((self.root / 'smoke/rcs-fixture-disabled.txt').exists())
         self.assertEqual(self.smoke(api=37).returncode, 0)
-        for name in ('emulator', 'before', 'disable', 'disabled'):
+        for name in ('emulator', 'before', 'stop', 'stopped', 'disable', 'disabled'):
             self.assertFalse((self.root / f'smoke/rcs-fixture-{name}.txt').exists())
         self.assertFalse((self.root / 'smoke/logcat-pre-reboot.txt').exists())
 

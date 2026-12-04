@@ -13,6 +13,30 @@ class ChatResumeScrollContract(unittest.TestCase):
         cls.chat = (BASE / 'ChatMessageList.kt').read_text()
         cls.typing = (BASE / 'MarkdownTyping.kt').read_text()
 
+    def test_presentation_diagnostics_observe_actual_gates_without_overriding_them(self):
+        page = (BASE / 'ChatPageHost.kt').read_text()
+        diagnostics = (BASE.parents[3] / 'diagnostics/RuntimeDiagnostics.kt').read_text()
+        trace = (BASE.parents[3] / 'diagnostics/ChatPresentationTrace.kt').read_text()
+        self.assertIn('if (last[phase] == snapshot) return', trace)
+        self.assertIn('java.util.EnumMap<ChatPresentationPhase, ChatPresentationSnapshot>', trace)
+        self.assertIn('last[phase] = snapshot', trace)
+        self.assertIn('presentationTrace.record(ChatPresentationPhase.PAGE,', page)
+        self.assertIn('presentationTrace.record(ChatPresentationPhase.DRAW,', page)
+        self.assertIn('if (frame.recorded) 1024L else 0L', page)
+        self.assertIn('val lifecycleState by lifecycle.currentStateFlow.collectAsState()', page)
+        self.assertIn('if (!active || !allowed || !wanted.placed || wanted === committed) return@LaunchedEffect', page)
+        self.assertIn('val allowed = wanted.ready && wanted.pendingThumbnails.isEmpty()', page)
+        self.assertIn('if (frame.recorded) {\n                                drawLayer(layer)', page)
+        self.assertIn('ChatPresentationSnapshot(flags, layout.totalItemsCount, layout.viewportSize.width, layout.viewportSize.height, missing)', self.chat)
+        self.assertIn('presentationTrace.record(ChatPresentationPhase.LIST, it)', self.chat)
+        self.assertIn('}.collect { ready -> currentPresentationReady(ready) }', self.chat)
+        self.assertIn('(!enabled && attachment == null && presentation == null)', diagnostics)
+        for forbidden in ('String', 'JSONObject', 'mutableStateOf', 'delay(', 'Thread.sleep', 'SystemClock.sleep'):
+            self.assertNotIn(forbidden, trace)
+        regression = (ROOT / 'app/src/test/kotlin/app/daiyu/android/diagnostics/RuntimeDiagnosticsTest.kt').read_text()
+        self.assertIn('presentationBreadcrumbsAreNumericAndAvailableWithoutVerboseTracing', regression)
+        self.assertIn('presentationTraceDeduplicatesPerPhaseButRetainsResumeAndGeometryTransitions', regression)
+
     def test_pause_cancels_follow_without_erasing_scroll_ownership(self):
         self.assertIn('Lifecycle.Event.ON_PAUSE -> {', self.chat)
         pause = self.chat.split('Lifecycle.Event.ON_PAUSE -> {', 1)[1].split('Lifecycle.Event.ON_RESUME', 1)[0]

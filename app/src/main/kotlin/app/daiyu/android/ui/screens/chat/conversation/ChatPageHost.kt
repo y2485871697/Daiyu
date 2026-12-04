@@ -5,6 +5,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.fillMaxSize
+import app.daiyu.android.diagnostics.ChatPresentationPhase
+import app.daiyu.android.diagnostics.ChatPresentationSnapshot
+import app.daiyu.android.diagnostics.ChatPresentationTrace
+import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -72,6 +78,9 @@ internal fun ChatPageHost(
     routeVisible: Boolean = true,
     content: PageContent,
 ) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState by lifecycle.currentStateFlow.collectAsState()
+    val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val density = LocalDensity.current
     val active = LocalPageContentActive.current
     val parentInputOwned = LocalPageInputOwned.current
@@ -101,6 +110,15 @@ internal fun ChatPageHost(
             val report = remember(visit) { { value: Boolean -> visit.ready = value } }
             val layer = rememberGraphicsLayer()
             val frame = remember { PageFrame() }
+            val presentationTrace = remember(visit) { ChatPresentationTrace(System.identityHashCode(visit)) }
+            // PAGE bits: drawn/requested/active/parent/input/ready/placed/thumbnails/route/resumed.
+            val presentationFlags = (if (drawn) 1L else 0L) or (if (requested) 2L else 0L) or
+                (if (active) 4L else 0L) or (if (parentAuthorized) 8L else 0L) or
+                (if (inputOwned) 16L else 0L) or (if (visit.ready) 32L else 0L) or
+                (if (visit.placed) 64L else 0L) or (if (visit.pendingThumbnails.isNotEmpty()) 128L else 0L) or
+                (if (routeVisible) 256L else 0L) or (if (resumed) 512L else 0L)
+            SideEffect { presentationTrace.record(ChatPresentationPhase.PAGE,
+                ChatPresentationSnapshot(presentationFlags, missing = visit.pendingThumbnails.size)) }
             SideEffect { if (!routeVisible) frame.returning = true }
             DisposableEffect(visit) { onDispose { ChatPageHostProbe.observer?.onDisposed?.invoke(visit) } }
             CompositionLocalProvider(LocalPendingChatThumbnails provides visit.pendingThumbnails, LocalChatPresentationActive provides authorized, LocalPageInputOwned provides inputOwned) {
@@ -131,6 +149,9 @@ internal fun ChatPageHost(
                                 ChatPageHostProbe.observer?.onDraw?.invoke(visit.owner, rootToken, visit)
                             }
                         }
+                        presentationTrace.record(ChatPresentationPhase.DRAW,
+                            ChatPresentationSnapshot(presentationFlags or (if (frame.recorded) 1024L else 0L),
+                                width = size.width.toInt(), height = size.height.toInt(), missing = visit.pendingThumbnails.size))
                     }) { body(authorized, report) }
             }
         } }

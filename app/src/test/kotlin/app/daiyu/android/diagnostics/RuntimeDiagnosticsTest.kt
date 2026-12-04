@@ -54,6 +54,54 @@ class RuntimeDiagnosticsTest {
         } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
     }
 
+    @Test fun presentationBreadcrumbsAreNumericAndAvailableWithoutVerboseTracing() {
+        RuntimeDiagnostics.install(Files.createTempDirectory("chat-presentation").toFile())
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false
+        try {
+            RuntimeDiagnostics.chatPresentation(ChatPresentationPhase.PAGE, 23,
+                ChatPresentationSnapshot(511, rows = 17, width = 320, height = 480, missing = 2))
+            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MODEL_REQUEST, RuntimeDiagnostics.Code.BEGIN)
+            RuntimeDiagnostics.awaitWrites()
+            val rows = RuntimeDiagnostics.export()
+            assertEquals(1, rows.length())
+            val row = rows.getJSONObject(0)
+            assertEquals("CHAT_PRESENTATION", row.getString("stage"))
+            val detail = row.getJSONObject("presentation")
+            assertEquals(setOf("phase", "visit", "flags", "rows", "width", "height", "missing"),
+                detail.keys().asSequence().toSet())
+            assertEquals("PAGE", detail.getString("phase"))
+            assertEquals(23, detail.getInt("visit")); assertEquals(511L, detail.getLong("flags"))
+            assertEquals(17, detail.getInt("rows")); assertEquals(320, detail.getInt("width"))
+            assertEquals(480, detail.getInt("height")); assertEquals(2, detail.getInt("missing"))
+            for (key in detail.keys().asSequence().filter { it != "phase" }) assertTrue(detail.get(key) is Number)
+            assertFalse(RuntimeDiagnostics.enabled)
+        } finally { RuntimeDiagnostics.clear() }
+    }
+
+    @Test fun presentationTraceDeduplicatesPerPhaseButRetainsResumeAndGeometryTransitions() {
+        val records = mutableListOf<Triple<ChatPresentationPhase, Int, ChatPresentationSnapshot>>()
+        val trace = ChatPresentationTrace(7) { phase, visit, snapshot -> records += Triple(phase, visit, snapshot) }
+        val initial = ChatPresentationSnapshot(255, 3, 320, 480, 1)
+        repeat(1000) {
+            trace.record(ChatPresentationPhase.PAGE, initial)
+            trace.record(ChatPresentationPhase.LIST, initial)
+            trace.record(ChatPresentationPhase.DRAW, initial)
+        }
+        assertEquals(3, records.size)
+        val resumed = initial.copy(flags = initial.flags or 512L)
+        trace.record(ChatPresentationPhase.PAGE, resumed)
+        trace.record(ChatPresentationPhase.PAGE, resumed)
+        trace.record(ChatPresentationPhase.LIST, initial.copy(missing = 0))
+        trace.record(ChatPresentationPhase.DRAW, initial.copy(height = 500))
+        trace.record(ChatPresentationPhase.PAGE, initial)
+        assertEquals(7, records.size)
+        assertTrue(records.all { it.second == 7 })
+        assertEquals(listOf(initial, resumed, initial), records.filter { it.first == ChatPresentationPhase.PAGE }.map { it.third })
+        val next = ChatPresentationTrace(8) { phase, visit, snapshot -> records += Triple(phase, visit, snapshot) }
+        next.record(ChatPresentationPhase.PAGE, initial)
+        assertEquals(8, records.size); assertEquals(8, records.last().second)
+    }
+
     @Test fun attachmentRemovalIsTraceableWithoutVerboseTracingAndNeverLogsSourceNames() {
         RuntimeDiagnostics.install(Files.createTempDirectory("attachment-trace").toFile())
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false

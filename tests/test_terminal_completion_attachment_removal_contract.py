@@ -62,7 +62,7 @@ class TerminalCompletionAttachmentRemovalContract(unittest.TestCase):
         for token in ('"owner_key"', '"draft_revision"', '"target_key"', '"before_count"', '"after_count"',
                       '"before_keys"', '"after_keys"', '"persisted"', '"visible"', '"height"',
                       'before.take(32).map(::identity)', 'after.take(32).map(::identity)',
-                      '(!enabled && attachment == null)'):
+                      '(!enabled && attachment == null && presentation == null)'):
             self.assertIn(token, source)
         self.assertIn("AttachmentPhase.PERSISTED", (MAIN / "MainActivity.kt").read_text())
         self.assertIn("AttachmentPhase.PERSIST_FAILED", (MAIN / "MainActivity.kt").read_text())

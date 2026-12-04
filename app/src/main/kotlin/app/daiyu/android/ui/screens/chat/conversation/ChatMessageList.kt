@@ -1,5 +1,8 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ChatPresentationPhase
+import app.daiyu.android.diagnostics.ChatPresentationSnapshot
+import app.daiyu.android.diagnostics.ChatPresentationTrace
 import app.daiyu.android.diagnostics.HapticTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 
@@ -1504,6 +1507,23 @@ internal fun ChatMessageList(
                 }.map { it.listKey }.toSet())
             }
         }
+    }
+    val presentationTrace = remember(listState) { ChatPresentationTrace(System.identityHashCode(listState)) }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val missing = layout.visibleItemsInfo.count { item ->
+                currentAssistants[item.key]?.let { readyTurns[it.listKey] != it } == true
+            }
+            // LIST bits: history/retained/initial/page/presentation/resumed/empty/serial/formatted/items.
+            val flags = (if (currentHistoryReady) 1L else 0L) or (if (currentRetainingRows) 2L else 0L) or
+                (if (initialPositionPending) 4L else 0L) or (if (pageActive) 8L else 0L) or
+                (if (presentationActive) 16L else 0L) or (if (scrollResumed) 32L else 0L) or
+                (if (currentTurns.isEmpty() && currentTailIndex < 0) 64L else 0L) or
+                (if (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) 128L else 0L) or
+                (if (missing == 0) 256L else 0L) or (if (layout.visibleItemsInfo.isNotEmpty()) 512L else 0L)
+            ChatPresentationSnapshot(flags, layout.totalItemsCount, layout.viewportSize.width, layout.viewportSize.height, missing)
+        }.collect { presentationTrace.record(ChatPresentationPhase.LIST, it) }
     }
     SideEffect { onViewportReady(!initialPositionPending && incomingTurns.isNotEmpty()) }
     LaunchedEffect(listState) {

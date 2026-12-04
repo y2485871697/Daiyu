@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.key
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.platform.LocalDensity
@@ -78,24 +79,26 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
             .map { ui.onNodeWithTag(it, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode() }
         val root = rows.first().root
         val view = (root as ViewRootForTest).view
-        return awaitStableWindowFrame(view) {
-            rows.forEach { assertSame(root, it.root) }
-            val insets = androidx.core.view.ViewCompat.getRootWindowInsets(view)
-            val ime = androidx.core.view.WindowInsetsCompat.Type.ime()
-            if (insets == null || insets.isVisible(ime) || insets.getInsets(ime).bottom != 0)
-                return@awaitStableWindowFrame null
-            if (rows.any { !it.layoutInfo.isPlaced || !it.layoutInfo.coordinates.isAttached })
-                return@awaitStableWindowFrame null
-            val unclipped = rows.map { node ->
-                val coordinates = node.layoutInfo.coordinates
-                var layoutRoot = coordinates
-                while (layoutRoot.parentLayoutCoordinates != null)
-                    layoutRoot = checkNotNull(layoutRoot.parentLayoutCoordinates)
-                layoutRoot.localBoundingBoxOf(coordinates, clipBounds = false)
+        var lastGeometry: Pair<List<Rect>, List<Rect>>? = null
+        return try {
+            awaitStableWindowFrame(view) {
+                rows.forEach { assertSame(root, it.root) }
+                val insets = androidx.core.view.ViewCompat.getRootWindowInsets(view)
+                val ime = androidx.core.view.WindowInsetsCompat.Type.ime()
+                if (insets == null || insets.isVisible(ime) || insets.getInsets(ime).bottom != 0)
+                    return@awaitStableWindowFrame null
+                if (rows.any { !it.layoutInfo.isPlaced || !it.layoutInfo.coordinates.isAttached })
+                    return@awaitStableWindowFrame null
+                val unclipped = rows.map { node ->
+                    Rect(node.positionInRoot, Size(node.size.width.toFloat(), node.size.height.toFloat()))
+                }
+                rows.map { it.boundsInRoot }.takeIf { bounds ->
+                    lastGeometry = bounds to unclipped
+                    bounds.none { it.isEmpty } && bounds == unclipped
+                }
             }
-            rows.map { it.boundsInRoot }.takeIf { bounds ->
-                bounds.none { it.isEmpty } && bounds == unclipped
-            }
+        } catch (failure: AssertionError) {
+            throw AssertionError("Assistant action rectangles (clipped, unclipped)=$lastGeometry density=${density.get()}", failure)
         }
     }
     private fun layout(text: String): TextLayoutResult {

@@ -35,7 +35,11 @@ internal fun PreviewDialog(onDismiss: () -> Unit, scrimColor: Color? = null, scr
         val dimAmount = remember(window) { window?.attributes?.dimAmount ?: 0f }
         DisposableEffect(window, bottomSheet) {
             window?.setDimAmount(0f)
-            if (bottomSheet) window?.setWindowAnimations(0) else window?.usePlatformDialogFade()
+            if (bottomSheet) {
+                window?.setWindowAnimations(0)
+                // Measure the sheet against the full window, including the API26 IME handoff.
+                window?.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+            } else window?.usePlatformDialogFade()
             onDispose { }
         }
         DialogMotionProvider(motion, onDismiss, onOutsideDismiss = onOutsideDismiss) {

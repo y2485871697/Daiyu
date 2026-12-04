@@ -438,7 +438,7 @@ internal object RuntimeDiagnostics {
         try {
             val detail = JSONObject().put("phase", phase.name).put("visit", visit).put("flags", snapshot.flags)
                 .put("rows", snapshot.rows).put("width", snapshot.width).put("height", snapshot.height)
-                .put("missing", snapshot.missing)
+                .put("missing", snapshot.missing).put("epoch", snapshot.epoch).put("parent", snapshot.parent)
             emit(Stage.CHAT_PRESENTATION, Code.END, 0, 0, visit.toLong(), snapshot.flags, presentation = detail)
         } catch (_: Throwable) { dropped.incrementAndGet() }
     }

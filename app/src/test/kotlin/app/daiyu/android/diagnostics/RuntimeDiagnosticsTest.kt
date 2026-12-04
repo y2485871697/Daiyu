@@ -59,7 +59,7 @@ class RuntimeDiagnosticsTest {
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false
         try {
             RuntimeDiagnostics.chatPresentation(ChatPresentationPhase.PAGE, 23,
-                ChatPresentationSnapshot(511, rows = 17, width = 320, height = 480, missing = 2))
+                ChatPresentationSnapshot(511, rows = 17, width = 320, height = 480, missing = 2, epoch = 3, parent = 11))
             RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MODEL_REQUEST, RuntimeDiagnostics.Code.BEGIN)
             RuntimeDiagnostics.awaitWrites()
             val rows = RuntimeDiagnostics.export()
@@ -67,12 +67,13 @@ class RuntimeDiagnosticsTest {
             val row = rows.getJSONObject(0)
             assertEquals("CHAT_PRESENTATION", row.getString("stage"))
             val detail = row.getJSONObject("presentation")
-            assertEquals(setOf("phase", "visit", "flags", "rows", "width", "height", "missing"),
+            assertEquals(setOf("phase", "visit", "flags", "rows", "width", "height", "missing", "epoch", "parent"),
                 detail.keys().asSequence().toSet())
             assertEquals("PAGE", detail.getString("phase"))
             assertEquals(23, detail.getInt("visit")); assertEquals(511L, detail.getLong("flags"))
             assertEquals(17, detail.getInt("rows")); assertEquals(320, detail.getInt("width"))
             assertEquals(480, detail.getInt("height")); assertEquals(2, detail.getInt("missing"))
+            assertEquals(3, detail.getInt("epoch")); assertEquals(11, detail.getInt("parent"))
             for (key in detail.keys().asSequence().filter { it != "phase" }) assertTrue(detail.get(key) is Number)
             assertFalse(RuntimeDiagnostics.enabled)
         } finally { RuntimeDiagnostics.clear() }
@@ -100,6 +101,23 @@ class RuntimeDiagnosticsTest {
         val next = ChatPresentationTrace(8) { phase, visit, snapshot -> records += Triple(phase, visit, snapshot) }
         next.record(ChatPresentationPhase.PAGE, initial)
         assertEquals(8, records.size); assertEquals(8, records.last().second)
+    }
+
+    @Test fun identicalLayerDrawIsRecordedAgainAfterARealResumeEpoch() {
+        val records = mutableListOf<Pair<ChatPresentationPhase, ChatPresentationSnapshot>>()
+        val trace = ChatPresentationTrace(7) { phase, _, snapshot -> records += phase to snapshot }
+        fun frame() {
+            val snapshot = ChatPresentationSnapshot(2047, width = 320, height = 640, epoch = trace.epoch, parent = 9)
+            trace.record(ChatPresentationPhase.RECORD, snapshot)
+            trace.record(ChatPresentationPhase.DRAW, snapshot)
+        }
+        repeat(1000) { frame() }
+        assertEquals(2, records.size)
+        trace.nextEpoch()
+        repeat(1000) { frame() }
+        assertEquals(4, records.size)
+        assertEquals(listOf(0, 0, 1, 1), records.map { it.second.epoch })
+        assertTrue(records.all { it.second.parent == 9 })
     }
 
     @Test fun attachmentRemovalIsTraceableWithoutVerboseTracingAndNeverLogsSourceNames() {

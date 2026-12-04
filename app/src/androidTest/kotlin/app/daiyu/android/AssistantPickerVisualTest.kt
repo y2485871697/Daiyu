@@ -80,11 +80,17 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
         val root = rows.first().root
         val view = (root as ViewRootForTest).view
         var lastGeometry: Pair<List<Rect>, List<Rect>>? = null
+        var lastViewport = ""
         return try {
             awaitStableWindowFrame(view) {
                 rows.forEach { assertSame(root, it.root) }
                 val insets = androidx.core.view.ViewCompat.getRootWindowInsets(view)
                 val ime = androidx.core.view.WindowInsetsCompat.Type.ime()
+                val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                lastViewport = "dialog=${view.width}x${view.height} root=${view.rootView.width}x${view.rootView.height} " +
+                    "host=${activity.window.decorView.width}x${activity.window.decorView.height} " +
+                    "attributes=${window?.attributes?.width}x${window?.attributes?.height} insets=$insets"
+                assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, window?.attributes?.height)
                 if (insets == null || insets.isVisible(ime) || insets.getInsets(ime).bottom != 0)
                     return@awaitStableWindowFrame null
                 if (rows.any { !it.layoutInfo.isPlaced || !it.layoutInfo.coordinates.isAttached })
@@ -98,7 +104,8 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
                 }
             }
         } catch (failure: AssertionError) {
-            throw AssertionError("Assistant action rectangles (clipped, unclipped)=$lastGeometry density=${density.get()}", failure)
+            android.util.Log.e("DaiyuAssistantViewport", lastViewport)
+            throw AssertionError("Assistant action rectangles (clipped, unclipped)=$lastGeometry density=${density.get()}; $lastViewport", failure)
         }
     }
     private fun layout(text: String): TextLayoutResult {

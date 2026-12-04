@@ -37,6 +37,31 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('presentationBreadcrumbsAreNumericAndAvailableWithoutVerboseTracing', regression)
         self.assertIn('presentationTraceDeduplicatesPerPhaseButRetainsResumeAndGeometryTransitions', regression)
 
+    def test_native_return_diagnostics_link_activity_content_and_layer_without_forcing_frames(self):
+        source = BASE.parents[3]
+        native = (source / 'diagnostics/ChatViewPresentationTrace.kt').read_text()
+        page = (BASE / 'ChatPageHost.kt').read_text()
+        mount = (source / 'ui/screens/settings/ApplicationPetMount.kt').read_text()
+        main = (source / 'MainActivity.kt').read_text()
+        for token in ('WINDOW_STATE', 'CONTENT_STATE', 'WINDOW_DRAW', 'CONTENT_DRAW',
+                      'WINDOW_COMMIT', 'CONTENT_COMMIT', 'OnDrawListener', 'OnPreDrawListener',
+                      'Build.VERSION.SDK_INT >= 29', 'registerFrameCommitCallback(callback)',
+                      'unregisterFrameCommitCallback', 'removeOnDrawListener',
+                      'removeOnAttachStateChangeListener', 'owner.lifecycle.removeObserver(lifecycle)',
+                      'if (event == Lifecycle.Event.ON_RESUME) epoch++', 'parent = activityVisit'):
+            self.assertIn(token, native)
+        for forbidden in ('PixelCopy', 'Bitmap', 'requestLayout(', 'invalidate(', 'postInvalidate',
+                          'delay(', 'Thread.sleep', 'contentDescription', '.text', '.tag'):
+            self.assertNotIn(forbidden, native)
+        self.assertIn('ChatViewPresentationTrace(decor, this, lifecycleTraceId)', main)
+        self.assertIn('ChatViewPresentationTrace(chat, owner, activityVisit, content = true)', mount)
+        self.assertIn('trace.close(); lease.cancel(); chat.disposeComposition()', mount)
+        self.assertIn('ChatPresentationPhase.RECORD', page)
+        self.assertIn('if (event == Lifecycle.Event.ON_RESUME) presentationTrace.nextEpoch()', page)
+        self.assertIn('parent = activityVisit, epoch = presentationTrace.epoch', page)
+        regression = (ROOT / 'app/src/test/kotlin/app/daiyu/android/diagnostics/RuntimeDiagnosticsTest.kt').read_text()
+        self.assertIn('identicalLayerDrawIsRecordedAgainAfterARealResumeEpoch', regression)
+
     def test_pause_cancels_follow_without_erasing_scroll_ownership(self):
         self.assertIn('Lifecycle.Event.ON_PAUSE -> {', self.chat)
         pause = self.chat.split('Lifecycle.Event.ON_PAUSE -> {', 1)[1].split('Lifecycle.Event.ON_RESUME', 1)[0]

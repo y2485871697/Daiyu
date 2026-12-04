@@ -2448,6 +2448,7 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == ChatApplication.OPEN_PET_SETTINGS) retainedPage = "pet-settings"
         app.daiyu.android.diagnostics.WindowFramePerformance.install(this, controller.diagnostics)
         val decor = window.decorView
+        app.daiyu.android.diagnostics.ChatViewPresentationTrace(decor, this, lifecycleTraceId)
         decor.viewTreeObserver.addOnDrawListener(object : android.view.ViewTreeObserver.OnDrawListener {
             private var first = true
             override fun onDraw() {
@@ -2459,7 +2460,7 @@ class MainActivity : ComponentActivity() {
             }
         })
         setContent {
-            app.daiyu.android.ui.screens.settings.ApplicationPetMount(pets, this@MainActivity, Modifier.fillMaxSize()) {
+            app.daiyu.android.ui.screens.settings.ApplicationPetMount(pets, this@MainActivity, Modifier.fillMaxSize(), activityVisit = lifecycleTraceId) {
             AgentAppTheme(appearance, applyInterfaceScale = true, onResolvedDarkModeChange = ::updateSystemBars) {
                 val iconCoordinator = rememberIconAppearanceCoordinator(iconNotifications, ::reportAutomaticIconSync)
                 val focus = LocalFocusManager.current
@@ -2637,6 +2638,7 @@ class MainActivity : ComponentActivity() {
                                 pageState.userMessageEntrance, routeActive && !sidebarVisible, awaitPlacement = true)
                             app.daiyu.android.ui.screens.chat.conversation.ChatPageHost(
                                 owner = pageState.conversationKey, modifier = Modifier.fillMaxSize(), routeVisible = routeActive && retainedPage == "chat",
+                                activityVisit = lifecycleTraceId,
                                 content = remember(
                                     chatPageState, pageState, pageCompression, pageActions, pageGeneration,
                                     pageImageLoader, pageAssistant, pageUserMessageEntrance,

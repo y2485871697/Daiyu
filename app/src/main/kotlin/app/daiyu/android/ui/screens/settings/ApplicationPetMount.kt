@@ -19,7 +19,7 @@ import app.daiyu.android.pet.PetApplicationHost
  * The Activity borrows only a mount lease; disposal never closes the application runtime. */
 @Composable
 internal fun ApplicationPetMount(pets: PetApplicationHost, owner: LifecycleOwner, modifier: Modifier = Modifier,
-    activityVisit: Int = 0, content: @Composable () -> Unit) {
+    activityVisit: Long = 0, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val latest = rememberUpdatedState(content)
     val chat = remember(pets, owner) {

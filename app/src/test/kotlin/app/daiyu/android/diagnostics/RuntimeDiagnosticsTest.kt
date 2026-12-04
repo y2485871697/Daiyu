@@ -59,7 +59,7 @@ class RuntimeDiagnosticsTest {
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false
         try {
             RuntimeDiagnostics.chatPresentation(ChatPresentationPhase.PAGE, 23,
-                ChatPresentationSnapshot(511, rows = 17, width = 320, height = 480, missing = 2, epoch = 3, parent = 11))
+                ChatPresentationSnapshot(511, rows = 17, width = 320, height = 480, missing = 2, epoch = 3, parent = 4_294_967_307L))
             RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MODEL_REQUEST, RuntimeDiagnostics.Code.BEGIN)
             RuntimeDiagnostics.awaitWrites()
             val rows = RuntimeDiagnostics.export()
@@ -73,7 +73,7 @@ class RuntimeDiagnosticsTest {
             assertEquals(23, detail.getInt("visit")); assertEquals(511L, detail.getLong("flags"))
             assertEquals(17, detail.getInt("rows")); assertEquals(320, detail.getInt("width"))
             assertEquals(480, detail.getInt("height")); assertEquals(2, detail.getInt("missing"))
-            assertEquals(3, detail.getInt("epoch")); assertEquals(11, detail.getInt("parent"))
+            assertEquals(3, detail.getInt("epoch")); assertEquals(4_294_967_307L, detail.getLong("parent"))
             for (key in detail.keys().asSequence().filter { it != "phase" }) assertTrue(detail.get(key) is Number)
             assertFalse(RuntimeDiagnostics.enabled)
         } finally { RuntimeDiagnostics.clear() }
@@ -117,7 +117,7 @@ class RuntimeDiagnosticsTest {
         repeat(1000) { frame() }
         assertEquals(4, records.size)
         assertEquals(listOf(0, 0, 1, 1), records.map { it.second.epoch })
-        assertTrue(records.all { it.second.parent == 9 })
+        assertTrue(records.all { it.second.parent == 9L })
     }
 
     @Test fun attachmentRemovalIsTraceableWithoutVerboseTracingAndNeverLogsSourceNames() {

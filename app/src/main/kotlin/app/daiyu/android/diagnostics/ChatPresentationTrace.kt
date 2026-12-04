@@ -6,7 +6,7 @@ internal enum class ChatPresentationPhase {
 
 internal data class ChatPresentationSnapshot(
     val flags: Long, val rows: Int = 0, val width: Int = 0, val height: Int = 0, val missing: Int = 0,
-    val epoch: Int = 0, val parent: Int = 0,
+    val epoch: Int = 0, val parent: Long = 0,
 )
 
 internal class ChatPresentationTrace(

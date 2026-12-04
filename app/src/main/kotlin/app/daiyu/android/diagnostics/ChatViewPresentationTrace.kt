@@ -12,10 +12,10 @@ import androidx.lifecycle.LifecycleOwner
 internal class ChatViewPresentationTrace(
     private val view: View,
     private val owner: LifecycleOwner,
-    private val activityVisit: Int,
+    private val activityVisit: Long,
     private val content: Boolean = false,
 ) : AutoCloseable {
-    private val trace = ChatPresentationTrace(if (content) System.identityHashCode(view) else activityVisit)
+    private val trace = ChatPresentationTrace(System.identityHashCode(view))
     private val statePhase = if (content) ChatPresentationPhase.CONTENT_STATE else ChatPresentationPhase.WINDOW_STATE
     private val drawPhase = if (content) ChatPresentationPhase.CONTENT_DRAW else ChatPresentationPhase.WINDOW_DRAW
     private val commitPhase = if (content) ChatPresentationPhase.CONTENT_COMMIT else ChatPresentationPhase.WINDOW_COMMIT

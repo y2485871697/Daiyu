@@ -30,7 +30,8 @@ class ChatViewPresentationTraceTest {
         assertTrue(view.isAttachedToWindow)
         val owner = Owner()
         owner.registry.currentState = Lifecycle.State.RESUMED
-        val trace = ChatViewPresentationTrace(view, owner, 19, content = true)
+        val activityVisit = 4_294_967_315L
+        val trace = ChatViewPresentationTrace(view, owner, activityVisit, content = true)
         try {
             view.viewTreeObserver.dispatchOnDraw()
             view.viewTreeObserver.dispatchOnDraw()
@@ -43,7 +44,8 @@ class ChatViewPresentationTraceTest {
                 .filter { it.getString("phase") == "CONTENT_DRAW" }
             assertEquals(2, draws.size)
             assertEquals(listOf(1, 2), draws.map { it.getInt("epoch") })
-            assertTrue(draws.all { it.getInt("parent") == 19 })
+            assertTrue(draws.all { it.getLong("parent") == activityVisit })
+            assertTrue(draws.all { it.getInt("visit") == System.identityHashCode(view) })
             trace.close()
             RuntimeDiagnostics.awaitWrites()
             val count = RuntimeDiagnostics.export().length()

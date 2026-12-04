@@ -53,6 +53,15 @@ class ChatResumeScrollContract(unittest.TestCase):
         for forbidden in ('PixelCopy', 'Bitmap', 'requestLayout(', 'invalidate(', 'postInvalidate',
                           'delay(', 'Thread.sleep', 'contentDescription', '.text', '.tag'):
             self.assertNotIn(forbidden, native)
+        trace = (source / 'diagnostics/ChatPresentationTrace.kt').read_text()
+        self.assertIn('private val lifecycleTraceId = System.nanoTime()', main)
+        self.assertIn('private val activityVisit: Long', native)
+        self.assertIn('ChatPresentationTrace(System.identityHashCode(view))', native)
+        self.assertIn('val parent: Long = 0', trace)
+        for body in (page, mount):
+            self.assertIn('activityVisit: Long = 0', body)
+            self.assertNotIn('activityVisit.toInt()', body)
+        self.assertNotIn('lifecycleTraceId.toInt()', main)
         self.assertIn('ChatViewPresentationTrace(decor, this, lifecycleTraceId)', main)
         self.assertIn('ChatViewPresentationTrace(chat, owner, activityVisit, content = true)', mount)
         self.assertIn('trace.close(); lease.cancel(); chat.disposeComposition()', mount)

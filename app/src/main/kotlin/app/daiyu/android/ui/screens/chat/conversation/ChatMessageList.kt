@@ -1468,10 +1468,11 @@ internal fun ChatMessageList(
             if (frame != null) chatView.invalidate()
         }
     }
+    val admissionInputOwned = app.daiyu.android.ui.navigation.LocalPageInputOwned.current
     var admissionWasVisible by remember(replyPlayback?.control) { mutableStateOf(false) }
     SideEffect {
         if (presentationActive && pageActive) admissionWasVisible = true
-        else if (admissionWasVisible) replyPlayback?.control?.finish()
+        else if (admissionWasVisible && !admissionInputOwned) replyPlayback?.control?.finish()
     }
     // Read confirmation observes existing measured layout only; it never changes follow/scroll.
     LaunchedEffect(listState, actions.hasCompletionToRead) {

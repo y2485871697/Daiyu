@@ -153,8 +153,17 @@ class TerminalScreenTest : WiredActivityTestCase() {
         ui.runOnIdle { assertTrue(created.isEmpty()) }
     }
     fun testModeMovesToolbarAndDoesNotChangeDraftOutputOrLifecycle() {
+        fun assertRetainedOutputReady() {
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onAllNodes(hasTestTag("terminal-output") and hasText("retained output"), useUnmergedTree = true)
+                    .fetchSemanticsNodes().size == 1
+            }
+            ui.onNodeWithTag("terminal-output", useUnmergedTree = true).assertTextEquals("retained output")
+        }
         state = TerminalEnvironmentState(phase = "RUNNING", ownsResources = true, acceptsInput = true, output = "retained output")
         show()
+        assertRetainedOutputReady()
         node("terminal-input").performTextReplacement("draft not sent")
         val (output, toolbar) = toolbarGeometry()
         assertTrue("Simple toolbar must be below output: output=$output toolbar=$toolbar", toolbar.top >= output.bottom)
@@ -168,7 +177,7 @@ class TerminalScreenTest : WiredActivityTestCase() {
         ui.onNodeWithTag("terminal-grid-line:0", useUnmergedTree = true).assertTextContains("retained output", substring = true)
         node("terminal-mode").performClick()
         node("terminal-input").assertTextEquals("draft not sent")
-        ui.onNodeWithTag("terminal-output", useUnmergedTree = true).assertTextEquals("retained output")
+        assertRetainedOutputReady()
         ui.runOnIdle { assertTrue(created.isEmpty()); assertEquals(0, closes); assertTrue(sent.isEmpty()) }
     }
     fun testRawKeysAndControlUseOriginalSendAndDisableAfterUnknown() {

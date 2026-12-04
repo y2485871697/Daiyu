@@ -43,6 +43,30 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
             self.assertIn(token, case)
         self.assertNotIn('if (trace.size == 160)', case)
 
+    def test_background_preserves_reply_admission_until_route_ownership_changes(self):
+        chat = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        admission = chat.split('val admissionInputOwned =', 1)[1].split('// Read confirmation', 1)[0]
+        self.assertIn('app.daiyu.android.ui.navigation.LocalPageInputOwned.current', admission)
+        self.assertIn('if (presentationActive && pageActive) admissionWasVisible = true', admission)
+        self.assertIn('else if (admissionWasVisible && !admissionInputOwned) replyPlayback?.control?.finish()', admission)
+        case = (ANDROID / 'ProductionBodyHapticsTest.kt').read_text().split(
+            'fun testReplyCompletedInBackgroundResumesPaintTicksWithoutReopeningTheModel()', 1)[1].split('    fun ', 1)[0]
+        for token in ('original.moveTaskToBack(true)', 'Lifecycle.State.CREATED',
+                      'assertEquals("Background completion must not deliver paint ticks", backgroundTicks, times.size)',
+                      'ui.waitUntil(10_000) { times.size >= beforeResume + 2 }'):
+            self.assertIn(token, case)
+
+    def test_terminal_mode_waits_for_async_output_without_changing_exact_oracles(self):
+        case = (ANDROID / 'terminal/TerminalScreenTest.kt').read_text().split(
+            'fun testModeMovesToolbarAndDoesNotChangeDraftOutputOrLifecycle()', 1)[1].split('    fun test', 1)[0]
+        self.assertEqual(3, case.count('assertRetainedOutputReady()'))
+        for token in ('ui.waitUntil(5_000)', 'ui.mainClock.advanceTimeByFrame()',
+                      'hasTestTag("terminal-output") and hasText("retained output")',
+                      '.assertTextEquals("retained output")', '.assertTextEquals("draft not sent")',
+                      'toolbar.top >= output.bottom', 'rawToolbar.bottom <= raw.top',
+                      'assertEquals(0, closes); assertTrue(sent.isEmpty())'):
+            self.assertIn(token, case)
+
     def test_model_search_fixture_registers_catalog_before_activity_launch(self):
         source = (ANDROID / 'ResponsesSearchSettingsActivityTest.kt').read_text()
         fixture = source.split('override fun createFixture()', 1)[1].split('private fun awaitLocalCatalogReady()', 1)[0]

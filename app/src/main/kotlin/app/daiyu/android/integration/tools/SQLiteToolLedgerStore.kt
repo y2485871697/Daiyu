@@ -18,48 +18,70 @@ class SQLiteToolLedgerStore(
     /** Shared app helper stays owned by the host. The context constructor owns its standalone helper. */
     constructor(context: Context, databaseName: String = "integration-tools.db") : this(standaloneHelper(context, databaseName), true)
 
-    @Synchronized override fun <T> transaction(block: (MutableList<LedgerEntry>) -> T): T {
+    @Synchronized override fun <T> transaction(block: (MutableList<LedgerEntry>) -> T): T =
+        transact(null, emptyList(), emptyList(), block)
+
+    @Synchronized override fun <T> transaction(sessionId: String, callIds: List<String>, effectKeys: List<String>,
+        block: (MutableList<LedgerEntry>) -> T): T = transact(sessionId, callIds, effectKeys, block)
+
+    private fun <T> transact(sessionId: String?, callIds: List<String>, effectKeys: List<String>,
+        block: (MutableList<LedgerEntry>) -> T): T {
         val db = helper.writableDatabase
-        // A nested transaction can return before the outer commit, which must NOT permit execution.
         check(!db.inTransaction()) { "ledger_requires_top_level_transaction" }
         db.beginTransaction()
         try {
             createSchema(db)
-            val entries = mutableListOf<LedgerEntry>()
-            db.query("tool_ledger", null, null, null, null, null, "rowid ASC").use { cursor ->
-                fun text(name: String) = cursor.getString(cursor.getColumnIndexOrThrow(name))
-                while (cursor.moveToNext()) {
-                    val effectIndex = cursor.getColumnIndexOrThrow("effect_key")
-                    val errorFlag = cursor.getInt(cursor.getColumnIndexOrThrow("is_error"))
-                    check(errorFlag == 0 || errorFlag == 1) { "invalid_ledger" }
-                    entries.add(LedgerEntry(
-                        text("session_id"), text("call_id"), text("task_id"), text("request_key"),
-                        if (cursor.isNull(effectIndex)) null else cursor.getString(effectIndex),
-                        text("owner"), LedgerState.valueOf(text("state")), text("payload"),
-                        errorFlag == 1, text("code"), cursor.getInt(cursor.getColumnIndexOrThrow("repeatable")) == 1
-                    ))
+            val loaded = sortedMapOf<Long, LedgerEntry>()
+            fun read(selection: String?, arguments: Array<String>?) {
+                db.rawQuery("SELECT rowid AS ledger_rowid,* FROM tool_ledger" +
+                    (selection?.let { " WHERE $it" } ?: "") + " ORDER BY rowid ASC", arguments).use { cursor ->
+                    fun text(name: String) = cursor.getString(cursor.getColumnIndexOrThrow(name))
+                    while (cursor.moveToNext()) {
+                        val effectIndex = cursor.getColumnIndexOrThrow("effect_key")
+                        val errorFlag = cursor.getInt(cursor.getColumnIndexOrThrow("is_error"))
+                        check(errorFlag == 0 || errorFlag == 1) { "invalid_ledger" }
+                        loaded[cursor.getLong(cursor.getColumnIndexOrThrow("ledger_rowid"))] = LedgerEntry(
+                            text("session_id"), text("call_id"), text("task_id"), text("request_key"),
+                            if (cursor.isNull(effectIndex)) null else cursor.getString(effectIndex),
+                            text("owner"), LedgerState.valueOf(text("state")), text("payload"),
+                            errorFlag == 1, text("code"), cursor.getInt(cursor.getColumnIndexOrThrow("repeatable")) == 1)
+                    }
                 }
             }
-            check(entries.all { it.sessionId.isNotBlank() && it.callId.isNotBlank() && it.taskId.isNotBlank() && it.owner.isNotBlank() }) { "invalid_ledger" }
-            val original = entries.toList()
-            val result = block(entries)
-            if (entries != original) {
-                db.delete("tool_ledger", null, null)
-                for (entry in entries) {
-                    val values = ContentValues().apply {
-                        put("session_id", entry.sessionId); put("call_id", entry.callId); put("task_id", entry.taskId)
-                        put("request_key", entry.requestKey); put("effect_key", entry.effectKey); put("owner", entry.owner)
-                        put("state", entry.state.name); put("payload", entry.payload)
-                        put("is_error", if (entry.isError) 1 else 0); put("code", entry.code)
-                        put("repeatable", if (entry.repeatable) 1 else 0)
-                    }
-                    db.insertOrThrow("tool_ledger", null, values)
+            if (sessionId == null) read(null, null)
+            else {
+                // Stay below older SQLite bind limits, retaining cross-session UNKNOWN protection.
+                callIds.distinct().chunked(400).forEach { ids ->
+                    read("session_id=? AND call_id IN (${ids.joinToString(",") { "?" }})", (listOf(sessionId) + ids).toTypedArray())
                 }
+                effectKeys.distinct().chunked(400).forEach { keys ->
+                    read("effect_key IN (${keys.joinToString(",") { "?" }})", keys.toTypedArray())
+                }
+            }
+            val entries = loaded.values.toMutableList()
+            check(entries.all { it.sessionId.isNotBlank() && it.callId.isNotBlank() && it.taskId.isNotBlank() && it.owner.isNotBlank() }) { "invalid_ledger" }
+            val original = entries.associateBy { it.sessionId to it.callId }
+            val result = block(entries)
+            val updated = entries.associateBy { it.sessionId to it.callId }
+            check(updated.size == entries.size) { "invalid_ledger" }
+            for ((key, _) in original) if (key !in updated)
+                check(db.delete("tool_ledger", "session_id=? AND call_id=?", arrayOf(key.first, key.second)) == 1)
+            for ((key, entry) in updated) {
+                if (original[key] == entry) continue
+                val values = ContentValues().apply {
+                    put("session_id", entry.sessionId); put("call_id", entry.callId); put("task_id", entry.taskId)
+                    put("request_key", entry.requestKey); put("effect_key", entry.effectKey); put("owner", entry.owner)
+                    put("state", entry.state.name); put("payload", entry.payload)
+                    put("is_error", if (entry.isError) 1 else 0); put("code", entry.code)
+                    put("repeatable", if (entry.repeatable) 1 else 0)
+                }
+                if (key !in original) db.insertOrThrow("tool_ledger", null, values)
+                else check(db.update("tool_ledger", values, "session_id=? AND call_id=?", arrayOf(key.first, key.second)) == 1)
             }
             db.setTransactionSuccessful()
             return result
         } finally {
-            // endTransaction commits BEFORE the caller may invoke an adapter; any failure propagates.
+            // Commit before any caller may invoke an adapter; failures must propagate.
             db.endTransaction()
         }
     }

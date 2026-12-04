@@ -273,6 +273,7 @@ internal fun rememberMarkdownReveal(
         target?.let { markdownTypingAppends(it.parts.map { part -> part.source }, sources) } == true
     }
     val finishImmediately = playback?.control?.let { it.finished && !it.stopped } == true
+    val canAdvance = enabled && sourcesCompatible && !typingPaused && playback?.control?.stopped != true
     val diagnosticOwner = remember(motion) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
     SideEffect {
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
@@ -281,9 +282,11 @@ internal fun rememberMarkdownReveal(
                 "source_chars" to sources.sumOf { it.text.length }, "baseline_chars" to baseline.sumOf { it.text.length },
                 "baseline_origin" to when { retainedLane != null -> "retained"; initialBaseline != null -> "provided"; else -> "snapshot" },
                 "advance_limit" to advanceLimit, "enabled" to enabled, "terminal" to targetTerminal,
-                "finish_immediately" to finishImmediately)
+                "finish_immediately" to finishImmediately, "presentation_active" to presentationActive,
+                "typing_paused" to typingPaused, "can_advance" to canAdvance,
+                "projection_exact" to exactProjection, "projection_compatible" to sourcesCompatible,
+                "stopped" to (playback?.control?.stopped == true))
     }
-    val canAdvance = enabled && sourcesCompatible && !typingPaused && playback?.control?.stopped != true
     val currentCanAdvance by rememberUpdatedState(canAdvance)
     val currentPlayback by rememberUpdatedState(playback)
     val clearance = LocalStreamingTextClearance.current

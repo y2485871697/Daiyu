@@ -64,6 +64,7 @@ class PickerEmptyStateActivityTest : WiredActivityTestCase() {
         for (dark in listOf(false, true)) for (font in listOf(1f, 1.3f)) {
             val value = mutableStateOf(ChatModelPickerState("", emptyList(), enabled = false, message = message))
             show(dark, font) { ChatModelPicker(value.value, { fail("empty picker cannot select") }, {}) }
+            awaitDialogTouchReady(node("chat-model-search"))
             val search = node("chat-model-search").fetchSemanticsNode().boundsInRoot
             for (state in listOf(value.value, value.value.copy(loading = true),
                 value.value.copy(message = "模型列表读取失败，请重新打开。"))) {

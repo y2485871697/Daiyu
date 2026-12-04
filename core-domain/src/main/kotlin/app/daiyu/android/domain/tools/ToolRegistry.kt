@@ -75,7 +75,8 @@ class PreparedTool private constructor(
     internal val approveWrite: ((ToolExecutionContext) -> TaskAuthorization?)? = null,
     internal val repeatConfirmed: Boolean = false,
     private val beforeReservation: (() -> PreparedTool)? = null,
-    private val beforeReplay: (() -> ExecutionReceipt.NotExecuted?)? = null
+    private val beforeReplay: (() -> ExecutionReceipt.NotExecuted?)? = null,
+    internal val approvalDeniedCode: ((ToolExecutionContext) -> String)? = null
 ) {
     constructor(writeEffect: WriteEffect? = null, execute: () -> ExecutionReceipt) : this(writeEffect, execute, null)
     internal val requiresContext: Boolean get() = contextualExecution != null
@@ -90,7 +91,7 @@ class PreparedTool private constructor(
      */
     fun refreshBeforeReservation(refresh: () -> PreparedTool): PreparedTool =
         PreparedTool(writeEffect, execute, contextualExecution, isUserBarrier,
-            contextAdmission, approveWrite, repeatConfirmed, refresh, beforeReplay)
+            contextAdmission, approveWrite, repeatConfirmed, refresh, beforeReplay, approvalDeniedCode)
 
     internal fun forReservation(): PreparedTool = beforeReservation?.invoke()?.also {
         check(it.beforeReservation == null) { "recursive_preparation_refresh" }
@@ -109,9 +110,11 @@ class PreparedTool private constructor(
         fun approvedWrite(effect: WriteEffect, approve: (ToolExecutionContext) -> TaskAuthorization?,
             admit: (ToolExecutionContext) -> ExecutionReceipt.NotExecuted?,
             repeatConfirmed: Boolean = false,
+            approvalDeniedCode: ((ToolExecutionContext) -> String)? = null,
             execute: (ToolExecutionContext) -> ExecutionReceipt): PreparedTool =
             PreparedTool(effect, { error("tool_execution_context_required") }, execute,
-                contextAdmission = admit, approveWrite = approve, repeatConfirmed = repeatConfirmed)
+                contextAdmission = admit, approveWrite = approve, repeatConfirmed = repeatConfirmed,
+                approvalDeniedCode = approvalDeniedCode)
 
         fun userBarrier(): PreparedTool =
             PreparedTool(null, { error("user_barrier_requires_start") }, null, isUserBarrier = true)

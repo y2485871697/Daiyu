@@ -103,6 +103,33 @@ class MarkdownTableStyleTest : WiredActivityTestCase() {
         }
     }
 
+    fun testNarrowTableUsesAvailableWidthAndKeepsColumnsStableWhenRowsAppend() {
+        var appended by mutableStateOf(false)
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                val source = "问题 | 结果\n--- | ---\n正文 | 这是需要使用剩余宽度的较长中文内容" +
+                    if (appended) "\n新增 | 追加正文不能改变既有列宽" else ""
+                val blocks = remember(source) { MarkdownParser.parse(source) }
+                Box(Modifier.width(320.dp).padding(10.dp)) {
+                    ParsedMessageMarkdown(source, blocks, Modifier.width(300.dp))
+                }
+            }
+        } }
+        ui.waitForIdle()
+        val frame = ui.onNodeWithTag("markdown-table", useUnmergedTree = true)
+        val before = frame.fetchSemanticsNode().boundsInRoot
+        val header = ui.onNodeWithText("问题", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val result = ui.onNodeWithText("结果", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val density = instrumentation.targetContext.resources.displayMetrics.density
+        assertEquals(300f * density, before.width, 1f)
+        assertEquals(0f, frame.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].maxValue(), 1f)
+        ui.runOnUiThread { appended = true }
+        ui.waitForIdle()
+        assertEquals(header, ui.onNodeWithText("问题", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot)
+        assertEquals(result, ui.onNodeWithText("结果", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot)
+        assertEquals(before.width, frame.fetchSemanticsNode().boundsInRoot.width)
+    }
+
     private fun assertSinglePaintGrid(base: Color, foreground: Color, density: Float, layout: LayoutDirection, label: String) {
         val frame = ui.onNodeWithTag("markdown-table", useUnmergedTree = true)
         val bounds = frame.fetchSemanticsNode().boundsInRoot

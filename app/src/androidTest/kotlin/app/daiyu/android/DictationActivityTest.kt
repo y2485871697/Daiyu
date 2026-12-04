@@ -214,7 +214,9 @@ class DictationActivityTest : WiredActivityTestCase() {
         val previousCount = platform.listeners.size
         val selector = if (expectNewAttempt) hasContentDescription("语音输入") else
             hasContentDescription("语音输入") or hasContentDescription("停止语音输入")
-        ui.onNode(selector).assertIsDisplayed().assertIsEnabled().performClick()
+        val button = ui.onNode(selector).assertIsDisplayed().assertIsEnabled()
+        awaitNodeWindowFocus(button)
+        button.performClick()
         ui.waitForIdle()
         if (expectNewAttempt) {
             try {

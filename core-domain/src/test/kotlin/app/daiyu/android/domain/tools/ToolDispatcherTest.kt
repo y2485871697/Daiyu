@@ -102,6 +102,28 @@ class ToolDispatcherTest {
         assertEquals(0, executions); assertFalse(result.toString().contains("private-token"))
     }
 
+    @Test fun adapterApprovalReasonIsPreservedOnlyAfterFreshConsentRejects() {
+        val owner = RunExecutionOwner.issue(Message(MessageId("m"), ConversationId("c"), RunId("task"),
+            Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING))
+        var executions = 0
+        var reasons = 0
+        val tool = object : RegisteredTool {
+            override val definition = ToolDefinition("write_note", 1, "consent", "notes.write", ToolEffect.WRITE, writeSchema)
+            override fun prepare(arguments: ToolArguments) = PreparedTool.approvedWrite(effect(),
+                approve = { null }, admit = { null },
+                approvalDeniedCode = { reasons++; "terminal_previous_outcome_unknown_no_resend" },
+                execute = { executions++; ExecutionReceipt.Confirmed("must not execute") })
+        }
+        val store = InMemoryToolLedgerStore()
+        val dispatcher = dispatcher(store, tool)
+        val grant = task(emptySet())
+        assertEquals("terminal_previous_outcome_unknown_no_resend", code(dispatcher.dispatchOwned(grant, listOf(call()), owner).single().outcome))
+        assertEquals("terminal_previous_outcome_unknown_no_resend", code(dispatcher.dispatchOwned(grant, listOf(call()), owner).single().outcome))
+        assertEquals(1, reasons); assertEquals(0, executions)
+        assertTrue(grant.allowedWrites.isEmpty())
+        assertEquals(LedgerState.NOT_EXECUTED, store.transaction { it.single().state })
+    }
+
     @Test fun freshConsentIsExactAndNeverMutatesTheRunGrantOrRepeatsOnReplay() {
         val owner = RunExecutionOwner.issue(Message(MessageId("m"), ConversationId("c"), RunId("task"),
             Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING))

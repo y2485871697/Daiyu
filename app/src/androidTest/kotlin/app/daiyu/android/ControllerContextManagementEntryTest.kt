@@ -160,6 +160,8 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
         lateinit var f: Fixture
         f = fresh { context, service ->
             object : ContextManagementBackend by ContextManagementWorker.production(context, service) {
+                override fun selectCompression(lease: ContextManagementLease, expected: ContextManagementSnapshot,
+                    selection: ContextManagementSelection): ContextManagementSnapshot = expected
                 override fun compress(lease: ContextManagementLease, expected: ContextManagementSnapshot): ContextCompressionReceipt {
                     compressions.incrementAndGet()
                     val submitted = f.controller.compressionActivities.single()
@@ -181,13 +183,14 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
         }
         val before = f.db.exportBackup()
         val adapter = open(f)
+        val selection = ContextManagementSelection(null, app.daiyu.android.model.ProviderProtocol.RESPONSES)
         val registration = f.controller.observeMainCompression { notices += it }
         try {
             controlMain {
                 synchronized(f.controller) {
-                    assertTrue(adapter.submitCompression(null))
+                    assertTrue(adapter.submitCompression(selection))
                     submittedId.set(f.controller.compressionActivities.single().id)
-                    assertFalse(adapter.submitCompression(null))
+                    assertFalse(adapter.submitCompression(selection))
                 }
             }
             await(entered)

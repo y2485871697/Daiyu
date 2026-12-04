@@ -64,6 +64,9 @@ internal object RuntimeDiagnostics {
         FIRST_REASONING,
         PROTOCOL_TERMINAL,
         SOURCE_CHUNKS,
+        SUMMARY_INPUT_BUDGET, SUMMARY_SOURCE_CHARS, SUMMARY_CHUNK, SUMMARY_REPLAY_BUDGET,
+        CHAT_HISTORY_RESUME, CHAT_HISTORY_DECISION, CHAT_HISTORY_READ, CHAT_HISTORY_APPLY, CHAT_HISTORY_STALE,
+        COMMAND_PREVIOUS_OUTCOME_UNKNOWN,
         FORMAT_REPAIR,
         DEADLINE_EXPIRED,
         CANCEL_REQUESTED,
@@ -203,6 +206,7 @@ internal object RuntimeDiagnostics {
         TARGET_IDENTITY_EXCEEDS_BOUND,
         USER_MUST_ENABLE_SERVICE_IN_SYSTEM_SETTINGS,
     }
+    private val processStartedNs = System.nanoTime()
     private val sequence = AtomicLong()
     private val dropped = AtomicLong()
     private val childDropped = AtomicLong()
@@ -481,6 +485,7 @@ internal object RuntimeDiagnostics {
         failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null): String {
         val runtime = Runtime.getRuntime()
         val value = JSONObject().put("time_ms", System.currentTimeMillis()).put("stage", stage.name).put("code", code.name)
+            .put("process_id", android.os.Process.myPid()).put("process_started_ns", processStartedNs)
             .put("span", id).put("elapsed_ms", elapsed).put("revision_or_count", revision).put("bytes_or_size", size)
             .put("thread_id", owner.id).put("heap_used", runtime.totalMemory() - runtime.freeMemory())
             .put("heap_max", runtime.maxMemory()).put("active_spans", active.size)

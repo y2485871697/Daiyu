@@ -263,7 +263,7 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
             awaitDialogTouchReady(ui.onNodeWithTag("assistant-action-delete"))
             ui.onNodeWithTag("assistant-action-delete").performClick()
             awaitUniqueTag("delete-confirm-dialog")
-            awaitDialogTouchReady(ui.onNodeWithText(text(R.string.assistant_delete_title)))
+            awaitNodeWindowFocus(ui.onNodeWithText(text(R.string.assistant_delete_title)))
         }
         openDelete()
         ui.onNodeWithText(text(R.string.assistant_delete_body, "Visual A")).assertDoesNotExist()

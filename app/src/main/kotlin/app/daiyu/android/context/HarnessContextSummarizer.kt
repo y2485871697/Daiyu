@@ -34,6 +34,10 @@ internal class HarnessContextSummarizer(
         val budget = minOf(bound.inputBudgetTokens, DaiyuContextEstimate.summaryInputLimit(
             bound.contextWindowTokens, DaiyuContextEstimate.summaryOutputLimit(bound.contextWindowTokens)))
         val inputTokens = DaiyuCompaction.request(replay, tools, systemPrompt, includeScreen = false)
+        app.daiyu.android.diagnostics.RuntimeDiagnostics.event(
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.SUMMARY_PREPARE,
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.SUMMARY_REPLAY_BUDGET,
+            count = inputTokens, size = budget)
         if (inputTokens > budget || !evidence.replayable || !DaiyuSummaryEvidence.canReplay(replay, bound.outputPolicy?.protocol)) return ModelContextSummarizer(bound, cancellation, nextModel,
             planningBudget = budget).summarizePrepared(input.copy(originals = evidence.messages), deadline, sourceEvidence)
         val requests = DaiyuSummaryRequest(bound, cancellation, deadline, nextModel)

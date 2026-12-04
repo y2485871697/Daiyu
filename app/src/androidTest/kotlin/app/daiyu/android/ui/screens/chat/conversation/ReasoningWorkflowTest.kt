@@ -6,6 +6,8 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
@@ -1644,6 +1646,66 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "正在思考"))
         ui.onNodeWithText("已思考").assertExists()
         ui.onNodeWithText("正在思考…").assertExists()
+    }
+
+    fun testLiveReasoningHeaderCollapseRetainsInk() = verifyClosingReasoningInk(live = true, bodyClick = false)
+    fun testLiveReasoningBodyCollapseRetainsInk() = verifyClosingReasoningInk(live = true, bodyClick = true)
+    fun testCompletedReasoningHeaderCollapseRetainsInk() = verifyClosingReasoningInk(live = false, bodyClick = false)
+    fun testCompletedReasoningBodyCollapseRetainsInk() = verifyClosingReasoningInk(live = false, bodyClick = true)
+
+    private fun verifyClosingReasoningInk(live: Boolean, bodyClick: Boolean) {
+        val text = "CLOSING INK RETAINED\n\n" + "Already painted reasoning stays visible.\n\n".repeat(3)
+        runBlocking {
+            projectMarkdown(listOf(text))
+            projectMarkdown(listOf(text), parser = streamingMarkdownParser)
+        }
+        var advances = 0
+        mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                ReportedReasoningCard("closing-ink", listOf(ReportedReasoning("closing", text, 100L,
+                    if (live) 1L else null)), generationComplete = !live,
+                    modifier = Modifier.width(320.dp), onVisibleAdvance = { advances++ })
+            }
+        } }
+        val header = "reported-reasoning-header:closing-ink"
+        val body = "reported-reasoning-content:closing-ink"
+        if (!live) ui.onNodeWithTag(header).performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag(body).fetchSemanticsNodes().size == 1 }
+        ui.waitForIdle()
+        ui.mainClock.autoAdvance = false
+        try {
+            val before = ui.onNodeWithTag(body).captureToImage().toPixelMap()
+            val sampleHeight = minOf(before.height, (32f * activity.resources.displayMetrics.density).toInt())
+            fun ink(pixels: androidx.compose.ui.graphics.PixelMap): Int {
+                var count = 0
+                for (y in 0 until minOf(sampleHeight, pixels.height)) for (x in 0 until pixels.width) {
+                    val color = pixels[x, y]
+                    if (color.alpha > .1f && color.red + color.green + color.blue < 1.8f) count++
+                }
+                return count
+            }
+            val painted = ink(before)
+            assertTrue("Fixture must contain actual first-line ink", painted > 0)
+            val openHeight = ui.onNodeWithTag(body).fetchSemanticsNode().boundsInRoot.height
+            val beforeAdvances = advances
+            ui.onNodeWithTag(if (bodyClick) body else header).performClick()
+            ui.mainClock.advanceTimeBy(48)
+            awaitNativeWindowDraw(activity.window.decorView)
+            val exiting = ui.onNodeWithTag(body).captureToImage().toPixelMap()
+            assertTrue("Closing must keep already painted first-line pixels", ink(exiting) >= painted / 2)
+            val closingHeight = ui.onNodeWithTag(body).fetchSemanticsNode().boundsInRoot.height
+            assertTrue("Closing must have a real intermediate height", closingHeight > 0f && closingHeight < openHeight)
+            ui.mainClock.advanceTimeBy(300)
+            ui.onNodeWithTag(body).assertDoesNotExist()
+            assertDisclosure(header, expanded = false)
+            assertEquals("Closing must stop visible-advance feedback", beforeAdvances, advances)
+            assertEquals("Collapse must not send a request", 0, fixture.opens.get())
+            ui.onNodeWithTag(header).performClick()
+            ui.mainClock.advanceTimeBy(300)
+            ui.onNodeWithTag(body).assertIsDisplayed()
+            assertTrue("Reopening preserves the original text", ink(ui.onNodeWithTag(body).captureToImage().toPixelMap()) > 0)
+            assertEquals("Reopening must not replay feedback", beforeAdvances, advances)
+        } finally { ui.mainClock.autoAdvance = true }
     }
 
 }

@@ -3,7 +3,7 @@ package app.daiyu.android.storage
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 序列化已构建并经 Archive 规范化的检查点，仅缓存字符串及完整 JSONObject.quote 结果。
+/** 序列化已构建并经 Archive 规范化的检查点，缓存完整字符串或 UTF-8 片段。
  * 缓存限当前 OS 租约串行使用，释放时清空；每次写入仍须校验检查点。
  */
 internal class CheckpointJsonWriter(
@@ -52,8 +52,8 @@ internal class CheckpointJsonWriter(
 
     fun write(root: JSONObject): String = StringBuilder().also { appendValue(it, root) }.toString()
 
-    // The SQLite path owns one exact UTF-8 buffer, not a growing UTF-16 copy.
-    // Platform quoting stays bounded and preserves each runtime's JSON rules.
+    // The SQLite path owns one exact UTF-8 buffer and one reusable encoding scratch.
+    // Quoting follows this runtime's rules without substring/quote/UTF-8 copies per chunk.
     internal var utf8FragmentBytes: Int = 0
         private set
     internal var utf8PayloadBytes: Int = 0
@@ -108,19 +108,10 @@ internal class CheckpointJsonWriter(
                 ArrayList<ByteArray>() else null
             if (source.length >= minCacheChars) utf8StringQuoteCalls++
             var bytesTotal = 0
-            var offset = 0
-            while (offset < source.length) {
-                var end = minOf(offset + UTF8_CHUNK_CHARS, source.length)
-                if (end < source.length) {
-                    if (Character.isHighSurrogate(source[end - 1]) && Character.isLowSurrogate(source[end])) end--
-                    // JSON-java only escapes a slash after '<'; Android escapes all.
-                    if (source[end - 1] == '<' && source[end] == '/') end--
-                }
-                val bytes = JSONObject.quote(source.substring(offset, end)).toByteArray(Charsets.UTF_8)
-                emit(bytes, 1, bytes.size - 2)
-                chunks?.add(bytes.copyOfRange(1, bytes.size - 1))
-                bytesTotal += bytes.size - 2
-                offset = end
+            scanStringUtf8(source) { bytes, start, length ->
+                emit(bytes, start, length)
+                chunks?.add(bytes.copyOfRange(start, start + length))
+                bytesTotal += length
             }
             if (chunks != null) {
                 while (utf8Strings.isNotEmpty() && (utf8Strings.size >= maxEntries ||
@@ -169,18 +160,8 @@ internal class CheckpointJsonWriter(
         val large = source.length >= minCacheChars
         if (large) utf8Lengths[source]?.let { return it }
         if (large) measuredLargeStrings++
-        var size = 2L
-        var offset = 0
-        while (offset < source.length) {
-            var end = minOf(offset + UTF8_CHUNK_CHARS, source.length)
-            if (end < source.length) {
-                if (Character.isHighSurrogate(source[end - 1]) && Character.isLowSurrogate(source[end])) end--
-                if (source[end - 1] == '<' && source[end] == '/') end--
-            }
-            size += JSONObject.quote(source.substring(offset, end)).toByteArray(Charsets.UTF_8).size - 2
-            require(size <= Int.MAX_VALUE)
-            offset = end
-        }
+        val size = scanStringUtf8(source) + 2L
+        require(size <= Int.MAX_VALUE)
         if (large && maxEntries > 0 && source.length <= maxRetainedChars) {
             while (utf8Lengths.size >= maxEntries || utf8LengthChars + source.length > maxRetainedChars) {
                 val entries = utf8Lengths.entries.iterator()
@@ -193,8 +174,72 @@ internal class CheckpointJsonWriter(
         return size.toInt()
     }
 
+    private val utf8Scratch = ByteArray(UTF8_CHUNK_CHARS)
+
+    /** Count and write share exactly the same escaping and malformed-surrogate policy. */
+    private fun scanStringUtf8(source: String, emit: ((ByteArray, Int, Int) -> Unit)? = null): Long {
+        var count = 0L
+        var used = 0
+        fun byte(value: Int) {
+            count++
+            if (emit == null) return
+            utf8Scratch[used++] = value.toByte()
+            if (used == utf8Scratch.size) {
+                emit(utf8Scratch, 0, used)
+                used = 0
+            }
+        }
+        var offset = 0
+        while (offset < source.length) {
+            val char = source[offset++]
+            val shortEscape = when (char) {
+                '"', '\\' -> char
+                '/' -> if (ESCAPE_SLASH || offset > 1 && source[offset - 2] == '<') char else null
+                '\b' -> 'b'
+                '\t' -> 't'
+                '\n' -> 'n'
+                '\u000c' -> 'f'
+                '\r' -> 'r'
+                else -> null
+            }
+            when {
+                shortEscape != null -> { byte('\\'.code); byte(shortEscape.code) }
+                char < ' ' || ESCAPE_EXTRA_UNICODE && (char in '\u0080'..'\u009f' || char in '\u2000'..'\u20ff') -> {
+                    byte('\\'.code); byte('u'.code)
+                    byte(HEX[(char.code ushr 12) and 15].code)
+                    byte(HEX[(char.code ushr 8) and 15].code)
+                    byte(HEX[(char.code ushr 4) and 15].code)
+                    byte(HEX[char.code and 15].code)
+                }
+                char.code < 0x80 -> byte(char.code)
+                char.code < 0x800 -> {
+                    byte(0xc0 or (char.code ushr 6))
+                    byte(0x80 or (char.code and 0x3f))
+                }
+                Character.isHighSurrogate(char) && offset < source.length && Character.isLowSurrogate(source[offset]) -> {
+                    val point = Character.toCodePoint(char, source[offset++])
+                    byte(0xf0 or (point ushr 18))
+                    byte(0x80 or ((point ushr 12) and 0x3f))
+                    byte(0x80 or ((point ushr 6) and 0x3f))
+                    byte(0x80 or (point and 0x3f))
+                }
+                Character.isSurrogate(char) -> byte('?'.code)
+                else -> {
+                    byte(0xe0 or (char.code ushr 12))
+                    byte(0x80 or ((char.code ushr 6) and 0x3f))
+                    byte(0x80 or (char.code and 0x3f))
+                }
+            }
+        }
+        if (used != 0) emit?.invoke(utf8Scratch, 0, used)
+        return count
+    }
+
     companion object {
         private val EMPTY_BYTES = ByteArray(0)
+        private const val HEX = "0123456789abcdef"
+        private val ESCAPE_SLASH = JSONObject.quote("/") == "\"\\/\""
+        private val ESCAPE_EXTRA_UNICODE = JSONObject.quote("\u0080") == "\"\\u0080\""
         internal const val UTF8_CHUNK_CHARS = 4096
         internal const val MAX_UTF8_CACHE_BYTES = 8 * 1024 * 1024
     }

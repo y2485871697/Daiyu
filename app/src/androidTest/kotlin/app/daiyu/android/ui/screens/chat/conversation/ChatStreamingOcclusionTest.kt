@@ -755,22 +755,33 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 AgentAppTheme(AppearanceSettings(themeMode =
                     app.daiyu.android.data.model.AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
                     density = LocalDensity.current.density
-                    Box(Modifier.size(320.dp, 420.dp).background(Color.White).testTag("ink-wire-host")) {
-                        ChatConversationLayers(Modifier.size(320.dp, 420.dp), messages = { inset ->
-                            ChatMessageList(List(6) { ChatTurnUi.User("ink-u$it", "history $it") } +
-                                ChatTurnUi.Assistant("ink-wire-tail", finalText = body,
-                                    status = if (live) RunStatus.RUNNING else RunStatus.COMPLETED, isStreaming = live),
-                                ChatScreenActions(), scrollRequest = ChatScrollRequest(1), composerBottomInset = inset,
-                                replyPlayback = playback, hasTurnExtras = { false }, turnExtras = { turn ->
-                                    if (turn.id == "ink-wire-tail") paintSlots.Capture(turn.id)
-                                })
-                        }, composer = { InkEditor() })
-                        InkReferenceLayer()
+                    Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                        Box(Modifier.size(320.dp, 420.dp).background(Color.White).testTag("ink-wire-host")) {
+                            ChatConversationLayers(Modifier.size(320.dp, 420.dp), messages = { inset ->
+                                ChatMessageList(List(6) { ChatTurnUi.User("ink-u$it", "history $it") } +
+                                    ChatTurnUi.Assistant("ink-wire-tail", finalText = body,
+                                        status = if (live) RunStatus.RUNNING else RunStatus.COMPLETED, isStreaming = live),
+                                    ChatScreenActions(), scrollRequest = ChatScrollRequest(1), composerBottomInset = inset,
+                                    replyPlayback = playback, hasTurnExtras = { false }, turnExtras = { turn ->
+                                        if (turn.id == "ink-wire-tail") paintSlots.Capture(turn.id)
+                                    })
+                            }, composer = { InkEditor() })
+                            InkReferenceLayer()
+                        }
                     }
                 }
             }
         }
         val host = "ink-wire-host"
+        val hostNode = ui.onNodeWithTag(host).fetchSemanticsNode()
+        val safeTop = ui.runOnIdle {
+            checkNotNull(androidx.core.view.ViewCompat.getRootWindowInsets(activity.window.decorView))
+                .getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                    androidx.core.view.WindowInsetsCompat.Type.displayCutout()).top
+        }
+        assertTrue("Screen pixel fixture must stay below the native system bars", hostNode.positionOnScreen.y >= safeTop)
+        assertEquals(320f * density, hostNode.size.width.toFloat(), .6f)
+        assertEquals(420f * density, hostNode.size.height.toFloat(), .6f)
         val matcher = SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult) and
             (hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and
             hasAnyAncestor(hasTestTag("chat-turn:ink-wire-tail"))

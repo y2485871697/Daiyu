@@ -49,8 +49,8 @@ class CommitMessageDecodeReuseTest {
             assertEquals(3, reuse.decodeCount)
             repeat(2) { read(raw.copy(error = "too big")) }
             assertEquals(5, reuse.decodeCount)
-            assertEquals(1, reuse.retainedEntries)
-            assertEquals(size, reuse.retainedCharacters)
+            assertEquals(0, reuse.retainedEntries)
+            assertEquals(0L, reuse.retainedCharacters)
             assertEquals(6, validations)
         }
         CommitMessageDecodeReuse(maxCharacters = 0).use { reuse ->
@@ -141,6 +141,44 @@ class CommitMessageDecodeReuseTest {
                 message()
             }) {}
             assertEquals(1, reuse.retainedEntries)
+        }
+    }
+
+    @Test fun successiveRevisionsDropOnlyTheirOwnOldGraphBeforeDecode() {
+        CommitMessageDecodeReuse().use { reuse ->
+            val other = raw.copy(messageId = "other")
+            reuse.read(raw, ::message) {}
+            val unrelated = reuse.read(other, ::message) {}
+            repeat(12) { revision ->
+                val columns = raw.copy(blocks = "revision-$revision")
+                val latest = reuse.read(columns, {
+                    assertEquals("Superseded graph must be released before decoding", 1, reuse.retainedEntries)
+                    assertEquals(other.characterCount, reuse.retainedCharacters)
+                    message()
+                }) {}
+                assertSame(latest, reuse.read(columns.copy(), { error("exact hit must reuse") }) {})
+                assertSame(unrelated, reuse.read(other, { error("unrelated message must survive") }) {})
+                assertEquals(2, reuse.retainedEntries)
+            }
+        }
+    }
+
+    @Test fun oversizedAndFailedRevisionsDoNotPinSupersededGraphs() {
+        val limit = raw.characterCount
+        CommitMessageDecodeReuse(maxCharacters = limit).use { reuse ->
+            reuse.read(raw, ::message) {}
+            val oversized = raw.copy(blocks = "x".repeat(limit.toInt() + 1))
+            reuse.read(oversized, {
+                assertEquals(0, reuse.retainedEntries)
+                message()
+            }) {}
+            assertEquals(0, reuse.retainedEntries)
+            reuse.read(raw, ::message) {}
+            rejected { reuse.read(raw.copy(blocks = "changed"), {
+                assertEquals(0, reuse.retainedEntries)
+                error("corrupt revised row")
+            }) {} }
+            assertEquals(0L, reuse.retainedCharacters)
         }
     }
 

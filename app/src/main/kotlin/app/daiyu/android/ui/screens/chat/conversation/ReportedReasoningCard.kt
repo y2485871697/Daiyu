@@ -155,6 +155,13 @@ internal fun ReportedReasoningCard(
     } && arrived
     val visibility = remember(ownerKey, stopped) { MutableTransitionState(expanded) }
     visibility.targetState = expanded
+    val detailPublication = remember(ownerKey, stopped) { ReasoningDetailPublication() }
+    val currentDetail = ReasoningDetailSnapshot(summaryDisplays, staticExpansion)
+    // Closing changes the reveal lane immediately, but its last body must finish the exit.
+    val drawnDetail = if (expanded) currentDetail else detailPublication.body ?: currentDetail
+    SideEffect {
+        detailPublication.body = drawnDetail.takeIf { expanded || visibility.currentState || !visibility.isIdle }
+    }
     val disclosure = rememberWorkflowDisclosureMotion(ownerKey, visibility)
     val manualExpansion = currentOverride == true
     val handoffReady = stopped || !presenting || !paused && !isThinking && settled && !waitingForReveal &&
@@ -209,12 +216,12 @@ internal fun ReportedReasoningCard(
                     }
                     .padding(start = if (embedded) 0.dp else 11.dp, end = if (embedded) 0.dp else 11.dp, top = 8.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    summaryDisplays.filter { it.projection?.sources?.any(::hasReportedReasoningText) == true }.forEach { display ->
+                    drawnDetail.summaries.filter { it.projection?.sources?.any(::hasReportedReasoningText) == true }.forEach { display ->
                         key(ownerKey, display.reported.itemId) {
                             val summary = display.reported
                             val projection = display.projection
                             val displayed = projection?.sources?.singleOrNull() ?: summary.text
-                            if (staticExpansion) {
+                            if (drawnDetail.staticExpansion) {
                                 CompositionLocalProvider(LocalStreamingTextClearance provides null) {
                                     ProjectedMessageMarkdown(displayed, projection?.blocksAt(0), Modifier.fillMaxWidth(),
                                         generationComplete = displayed == summary.text,
@@ -244,6 +251,13 @@ private class ReasoningRevealTicket(private var unused: Boolean) {
 // Only a naturally unfolding, once-live summary may finish ticking after transport ends.
 internal fun reasoningPaintFeedback(active: Boolean, sawLive: Boolean, awaitingDraw: Boolean, manual: Boolean) =
     active || sawLive && awaitingDraw && !manual
+
+private class ReasoningDetailPublication { var body: ReasoningDetailSnapshot? = null }
+
+private data class ReasoningDetailSnapshot(
+    val summaries: List<ReasoningSummaryDisplay>,
+    val staticExpansion: Boolean,
+)
 
 private data class ReasoningSummaryDisplay(
     val reported: ReportedReasoning,

@@ -288,6 +288,23 @@ open class CheckpointJsonWriterTest {
         assertEquals(quotes + 1, writer.utf8StringQuoteCalls)
     }
 
+    @Test fun everyUtf16CodeUnitAndPairMatchesThePlatformWithoutQuotingChunks() {
+        val text = buildString {
+            for (code in 0..0xffff) { append(code.toChar()); append('x') }
+            append("</script>\u0080\u009f\u2000\u2028\u20ff\u2100")
+            append("\ud83d\ude42\ud800x\udfff")
+        }
+        val root = JSONObject().put("all", text).put(text, text)
+        val writer = CheckpointJsonWriter(maxEntries = 0)
+        val expected = root.toString().toByteArray(Charsets.UTF_8)
+        assertEquals(expected.size, writer.measureUtf8(root, expected.size))
+        assertArrayEquals(expected, writer.writeUtf8(root, expected.size))
+        assertTrue(writer.utf8FragmentBytes <= CheckpointJsonWriter.UTF8_CHUNK_CHARS)
+        assertEquals(0L, writer.retainedUtf8Bytes)
+        assertEquals(0L, writer.quoteCalls)
+        assertThrows(IllegalArgumentException::class.java) { writer.writeUtf8(root, expected.size - 1) }
+    }
+
 }
 
 // Exercise Android's own org.json rules too, not just the host org.json dependency.

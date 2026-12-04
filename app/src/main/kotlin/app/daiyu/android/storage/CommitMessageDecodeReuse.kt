@@ -59,6 +59,15 @@ internal class CommitMessageDecodeReuse(
             RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_DECODE, RuntimeDiagnostics.Code.CACHE_HIT)
             return hit.message
         }
+        // A changed SQL row supersedes this message's old graph, even when the new row bypasses caching.
+        val superseded = entries.iterator()
+        while (superseded.hasNext()) {
+            val entry = superseded.next()
+            if (entry.columns.messageId == columns.messageId) {
+                characters -= entry.columns.characterCount
+                superseded.remove()
+            }
+        }
         val size = columns.characterCount
         // Release entries that cannot coexist with the next graph before constructing it.
         if (maxEntries > 0 && size <= maxCharacters) {

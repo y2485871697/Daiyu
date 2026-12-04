@@ -14,7 +14,7 @@ class ReasoningTypewriterContract(unittest.TestCase):
                       'resetEpoch = revealResetEpoch', 'onVisibleAdvance = onVisibleAdvance']:
             self.assertIn(token, source)
         self.assertIn('val staticExpansion = !isThinking && currentOverride == true', source)
-        static = source.split('if (staticExpansion) {', 1)[1].split('else RevealedMessageMarkdown(', 1)[0]
+        static = source.split('if (drawnDetail.staticExpansion) {', 1)[1].split('else RevealedMessageMarkdown(', 1)[0]
         self.assertIn('ProjectedMessageMarkdown(', static)
         self.assertIn('LocalStreamingTextClearance provides null', static)
         timer = source.split('internal fun rememberReasoningElapsed(', 1)[1].split('internal fun hasReportedReasoningText', 1)[0]
@@ -115,6 +115,22 @@ class ReasoningTypewriterContract(unittest.TestCase):
         self.assertIn('canAdvance && playback?.paused != true', typing)
         self.assertEqual(1, typing.count('motion.hold(current, frameNanos)'))
         self.assertIn('rememberUpdatedState(onVisibleAdvance)', typing)
+
+    def test_closing_retains_the_painted_body_until_the_real_exit_finishes(self):
+        card = (CHAT / 'ReportedReasoningCard.kt').read_text()
+        self.assertIn('remember(ownerKey, stopped) { ReasoningDetailPublication() }', card)
+        self.assertIn('if (expanded) currentDetail else detailPublication.body ?: currentDetail', card)
+        self.assertIn('expanded || visibility.currentState || !visibility.isIdle', card)
+        self.assertIn('drawnDetail.summaries.filter', card)
+        self.assertIn('if (drawnDetail.staticExpansion)', card)
+        self.assertIn('val reveal = key(revealGate, staticExpansion)', card)
+        regression = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ReasoningWorkflowTest.kt').read_text()
+        for name in ('testLiveReasoningHeaderCollapseRetainsInk', 'testLiveReasoningBodyCollapseRetainsInk',
+                     'testCompletedReasoningHeaderCollapseRetainsInk', 'testCompletedReasoningBodyCollapseRetainsInk'):
+            self.assertIn('fun ' + name, regression)
+        self.assertIn('captureToImage().toPixelMap()', regression)
+        self.assertIn('Closing must keep already painted first-line pixels', regression)
+        self.assertIn('Collapse must not send a request', regression)
 
 if __name__ == '__main__':
     unittest.main()

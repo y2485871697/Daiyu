@@ -124,7 +124,8 @@ class ManagedInputContractTest(unittest.TestCase):
         for token in ('window.isFocused', 'TYPE_APPLICATION', 'TYPE_INPUT_METHOD',
                       '!owner.isNullOrEmpty() && owner != instrumentation.targetContext.packageName', 'home.takeUnless { imeShown }',
                       'root?.recycle()', 'window.recycle()', 'FLAG_RETRIEVE_INTERACTIVE_WINDOWS',
-                      'stable >= 2', 'flags = oldFlags'):
+                      'stable >= 2', 'flags = oldFlags', 'lastWindows = windows',
+                      'HOME window boundary: stable=$stable', 'root?.isVisibleToUser'):
             self.assertIn(token, background)
         for token in ('showSoftInput', 'hideSoftInput', 'requestFocus', 'Thread.sleep'):
             self.assertNotIn(token, background)

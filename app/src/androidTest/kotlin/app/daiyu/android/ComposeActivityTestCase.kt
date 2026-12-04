@@ -231,34 +231,42 @@ abstract class ComposeActivityTestCase(motionDurationScale: MotionDurationScale?
         data class HomeFrame(val windowId: Int, val bounds: android.graphics.Rect)
         var previous: HomeFrame? = null
         var stable = 0
+        var lastWindows = emptyList<String>()
         try {
             automation.serviceInfo = automation.serviceInfo.apply {
                 flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
             }
-            awaitControl("external app focused with no IME window in two polls") {
-                var home: HomeFrame? = null
-                var imeShown = false
-                for (window in automation.windows) {
-                    try {
-                        val bounds = android.graphics.Rect()
-                        window.getBoundsInScreen(bounds)
-                        if (window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD && !bounds.isEmpty)
-                            imeShown = true
-                        if (window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
-                            window.isFocused && !bounds.isEmpty) {
+            try {
+                awaitControl("external app focused with no IME window in two polls") {
+                    var home: HomeFrame? = null
+                    var imeShown = false
+                    val windows = mutableListOf<String>()
+                    for (window in automation.windows) {
+                        try {
+                            val bounds = android.graphics.Rect()
+                            window.getBoundsInScreen(bounds)
+                            if (window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD && !bounds.isEmpty)
+                                imeShown = true
                             val root = window.root
                             try {
                                 val owner = root?.packageName?.toString()
-                                if (!owner.isNullOrEmpty() && owner != instrumentation.targetContext.packageName)
+                                windows.add("id=${window.id} type=${window.type} focused=${window.isFocused} " +
+                                    "active=${window.isActive} bounds=$bounds owner=$owner visible=${root?.isVisibleToUser}")
+                                if (window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+                                    window.isFocused && !bounds.isEmpty &&
+                                    !owner.isNullOrEmpty() && owner != instrumentation.targetContext.packageName)
                                     home = HomeFrame(window.id, bounds)
                             } finally { root?.recycle() }
-                        }
-                    } finally { window.recycle() }
+                        } finally { window.recycle() }
+                    }
+                    lastWindows = windows
+                    val next = home.takeUnless { imeShown }
+                    stable = if (next != null && next == previous) stable + 1 else if (next != null) 1 else 0
+                    previous = next
+                    stable >= 2
                 }
-                val next = home.takeUnless { imeShown }
-                stable = if (next != null && next == previous) stable + 1 else if (next != null) 1 else 0
-                previous = next
-                stable >= 2
+            } catch (failure: AssertionError) {
+                throw AssertionError("HOME window boundary: stable=$stable previous=$previous windows=$lastWindows", failure)
             }
         } finally {
             automation.serviceInfo = automation.serviceInfo.apply { flags = oldFlags }

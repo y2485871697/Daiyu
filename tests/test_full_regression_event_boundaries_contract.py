@@ -5,6 +5,44 @@ ROOT = Path(__file__).resolve().parents[1]
 ANDROID = ROOT / 'app/src/androidTest/kotlin/app/daiyu/android'
 
 class FullRegressionEventBoundariesContractTest(unittest.TestCase):
+    def test_catalog_units_and_tone_geometry_wait_for_native_window_readiness(self):
+        catalog = (ANDROID / 'LocalCatalogModelsActivityTest.kt').read_text()
+        units = catalog.split('fun testContextUnitsPersistExactMillionTokensAndReopenInM()', 1)[1].split('    fun ', 1)[0]
+        self.assertEqual(2, units.count('awaitDialogTouchReady(node("catalog-model-context-unit"))'))
+        for token in ('assertTextEquals("K").performClick().assertTextEquals("M")',
+                      'assertTextEquals("M").performClick().assertTextEquals("K")',
+                      'contextWindowOverride == 1500000', 'assertEditableText("1500")',
+                      'assertEquals(settings, fixture.settings.load())', 'assertEquals(0, fixture.opens.get())'):
+            self.assertIn(token, units)
+        tone = (ANDROID / 'PickerEmptyStateActivityTest.kt').read_text().split(
+            'fun testToneEmptyAndSearchFeedbackShareTheRemainingRegion()', 1)[1].split('    fun ', 1)[0]
+        self.assertLess(tone.index('awaitDialogTouchReady(searchNode)'), tone.index('val search ='))
+        for token in ('assertEquals(search.top, filteredSearch.top, 0f)',
+                      'assertEquals(region.bottom, filteredRegion.bottom, 0f)',
+                      'assertCentered("没有找到匹配的音色", "voice-tone-content")'):
+            self.assertIn(token, tone)
+
+    def test_follow_window_fixture_respects_system_bar_without_relaxing_pixel_oracles(self):
+        source = (ANDROID / 'ui/screens/chat/conversation/ChatStreamingOcclusionTest.kt').read_text()
+        case = source.split('fun testFollowingDocumentWindowReachesSafeBottomWithoutMovingBody()', 1)[1].split('    fun ', 1)[0]
+        self.assertIn('Box(Modifier.safeDrawingPadding())', case)
+        for token in ('height = with(d) { 360.dp.roundToPx() }', '60.dp.roundToPx()', '11.dp.roundToPx()',
+                      'for (y in listOf(1, edge - 2))', 'pixels[x, edge + 2]',
+                      '0f, color.green, .01f', '0f, color.blue, .01f',
+                      'Moving the clip must not move the document'):
+            self.assertIn(token, case)
+
+    def test_background_haptics_retains_state_evidence_within_existing_row_budget(self):
+        source = (ANDROID / 'ProductionBodyHapticsTest.kt').read_text()
+        case = source.split('fun testReplyCompletedInBackgroundResumesPaintTicksWithoutReopeningTheModel()', 1)[1].split('    fun ', 1)[0]
+        for token in ('"reply_text_draw" -> draws', '"reply_presentation", "reply_reveal_source", "reply_body_state" -> states',
+                      'if (trace.size == 80) trace.removeFirst()', '(states + draws).joinToString',
+                      'HapticTrace.observe', 'hapticObservation.close()',
+                      'times.size >= beforeResume + 2', '1, fixture.opens.get()',
+                      'assertEquals("Settled history remains silent", settled, times.size)'):
+            self.assertIn(token, case)
+        self.assertNotIn('if (trace.size == 160)', case)
+
     def test_model_search_fixture_registers_catalog_before_activity_launch(self):
         source = (ANDROID / 'ResponsesSearchSettingsActivityTest.kt').read_text()
         fixture = source.split('override fun createFixture()', 1)[1].split('private fun awaitLocalCatalogReady()', 1)[0]

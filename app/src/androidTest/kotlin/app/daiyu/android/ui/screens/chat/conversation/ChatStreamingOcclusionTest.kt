@@ -459,14 +459,16 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
             val topPadding = with(d) { 11.dp.roundToPx() }
             edge = height - clearance
             origin = edge - with(d) { 520.dp.roundToPx() }
-            Box(Modifier.size(320.dp, 360.dp).background(Color.White).clipToBounds()
-                .testTag("follow-window-host").onPlaced { host = it }) {
-                Box(Modifier.offset { IntOffset(0, origin) }.wrapContentHeight(Alignment.Top, unbounded = true)) {
-                    StreamingTailContainer(state, { host }, "follow-window", false, { true }, { clearance },
-                        viewportHeight = { edge - topPadding }, listViewportHeight = { height },
-                        preserveTextClearance = true, documentFollow = true) {
-                        Box(Modifier.fillMaxWidth().height(520.dp).background(Color.Red).onPlaced { body = it }) {
-                            Box(Modifier.offset { IntOffset(0, -origin + 2) }.size(1.dp).onPlaced { upperLeaf = it })
+            Box(Modifier.safeDrawingPadding()) {
+                Box(Modifier.size(320.dp, 360.dp).background(Color.White).clipToBounds()
+                    .testTag("follow-window-host").onPlaced { host = it }) {
+                    Box(Modifier.offset { IntOffset(0, origin) }.wrapContentHeight(Alignment.Top, unbounded = true)) {
+                        StreamingTailContainer(state, { host }, "follow-window", false, { true }, { clearance },
+                            viewportHeight = { edge - topPadding }, listViewportHeight = { height },
+                            preserveTextClearance = true, documentFollow = true) {
+                            Box(Modifier.fillMaxWidth().height(520.dp).background(Color.Red).onPlaced { body = it }) {
+                                Box(Modifier.offset { IntOffset(0, -origin + 2) }.size(1.dp).onPlaced { upperLeaf = it })
+                            }
                         }
                     }
                 }

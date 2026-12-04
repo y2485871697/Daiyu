@@ -207,6 +207,8 @@ internal object RuntimeDiagnostics {
         USER_MUST_ENABLE_SERVICE_IN_SYSTEM_SETTINGS,
     }
     private val processStartedNs = System.nanoTime()
+    // Plain JVM hosts have an Android stub; missing identity must not discard the event.
+    private val processId = try { android.os.Process.myPid() } catch (_: RuntimeException) { -1 }
     private val sequence = AtomicLong()
     private val dropped = AtomicLong()
     private val childDropped = AtomicLong()
@@ -485,7 +487,7 @@ internal object RuntimeDiagnostics {
         failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null): String {
         val runtime = Runtime.getRuntime()
         val value = JSONObject().put("time_ms", System.currentTimeMillis()).put("stage", stage.name).put("code", code.name)
-            .put("process_id", android.os.Process.myPid()).put("process_started_ns", processStartedNs)
+            .put("process_id", processId).put("process_started_ns", processStartedNs)
             .put("span", id).put("elapsed_ms", elapsed).put("revision_or_count", revision).put("bytes_or_size", size)
             .put("thread_id", owner.id).put("heap_used", runtime.totalMemory() - runtime.freeMemory())
             .put("heap_max", runtime.maxMemory()).put("active_spans", active.size)

@@ -6,6 +6,27 @@ import org.junit.Test
 import java.nio.file.Files
 
 class RuntimeDiagnosticsTest {
+    @Test fun processIdentityKeepsEventsOnJvmAndSurvivesTraceClears() {
+        RuntimeDiagnostics.install(Files.createTempDirectory("runtime-process-identity").toFile())
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true
+        try {
+            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SUMMARY_TOTAL, RuntimeDiagnostics.Code.BEGIN)
+            RuntimeDiagnostics.awaitWrites()
+            val first = RuntimeDiagnostics.export()
+            assertEquals(1, first.length())
+            val identity = first.getJSONObject(0)
+            assertEquals(-1, identity.getInt("process_id")) // No Android process service on the JVM.
+            val started = identity.getLong("process_started_ns")
+            RuntimeDiagnostics.clear()
+            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_READ)
+            RuntimeDiagnostics.awaitWrites()
+            val second = RuntimeDiagnostics.export()
+            assertEquals(1, second.length())
+            assertEquals(identity.getInt("process_id"), second.getJSONObject(0).getInt("process_id"))
+            assertEquals(started, second.getJSONObject(0).getLong("process_started_ns"))
+        } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
+    }
+
     @Test fun popupRequestsKeepTheirOwnTimestampAndEpochWithoutOpeningACapture() {
         RuntimeDiagnostics.install(Files.createTempDirectory("runtime-popup-request").toFile())
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false

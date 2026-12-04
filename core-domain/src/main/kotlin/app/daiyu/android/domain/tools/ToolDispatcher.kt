@@ -180,7 +180,7 @@ class ToolDispatcher(
                         val approval = if (startDenial == null) plan.approveWrite.invoke(original) else null
                         when {
                             startDenial != null -> startDenial
-                            approval == null -> ExecutionReceipt.NotExecuted("write_approval_denied")
+                            approval == null -> ExecutionReceipt.NotExecuted(plan.approvalDeniedCode?.invoke(original) ?: "write_approval_denied")
                             approval.sessionId != task.sessionId || approval.taskId != task.taskId ||
                                 approval.allowedWrites != setOf(plan.writeEffect) -> ExecutionReceipt.NotExecuted("write_approval_mismatch")
                             cancelled() -> ExecutionReceipt.NotExecuted("cancelled_before_execution")

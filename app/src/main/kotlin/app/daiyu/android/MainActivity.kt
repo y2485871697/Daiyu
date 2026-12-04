@@ -6046,6 +6046,8 @@ class MainActivity : ComponentActivity() {
         val generation = editorGeneration
         val request = ++refreshHistoryRequestSerial
         val acceptedRequest = historyRequestSerial
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_READ,
+            count = request, size = shown.size.toLong())
         val capturedWindow = shown.toList()
         val capturedDisplay = displayWindow
         val content = chatState.contentRevision
@@ -6088,6 +6090,8 @@ class MainActivity : ComponentActivity() {
                 if (refreshHistoryPending || (capturedDisplay == null && content != chatState.contentRevision && !liveOnlyChange) ||
                     capturedDisplay !== displayWindow || data != controller.dataRevision ||
                     owner != loadedHistoryOwner(id)) {
+                    RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_STALE,
+                        count = request, size = controller.dataRevision)
                     refreshHistoryPending = true
                     return@launch
                 }
@@ -6104,6 +6108,8 @@ class MainActivity : ComponentActivity() {
                     if (presentations != null) toolPresentations = presentations
                     historyWindowReady = true
                     shown = refreshed.toMutableList()
+                    RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_APPLY,
+                        count = request, size = refreshed.size.toLong())
                     prepareMessageActionSnapshot()
                     publishChat()
                 }
@@ -6394,6 +6400,8 @@ class MainActivity : ComponentActivity() {
         browserVisualEpoch++
         controller.providerBalances.onResume(lifecycleScope, android.os.SystemClock.uptimeMillis())
         if (retainedPage == "chat") refreshConfirmedModelLabel()
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_RESUME,
+            count = controller.dataRevision, size = historyRequestSerial)
         if (selectionReady && displayWindow == null) {
             // Resuming is not a new message snapshot. Keep stable workflow rows and scroll state;
             // actual controller/history changes publish a remapped snapshot through refresh().
@@ -7682,9 +7690,15 @@ class MainActivity : ComponentActivity() {
                 val loaded = displayWindow == null && (active == null || shown.any { (_, message) ->
                     message.conversationId == active.conversationId && message.id == active.id && message.runId == active.runId
                 })
-                if (!(displayWindow != null && (sidebarVisible || refreshHistoryLoading || paneDisplayPreparationPending(conversation.id))) &&
-                    streamingHistoryRefresh.needsRead(active, loaded, controller.dataRevision, editorGeneration,
-                        force = refreshHistoryTailConversation == conversation.id)) loadRefreshedHistory(conversation)
+                if (!(displayWindow != null && (sidebarVisible || refreshHistoryLoading || paneDisplayPreparationPending(conversation.id)))) {
+                    val needsRead = streamingHistoryRefresh.needsRead(active, loaded, controller.dataRevision, editorGeneration,
+                        force = refreshHistoryTailConversation == conversation.id)
+                    if (needsRead) {
+                        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_DECISION,
+                            count = controller.dataRevision, size = historyRequestSerial)
+                        loadRefreshedHistory(conversation)
+                    }
+                }
             }
             if (sidebarVisible || retainedPage == "manage" || paneSnapshotRevision != currentPaneRevision())
                 requestPaneRefresh(invalidate = false)

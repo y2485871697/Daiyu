@@ -484,13 +484,25 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
             assertFalse("Ink above the padded inner viewport is still on the real list and must not be acknowledged offscreen",
                 state.textClearance.whollyAboveViewport(leaf, leaf.size.height))
         }
-        val pixels = ui.onNodeWithTag("follow-window-host").captureToImage().toPixelMap()
+        val image = ui.onNodeWithTag("follow-window-host").captureToImage()
+        val pixels = image.toPixelMap()
+        val samples = listOf(pixels.width / 4, pixels.width / 2, pixels.width * 3 / 4).flatMap { x ->
+            listOf(1, edge - 2, edge + 2).map { y -> "x=$x y=$y color=${pixels[x, y]}" }
+        }
+        val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics").apply { mkdirs() }
+        val prefix = "follow-window-${android.os.Build.VERSION.SDK_INT}"
+        java.io.File(directory, "$prefix.txt").writeText(
+            "edge=$edge origin=$origin offset=${state.viewportOffset} scroll=${state.scrollOffset}\n" +
+                "host=${host?.size} viewport=${state.viewportCoordinates?.size}\n" + samples.joinToString("\n"))
+        java.io.File(directory, "$prefix.png").outputStream().use {
+            check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+        }
         for (x in listOf(pixels.width / 4, pixels.width / 2, pixels.width * 3 / 4)) {
             for (y in listOf(1, edge - 2)) {
                 val color = pixels[x, y]
                 assertEquals("The whole real viewport must paint, including above the padded inner clip", 1f, color.red, .01f)
-                assertEquals(0f, color.green, .01f)
-                assertEquals(0f, color.blue, .01f)
+                assertEquals("x=$x y=$y edge=$edge green", 0f, color.green, .01f)
+                assertEquals("x=$x y=$y edge=$edge blue", 0f, color.blue, .01f)
             }
             val below = pixels[x, edge + 2]
             assertEquals("The lower safe edge remains clipped", 1f, below.red, .01f)

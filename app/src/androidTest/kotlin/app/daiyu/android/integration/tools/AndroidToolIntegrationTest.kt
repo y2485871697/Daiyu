@@ -35,6 +35,52 @@ class AndroidToolIntegrationTest : InstrumentationTestCase() {
         resources.bind(owner, task, capabilities)
         return OwnedReadDispatcher(ToolDispatcher(AndroidToolRegistry.create(resources).snapshot(), capabilities, ToolLedger(store)))
     }
+    fun testScopedDispatchDoesNotLoadOrRewriteUnrelatedLargeReceipts() {
+        val helper = object : android.database.sqlite.SQLiteOpenHelper(context, databaseName, null, 1) {
+            override fun onCreate(db: android.database.sqlite.SQLiteDatabase) = SQLiteToolLedgerStore.createSchema(db)
+            override fun onUpgrade(db: android.database.sqlite.SQLiteDatabase, oldVersion: Int, newVersion: Int) = error("test_migration")
+        }
+        try {
+            val db = helper.writableDatabase
+            db.execSQL("INSERT INTO tool_ledger(session_id,call_id,task_id,request_key,effect_key,owner,state,payload,is_error,code) " +
+                "VALUES('history','large','history','request','unrelated','owner','UNKNOWN',?,0,'execution_unconfirmed')",
+                arrayOf("x".repeat(3 * 1024 * 1024)))
+            for (operation in listOf("UPDATE", "DELETE")) db.execSQL(
+                "CREATE TRIGGER forbid_history_$operation BEFORE $operation ON tool_ledger " +
+                    "WHEN OLD.session_id='history' BEGIN SELECT RAISE(ABORT,'unrelated_receipt_touched'); END")
+            SQLiteToolLedgerStore(helper).use { store ->
+                val dispatcher = readDispatcher(store, setOf(ReadOnlyTool.BATTERY))
+                assertTrue(dispatcher.dispatch(task, listOf(call("battery", "get_battery_status"))).single().outcome is DispatchOutcome.Confirmed)
+                val replay = dispatcher.dispatch(task, listOf(call("battery", "get_battery_status"))).single().outcome as DispatchOutcome.Confirmed
+                assertTrue(replay.replayed)
+                db.rawQuery("SELECT rowid,length(payload),state FROM tool_ledger WHERE session_id='history'", null).use {
+                    assertTrue(it.moveToFirst()); assertEquals(1L, it.getLong(0))
+                    assertEquals(3 * 1024 * 1024, it.getInt(1)); assertEquals("UNKNOWN", it.getString(2))
+                }
+            }
+        } finally { helper.close() }
+    }
+
+    fun testScopedQueriesUnionCallsAndCrossSessionEffectsAcrossBindChunksAndRollback() {
+        SQLiteToolLedgerStore(context, databaseName).use { store ->
+            val entries = (0 until 805).map { index -> LedgerEntry("session", "call-$index", "task", "request-$index",
+                "effect-$index", "owner") } + LedgerEntry("foreign", "foreign-call", "foreign-task", "foreign-request", "effect-0", "owner")
+            store.transaction { it.addAll(entries) }
+            val calls = (0 until 805).map { "call-$it" }
+            val effects = (0 until 805).map { "effect-$it" }
+            assertEquals(entries, store.transaction("session", calls, effects) { it.toList() })
+            try {
+                store.transaction<Unit>("session", listOf("call-0"), listOf("effect-0")) {
+                    assertEquals(setOf("session", "foreign"), it.map { entry -> entry.sessionId }.toSet())
+                    it.clear()
+                    throw IllegalStateException("rollback")
+                }
+                fail("expected rollback")
+            } catch (_: IllegalStateException) {}
+            assertEquals(entries, store.transaction { it.toList() })
+        }
+    }
+
     fun testUnownedDeviceDispatchCannotSampleOrReserve() {
         SQLiteToolLedgerStore(context, databaseName).use { store ->
             val dispatcher = ToolDispatcher(AndroidToolRegistry.create(context).snapshot(), SessionCapabilities("session", AndroidToolRegistry.capabilitiesFor(ReadOnlyTool.entries.toSet())), ToolLedger(store))

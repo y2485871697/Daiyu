@@ -217,6 +217,18 @@ class RunCommandToolsTest {
         } finally { fixture.leaf.close() }
     }
 
+    @Test fun unknownCommandReportsItsSafetyFenceInsteadOfInventingAnApprovalRejection() {
+        val fixture = Fixture().apply { exitCode = null }
+        try {
+            assertTrue(fixture.dispatch("unknown") is DispatchOutcome.Unknown)
+            assertTrue(fixture.readJob() is DispatchOutcome.Confirmed)
+            assertEquals(DispatchOutcome.NotExecuted("terminal_previous_outcome_unknown_no_resend"),
+                fixture.dispatch("independent", command = "different command"))
+            assertEquals(1, fixture.executions)
+            assertEquals(1, fixture.created)
+        } finally { fixture.leaf.close() }
+    }
+
     @Test fun nonzeroExitIsConfirmedFailureAndMissingExitRemainsUnknown() {
         for (code in listOf(1, 127)) {
             val fixture = Fixture().apply { exitCode = code }

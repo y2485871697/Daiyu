@@ -32,8 +32,13 @@ class MarkdownTableStyleContract(unittest.TestCase):
         self.assertLess(inset, inner)
         self.assertLess(inner, scroll)
         self.assertNotIn("clipToBounds()", self.table)
-        self.assertIn("Modifier.widthIn(max = tableWidth).fillMaxWidth()", self.table)
-        self.assertIn("widths.fold(0.dp)", self.table)
+        self.assertIn("BoxWithConstraints(Modifier.fillMaxWidth())", self.table)
+        self.assertIn("Column(Modifier.fillMaxWidth().testTag(\"markdown-table\")", self.table)
+        self.assertIn("minimumWidths.fold(0.dp)", self.table)
+        self.assertIn("(maxWidth - gridInset * 2 - minimumWidth).coerceAtLeast(0.dp) / minimumWidths.size", self.table)
+        self.assertIn("minimumWidths.map { it + extra }", self.table)
+        self.assertIn(".coerceIn(120.dp, 248.dp)", self.table)
+        self.assertIn("if (constraints.hasBoundedWidth)", self.table)
 
     def test_grid_uses_cached_disjoint_pixel_fills_not_crossing_strokes(self):
         self.assertIn("Row(Modifier.drawWithCache", self.table)
@@ -65,7 +70,9 @@ class MarkdownTableStyleContract(unittest.TestCase):
                       "rounded corner", "horizontal separator", "vertical separator", "actually scrolled", "assertEquals(before",
                       "testSinglePaintAndEqualPixelWidthsSurviveDensityRtlScrollAndAppend", "intersection", "frame joint",
                       "vertical physical width", "horizontal physical width", "middle scroll", "appended",
-                      "ceil(0.5f * density)", "foreground.copy(alpha = .12f).compositeOver(base)"]:
+                      "ceil(0.5f * density)", "foreground.copy(alpha = .12f).compositeOver(base)",
+                      "testNarrowTableUsesAvailableWidthAndKeepsColumnsStableWhenRowsAppend",
+                      "HorizontalScrollAxisRange].maxValue()", "assertEquals(header", "assertEquals(result"]:
             self.assertIn(token, test)
 
 

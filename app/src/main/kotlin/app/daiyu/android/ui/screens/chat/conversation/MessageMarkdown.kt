@@ -15,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -663,7 +664,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
     val style = messageBodyStyle()
     val columnEms = remember(table.widthHeader ?: table.header) { MarkdownText.tableColumnWidthEms(table.widthHeader ?: table.header) }
     val em = with(LocalDensity.current) { style.fontSize.toDp() }
-    val widths = remember(columnEms, em) { columnEms.map { (em * it + 24.dp).coerceIn(120.dp, 248.dp) } }
+    val minimumWidths = remember(columnEms, em) { columnEms.map { (em * it + 24.dp).coerceIn(120.dp, 248.dp) } }
     val cellLengths = remember(table) { (listOf(table.header) + table.rows).map { row ->
         row.map { markdownInlineLength(it).coerceAtLeast(1) }
     } }
@@ -673,16 +674,21 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
     val gridStroke = with(LocalDensity.current) { markdownTableGridStrokePx(gridWidth.toPx()) }
     val gridInset = with(LocalDensity.current) { gridStroke.toDp() }
     val innerShape = RoundedCornerShape((8.dp - gridInset).coerceAtLeast(0.dp))
-    val tableWidth = widths.fold(0.dp) { total, width -> total + width } + gridInset * 2
     val headerBackground = MiuixTheme.colorScheme.surfaceVariant
-    Column(Modifier.widthIn(max = tableWidth).fillMaxWidth().testTag("markdown-table")
-        .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)
-        .horizontalScroll(rememberScrollState())) {
-        for (rowIndex in (if (table.headerVisible) 0 else 1)..table.rows.size) {
-            val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
-            MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], table.alignment, widths,
-                visibility, openLink, style, gridStroke, gridColor, headerBackground,
-                firstVisibleRow = rowIndex == if (table.headerVisible) 0 else 1, paintOffset = paintOffset)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val minimumWidth = minimumWidths.fold(0.dp) { total, width -> total + width }
+        val extra = if (constraints.hasBoundedWidth)
+            (maxWidth - gridInset * 2 - minimumWidth).coerceAtLeast(0.dp) / minimumWidths.size else 0.dp
+        val widths = remember(minimumWidths, extra) { minimumWidths.map { it + extra } }
+        Column(Modifier.fillMaxWidth().testTag("markdown-table")
+            .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)
+            .horizontalScroll(rememberScrollState())) {
+            for (rowIndex in (if (table.headerVisible) 0 else 1)..table.rows.size) {
+                val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
+                MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], table.alignment, widths,
+                    visibility, openLink, style, gridStroke, gridColor, headerBackground,
+                    firstVisibleRow = rowIndex == if (table.headerVisible) 0 else 1, paintOffset = paintOffset)
+            }
         }
     }
 }

@@ -73,6 +73,13 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
 
     fun testReplyCompletedInBackgroundResumesPaintTicksWithoutReopeningTheModel() {
         val session = fixture.session("后台完成后仍应继续逐字输出。".repeat(80), holdSeconds = 120)
+        val trace = java.util.ArrayDeque<String>()
+        val observation = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") in setOf("reply_presentation", "reply_reveal_source", "reply_body_state", "reply_text_draw")) {
+                if (trace.size == 160) trace.removeFirst()
+                trace.addLast(row.toString())
+            }
+        }
         try {
             setDraft("后台返回触感连续性")
             val send = node("chat-send")
@@ -102,7 +109,14 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             node("chat-messages").performTouchInput { swipeUp() }
             ui.waitForIdle()
             assertEquals("Settled history remains silent", settled, times.size)
-        } finally { session.release.countDown() }
+        } catch (failure: Throwable) {
+            mainThread {
+                val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics").apply { mkdirs() }
+                java.io.File(directory, "background-body-${android.os.Build.VERSION.SDK_INT}.jsonl")
+                    .writeText(trace.joinToString("\n", postfix = "\n"))
+            }
+            throw failure
+        } finally { session.release.countDown(); observation.close() }
     }
 
     fun testActualSendPaintsBodyAndDeliversGenerationTicksToMotorPort() {

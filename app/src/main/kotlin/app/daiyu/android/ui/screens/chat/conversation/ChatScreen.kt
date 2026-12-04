@@ -292,7 +292,16 @@ internal fun DaiyuChatScreen(
     }
     val playback = remember(presentation, runtimePhase) { ReplyPlayback(presentation, runtimePhase == ComposerPhase.PAUSED) }
     val presentationOnly = runtimePhase == ComposerPhase.IDLE && reply?.let(presentation::pending) == true
-    SideEffect { reply?.let(presentation::updateFeedback) }
+    SideEffect {
+        reply?.let(presentation::updateFeedback)
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active && reply != null)
+            app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_presentation",
+                "runtime_phase" to runtimePhase.name, "status" to reply.status.name,
+                "active" to presentationActive, "pending" to presentation.pending(reply),
+                "finished" to presentation.finished, "paused" to playback.paused,
+                "stopped" to presentation.stopped,
+                "terminal_feedback" to presentation.permitsTerminalFeedback(reply))
+    }
     val composer = state.composer.copy(
         phase = when {
             presentationOnly -> if (playback.paused) ComposerPhase.PAUSED else ComposerPhase.RUNNING

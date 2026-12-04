@@ -22,6 +22,10 @@ data class LedgerEntry(
  * The mutable list and callback are transaction-local; implementations must not retain them. */
 interface ToolLedgerStore {
     fun <T> transaction(block: (MutableList<LedgerEntry>) -> T): T
+
+    /** Exact call identities plus every cross-session receipt for the requested effects. */
+    fun <T> transaction(sessionId: String, callIds: List<String>, effectKeys: List<String>,
+        block: (MutableList<LedgerEntry>) -> T): T = transaction(block)
 }
 
 /** For JVM tests / deliberately non-durable hosts only. Android production uses SQLiteToolLedgerStore. */
@@ -32,7 +36,7 @@ class InMemoryToolLedgerStore : ToolLedgerStore {
         val result = block(copy)
         entries = copy.toList()
         return result
-    }
+        }
 }
 
 internal data class LedgerRequest(val callId: String, val requestKey: String, val effectKey: String?,
@@ -44,7 +48,7 @@ internal sealed interface Reservation {
 
 /** A durable UNKNOWN reservation is written before invoking ANY adapter. A crash needs no reset/recovery pass. */
 class ToolLedger(private val store: ToolLedgerStore) {
-    internal fun reserve(sessionId: String, taskId: String, requests: List<LedgerRequest>): Reservation = store.transaction { entries ->
+    internal fun reserve(sessionId: String, taskId: String, requests: List<LedgerRequest>): Reservation = store.transaction(sessionId, requests.map { it.callId }, requests.mapNotNull { it.effectKey }) { entries ->
         check(entries.map { it.sessionId to it.callId }.distinct().size == entries.size) { "invalid_ledger" }
         check(entries.all { listOf(it.sessionId, it.callId, it.taskId, it.requestKey, it.owner).all(String::isNotBlank) }) { "invalid_ledger" }
         val activeEffects = entries.filter { it.effectKey != null && it.state != LedgerState.NOT_EXECUTED }.groupBy { it.effectKey }
@@ -77,13 +81,14 @@ class ToolLedger(private val store: ToolLedgerStore) {
         Reservation.Accepted(reserved, owner)
     }
 
-    internal fun finish(entry: LedgerEntry, receipt: ExecutionReceipt) = store.transaction { entries ->
-        val index = entries.indexOfFirst { it.sessionId == entry.sessionId && it.callId == entry.callId }
-        check(index >= 0 && entries[index] == entry && entry.state == LedgerState.UNKNOWN) { "ledger_conflict" }
-        entries[index] = when (receipt) {
-            is ExecutionReceipt.Confirmed -> entry.copy(state = LedgerState.CONFIRMED, payload = receipt.payload, isError = receipt.isError, code = "")
-            is ExecutionReceipt.NotExecuted -> entry.copy(state = LedgerState.NOT_EXECUTED, code = receipt.code)
-            is ExecutionReceipt.Unknown -> entry.copy(code = receipt.code)
+    internal fun finish(entry: LedgerEntry, receipt: ExecutionReceipt) =
+        store.transaction(entry.sessionId, listOf(entry.callId), emptyList()) { entries ->
+            val index = entries.indexOfFirst { it.sessionId == entry.sessionId && it.callId == entry.callId }
+            check(index >= 0 && entries[index] == entry && entry.state == LedgerState.UNKNOWN) { "ledger_conflict" }
+            entries[index] = when (receipt) {
+                is ExecutionReceipt.Confirmed -> entry.copy(state = LedgerState.CONFIRMED, payload = receipt.payload, isError = receipt.isError, code = "")
+                is ExecutionReceipt.NotExecuted -> entry.copy(state = LedgerState.NOT_EXECUTED, code = receipt.code)
+                is ExecutionReceipt.Unknown -> entry.copy(code = receipt.code)
+            }
         }
-    }
 }

@@ -197,6 +197,14 @@ internal class RunCommandTools(
                     config == null -> ExecutionReceipt.NotExecuted(linuxUnavailableReason)
                     else -> null
                 } },
+                approvalDeniedCode = { call ->
+                    denied(call)?.code ?: if (synchronized(lock) { unknown }) {
+                        app.daiyu.android.diagnostics.RuntimeDiagnostics.event(
+                            app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.TOOL_EXECUTION,
+                            app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.COMMAND_PREVIOUS_OUTCOME_UNKNOWN)
+                        "terminal_previous_outcome_unknown_no_resend"
+                    } else if (call.cancelled()) "terminal_cancelled" else "write_approval_denied"
+                },
                 execute = { call -> execute(call, effect, environment, command, timeout) })
         }
     }, object : RegisteredTool {

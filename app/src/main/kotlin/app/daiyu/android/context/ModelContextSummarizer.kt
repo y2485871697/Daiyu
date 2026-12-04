@@ -205,9 +205,15 @@ class ModelContextSummarizer(
             if (fits(whole, finalTask)) listOf(whole)
             else groups(evidence, shardTask(MAX_SUMMARY_CHUNKS, MAX_SUMMARY_CHUNKS))
         }
+        RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.SUMMARY_INPUT_BUDGET,
+            count = budget, size = bound.contextWindowTokens)
+        RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.SUMMARY_SOURCE_CHARS,
+            count = evidence.size.toLong(), size = evidence.sumOf { it.length.toLong() })
         RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.SOURCE_CHUNKS, count = chunks.size.toLong())
         if (chunks.size == 1 && fits(chunks.single(), finalTask)) return finish(checkpoint(chunks.single(), finalTask))
         var summaries = chunks.mapIndexed { index, chunk ->
+            RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.SUMMARY_CHUNK,
+                count = index.toLong() + 1, size = price(prompt(chunk, shardTask(index + 1, chunks.size))))
             checkpoint(chunk, shardTask(index + 1, chunks.size))
         }
         repeat(MAX_SUMMARY_MERGE_LEVELS) { layer ->

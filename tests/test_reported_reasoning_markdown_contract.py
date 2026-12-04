@@ -29,7 +29,7 @@ class ReportedReasoningMarkdownContractTest(unittest.TestCase):
         source = (CHAT / "ReportedReasoningCard.kt").read_text()
         self.assertIn("key(ownerKey, summary.itemId)", source)
         rendered = source.split(
-            "summaryDisplays.filter { it.projection?.sources?.any(::hasReportedReasoningText) == true }.forEach { display ->", 1
+            "drawnDetail.summaries.filter { it.projection?.sources?.any(::hasReportedReasoningText) == true }.forEach { display ->", 1
         )[1].split("private data class ReasoningSummaryDisplay", 1)[0]
         self.assertIn("key(ownerKey, display.reported.itemId)", rendered)
         self.assertLess(rendered.index("key(ownerKey, display.reported.itemId)"),

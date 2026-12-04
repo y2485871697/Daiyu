@@ -116,7 +116,7 @@ class PickerEmptyStateActivityTest : WiredActivityTestCase() {
             show(dark, font) { VoiceTonePicker("音色", "", options.value, { selected = it }, {}) }
             val searchNode = node("voice-tone-search")
             val content = node("voice-tone-content")
-            awaitDialogEnter(searchNode)
+            awaitDialogTouchReady(searchNode)
             val search = searchNode.fetchSemanticsNode().boundsInRoot
             val region = content.fetchSemanticsNode().boundsInRoot
             val density = activity.resources.displayMetrics.density

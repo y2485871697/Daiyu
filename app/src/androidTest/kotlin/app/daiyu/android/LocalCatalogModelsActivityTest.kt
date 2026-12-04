@@ -181,6 +181,7 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         val settings = fixture.settings.load()
         reveal("local-model-rename:extra-local").performClick()
         awaitUniqueTag("catalog-model-editor")
+        awaitDialogTouchReady(node("catalog-model-context-unit"))
         node("catalog-model-context-unit").assertTextEquals("K").performClick().assertTextEquals("M")
         node("settings-field:上下文窗口").performTextReplacement("1.5")
         node("dialog-confirm").performClick()
@@ -191,6 +192,7 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         ui.waitUntil(5_000) { ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty() }
         reveal("local-model-rename:extra-local").performClick()
         awaitUniqueTag("catalog-model-editor")
+        awaitDialogTouchReady(node("catalog-model-context-unit"))
         node("settings-field:上下文窗口").assertEditableText("1.5")
         node("catalog-model-context-unit").assertTextEquals("M").performClick().assertTextEquals("K")
         node("settings-field:上下文窗口").assertEditableText("1500")

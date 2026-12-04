@@ -32,9 +32,9 @@ class BottomSheetEdgeContractTest(unittest.TestCase):
     def test_sheet_window_owns_the_full_viewport_instead_of_retaining_ime_height(self):
         text = source("ui/components/PreviewDialog.kt")
         effect = text.split('DisposableEffect(window, bottomSheet)', 1)[1].split('onDispose', 1)[0]
-        self.assertIn('if (bottomSheet) {', effect)
+        self.assertIn('if (bottomSheet) window?.setLayout(', effect)
         self.assertIn('window?.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)', effect)
-        self.assertIn('} else window?.usePlatformDialogFade()', effect)
+        self.assertIn('if (bottomSheet) window?.setWindowAnimations(0) else window?.usePlatformDialogFade()', effect)
         self.assertNotIn('SOFT_INPUT_ADJUST_NOTHING', effect)
         self.assertNotIn('setSoftInputMode', effect)
         fixture = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/AssistantPickerVisualTest.kt').read_text()

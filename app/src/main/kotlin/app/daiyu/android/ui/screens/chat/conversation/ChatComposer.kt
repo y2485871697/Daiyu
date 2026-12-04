@@ -1,5 +1,8 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentKind
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentPhase
 import app.daiyu.android.ui.components.managedInput
 
 import app.daiyu.android.ui.icons.ChatContextMark
@@ -237,13 +240,22 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                     .testTag("chat-composer-divider").background(dividerColor))
                 Column(Modifier.fillMaxWidth()) {
                     ComposerAttachmentExit {
-                    ComposerReferenceChips(references.references, pageActive && state.enabled, visualEnabled) { reference ->
-                        if (state.editorGeneration == currentEditorGeneration && references.source == currentDraft) {
-                            val next = references.remove(reference)
-                            val projected = ComposerReferences(next)
-                            editReferenceDraft(next, projected.toSource(references.toVisible(state.selectionStart)),
-                                projected.toSource(references.toVisible(state.selectionEnd)))
-                        }
+                    ComposerReferenceChips(references.references, pageActive && state.enabled, visualEnabled,
+                        owner = state.draftOwnerKey ?: state.editorGeneration.toString(), revision = state.draftRevision) { reference ->
+                        val before = references.references.map { it.serialized }
+                        RuntimeDiagnostics.composerAttachments(AttachmentKind.REFERENCE,
+                            AttachmentPhase.REMOVE_REQUEST, state.draftOwnerKey ?: state.editorGeneration.toString(), state.draftRevision,
+                            reference.serialized, before, before)
+                        val current = state.editorGeneration == currentEditorGeneration && references.source == currentDraft
+                        val next = if (current) references.remove(reference) else references.source
+                        val projected = ComposerReferences(next)
+                        val accepted = current && editReferenceDraft(next,
+                            projected.toSource(references.toVisible(state.selectionStart)),
+                            projected.toSource(references.toVisible(state.selectionEnd)))
+                        RuntimeDiagnostics.composerAttachments(AttachmentKind.REFERENCE,
+                            if (accepted) AttachmentPhase.REMOVE_APPLIED else AttachmentPhase.REMOVE_REJECTED,
+                            state.draftOwnerKey ?: state.editorGeneration.toString(), state.draftRevision, reference.serialized,
+                            before, if (accepted) projected.references.map { it.serialized } else before, accepted = accepted)
                     }
                     attachmentContent()
                     }

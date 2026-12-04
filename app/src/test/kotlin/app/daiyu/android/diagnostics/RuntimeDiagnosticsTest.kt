@@ -54,6 +54,30 @@ class RuntimeDiagnosticsTest {
         } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
     }
 
+    @Test fun attachmentRemovalIsTraceableWithoutVerboseTracingAndNeverLogsSourceNames() {
+        RuntimeDiagnostics.install(Files.createTempDirectory("attachment-trace").toFile())
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false
+        try {
+            val secret = "content://private/password-canary.txt"
+            RuntimeDiagnostics.composerAttachments(RuntimeDiagnostics.AttachmentKind.REFERENCE,
+                RuntimeDiagnostics.AttachmentPhase.REMOVE_APPLIED, "private-owner", 42, secret,
+                listOf(secret, "survivor"), listOf("survivor"), accepted = true, persisted = true, visible = true)
+            RuntimeDiagnostics.awaitWrites()
+            val rows = RuntimeDiagnostics.export()
+            assertEquals(1, rows.length())
+            val row = rows.getJSONObject(0)
+            assertEquals("COMPOSER_ATTACHMENT", row.getString("stage"))
+            val detail = row.getJSONObject("attachment")
+            assertEquals("REMOVE_APPLIED", detail.getString("phase"))
+            assertEquals(42, detail.getLong("draft_revision"))
+            assertEquals(2, detail.getInt("before_count")); assertEquals(1, detail.getInt("after_count"))
+            assertEquals(detail.getJSONArray("before_keys").getString(1), detail.getJSONArray("after_keys").getString(0))
+            assertTrue(detail.getBoolean("persisted")); assertTrue(detail.getBoolean("visible"))
+            assertFalse(rows.toString().contains("canary")); assertFalse(rows.toString().contains("private-owner"))
+            assertFalse(rows.toString().contains("survivor")); assertFalse(RuntimeDiagnostics.enabled)
+        } finally { RuntimeDiagnostics.clear() }
+    }
+
     @Test fun traceIsBoundedPairsFailuresAndNeverRecordsExceptionOrBusinessText() {
         RuntimeDiagnostics.install(Files.createTempDirectory("runtime-trace").toFile())
         RuntimeDiagnostics.awaitWrites()

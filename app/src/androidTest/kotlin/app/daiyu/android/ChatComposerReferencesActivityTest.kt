@@ -56,6 +56,40 @@ class ChatComposerReferencesActivityTest : WiredActivityTestCase() {
         node("chat-send").assertIsNotEnabled()
     }
 
+    fun testRemovingOneOfThreeReferencesKeepsSurvivorsAcrossEditingAndEditorRemount() {
+        val one = "文件引用（未读取）：/a"
+        val two = "文件引用（未读取）：/b"
+        val three = "文件引用（未读取）：/c"
+        val state = mutableStateOf(ComposerUi(text = "正文😀\n$one\n$two\n$three", editorGeneration = 1))
+        var edits = 0
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                ChatMenuLayer { ChatComposer(state.value, ChatScreenActions(onProjectedDraftEdit = { expected, next, start, end ->
+                    if (state.value.text != expected) false else {
+                        edits++
+                        state.value = state.value.copy(text = next, selectionStart = start, selectionEnd = end)
+                        true
+                    }
+                }), Modifier.requiredWidth(320.dp)) }
+            }
+        } }
+        node("chat-reference-remove:0").performClick()
+        awaitVisualIdle()
+        assertEquals("正文😀\n$two\n$three", state.value.text)
+        assertEquals(1, edits)
+        node("chat-reference:0").assertIsDisplayed(); node("chat-reference:1").assertIsDisplayed()
+        node("chat-reference:2").assertDoesNotExist(); node("chat-draft").assertEditableText("正文😀")
+        mainThread { state.value = state.value.copy(editorGeneration = 2) }
+        node("chat-reference:0").assertIsDisplayed(); node("chat-reference:1").assertIsDisplayed()
+        node("chat-draft").performSemanticsAction(SemanticsActions.SetText) { assertTrue(it(AnnotatedString("继续"))) }
+        assertEquals("继续\n$two\n$three", state.value.text)
+        node("chat-reference-remove:1").performClick()
+        awaitVisualIdle()
+        assertEquals("继续\n$two", state.value.text)
+        node("chat-reference:0").assertIsDisplayed(); node("chat-reference:1").assertDoesNotExist()
+        assertEquals(0, fixture.opens.get())
+    }
+
     fun testPlainBodyAndSelectionUseTheSameAcknowledgedEditPathAsReferences() {
         val state = mutableStateOf(ComposerUi(text = "a", selectionStart = 1, selectionEnd = 1))
         val edits = mutableListOf<Pair<String, String>>()

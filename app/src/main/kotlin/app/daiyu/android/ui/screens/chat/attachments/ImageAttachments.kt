@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -88,6 +90,18 @@ fun ImageAttachments(
     compact: Boolean = false,
     numberOffset: Int = 0,
 ) {
+    app.daiyu.android.ui.screens.chat.conversation.ObserveComposerAttachmentVisual(state.items)
+    val published = remember { arrayOf<ImageAttachmentsUiState?>(null) }
+    SideEffect {
+        val previous = published[0]
+        if (compact && (previous?.draft != state.draft || previous?.items != state.items)) {
+            RuntimeDiagnostics.composerAttachments(RuntimeDiagnostics.AttachmentKind.IMAGE,
+                RuntimeDiagnostics.AttachmentPhase.PUBLISHED, state.draft.owner.toString(), state.draft.revision,
+                before = previous?.items.orEmpty().map { it.key.toString() }, after = state.items.map { it.key.toString() },
+                visible = state.items.isNotEmpty())
+            published[0] = state
+        }
+    }
     val colors = MiuixTheme.colorScheme
     if (!compact || state.items.isNotEmpty() || state.selection != null || state.submission != null) Column(
         modifier.fillMaxWidth().then(if (compact) Modifier.padding(horizontal = 13.dp, vertical = 6.dp) else Modifier)

@@ -19,7 +19,7 @@ internal object RuntimeDiagnostics {
         SQL_TEXT_READ, SQL_TEXT_PROOF, MESSAGE_DECODE, HISTORY_RECEIPT, APPS_QUERY, APPS_LABELS,
         CONTEXT_PREPARE, CONTEXT_READ, CONTEXT_REVISION, CONTEXT_PREFLIGHT, CONTEXT_PRESSURE,
         ACTIVITY_CREATE, ACTIVITY_FIRST_DRAW, ACTIVITY_RESUME, ACTIVITY_STOP, ACTIVITY_DESTROY,
-        CHAT_RESTORE, CHAT_CONTEXT_RECEIPT, TOOL_RECEIPT_PROJECTION,
+        CHAT_RESTORE, CHAT_CONTEXT_RECEIPT, TOOL_RECEIPT_PROJECTION, COMPOSER_ATTACHMENT,
         SUMMARY_WAIT, SUMMARY_TOTAL, SUMMARY_SNAPSHOT, SUMMARY_SELECT, SUMMARY_SUMMARIZE, SUMMARY_PREPARE,
         SUMMARY_OPEN, SUMMARY_SESSION, SUMMARY_REQUEST, SUMMARY_REPAIR,
         SUMMARY_MERGE, SUMMARY_ARCHIVE, SUMMARY_COMMIT, SUMMARY_REDUCTION,
@@ -46,6 +46,7 @@ internal object RuntimeDiagnostics {
         SEARCH_WIRE_CHAT, SEARCH_WIRE_RESPONSES, SEARCH_WIRE_NONE, SEARCH_WIRE_RESUME,
         SEARCH_SEND_ATTEMPTED, SEARCH_SEND_COMPLETED, SEARCH_RUNNING, SEARCH_COMPLETED, SEARCH_FAILED,
         SEARCH_INCOMPLETE, SEARCH_NO_RECEIPT, SEARCH_RESPONSE_ENDED, SEARCH_RESPONSE_INTERRUPTED,
+        COMMAND_COMPLETION_WAITING, COMMAND_COMPLETION_VERIFIED,
         BEGIN,
         CACHE_POLICY_NONE, CACHE_POLICY_5M, CACHE_POLICY_1H,
         CACHE_MARKERS_5M, CACHE_MARKERS_1H, CACHE_MARKERS_INVALID,
@@ -432,6 +433,29 @@ internal object RuntimeDiagnostics {
         emit(stage, code, 0, 0, count, size, critical = code == Code.REJECTED || code == Code.UNKNOWN,
             sourceEpoch = sourceEpoch)
 
+    enum class AttachmentKind { REFERENCE, IMAGE, RASTER }
+    enum class AttachmentPhase { REMOVE_REQUEST, REMOVE_APPLIED, REMOVE_REJECTED, PERSISTED, PERSIST_FAILED, PUBLISHED }
+
+    /** Bounded identity-only breadcrumbs survive without enabling verbose runtime tracing. */
+    fun composerAttachments(kind: AttachmentKind, phase: AttachmentPhase, owner: String, revision: Long,
+        target: String? = null, before: List<String> = emptyList(), after: List<String> = emptyList(),
+        accepted: Boolean? = null, persisted: Boolean? = null, visible: Boolean? = null, height: Int? = null) {
+        if (directory == null) return
+        try {
+            fun identity(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(value.toByteArray(Charsets.UTF_8)).take(12).joinToString("") { "%02x".format(it.toInt() and 255) }
+            val detail = JSONObject().put("kind", kind.name).put("phase", phase.name)
+                .put("owner_key", identity(owner)).put("draft_revision", revision)
+                .put("target_key", target?.let(::identity) ?: JSONObject.NULL)
+                .put("before_count", before.size).put("after_count", after.size)
+                .put("before_keys", JSONArray(before.take(32).map(::identity)))
+                .put("after_keys", JSONArray(after.take(32).map(::identity)))
+                .put("accepted", accepted ?: JSONObject.NULL).put("persisted", persisted ?: JSONObject.NULL)
+                .put("visible", visible ?: JSONObject.NULL).put("height", height ?: JSONObject.NULL)
+            emit(Stage.COMPOSER_ATTACHMENT, Code.END, 0, 0, revision, after.size.toLong(), attachment = detail)
+        } catch (_: Throwable) { dropped.incrementAndGet() }
+    }
+
     fun guiResult(code: String, stage: Stage = Stage.GUI_ACTION) {
         try {
         val safe = Code.entries.firstOrNull { it.name == code } ?: Code.REJECTED
@@ -467,11 +491,11 @@ internal object RuntimeDiagnostics {
     }
 
     private fun emit(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
-        failure: Throwable? = null, owner: Thread = Thread.currentThread(), critical: Boolean = false, stack: Boolean = false, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, sourceEpoch: Long = generation.get()) {
+        failure: Throwable? = null, owner: Thread = Thread.currentThread(), critical: Boolean = false, stack: Boolean = false, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, sourceEpoch: Long = generation.get(), attachment: JSONObject? = null) {
         val epoch = sourceEpoch
-        if (directory == null || !enabled || epoch != generation.get()) return
+        if (directory == null || (!enabled && attachment == null) || epoch != generation.get()) return
         try {
-            val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels)
+            val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment)
             executor.execute {
                 try { lock.withLock {
                     if (generation.get() != epoch) return@withLock
@@ -484,13 +508,14 @@ internal object RuntimeDiagnostics {
     }
 
     private fun row(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
-        failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null): String {
+        failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, attachment: JSONObject? = null): String {
         val runtime = Runtime.getRuntime()
         val value = JSONObject().put("time_ms", System.currentTimeMillis()).put("stage", stage.name).put("code", code.name)
             .put("process_id", processId).put("process_started_ns", processStartedNs)
             .put("span", id).put("elapsed_ms", elapsed).put("revision_or_count", revision).put("bytes_or_size", size)
             .put("thread_id", owner.id).put("heap_used", runtime.totalMemory() - runtime.freeMemory())
             .put("heap_max", runtime.maxMemory()).put("active_spans", active.size)
+        if (attachment != null) value.put("attachment", attachment)
         if (pixels != null) {
             fun bounds(region: app.daiyu.android.gui.GuiBounds) =
                 JSONArray(listOf(region.left, region.top, region.right, region.bottom))

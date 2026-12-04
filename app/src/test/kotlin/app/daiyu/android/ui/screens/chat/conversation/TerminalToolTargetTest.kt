@@ -220,6 +220,24 @@ class TerminalToolTargetTest {
         }
     }
 
+    @Test fun dispatchedUnknownWithoutTargetSurvivesCompletionAndRestoreWithoutInventingIdentity() {
+        val call = ToolInvocation(ToolCallId("uncertain-call"), "terminal_exec", """{"environment":"linux","command":"private"}""")
+        for (status in listOf(RunStatus.RUNNING, RunStatus.COMPLETED, RunStatus.STOPPED, RunStatus.INTERRUPTED)) {
+            val owner = runtimeOwner(MessageBlock.Tool(call,
+                """{"outcome":"UNKNOWN","code":"terminal_outcome_unknown_no_resend:job_id=00000000-0000-0000-0000-000000000001"}""")).copy(status = status)
+            val turns = ChatTurnMapper.map(listOf(owner), toolState = { _, _ -> WorkStepState.UNKNOWN })
+            val turn = turns.single() as ChatTurnUi.Assistant
+            val shown = turn.workflowContent().withResolvedTerminalCards()
+            val step = shown.work!!.segments.flatMap { it.steps }.single()
+            assertTrue(step.isVisibleInWorkflow)
+            assertEquals(WorkStepState.UNKNOWN, step.state)
+            assertEquals(ToolActivityUi.UNKNOWN, step.displayActivity)
+            assertNull(step.executionTargetLabel)
+            assertEquals("执行命令", step.name)
+            assertEquals(call.id.value, step.toolCallId)
+        }
+    }
+
     @Test fun terminalDisplayFilteringKeepsPartitionsAndRemainingNodeOrder() {
         val hidden = WorkStepUi("hidden", "执行命令", "", category = "terminal")
         val child = WorkStepUi("child", "后台委派", "", category = "delegation", activity = ToolActivityUi.QUEUED)
@@ -249,8 +267,9 @@ class TerminalToolTargetTest {
         for (state in WorkStepState.entries) for (activity in ToolActivityUi.entries) {
             for (category in listOf("terminal", "background_job")) {
                 val step = terminal.copy(category = category, state = state, activity = activity)
-                assertFalse(step.isVisibleInWorkflow)
+                assertEquals(state == WorkStepState.UNKNOWN, step.isVisibleInWorkflow)
                 assertTrue(step.copy(executionTargetLabel = "Android • user").isVisibleInWorkflow)
+                assertFalse(step.copy(awaitingDispatch = true).isVisibleInWorkflow)
             }
         }
         val queued = toolReceiptPresentation(app.daiyu.android.domain.runtime.ToolDisposition.READY, true,

@@ -7232,8 +7232,22 @@ class MainActivity : ComponentActivity() {
         guard {
             if (draft != value && !imageHost.beforeTextEdit()) return@guard
             val id = selected?.id
-            if (id == null) controller.database.draft(value) else controller.database.draft(id, value)
+            val beforeReferences = if (value.length < draft.length && draft.contains("引用（未读取）："))
+                ComposerReferences(draft).references.map { it.serialized } else emptyList()
+            val afterReferences = if (beforeReferences.isEmpty()) emptyList() else
+                ComposerReferences(value).references.map { it.serialized }
+            try {
+                if (id == null) controller.database.draft(value) else controller.database.draft(id, value)
+            } catch (failure: Exception) {
+                if (beforeReferences.size > afterReferences.size) RuntimeDiagnostics.composerAttachments(
+                    RuntimeDiagnostics.AttachmentKind.REFERENCE, RuntimeDiagnostics.AttachmentPhase.PERSIST_FAILED,
+                    id?.value ?: "new-draft", draftRevision, before = beforeReferences, after = beforeReferences, persisted = false)
+                throw failure
+            }
             if (draft != value) draftRevision++
+            if (beforeReferences.size > afterReferences.size) RuntimeDiagnostics.composerAttachments(
+                RuntimeDiagnostics.AttachmentKind.REFERENCE, RuntimeDiagnostics.AttachmentPhase.PERSISTED,
+                id?.value ?: "new-draft", draftRevision, before = beforeReferences, after = afterReferences, persisted = true)
             draft = value; publishChat(rowsChanged = false)
         }
     }
@@ -8142,6 +8156,7 @@ class MainActivity : ComponentActivity() {
                             videoReceiptEditor?.conversation == selected?.id?.value
                     }?.let { "video:${it.owner}:${it.revision}" },
                     editorGeneration = editorGeneration,
+                    draftRevision = draftRevision, draftOwnerKey = selected?.id?.value ?: "new-draft",
                     phase = phase, controlOwnerKey = controlOwner?.id?.value,
                     queuedMessages = selected?.id?.let { conversation -> controller.queuedSupplements(conversation).map { entry ->
                         val text = entry.message.blocks.filterIsInstance<app.daiyu.android.domain.MessageBlock.Text>()

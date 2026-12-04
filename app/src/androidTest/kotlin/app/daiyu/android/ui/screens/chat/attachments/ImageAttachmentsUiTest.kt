@@ -137,6 +137,43 @@ class ImageAttachmentsUiTest : WiredActivityTestCase() {
         node("chat-send").assertIsNotEnabled()
     }
 
+    fun testRemovingOneCompactImageKeepsOtherAssetsAndTheirRasterPixels() {
+        val holder = ImageAttachmentsState(draft, listOf(image("one"), image("two"), image("three")))
+        val first = holder.state.value.ready[0].key
+        val survivor = holder.state.value.ready[1].key
+        val cyan = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+            .apply { eraseColor(android.graphics.Color.CYAN) }.asImageBitmap()
+        val magenta = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+            .apply { eraseColor(android.graphics.Color.MAGENTA) }.asImageBitmap()
+        showComposer(holder) { attachment, _ -> if (attachment.id == "one") magenta else cyan }
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasTestTag("image_attachments_preview_loading:${first.id}")).fetchSemanticsNodes().isEmpty() &&
+                ui.onAllNodes(hasTestTag("image_attachments_preview_loading:${survivor.id}")).fetchSemanticsNodes().isEmpty()
+        }
+        node("image_attachments_remove:${first.id}").performClick()
+        awaitVisualIdle()
+        assertEquals(listOf("two", "three"), holder.state.value.ready.map { it.attachment.id })
+        node("image_attachments_item:${first.id}").assertDoesNotExist()
+        node("image_attachments_item:${survivor.id}").assertIsDisplayed()
+        node("chat-send").assertIsEnabled()
+        val frame = captureScreenNode(node("chat-composer-surface"))
+        try {
+            val pixels = frame.toPixelMap()
+            var retained = 0; var removed = 0
+            for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
+                val c = pixels[x, y]
+                if (c.green > c.red + .2f && c.blue > c.red + .2f) retained++
+                if (c.red > c.green + .2f && c.blue > c.green + .2f) removed++
+            }
+            assertTrue("surviving thumbnail must remain painted", retained > 0)
+            assertEquals("removed thumbnail must not remain in the raster", 0, removed)
+        } finally { frame.asAndroidBitmap().recycle() }
+        mainThread { holder.activate(ImageAttachmentDraft(owner, 2), holder.state.value.ready.map { it.attachment }) }
+        awaitVisualIdle()
+        assertEquals(listOf("two", "three"), holder.state.value.ready.map { it.attachment.id })
+        assertEquals(0, fixture.opens.get())
+    }
+
     fun testCompactImportFailureRemainsRemovableAndSelectionCancelHasNoEmptyPanel() {
         val holder = ImageAttachmentsState(draft)
         showComposer(holder)

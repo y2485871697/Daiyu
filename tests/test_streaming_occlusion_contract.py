@@ -216,6 +216,15 @@ class StreamingOcclusionContract(unittest.TestCase):
 
     def test_plain_terminal_fixture_finishes_on_a_measured_unsafe_candidate(self):
         case = DEVICE.read_text().split('private fun exercisePlainTextSafety', 1)[1]
+        self.assertIn('Box(Modifier.fillMaxSize().safeDrawingPadding()) {', case)
+        self.assertIn('Box(Modifier.size(320.dp, 420.dp).background(Color.White).testTag("ink-wire-host"))', case)
+        self.assertIn('hostNode.positionOnScreen.y >= safeTop', case)
+        self.assertIn('WindowInsetsCompat.Type.systemBars() or', case)
+        self.assertIn('WindowInsetsCompat.Type.displayCutout()', case)
+        self.assertIn('assertEquals(320f * density, hostNode.size.width.toFloat(), .6f)', case)
+        self.assertIn('assertEquals(420f * density, hostNode.size.height.toFloat(), .6f)', case)
+        self.assertIn('val shot = inkShot(host, matcher, p, frame)', case)
+        self.assertIn('0, shot.lost)', case)
         self.assertIn('pendingLeaves = glyphs.any { it.at.y + it.extent > safe + .01f }', case)
         self.assertIn('next == texts.last() && !completedWhileHeld && pendingLeaves', case)
         self.assertIn('Finish while a candidate is still behind the safety gate', case)

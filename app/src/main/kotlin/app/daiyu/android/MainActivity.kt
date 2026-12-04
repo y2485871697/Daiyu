@@ -6026,6 +6026,7 @@ class MainActivity : ComponentActivity() {
     private var refreshHistoryPending = false
     private var refreshHistoryRequestSerial = 0L
     private var refreshHistoryTailConversation: ConversationId? = null
+    private var lastHistoryDecisionSignature: String? = null
     private var loadedWindowReader: (ConversationId, Long, Int) -> List<Pair<Long, Message>> = ::readLoadedWindow
 
     private fun loadedHistoryOwner(id: ConversationId) = controller.active?.takeIf { it.conversationId == id }
@@ -6095,7 +6096,11 @@ class MainActivity : ComponentActivity() {
                     refreshHistoryPending = true
                     return@launch
                 }
-                if (prepared == null) { streamingHistoryRefresh.invalidate(); toast("历史读取失败"); return@launch }
+                if (prepared == null) {
+                    RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_ERROR,
+                        count = request, size = controller.dataRevision)
+                    streamingHistoryRefresh.invalidate(); toast("历史读取失败"); return@launch
+                }
                 val (rows, presentations) = prepared
                 if (reloadTail) refreshHistoryTailConversation = null
                 val currentOwner = loadedHistoryOwner(id)
@@ -7693,11 +7698,19 @@ class MainActivity : ComponentActivity() {
                 if (!(displayWindow != null && (sidebarVisible || refreshHistoryLoading || paneDisplayPreparationPending(conversation.id)))) {
                     val needsRead = streamingHistoryRefresh.needsRead(active, loaded, controller.dataRevision, editorGeneration,
                         force = refreshHistoryTailConversation == conversation.id)
-                    if (needsRead) {
-                        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_DECISION,
-                            count = controller.dataRevision, size = historyRequestSerial)
-                        loadRefreshedHistory(conversation)
+                    if (RuntimeDiagnostics.enabled) {
+                        val forceRead = refreshHistoryTailConversation == conversation.id
+                        val decision = listOf(controller.dataRevision, historyRequestSerial, editorGeneration,
+                            needsRead, displayWindow != null, loaded, active != null, forceRead).joinToString(":")
+                        if (decision != lastHistoryDecisionSignature) {
+                            lastHistoryDecisionSignature = decision
+                            val flags = (if (needsRead) 1L else 0L) + (if (displayWindow != null) 2L else 0L) +
+                                (if (loaded) 4L else 0L) + (if (active != null) 8L else 0L) + (if (forceRead) 16L else 0L)
+                            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_DECISION,
+                                count = controller.dataRevision, size = flags)
+                        }
                     }
+                    if (needsRead) loadRefreshedHistory(conversation)
                 }
             }
             if (sidebarVisible || retainedPage == "manage" || paneSnapshotRevision != currentPaneRevision())

@@ -67,6 +67,20 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
                       'assertEquals(0, closes); assertTrue(sent.isEmpty())'):
             self.assertIn(token, case)
 
+    def test_mcp_cancel_and_back_observe_form_removal_before_unsaved_oracles(self):
+        case = (ANDROID / 'McpSettingsScreenTest.kt').read_text().split(
+            'fun testEmptyCardAndBothAddEntrypointsKeepHorizontalThemedActionsWithoutSaving()', 1)[1].split('    fun test', 1)[0]
+        action = 'else mainThread { activity.onBackPressedDispatcher.onBackPressed() }'
+        removed = 'ui.waitUntil(5_000) { ui.onAllNodesWithTag("mcp-settings-form").fetchSemanticsNodes().isEmpty() }'
+        self.assertLess(case.index(action), case.index(removed))
+        self.assertLess(case.index(removed), case.index('node("mcp-settings-form").assertDoesNotExist()'))
+        for token in ('cancel.scrollToVisible().performClick()', 'for (dark in listOf(false, true))',
+                      'left.right <= right.left', 'left.width - right.width', 'left.height - right.height',
+                      'captureScreenNode(save).toPixelMap()', 'assertTrue(store.snapshot().servers.isEmpty())',
+                      'assertTrue(McpSettingsStore(context) { key }.snapshot().servers.isEmpty())',
+                      'assertTrue(owner.current())', 'assertEquals(0, fixture.opens.get())'):
+            self.assertIn(token, case)
+
     def test_model_search_fixture_registers_catalog_before_activity_launch(self):
         source = (ANDROID / 'ResponsesSearchSettingsActivityTest.kt').read_text()
         fixture = source.split('override fun createFixture()', 1)[1].split('private fun awaitLocalCatalogReady()', 1)[0]

@@ -59,8 +59,14 @@ class AssistantPickerClickCompletionContractTest(unittest.TestCase):
         self.assertLess(helper.index('awaitDialogEnter('), helper.index('fetchSemanticsNode()'))
         self.assertLess(helper.index('fetchSemanticsNode()'), helper.index('awaitStableWindowFrame(view)'))
         self.assertIn('rows.forEach { assertSame(root, it.root) }', helper)
-        self.assertIn('rows.any { !it.layoutInfo.isPlaced }', helper)
-        self.assertIn('rows.map { it.boundsInRoot }.takeIf { bounds -> bounds.none { it.isEmpty } }', helper)
+        self.assertIn('rows.any { !it.layoutInfo.isPlaced || !it.layoutInfo.coordinates.isAttached }', helper)
+        for token in ('ViewCompat.getRootWindowInsets(view)', 'WindowInsetsCompat.Type.ime()',
+                      'insets == null || insets.isVisible(ime) || insets.getInsets(ime).bottom != 0',
+                      'layoutRoot.localBoundingBoxOf(coordinates, clipBounds = false)',
+                      'rows.map { it.boundsInRoot }.takeIf { bounds ->',
+                      'bounds.none { it.isEmpty } && bounds == unclipped'):
+            self.assertIn(token, helper)
+        self.assertLess(helper.index('insets.getInsets(ime).bottom != 0'), helper.index('val unclipped ='))
         self.assertIn('val (copy, edit, delete) = actionGeometry()', self.body())
         self.assertNotIn('bounds("assistant-action-', self.body())
 

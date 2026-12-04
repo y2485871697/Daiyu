@@ -65,6 +65,31 @@ class SummaryCompressionChainContract(unittest.TestCase):
         self.assertIn('val hasUsage = number(row, "has_usage")', codec)
         self.assertIn('WHERE u.has_usage=1', (APP / "storage/ConversationUsageStore.kt").read_text())
 
+    def test_summary_projection_references_only_exact_same_message_tool_duplicates(self):
+        code = (APP / "context/SummaryCheckpoint.kt").read_text()
+        helper = code.split("private fun protocolEvidence", 1)[1].split("private fun projectedText", 1)[0]
+        self.assertIn('item.opt("call_id") as? String ?: return item', helper)
+        self.assertIn('message.blocks.withIndex()', helper)
+        self.assertIn('block.invocation.id.value == callId', helper)
+        self.assertIn('matches.singleOrNull() ?: return item', helper)
+        self.assertIn('item.opt("name") == block.invocation.name', helper)
+        self.assertIn('item.opt("arguments") == block.invocation.arguments', helper)
+        self.assertIn('block.result != null && item.opt("output") == block.result', helper)
+        self.assertIn('JSONObject().put("same_as_block", match.index)', helper)
+        self.assertIn('.put("tool_call_id", callId).put("field", field)', helper)
+        self.assertIn('project(protocolEvidence(m, raw))', code)
+        self.assertIn('block.result?.let(::projectedText)', code)
+        self.assertNotIn('substring', helper)
+        self.assertNotIn('take(', helper)
+        self.assertNotIn('remove(', helper)
+        self.assertNotIn('historySegments', helper)
+        summarizer = (APP / "context/ModelContextSummarizer.kt").read_text()
+        self.assertIn('SummaryCheckpoint.validate(candidate)', summarizer)
+        self.assertIn('SummaryCheckpoint.validate(request(candidate, repairTask, repairDeadline))', summarizer)
+        regressions = (ROOT / 'app/src/test/kotlin/app/daiyu/android/context/SummaryCheckpointTest.kt').read_text()
+        self.assertIn('exactWireToolBodiesReferenceCompleteCanonicalEvidenceWithoutLosingMetadata', regressions)
+        self.assertIn('wireEvidenceKeepsDifferentUnpairedOrAmbiguousBodiesInFull', regressions)
+
     def test_chunk_backup_and_main_child_context_wiring_are_retained(self):
         self.assertIn('read(db, "runtime_preparation_chunks"', (APP / "backup/BackupRuntimeUsageCodec.kt").read_text())
         child = (DOMAIN / "delegation/ToolEnabledChildRun.kt").read_text()

@@ -63,6 +63,65 @@ class SummaryCheckpointTest {
         assertTrue(text.contains("visible") && text.contains("kept") && text.contains("call"))
         assertFalse(text.contains("SECRET") || text.contains("HIDDEN") || text.contains("ENCRYPTED"))
     }
+    @Test fun exactWireToolBodiesReferenceCompleteCanonicalEvidenceWithoutLosingMetadata() {
+        val arguments = """{"query":"complete argument evidence"}"""
+        val result = """{"stdout":"complete result evidence","exit_code":0}"""
+        val message = Message(MessageId("a"), ConversationId("c"), RunId("r"), "assistant",
+            listOf(MessageBlock.Text("text", "before"), MessageBlock.Tool(
+                ToolInvocation(ToolCallId("call"), "inspect", arguments), result)), RunStatus.COMPLETED,
+            protocolItems = listOf(
+                org.json.JSONObject().put("type", "function_call").put("call_id", "call")
+                    .put("name", "inspect").put("arguments", arguments).put("status", "completed").toString(),
+                org.json.JSONObject().put("type", "function_call_output").put("call_id", "call")
+                    .put("output", result).put("provider_receipt", "keep-receipt").toString()))
+        val before = message.protocolItems.toList()
+        val evidence = org.json.JSONObject(SummaryEvidence.messages(listOf(message)).single())
+        val canonical = evidence.getJSONArray("blocks").getJSONObject(1)
+        assertEquals("complete argument evidence", canonical.getJSONObject("arguments").getString("query"))
+        assertEquals("complete result evidence", canonical.getJSONObject("result").getString("stdout"))
+        assertEquals(0, canonical.getJSONObject("result").getInt("exit_code"))
+        val protocol = evidence.getJSONArray("protocol")
+        assertEquals(1, protocol.getJSONObject(0).getJSONObject("arguments").getInt("same_as_block"))
+        assertEquals("arguments", protocol.getJSONObject(0).getJSONObject("arguments").getString("field"))
+        assertEquals("completed", protocol.getJSONObject(0).getString("status"))
+        assertEquals(1, protocol.getJSONObject(1).getJSONObject("output").getInt("same_as_block"))
+        assertEquals("result", protocol.getJSONObject(1).getJSONObject("output").getString("field"))
+        assertEquals("call", protocol.getJSONObject(1).getJSONObject("output").getString("tool_call_id"))
+        assertEquals("keep-receipt", protocol.getJSONObject(1).getString("provider_receipt"))
+        assertEquals(before, message.protocolItems)
+        assertEquals(1, Regex("complete result evidence").findAll(evidence.toString()).count())
+    }
+
+    @Test fun wireEvidenceKeepsDifferentUnpairedOrAmbiguousBodiesInFull() {
+        val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("call"), "inspect", "arguments"), "result")
+        fun wire(type: String, id: String = "call", name: String = "inspect", body: Any) =
+            org.json.JSONObject().put("type", type).put("call_id", id).put("name", name)
+                .put(if (type == "function_call") "arguments" else "output", body).toString()
+        val protocol = listOf(
+            wire("function_call", body = "different arguments"),
+            wire("function_call", name = "different-tool", body = "arguments"),
+            wire("function_call_output", body = "different result"),
+            wire("function_call_output", id = "other-call", body = "result"),
+            wire("function_call_output", body = org.json.JSONObject().put("content", "result")))
+        val message = Message(MessageId("a"), ConversationId("c"), RunId("r"), "assistant",
+            listOf(tool), RunStatus.COMPLETED, protocolItems = protocol)
+        val projected = org.json.JSONObject(SummaryEvidence.messages(listOf(message)).single()).getJSONArray("protocol")
+        protocol.forEachIndexed { index, raw -> assertEquals(raw, projected.getJSONObject(index).toString()) }
+        val ambiguous = message.copy(blocks = listOf(tool, tool), protocolItems = listOf(
+            wire("function_call", body = "arguments"), wire("function_call_output", body = "result")))
+        val duplicate = org.json.JSONObject(SummaryEvidence.messages(listOf(ambiguous)).single()).getJSONArray("protocol")
+        assertEquals("arguments", duplicate.getJSONObject(0).getString("arguments"))
+        assertEquals("result", duplicate.getJSONObject(1).getString("output"))
+        val separate = message.copy(id = MessageId("separate"), blocks = emptyList(),
+            protocolItems = listOf(wire("function_call_output", body = "result")))
+        val rows = SummaryEvidence.messages(listOf(message, separate))
+        assertEquals("result", org.json.JSONObject(rows[1]).getJSONArray("protocol").getJSONObject(0).getString("output"))
+        val pending = message.copy(blocks = listOf(tool.copy(result = null)),
+            protocolItems = listOf(wire("function_call_output", body = "result")))
+        assertEquals("result", org.json.JSONObject(SummaryEvidence.messages(listOf(pending)).single())
+            .getJSONArray("protocol").getJSONObject(0).getString("output"))
+    }
+
     @Test fun harnessFrameRoundTripsAndLegacyWrapperRemainsReadable() {
         val text = "## Current Work\n- verified"
         assertEquals(text, SummaryCheckpoint.unframe(SummaryCheckpoint.frame(text)))

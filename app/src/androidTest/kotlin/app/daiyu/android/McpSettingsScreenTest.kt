@@ -315,6 +315,7 @@ class McpSettingsScreenTest : WiredActivityTestCase() {
                     node("mcp-server-bearer").performTextReplacement("not-saved-token")
                     if (entry == "mcp-settings-empty-add") cancel.scrollToVisible().performClick()
                     else mainThread { activity.onBackPressedDispatcher.onBackPressed() }
+                    ui.waitUntil(5_000) { ui.onAllNodesWithTag("mcp-settings-form").fetchSemanticsNodes().isEmpty() }
                     node("mcp-settings-form").assertDoesNotExist()
                     assertTrue(store.snapshot().servers.isEmpty())
                     assertTrue(McpSettingsStore(context) { key }.snapshot().servers.isEmpty())

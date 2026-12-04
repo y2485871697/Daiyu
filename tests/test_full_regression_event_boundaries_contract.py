@@ -56,6 +56,38 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
                       'ui.waitUntil(10_000) { times.size >= beforeResume + 2 }'):
             self.assertIn(token, case)
 
+    def test_paint_resume_fixture_excludes_opted_in_network_haptics(self):
+        case = (ANDROID / 'ProductionBodyHapticsTest.kt').read_text().split(
+            'fun testReplyCompletedInBackgroundResumesPaintTicksWithoutReopeningTheModel()', 1)[1].split('    fun ', 1)[0]
+        setting = 'assertTrue(store.write(store.read().copy(background = false)))'
+        self.assertLess(case.index(setting), case.index('val session = fixture.session'))
+        for token in ('assertFalse(store.read().backgroundOn)', 'assertTrue(store.read().generationOn)',
+                      'original.moveTaskToBack(true)', 'Lifecycle.State.CREATED',
+                      'assertEquals("Background completion must not deliver paint ticks", backgroundTicks, times.size)',
+                      'ui.waitUntil(10_000) { times.size >= beforeResume + 2 }',
+                      '1, fixture.opens.get()', 'assertEquals("Settled history remains silent", settled, times.size)'):
+            self.assertIn(token, case)
+        engine_tests = (ROOT / 'core-domain/src/test/kotlin/app/daiyu/android/domain/haptics/HapticEngineTest.kt').read_text()
+        self.assertIn('fun visibleThinkingNeverScansNetworkTextAndCannotReplayItInBackground()', engine_tests)
+        self.assertIn('fun backgroundSwitchDoesNotBlockHiddenForegroundAndDoesBlockStoppedApp()', engine_tests)
+
+    def test_editor_long_press_waits_for_visible_ime_before_original_back(self):
+        case = (ANDROID / 'ConversationWorkspaceActivityTest.kt').read_text().split(
+            'fun testEditorUpwardDragOpensButLongPressAndVoiceKeepTheirGestures()', 1)[1].split('    fun ', 1)[0]
+        shown = 'awaitImeFrame(node("chat-draft"), true)'
+        back = 'instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)'
+        hidden = 'awaitImeFrame(node("chat-draft"), false)'
+        self.assertLess(case.index('node("chat-draft").performTouchInput { longClick() }'), case.index(shown))
+        self.assertLess(case.index(shown), case.index(back))
+        self.assertLess(case.index(back), case.index(hidden))
+        self.assertLess(case.index(hidden), case.index('node("chat-voice").performTouchInput { longClick() }'))
+        for token in ('node("chat-draft").assertIsFocused()', 'awaitHostWindowFocus(activity)',
+                      'down(center); moveBy(Offset(0f, -px(64))); advanceEventTime(80)',
+                      'assertEquals(0, opens)', 'node("chat-draft").performTouchInput { up() }',
+                      'awaitUniqueTag("chat-voice-mode-menu")',
+                      'assertEquals(1, opens); assertEquals(1, voiceLongPresses)'):
+            self.assertIn(token, case)
+
     def test_terminal_mode_waits_for_async_output_without_changing_exact_oracles(self):
         case = (ANDROID / 'terminal/TerminalScreenTest.kt').read_text().split(
             'fun testModeMovesToolbarAndDoesNotChangeDraftOutputOrLifecycle()', 1)[1].split('    fun test', 1)[0]

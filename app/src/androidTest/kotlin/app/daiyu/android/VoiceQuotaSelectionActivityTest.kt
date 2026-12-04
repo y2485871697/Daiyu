@@ -615,6 +615,8 @@ class VoiceQuotaSelectionActivityTest : WiredActivityTestCase() {
         node("settings-field:修改名称").performTextReplacement("少女")
         ui.onNodeWithText("保存").performClick()
         ui.waitUntil(5_000) { resources.voices.state.value.any { it.id == "S_available" && it.name == "少女" } }
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("settings-field:修改名称").fetchSemanticsNodes().isEmpty() }
+        awaitNodeTouchReady(node("page:我的声音"))
         reveal("settings-row:少女", "我的声音").assertIsDisplayed()
         assertEquals(0, requests.get()); assertEquals(0, plays.get()); assertEquals(0, fixture.opens.get())
         val voice = resources.voices.state.value.single { it.id == "S_available" }

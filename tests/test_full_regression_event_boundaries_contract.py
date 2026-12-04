@@ -207,5 +207,24 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
         self.assertNotIn('return 520', reference)
         self.assertNotIn('return 368', reference)
 
+    def test_voice_local_rename_waits_for_dialog_exit_and_native_page_before_reveal(self):
+        source = (ANDROID / 'VoiceQuotaSelectionActivityTest.kt').read_text()
+        test = source.split('fun testLegacyPendingNameCanBeRenamedLocallyWithoutCredentialsOrRequests()', 1)[1].split('    fun ', 1)[0]
+        ordered = ('ui.onNodeWithText("保存").performClick()',
+                   'resources.voices.state.value.any { it.id == "S_available" && it.name == "少女" }',
+                   'ui.onAllNodesWithTag("settings-field:修改名称").fetchSemanticsNodes().isEmpty()',
+                   'awaitNodeTouchReady(node("page:我的声音"))',
+                   'reveal("settings-row:少女", "我的声音").assertIsDisplayed()')
+        positions = [test.index(token) for token in ordered]
+        self.assertEqual(sorted(positions), positions)
+        for token in ('assertEquals(0, requests.get())', 'assertEquals(0, plays.get())',
+                      'assertEquals(0, fixture.opens.get())', 'assertEquals(2, voice.status)',
+                      'assertFalse(voice.uncertain)', 'error("No request on restart")',
+                      'restarted.load(); assertEquals("少女", restarted.state.value.single { it.id == "S_available" }.name)',
+                      'assertEquals(beforePreferences,'):
+            self.assertIn(token, test)
+        for forbidden in ('Thread.sleep', 'SystemClock.sleep', 'runCatching', 'catch ('):
+            self.assertNotIn(forbidden, test)
+
 if __name__ == '__main__':
     unittest.main()

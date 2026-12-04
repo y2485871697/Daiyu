@@ -106,8 +106,10 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             val original = activity
             mainThread { assertTrue(original.moveTaskToBack(true)) }
             ui.waitUntil(5_000) { original.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED }
+            val backgroundTicks = times.size
             session.release.countDown()
             ui.waitUntil(10_000) { fixture.controller.active == null }
+            assertEquals("Background completion must not deliver paint ticks", backgroundTicks, times.size)
             val beforeResume = times.size
             resumeTicks = beforeResume
             resumeHaptics = haptics.mapKeys { it.key.name }.mapValues { it.value.get() }

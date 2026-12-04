@@ -76,7 +76,7 @@ internal fun ChatPageHost(
     modifier: Modifier = Modifier,
     motionInsets: WindowInsets = WindowInsets.ime,
     routeVisible: Boolean = true,
-    activityVisit: Int = 0,
+    activityVisit: Long = 0,
     content: PageContent,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle

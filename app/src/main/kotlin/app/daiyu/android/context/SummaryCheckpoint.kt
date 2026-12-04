@@ -131,9 +131,31 @@ internal object SummaryEvidence {
                     .put("result", block.result?.let(::projectedText) ?: JSONObject.NULL)
             }) } })
             .put("protocol", JSONArray().apply { m.protocolItems.forEach { raw ->
-                val value = project(JSONObject(raw))
+                val value = project(protocolEvidence(m, raw))
                 if (value != null) put(value)
             } }).toString()
+    }
+
+    private fun protocolEvidence(message: Message, raw: String): JSONObject {
+        val item = JSONObject(raw)
+        val callId = item.opt("call_id") as? String ?: return item
+        val matches = message.blocks.withIndex().filter { (_, block) ->
+            block is MessageBlock.Tool && block.invocation.id.value == callId
+        }
+        val match = matches.singleOrNull() ?: return item
+        val block = match.value as MessageBlock.Tool
+        fun reference(field: String) = JSONObject().put("same_as_block", match.index)
+            .put("tool_call_id", callId).put("field", field)
+        when (item.optString("type")) {
+            "function_call" -> if (item.opt("name") == block.invocation.name &&
+                item.opt("arguments") == block.invocation.arguments) {
+                item.put("arguments", reference("arguments"))
+            }
+            "function_call_output" -> if (block.result != null && item.opt("output") == block.result) {
+                item.put("output", reference("result"))
+            }
+        }
+        return item
     }
 
     private fun projectedText(text: String): Any = try {

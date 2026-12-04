@@ -17,7 +17,7 @@ class ChatMessageSpacingProfileTest : InstrumentationTestCase() {
             name = "testSameItemStreamingGrowthFollowsUntilTouchAndExplicitBottomRestoresIt"
         }
         val bufferBytes = 64 * 1024 * 1024
-        val intervalMicros = 2_000
+        val intervalMicros = 100_000
         var primary: Throwable? = null
         val started = System.nanoTime()
         Debug.startMethodTracingSampling(trace.absolutePath, bufferBytes, intervalMicros)
@@ -31,6 +31,7 @@ class ChatMessageSpacingProfileTest : InstrumentationTestCase() {
             try { Debug.stopMethodTracing() }
             catch (failure: Throwable) { diagnosticFailure = failure }
             try {
+                check(trace.isFile && trace.length() > 0L) { "Method sampling trace is missing" }
                 File(directory, trace.nameWithoutExtension + ".json").writeText(JSONObject()
                     .put("canonical_method", original.name)
                     .put("trace", trace.name)

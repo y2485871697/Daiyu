@@ -198,6 +198,23 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertNotIn('repeat(', profile)
         self.assertIn('if (primary == null) throw failure else primary.addSuppressed(failure)', profile)
 
+    def test_same_item_profile_preserves_original_actions_without_dense_sampler_interference(self):
+        profile = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageSpacingProfileTest.kt').read_text()
+        self.assertIn('val intervalMicros = 100_000', profile)
+        self.assertIn('val bufferBytes = 64 * 1024 * 1024', profile)
+        self.assertIn('Debug.startMethodTracingSampling(trace.absolutePath, bufferBytes, intervalMicros)', profile)
+        self.assertEqual(1, profile.count('original.runBare()'))
+        self.assertIn('name = "testSameItemStreamingGrowthFollowsUntilTouchAndExplicitBottomRestoresIt"', profile)
+        self.assertIn('Debug.stopMethodTracing()', profile)
+        self.assertIn('check(trace.isFile && trace.length() > 0L)', profile)
+        self.assertIn('.put("sampling_interval_micros", intervalMicros)', profile)
+        self.assertIn('throw failure', profile)
+        self.assertNotIn('mainClock', profile)
+        self.assertNotIn('Thread.sleep', profile)
+        self.assertNotIn('SystemClock.sleep', profile)
+        self.assertNotIn('repeat(', profile)
+        self.assertIn('if (primary == null) throw failure else primary.addSuppressed(failure)', profile)
+
     def test_page_readiness_does_not_wait_for_inactive_terminal_typing(self):
         callback = self.chat.split(
             'SideEffect { onViewportReady(!initialPositionPending && incomingTurns.isNotEmpty()) }', 1

@@ -121,7 +121,14 @@ class ChatGptSpeedContractTest(unittest.TestCase):
         self.assertIn('visualEnabled = visualEnabled)', model)
         self.assertIn('val attachmentEnabled = pageActive && state.enabled', composer)
         self.assertIn('enabled = attachmentEnabled', composer)
-        self.assertIn('ComposerReferenceChips(references.references, pageActive && state.enabled, visualEnabled)', composer)
+        self.assertIn(
+            'ComposerReferenceChips(references.references, pageActive && state.enabled, visualEnabled,',
+            composer,
+        )
+        self.assertIn(
+            'owner = state.draftOwnerKey ?: state.editorGeneration.toString(), revision = state.draftRevision)',
+            composer,
+        )
         model = source('ui/screens/chat/conversation/ChatScreenModels.kt')
         self.assertIn('val gptSpeedSaving: Boolean = false', model)
         self.assertIn('fun ComposerUi.textActionEnabled(): Boolean = enabled &&', model)

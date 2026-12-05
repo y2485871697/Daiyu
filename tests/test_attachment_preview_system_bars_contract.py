@@ -21,6 +21,16 @@ class AttachmentPreviewSystemBarsContract(unittest.TestCase):
                       "Type.statusBars()", "captureScreenNode(viewport)", "listOf(statusY, pageY)",
                       "listOf(false, true)", "background.red * .75f", "closeOuter()"):
             self.assertIn(value, fixture)
+        pixel_test = fixture.split("fun testBottomSheetStatusBarUsesTheSameTranslucentScrimAsThePage()", 1)[1].split("fun testNestedSheet", 1)[0]
+        ordered = ("initiallyOpen = false", 'captureScreenNode(node("modal-page"))',
+                   "background.red, pixel.red, .035f", "mainThread { outerOpen.value = true }",
+                   'assertDialogWindowAndHostBars("modal-outer")', "captureScreenNode(viewport)",
+                   "background.red * .75f, pixel.red, .035f")
+        cursor = 0
+        for token in ordered:
+            cursor = pixel_test.index(token, cursor) + len(token)
+        self.assertIn("visual-diagnostics/sheet-status-bars/$dark.png", pixel_test)
+        self.assertIn("throw failure", pixel_test)
 
     def test_live_attachment_pixels_are_native_and_only_retiring_frames_use_raster(self):
         text = (SRC / "ui/screens/chat/conversation/ComposerAttachmentExit.kt").read_text()

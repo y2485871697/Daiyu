@@ -218,7 +218,18 @@ class PreviewDialogStatusBarActivityTest : WiredActivityTestCase() {
     fun testBottomSheetStatusBarUsesTheSameTranslucentScrimAsThePage() {
         for (dark in listOf(false, true)) {
             val background = if (dark) Color(0xFF405060) else Color.White
-            show(dark, bottomSheet = true, backgroundOverride = background, scrim = Color.Black.copy(alpha = .25f))
+            show(dark, bottomSheet = true, initiallyOpen = false, backgroundOverride = background,
+                scrim = Color.Black.copy(alpha = .25f))
+            val pageCapture = captureScreenNode(node("modal-page"))
+            try {
+                val pagePixels = pageCapture.toPixelMap()
+                val pixel = pagePixels[pagePixels.width / 2, pagePixels.height / 2]
+                assertEquals("Host background must be painted before opening the sheet", background.red, pixel.red, .035f)
+                assertEquals(background.green, pixel.green, .035f)
+                assertEquals(background.blue, pixel.blue, .035f)
+            } finally { pageCapture.asAndroidBitmap().recycle() }
+            mainThread { outerOpen.value = true }
+            ui.waitForIdle()
             assertDialogWindowAndHostBars("modal-outer")
             awaitDialogEnter(node("modal-outer"))
             val root = node("modal-outer").fetchSemanticsNode().root
@@ -240,10 +251,16 @@ class PreviewDialogStatusBarActivityTest : WiredActivityTestCase() {
                 assertTrue(pageY < pixels.height)
                 for (y in listOf(statusY, pageY)) for (dx in -1..1) {
                     val pixel = pixels[x + dx, y]
-                    assertEquals(background.red * .75f, pixel.red, .035f)
-                    assertEquals(background.green * .75f, pixel.green, .035f)
-                    assertEquals(background.blue * .75f, pixel.blue, .035f)
+                    val sample = "dark=$dark x=${x + dx} y=$y statusHeight=$statusHeight size=${pixels.width}x${pixels.height}"
+                    assertEquals(sample, background.red * .75f, pixel.red, .035f)
+                    assertEquals(sample, background.green * .75f, pixel.green, .035f)
+                    assertEquals(sample, background.blue * .75f, pixel.blue, .035f)
                 }
+            } catch (failure: Throwable) {
+                val report = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/sheet-status-bars/$dark.png")
+                check(report.parentFile!!.isDirectory || report.parentFile!!.mkdirs())
+                report.outputStream().use { capture.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                throw failure
             } finally { capture.asAndroidBitmap().recycle() }
             closeOuter()
         }

@@ -179,8 +179,14 @@ class ControllerLifecycleTest:InstrumentationTestCase() {
         assertTrue(s.entered.await(5,TimeUnit.SECONDS));s.release.countDown();awaitState(f) {f.controller.active==null}
         f.db.draft(c.id,"history read failure");f.db.writableDatabase.execSQL("UPDATE messages SET blocks='not-json'")
         assertNull(f.controller.send(c,"history read failure"))
-        assertEquals("原视频来源无法确认",f.controller.problem)
+        assertEquals("上下文或摘要准备失败",f.controller.problem)
         assertEquals("history read failure",f.db.conversations().single().draft);assertEquals(1,f.calls.get())
+        assertEquals("keep composer",f.db.draft());assertNull(f.controller.active)
+        f.db.readableDatabase.rawQuery("SELECT blocks FROM messages WHERE conversation_id=?",
+            arrayOf(c.id.value)).use { rows ->
+            assertEquals(2,rows.count)
+            while(rows.moveToNext()) assertEquals("not-json",rows.getString(0))
+        }
     }
     fun testStartupGateWaitsForRealRecoveryAndNeverReplaysInterruptedRun() {
         val f=fresh(awaitRecovery=false) {db->

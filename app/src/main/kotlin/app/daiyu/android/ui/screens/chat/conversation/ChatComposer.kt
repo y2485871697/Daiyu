@@ -124,7 +124,8 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     val editing = actions.editingMessageKey != null
     val toolbarEnabled = pageActive && state.enabled && !editing
     val attachmentEnabled = pageActive && state.enabled
-    val visualEnabled = state.enabled || state.gptSpeedSaving
+    val regenerating = state.regenerationPreparingKey != null
+    val visualEnabled = state.enabled || state.gptSpeedSaving || regenerating
     val colors = MiuixTheme.colorScheme
     val appearance = chatActionColors()
     val chrome = chatChromeColors().copy(accent = conversationColors().accent)
@@ -156,13 +157,14 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     val hasText = state.text.isNotBlank() || state.editingMessageCanSubmit || state.imageSendAvailable || state.videoSendAvailable
     val preparingSend = state.preparingSendKey != null
     val mediaSubmitting = state.mediaSubmissionKey != null
-    val submitting = preparingSend || mediaSubmitting
+    val submitting = preparingSend || mediaSubmitting || regenerating
     val textAction = hasText && !submitting
     val compressionBlocked = !submitting && state.mainContextCompressing && (textAction || state.phase == ComposerPhase.IDLE)
-    val primaryEnabled = !mediaSubmitting && (preparingSend || if (textAction) state.textActionEnabled() else state.enabled && state.phase != ComposerPhase.IDLE)
+    val primaryEnabled = !mediaSubmitting && !state.regenerationCancelling && (regenerating || preparingSend || if (textAction) state.textActionEnabled() else state.enabled && state.phase != ComposerPhase.IDLE)
     val primaryVisualEnabled = submitting || if (textAction) state.copy(enabled = visualEnabled).textActionEnabled()
         else visualEnabled && state.phase != ComposerPhase.IDLE
     val primaryIcon = when {
+        regenerating -> ChatPreviewIcons.Pause
         preparingSend -> ChatPreviewIcons.Pause
         mediaSubmitting -> ChatPreviewIcons.Pause
         state.phase == ComposerPhase.PAUSED && !hasText -> ChatPreviewIcons.Play
@@ -172,6 +174,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
         else -> ChatPreviewIcons.Send
     }
     val primaryLabel = when {
+        regenerating -> if (state.regenerationCancelling) "正在取消重新生成" else "取消重新生成"
         mediaSubmitting -> "正在发送"
         preparingSend && state.waitingForPresentation -> "取消排队发送"
         preparingSend -> "取消发送"
@@ -354,7 +357,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                 textStyle = MiuixTheme.textStyles.footnote1.copy(fontSize = 14.sp, lineHeight = 28.sp))
                             ChatIconButton(primaryIcon, primaryLabel, {
                                 if (mediaSubmitting) return@ChatIconButton
-                                if (preparingSend) actions.onCancelSend()
+                                if (regenerating || preparingSend) actions.onCancelSend()
                                 else if (compressionBlocked) actions.onCompressionSendBlocked()
                                 else if (!textAction) controlActions.onPrimaryTap()
                                 else {
@@ -366,6 +369,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                 }
                             }, Modifier.size(32.dp).testTag(when {
                                 mediaSubmitting -> "media-send-pending"
+                                regenerating -> "regeneration-send-cancel"
                                 preparingSend -> "text-send-cancel"
                                 textAction || state.phase == ComposerPhase.IDLE -> "chat-send"
                                 else -> "chat-control"
@@ -373,11 +377,11 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                 containerColor = if (compressionBlocked) MiuixTheme.colorScheme.onSurface.copy(alpha = .12f)
                                     else (if (submitting || textAction || state.phase != ComposerPhase.IDLE) appearance.appendContainer else appearance.sendContainer)
                                         .copy(alpha = if (primaryVisualEnabled || (!dark && state.phase == ComposerPhase.IDLE)) 1f else .4f),
-                                enabled = pageActive && (primaryEnabled || compressionBlocked), containerSize = 28.dp, visualEnabled = primaryVisualEnabled, animateChanges = true, motion = primaryMotion, iconCrossfade = !mediaSubmitting,
+                                enabled = pageActive && (primaryEnabled || compressionBlocked), containerSize = 28.dp, visualEnabled = primaryVisualEnabled, animateChanges = true, motion = primaryMotion, iconCrossfade = !mediaSubmitting && !regenerating,
                                 tint = if (compressionBlocked) MiuixTheme.colorScheme.onSurface
                                     else if (submitting || textAction || state.phase != ComposerPhase.IDLE) appearance.appendContent else appearance.sendContent,
                                 iconSize = if (submitting || !textAction && state.phase != ComposerPhase.IDLE) 14.dp else 16.dp,
-                                onLongClick = if (mediaSubmitting) null else if (preparingSend) actions.onCancelSend else if (textAction) ({}) else if (state.phase != ComposerPhase.IDLE) controlActions.onPrimaryLongPress else null)
+                                onLongClick = if (mediaSubmitting) null else if (regenerating || preparingSend) actions.onCancelSend else if (textAction) ({}) else if (state.phase != ComposerPhase.IDLE) controlActions.onPrimaryLongPress else null)
                         }
                     }
                     Box {

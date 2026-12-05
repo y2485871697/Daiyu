@@ -3525,6 +3525,7 @@ class MainActivity : ComponentActivity() {
         val dictationProjection = currentDictationProjection()
         val renderedOwner = controlOwner
         val renderedTextSend = pendingTextSend
+        val renderedRegeneration = controller.regenerationPreview()?.takeIf { it.target.conversationId == selected?.id }
         val renderedConversation = chatState.conversationKey
         val renderedRevealOwner = controller.active?.takeIf { it.conversationId.value == renderedConversation }
         val renderedRevealAdvance = hapticsHost?.revealAdvance(renderedConversation)
@@ -3578,13 +3579,13 @@ class MainActivity : ComponentActivity() {
                     is MessageActionResult.Regenerated -> {
                         if (outcome.outcome == RegenerationSendOutcome.ACCEPTED) {
                             clearInlineMessageEditor()
-                            shown.clear(); select(outcome.conversation); refresh()
+                            refresh()
                         } else if (outcome.outcome == RegenerationSendOutcome.UNKNOWN) {
                             retainUncertainMessageEdit()
                         }
                         when (outcome.outcome) {
                             RegenerationSendOutcome.ACCEPTED -> Unit
-                            RegenerationSendOutcome.NOT_SENT -> toast(controller.problem ?: "发送未受理")
+                            RegenerationSendOutcome.NOT_SENT -> if (!outcome.cancelled) toast(controller.problem ?: "发送未受理")
                             RegenerationSendOutcome.UNKNOWN -> {
                                 refreshMessageActionHistory()
                                 toast("重新生成结果未确认")
@@ -3674,6 +3675,7 @@ class MainActivity : ComponentActivity() {
         },
         messageActionsEnabled = controller.messageMutationsAvailable(behindCompressionDialog),
         messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog),
+        regenerationPreparing = renderedRegeneration != null && (controlOwner == null || controller.dataBusy),
         messageSpeechEnabled = displayWindow == null && controller.ready,
         messageActionsCovered = !chatRouteSelected || sidebarVisible,
         onOpenWorkspace = { if (currentChat()) openConversationWorkspace() },
@@ -3943,7 +3945,13 @@ class MainActivity : ComponentActivity() {
             }
             queued
         },
-        onCancelSend = { renderedTextSend?.let(::cancelPendingTextSend) },
+        onCancelSend = {
+            if (renderedRegeneration != null && editorOwnerMatches() &&
+                controller.regenerationPreview()?.key == renderedRegeneration.key) {
+                val admitted = controller.active?.takeIf { it.conversationId == renderedRegeneration.target.conversationId }
+                if (admitted != null) controller.pause(admitted) else controller.cancelRegeneration(renderedRegeneration)
+            } else renderedTextSend?.let(::cancelPendingTextSend)
+        },
         onPrimaryTap = { guard {
             gestureOwner()?.let { owner -> controller.runState(owner)?.let { state ->
                 val accepted = if (state.pauseRequested) controller.resume(owner) else controller.pause(owner)
@@ -8049,11 +8057,14 @@ class MainActivity : ComponentActivity() {
                     pending.text == draft && controller.textSendState()?.ticket === pending.ticket
             } == true
             val regeneration = controller.regenerationPreview()?.takeIf { it.target.conversationId == selected?.id }
+            regeneration?.assistantId?.let { id ->
+                regeneration.replyIdentity?.let { identity -> replyIdentities = replyIdentities + (id to identity) }
+            }
             val submissionPreview = regeneration?.let { preview ->
                 val target = preview.target
                 val key = app.daiyu.android.timeline.TimelineAnchor(target.conversationId.value, target.runId.value,
                     target.messageId.value, target.segmentIndex).listKey
-                app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview("pending-regeneration:$key",
+                app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview("pending-regeneration:${preview.key}:$key",
                     replaceFromKey = key, settledAssistantId = preview.assistantId)
             } ?: sendPreview
             toolPresentations.scope(selected?.id?.value)
@@ -8166,6 +8177,8 @@ class MainActivity : ComponentActivity() {
                     editingMessageCanSubmit = inlineMessageEditor?.let { it.canSubmit && !editReferencePending(it) } == true,
                     editingMessageBlocked = messageEditBlocked,
                     mainContextCompressing = controller.isMainContextCompressing(selected?.id),
+                    regenerationPreparingKey = submissionPreview?.key?.takeIf { regeneration != null && (controlOwner == null || controller.dataBusy) },
+                    regenerationCancelling = regeneration?.cancelling == true,
                     preparingSendKey = pendingTextSend?.takeIf { pending ->
                         controller.textSendState()?.let { it.ticket === pending.ticket } == true
                     }?.ticket?.previewKey,

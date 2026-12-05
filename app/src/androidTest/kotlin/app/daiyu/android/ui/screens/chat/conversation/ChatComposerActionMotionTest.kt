@@ -303,6 +303,73 @@ class ChatComposerActionMotionTest private constructor(private val scale: Compos
         assertEquals(1, controls)
     }
 
+    fun testRegenerationKeepsChromeAndPausePaintUntilTheAcceptedRunOwnsControl() {
+        var state by mutableStateOf(ComposerUi(enabled = false, regenerationPreparingKey = "exact-revision"))
+        val events = mutableListOf<String>()
+        val actions = ChatScreenActions(onSend = { events.add("send") },
+            onCancelSend = { events.add("cancel") }, onPrimaryTap = { events.add("pause") })
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.width(320.dp)) { ChatComposer(state, actions) }
+            }
+        } }
+        node("regeneration-send-cancel").assertIsEnabled().assertContentDescriptionEquals("取消重新生成")
+        node("chat-send").assertDoesNotExist()
+        node("chat-attach").assertIsNotEnabled()
+        ui.mainClock.autoAdvance = false
+        val tags = listOf("chat-model", "chat-attach", "chat-reasoning")
+        val chrome = tags.associateWith { frameWithoutClockAdvance(it) }
+        val pause = frameWithoutClockAdvance("regeneration-send-cancel")
+        mainThread { state = state.copy(regenerationPreparingKey = null, enabled = true,
+            phase = ComposerPhase.RUNNING, controlOwnerKey = "accepted-reply") }
+        repeat(6) {
+            ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
+            node("chat-control").assertIsEnabled().assertContentDescriptionEquals("暂停")
+            node("chat-send").assertDoesNotExist()
+            assertEquals("regeneration must not flash a send arrow", 0,
+                differentPixels(pause, frameWithoutClockAdvance("chat-control")))
+            tags.forEach { tag -> assertEquals("stable composer chrome: $tag", 0,
+                differentPixels(checkNotNull(chrome[tag]), frameWithoutClockAdvance(tag))) }
+        }
+        node("chat-control").performClick()
+        mainThread { state = state.copy(enabled = false, phase = ComposerPhase.IDLE,
+            regenerationPreparingKey = "next-revision") }
+        ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
+        node("regeneration-send-cancel").performClick()
+        mainThread { state = state.copy(regenerationCancelling = true) }
+        ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
+        node("regeneration-send-cancel").assertIsNotEnabled().assertContentDescriptionEquals("正在取消重新生成")
+        assertEquals(listOf("pause", "cancel"), events)
+    }
+
+    fun testRegenerationBranchChromeDoesNotFlickerWhileItsMutationFenceIsHeld() {
+        var branches = 0
+        var mutations = 0
+        var actions by mutableStateOf(ChatScreenActions(messageActionsEnabled = false,
+            messageBranchEnabled = false, regenerationPreparing = true,
+            onBranch = { branches++ }, onRegenerate = { mutations++ }, onDeleteTurn = { mutations++ }))
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.width(320.dp)) {
+                    MessageActionBar("old-reply", actions, Modifier.testTag("regeneration-action-bar"))
+                }
+            }
+        } }
+        ui.onNodeWithContentDescription("分支").assertIsNotEnabled().performTouchInput { click() }
+        ui.onNodeWithContentDescription("重新生成").assertIsNotEnabled().performTouchInput { click() }
+        ui.mainClock.autoAdvance = false
+        val preparing = frameWithoutClockAdvance("regeneration-action-bar")
+        mainThread { actions = actions.copy(messageBranchEnabled = true, regenerationPreparing = false) }
+        repeat(6) {
+            ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
+            assertEquals(0, differentPixels(preparing, frameWithoutClockAdvance("regeneration-action-bar")))
+            ui.onNodeWithContentDescription("重新生成").assertIsNotEnabled()
+        }
+        ui.onNodeWithContentDescription("分支").assertIsEnabled().performClick()
+        assertEquals(1, branches)
+        assertEquals(0, mutations)
+    }
+
     private fun showAttachmentExit(content: @androidx.compose.runtime.Composable () -> Unit) {
         mainThread {
             activity.setContent {

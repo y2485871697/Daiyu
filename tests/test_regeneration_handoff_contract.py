@@ -1,0 +1,70 @@
+"""Regeneration has one cancellable preparation owner and one visual handoff."""
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / 'app/src/main/kotlin/app/daiyu/android'
+CHAT = APP / 'ui/screens/chat/conversation'
+
+class RegenerationHandoffContract(unittest.TestCase):
+    def test_regeneration_reserves_and_cancels_only_its_exact_preparation_attempt(self):
+        source = (APP / 'ChatController.kt').read_text()
+        action = source.split('internal fun messageAction(', 1)[1].split('internal fun skillManagement()', 1)[0]
+        self.assertLess(action.index('reservePreparation(target.conversationId)'), action.index('actionExecutor.execute'))
+        self.assertIn('it.revisionKey = regenerationPreview?.key', action)
+        self.assertIn('finally { revisionPreparation?.let(::finishPreparation) }', action)
+        self.assertIn('cancelled = outcome == RegenerationSendOutcome.NOT_SENT && preparationCancelled(token)', action)
+        cancel = source.split('internal fun cancelRegeneration(', 1)[1].split('/** Explicit gestures only.', 1)[0]
+        for token in ('regenerationPreview?.key != preview.key', 'it.revisionKey == preview.key',
+                      '!it.committing', 'it.admittedVoiceOwner == null', 'it.revoked = true',
+                      'token.cancellation.cancel()', 'replyAdmission.wake()'):
+            self.assertIn(token, cancel)
+        self.assertLess(cancel.index('it.revoked = true'), cancel.index('token.cancellation.cancel()'))
+        main = (APP / 'MainActivity.kt').read_text()
+        callback = main.split('onCancelSend = {', 1)[1].split('onPrimaryTap =', 1)[0]
+        self.assertIn('controller.regenerationPreview()?.key == renderedRegeneration.key', callback)
+        self.assertIn('controller.pause(admitted)', callback)
+        self.assertIn('controller.cancelRegeneration(renderedRegeneration)', callback)
+        self.assertNotIn('guard {', callback)
+
+    def test_hidden_reply_keeps_measured_extent_until_replaced_or_reader_moves(self):
+        rows = (CHAT / 'ChatMessageList.kt').read_text()
+        for token in ('RegenerationTailSpace()', 'turnHeights[turn.listKey] = it.height',
+                      'pendingReplyGap + replacementClearance', '!holdingReplacement',
+                      'replacementSpace.record(turns)', 'replacementGesture'):
+            self.assertIn(token, rows)
+        space = (CHAT / 'ChatSubmissionPreview.kt').read_text().split('internal class RegenerationTailSpace', 1)[1]
+        for token in ('previous.indexOfFirst { it.matchesKey(preview.replaceFromKey) }',
+                      'previewKey != preview.key', 'touchEpoch != gesture', 'scrollSerial != navigation',
+                      'turns.indexOfLast { it.id == anchorId }', 'extent - filled - pendingGap'):
+            self.assertIn(token, space)
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
+        for oracle in ('"retained user must not jump", userBounds.top, user.top, 1f',
+                       '"composer geometry must not change", composerBounds, composer',
+                       'assertEquals(original, fixture.database.messages(conversation.id))',
+                       'testRegenerationCancelPreservesHistoryAndRejectsControlsFromThePreviousAttempt'):
+            self.assertIn(oracle, device)
+
+    def test_regeneration_handoff_never_reenters_the_conversation_or_loses_frozen_identity(self):
+        main = (APP / 'MainActivity.kt').read_text()
+        receipt = main.split('is MessageActionResult.Regenerated -> {', 1)[1].split('is MessageActionResult.Rejected', 1)[0]
+        self.assertNotIn('shown.clear()', receipt)
+        self.assertNotIn('select(', receipt)
+        self.assertIn('refresh()', receipt)
+        self.assertIn('regeneration.replyIdentity?.let { identity -> replyIdentities = replyIdentities + (id to identity) }', main)
+        controller = (APP / 'ChatController.kt').read_text()
+        self.assertIn('replyIdentity = acceptedReplyIdentity', controller)
+        composer = (CHAT / 'ChatComposer.kt').read_text()
+        for token in ('val visualEnabled = state.enabled || state.gptSpeedSaving || regenerating',
+                      'val submitting = preparingSend || mediaSubmitting || regenerating',
+                      'regenerating -> ChatPreviewIcons.Pause', '"regeneration-send-cancel"',
+                      'iconCrossfade = !mediaSubmitting && !regenerating'):
+            self.assertIn(token, composer)
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatComposerActionMotionTest.kt').read_text()
+        self.assertIn('testRegenerationKeepsChromeAndPausePaintUntilTheAcceptedRunOwnsControl', device)
+        self.assertIn('testRegenerationBranchChromeDoesNotFlickerWhileItsMutationFenceIsHeld', device)
+        self.assertIn('differentPixels(pause, frameWithoutClockAdvance("chat-control"))', device)
+        self.assertIn('assertEquals(0, mutations)', device)
+
+if __name__ == '__main__':
+    unittest.main()

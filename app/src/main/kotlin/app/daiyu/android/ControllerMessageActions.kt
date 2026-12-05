@@ -12,7 +12,7 @@ internal sealed interface MessageActionResult {
         val videos: List<app.daiyu.android.media.video.MessageVideoReference> = emptyList()) : MessageActionResult
     data class Branch(val conversation: Conversation) : MessageActionResult
     data object Deleted : MessageActionResult
-    data class Regenerated(val conversation: Conversation, val outcome: RegenerationSendOutcome) : MessageActionResult
+    data class Regenerated(val conversation: Conversation, val outcome: RegenerationSendOutcome, val cancelled: Boolean = false) : MessageActionResult
     data class Rejected(val reason: String) : MessageActionResult
     /** Commit/receipt uncertain: refresh persisted history, NEVER automatically retry. */
     data class Unknown(val reason: String, val locator: app.daiyu.android.context.BranchLocator? = null) : MessageActionResult

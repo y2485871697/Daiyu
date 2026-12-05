@@ -496,6 +496,7 @@ internal fun ChatMessageList(
     userMessageEntrance: UserMessageEntranceMotion? = null,
     hasTurnExtras: (ChatTurnUi.Assistant) -> Boolean = { true },
     replyPlayback: ReplyPlayback? = null,
+    submissionPreview: ChatSubmissionPreview? = null,
 ) {
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
@@ -587,6 +588,19 @@ internal fun ChatMessageList(
         onDispose { }
     }
     val density = LocalDensity.current
+    val turnHeights = remember { mutableStateMapOf<String, Int>() }
+    val replacementSpace = remember { RegenerationTailSpace() }
+    val replacementClearancePx = replacementSpace.clearance(turns, submissionPreview, turnHeights,
+        with(density) { ChatTurnSpacing.roundToPx() }, with(density) { pendingReplyGap.roundToPx() },
+        listState.layoutInfo.viewportSize.height, touchEpoch, scrollRequest?.serial)
+    val replacementClearance = with(density) { replacementClearancePx.toDp() }
+    val holdingReplacement by rememberUpdatedState(replacementSpace.holding)
+    val replacementGesture = remember(submissionPreview?.key) { touchEpoch }
+    LaunchedEffect(submissionPreview?.key) {
+        if (submissionPreview?.replaceFromKey != null && touchEpoch == replacementGesture && replacementSpace.holding)
+            followBottom = true
+    }
+    SideEffect { replacementSpace.record(turns) }
     val occlusionPx = with(density) { composerBottomInset.roundToPx() }
     val currentDensity by rememberUpdatedState(density.density)
     val currentOcclusionPx by rememberUpdatedState(occlusionPx)
@@ -849,7 +863,7 @@ internal fun ChatMessageList(
             .collect { state -> if (state?.second == true) state.first.releaseForOutput() }
     }
     fun canFollowBottom(): Boolean =
-        !currentRetainingRows && !initialPositionPending && pageActive && scrollResumed && followBottom && !currentDragging && currentTailIndex >= 0 &&
+        !currentRetainingRows && !holdingReplacement && !initialPositionPending && pageActive && scrollResumed && followBottom && !currentDragging && currentTailIndex >= 0 &&
             (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) && !currentNestedTail.migrating && disclosureViewport.active == null
 
     SideEffect {
@@ -1599,6 +1613,7 @@ internal fun ChatMessageList(
                             "presentation_active" to presentationActive, "tail_run_status" to tail?.status?.name,
                             "tail_streaming" to tail?.isStreaming, "tail_content_count" to tail?.content?.size,
                             "follow_clearance_px" to currentFollowClearancePx,
+                            "replacement_clearance_px" to replacementClearancePx,
                             "tail_bounded" to currentNestedTail.bounded, "tail_viewport_offset_px" to currentNestedTail.viewportOffset,
                             "tail_inner_scroll_px" to currentNestedTail.scrollOffset, "tail_max_offset_px" to currentNestedTail.maxOffset)
                     }
@@ -1640,7 +1655,7 @@ internal fun ChatMessageList(
                 disclosureViewport.pointerUp()
             }
         },
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 11.dp, bottom = composerBottomInset + tailClearance + pendingReplyGap),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 11.dp, bottom = composerBottomInset + tailClearance + pendingReplyGap + replacementClearance),
             verticalArrangement = Arrangement.spacedBy(ChatTurnSpacing)) {
             items(turns, key = { it.listKey }, contentType = { if (it is ChatTurnUi.User) "user" else "assistant" }) { turn ->
                 val turnContent: @Composable () -> Unit = {
@@ -1714,7 +1729,7 @@ internal fun ChatMessageList(
                             label = "${activity.agentLabel} • ${if (activity.waiting) "等待压缩" else "正在压缩上下文"}") }
                     }
                 }
-                val turnModifier = Modifier.testTag("chat-turn:${turn.id}").then(if (turn.listKey == currentTailKey) Modifier.onGloballyPositioned { coordinates ->
+                val turnModifier = Modifier.testTag("chat-turn:${turn.id}").onSizeChanged { turnHeights[turn.listKey] = it.height }.then(if (turn.listKey == currentTailKey) Modifier.onGloballyPositioned { coordinates ->
                     if (coordinates.isAttached) scheduleFollowClearance()
                 } else Modifier)
                 val viewportState = nestedStates[turn.listKey]

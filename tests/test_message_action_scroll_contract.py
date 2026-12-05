@@ -47,10 +47,12 @@ class MessageActionScrollContract(unittest.TestCase):
         self.assertIn('if (cursor <= first) break', reader)
         self.assertIn('return rows.filter { it.first >= first }', reader)
 
-    def test_intentional_branch_and_successful_regeneration_navigation_remains(self):
+    def test_branch_still_navigates_but_regeneration_refreshes_the_same_owner_in_place(self):
         self.assertIn('is MessageActionResult.Branch -> select(outcome.conversation)', self.source)
         accepted = self.source.split('if (outcome.outcome == RegenerationSendOutcome.ACCEPTED) {', 1)[1].split('else if', 1)[0]
-        self.assertIn('select(outcome.conversation)', accepted)
+        self.assertIn('refresh()', accepted)
+        for forbidden in ('select(', 'shown.clear()', 'requestScroll(', 'jumpToBottom('):
+            self.assertNotIn(forbidden, accepted)
         self.assertIn('scrollRequest = ChatScrollRequest(++scrollSerial)', self.source)
 
     def test_android_regressions_exercise_real_delete_delayed_io_and_new_terminal_tail(self):

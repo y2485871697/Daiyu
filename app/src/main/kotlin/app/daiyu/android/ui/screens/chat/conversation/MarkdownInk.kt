@@ -121,7 +121,10 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
             if (start == end) break
             next = boundaries.next(start)
         }
-        position = if (start == end) end.toDouble() else start + (next - start) * budget
+        val cursor = if (start == end) end.toDouble() else start + (next - start) * budget
+        val integer = kotlin.math.round(cursor)
+        // A few accumulated ULPs must not admit an extra, effectively invisible glyph.
+        position = if (kotlin.math.abs(cursor - integer) <= Math.ulp(cursor) * 4) integer else cursor
     }
 }
 

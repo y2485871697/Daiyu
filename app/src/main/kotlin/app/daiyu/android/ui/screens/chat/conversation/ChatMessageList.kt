@@ -1595,7 +1595,7 @@ internal fun ChatMessageList(
                             "presentation_active" to presentationActive, "tail_run_status" to tail?.status?.name,
                             "tail_streaming" to tail?.isStreaming, "tail_content_count" to tail?.content?.size,
                             "tail_bounded" to currentNestedTail.bounded, "tail_viewport_offset_px" to currentNestedTail.viewportOffset,
-                            "tail_inner_scroll_px" to currentNestedTail.scrollOffset)
+                            "tail_inner_scroll_px" to currentNestedTail.scrollOffset, "tail_max_offset_px" to currentNestedTail.maxOffset)
                     }
                     if (!initialPositionPending) {
                         drawContent()

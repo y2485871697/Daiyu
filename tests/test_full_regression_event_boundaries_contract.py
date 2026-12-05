@@ -5,6 +5,22 @@ ROOT = Path(__file__).resolve().parents[1]
 ANDROID = ROOT / 'app/src/androidTest/kotlin/app/daiyu/android'
 
 class FullRegressionEventBoundariesContractTest(unittest.TestCase):
+    def test_corrupt_history_fails_at_context_before_video_without_losing_draft_or_rows(self):
+        controller = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ChatController.kt').read_text()
+        send = controller.split('val preparedContext = try {', 1)[1]
+        self.assertLess(send.index('coordinator.prepare(frozen)'),
+                        send.index('ControllerVideoHistory(database).capture(conversationId)'))
+        case = (ANDROID / 'ControllerLifecycleTest.kt').read_text().split(
+            'fun testCredentialHistoryAndTransactionFailuresPreserveDraftWithoutModelOpen()', 1)[1].split('    fun ', 1)[0]
+        for token in ('assertEquals("上下文或摘要准备失败",f.controller.problem)',
+                      'assertEquals("history read failure",f.db.conversations().single().draft)',
+                      'assertEquals("keep composer",f.db.draft())', 'assertNull(f.controller.active)',
+                      'assertEquals(1,f.calls.get())',
+                      'SELECT blocks FROM messages WHERE conversation_id=?', 'arrayOf(c.id.value)',
+                      'assertEquals(2,rows.count)', 'assertEquals("not-json",rows.getString(0))'):
+            self.assertIn(token, case)
+        self.assertNotIn('assertEquals("原视频来源无法确认",f.controller.problem)', case)
+
     def test_catalog_units_and_tone_geometry_wait_for_native_window_readiness(self):
         catalog = (ANDROID / 'LocalCatalogModelsActivityTest.kt').read_text()
         units = catalog.split('fun testContextUnitsPersistExactMillionTokensAndReopenInM()', 1)[1].split('    fun ', 1)[0]

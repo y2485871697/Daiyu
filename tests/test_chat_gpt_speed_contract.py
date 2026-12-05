@@ -53,6 +53,17 @@ class ChatGptSpeedContractTest(unittest.TestCase):
         self.assertIn('assertSame(runtime, invokeHost(activity, "getBalanceRuntime"))', regression)
         self.assertIn('assertNull(invokeHost(activity, "getBalanceRuntime"))', regression)
         self.assertIn('beforeControls.getValue("chat-composer-provider-balance")', regression)
+        cycle = regression.split('fun testLongPressAndPopupClickSharePersistedCycleWithoutChangingDepthOrDraft()', 1)[1].split('fun testPopupLargerIcon', 1)[0]
+        ordered = ('awaitSpeed(GptSpeedMode.FAST)', 'awaitNodeTouchReady(node("chat-reasoning"))',
+                   'node("chat-reasoning").performClick()', 'awaitDialogEnter(node("chat-thinking-speed"))',
+                   'awaitNodeTouchReady(node("chat-thinking-speed"))', 'node("chat-thinking-speed").performClick()',
+                   'awaitSpeed(GptSpeedMode.ULTRA_FAST)', 'awaitNodeTouchReady(node("chat-thinking-speed"))',
+                   'node("chat-thinking-speed").performClick()', 'awaitSpeed(GptSpeedMode.NORMAL)')
+        cursor = 0
+        for token in ordered:
+            cursor = cycle.index(token, cursor) + len(token)
+        self.assertIn('assertDraft("speed keeps draft")', cycle)
+        self.assertIn('assertEquals(0, fixture.opens.get())', cycle)
 
     def test_old_callbacks_are_revoked_at_visit_and_selection_boundaries(self):
         host = source('MainActivity.kt')

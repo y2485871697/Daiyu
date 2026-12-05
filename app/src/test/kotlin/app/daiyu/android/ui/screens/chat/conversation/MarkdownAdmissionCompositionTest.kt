@@ -36,6 +36,68 @@ class MarkdownAdmissionCompositionTest {
         override fun onClear() = Unit
     }
 
+    @Test fun terminalRowRemountUsesTheInkAlreadySpentOutsideTheViewport() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        val prefix = "已经绘制"
+        val full = prefix + "终态正文😀".repeat(80)
+        val turn = ChatTurnUi.Assistant("answer", status = RunStatus.COMPLETED, finalText = full)
+        val control = ReplyPresentationControl(turn.listKey, true)
+        control.updateFeedback(turn.copy(status = RunStatus.RUNNING))
+        val playback = ReplyPlayback(control, false)
+        val scope = WorkflowVisualScope(false)
+        val lane = control.lane("body:${turn.listKey}", MarkdownParserIdentity(defaultMarkdownParser), 0L) { emptyList() }
+        val firstSource = MarkdownTypingSource("final", prefix)
+        lane.motion.receive(listOf(firstSource), 1_000_000_000L)
+        val first = lane.motion.update(listOf(MarkdownTypingPart(firstSource, prefix.length)), 0, true, false)!!
+        lane.motion.advance(first, 1_000_000_000L, first.total, streamSnapshot = true)
+        val ink = MarkdownInk(prefix.length, firstSource)
+        ink.reportDraw(0, prefix.length, MarkdownTextBoundaries(prefix))
+        lane.inks["final"] = ink
+        val detached = mutableStateOf(true)
+        val projection = projectMarkdown(listOf(full))
+        var reveal: MarkdownReveal? = null
+        var pulses = 0
+        var time = 1_100_000_000L
+        suspend fun frame() {
+            Snapshot.sendApplyNotifications()
+            repeat(12) { yield() }
+            time += 16_000_000L
+            if (clock.hasAwaiters) clock.sendFrame(time)
+            repeat(12) { yield() }
+        }
+        try {
+            composition.setContent {
+                CompositionLocalProvider(LocalReplyPlayback provides playback, LocalMarkdownReceiptClock provides { time }) {
+                    if (detached.value) {
+                        DetachedReplyBody(turn, null, scope, playback, 0L, { detached.value }) { pulses++ }
+                    } else {
+                        reveal = rememberMarkdownReveal(listOf(MarkdownTypingSource("final", full)), projection,
+                            streaming = false, terminal = true, paceTerminal = true, streamSnapshot = true,
+                            initialBaseline = emptyList(), presentationLane = "body:${turn.listKey}",
+                            onVisibleAdvance = { error("Admission must not generate a second haptic stream") })
+                    }
+                }
+            }
+            repeat(500) { frame() }
+            val length = projection.displayTextAt(0).length
+            assertEquals(length.toDouble(), ink.position, 0.0)
+            assertTrue("The retained cursor must actually emit detached feedback", pulses > 2)
+            assertFalse(control.pending(turn))
+            val completedPulses = pulses
+            detached.value = false
+            repeat(4) { frame() }
+            assertSame(ink, reveal!!.inkFor("final", false))
+            assertEquals("Remount must not type an already spent admission prefix", length, reveal!!.limit("final"))
+            repeat(30) { frame() }
+            assertEquals(completedPulses, pulses)
+            assertEquals(length, reveal!!.limit("final"))
+            assertFalse(control.permitsTerminalFeedback(turn))
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
+
     @Test fun frontierInstallationWaitsForItsExactTargetAndEveryPaintOwner() {
         val publication = MarkdownPaintPublication().apply { active = true }
         val target = MarkdownTypingTarget(listOf(MarkdownTypingPart(MarkdownTypingSource("answer", "abcd"), 4)),

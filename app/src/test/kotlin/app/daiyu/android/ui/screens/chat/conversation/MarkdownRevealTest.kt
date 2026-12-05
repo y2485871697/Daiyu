@@ -1096,21 +1096,37 @@ class MarkdownRevealTest {
         assertEquals(40, callbacks)
     }
 
-    @Test fun terminalSnapshotKeepsPaintedPrefixAndPacesItsRemainingGraphemes() {
+    @Test fun terminalSnapshotAdmitsItsSuffixButOnlyTheInkClockRevealsIt() {
         val prefix = "已绘正文"
-        val text = prefix + "😀终态正文".repeat(8)
+        val text = prefix + "😀终态正文".repeat(80)
         val state = MarkdownTypingState(emptyList())
         state.receive(listOf(source(prefix)), 1_000_000_000L)
         val live = state.update(listOf(part(prefix)), 0, streaming = true, terminal = false, paceTerminal = true)!!
         assertEquals(prefix.length, state.advance(live, 1_000_000_000L, live.total, streamSnapshot = true))
+        val ink = MarkdownInk(prefix.length, source(prefix))
+        ink.reportDraw(0, prefix.length, MarkdownTextBoundaries(prefix))
         state.receive(listOf(source(text)), 1_500_000_000L)
         val terminal = state.update(listOf(part(text)), 0, streaming = false, terminal = true, paceTerminal = true)!!
         assertEquals(prefix.length, state.visible(terminal))
-        assertEquals(prefix.length + "😀".length,
-            state.advance(terminal, 1_500_000_000L, terminal.total, streamSnapshot = true))
-        repeat(180) { frame -> state.advance(terminal, 1_516_000_000L + frame * 16_000_000L,
-            terminal.total, streamSnapshot = true) }
-        assertEquals(text.length, state.visible(terminal))
+        assertSame(ink, ink.forSource(source(text), terminal.start, false))
+        val admitted = state.advance(terminal, 1_500_000_000L, terminal.total, streamSnapshot = true)
+        assertEquals("Admission must not be a second typewriter", text.length, admitted)
+        assertEquals("Admitting the suffix must not reveal it", prefix.length.toDouble(), ink.position, 0.0)
+        val bounds = MarkdownTextBoundaries(text)
+        ink.paintPosition(0, text.length, false)
+        ink.advance(text, bounds, admitted, .016)
+        assertTrue(ink.position > prefix.length)
+        assertTrue("The original ink clock still paces terminal text", ink.position < text.length)
+        ink.detached = true
+        repeat(400) { ink.advanceDetached(text, bounds, .016) }
+        assertEquals(text.length.toDouble(), ink.position, 0.0)
+        assertEquals("Returning cannot reveal a lagging admission frontier", text.length, state.visible(terminal))
+        assertEquals(text.length, state.advance(terminal, 9_000_000_000L, terminal.total, streamSnapshot = true))
+        ink.detached = false
+        var repeated = 0
+        ink.onGlyphDrawn = { repeated += it }
+        ink.reportDraw(0, admitted, bounds)
+        assertEquals("Returning must not replay already spent glyphs", 0, repeated)
     }
 
     @Test fun unicodeRevealAdmitsOnlyOneCompleteCharacterPerFrame() {

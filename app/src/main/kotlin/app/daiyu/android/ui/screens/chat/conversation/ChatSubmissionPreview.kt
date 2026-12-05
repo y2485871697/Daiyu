@@ -12,10 +12,17 @@ data class ChatSubmissionPreview(
 internal fun submissionTurns(turns: List<ChatTurnUi>, preview: ChatSubmissionPreview?): List<ChatTurnUi> {
     if (preview == null) return turns
     val settledId = preview.settledUserId ?: preview.settledAssistantId
-    if (settledId != null && turns.any { it.id == settledId }) return turns
+    val settledUser = preview.replaceFromKey != null && preview.settledUserId?.let { id -> turns.any {
+        it is ChatTurnUi.User && it.id == id && it.listKey != preview.replaceFromKey
+    } } == true
+    val settledAssistant = preview.replaceFromKey != null && preview.settledAssistantId?.let { id -> turns.any { it.id == id } } == true
+    if (preview.replaceFromKey == null && settledId != null && turns.any { it.id == settledId }) return turns
+    if (preview.replaceFromKey != null && settledAssistant && (preview.text == null || settledUser)) return turns
     preview.replaceFromKey?.let { key ->
         val index = turns.indexOfFirst { it.matchesKey(key) }
-        return if (index < 0) turns else turns.take(index)
+        if (index >= 0) return turns.take(index) +
+            if (preview.text != null) listOf(ChatTurnUi.User(preview.key, preview.text, pending = true)) else emptyList()
+        if (preview.text == null || settledUser) return turns
     }
     val text = preview.text.orEmpty()
     val pending = ChatTurnUi.User(preview.key, text, pending = true)
@@ -29,9 +36,22 @@ internal class RegenerationTailSpace {
     private var previewKey: String? = null
     private var replacedKey: String? = null
     private var anchorId: String? = null
+    var placeholderKey: String? = null
+        private set
     private var extent = 0
     private var gesture = 0L
     private var navigation: Long? = null
+    var anchorKey: String? = null
+        private set
+    var anchorOffset: Int? = null
+        private set
+    var anchorMessageId: String? = null
+        private set
+    fun captureAnchor(key: String?, offset: Int?) {
+        anchorKey = key; anchorOffset = offset
+        anchorMessageId = previous.firstOrNull { it.listKey == key }?.id
+    }
+    fun clearAnchor() { anchorKey = null; anchorOffset = null; anchorMessageId = null }
     var holding: Boolean = false
         private set
 
@@ -50,13 +70,14 @@ internal class RegenerationTailSpace {
             gesture = touchEpoch
             navigation = scrollSerial
         }
-        if (touchEpoch != gesture || scrollSerial != navigation ||
-            preview == null && replacedKey?.let { key -> turns.any { it.matchesKey(key) } } == true) extent = 0
+        if (touchEpoch != gesture || scrollSerial != navigation) { extent = 0; clearAnchor() }
+        if (preview == null && replacedKey?.let { key -> turns.any { it.matchesKey(key) } } == true) extent = 0
         val anchor = turns.indexOfLast { it.id == anchorId }
-        if (anchor < 0) extent = 0
+        if (anchor < 0 && anchorId != null) extent = 0
         val filled = if (extent == 0) 0 else turns.drop(anchor + 1).sumOf { (heights[it.listKey] ?: 0) + spacing }
         val remaining = (extent - filled - pendingGap).coerceAtLeast(0)
         holding = remaining > 0
+        placeholderKey = replacedKey?.takeIf { holding && turns.none { row -> row.listKey == it } }
         return remaining
     }
 }

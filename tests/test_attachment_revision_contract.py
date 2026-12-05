@@ -12,7 +12,8 @@ class AttachmentRevisionContract(unittest.TestCase):
         source = (SRC / 'ChatController.kt').read_text()
         send = source.split('private fun sendPrepared(', 1)[1].split('internal fun messageAction(', 1)[0]
         self.assertLess(send.index('val preparedContext = try'), send.index('val videoInventory ='))
-        self.assertIn('physicalVideoHistory.retaining(retainedVideoModelRows(preparedContext.messages))', send)
+        self.assertIn('physicalVideoHistory.retaining(retainedVideoModelRows(preparedContext.messages.filterNot {', send)
+        self.assertIn('it.conversationId == user.conversationId && it.id == user.id', send)
         self.assertIn('physicalVideoHistory.retaining(actionRevision.prefix)', send)
         self.assertIn('val modelVideoInputs = modelVideoHistory.inputs + revisionVideos', send)
         self.assertIn('val videoInventory = modelVideoInputs.flatMap', send)

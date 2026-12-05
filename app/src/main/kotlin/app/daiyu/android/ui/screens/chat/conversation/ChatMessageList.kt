@@ -497,6 +497,7 @@ internal fun ChatMessageList(
     hasTurnExtras: (ChatTurnUi.Assistant) -> Boolean = { true },
     replyPlayback: ReplyPlayback? = null,
     submissionPreview: ChatSubmissionPreview? = null,
+    revisionExit: MessageRevisionExit? = null,
 ) {
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
@@ -590,16 +591,21 @@ internal fun ChatMessageList(
     val density = LocalDensity.current
     val turnHeights = remember { mutableStateMapOf<String, Int>() }
     val replacementSpace = remember { RegenerationTailSpace() }
+    val replacementViewportHeight by remember(listState) {
+        derivedStateOf { listState.layoutInfo.viewportSize.height }
+    }
+    val replacementAnchor = remember(submissionPreview?.key) {
+        if (submissionPreview?.replaceFromKey == null) null else listState.layoutInfo.visibleItemsInfo
+            .firstOrNull { it.offset + it.size > listState.layoutInfo.viewportStartOffset }
+            ?.let { it.key.toString() to it.offset }
+    }
+    if (submissionPreview?.replaceFromKey != null && replacementSpace.anchorKey == null)
+        replacementSpace.captureAnchor(replacementAnchor?.first, replacementAnchor?.second)
     val replacementClearancePx = replacementSpace.clearance(turns, submissionPreview, turnHeights,
         with(density) { ChatTurnSpacing.roundToPx() }, with(density) { pendingReplyGap.roundToPx() },
-        listState.layoutInfo.viewportSize.height, touchEpoch, scrollRequest?.serial)
+        replacementViewportHeight, touchEpoch, scrollRequest?.serial)
     val replacementClearance = with(density) { replacementClearancePx.toDp() }
     val holdingReplacement by rememberUpdatedState(replacementSpace.holding)
-    val replacementGesture = remember(submissionPreview?.key) { touchEpoch }
-    LaunchedEffect(submissionPreview?.key) {
-        if (submissionPreview?.replaceFromKey != null && touchEpoch == replacementGesture && replacementSpace.holding)
-            followBottom = true
-    }
     SideEffect { replacementSpace.record(turns) }
     val occlusionPx = with(density) { composerBottomInset.roundToPx() }
     val currentDensity by rememberUpdatedState(density.density)
@@ -709,6 +715,24 @@ internal fun ChatMessageList(
         }
     }
     val chatView = LocalView.current
+    val currentRevisionExit by rememberUpdatedState(revisionExit)
+    DisposableEffect(chatView, listState, replacementSpace) {
+        val observer = chatView.viewTreeObserver
+        val listener = android.view.ViewTreeObserver.OnPreDrawListener {
+            if (replacementSpace.anchorKey != null && !listState.isScrollInProgress && currentRevisionExit == null) {
+                val currentKey = currentTurns.firstOrNull { it.id == replacementSpace.anchorMessageId }?.listKey
+                    ?: replacementSpace.anchorKey
+                val anchor = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == currentKey }
+                val offset = replacementSpace.anchorOffset
+                if (anchor != null && offset != null && abs(anchor.offset - offset) > 1)
+                    listState.dispatchRawDelta((anchor.offset - offset).toFloat())
+            }
+            if (!replacementSpace.holding && currentRevisionExit == null) replacementSpace.clearAnchor()
+            true
+        }
+        observer.addOnPreDrawListener(listener)
+        onDispose { if (observer.isAlive) observer.removeOnPreDrawListener(listener) }
+    }
     val disclosureViewport = remember(listState) {
         WorkflowDisclosureViewport(
             follows = { followBottom && !currentDragging },
@@ -1655,13 +1679,14 @@ internal fun ChatMessageList(
                 disclosureViewport.pointerUp()
             }
         },
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 11.dp, bottom = composerBottomInset + tailClearance + pendingReplyGap + replacementClearance),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 11.dp, bottom = composerBottomInset + tailClearance + pendingReplyGap),
             verticalArrangement = Arrangement.spacedBy(ChatTurnSpacing)) {
             items(turns, key = { it.listKey }, contentType = { if (it is ChatTurnUi.User) "user" else "assistant" }) { turn ->
                 val turnContent: @Composable () -> Unit = {
                     if (onTurnComposed != null) SideEffect { onTurnComposed(turn.listKey) }
                     when (turn) {
-                        is ChatTurnUi.User -> UserTurn(turn, actions, imageLoader, userMessageEntrance)
+                        is ChatTurnUi.User -> UserTurn(turn, actions, imageLoader,
+                            userMessageEntrance.takeUnless { revisionExit != null && turn.listKey in revisionExit.suffix })
                         is ChatTurnUi.Assistant -> {
                             val visualScope = workflowAdmissions.scope(turn.listKey, initialPositionPending)
                             val playback = visualScope.replyPlayback(replyPlayback?.takeIf { it.control.matches(turn) })
@@ -1729,7 +1754,10 @@ internal fun ChatMessageList(
                             label = "${activity.agentLabel} • ${if (activity.waiting) "等待压缩" else "正在压缩上下文"}") }
                     }
                 }
-                val turnModifier = Modifier.testTag("chat-turn:${turn.id}").onSizeChanged { turnHeights[turn.listKey] = it.height }.then(if (turn.listKey == currentTailKey) Modifier.onGloballyPositioned { coordinates ->
+                val turnModifier = Modifier.testTag("chat-turn:${turn.id}")
+                    .then(if (revisionExit != null && turn.listKey in revisionExit.suffix) Modifier.graphicsLayer {
+                        alpha = revisionExit.alpha.value
+                    } else Modifier).onSizeChanged { turnHeights[turn.listKey] = it.height }.then(if (turn.listKey == currentTailKey) Modifier.onGloballyPositioned { coordinates ->
                     if (coordinates.isAttached) scheduleFollowClearance()
                 } else Modifier)
                 val viewportState = nestedStates[turn.listKey]
@@ -1762,6 +1790,12 @@ internal fun ChatMessageList(
                         onContentPositioned = { if (turn.listKey == currentTailKey) scheduleFollowClearance() },
                         modifier = turnModifier, content = turnContent)
                 } else Column(turnModifier) { turnContent() }
+            }
+            replacementSpace.placeholderKey?.let { key ->
+                item(key = key, contentType = "revision-tail-space") {
+                    Box(Modifier.height((replacementClearance - ChatTurnSpacing).coerceAtLeast(0.dp))
+                        .testTag("revision-tail-space"))
+                }
             }
             tailCompressions.forEach { activity ->
                 item(key = "chat-context-compressing:${activity.id}", contentType = "compression") {
@@ -2043,7 +2077,7 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
             active = replyEntranceActive) else Modifier
         AssistantWorkflow(it, ordered.steps, turn.listKey, actions, imageLoader,
             modifier = workflowEntrance,
-            live = turn.isStreaming && turn.status == RunStatus.RUNNING, observedLive = observedLive,
+            live = turn.status == RunStatus.RUNNING, observedLive = observedLive,
             generationComplete = generationComplete, stopped = turn.reasoningStopped,
             revealResetEpoch = revealResetEpoch, onVisibleAdvance = notifyVisibleAdvance, handoff = handoff,
             entrances = entrances, answerPending = answerPending,

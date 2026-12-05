@@ -453,6 +453,7 @@ class ChatController internal constructor(private val application:Application,
         var admittedVoiceOwner: Message? = null
         var replyIdentity: AssistantReplyIdentity? = null
         var revisionKey: String? = null
+        var pauseAfterCommit = false
         var admittedUserId: String? = null
         val cancellation = ContextPreparationCancellation()
         var revoked = false
@@ -4294,7 +4295,9 @@ class ChatController internal constructor(private val application:Application,
         val retainedVideoHistory = if (actionRevision == null) physicalVideoHistory
             else physicalVideoHistory.retaining(actionRevision.prefix)
         val modelVideoHistory = if (actionRevision == null) physicalVideoHistory
-            else physicalVideoHistory.retaining(retainedVideoModelRows(preparedContext.messages))
+            else physicalVideoHistory.retaining(retainedVideoModelRows(preparedContext.messages.filterNot {
+                it.conversationId == user.conversationId && it.id == user.id
+            }))
         val revisionVideos = actionRevision?.videos.orEmpty()
         val modelVideoInputs = modelVideoHistory.inputs + revisionVideos
         val hasVideoFiles = videoAttempt != null || modelVideoInputs.isNotEmpty()
@@ -5083,6 +5086,11 @@ class ChatController internal constructor(private val application:Application,
                 problem=null;active=assistant
                 retainExecution(token, assistant)
                 runner=owned;runTools=tools;resources=lifetime
+                if (token.revisionKey != null && regenerationPreview?.key == token.revisionKey) {
+                    regenerationPreview = regenerationPreview?.copy(assistantId = assistant.id.value,
+                        userId = user.id.value, replyIdentity = replyIdentity, pausing = token.pauseAfterCommit)
+                    if (token.pauseAfterCommit) owned.pause()
+                }
                 token.summaryTransferred = true
                 reconnectResources=lifetime
                 generation?.let { it.runner=owned; it.catalog=tools }
@@ -5461,6 +5469,7 @@ class ChatController internal constructor(private val application:Application,
 
     internal data class RegenerationPreview(val target: MessageActionTarget, val assistantId: String? = null,
         val replyIdentity: AssistantReplyIdentity? = null, val cancelling: Boolean = false,
+        val editedText: String? = null, val userId: String? = null, val pausing: Boolean = false,
         val key: String = UUID.randomUUID().toString())
     private var regenerationPreview: RegenerationPreview? = null
     @Synchronized internal fun regenerationPreview(): RegenerationPreview? = regenerationPreview
@@ -5469,15 +5478,25 @@ class ChatController internal constructor(private val application:Application,
     }
 
     internal fun cancelRegeneration(preview: RegenerationPreview): Boolean {
-        val token = synchronized(this) {
-            if (closed || regenerationPreview?.key != preview.key) return false
-            preparation?.takeIf { it.revisionKey == preview.key && !it.committing && it.admittedVoiceOwner == null }
-                ?.also {
-                    it.revoked = true
-                    regenerationPreview = regenerationPreview?.copy(cancelling = true)
-                }
-        } ?: return false
-        token.cancellation.cancel()
+        var admitted: Message? = null
+        var cancelled: Preparation? = null
+        synchronized(this) {
+            val current = regenerationPreview?.takeIf { it.key == preview.key } ?: return false
+            if (closed) return false
+            val token = preparation?.takeIf { it.revisionKey == preview.key }
+            if (token != null && !token.committing && token.admittedVoiceOwner == null) {
+                token.revoked = true
+                cancelled = token
+                regenerationPreview = current.copy(cancelling = true)
+            } else {
+                admitted = active?.takeIf { it.id.value == current.assistantId && it.conversationId == current.target.conversationId }
+                if (admitted == null && token == null) return false
+                token?.pauseAfterCommit = true
+                regenerationPreview = current.copy(pausing = true)
+            }
+        }
+        cancelled?.cancellation?.cancel()
+        admitted?.let(::pause)
         replyAdmission.wake()
         notifyChanged()
         return true
@@ -5499,7 +5518,9 @@ class ChatController internal constructor(private val application:Application,
             if (stableBranch) { if (!messageBranchAvailable()) return false }
             else if (!idleAvailable() || hasLiveChildTasks()) return false
             if ((action == MessageAction.RETRY_STEP) != (target.toolCallId != null)) return false
-            if (action == MessageAction.REGENERATE) regenerationPreview = RegenerationPreview(target)
+            if (action == MessageAction.REGENERATE || action == MessageAction.SAVE_EDIT)
+                regenerationPreview = RegenerationPreview(target,
+                    editedText = replacementText.takeIf { action == MessageAction.SAVE_EDIT })
             if (action == MessageAction.REGENERATE || action == MessageAction.SAVE_EDIT)
                 revisionPreparation = reservePreparation(target.conversationId).also {
                     it.revisionKey = regenerationPreview?.key
@@ -5603,7 +5624,8 @@ class ChatController internal constructor(private val application:Application,
                 val deliver = synchronized(this) {
                     if (regenerationPreview?.target === target) regenerationPreview =
                         if (result is MessageActionResult.Regenerated && result.outcome == RegenerationSendOutcome.ACCEPTED && acceptedAssistantId != null)
-                            regenerationPreview?.copy(assistantId = acceptedAssistantId, replyIdentity = acceptedReplyIdentity) else null
+                            regenerationPreview?.copy(assistantId = acceptedAssistantId, replyIdentity = acceptedReplyIdentity,
+                                userId = revisionPreparation?.admittedUserId) else null
                     dataBusy = false
                     if (stableBranch) messageActionReaders--
                     if (changed) dataRevision++

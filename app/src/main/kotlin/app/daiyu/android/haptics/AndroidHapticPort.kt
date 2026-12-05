@@ -35,7 +35,7 @@ class AndroidHapticPort(view: View) : HapticPort {
     override fun play(request: HapticRequest): HapticDelivery {
         if (!systemEnabled()) return HapticDelivery.SYSTEM_DISABLED
         return try {
-            if (request.agentAction == null && request.intensity == HapticIntensity.DEFAULT) {
+            if (!request.background && request.agentAction == null && request.intensity == HapticIntensity.DEFAULT) {
                 val target = view.get()
                 val accepted = if (request.preview) {
                     target?.performHapticFeedback(constant(request.kind),
@@ -95,10 +95,10 @@ class AndroidHapticPort(view: View) : HapticPort {
         }
         if (Build.VERSION.SDK_INT >= 33) {
             vibrator.vibrate(effect, VibrationAttributes.Builder()
-                .setUsage(VibrationAttributes.USAGE_TOUCH).build())
+                .setUsage(if (request.background) VibrationAttributes.USAGE_NOTIFICATION else VibrationAttributes.USAGE_TOUCH).build())
         } else {
             vibrator.vibrate(effect, AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setUsage(if (request.background) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
         }
         motorStarted = true

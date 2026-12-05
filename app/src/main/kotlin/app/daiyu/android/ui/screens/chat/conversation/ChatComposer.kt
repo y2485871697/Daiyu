@@ -160,7 +160,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     val submitting = preparingSend || mediaSubmitting || regenerating
     val textAction = hasText && !submitting
     val compressionBlocked = !submitting && state.mainContextCompressing && (textAction || state.phase == ComposerPhase.IDLE)
-    val primaryEnabled = !mediaSubmitting && !state.regenerationCancelling && (regenerating || preparingSend || if (textAction) state.textActionEnabled() else state.enabled && state.phase != ComposerPhase.IDLE)
+    val primaryEnabled = !mediaSubmitting && !state.regenerationCancelling && !state.regenerationPausing && (regenerating || preparingSend || if (textAction) state.textActionEnabled() else state.enabled && state.phase != ComposerPhase.IDLE)
     val primaryVisualEnabled = submitting || if (textAction) state.copy(enabled = visualEnabled).textActionEnabled()
         else visualEnabled && state.phase != ComposerPhase.IDLE
     val primaryIcon = when {
@@ -174,7 +174,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
         else -> ChatPreviewIcons.Send
     }
     val primaryLabel = when {
-        regenerating -> if (state.regenerationCancelling) "正在取消重新生成" else "取消重新生成"
+        regenerating -> if (state.regenerationPausing) "正在暂停重新生成" else if (state.regenerationCancelling) "正在取消重新生成" else "取消重新生成"
         mediaSubmitting -> "正在发送"
         preparingSend && state.waitingForPresentation -> "取消排队发送"
         preparingSend -> "取消发送"

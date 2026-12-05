@@ -139,4 +139,66 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         assertStableGeometry()
     }
 
+
+    fun testEditedSendClearsComposerBeforePreparationAndRestoresExactEditOnRejection() {
+        reject.set(true)
+        val conversation = fixture.database.create("default")
+        val user = Message(MessageId("edit-user"), conversation.id, RunId("edit-run"), Message.USER_ROLE,
+            listOf(MessageBlock.Text("question", "original edit question")), RunStatus.COMPLETED)
+        val answer = user.copy(id = MessageId("edit-answer"), role = Message.ASSISTANT_ROLE,
+            blocks = listOf(MessageBlock.Text("answer", "original edit answer")), status = RunStatus.RUNNING)
+        fixture.database.send(user, answer)
+        fixture.database.save(answer.copy(status = RunStatus.COMPLETED))
+        val before = fixture.database.messages(conversation.id)
+        mainThread { activity.select(conversation) }
+        awaitControl("edit snapshot ready") { field("messageActionSnapshot") != null && !fixture.controller.dataBusy }
+        mainThread { retainedControls(activity).onTextChange("independent draft"); retainedControls(activity).onEditUser(user.id.value) }
+        awaitControl("inline edit ready") { state().composer.text == "original edit question" && !fixture.controller.dataBusy }
+        mainThread {
+            retainedControls(activity).onTextChange("edited question")
+            retainedControls(activity).onSend("edited question")
+        }
+        assertTrue(preparing.await(5, TimeUnit.SECONDS))
+        awaitControl("edit preview replaces composer immediately") {
+            state().composer.text.isEmpty() && state().submissionPreview?.text == "edited question"
+        }
+        ui.mainClock.advanceTimeBy(300)
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("chat-turn:edit-answer").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithTag("chat-send-preview").assertExists()
+        assertEquals(before, fixture.database.messages(conversation.id))
+        assertEquals(0, fixture.opens.get())
+        release.countDown()
+        awaitControl("rejection restores edited composer") {
+            !fixture.controller.dataBusy && state().composer.text == "edited question" && state().submissionPreview == null
+        }
+        ui.onNodeWithTag("chat-turn:edit-answer").assertExists()
+        assertEquals(before, fixture.database.messages(conversation.id))
+        assertEquals("independent draft", fixture.database.conversations().single { it.id == conversation.id }.draft)
+        assertEquals(0, fixture.opens.get())
+    }
+
+    fun testRegenerationCommitBoundaryRetainsPauseUntilRunnerPublication() {
+        val (conversation, _) = regenerateBeforeReceipt()
+        val tokenField = ChatController::class.java.getDeclaredField("preparation").apply { isAccessible = true }
+        val token = checkNotNull(tokenField.get(fixture.controller))
+        val committing = token.javaClass.getDeclaredField("committing").apply { isAccessible = true }
+        val paused = token.javaClass.getDeclaredField("pauseAfterCommit").apply { isAccessible = true }
+        val preview = checkNotNull(fixture.controller.regenerationPreview())
+        mainThread {
+            committing.setBoolean(token, true)
+            assertTrue(fixture.controller.cancelRegeneration(preview))
+            assertTrue(paused.getBoolean(token))
+            assertTrue(checkNotNull(fixture.controller.regenerationPreview()).pausing)
+        }
+        release.countDown()
+        awaitControl("committed regeneration runner observes pause") {
+            fixture.controller.active?.let { fixture.controller.runState(it)?.pauseRequested } == true
+        }
+        val owner = checkNotNull(fixture.controller.active)
+        assertEquals(conversation.id, owner.conversationId)
+        assertEquals(0, fixture.opens.get())
+        mainThread { assertTrue(fixture.controller.stop(owner)) }
+        awaitControl("paused committed run drained") { fixture.controller.active == null && !fixture.controller.dataBusy }
+    }
+
 }

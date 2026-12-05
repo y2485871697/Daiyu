@@ -5,7 +5,9 @@ import app.daiyu.android.domain.ModelRequestException
 import app.daiyu.android.domain.ModelFailure
 
 object SseReader {
-    fun read(reader:BufferedReader, consume:(String)->Boolean) {
+    fun read(reader:BufferedReader, consume:(String)->Boolean) = read(reader, null, consume)
+
+    internal fun read(reader: BufferedReader, beforeBlockingRead: (() -> Unit)?, consume: (String) -> Boolean) {
         val trace = (reader as? ProviderRequestTrace.Reader)?.trace
         val data=StringBuilder()
         var firstCharacter = true
@@ -14,6 +16,7 @@ object SseReader {
             val line = StringBuilder()
             trace?.reading()
             while (true) {
+                if (beforeBlockingRead != null && !reader.ready()) beforeBlockingRead()
                 val next = reader.read()
                 if (next == -1) return if (line.isEmpty()) null else line.toString()
                 if (firstCharacter) {

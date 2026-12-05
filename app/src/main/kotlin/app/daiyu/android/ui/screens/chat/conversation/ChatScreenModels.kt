@@ -230,6 +230,7 @@ data class ComposerUi(
     val preparingSendKey: String? = null,
     val regenerationPreparingKey: String? = null,
     val regenerationCancelling: Boolean = false,
+    val regenerationPausing: Boolean = false,
     val waitingForPresentation: Boolean = false,
     /** Display-only submission ownership; does not grant cancellation or run control. */
     val mediaSubmissionKey: String? = null,

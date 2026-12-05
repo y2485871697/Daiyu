@@ -464,4 +464,32 @@ class HapticEngineTest {
         repeat(20) { f.advance() }
         assertEquals(6, f.port.requests.size)
     }
+
+    @Test fun backgroundGenerationCarriesMotorUsageAndSettingsStillRevokeIt() {
+        val f = Fixture()
+        f.engine.setForeground(false)
+        f.engine.lifecycle(f.owner, resumed = false, visible = false)
+        f.engine.backgroundOutput(f.owner, 2)
+        f.advance()
+        assertTrue(f.port.requests.single().generation)
+        assertTrue(f.port.requests.single().background)
+        f.engine.updateSettings(f.engine.settings.copy(background = false))
+        f.advance()
+        assertEquals(1, f.port.requests.size)
+        assertEquals(0, f.engine.pendingCount())
+        f.engine.backgroundOutput(f.owner, 1, reasoning = true)
+        f.advance()
+        assertEquals(1, f.port.requests.size)
+        f.engine.updateSettings(f.engine.settings.copy(background = true))
+        f.engine.backgroundOutput(f.owner, 1, reasoning = true)
+        f.advance()
+        assertEquals(2, f.port.requests.size)
+        assertTrue(f.port.requests.last().background)
+        f.engine.setForeground(true)
+        f.engine.lifecycle(f.owner, resumed = true, visible = true)
+        f.clock.time += 32L
+        f.engine.visibleAdvance(f.owner)
+        assertFalse(f.port.requests.last().background)
+    }
+
 }

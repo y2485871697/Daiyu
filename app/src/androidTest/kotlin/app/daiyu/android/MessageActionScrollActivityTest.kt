@@ -130,4 +130,44 @@ class MessageActionScrollActivityTest : WiredActivityTestCase() {
         assertEquals(beforeTop, top("scroll-user-8"), 1f)
         assertEquals(0, fixture.opens.get())
     }
+
+    fun testFastRegenerationCompletionBeforeFirstHistoryReadRetainsTheNewReply() {
+        val conversation = mountHistory()
+        val readerField = MainActivity::class.java.getDeclaredField("loadedWindowReader").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val original = readerField.get(activity) as (ConversationId, Long, Int) -> List<Pair<Long, Message>>
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val once = AtomicBoolean(true)
+        val session = fixture.session("fast replacement reply", held = false)
+        val reader: (ConversationId, Long, Int) -> List<Pair<Long, Message>> = { id, end, count ->
+            if (once.compareAndSet(true, false)) {
+                entered.countDown()
+                check(release.await(15, TimeUnit.SECONDS))
+            }
+            original(id, end, count)
+        }
+        try {
+            mainThread { readerField.set(activity, reader); retainedControls(activity).onRegenerate("scroll-answer-39") }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS))
+            awaitControl("replacement finished before loaded history") { fixture.controller.active == null && !fixture.controller.dataBusy }
+            val persisted = fixture.database.messages(conversation.id, limit = 200)
+            val answer = persisted.last().second
+            assertFalse(answer.id.value == "scroll-answer-39")
+            release.countDown()
+            awaitControl("new terminal tail retained after stale read") {
+                state().turns.any { it.id == answer.id.value } && field("refreshHistoryLoading") == false
+            }
+            assertEquals(1, fixture.opens.get())
+            assertEquals(persisted, shown())
+            mainThread {
+                assertTrue(state().turns.filterIsInstance<app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi.Assistant>()
+                    .any { it.id == answer.id.value && (it.finalText.contains("fast replacement reply") ||
+                        it.content.filterIsInstance<app.daiyu.android.ui.screens.chat.conversation.MessageContentUi.Text>()
+                            .any { text -> text.text.contains("fast replacement reply") }) })
+            }
+        } finally { release.countDown(); mainThread { readerField.set(activity, original) } }
+    }
+
 }

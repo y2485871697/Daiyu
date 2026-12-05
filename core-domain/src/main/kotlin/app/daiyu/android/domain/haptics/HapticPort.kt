@@ -14,6 +14,7 @@ data class HapticRequest(
     val preview: Boolean = false,
     /** A stopped View may reject ticks; only generation may fall back to the motor. */
     val generation: Boolean = false,
+    val background: Boolean = false,
     val agentAction: HapticAgentAction? = null,
 )
 enum class HapticDelivery { PLAYED, SYSTEM_DISABLED, UNAVAILABLE, PERMISSION_DENIED, FAILED }

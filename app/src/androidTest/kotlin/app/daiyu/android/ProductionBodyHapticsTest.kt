@@ -10,6 +10,7 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
     override val requiresWindowDraw = true
 
     private val times = CopyOnWriteArrayList<Long>()
+    private val requests = CopyOnWriteArrayList<HapticRequest>()
     private val prefs = "body-port-${System.nanoTime()}"
     private val runtimeField = ChatApplication::class.java.getDeclaredField("hapticsRuntime").apply { isAccessible = true }
     private var original: HapticsRuntime? = null
@@ -23,7 +24,10 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             val runtime = HapticsRuntime(LocalHapticSettingsStore(context.getSharedPreferences(prefs, 0))) {
                 object : HapticPort {
                     override fun play(request: HapticRequest): HapticDelivery {
-                        if (request.generation && request.kind == HapticKind.TICK) times.add(android.os.SystemClock.uptimeMillis())
+                        if (request.generation && request.kind == HapticKind.TICK) {
+                            times.add(android.os.SystemClock.uptimeMillis())
+                            requests.add(request)
+                        }
                         return HapticDelivery.PLAYED
                     }
                     override fun cancel() = Unit
@@ -201,4 +205,67 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             session.release.countDown()
         }
     }
+    fun testScrollingToEarlierMessagesKeepsThePaintedLiveBodyTicking() {
+        val conversation = fixture.database.create("default")
+        repeat(12) { index ->
+            val user = app.daiyu.android.domain.Message(app.daiyu.android.domain.MessageId("older-user-$index"),
+                conversation.id, app.daiyu.android.domain.RunId("older-run-$index"),
+                app.daiyu.android.domain.Message.USER_ROLE,
+                listOf(app.daiyu.android.domain.MessageBlock.Text("body", "older question $index")),
+                app.daiyu.android.domain.RunStatus.COMPLETED)
+            val answer = user.copy(id = app.daiyu.android.domain.MessageId("older-answer-$index"),
+                role = app.daiyu.android.domain.Message.ASSISTANT_ROLE,
+                blocks = listOf(app.daiyu.android.domain.MessageBlock.Text("body", "older answer $index")),
+                status = app.daiyu.android.domain.RunStatus.RUNNING)
+            fixture.database.send(user, answer)
+            fixture.database.save(answer.copy(status = app.daiyu.android.domain.RunStatus.COMPLETED))
+        }
+        mainThread { activity.select(conversation) }
+        awaitControl("history ready") { !fixture.controller.dataBusy && retainedControls(activity).messageActionsEnabled }
+        val session = fixture.session(holdSeconds = 120)
+        try {
+            setDraft("scroll during body output")
+            val send = node("chat-send")
+            awaitNodeWindowFocus(send); send.performClick()
+            ui.waitUntil(10_000) { session.entered.count == 0L }
+            val emit = checkNotNull(session.sink.get())
+            emit(ModelEvent.TextDelta("body", "正文持续向前显示。".repeat(180)))
+            ui.waitUntil(10_000) { times.size >= 3 }
+            node("chat-messages").performTouchInput { swipeDown() }
+            node("chat-messages").scrollToDescendant(hasTestTag("chat-turn:older-user-6"))
+            node("chat-turn:older-user-6").assertIsDisplayed()
+            val before = times.size
+            ui.waitUntil(10_000) { times.size >= before + 3 }
+            assertEquals(1, fixture.opens.get())
+            assertNotNull(fixture.controller.active)
+            node("chat-turn:older-user-6").assertIsDisplayed()
+        } finally { session.release.countDown() }
+    }
+
+    fun testEnabledBackgroundOutputCommitsAndUsesBackgroundMotorRequestsWithoutReopen() {
+        mainThread {
+            val store = checkNotNull(recording).store
+            assertTrue(store.write(store.read().copy(background = true, backgroundReasoning = true)))
+        }
+        val session = fixture.session(holdSeconds = 120)
+        try {
+            setDraft("background output and feedback")
+            val send = node("chat-send")
+            awaitNodeWindowFocus(send); send.performClick()
+            ui.waitUntil(10_000) { session.entered.count == 0L }
+            val emit = checkNotNull(session.sink.get())
+            emit(ModelEvent.TextDelta("body", "foreground prefix"))
+            ui.waitUntil(10_000) { times.size >= 1 }
+            mainThread { assertTrue(activity.moveTaskToBack(true)) }
+            ui.waitUntil(5_000) { activity.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED }
+            val before = requests.size
+            emit(ModelEvent.TextDelta("body", "后台继续提交正文并输出振动。".repeat(8)))
+            ui.waitUntil(10_000) { requests.drop(before).any { it.background } }
+            assertTrue(checkNotNull(fixture.controller.active).blocks
+                .filterIsInstance<app.daiyu.android.domain.MessageBlock.Text>().any { it.text.contains("后台继续提交正文") })
+            assertFalse(checkNotNull(fixture.controller.runState(checkNotNull(fixture.controller.active))).pauseRequested)
+            assertEquals(1, fixture.opens.get())
+        } finally { session.release.countDown() }
+    }
+
 }

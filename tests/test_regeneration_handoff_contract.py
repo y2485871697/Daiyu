@@ -15,23 +15,25 @@ class RegenerationHandoffContract(unittest.TestCase):
         self.assertIn('finally { revisionPreparation?.let(::finishPreparation) }', action)
         self.assertIn('cancelled = outcome == RegenerationSendOutcome.NOT_SENT && preparationCancelled(token)', action)
         cancel = source.split('internal fun cancelRegeneration(', 1)[1].split('/** Explicit gestures only.', 1)[0]
-        for token in ('regenerationPreview?.key != preview.key', 'it.revisionKey == preview.key',
-                      '!it.committing', 'it.admittedVoiceOwner == null', 'it.revoked = true',
-                      'token.cancellation.cancel()', 'replyAdmission.wake()'):
+        for token in ('regenerationPreview?.takeIf { it.key == preview.key }', 'it.revisionKey == preview.key',
+                      '!token.committing', 'token.admittedVoiceOwner == null', 'token.revoked = true',
+                      'cancelled?.cancellation?.cancel()', 'replyAdmission.wake()'):
             self.assertIn(token, cancel)
-        self.assertLess(cancel.index('it.revoked = true'), cancel.index('token.cancellation.cancel()'))
+        self.assertLess(cancel.index('token.revoked = true'), cancel.index('cancelled?.cancellation?.cancel()'))
         main = (APP / 'MainActivity.kt').read_text()
         callback = main.split('onCancelSend = {', 1)[1].split('onPrimaryTap =', 1)[0]
         self.assertIn('controller.regenerationPreview()?.key == renderedRegeneration.key', callback)
-        self.assertIn('controller.pause(admitted)', callback)
+        self.assertIn('admitted?.let(::pause)', cancel)
+        self.assertIn('token?.pauseAfterCommit = true', cancel)
+        self.assertIn('if (token.pauseAfterCommit) owned.pause()', source)
         self.assertIn('controller.cancelRegeneration(renderedRegeneration)', callback)
         self.assertNotIn('guard {', callback)
 
     def test_hidden_reply_keeps_measured_extent_until_replaced_or_reader_moves(self):
         rows = (CHAT / 'ChatMessageList.kt').read_text()
         for token in ('RegenerationTailSpace()', 'turnHeights[turn.listKey] = it.height',
-                      'pendingReplyGap + replacementClearance', '!holdingReplacement',
-                      'replacementSpace.record(turns)', 'replacementGesture'):
+                      'replacementSpace.placeholderKey?.let', '!holdingReplacement',
+                      'replacementSpace.record(turns)', 'replacementSpace.captureAnchor', 'replacementSpace.anchorMessageId'):
             self.assertIn(token, rows)
         space = (CHAT / 'ChatSubmissionPreview.kt').read_text().split('internal class RegenerationTailSpace', 1)[1]
         for token in ('previous.indexOfFirst { it.matchesKey(preview.replaceFromKey) }',

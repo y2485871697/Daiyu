@@ -334,7 +334,7 @@ internal object ResponsesStream {
             sink(ModelEvent.ReasoningFinal(id,combined))
         }
         try {
-        SseReader.read(reader) { data ->
+        SseReader.read(reader, beforeBlockingRead = ::flushPending) { data ->
             if(cancelled()) throw InterruptedException()
             if(data=="[DONE]") { flushPending(); return@read false }
             trace?.streamStage = ModelStreamStage.JSON_ENVELOPE

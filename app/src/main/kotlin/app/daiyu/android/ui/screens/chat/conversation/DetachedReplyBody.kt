@@ -29,10 +29,11 @@ internal fun DetachedReplyBody(turn: ChatTurnUi.Assistant, workflow: AssistantWo
     val ordered = workflow ?: rememberAssistantWorkflowContent(turn)
     // Workflow narration and the pending answer are not admitted answer text.
     val reasoning = remember(ordered.steps) { ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported } }
-    val bodyReleased = ordered.work?.running != true && reasoning.none { it.activeSinceNanos != null }
+    val bodyReleased = visualScope.bodyWasReleased(turn.listKey) ||
+        ordered.work?.running != true && reasoning.none { it.activeSinceNanos != null }
     if (!bodyReleased && (ordered.body.isNotEmpty() || ordered.pending.isNotEmpty()))
         SideEffect { HapticTrace.mark(if (reasoning.any { it.activeSinceNanos != null }) HC.BODY_WAIT_REASON else HC.BODY_WAIT_WORK) }
-    val body = if (bodyReleased) ordered.body else emptyList()
+    val body = if (bodyReleased) ordered.body + ordered.pending else emptyList()
     val sources = remember(ordered.leading, body) {
         (ordered.leading + body).filterIsInstance<MessageContentUi.Text>()
             .map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }
@@ -107,7 +108,7 @@ internal fun DetachedReplyBody(turn: ChatTurnUi.Assistant, workflow: AssistantWo
         }
     }
     val targets by rememberUpdatedState(parts.toList())
-    val exact by rememberUpdatedState(exactReasoning && bodyReleased && ordered.pending.isEmpty() && projection?.sources == sources.map { it.text } &&
+    val exact by rememberUpdatedState(exactReasoning && bodyReleased && projection?.sources == sources.map { it.text } &&
         bodyPartCount == sources.size && projection?.windows.orEmpty() == sources.map { it.window }.takeIf { it.any { w -> w != null } }.orEmpty())
     val currentTurn by rememberUpdatedState(turn)
     LaunchedEffect(lane, playback) {

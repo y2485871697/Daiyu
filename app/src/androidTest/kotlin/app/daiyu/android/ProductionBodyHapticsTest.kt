@@ -83,6 +83,7 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
         val draws = java.util.ArrayDeque<String>()
         val haptics = java.util.concurrent.ConcurrentHashMap<app.daiyu.android.diagnostics.RuntimeDiagnostics.Code,
             java.util.concurrent.atomic.AtomicInteger>()
+        val originalAutoAdvance = ui.mainClock.autoAdvance
         var resumeTicks = -1
         var resumeHaptics = emptyMap<String, Int>()
         val hapticObservation = app.daiyu.android.diagnostics.HapticTrace.observe { code, _ ->
@@ -119,15 +120,25 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             val beforeResume = times.size
             resumeTicks = beforeResume
             resumeHaptics = haptics.mapKeys { it.key.name }.mapValues { it.value.get() }
+            ui.mainClock.autoAdvance = false
             mainThread {
                 instrumentation.targetContext.startActivity(android.content.Intent(instrumentation.targetContext, MainActivity::class.java)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
                         android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
             }
-            ui.waitUntil(5_000) { original.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED }
-            ui.waitUntil(10_000) { times.size >= beforeResume + 2 }
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                original.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED
+            }
+            ui.waitUntil(10_000) {
+                ui.mainClock.advanceTimeByFrame()
+                times.size >= beforeResume + 2
+            }
             assertEquals("Resuming reveal must not open another request", 1, fixture.opens.get())
-            ui.waitUntil(20_000) { ui.onAllNodesWithTag("chat-send").fetchSemanticsNodes().size == 1 }
+            ui.waitUntil(20_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onAllNodesWithTag("chat-send").fetchSemanticsNodes().size == 1
+            }
             val settled = times.size
             node("chat-messages").performTouchInput { swipeDown() }
             node("chat-messages").performTouchInput { swipeUp() }
@@ -144,7 +155,12 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
                         .put("ticks", times.size).put("before_resume_ticks", resumeTicks).toString())
             }
             throw failure
-        } finally { session.release.countDown(); observation.close(); hapticObservation.close() }
+        } finally {
+            session.release.countDown()
+            observation.close()
+            hapticObservation.close()
+            ui.mainClock.autoAdvance = originalAutoAdvance
+        }
     }
 
     fun testActualSendPaintsBodyAndDeliversGenerationTicksToMotorPort() {

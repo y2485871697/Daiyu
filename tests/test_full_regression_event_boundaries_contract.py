@@ -59,7 +59,7 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
             'fun testReplyCompletedInBackgroundResumesPaintTicksWithoutReopeningTheModel()', 1)[1].split('    fun ', 1)[0]
         for token in ('original.moveTaskToBack(true)', 'Lifecycle.State.CREATED',
                       'assertEquals("Background completion must not deliver paint ticks", backgroundTicks, times.size)',
-                      'ui.waitUntil(10_000) { times.size >= beforeResume + 2 }'):
+                      'ui.waitUntil(10_000) {\n                ui.mainClock.advanceTimeByFrame()\n                times.size >= beforeResume + 2\n            }'):
             self.assertIn(token, case)
 
     def test_paint_resume_fixture_excludes_opted_in_network_haptics(self):
@@ -70,12 +70,28 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
         for token in ('assertFalse(store.read().backgroundOn)', 'assertTrue(store.read().generationOn)',
                       'original.moveTaskToBack(true)', 'Lifecycle.State.CREATED',
                       'assertEquals("Background completion must not deliver paint ticks", backgroundTicks, times.size)',
-                      'ui.waitUntil(10_000) { times.size >= beforeResume + 2 }',
+                      'ui.waitUntil(10_000) {\n                ui.mainClock.advanceTimeByFrame()\n                times.size >= beforeResume + 2\n            }',
                       '1, fixture.opens.get()', 'assertEquals("Settled history remains silent", settled, times.size)'):
             self.assertIn(token, case)
         engine_tests = (ROOT / 'core-domain/src/test/kotlin/app/daiyu/android/domain/haptics/HapticEngineTest.kt').read_text()
         self.assertIn('fun visibleThinkingNeverScansNetworkTextAndCannotReplayItInBackground()', engine_tests)
         self.assertIn('fun backgroundSwitchDoesNotBlockHiddenForegroundAndDoesBlockStoppedApp()', engine_tests)
+
+    def test_background_resume_drives_pending_paint_without_waiting_for_global_idle(self):
+        case = (ANDROID / 'ProductionBodyHapticsTest.kt').read_text().split(
+            'fun testReplyCompletedInBackgroundResumesPaintTicksWithoutReopeningTheModel()', 1)[1].split('    fun ', 1)[0]
+        self.assertLess(case.index('val originalAutoAdvance = ui.mainClock.autoAdvance'), case.index('try {'))
+        self.assertLess(case.index('ui.mainClock.autoAdvance = false'), case.index('instrumentation.targetContext.startActivity'))
+        for deadline, condition in ((5_000, 'original.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED'),
+                                    (10_000, 'times.size >= beforeResume + 2'),
+                                    (20_000, 'ui.onAllNodesWithTag("chat-send").fetchSemanticsNodes().size == 1')):
+            self.assertIn(f'ui.waitUntil({deadline:,}) {{'.replace(',', '_') +
+                          '\n                ui.mainClock.advanceTimeByFrame()\n                ' + condition, case)
+        cleanup = case.rsplit('finally {', 1)[1]
+        self.assertIn('ui.mainClock.autoAdvance = originalAutoAdvance', cleanup)
+        self.assertIn('observation.close()', cleanup)
+        self.assertIn('hapticObservation.close()', cleanup)
+        self.assertNotIn('Thread.sleep', case)
 
     def test_editor_long_press_waits_for_visible_ime_before_original_back(self):
         case = (ANDROID / 'ConversationWorkspaceActivityTest.kt').read_text().split(

@@ -234,8 +234,10 @@ class PreviewDialogStatusBarActivityTest : WiredActivityTestCase() {
                 assertEquals(background.blue, pixel.blue, .035f)
             } finally { pageCapture.asAndroidBitmap().recycle() }
             mainThread {
+                val expectedBar = if (android.os.Build.VERSION.SDK_INT >= 35) android.graphics.Color.TRANSPARENT
+                    else background.toArgb()
                 @Suppress("DEPRECATION")
-                assertEquals("Host status bar must match the fixture background", background.toArgb(), activity.window.statusBarColor)
+                assertEquals("Host status bar follows the platform edge-to-edge contract", expectedBar, activity.window.statusBarColor)
                 outerOpen.value = true
             }
             ui.waitForIdle()

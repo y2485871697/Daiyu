@@ -31,7 +31,9 @@ class AttachmentPreviewSystemBarsContract(unittest.TestCase):
             cursor = pixel_test.index(token, cursor) + len(token)
         self.assertIn("activity.window.statusBarColor = background.toArgb()", fixture)
         self.assertIn("activity.window.navigationBarColor = background.toArgb()", fixture)
-        self.assertIn('assertEquals("Host status bar must match the fixture background", background.toArgb(), activity.window.statusBarColor)', pixel_test)
+        self.assertIn('val expectedBar = if (android.os.Build.VERSION.SDK_INT >= 35) android.graphics.Color.TRANSPARENT', pixel_test)
+        self.assertIn('else background.toArgb()', pixel_test)
+        self.assertIn('assertEquals("Host status bar follows the platform edge-to-edge contract", expectedBar, activity.window.statusBarColor)', pixel_test)
         self.assertIn("visual-diagnostics/sheet-status-bars/$dark.png", pixel_test)
         self.assertIn("throw failure", pixel_test)
 

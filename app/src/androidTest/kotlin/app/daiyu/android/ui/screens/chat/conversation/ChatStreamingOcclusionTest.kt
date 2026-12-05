@@ -1690,8 +1690,11 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                     "expected=${expectedFull.length} ready=${ready.get()} pending=$pending viewport=${geometry()}")
                 if (finalSamples.size > 8) finalSamples.removeFirst()
                 val height = layouts.sumOf { it.second.size.height }
+                val appendOnly = expectedFull.startsWith(displayed) && displayed.startsWith(previousText)
+                if (!appendOnly) saveDiagnostic(sampleImage, "prefix-$index",
+                    frameDiagnostic(index, Float.NaN, layouts) + "\nprevious=<$previousText> current=<$displayed>")
                 assertTrue("Revealed text must remain an append-only prefix: frame=$index previous=<$previousText> current=<$displayed> " +
-                    "samples=$finalSamples", expectedFull.startsWith(displayed) && displayed.startsWith(previousText))
+                    "samples=$finalSamples", appendOnly)
                 if (displayed.isEmpty()) {
                     assertTrue("A completed tool answer must begin drawing without a long admission stall: ${geometry()}", index < 90)
                     continue

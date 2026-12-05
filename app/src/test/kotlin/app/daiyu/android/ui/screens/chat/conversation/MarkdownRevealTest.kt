@@ -6,6 +6,58 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownRevealTest {
+    @Test fun nativeLeafBoundaryMustDrawBeforeTheFollowingHeadingIsAdmitted() {
+        val text = "字".repeat(103)
+        val ink = MarkdownInk(0)
+        val bounds = MarkdownTextBoundaries(text)
+        ink.layoutLeaves(listOf(3, 103))
+        ink.paintPosition(0, 1, false)
+        ink.advance(text, bounds, text.length, .016)
+        assertEquals("A frame may finish this leaf, not enter the next one", 3.0, ink.position, 0.0)
+        assertEquals(3, ink.layoutEnd(text.length, false))
+        ink.advance(text, bounds, text.length, .016)
+        assertEquals("No new draw cannot cross the boundary", 3.0, ink.position, 0.0)
+        ink.paintPosition(0, 2, false)
+        ink.advance(text, bounds, text.length, .016)
+        assertEquals("A shorter held native prefix cannot admit a heading", 3.0, ink.position, 0.0)
+        ink.paintPosition(0, 3, false)
+        ink.advance(text, bounds, text.length, .016)
+        assertEquals("The following frame retains the original 240 graphemes/s cap", 6.84, ink.position, .000000001)
+    }
+
+    @Test fun nestedMarkdownLeafEndsUseTheSameDisplayOffsetsAsTextBudgets() {
+        val text = "正文😀\n\n> 引用一\n>\n> 引用二\n\n- 列表\n\n|头|尾|\n|---|---|\n|甲|乙|\n\n---\n\n```\ncode\n```"
+        val blocks = defaultMarkdownParser(text)
+        val ends = markdownLeafEnds(blocks)
+        assertTrue("Quote, list and table content remain separate native leaves", ends.size >= 9)
+        assertTrue(ends.zipWithNext().all { (a, b) -> a < b })
+        assertEquals(markdownBlocksLength(blocks), ends.last())
+        val display = markdownBlocksDisplayText(blocks)
+        assertEquals(display.length, ends.last())
+        val bounds = MarkdownTextBoundaries(display)
+        ends.forEach { assertEquals("A leaf end must not split a grapheme", it, bounds.floor(it)) }
+    }
+
+    @Test fun detachedCursorDoesNotWaitForNativeLeafDrawsAndReturnDoesNotReplay() {
+        val text = "字".repeat(100)
+        val ink = MarkdownInk(0)
+        val bounds = MarkdownTextBoundaries(text)
+        ink.layoutLeaves(listOf(3, 100))
+        ink.detached = true
+        assertTrue(ink.advanceDetached(text, bounds, .016))
+        assertEquals(3.84, ink.position, .000000001)
+        repeat(180) { ink.advanceDetached(text, bounds, .016) }
+        assertEquals(100.0, ink.position, 0.0)
+        ink.detached = false
+        var pulses = 0
+        ink.onGlyphDrawn = { pulses++ }
+        ink.paintPosition(0, 3, false)
+        ink.reportDraw(0, 3, bounds)
+        ink.paintPosition(3, 97, false)
+        ink.reportDraw(3, 97, MarkdownTextBoundaries(text.drop(3)))
+        assertEquals("Native remount cannot replay detached feedback", 0, pulses)
+    }
+
     @Test fun originalInkClockNeedsDrawAndCapsLongBurstsInGraphemes() {
         val ink = MarkdownInk(0)
         val text = "😀".repeat(1500)

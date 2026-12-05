@@ -100,6 +100,69 @@ class MarkdownAdmissionCompositionTest {
         } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
     }
 
+    @Test fun runningDetachedBodyKeepsTheUnpaintedRetainedCursorAcrossReceiptUpdates() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        val first = "离屏正文😀".repeat(80)
+        val source = MarkdownTypingSource("final", first)
+        val turn = mutableStateOf(ChatTurnUi.Assistant("detached-live", status = RunStatus.RUNNING, finalText = first))
+        val control = ReplyPresentationControl(turn.value.listKey, true)
+        val playback = ReplyPlayback(control, false)
+        val scope = WorkflowVisualScope(false)
+        val lane = control.lane("body:${turn.value.listKey}", MarkdownParserIdentity(defaultMarkdownParser), 0L) { emptyList() }
+        val ink = MarkdownInk(0, source)
+        lane.inks[source.id] = ink
+        projectMarkdown(listOf(first), streamingMarkdownParser)
+        val detached = mutableStateOf(true)
+        var pulses = 0
+        var time = 1_000_000_000L
+        suspend fun frame() {
+            Snapshot.sendApplyNotifications()
+            repeat(12) { yield() }
+            time += 16_000_000L
+            if (clock.hasAwaiters) clock.sendFrame(time)
+            repeat(12) { yield() }
+        }
+        try {
+            composition.setContent {
+                if (detached.value) DetachedReplyBody(turn.value, null, scope, playback, 0L,
+                    { detached.value }) { pulses++ }
+            }
+            repeat(12) { frame() }
+            assertSame(ink, lane.inks[source.id])
+            assertTrue("An off-screen live source must progress even before its first native draw", pulses >= 3)
+            assertTrue(ink.position in 1.0..(first.length - 1).toDouble())
+            assertFalse(ink.hasPaintedGlyph)
+            val before = ink.position
+            val count = pulses
+            val full = first + "后续正文".repeat(60)
+            projectMarkdown(listOf(full), streamingMarkdownParser)
+            turn.value = turn.value.copy(finalText = full)
+            repeat(12) { frame() }
+            assertSame(ink, lane.inks[source.id])
+            assertTrue(ink.position > before)
+            assertTrue(pulses >= count + 3)
+            control.pause(true)
+            repeat(2) { frame() }
+            val paused = ink.position
+            repeat(12) { frame() }
+            assertEquals(paused, ink.position, 0.0)
+            control.pause(false)
+            repeat(12) { frame() }
+            assertTrue(ink.position > paused)
+            detached.value = false
+            repeat(2) { frame() }
+            assertFalse(ink.detached)
+            val returned = ink.position
+            val returnedPulses = pulses
+            repeat(12) { frame() }
+            assertEquals(returned, ink.position, 0.0)
+            assertEquals(returnedPulses, pulses)
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
+
     @Test fun frontierInstallationWaitsForItsExactTargetAndEveryPaintOwner() {
         val publication = MarkdownPaintPublication().apply { active = true }
         val target = MarkdownTypingTarget(listOf(MarkdownTypingPart(MarkdownTypingSource("answer", "abcd"), 4)),

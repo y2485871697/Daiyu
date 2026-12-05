@@ -34,6 +34,31 @@ internal fun markdownBlockLength(block: MarkdownBlock): Int = when (block) {
     MarkdownBlock.Rule -> 1
 }.coerceAtLeast(1)
 
+/** Stop at each native text leaf so the following leaf cannot outrun its draw receipt. */
+internal fun markdownLeafEnds(blocks: List<MarkdownBlock>): List<Int> = buildList {
+    var offset = 0
+    fun leaf(length: Int) {
+        offset += length.coerceAtLeast(1)
+        add(offset)
+    }
+    fun visit(block: MarkdownBlock) {
+        val before = offset
+        when (block) {
+            is MarkdownBlock.Quote -> block.blocks.forEach(::visit)
+            is MarkdownBlock.Items -> block.items.forEach { item ->
+                val start = offset
+                item.blocks.forEach(::visit)
+                if (offset == start) leaf(1)
+            }
+            is MarkdownBlock.Table -> ((if (block.headerVisible) sequenceOf(block.header) else emptySequence()) +
+                block.rows.asSequence()).forEach { row -> row.forEach { leaf(markdownInlineLength(it)) } }
+            else -> leaf(markdownBlockLength(block))
+        }
+        if (offset == before) leaf(1)
+    }
+    blocks.forEach(::visit)
+}
+
 /** Cell offsets stay row-major even when the renderer splits a wide table into groups. */
 internal fun markdownTableCellOffsets(table: MarkdownBlock.Table): List<List<Int>> {
     var offset = 0L

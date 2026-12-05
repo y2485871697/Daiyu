@@ -451,6 +451,8 @@ class ChatController internal constructor(private val application:Application,
         var execution: app.daiyu.android.execution.UserExecutionLeases.Lease? = null
         var executionTransferred = false
         var admittedVoiceOwner: Message? = null
+        var replyIdentity: AssistantReplyIdentity? = null
+        var revisionKey: String? = null
         var admittedUserId: String? = null
         val cancellation = ContextPreparationCancellation()
         var revoked = false
@@ -4177,7 +4179,7 @@ class ChatController internal constructor(private val application:Application,
             problem="助手配置或记忆读取失败";notifyChanged();return null
         }
         val assistantContext = if (voiceConversation) savedAssistantContext.forVoiceConversation() else savedAssistantContext
-        val replyIdentity = try { AssistantReplyIdentity.capture(assistantContext, assistantAssets) } catch (_: Exception) {
+        val replyIdentity = try { AssistantReplyIdentity.capture(assistantContext, assistantAssets).also { token.replyIdentity = it } } catch (_: Exception) {
             problem="助手头像读取失败";notifyChanged();return null
         }
         val conversationId=platformAction?.conversationId ?: mcpPreparation?.scope?.conversationId ?: gui?.conversationId ?: terminalJobPreparation?.identity?.conversationId ?: virtualDisplay?.conversationId ?: terminalRun?.preview?.identity?.conversationId ?: videoAttempt?.conversationId ?: generation?.identity?.conversationId ?: browserPreparation?.identity?.conversationId ?: shizukuPreparation?.conversationId ?: conversation?.id ?: imageAttempt?.let {ConversationId(it.owner.conversationId)}
@@ -5457,11 +5459,28 @@ class ChatController internal constructor(private val application:Application,
             failure.stackTrace.take(12).joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" })
     }
 
-    internal data class RegenerationPreview(val target: MessageActionTarget, val assistantId: String? = null)
+    internal data class RegenerationPreview(val target: MessageActionTarget, val assistantId: String? = null,
+        val replyIdentity: AssistantReplyIdentity? = null, val cancelling: Boolean = false,
+        val key: String = UUID.randomUUID().toString())
     private var regenerationPreview: RegenerationPreview? = null
     @Synchronized internal fun regenerationPreview(): RegenerationPreview? = regenerationPreview
     @Synchronized internal fun acknowledgeRegenerationPreview(preview: RegenerationPreview) {
         if (regenerationPreview === preview && preview.assistantId != null) regenerationPreview = null
+    }
+
+    internal fun cancelRegeneration(preview: RegenerationPreview): Boolean {
+        val token = synchronized(this) {
+            if (closed || regenerationPreview?.key != preview.key) return false
+            preparation?.takeIf { it.revisionKey == preview.key && !it.committing && it.admittedVoiceOwner == null }
+                ?.also {
+                    it.revoked = true
+                    regenerationPreview = regenerationPreview?.copy(cancelling = true)
+                }
+        } ?: return false
+        token.cancellation.cancel()
+        replyAdmission.wake()
+        notifyChanged()
+        return true
     }
 
     /** Explicit gestures only. No old tool or model attempt is ever resumed by this API.
@@ -5475,11 +5494,17 @@ class ChatController internal constructor(private val application:Application,
         val revisionEditor = if (action == MessageAction.REGENERATE || action == MessageAction.SAVE_EDIT)
             videoUi?.editor()?.takeIf { it.visible && it.conversation == target.conversationId.value } else null
         val stableBranch = action == MessageAction.BRANCH && target.branchPrefixSize != null
+        var revisionPreparation: Preparation? = null
         synchronized(this) {
             if (stableBranch) { if (!messageBranchAvailable()) return false }
             else if (!idleAvailable() || hasLiveChildTasks()) return false
             if ((action == MessageAction.RETRY_STEP) != (target.toolCallId != null)) return false
             if (action == MessageAction.REGENERATE) regenerationPreview = RegenerationPreview(target)
+            if (action == MessageAction.REGENERATE || action == MessageAction.SAVE_EDIT)
+                revisionPreparation = reservePreparation(target.conversationId).also {
+                    it.revisionKey = regenerationPreview?.key
+                    it.videoEditor = revisionEditor
+                }
             if (stableBranch) messageActionReaders++
             dataBusy = true
         }
@@ -5488,6 +5513,7 @@ class ChatController internal constructor(private val application:Application,
         try { actionExecutor.execute {
             var changed = false
             var acceptedAssistantId: String? = null
+            var acceptedReplyIdentity: AssistantReplyIdentity? = null
             var branchReasoning: app.daiyu.android.delegation.ReasoningEffort? = null
             var branchChildren: String? = null
             fun retainBranchConfiguration(id: ConversationId): Boolean {
@@ -5535,28 +5561,28 @@ class ChatController internal constructor(private val application:Application,
                     }
                     MessageAction.RETRY_STEP -> messageActionStore.rejectRetry(target)
                     MessageAction.REGENERATE, MessageAction.SAVE_EDIT -> {
-                        val revision = messageActionStore.prepareRegeneration(target,
-                            if (action == MessageAction.SAVE_EDIT) requireNotNull(replacementText) else null,
-                            if (action == MessageAction.SAVE_EDIT) editImages else emptyList(),
-                            if (action == MessageAction.SAVE_EDIT) retainedImageSelection else null)
+                        val token = checkNotNull(revisionPreparation)
                         val owner = database.conversations().single { it.id == target.conversationId }
-                        val text = revision.user.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }
-                        val token = synchronized(this) { if (closed) null else reservePreparation(owner.id).also {
-                            it.videoEditor = revisionEditor
-                        } }
-                        var saved: Conversation? = null
-                        val outcome = if (token == null) RegenerationSendOutcome.NOT_SENT else try {
-                            saved = try { sendPrepared(token, owner, text, withChildren = conversationChildrenEnabled(owner), actionRevision = revision) }
+                        if (preparationCancelled(token)) MessageActionResult.Regenerated(owner, RegenerationSendOutcome.NOT_SENT, cancelled = true)
+                        else {
+                            val revision = messageActionStore.prepareRegeneration(target,
+                                if (action == MessageAction.SAVE_EDIT) requireNotNull(replacementText) else null,
+                                if (action == MessageAction.SAVE_EDIT) editImages else emptyList(),
+                                if (action == MessageAction.SAVE_EDIT) retainedImageSelection else null)
+                            val text = revision.user.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }
+                            val saved = try { sendPrepared(token, owner, text, withChildren = conversationChildrenEnabled(owner), actionRevision = revision) }
                                 catch (failure: Exception) { logRevisionPreparationFailure("send", failure); null }
-                            when {
+                            val outcome = when {
                                 saved != null -> RegenerationSendOutcome.ACCEPTED
                                 token.persistenceUnconfirmed -> RegenerationSendOutcome.UNKNOWN
                                 else -> RegenerationSendOutcome.NOT_SENT
                             }
-                        } finally { finishPreparation(token) }
-                        acceptedAssistantId = token?.admittedVoiceOwner?.id?.value
-                        changed = outcome != RegenerationSendOutcome.NOT_SENT
-                        MessageActionResult.Regenerated(saved ?: owner, outcome)
+                            acceptedAssistantId = token.admittedVoiceOwner?.id?.value
+                            acceptedReplyIdentity = token.replyIdentity
+                            changed = outcome != RegenerationSendOutcome.NOT_SENT
+                            MessageActionResult.Regenerated(saved ?: owner, outcome,
+                                cancelled = outcome == RegenerationSendOutcome.NOT_SENT && preparationCancelled(token))
+                        }
                     }
                 }
             } catch (failure: app.daiyu.android.context.BranchRolledBack) {
@@ -5572,12 +5598,12 @@ class ChatController internal constructor(private val application:Application,
                 // Includes commit/endTransaction errors: an exception is NOT proof of absence.
                 changed = true
                 MessageActionResult.Unknown("消息操作结果未确认，请刷新历史")
-            }
+            } finally { revisionPreparation?.let(::finishPreparation) }
             handler.post {
                 val deliver = synchronized(this) {
                     if (regenerationPreview?.target === target) regenerationPreview =
                         if (result is MessageActionResult.Regenerated && result.outcome == RegenerationSendOutcome.ACCEPTED && acceptedAssistantId != null)
-                            regenerationPreview?.copy(assistantId = acceptedAssistantId) else null
+                            regenerationPreview?.copy(assistantId = acceptedAssistantId, replyIdentity = acceptedReplyIdentity) else null
                     dataBusy = false
                     if (stableBranch) messageActionReaders--
                     if (changed) dataRevision++
@@ -5586,6 +5612,7 @@ class ChatController internal constructor(private val application:Application,
                 if (deliver) { complete(result); dispatchChanged() }
             }
         } } catch (_: java.util.concurrent.RejectedExecutionException) {
+            revisionPreparation?.let(::finishPreparation)
             synchronized(this) {
                 if (regenerationPreview?.target === target) regenerationPreview = null
                 dataBusy = false

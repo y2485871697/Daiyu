@@ -75,7 +75,7 @@ internal fun MessageActionBar(
         }
         TooltipBox(text = "分支", enabled = canBranch && acceptsInput) {
             ConversationIconButton(onClick = { actions.onBranch(id) }, enabled = canBranch && acceptsInput) {
-                Icon(Icons.Rounded.CallSplit, "分支", Modifier.size(14.dp), tint = colors.muted.copy(alpha = if (canBranch) 1f else .38f))
+                Icon(Icons.Rounded.CallSplit, "分支", Modifier.size(14.dp), tint = colors.muted.copy(alpha = if (canBranch || interactionEnabled && branchEnabled && actions.regenerationPreparing) 1f else .38f))
             }
         }
         if (showRegenerateAction) TooltipBox(text = "重新生成", enabled = actionsEnabled && acceptsInput) {

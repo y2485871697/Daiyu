@@ -135,6 +135,7 @@ data class ChatScreenActions(
     val onOpenAssistant: () -> Unit = onAssistantClick,
     val messageActionsEnabled: Boolean = true,
     val messageBranchEnabled: Boolean = true,
+    val regenerationPreparing: Boolean = false,
     val messageSpeechEnabled: Boolean = true,
     val messageActionsCovered: Boolean = false,
     val onCopy: (String) -> Unit = {},
@@ -165,7 +166,7 @@ data class ChatScreenActions(
 @Composable
 internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions {
     val latest = rememberUpdatedState(a)
-    return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.messageSpeechEnabled, a.messageActionsCovered, a.editingMessageKey, a.hasCompletionToRead, a.replyAdmissionRevision, a.replyAdmissionKeys, a.onProjectedDraftEdit == null) { ChatScreenActions(
+    return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.regenerationPreparing, a.messageSpeechEnabled, a.messageActionsCovered, a.editingMessageKey, a.hasCompletionToRead, a.replyAdmissionRevision, a.replyAdmissionKeys, a.onProjectedDraftEdit == null) { ChatScreenActions(
         onOpenSidebar = { latest.value.onOpenSidebar() },
         onMore = { latest.value.onMore() },
         onCompressionSendBlocked = { latest.value.onCompressionSendBlocked() },
@@ -192,6 +193,7 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
         onOpenAssistant = { latest.value.onOpenAssistant() },
         messageActionsEnabled = a.messageActionsEnabled,
         messageBranchEnabled = a.messageBranchEnabled,
+        regenerationPreparing = a.regenerationPreparing,
         messageSpeechEnabled = a.messageSpeechEnabled,
         messageActionsCovered = a.messageActionsCovered,
         onCopy = { p0 -> latest.value.onCopy(p0) },
@@ -248,6 +250,7 @@ internal fun DaiyuChatScreen(
         editingMessageKey = suppliedActions.editingMessageKey,
         messageActionsEnabled = suppliedActions.messageActionsEnabled,
         messageBranchEnabled = suppliedActions.messageBranchEnabled,
+        regenerationPreparing = suppliedActions.regenerationPreparing,
         messageSpeechEnabled = suppliedActions.messageSpeechEnabled,
         messageActionsCovered = true,
     )
@@ -401,7 +404,7 @@ internal fun DaiyuChatScreen(
                     speechMessageId = speechMessageId, speechPreparingMessageId = speechPreparingMessageId, compressionActivities = state.compressionActivities,
                     onPresentationReady = onPresentationReady, historyReady = state.historyReady,
                     retainUnconfirmedRows = !state.historyReady, userMessageEntrance = userMessageEntrance,
-                    hasTurnExtras = hasTurnExtras, replyPlayback = playback)
+                    hasTurnExtras = hasTurnExtras, replyPlayback = playback, submissionPreview = state.submissionPreview)
             }
         }, composer = { backdrop ->
             ChatComposer(composer, composerActions, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,

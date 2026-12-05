@@ -265,7 +265,10 @@ internal fun DaiyuChatScreen(
     var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
     val callCoordinates = remember(state.conversationKey) { ChatCallAnchorCoordinates() }
     val latestCallAnchorChanged by rememberUpdatedState(onCallAnchorChanged)
-    val displayedTurns = submissionTurns(state.turns, state.submissionPreview)
+    val revisionExit = androidx.compose.runtime.key(state.conversationKey) {
+        rememberMessageRevisionExit(state.turns, state.submissionPreview, presentationActive)
+    }
+    val displayedTurns = revisionExit?.original ?: submissionTurns(state.turns, state.submissionPreview)
     val reply = displayedTurns.lastOrNull() as? ChatTurnUi.Assistant
     val runtimePhase = state.composer.phase
     val presentation = remember(state.conversationKey, reply?.listKey) {
@@ -325,6 +328,7 @@ internal fun DaiyuChatScreen(
     )
     val userMessageEntrance = suppliedUserMessageEntrance ?:
         rememberUserMessageEntrance(state.userMessageEntrance, presentationActive, awaitPlacement = true)
+    SideEffect { userMessageEntrance?.request?.revisionReady = revisionExit == null }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val view = LocalView.current
@@ -404,7 +408,7 @@ internal fun DaiyuChatScreen(
                     speechMessageId = speechMessageId, speechPreparingMessageId = speechPreparingMessageId, compressionActivities = state.compressionActivities,
                     onPresentationReady = onPresentationReady, historyReady = state.historyReady,
                     retainUnconfirmedRows = !state.historyReady, userMessageEntrance = userMessageEntrance,
-                    hasTurnExtras = hasTurnExtras, replyPlayback = playback, submissionPreview = state.submissionPreview)
+                    hasTurnExtras = hasTurnExtras, replyPlayback = playback, submissionPreview = state.submissionPreview, revisionExit = revisionExit)
             }
         }, composer = { backdrop ->
             ChatComposer(composer, composerActions, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,

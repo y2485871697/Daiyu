@@ -599,4 +599,29 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
             ui.onNodeWithText("saved body").assertIsDisplayed()
         } finally { ui.mainClock.autoAdvance = true }
     }
+
+    fun testRunningThoughtClockAdvancesBetweenChunksWithoutStreamingTransportFlag() {
+        prepareSummaries("thought stays unchanged")
+        var reported by mutableStateOf(listOf(ReportedReasoning("r", "thought stays unchanged", 0L, System.nanoTime())))
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                AssistantTurn(ChatTurnUi.Assistant("between-chunks", status = RunStatus.RUNNING,
+                    isStreaming = false, reportedReasoning = reported), ChatScreenActions())
+            }
+        } }
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.mainClock.advanceTimeBy(300)
+            val duration = ui.onNodeWithTag("reported-reasoning-duration:between-chunks:reasoning:r")
+            val before = duration.fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+            Thread.sleep(250)
+            ui.mainClock.advanceTimeBy(300)
+            val after = duration.fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+            assertFalse("running thought timer must sample between transport chunks", before == after)
+            mainThread { reported = listOf(ReportedReasoning("r", "thought stays unchanged", 2_500L)) }
+            ui.mainClock.advanceTimeBy(300)
+            duration.assertTextEquals("2.5s")
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
 }

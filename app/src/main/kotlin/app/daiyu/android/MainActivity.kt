@@ -1979,7 +1979,7 @@ class MainActivity : ComponentActivity() {
             if (replyIdentityRequest == key) {
                 replyIdentityKey = key
                 replyIdentityRequest = null
-                replyIdentities = result
+                replyIdentities = replyIdentities.filterKeys { id -> key.owners.any { it.message == id } } + result
                 publishChat()
             }
         }
@@ -3508,7 +3508,11 @@ class MainActivity : ComponentActivity() {
 
     @Composable private fun chatActions(onVisibleCompleted: (Set<String>) -> Unit): ChatScreenActions {
         val visibleConversation = selected?.id?.takeIf { completionPageReadable() }
-        SideEffect { controller.replyAdmission.surface(this@MainActivity, visibleConversation) }
+        SideEffect {
+            if (voiceForeground && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+                controller.replyAdmission.surface(this@MainActivity, visibleConversation)
+            else controller.replyAdmission.detach(this@MainActivity)
+        }
         DisposableEffect(controller) { onDispose { controller.replyAdmission.detach(this@MainActivity) } }
         val turns = chatState.turns
         val renderedRevealTurns = remember(turns) { indexRevealTurns(turns) }
@@ -3579,6 +3583,8 @@ class MainActivity : ComponentActivity() {
                     is MessageActionResult.Regenerated -> {
                         if (outcome.outcome == RegenerationSendOutcome.ACCEPTED) {
                             clearInlineMessageEditor()
+                            refreshHistoryTailConversation = outcome.conversation.id
+                            streamingHistoryRefresh.invalidate()
                             refresh()
                         } else if (outcome.outcome == RegenerationSendOutcome.UNKNOWN) {
                             retainUncertainMessageEdit()
@@ -3948,8 +3954,7 @@ class MainActivity : ComponentActivity() {
         onCancelSend = {
             if (renderedRegeneration != null && editorOwnerMatches() &&
                 controller.regenerationPreview()?.key == renderedRegeneration.key) {
-                val admitted = controller.active?.takeIf { it.conversationId == renderedRegeneration.target.conversationId }
-                if (admitted != null) controller.pause(admitted) else controller.cancelRegeneration(renderedRegeneration)
+                controller.cancelRegeneration(renderedRegeneration)
             } else renderedTextSend?.let(::cancelPendingTextSend)
         },
         onPrimaryTap = { guard {
@@ -6087,7 +6092,8 @@ class MainActivity : ComponentActivity() {
             else capturedDisplay?.rows?.firstOrNull()?.first ?: shown.firstOrNull()?.first
         val last = capturedDisplay?.rows?.lastOrNull()?.first ?: shown.lastOrNull()?.first
         val count = capturedDisplay?.let { it.rows.size + it.deferredRows } ?: shown.size
-        val reloadTail = refreshHistoryTailConversation == id
+        val reloadTail = refreshHistoryTailConversation == id ||
+            controller.regenerationPreview()?.target?.conversationId == id
         val newOwner = owner != null && shown.none {
             Triple(it.second.conversationId, it.second.id, it.second.runId) == owner
         }
@@ -6122,6 +6128,10 @@ class MainActivity : ComponentActivity() {
                     owner != loadedHistoryOwner(id)) {
                     RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_STALE,
                         count = request, size = controller.dataRevision)
+                    if (owner != loadedHistoryOwner(id)) {
+                        refreshHistoryTailConversation = id
+                        streamingHistoryRefresh.invalidate()
+                    }
                     refreshHistoryPending = true
                     return@launch
                 }
@@ -8052,7 +8062,7 @@ class MainActivity : ComponentActivity() {
                     pending.text, settledAssistantId = receipt?.assistant?.id?.value, settledUserId = receipt?.userId)
             } ?: acceptedTextPreview?.takeIf { it.first == selected?.id }?.second
             // Keep the source draft for admission/rejection, but show it only once in the pending bubble.
-            val hideSubmittedDraft = inlineMessageEditor == null && pendingTextSend?.let { pending ->
+            val hideTextSubmission = inlineMessageEditor == null && pendingTextSend?.let { pending ->
                 pending.editorOwner == ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision) &&
                     pending.text == draft && controller.textSendState()?.ticket === pending.ticket
             } == true
@@ -8060,12 +8070,21 @@ class MainActivity : ComponentActivity() {
             regeneration?.assistantId?.let { id ->
                 regeneration.replyIdentity?.let { identity -> replyIdentities = replyIdentities + (id to identity) }
             }
+            val hideSubmittedDraft = hideTextSubmission || regeneration?.editedText != null
+            regeneration?.takeIf { it.editedText != null }?.let { preview ->
+                val key = "pending-regeneration:${preview.key}"
+                if (userMessageEntrance?.key != key) userMessageEntrance = UserMessageEntrance(key, waitForIme = true).also {
+                    it.revisionReady = false
+                }
+                preview.userId?.let { userMessageEntrance?.messageId = it }
+            }
             val submissionPreview = regeneration?.let { preview ->
                 val target = preview.target
                 val key = app.daiyu.android.timeline.TimelineAnchor(target.conversationId.value, target.runId.value,
                     target.messageId.value, target.segmentIndex).listKey
-                app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview("pending-regeneration:${preview.key}:$key",
-                    replaceFromKey = key, settledAssistantId = preview.assistantId)
+                app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview("pending-regeneration:${preview.key}",
+                    text = preview.editedText, replaceFromKey = key, settledAssistantId = preview.assistantId,
+                    settledUserId = preview.userId.takeIf { preview.editedText != null })
             } ?: sendPreview
             toolPresentations.scope(selected?.id?.value)
             val receiptsReady = prepareToolReceipts()
@@ -8179,6 +8198,7 @@ class MainActivity : ComponentActivity() {
                     mainContextCompressing = controller.isMainContextCompressing(selected?.id),
                     regenerationPreparingKey = submissionPreview?.key?.takeIf { regeneration != null && (controlOwner == null || controller.dataBusy) },
                     regenerationCancelling = regeneration?.cancelling == true,
+                    regenerationPausing = regeneration?.pausing == true,
                     preparingSendKey = pendingTextSend?.takeIf { pending ->
                         controller.textSendState()?.let { it.ticket === pending.ticket } == true
                     }?.ticket?.previewKey,

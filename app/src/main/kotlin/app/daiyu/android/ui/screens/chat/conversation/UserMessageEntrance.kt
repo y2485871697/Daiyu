@@ -26,6 +26,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class UserMessageEntrance(val key: String, internal val waitForIme: Boolean = false,
     internal val waitForMedia: Boolean = false) {
     internal var mediaReady by mutableStateOf(!waitForMedia)
+    internal var revisionReady by mutableStateOf(true)
     internal var mediaUnavailable by mutableStateOf(false)
     var messageId by mutableStateOf(key)
         internal set
@@ -84,7 +85,7 @@ internal fun rememberUserMessageEntrance(
         }
         wasActive = true
         if (request.claimed) return@LaunchedEffect
-        snapshotFlow { request.mediaReady && (!awaitPlacement || motion.positioned) }.first { it }
+        snapshotFlow { request.revisionReady && request.mediaReady && (!awaitPlacement || motion.positioned) }.first { it }
         if (request.waitForIme) {
             // Let the system finish most of its travel; a refused hide must not hide the message.
             withTimeoutOrNull(240) {
@@ -95,7 +96,7 @@ internal fun rememberUserMessageEntrance(
             }
         }
         // IME travel may invalidate the placement that originally admitted this send.
-        snapshotFlow { request.mediaReady && (!awaitPlacement || motion.positioned) }.first { it }
+        snapshotFlow { request.revisionReady && request.mediaReady && (!awaitPlacement || motion.positioned) }.first { it }
         if (request.claim()) progress.animateTo(1f, tween(300, easing = LinearEasing))
     }
     return motion

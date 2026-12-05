@@ -540,4 +540,22 @@ class UserMessageEntranceTest private constructor(private val scale: UserEntranc
         assertSendTailContinuity(entranceReferences, acceptAfter = 80, orderedHistory = true)
     }
 
+
+    fun testRevisionExitMustFinishBeforeTheExistingSendEntranceCanBeClaimed() {
+        request = UserMessageEntrance("new-send").also { it.revisionReady = false }
+        turn = ChatTurnUi.User("new-send", "edited question", pending = true)
+        show()
+        try {
+            ui.mainClock.advanceTimeBy(800)
+            assertFalse(checkNotNull(request).claimed)
+            assertEquals(0f, progress(), .001f)
+            change { checkNotNull(request).revisionReady = true }
+            ui.mainClock.advanceTimeBy(90)
+            assertTrue(checkNotNull(request).claimed)
+            assertTrue(progress() in .01f.. .99f)
+            finish()
+            assertEquals(1f, progress(), .001f)
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
 }

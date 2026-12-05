@@ -75,4 +75,51 @@ class ResponsesDeltaBatchTest {
         }) }
         assertEquals(1, calls); assertEquals(0L, state.acknowledgedSequence)
     }
+
+    @Test fun completeThoughtDeltaIsCommittedBeforeNextPartialFrameBlocks() {
+        val first = created() + wire("response.reasoning_summary_text.delta", 1,
+            JSONObject().put("item_id", "reason").put("summary_index", 0).put("delta", "live thought"))
+        val partial = "data: {\"type\":\"response.reasoning_summary_text.delta\""
+        val state = ResponsesStream.State(bufferDeltas = true, nanoTime = { 0 })
+        val batches = mutableListOf<ModelEventBatch>()
+        val reader = object : java.io.BufferedReader(StringReader("")) {
+            var position = 0
+            override fun ready() = position < first.length || position in (first.length + 1) until (first.length + partial.length)
+            override fun read(): Int {
+                if (position == first.length) {
+                    assertEquals(listOf(0L, 1L), batches.map { it.checkpoint.sequence })
+                    assertEquals("live thought", (batches.last().events.single() as ModelEvent.ReasoningDelta).text)
+                }
+                return (first + partial).getOrNull(position++)?.code ?: -1
+            }
+        }
+        assertThrows(ModelRequestException::class.java) { state.read(reader, { false }, acknowledgedSink = {
+            batches.add(it); ModelDeliveryAck.ACCEPTED
+        }) }
+        assertEquals(1L, state.acknowledgedSequence)
+        assertEquals(2, batches.size)
+    }
+
+    @Test fun failureAtSparseReadBoundaryNeverRetriesAnUncertainDelivery() {
+        val first = created() + delta(1)
+        val reader = object : java.io.BufferedReader(StringReader(first)) {
+            var position = 0
+            override fun read() = super.read().also { position++ }
+            override fun ready() = position < first.length
+        }
+        val failure = IllegalStateException("delivery failed")
+        val state = ResponsesStream.State(bufferDeltas = true, nanoTime = { 0 })
+        var writes = 0
+        val actual = assertThrows(IllegalStateException::class.java) {
+            state.read(reader, { false }, acknowledgedSink = {
+                writes++
+                if (it.checkpoint.sequence == 1L) throw failure
+                ModelDeliveryAck.ACCEPTED
+            })
+        }
+        assertSame(failure, actual)
+        assertEquals(2, writes)
+        assertFalse(state.canResume)
+    }
+
 }

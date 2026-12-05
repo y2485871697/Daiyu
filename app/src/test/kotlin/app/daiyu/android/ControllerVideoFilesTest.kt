@@ -321,4 +321,36 @@ class ControllerVideoFilesTest {
         assertEquals(baseline.inputs.map { it.owner to it.references }, stored.inputs.map { it.owner to it.references })
     }
 
+    @Test fun revisionVideoCandidateIsExportedExactlyOnceOutsideItsRetainedPrefix() {
+        val request = request()
+        database.draft(request.text)
+        val (attempt, value) = prepared(request)
+        val snapshot = ControllerVideoHistory(database).capture(attempt.conversationId)
+        val adapter = ControllerVideoFiles(database, assets, images)
+        val baseline = adapter.preflight(snapshot, provider, value.user, value, workspace) { false }
+        assertEquals(VideoDraftOutcome.ACCEPTED, attempt.commit(database, snapshot, value, baseline,
+            "default", request.text, { false }).outcome)
+        database.save(value.assistant.copy(status = RunStatus.COMPLETED))
+        val physical = ControllerVideoHistory(database).capture(attempt.conversationId)
+        val candidate = value.user.copy(runId = RunId("replacement-run"),
+            blocks = listOf(MessageBlock.Text("edited", "edited video request")))
+        val context = listOf(candidate)
+        val retained = physical.retaining(retainedVideoModelRows(context.filterNot {
+            it.conversationId == candidate.conversationId && it.id == candidate.id
+        }))
+        assertTrue(retained.rows.isEmpty())
+        assertTrue(retained.inputs.isEmpty())
+        val plan = adapter.preflightRevision(retained, provider, candidate, physical.inputs, workspace) { false }
+        assertEquals(listOf(candidate), plan.history)
+        assertEquals(physical.inputs.single().owner, plan.inputs.single().owner)
+        assertEquals(physical.inputs.single().references, plan.inputs.single().references)
+        assertEquals(1, plan.files.size)
+        assertArrayEquals(bytes, File(plan.files.single().hostPath).readBytes())
+        assertEquals(2, physical.rows.size)
+        assertEquals(physical.rows, ControllerVideoHistory(database).capture(attempt.conversationId).rows)
+        assertThrows(IllegalArgumentException::class.java) {
+            adapter.preflightRevision(physical.retaining(context), provider, candidate, physical.inputs, workspace) { false }
+        }
+    }
+
 }

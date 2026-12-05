@@ -122,4 +122,26 @@ class ChatSubmissionPreviewTest {
         val committed = listOf(user, ChatTurnUi.Assistant("new-answer"))
         assertSame(committed, submissionTurns(committed, preview))
     }
+
+    @Test fun editedTextReplacesTheExactSuffixBeforeAnyDatabaseReceipt() {
+        val before = ChatTurnUi.User("before", "kept")
+        val target = ChatTurnUi.User("user", "original", listKey = "old:user")
+        val old = ChatTurnUi.Assistant("old-answer")
+        val after = ChatTurnUi.User("later", "discarded")
+        val preview = ChatSubmissionPreview("edit", "edited", target.listKey)
+        val result = submissionTurns(listOf(before, target, old, after), preview)
+        assertEquals(listOf(before, ChatTurnUi.User("edit", "edited", pending = true)), result)
+        assertEquals(listOf(before, target, old, after), submissionTurns(listOf(before, target, old, after), null))
+    }
+
+    @Test fun editReceiptDoesNotMistakeTheOldUserIdForTheNewRun() {
+        val old = ChatTurnUi.User("user", "original", listKey = "old:user")
+        val preview = ChatSubmissionPreview("edit", "edited", old.listKey, "new-answer", "user")
+        assertEquals(listOf(ChatTurnUi.User("edit", "edited", pending = true)), submissionTurns(listOf(old), preview))
+        val answer = ChatTurnUi.Assistant("new-answer")
+        assertEquals(listOf(ChatTurnUi.User("edit", "edited", pending = true), answer), submissionTurns(listOf(answer), preview))
+        val accepted = old.copy(text = "edited", listKey = "new:user")
+        assertEquals(listOf(accepted, answer), submissionTurns(listOf(accepted, answer), preview))
+    }
+
 }

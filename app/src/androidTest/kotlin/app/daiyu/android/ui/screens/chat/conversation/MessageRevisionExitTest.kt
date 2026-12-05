@@ -1,0 +1,137 @@
+package app.daiyu.android.ui.screens.chat.conversation
+
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.dp
+import app.daiyu.android.WiredActivityTestCase
+import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.ui.app.AgentAppTheme
+
+class MessageRevisionExitTest : WiredActivityTestCase(object : MotionDurationScale {
+    override val scaleFactor = 1f
+}) {
+    override val requiresWindowDraw = true
+
+    fun testOriginalSuffixFadesTogetherBeforeEditedUserUsesSendEntrance() {
+        val prefix = ChatTurnUi.User("prefix", "retained prefix")
+        val original = ChatTurnUi.User("target", "original", listKey = "old:target")
+        val answer = ChatTurnUi.User("answer", "old answer")
+        val later = ChatTurnUi.User("later", "later message")
+        val history = listOf(prefix, original, answer, later)
+        var preview by mutableStateOf<ChatSubmissionPreview?>(null)
+        var entrance by mutableStateOf<UserMessageEntrance?>(null)
+        var exit: MessageRevisionExit? = null
+        var motion: UserMessageEntranceMotion? = null
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                val revision = rememberMessageRevisionExit(history, preview, true)
+                val entering = rememberUserMessageEntrance(entrance, true)
+                SideEffect {
+                    exit = revision; motion = entering
+                    entrance?.revisionReady = revision == null
+                }
+                Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
+                Column(Modifier.width(300.dp).background(Color.White)) {
+                    val shown = revision?.original ?: submissionTurns(history, preview)
+                    shown.forEach { turn ->
+                        Column(Modifier.testTag("revision-row:${turn.id}").graphicsLayer {
+                            alpha = if (revision != null && turn.listKey in revision.suffix) revision.alpha.value else 1f
+                        }) {
+                            UserTurn(turn as ChatTurnUi.User, ChatScreenActions(),
+                                entrance = entering.takeUnless { revision != null })
+                        }
+                    }
+                }
+                }
+            }
+        } }
+        ui.waitForIdle()
+        ui.mainClock.autoAdvance = false
+        try {
+            fun ink(id: String): Float {
+                val pixels = captureScreenNode(ui.onNodeWithTag("revision-row:$id"), advanceAnimationClock = false).toPixelMap()
+                var total = 0f
+                for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
+                    val color = pixels[x, y]
+                    total += 3f - color.red - color.green - color.blue
+                }
+                return total
+            }
+            val before = history.associate { it.id to ink(it.id) }
+            mainThread {
+                preview = ChatSubmissionPreview("edited-preview", "edited", original.listKey)
+                entrance = UserMessageEntrance("edited-preview").also { it.revisionReady = false }
+            }
+            ui.mainClock.advanceTimeByFrame()
+            ui.mainClock.advanceTimeBy(80)
+            val alpha = checkNotNull(exit).alpha.value
+            assertTrue("exit must have intermediate opacity: $alpha", alpha in .1f.. .9f)
+            assertEquals(before.getValue(prefix.id), ink(prefix.id), 2f)
+            for (turn in listOf(original, answer, later)) {
+                val ratio = ink(turn.id) / before.getValue(turn.id)
+                assertEquals("suffix ${turn.id} must share exit opacity", alpha, ratio, .08f)
+            }
+            assertFalse(checkNotNull(entrance).claimed)
+            ui.onNodeWithTag("revision-row:edited-preview").assertDoesNotExist()
+            ui.mainClock.advanceTimeBy(160)
+            ui.onNodeWithTag("revision-row:target").assertDoesNotExist()
+            ui.onNodeWithTag("revision-row:answer").assertDoesNotExist()
+            ui.onNodeWithTag("revision-row:later").assertDoesNotExist()
+            ui.onNodeWithTag("revision-row:edited-preview").assertExists()
+            ui.mainClock.advanceTimeBy(90)
+            assertTrue(checkNotNull(entrance).claimed)
+            assertTrue(checkNotNull(motion).progress.value in .01f.. .99f)
+            ui.mainClock.advanceTimeBy(360)
+            assertEquals(1f, checkNotNull(motion).progress.value, .001f)
+            assertEquals(history, listOf(prefix, original, answer, later))
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    fun testFastReceiptRetainsOriginalSuffixUntilExitFinishes() {
+        val original = ChatTurnUi.User("user", "original", listKey = "old:user")
+        val answer = ChatTurnUi.Assistant("old-answer", finalText = "old answer")
+        val accepted = original.copy(text = "edited", listKey = "new:user")
+        var turns by mutableStateOf<List<ChatTurnUi>>(listOf(original, answer))
+        var preview by mutableStateOf<ChatSubmissionPreview?>(null)
+        var displayed = emptyList<ChatTurnUi>()
+        var exit: MessageRevisionExit? = null
+        mainThread { activity.setContent {
+            val revision = rememberMessageRevisionExit(turns, preview, true)
+            SideEffect { exit = revision; displayed = revision?.original ?: submissionTurns(turns, preview) }
+        } }
+        ui.waitForIdle()
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread {
+                turns = listOf(accepted, ChatTurnUi.Assistant("new-answer"))
+                preview = ChatSubmissionPreview("fast", "edited", original.listKey, "new-answer", "user")
+            }
+            ui.mainClock.advanceTimeByFrame()
+            assertEquals(listOf(original, answer), checkNotNull(exit).original)
+            assertEquals(listOf(original, answer), displayed)
+            mainThread { preview = null }
+            ui.mainClock.advanceTimeByFrame()
+            assertNotNull(exit)
+            ui.mainClock.advanceTimeBy(240)
+            assertEquals(turns, displayed)
+            assertNull(exit)
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+}

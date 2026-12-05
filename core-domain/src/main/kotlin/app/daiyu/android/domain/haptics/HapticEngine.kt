@@ -222,7 +222,7 @@ class HapticEngine(private val clock: HapticClock) {
     fun nextDueMillis(): Long? = nextTick
     fun pendingCount(): Int = pending.size
     private fun generation(host: Host) = play(host,
-        HapticRequest(HapticKind.TICK, settings.intensity, generation = true))
+        HapticRequest(HapticKind.TICK, settings.intensity, generation = true, background = !foreground))
     private fun play(host: Host, request: HapticRequest): HapticDelivery {
         val result = try { host.port.play(request) } catch (_: Exception) { HapticDelivery.FAILED }
         lastDelivery = result

@@ -46,7 +46,9 @@ class RegenerationTailSpaceTest {
 
     @Test fun readerGesturesAndExplicitNavigationReleaseOnlyTheHeldExtent() {
         assertEquals(206, reserve())
+        space.captureAnchor(user.listKey, -7)
         assertEquals(0, reserve(touch = 1))
+        assertNull(space.anchorKey)
         assertEquals(0, reserve(touch = 1))
         assertFalse(space.holding)
         val other = RegenerationTailSpace().apply { record(listOf(user, old)) }
@@ -63,4 +65,27 @@ class RegenerationTailSpaceTest {
         assertEquals(0, RegenerationTailSpace().apply { record(listOf(user, old)) }
             .clearance(listOf(user, old), preview.copy(replaceFromKey = "wrong-owner"), heights, 26, 0, 400, 0, 1))
     }
+
+    @Test fun placeholderRetainsRemovedLazyKeyAndOriginalReadingAnchorAcrossRekey() {
+        space.captureAnchor(user.listKey, -17)
+        assertEquals(206, reserve())
+        assertEquals(old.listKey, space.placeholderKey)
+        assertEquals(user.listKey, space.anchorKey)
+        assertEquals(user.id, space.anchorMessageId)
+        assertEquals(-17, space.anchorOffset)
+        assertEquals(206, reserve(listOf(user.copy(listKey = "new:user"))))
+        assertEquals(user.id, space.anchorMessageId)
+        assertEquals(0, reserve(listOf(user, old), null))
+        assertNull(space.placeholderKey)
+    }
+
+    @Test fun editingFirstUserKeepsTheWholeSuffixWithoutAPrecedingMessage() {
+        val edit = ChatSubmissionPreview("edit", "edited", user.listKey)
+        val pending = ChatTurnUi.User("edit", "edited", pending = true)
+        assertEquals(256, space.clearance(listOf(pending), edit, heights, 26, 0, 400, 0, 1))
+        assertTrue(space.holding)
+        assertEquals(user.listKey, space.placeholderKey)
+        assertEquals(0, space.clearance(listOf(user, old), null, heights, 26, 0, 400, 0, 1))
+    }
+
 }

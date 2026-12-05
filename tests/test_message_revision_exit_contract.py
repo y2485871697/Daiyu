@@ -33,7 +33,10 @@ class MessageRevisionExitContract(unittest.TestCase):
         rows = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertNotIn('replacementGesture', rows)
         self.assertIn('item(key = key, contentType = "revision-tail-space")', rows)
-        self.assertIn('derivedStateOf { listState.layoutInfo.viewportSize.height }', rows)
+        viewport = rows.split('val replacementViewportHeight by', 1)[1].split('val replacementAnchor =', 1)[0]
+        self.assertIn('remember(listState, submissionPreview?.replaceFromKey)', viewport)
+        self.assertIn('derivedStateOf {', viewport)
+        self.assertIn('if (submissionPreview?.replaceFromKey == null) 0 else listState.layoutInfo.viewportSize.height', viewport)
         self.assertIn('replacementViewportHeight, touchEpoch, scrollRequest?.serial)', rows)
         self.assertNotIn('listState.layoutInfo.viewportSize.height, touchEpoch', rows)
         self.assertIn('replacementSpace.anchorMessageId', rows)

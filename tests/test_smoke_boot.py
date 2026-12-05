@@ -1079,6 +1079,10 @@ exit 0
         commands = ["test \"$package\" = 'package:/system/priv-app/NexusLauncherPrebuilt/NexusLauncherPrebuilt.apk=com.google.android.apps.nexuslauncher'",
                     'am start -W -a android.settings.SETTINGS', "grep -Fx 'Status: ok'",
                     "grep -E '^Activity: com\\.android\\.settings/'",
+                    'settings --user 0 get secure enabled_notification_listeners',
+                    'settings --user 0 put secure enabled_notification_listeners "$retained"',
+                    'dumpsys notification --package com.google.android.apps.nexuslauncher',
+                    'test "$listener_clear" = true',
                     'am force-stop --user 0 com.google.android.apps.nexuslauncher',
                     'dumpsys package com.google.android.apps.nexuslauncher', "User 0:.*stopped=true"]
         self.assertEqual([script.index(c) for c in commands], sorted(script.index(c) for c in commands))
@@ -1094,6 +1098,98 @@ exit 0
                 self.assertNotIn('shell wm size 320x640', failed_calls)
                 self.assertNotIn('reboot', failed_calls)
                 self.assertFalse(any(c.startswith('install ') for c in failed_calls))
+
+    def launcher_fixture(self, case):
+        script = (ROOT / 'scripts/smoke_boot.sh').read_text().split("<<'HOMEPREP'\n", 1)[1].split('\nHOMEPREP', 1)[0]
+        work = self.root / case
+        work.mkdir()
+        self.executable('cmd', r'''#!/bin/sh
+printf '%s\n' 'package:/system/priv-app/NexusLauncherPrebuilt/NexusLauncherPrebuilt.apk=com.google.android.apps.nexuslauncher'
+''')
+        self.executable('am', r'''#!/bin/sh
+printf 'am %s\n' "$*" >> calls.txt
+case "$1" in
+ start) printf 'Status: ok\nActivity: com.android.settings/.Settings\n' ;;
+ force-stop) [ "$CASE" != stop-failure ] || exit 7; touch stopped ;;
+esac
+''')
+        self.executable('settings', r'''#!/bin/sh
+printf 'settings %s\n' "$*" >> calls.txt
+case "$3" in
+ get)
+  [ "$CASE" != read-failure ] || exit 7
+  if [ -f retained ]; then
+   if [ "$CASE" = wrong-readback ]; then printf 'wrong/.Listener\n'; else cat retained; fi
+  elif [ "$CASE" = absent ]; then printf 'null\n'
+  elif [ "$CASE" = unrelated-only ]; then printf 'first/.Listener:last/.Listener\n'
+  elif [ "$CASE" = unknown-launcher ]; then printf 'com.google.android.apps.nexuslauncher/.OtherListener\n'
+  elif [ "$CASE" = sole ]; then printf 'com.google.android.apps.nexuslauncher/com.android.launcher3.notification.NotificationListener\n'
+  else printf 'first/.Listener:com.google.android.apps.nexuslauncher/com.android.launcher3.notification.NotificationListener:last/.Listener\n'; fi ;;
+ put) [ "$CASE" != write-failure ] || exit 7; printf '%s\n' "$6" > retained ;;
+esac
+''')
+        self.executable('dumpsys', r'''#!/bin/sh
+printf 'dumpsys %s\n' "$*" >> calls.txt
+case "$1" in
+ notification)
+  [ "$CASE" != service-failure ] || exit 7
+  if [ "$CASE" = malformed-service ]; then printf 'service unavailable\n'; exit 0; fi
+  count=0; [ ! -f polls ] || count=$(cat polls)
+  count=$((count + 1)); printf '%s' "$count" > polls
+  printf '  Notification listeners:\n    All notification listeners (2) enabled for current profiles:\n'
+  if [ "$CASE" = live-binding ] || { [ "$CASE" != absent ] && [ "$CASE" != unrelated-only ] && [ "$count" -eq 1 ]; }; then
+   printf '      ComponentInfo{com.google.android.apps.nexuslauncher/com.android.launcher3.notification.NotificationListener}\n'
+  fi
+  printf '    Live notification listeners (1):\n    Snoozed notification listeners (0):\n' ;;
+ package)
+  [ -f stopped ] || exit 9
+  if [ "$CASE" = not-stopped ]; then printf '    User 0: installed=true stopped=false\n'
+  else printf '    User 0: installed=true stopped=true\n'; fi ;;
+esac
+''')
+        self.executable('sleep', '#!/bin/sh\nexit 0\n')
+        result = subprocess.run(['sh', '-c', script], cwd=work,
+                                env=dict(self.env, CASE=case), capture_output=True, timeout=5)
+        return result, work
+
+    def test_launcher_notification_rebind_is_drained_before_one_stop_without_changing_other_listeners(self):
+        result, work = self.launcher_fixture('present')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((work / 'retained').read_text(), 'first/.Listener:last/.Listener\n')
+        calls = (work / 'calls.txt').read_text().splitlines()
+        self.assertEqual(calls.count('dumpsys notification --package com.google.android.apps.nexuslauncher'), 2)
+        stop = 'am force-stop --user 0 com.google.android.apps.nexuslauncher'
+        self.assertEqual(calls.count(stop), 1)
+        self.assertLess(max(i for i, call in enumerate(calls) if call.startswith('dumpsys notification')), calls.index(stop))
+        self.assertLess(calls.index(stop), calls.index('dumpsys package com.google.android.apps.nexuslauncher'))
+        result, work = self.launcher_fixture('sole')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((work / 'retained').read_text(), '\n')
+        self.assertTrue((work / 'stopped').exists())
+
+    def test_launcher_notification_absence_preserves_setting_without_a_write(self):
+        for case in ('absent', 'unrelated-only'):
+            with self.subTest(case=case):
+                result, work = self.launcher_fixture(case)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((work / 'retained').exists())
+                self.assertEqual((work / 'polls').read_text(), '1')
+                self.assertTrue((work / 'stopped').exists())
+
+    def test_launcher_notification_failures_never_bypass_binding_or_stopped_validation(self):
+        for case in ('unknown-launcher', 'read-failure', 'write-failure', 'wrong-readback', 'service-failure',
+                     'malformed-service', 'live-binding', 'stop-failure', 'not-stopped'):
+            with self.subTest(case=case):
+                result, work = self.launcher_fixture(case)
+                self.assertNotEqual(result.returncode, 0)
+                calls = (work / 'calls.txt').read_text()
+                if case not in ('stop-failure', 'not-stopped'):
+                    self.assertNotIn('am force-stop', calls)
+                if case == 'live-binding':
+                    self.assertEqual((work / 'polls').read_text(), '10')
+                self.assertNotIn('reboot', calls)
+                self.assertNotIn('wm size', calls)
+                self.assertNotIn('disable', calls)
 
     def test_api26_reboots_once_after_override_without_losing_first_boot_crashes(self):
         for api in (26, 37):

@@ -755,10 +755,50 @@ park=$(am start -W -a android.settings.SETTINGS | tr -d '\r')
 printf '%s\n' "$park"
 printf '%s\n' "$park" | grep -Fx 'Status: ok'
 printf '%s\n' "$park" | grep -E '^Activity: com\.android\.settings/'
+# The preloaded notification listener otherwise rebinds immediately after force-stop.
+# Isolate only that launcher listener in this disposable emulator, not the package.
+listeners=$(settings --user 0 get secure enabled_notification_listeners)
+listeners=$(printf '%s' "$listeners" | tr -d '\r')
+printf 'notification_listeners_before=%s\n' "$listeners"
+retained=""
+removed=0
+if test "$listeners" != null && test -n "$listeners"; then
+  remaining=$listeners
+  while test -n "$remaining"; do
+    component=${remaining%%:*}
+    if test "$remaining" = "$component"; then remaining=""; else remaining=${remaining#*:}; fi
+    case "$component" in
+      com.google.android.apps.nexuslauncher/com.android.launcher3.notification.NotificationListener)
+        removed=$((removed + 1)) ;;
+      com.google.android.apps.nexuslauncher/*) exit 1 ;;
+      *) if test -n "$retained"; then retained=$retained:$component; else retained=$component; fi ;;
+    esac
+  done
+fi
+if test "$removed" -gt 0; then
+  settings --user 0 put secure enabled_notification_listeners "$retained"
+  actual=$(settings --user 0 get secure enabled_notification_listeners)
+  actual=$(printf '%s' "$actual" | tr -d '\r')
+  test "$actual" = "$retained"
+fi
+listener_clear=false
+for poll in 1 2 3 4 5 6 7 8 9 10; do
+  notification=$(dumpsys notification --package com.google.android.apps.nexuslauncher)
+  printf '%s\n' "$notification"
+  printf '%s\n' "$notification" | grep -Fx '  Notification listeners:'
+  printf '%s\n' "$notification" | grep -Eq '^    All notification listeners \([0-9]+\) enabled for current profiles:$'
+  printf '%s\n' "$notification" | grep -Eq '^    Live notification listeners \([0-9]+\):$'
+  if ! printf '%s\n' "$notification" | grep -Fq 'ComponentInfo{com.google.android.apps.nexuslauncher/'; then
+    listener_clear=true
+    break
+  fi
+  if test "$poll" -lt 10; then sleep 1; fi
+done
+test "$listener_clear" = true
 am force-stop --user 0 com.google.android.apps.nexuslauncher
 stopped=$(dumpsys package com.google.android.apps.nexuslauncher)
 printf '%s\n' "$stopped"
-printf '%s\n' "$stopped" | grep -E '^[[:space:]]*User 0:.*stopped=true'
+printf '%s\n' "$stopped" | grep -E '^[[:space:]]*User 0:.*stopped=true([[:space:]]|$)'
 HOMEPREP
 fi
 adb_stage display-size 15 shell wm size 320x640

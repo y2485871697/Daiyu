@@ -15,6 +15,7 @@ internal class MessageEditImageDraft(conversation: String, originalCount: Int,
     val owner = ImageAttachmentOwner(conversation, "message-edit-${UUID.randomUUID()}")
     val attachments = ImageAttachmentsState(ImageAttachmentDraft(owner, 0))
     private var live = true
+    private val originals = MessageMediaOriginals()
     private var retainedImageCount = originalCount.also { require(it in 0..8) }
     // The host supplies only a count, never message-owned assets. Removing an original
     // releases capacity immediately; picker returns are checked against the current count.
@@ -75,6 +76,14 @@ internal class MessageEditImageDraft(conversation: String, originalCount: Int,
     val actions get() = ImageAttachmentsActions(onSelect = {},
         onPreview = { if (live) attachments.openPreview(it) },
         onDismissPreview = { attachments.closePreview(it) },
+        openOriginal = { image ->
+            if (!live || image.owner != owner || image !in ready) null
+            else {
+                val stream = withContext(Dispatchers.IO) { source.store.read(owner, image).inputStream() }
+                app.daiyu.android.ui.media.ChatMediaPreviewOriginal(originals.retain(stream), image.mime,
+                    messageMediaDisplayName("image", image.mime))
+            }
+        },
         onRemove = { key -> if (live) {
             val removed = attachments.remove(key)
             if (removed is ImageAttachmentItem.Ready) scope.launch(Dispatchers.IO) {
@@ -85,6 +94,7 @@ internal class MessageEditImageDraft(conversation: String, originalCount: Int,
     fun close() {
         if (!live) return
         live = false
+        originals.close()
         signals.forEach { it.cancel() }
         scope.launch(NonCancellable + Dispatchers.IO) { source.store.clear(owner) }
     }

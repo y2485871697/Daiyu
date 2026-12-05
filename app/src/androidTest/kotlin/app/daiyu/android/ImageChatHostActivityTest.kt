@@ -193,6 +193,48 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         assertTrue(controller.database.conversations().isEmpty())
     }
 
+    fun testDraftPreviewOriginalsAreExactOwnerScopedAndRevokedWithoutSending() {
+        pick(2); waitImages(2)
+        val before = host().session.attachments.state.value.ready.toList()
+        val expected = File(directory, "source.png").readBytes()
+        val pickerOpens = documents.opens.get()
+        lateinit var actions: app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentsActions
+        mainThread { actions = host().actions {} }
+        val image = before.first().attachment
+        val original = kotlinx.coroutines.runBlocking { checkNotNull(actions.openOriginal(image)) }
+        original.use {
+            assertEquals("image/png", it.mimeType)
+            assertTrue(expected.contentEquals(it.stream.readBytes()))
+        }
+        assertNull(kotlinx.coroutines.runBlocking {
+            actions.openOriginal(image.copy(owner = ImageAttachmentOwner("different-conversation", "different-draft")))
+        })
+        val opened = kotlinx.coroutines.runBlocking { checkNotNull(actions.openOriginal(image)) }
+        val thumbnails = host().draftLoader
+        mainThread { host().setVisible(false, null, keepThumbnails = true) }
+        assertSame(thumbnails, host().draftLoader)
+        try {
+            opened.stream.read()
+            fail("Leaving preview input ownership must revoke an already opened original")
+        } catch (_: java.io.IOException) { } finally { opened.close() }
+        assertNull(kotlinx.coroutines.runBlocking { actions.openOriginal(image) })
+        mainThread {
+            host().setVisible(true, null)
+            actions = host().actions {}
+        }
+        kotlinx.coroutines.runBlocking { checkNotNull(actions.openOriginal(image)) }.use {
+            assertTrue(expected.contentEquals(it.stream.readBytes()))
+        }
+        mainThread { actions.onRemove(before.first().key) }
+        assertNull(kotlinx.coroutines.runBlocking { actions.openOriginal(image) })
+        assertEquals(before.drop(1), host().session.attachments.state.value.ready)
+        assertEquals(before.drop(1).map { it.attachment }, ImageHostDraftStore(controller.preferences).read()
+            .single { it.owner == host().session.owner }.images)
+        assertEquals(pickerOpens, documents.opens.get())
+        assertEquals(0, calls.get())
+        assertTrue(controller.database.conversations().isEmpty())
+    }
+
     fun testPureImageMainSendUsesRealImageDraftAndAcceptsExactlyOnce() {
         assertDraft("")
         pick(1); waitImages(1); setImageCapability()

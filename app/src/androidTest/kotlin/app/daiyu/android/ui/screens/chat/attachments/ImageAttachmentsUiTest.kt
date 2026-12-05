@@ -28,6 +28,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.WiredActivityTestCase
 import app.daiyu.android.data.model.AppearanceSettings
@@ -122,8 +127,9 @@ class ImageAttachmentsUiTest : WiredActivityTestCase() {
         node("chat-send").assertIsEnabled()
         node("image_attachments_thumbnail:${key.id}").performClick()
         awaitVisualIdle()
-        node("image_attachments_preview").assertIsDisplayed()
-        node("image_attachments_close_preview").performClick()
+        node("chat-media-preview-viewport").assertIsDisplayed()
+        node("image_attachments_preview").assertDoesNotExist()
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         awaitVisualIdle()
         node("image_attachments_remove:${key.id}").performClick()
         awaitVisualIdle()
@@ -135,6 +141,107 @@ class ImageAttachmentsUiTest : WiredActivityTestCase() {
                 kotlin.math.abs(restored.bottom - empty.bottom) <= 1f
         }
         node("chat-send").assertIsNotEnabled()
+    }
+
+    private fun colorPixels(tag: String, color: androidx.compose.ui.graphics.Color): Int {
+        val capture = captureScreenNode(node(tag))
+        return try {
+            val pixels = capture.toPixelMap()
+            var count = 0
+            for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
+                val pixel = pixels[x, y]
+                if (kotlin.math.abs(pixel.red - color.red) < .04f &&
+                    kotlin.math.abs(pixel.green - color.green) < .04f &&
+                    kotlin.math.abs(pixel.blue - color.blue) < .04f) count++
+            }
+            count
+        } finally { capture.asAndroidBitmap().recycle() }
+    }
+
+    fun testCompactStripScrollsRealPixelsAndCaptionClicksNeverRemoveAttachments() {
+        val holder = ImageAttachmentsState(draft, listOf(image("one"), image("two"), image("three")))
+        val original = holder.state.value.ready.toList()
+        val cyan = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+            .apply { eraseColor(android.graphics.Color.CYAN) }.asImageBitmap()
+        val magenta = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+            .apply { eraseColor(android.graphics.Color.MAGENTA) }.asImageBitmap()
+        showComposer(holder) { attachment, _ -> if (attachment.id == "three") magenta else cyan }
+        ui.waitUntil(5_000) { colorPixels("image_attachments_strip", androidx.compose.ui.graphics.Color.Cyan) > 0 }
+        assertEquals(0, colorPixels("image_attachments_strip", androidx.compose.ui.graphics.Color.Magenta))
+        awaitNodeTouchReady(node("image_attachments_strip"))
+        node("image_attachments_strip").performTouchInput { swipeLeft() }
+        awaitVisualIdle()
+        node("image_attachments_item:${original.last().key.id}").assertIsDisplayed()
+        assertTrue("scroll must move the actual thumbnail pixels", colorPixels("image_attachments_strip", androidx.compose.ui.graphics.Color.Magenta) > 0)
+        assertNull("a swipe cannot open a preview", holder.state.value.preview)
+        assertEquals(original, holder.state.value.ready)
+        node("image_attachments_strip").performTouchInput { swipeRight() }
+        awaitVisualIdle()
+        assertEquals(0, colorPixels("image_attachments_strip", androidx.compose.ui.graphics.Color.Magenta))
+        val first = original.first().key
+        awaitNodeTouchReady(node("image_attachments_item:${first.id}"))
+        node("image_attachments_item:${first.id}").performTouchInput { click(Offset(width * .55f, height / 2f)) }
+        awaitVisualIdle()
+        node("chat-media-preview-viewport").assertIsDisplayed()
+        node("image_attachments_preview").assertDoesNotExist()
+        assertEquals(first, holder.state.value.preview)
+        assertEquals(original, holder.state.value.ready)
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        awaitVisualIdle()
+        node("image_attachments_remove:${first.id}").performTouchInput { click() }
+        awaitVisualIdle()
+        assertNull("remove cannot also open the parent preview", holder.state.value.preview)
+        assertEquals(original.drop(1), holder.state.value.ready)
+        assertEquals(0, fixture.opens.get())
+    }
+
+    fun testCompactPreviewPagesBothWaysAndRetriesWithoutChangingTheDraft() {
+        val holder = ImageAttachmentsState(draft, listOf(image("one"), image("two")))
+        val original = holder.state.value.ready.toList()
+        val allowDecode = AtomicBoolean(false)
+        val fullEdge = AtomicInteger()
+        val magenta = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+            .apply { eraseColor(android.graphics.Color.MAGENTA) }.asImageBitmap()
+        val cyan = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+            .apply { eraseColor(android.graphics.Color.CYAN) }.asImageBitmap()
+        showComposer(holder) { attachment, edge ->
+            if (edge > 256) {
+                fullEdge.set(edge)
+                if (attachment.id == "one" && !allowDecode.get()) error("fixture full-preview decode failure")
+            }
+            if (attachment.id == "one") magenta else cyan
+        }
+        val first = original.first().key
+        val second = original.last().key
+        node("image_attachments_thumbnail:${first.id}").performClick()
+        awaitVisualIdle()
+        node("chat-media-preview-viewport").assertIsDisplayed()
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasTestTag("chat-media-preview-retry:${first.id}")).fetchSemanticsNodes().isNotEmpty()
+        }
+        allowDecode.set(true)
+        node("chat-media-preview-retry:${first.id}").performClick()
+        awaitVisualIdle()
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasTestTag("chat-media-preview-retry:${first.id}")).fetchSemanticsNodes().isEmpty()
+        }
+        assertEquals(2048, fullEdge.get())
+        ui.waitUntil(5_000) { colorPixels("chat-media-preview-viewport", androidx.compose.ui.graphics.Color.Magenta) > 0 }
+        awaitNodeTouchReady(node("chat-media-preview-viewport"))
+        node("chat-media-preview-viewport").performTouchInput { swipeLeft() }
+        awaitVisualIdle()
+        node("chat-media-page:${second.id}").assertIsDisplayed()
+        ui.waitUntil(5_000) { colorPixels("chat-media-preview-viewport", androidx.compose.ui.graphics.Color.Cyan) > 0 }
+        node("chat-media-preview-viewport").performTouchInput { swipeRight() }
+        awaitVisualIdle()
+        node("chat-media-page:${first.id}").assertIsDisplayed()
+        ui.waitUntil(5_000) { colorPixels("chat-media-preview-viewport", androidx.compose.ui.graphics.Color.Magenta) > 0 }
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        awaitVisualIdle()
+        node("chat-media-preview-viewport").assertDoesNotExist()
+        assertNull(holder.state.value.preview)
+        assertEquals(original, holder.state.value.ready)
+        assertEquals(0, fixture.opens.get())
     }
 
     fun testRemovingOneCompactImageKeepsOtherAssetsAndTheirRasterPixels() {

@@ -186,6 +186,37 @@ class EditingAttachmentSelectionTest : InstrumentationTestCase() {
         }
     }
 
+    fun testEditDraftPreviewReadsOnlyItsOwnOriginalAndCloseRevokesTheStream() {
+        val f = fresh(); val before = f.history()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val draft = MessageEditImageDraft(f.conversation.id.value, 3,
+            app.daiyu.android.media.AndroidImageAttachments(f.app.contentResolver, f.drafts), scope, {}, {})
+        try {
+            val image = f.drafts.import(draft.owner, f.bytes.inputStream())
+            main {
+                val keys = draft.attachments.beginImport(checkNotNull(draft.select()), 1)
+                assertTrue(draft.attachments.importSucceeded(keys.single(), image))
+            }
+            val actions = draft.actions
+            assertNull(runBlocking { actions.openOriginal(image.copy(owner = image.owner.copy(draftId = "foreign"))) })
+            runBlocking { checkNotNull(actions.openOriginal(image)) }.use {
+                assertTrue(f.bytes.contentEquals(it.stream.readBytes()))
+            }
+            val opened = runBlocking { checkNotNull(actions.openOriginal(image)) }
+            main { draft.close() }
+            try {
+                opened.stream.read()
+                fail("Closing the edit visit must revoke its preview original")
+            } catch (_: java.io.IOException) { } finally { opened.close() }
+            assertNull(runBlocking { actions.openOriginal(image) })
+            assertUntouched(f, before)
+        } finally {
+            main { draft.close() }
+            runBlocking { scope.coroutineContext[Job]?.children?.toList()?.forEach { it.join() } }
+            scope.cancel()
+        }
+    }
+
     private fun main(work: () -> Unit) {
         val error = AtomicReference<Throwable?>()
         instrumentation.runOnMainSync { try { work() } catch (t: Throwable) { error.set(t) } }

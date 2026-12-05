@@ -104,8 +104,8 @@ internal fun ComposerAttachmentExit(content: @Composable () -> Unit) {
                     this@drawWithContent.drawContent()
                 }
                 rasterProbe?.invoke(checkNotNull(frame.bitmap), revision, frame.targetHeight)
-                // Live and retiring attachments consume the same completed pixels.
-                drawImage(checkNotNull(frame.bitmap))
+                // Only exit frames use the raster; live scrolling keeps its native layers.
+                drawContent()
             }
         },
     ) {

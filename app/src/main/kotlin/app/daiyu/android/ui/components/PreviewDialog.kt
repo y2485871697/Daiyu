@@ -37,7 +37,10 @@ internal fun PreviewDialog(onDismiss: () -> Unit, scrimColor: Color? = null, scr
             window?.setDimAmount(0f)
             if (bottomSheet) window?.setWindowAnimations(0) else window?.usePlatformDialogFade()
             // Measure the sheet against the full window, including the API26 IME handoff.
-            if (bottomSheet) window?.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+            if (bottomSheet) {
+                window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+                window?.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+            }
             onDispose { }
         }
         DialogMotionProvider(motion, onDismiss, onOutsideDismiss = onOutsideDismiss) {

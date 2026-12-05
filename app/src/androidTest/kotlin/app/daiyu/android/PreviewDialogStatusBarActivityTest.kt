@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.test.SemanticsMatcher
@@ -34,6 +35,7 @@ import app.daiyu.android.ui.haptics.material.TextButton
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 class PreviewDialogStatusBarActivityTest : WiredActivityTestCase() {
+    override val requiresWindowDraw get() = name == "testBottomSheetStatusBarUsesTheSameTranslucentScrimAsThePage"
     private val appearance = mutableStateOf(AppearanceSettings())
     private val outerOpen = mutableStateOf(false)
     private val innerOpen = mutableStateOf(false)
@@ -141,6 +143,8 @@ class PreviewDialogStatusBarActivityTest : WiredActivityTestCase() {
         mainThread {
             val window = (root.view.parent as DialogWindowProvider).window
             assertNotSame(activity.window, window)
+            assertTrue("Full-screen dialogs must draw transparent system-bar backgrounds",
+                window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS != 0)
         }
         assertHostBars()
     }
@@ -208,6 +212,40 @@ class PreviewDialogStatusBarActivityTest : WiredActivityTestCase() {
                 assertDialogWindowAndHostBars("modal-outer")
                 closeOuter()
             }
+        }
+    }
+
+    fun testBottomSheetStatusBarUsesTheSameTranslucentScrimAsThePage() {
+        for (dark in listOf(false, true)) {
+            val background = if (dark) Color(0xFF405060) else Color.White
+            show(dark, bottomSheet = true, backgroundOverride = background, scrim = Color.Black.copy(alpha = .25f))
+            assertDialogWindowAndHostBars("modal-outer")
+            awaitDialogEnter(node("modal-outer"))
+            val root = node("modal-outer").fetchSemanticsNode().root
+            val viewport = ui.onNode(hasTestTag("preview-dialog-viewport") and
+                SemanticsMatcher("focused sheet viewport") { it.root === root }, useUnmergedTree = true)
+            var statusHeight = 0
+            mainThread {
+                val view = (root as ViewRootForTest).view
+                statusHeight = checkNotNull(androidx.core.view.ViewCompat.getRootWindowInsets(view))
+                    .getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars()).top
+            }
+            assertTrue("Visible system bar must have a real inset", statusHeight > 0)
+            val capture = captureScreenNode(viewport)
+            try {
+                val pixels = capture.toPixelMap()
+                val x = pixels.width / 2
+                val statusY = statusHeight / 2
+                val pageY = statusHeight + 8
+                assertTrue(pageY < pixels.height)
+                for (y in listOf(statusY, pageY)) for (dx in -1..1) {
+                    val pixel = pixels[x + dx, y]
+                    assertEquals(background.red * .75f, pixel.red, .035f)
+                    assertEquals(background.green * .75f, pixel.green, .035f)
+                    assertEquals(background.blue * .75f, pixel.blue, .035f)
+                }
+            } finally { capture.asAndroidBitmap().recycle() }
+            closeOuter()
         }
     }
 

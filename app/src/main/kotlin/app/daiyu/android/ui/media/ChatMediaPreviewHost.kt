@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -29,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -212,9 +214,11 @@ private fun ChatMediaPreviewPage(
     val updateTransforming by rememberUpdatedState(onTransforming)
     var bitmap by remember(item) { mutableStateOf(item.cachedImage()) }
     var failed by remember(item) { mutableStateOf(false) }
+    var attempt by remember(item) { mutableIntStateOf(0) }
     val video = chatMediaPreviewIsVideo(item.mimeType)
-    LaunchedEffect(item) {
+    LaunchedEffect(item, attempt) {
         if (!video) {
+            failed = false
             bitmap = try {
                 withContext(Dispatchers.IO) { item.loadImage(CHAT_MEDIA_PREVIEW_DISPLAY_EDGE) }
             } catch (cancelled: CancellationException) {
@@ -225,7 +229,7 @@ private fun ChatMediaPreviewPage(
             failed = bitmap == null
         }
     }
-    Box(Modifier.fillMaxSize().clipToBounds()) {
+    Box(Modifier.fillMaxSize().clipToBounds().testTag("chat-media-page:${item.key}")) {
         val image = bitmap
         when {
             video -> ChatMediaPreviewVideo(item, active, Modifier.fillMaxSize(), landscape, onToggleOrientation)
@@ -249,12 +253,11 @@ private fun ChatMediaPreviewPage(
                         translationY = transform.offset.y,
                     ),
             )
-            failed -> Text(
-                text = "图片加载失败",
-                color = Color.White,
-                style = MiuixTheme.textStyles.body1,
-                modifier = Modifier.align(Alignment.Center),
-            )
+            failed -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("图片加载失败", color = Color.White, style = MiuixTheme.textStyles.body1)
+                app.daiyu.android.ui.haptics.miuix.TextButton(text = "重试预览", onClick = { attempt++ },
+                    modifier = Modifier.testTag("chat-media-preview-retry:${item.key}"))
+            }
             else -> CircularProgressIndicator(
                 modifier = Modifier.align(Alignment.Center), size = 28.dp, strokeWidth = 2.5.dp,
             )

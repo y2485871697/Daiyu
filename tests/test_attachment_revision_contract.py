@@ -58,3 +58,32 @@ class AttachmentRevisionContract(unittest.TestCase):
             self.assertIn('fun ' + name, (ANDROID / 'ControllerMessageActionsTest.kt').read_text())
         self.assertIn('testResubmissionRequiresFreshDecisionAndRejectsCancelAndStaleApproval',
                       (ANDROID / 'ControllerVideoSessionTest.kt').read_text())
+
+    def test_revision_assertions_compare_durable_identity_and_video_values(self):
+        source = (ANDROID / 'ControllerMessageActionsTest.kt').read_text()
+        tail = source.split('fun testRegenerationBeforeAttachmentTailDoesNotReadOrResendRemovedAssets()', 1)[1].split('fun testRegenerationAndEditOfOriginalVideo', 1)[0]
+        for token in ('acceptedUser.runId != first.first().runId',
+                      'assertEquals(after.rows.last().runId, acceptedUser.runId)',
+                      'first.first().copy(runId = acceptedUser.runId)',
+                      'assertEquals(listOf(acceptedUser), seen.get())',
+                      'assertTrue(after.inputs.isEmpty())'):
+            self.assertIn(token, tail)
+        branch = source.split('fun testRealVideoBranchRestoresIndependentOriginalAndWitnessWithoutSending()', 1)[1]
+        for token in ('assertEquals(1, editRevision.videos.size)',
+                      'assertEquals(reference.owner, editRevision.videos.single().owner)',
+                      'assertEquals(listOf(reference), editRevision.videos.single().references)'):
+            self.assertIn(token, branch)
+        self.assertNotIn('assertEquals(listOf(MessageVideoInput(reference.owner', branch)
+
+    def test_revision_failure_diagnostics_are_bounded_without_payloads_or_retries(self):
+        source = (SRC / 'ChatController.kt').read_text()
+        diagnostic = source.split('private fun logRevisionPreparationFailure(', 1)[1].split('internal data class RegenerationPreview', 1)[0]
+        for token in ('failure.javaClass.name', 'failure.stackTrace.take(12)',
+                      'it.className', 'it.methodName', 'it.lineNumber'):
+            self.assertIn(token, diagnostic)
+        for token in ('failure.message', 'failure.toString()', 'printStackTrace', 'Thread.sleep', 'sendPrepared('):
+            self.assertNotIn(token, diagnostic)
+        for stage in ('context', 'native_video', 'video_original', 'video_files', 'model', 'acceptance', 'send'):
+            self.assertIn('logRevisionPreparationFailure("' + stage + '", failure)', source)
+        self.assertIn('edit=$edit problem=${f.controller.problem} opens=${f.opens.get()}',
+                      (ANDROID / 'ControllerMessageActionsTest.kt').read_text())

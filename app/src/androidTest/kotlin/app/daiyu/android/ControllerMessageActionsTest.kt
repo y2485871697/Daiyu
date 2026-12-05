@@ -292,9 +292,13 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(RegenerationSendOutcome.ACCEPTED, result.outcome)
         awaitRunFinished(f)
         assertEquals(1, f.opens.get())
-        assertEquals(listOf(first.first()), seen.get())
         val after = ControllerVideoHistory(f.db).capture(owner.id)
         assertEquals(2, after.rows.size); assertTrue(after.inputs.isEmpty())
+        val acceptedUser = after.rows.first()
+        assertTrue(acceptedUser.runId != first.first().runId)
+        assertEquals(after.rows.last().runId, acceptedUser.runId)
+        assertEquals(first.first().copy(runId = acceptedUser.runId), acceptedUser)
+        assertEquals(listOf(acceptedUser), seen.get())
         assertEquals("separate draft", f.db.conversations().single().draft)
     }
 
@@ -323,7 +327,8 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
             val expectedText = if (edit) text.replace("original", "edited") else text
             val result = action(f, if (edit) MessageAction.SAVE_EDIT else MessageAction.REGENERATE,
                 target, expectedText.takeIf { edit }) as MessageActionResult.Regenerated
-            assertEquals(RegenerationSendOutcome.ACCEPTED, result.outcome)
+            assertEquals("edit=$edit problem=${f.controller.problem} opens=${f.opens.get()}",
+                RegenerationSendOutcome.ACCEPTED, result.outcome)
             awaitRunFinished(f)
             val request = seen.last()
             assertEquals(1, request.size)
@@ -969,7 +974,9 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals("original video", edit.text)
         assertEquals(listOf(reference), edit.videos)
         val editRevision = service.prepareRegeneration(target, "edited video text")
-        assertEquals(listOf(MessageVideoInput(reference.owner, listOf(reference))), editRevision.videos)
+        assertEquals(1, editRevision.videos.size)
+        assertEquals(reference.owner, editRevision.videos.single().owner)
+        assertEquals(listOf(reference), editRevision.videos.single().references)
         assertEquals("edited video text", (editRevision.user.blocks.single() as MessageBlock.Text).text)
         assertEquals(before, history(f, owner.id))
         // No backup-style replace is allowed: an ignored real sidecar insert must roll back

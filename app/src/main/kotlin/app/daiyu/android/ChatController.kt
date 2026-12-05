@@ -4272,6 +4272,7 @@ class ChatController internal constructor(private val application:Application,
                     app.daiyu.android.domain.context.ContextRevision.digest(actionRevision.original))
             } else coordinator.prepare(frozen)
         } catch (failure: Exception) {
+            if (actionRevision != null) logRevisionPreparationFailure("context", failure)
             problem = when (failure) {
                 is java.util.concurrent.CancellationException ->
                     "上下文准备已取消"
@@ -4367,7 +4368,8 @@ class ChatController internal constructor(private val application:Application,
                 else messageVideos.preflightText(physicalVideoHistory, requestProvider, capability, user) { session.isRevoked() }
                 session to capability
             }
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
+            if (actionRevision != null) logRevisionPreparationFailure("native_video", failure)
             token.video?.revoke()
             problem="原视频发送准备失败，请检查附件和当前模型配置";notifyChanged();return null
         } else null
@@ -4387,6 +4389,7 @@ class ChatController internal constructor(private val application:Application,
                 preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get()
             }
         } catch (failure: app.daiyu.android.media.video.VideoAttachmentException) {
+            if (actionRevision != null) logRevisionPreparationFailure("video_original", failure)
             problem = when (failure.failure) {
                 app.daiyu.android.media.video.VideoAttachmentFailure.CANCELLED -> "视频文件准备已取消"
                 app.daiyu.android.media.video.VideoAttachmentFailure.MISSING -> "视频原件不存在，请重新添加"
@@ -4394,7 +4397,8 @@ class ChatController internal constructor(private val application:Application,
                 else -> "视频文件无法读取，请重新添加"
             }
             notifyChanged(); return null
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
+            if (actionRevision != null) logRevisionPreparationFailure("video_files", failure)
             problem = "视频附件无法写入当前会话工作区，请检查工作区后重试"
             notifyChanged(); return null
         }
@@ -4490,7 +4494,8 @@ class ChatController internal constructor(private val application:Application,
                     }).also { auxiliaryPort = it }
             }
             }
-        } catch (_:Exception) {
+        } catch (failure:Exception) {
+            if (actionRevision != null) logRevisionPreparationFailure("model", failure)
             problem="图片历史读取、能力检查或模型初始化失败";notifyChanged();return null
         }
         if(preparationCancelled(token)) { auxiliaryPort?.close(); return null }
@@ -5020,7 +5025,8 @@ class ChatController internal constructor(private val application:Application,
             else browserPreparation.accept(checkNotNull(browserBinding), commit)?.conversation
                 ?: throw IllegalStateException("browser_acceptance_unconfirmed")
             }
-        } catch (_:Exception) {
+        } catch (failure:Exception) {
+            if (actionRevision != null) logRevisionPreparationFailure("acceptance", failure)
             token.persistenceUnconfirmed=databaseSendEntered || token.videoReceipt?.outcome == VideoDraftOutcome.UNKNOWN
             synchronized(this) {
                 virtualDisplay?.persistenceUnknown = token.persistenceUnconfirmed
@@ -5446,6 +5452,11 @@ class ChatController internal constructor(private val application:Application,
         return true
     }
 
+    private fun logRevisionPreparationFailure(stage: String, failure: Exception) {
+        android.util.Log.e("DaiyuRevisionPreparation", "stage=$stage type=${failure.javaClass.name} frames=" +
+            failure.stackTrace.take(12).joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" })
+    }
+
     internal data class RegenerationPreview(val target: MessageActionTarget, val assistantId: String? = null)
     private var regenerationPreview: RegenerationPreview? = null
     @Synchronized internal fun regenerationPreview(): RegenerationPreview? = regenerationPreview
@@ -5536,7 +5547,7 @@ class ChatController internal constructor(private val application:Application,
                         var saved: Conversation? = null
                         val outcome = if (token == null) RegenerationSendOutcome.NOT_SENT else try {
                             saved = try { sendPrepared(token, owner, text, withChildren = conversationChildrenEnabled(owner), actionRevision = revision) }
-                                catch (_: Exception) { null }
+                                catch (failure: Exception) { logRevisionPreparationFailure("send", failure); null }
                             when {
                                 saved != null -> RegenerationSendOutcome.ACCEPTED
                                 token.persistenceUnconfirmed -> RegenerationSendOutcome.UNKNOWN

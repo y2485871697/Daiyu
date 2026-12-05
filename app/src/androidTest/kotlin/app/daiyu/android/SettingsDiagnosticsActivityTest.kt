@@ -46,6 +46,34 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
                 useUnmergedTree = true).assertIsDisplayed()
         }
     }
+    private fun assertDisabledSnapshotRetainsLog(before: ByteArray, after: ByteArray) {
+        val expected = JSONObject(String(before, Charsets.UTF_8))
+        val actual = JSONObject(String(after, Charsets.UTF_8))
+        val earlierTrace = expected.getJSONArray("runtime_trace")
+        val laterTrace = actual.getJSONArray("runtime_trace")
+        expected.remove("runtime_trace"); actual.remove("runtime_trace")
+        assertFalse(expected.getBoolean("enabled"))
+        assertEquals(expected.toString(), actual.toString())
+        val overlap = (minOf(earlierTrace.length(), laterTrace.length()) downTo 0).first { count ->
+            (0 until count).all { index ->
+                earlierTrace.getJSONObject(earlierTrace.length() - count + index).toString() ==
+                    laterTrace.getJSONObject(index).toString()
+            }
+        }
+        if (earlierTrace.length() > 0) assertTrue("Existing runtime evidence must survive cancellation/export", overlap > 0)
+        val appended = laterTrace.length() - overlap
+        assertEquals(minOf(256, earlierTrace.length() + appended), laterTrace.length())
+        for (index in overlap until laterTrace.length()) {
+            val row = laterTrace.getJSONObject(index)
+            assertEquals("CHAT_PRESENTATION", row.getString("stage"))
+            assertEquals("END", row.getString("code"))
+            val detail = row.getJSONObject("presentation")
+            assertTrue(detail.getString("phase") in app.daiyu.android.diagnostics.ChatPresentationPhase.entries.map { it.name })
+            assertEquals(setOf("phase", "visit", "flags", "rows", "width", "height", "missing", "epoch", "parent"),
+                detail.keys().asSequence().toSet())
+            detail.keys().forEach { key -> if (key != "phase") assertTrue(detail.get(key) is Number) }
+        }
+    }
     fun testActionSummariesStayFixedAcrossLoggingToggleAndClearCancellation() {
         val databaseBefore = fixture.database.exportBackup()
         openDiagnostics()
@@ -59,12 +87,14 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
         row("记录诊断日志").assertIsOff()
         assertActionSummaries()
         val saved = fixture.diagnostics.exportSnapshot()
+        val durableBefore = fixture.diagnosticsFile.readBytes()
         row("清除日志").performClick()
         node("dialog-confirm").assertExists()
         node("dialog-cancel").performClick()
         assertActionSummaries()
         assertFalse(fixture.diagnostics.state.value.enabled)
-        assertArrayEquals(saved, fixture.diagnostics.exportSnapshot())
+        assertArrayEquals(durableBefore, fixture.diagnosticsFile.readBytes())
+        assertDisabledSnapshotRetainsLog(saved, fixture.diagnostics.exportSnapshot())
         assertEquals(databaseBefore, fixture.database.exportBackup())
         assertEquals(0, fixture.opens.get())
     }
@@ -126,7 +156,10 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
             assertFalse(fixture.diagnostics.state.value.enabled)
             assertEquals(1, launches.get())
             val actual = activity.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-            assertArrayEquals(fixture.diagnostics.exportSnapshot(), actual)
+            assertDisabledSnapshotRetainsLog(actual, fixture.diagnostics.exportSnapshot())
+            assertTrue(JSONObject(String(actual, Charsets.UTF_8)).getJSONArray("events").let { events ->
+                (0 until events.length()).any { events.getJSONObject(it).getString("event") == "RUN_FAILED" }
+            })
             assertEquals(0, fixture.opens.get())
         } finally {
             instrumentation.removeMonitor(monitor)

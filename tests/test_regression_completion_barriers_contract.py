@@ -578,6 +578,14 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
             position = body.index(token, cursor)
             cursor = position + len(token)
         self.assertIn('assertEquals("prepend preserves visible key offset", top, node(tag).fetchSemanticsNode().positionInRoot.y, 1f)', body)
+        for token in ('it.config[SemanticsProperties.TestTag].startsWith("chat-turn:su-")',
+                      'it.positionInRoot.y >= viewport.top',
+                      'it.positionInRoot.y + it.size.height <= viewport.bottom',
+                      'awaitNodeTouchReady(node(tag))', 'val anchor = node(tag).fetchSemanticsNode()',
+                      'ChatGeometryTrace.observe', 'if (frames.size == 64) frames.removeFirst()',
+                      'visual-diagnostics/stream-history-anchor/frames.jsonl', 'throw failure', 'observation.close()'):
+            self.assertIn(token, body)
+
 
     def test_frozen_raster_compares_every_application_pixel_not_the_system_clock(self):
         text = (TESTS / 'ui/screens/chat/conversation/DoubaoCallOverlayTest.kt').read_text()

@@ -9,6 +9,12 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
         catalog = (ANDROID / 'LocalCatalogModelsActivityTest.kt').read_text()
         units = catalog.split('fun testContextUnitsPersistExactMillionTokensAndReopenInM()', 1)[1].split('    fun ', 1)[0]
         self.assertEqual(2, units.count('awaitDialogTouchReady(node("catalog-model-context-unit"))'))
+        saved = units.index('awaitControl("million-token window saved")')
+        self.assertLess(units.index('ui.mainClock.advanceTimeByFrame()'), saved)
+        self.assertLess(units.index('ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty()'), saved)
+        self.assertIn('node("settings-field:上下文窗口").assertEditableText("1.5")', units)
+        self.assertIn('node("dialog-confirm").assertIsEnabled().performClick()', units)
+
         for token in ('assertTextEquals("K").performClick().assertTextEquals("M")',
                       'assertTextEquals("M").performClick().assertTextEquals("K")',
                       'contextWindowOverride == 1500000', 'assertEditableText("1500")',

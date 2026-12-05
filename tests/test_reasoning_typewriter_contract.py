@@ -118,7 +118,9 @@ class ReasoningTypewriterContract(unittest.TestCase):
 
     def test_closing_retains_the_painted_body_until_the_real_exit_finishes(self):
         card = (CHAT / 'ReportedReasoningCard.kt').read_text()
-        self.assertIn('remember(ownerKey, stopped) { ReasoningDetailPublication() }', card)
+        self.assertIn('remember(ownerKey, stopped, detailItems) { ReasoningDetailPublication() }', card)
+        self.assertIn('val detailItems = reported.map { it.itemId }', card)
+        self.assertIn('remember(ownerKey, stopped, detailItems) { MutableTransitionState(expanded) }', card)
         self.assertIn('if (expanded) currentDetail else detailPublication.body ?: currentDetail', card)
         self.assertIn('expanded || visibility.currentState || !visibility.isIdle', card)
         self.assertIn('drawnDetail.summaries.filter', card)

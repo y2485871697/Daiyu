@@ -153,9 +153,10 @@ internal fun ReportedReasoningCard(
     val expanded = hasSummary && disclosureExpanded && summaryDisplays.any { display ->
         display.projection?.sources?.any(::hasReportedReasoningText) == true
     } && arrived
-    val visibility = remember(ownerKey, stopped) { MutableTransitionState(expanded) }
+    val detailItems = reported.map { it.itemId }
+    val visibility = remember(ownerKey, stopped, detailItems) { MutableTransitionState(expanded) }
     visibility.targetState = expanded
-    val detailPublication = remember(ownerKey, stopped) { ReasoningDetailPublication() }
+    val detailPublication = remember(ownerKey, stopped, detailItems) { ReasoningDetailPublication() }
     val currentDetail = ReasoningDetailSnapshot(summaryDisplays, staticExpansion)
     // Closing changes the reveal lane immediately, but its last body must finish the exit.
     val drawnDetail = if (expanded) currentDetail else detailPublication.body ?: currentDetail

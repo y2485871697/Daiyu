@@ -1357,7 +1357,8 @@ exit 0
         self.assertTrue(json.loads((self.root / 'smoke/instrumentation-result.json').read_text())['valid'])
         self.assertFalse(any('logcat -c' in call for call in calls))
         self.assertEqual([call for call in calls if 'force-stop' in call],
-                         ['shell cmd activity force-stop --user 0 com.google.android.apps.messaging', stop, stop])
+                         ['shell am force-stop --user 0 com.google.android.apps.nexuslauncher',
+                          'shell cmd activity force-stop --user 0 com.google.android.apps.messaging', stop, stop])
 
     def test_gmail_job_cancellation_failures_stop_before_disable_and_reboot(self):
         for case in ('gmail-jobs-stop-fail', 'gmail-jobs-drain-fail', 'gmail-jobs-drain-invalid',
@@ -1550,7 +1551,8 @@ exit 0
                             (self.root / 'smoke/ime-enabled-after.txt').read_bytes())
         calls = (self.root / 'smoke/adb-calls.txt').read_text()
         self.assertIn('shell am instrument ', calls)
-        self.assertNotIn('shell am start ', calls)
+        self.assertEqual([call for call in calls.splitlines() if call.startswith('shell am start ')],
+                         ['shell am start -W -a android.settings.SETTINGS'])
         self.assertEqual(calls.count('shell ime set '), 1)
 
     def test_invalid_explicit_ime_fixture_fails_before_installation_without_fallback(self):

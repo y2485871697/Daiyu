@@ -201,4 +201,35 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         awaitControl("paused committed run drained") { fixture.controller.active == null && !fixture.controller.dataBusy }
     }
 
+    fun testRegeneratingTallAnswerRestoresARetainedQuestionInsteadOfAnEmptyPlaceholderViewport() {
+        val conversation = fixture.database.create("default")
+        val user = Message(MessageId("tall-user"), conversation.id, RunId("tall-run"), Message.USER_ROLE,
+            listOf(MessageBlock.Text("question", "保留的问题不能变成白屏")), RunStatus.COMPLETED)
+        val answer = user.copy(id = MessageId("tall-answer"), role = Message.ASSISTANT_ROLE,
+            blocks = listOf(MessageBlock.Text("answer", List(140) { "旧回复长正文第$it 行" }.joinToString("\n"))),
+            status = RunStatus.RUNNING)
+        fixture.database.send(user, answer)
+        fixture.database.save(answer.copy(status = RunStatus.COMPLETED))
+        val original = fixture.database.messages(conversation.id)
+        mainThread { activity.select(conversation) }
+        awaitControl("tall history ready") { field("messageActionSnapshot") != null && !fixture.controller.dataBusy }
+        ui.onNodeWithTag("chat-messages").performScrollToNode(hasTestTag("chat-turn:tall-answer"))
+        mainThread { retainedControls(activity).onRegenerate("tall-answer") }
+        assertTrue(preparing.await(5, TimeUnit.SECONDS))
+        ui.waitUntil(5_000) { ui.onNodeWithTag("chat-turn:tall-user").isDisplayed() }
+        ui.onNodeWithTag("chat-turn:tall-answer").assertDoesNotExist()
+        ui.onNodeWithTag("regeneration-send-cancel").assertIsEnabled()
+        awaitNativeWindowDraw(activity.window.decorView)
+        val list = ui.onNodeWithTag("chat-messages").fetchSemanticsNode().boundsInRoot
+        val question = ui.onNodeWithTag("chat-turn:tall-user").fetchSemanticsNode().boundsInRoot
+        assertTrue("A retained question must intersect the actual viewport", question.bottom > list.top && question.top < list.bottom)
+        assertEquals(original, fixture.database.messages(conversation.id))
+        assertEquals(0, fixture.opens.get())
+        reject.set(true)
+        release.countDown()
+        awaitControl("rejected tall regeneration restored") { !fixture.controller.dataBusy && state().submissionPreview == null }
+        assertEquals(original, fixture.database.messages(conversation.id))
+        assertEquals(0, fixture.opens.get())
+    }
+
 }

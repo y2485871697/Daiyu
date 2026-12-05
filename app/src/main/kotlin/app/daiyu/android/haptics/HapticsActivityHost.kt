@@ -83,6 +83,17 @@ internal class HapticsActivityHost(
         }
     }
 
+    fun pacedOutput(conversationId: String?, enabled: Boolean) {
+        checkMain()
+        chat?.binding?.takeIf { it.conversationId == conversationId }?.setPacedOutput(enabled)
+    }
+
+    fun backgroundAdvance(conversationId: String?, reasoning: Boolean) {
+        checkMain()
+        if (!closed) chat?.binding?.takeIf { it.conversationId == conversationId }
+            ?.feedback?.pacedAdvance(reasoning)
+    }
+
     fun toolCardDrawn(conversationId: String?, runId: String, messageId: String, callId: String): Boolean {
         checkMain()
         if (closed) return false

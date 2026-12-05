@@ -492,4 +492,71 @@ class HapticEngineTest {
         assertFalse(f.port.requests.last().background)
     }
 
+    @Test fun pacedBackgroundSpendsNoNetworkDebtAndKeepsThrottleAcrossReturn() {
+        val f = Fixture()
+        f.engine.setForeground(false)
+        f.engine.lifecycle(f.owner, resumed = false, visible = false)
+        f.engine.backgroundOutput(f.owner, 36)
+        assertEquals(36, f.engine.pendingCount())
+        f.engine.pacedOutput(f.owner, true)
+        assertEquals(0, f.engine.pendingCount())
+        var scans = 0
+        f.engine.backgroundOutput(f.owner, false) { scans++; 36 }
+        assertEquals(0, scans)
+        assertEquals(HapticDelivery.PLAYED, f.engine.pacedAdvance(f.owner, false))
+        assertNull(f.engine.pacedAdvance(f.owner, false))
+        assertTrue(f.port.requests.single().background)
+        f.advance(32)
+        assertEquals(1, f.port.requests.size)
+        assertEquals(HapticDelivery.PLAYED, f.engine.pacedAdvance(f.owner, false))
+        f.engine.setForeground(true)
+        f.engine.lifecycle(f.owner, resumed = true, visible = true)
+        assertNull(f.engine.pacedAdvance(f.owner, false))
+        assertNull(f.engine.visibleAdvance(f.owner))
+        f.advance(32)
+        assertEquals(HapticDelivery.PLAYED, f.engine.visibleAdvance(f.owner))
+        assertFalse(f.port.requests.last().background)
+        assertEquals(0, f.engine.pendingCount())
+        assertEquals(3, f.port.requests.size)
+    }
+
+    @Test fun pacedBackgroundStillHonorsEverySettingOwnerAndDetach() {
+        val f = Fixture()
+        f.engine.pacedOutput(f.owner, true)
+        f.engine.setForeground(false)
+        for (settings in listOf(HapticSettings(touch = false), HapticSettings(generation = false), HapticSettings(background = false))) {
+            f.engine.updateSettings(settings)
+            assertNull(f.engine.pacedAdvance(f.owner, false))
+            assertNull(f.engine.pacedAdvance(f.owner, true))
+        }
+        f.engine.updateSettings(HapticSettings(backgroundReasoning = false, intensity = HapticIntensity.HIGH))
+        assertNull(f.engine.pacedAdvance(f.owner, true))
+        assertEquals(HapticDelivery.PLAYED, f.engine.pacedAdvance(f.owner, false))
+        assertEquals(HapticIntensity.HIGH, f.port.requests.single().intensity)
+        f.engine.lifecycle(f.owner, resumed = false, visible = false, enabled = false)
+        f.advance()
+        assertNull(f.engine.pacedAdvance(f.owner, false))
+        f.engine.detach(f.owner)
+        assertNull(f.engine.pacedAdvance(f.owner, false))
+        assertEquals(1, f.port.requests.size)
+    }
+
+    @Test fun enablingPacingPreservesToolAndCompletionEventsAndIsIdempotent() {
+        val f = Fixture()
+        f.engine.setForeground(false)
+        f.engine.backgroundOutput(f.owner, 2)
+        f.engine.backgroundToolAppeared(f.owner, "tool")
+        f.engine.reasoningCompleted(f.owner, "reason")
+        f.engine.pacedOutput(f.owner, true)
+        assertEquals(2, f.engine.pendingCount())
+        f.engine.pacedOutput(f.owner, true)
+        assertEquals(2, f.engine.pendingCount())
+        repeat(3) { f.advance() }
+        assertEquals(2, f.port.requests.size)
+        f.engine.pacedOutput(f.owner, false)
+        f.engine.backgroundOutput(f.owner, 1)
+        f.advance()
+        assertEquals(3, f.port.requests.size)
+    }
+
 }

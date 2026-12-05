@@ -215,11 +215,17 @@ data class ModelTransportDiagnostic(
     val socketDetail: ModelSocketDetail = ModelSocketDetail.UNKNOWN,
     val streamStage: ModelStreamStage? = null,
     val streamIssue: ModelStreamIssue? = null,
+    val announcedToolCalls: Int? = null,
+    val confirmedToolCalls: Int? = null,
+    val matchedToolCalls: Int? = null,
 ) {
     init {
         require(requestElapsedMs >= 0 && sseFrames >= 0)
         require(streamElapsedMs == null || streamElapsedMs >= 0)
         require(lastFrameAgeMs == null || lastFrameAgeMs >= 0)
+        require(announcedToolCalls == null || announcedToolCalls >= 0)
+        require(confirmedToolCalls == null || confirmedToolCalls >= 0)
+        require(matchedToolCalls == null || matchedToolCalls >= 0)
     }
 }
 

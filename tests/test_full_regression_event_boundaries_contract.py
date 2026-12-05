@@ -67,10 +67,13 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
 
     def test_background_preserves_reply_admission_until_route_ownership_changes(self):
         chat = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageList.kt').read_text()
-        admission = chat.split('val admissionInputOwned =', 1)[1].split('// Read confirmation', 1)[0]
-        self.assertIn('app.daiyu.android.ui.navigation.LocalPageInputOwned.current', admission)
-        self.assertIn('if (presentationActive && pageActive) admissionWasVisible = true', admission)
-        self.assertIn('else if (admissionWasVisible && !admissionInputOwned) replyPlayback?.control?.finish()', admission)
+        self.assertNotIn('admissionWasVisible', chat)
+        self.assertNotIn('if (receipt.hidden) replyPlayback?.control?.finish()', chat)
+        screen = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatScreen.kt').read_text()
+        self.assertIn('if (reply?.reasoningStopped == true) presentation.stopAtVisible()', screen)
+        self.assertIn('rows.any { it.listKey == previousKey }) presentation.finish()', screen)
+        self.assertIn('readBackgroundReply = suppliedActions.readBackgroundReply', screen)
+        self.assertIn('onBackgroundTextAdvance = suppliedActions.onBackgroundTextAdvance', screen)
         case = (ANDROID / 'ProductionBodyHapticsTest.kt').read_text().split(
             'fun testReplyCompletedInBackgroundResumesPaintTicksWithoutReopeningTheModel()', 1)[1].split('    fun ', 1)[0]
         for token in ('original.moveTaskToBack(true)', 'Lifecycle.State.CREATED',

@@ -88,4 +88,13 @@ class RegenerationTailSpaceTest {
         assertEquals(0, space.clearance(listOf(user, old), null, heights, 26, 0, 400, 0, 1))
     }
 
+    @Test fun replacementAnchorsOnlyARetainedRowAndNeverTheRemovedTail() {
+        assertEquals(listOf(user), space.retainedBefore(old.listKey))
+        assertTrue(space.retainedBefore(user.listKey).isEmpty())
+        assertTrue(space.retainedBefore("unknown").isEmpty())
+        val grouped = old.copy(sourceListKeys = listOf("part:0", "part:1"))
+        space.record(listOf(user, grouped, ChatTurnUi.User("later", "later")))
+        assertEquals(listOf(user), space.retainedBefore("part:1"))
+    }
+
 }

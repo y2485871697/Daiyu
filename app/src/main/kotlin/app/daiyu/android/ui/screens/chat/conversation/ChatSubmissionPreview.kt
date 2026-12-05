@@ -56,6 +56,10 @@ internal class RegenerationTailSpace {
         private set
 
     fun record(turns: List<ChatTurnUi>) { previous = turns }
+    fun retainedBefore(key: String): List<ChatTurnUi> {
+        val index = previous.indexOfFirst { it.matchesKey(key) }
+        return if (index < 0) emptyList() else previous.take(index)
+    }
 
     fun clearance(turns: List<ChatTurnUi>, preview: ChatSubmissionPreview?, heights: Map<String, Int>,
         spacing: Int, pendingGap: Int, viewportHeight: Int, touchEpoch: Long, scrollSerial: Long?): Int {

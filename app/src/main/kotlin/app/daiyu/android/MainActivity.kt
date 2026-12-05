@@ -216,6 +216,7 @@ class MainActivity : ComponentActivity() {
     private fun syncHaptics() {
         hapticsHost?.sync(selected?.id?.value, retainedPage == "chat" && !sidebarVisible,
             retainedPage == "haptics")
+        hapticsHost?.pacedOutput(selected?.id?.value, retainedPage == "chat" && !sidebarVisible)
     }
     private val retainedData by lazy { RetainedConversationData(controller.database, ContextService(applicationContext, controller.database)) }
     private val assistantStore get() = controller.assistantStore
@@ -3726,6 +3727,22 @@ class MainActivity : ComponentActivity() {
                 HapticTrace.mark(if (renderedRevealAdvance == null) HC.BINDING_GONE else HC.HOST_FORWARD)
                 renderedRevealAdvance?.invoke()
             } else HapticTrace.mark(HC.HOST_REJECT)
+        },
+        readBackgroundReply = { key ->
+            if (activityUsable() && !voiceForeground && retainedPage == "chat" && !sidebarVisible &&
+                selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
+                (application as ChatApplication).hapticsRuntime.store.read().backgroundOn &&
+                controller.active?.let { controller.runState(it)?.pauseRequested } != true) {
+                (chatState.turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { it.listKey == key &&
+                    !it.stopRequested && it.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) }
+            } else null
+        },
+        onBackgroundTextAdvance = { key, reasoning ->
+            val tail = chatState.turns.lastOrNull() as? ChatTurnUi.Assistant
+            if (activityUsable() && !voiceForeground && retainedPage == "chat" && !sidebarVisible &&
+                selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
+                tail?.listKey == key && !tail.stopRequested && tail.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED))
+                hapticsHost?.backgroundAdvance(renderedConversation, reasoning)
         },
         onInteractiveModeChange = { enabled -> if (currentChat()) controller.interactiveMode.setEnabled(enabled) },
         onMore = { if (currentChat()) refreshAutomaticCompression() },

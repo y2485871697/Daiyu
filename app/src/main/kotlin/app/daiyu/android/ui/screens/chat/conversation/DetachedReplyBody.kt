@@ -55,9 +55,12 @@ internal fun DetachedReplyBody(turn: ChatTurnUi.Assistant, workflow: AssistantWo
         if (!source.text.startsWith(parsed)) { SideEffect { HapticTrace.mark(HC.BODY_WAIT_PARSE) }; continue }
         val shown = source.copy(text = parsed, window = projection?.windows?.getOrNull(index))
         val text = projection?.displayTextAt(index) ?: continue
-        // Take over a painted cursor, not a merely parsed answer waiting for its first draw.
+        // Keep the retained cursor even when the lazy row left before its first draw.
         val previous = lane.inks[shown.id]
-        val ink = previous?.resumePainted(shown)
+        val ink = previous?.resumePainted(shown) ?: previous?.resumeDetached(shown)
+            ?: if (previous == null && lane.baseline.none { it.id == shown.id }) MarkdownInk(0, shown).also {
+                lane.inks[shown.id] = it
+            } else null
         if (ink == null) {
             val why = when { previous == null -> HC.BODY_NO_CURSOR; !previous.hasPaintedGlyph -> HC.BODY_NO_PAINT; else -> HC.BODY_SOURCE_CHANGED }
             SideEffect { HapticTrace.mark(why) }

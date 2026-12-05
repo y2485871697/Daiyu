@@ -592,8 +592,10 @@ internal fun ChatMessageList(
     val density = LocalDensity.current
     val turnHeights = remember { mutableStateMapOf<String, Int>() }
     val replacementSpace = remember { RegenerationTailSpace() }
-    val replacementViewportHeight by remember(listState) {
-        derivedStateOf { listState.layoutInfo.viewportSize.height }
+    val replacementViewportHeight by remember(listState, submissionPreview?.replaceFromKey) {
+        derivedStateOf {
+            if (submissionPreview?.replaceFromKey == null) 0 else listState.layoutInfo.viewportSize.height
+        }
     }
     val replacementAnchor = remember(submissionPreview?.key) {
         if (submissionPreview?.replaceFromKey == null) null else {

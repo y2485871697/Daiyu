@@ -33,6 +33,9 @@ class ChatImeHotpathContractTest(unittest.TestCase):
         tests = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageListMeasurePhaseTest.kt').read_text()
         self.assertIn('testRealStreamingListViewportResizeDoesNotRecomposeTurnContent', tests)
         self.assertIn('onTurnComposed = observe', tests)
+        replacement = body.split('val replacementViewportHeight by', 1)[1].split('val replacementAnchor =', 1)[0]
+        self.assertIn('remember(listState, submissionPreview?.replaceFromKey)', replacement)
+        self.assertIn('if (submissionPreview?.replaceFromKey == null) 0 else listState.layoutInfo.viewportSize.height', replacement)
 
     def test_navigation_observes_ime_visibility_not_every_pixel(self):
         source = (MAIN / 'ui/navigation/PageBackGestures.kt').read_text()

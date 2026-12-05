@@ -44,6 +44,12 @@ class ReasoningProgressContractTest(unittest.TestCase):
         self.assertNotIn("withFrameNanos", source)
         self.assertIn('Text("${duration / 1_000}.${duration / 100 % 10}s",', source)
         self.assertLess(source.index("ReasoningElapsedTime(ownerKey"), source.index("Icon(ChatPreviewIcons.Chevron"))
+        device = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ReportedReasoningCardTest.kt").read_text()
+        case = device.split('fun testRunningThoughtClockAdvancesBetweenChunksWithoutStreamingTransportFlag()', 1)[1]
+        for token in ('status = RunStatus.RUNNING', 'isStreaming = false',
+                      '"reported-reasoning-duration:between-chunks:reasoning:r", useUnmergedTree = true',
+                      'Thread.sleep(250)', 'before == after', 'duration.assertTextEquals("2.5s")'):
+            self.assertIn(token, case)
 
 
 if __name__ == "__main__":

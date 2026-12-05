@@ -612,7 +612,7 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
         ui.mainClock.autoAdvance = false
         try {
             ui.mainClock.advanceTimeBy(300)
-            val duration = ui.onNodeWithTag("reported-reasoning-duration:between-chunks:reasoning:r")
+            val duration = ui.onNodeWithTag("reported-reasoning-duration:between-chunks:reasoning:r", useUnmergedTree = true)
             val before = duration.fetchSemanticsNode().config[SemanticsProperties.Text].single().text
             Thread.sleep(250)
             ui.mainClock.advanceTimeBy(300)

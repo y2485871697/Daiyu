@@ -65,9 +65,16 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
         for token in ('readyTurns[it.listKey] != it || revealedTurns[it.listKey] != it',
                       'val receipt = replyDraw.value', 'admissionFrame() == receipt) chatView.post',
                       'replyDraw.value === receipt && admissionFrame() == receipt',
-                      'actions.onReplyAdmissionReady(receipt.revision)', 'reveal.bodyInkComplete()',
-                      'replyPlayback?.control?.finish()'):
+                      'actions.onReplyAdmissionReady(receipt.revision)', 'reveal.bodyInkComplete()'):
             self.assertIn(token, listing)
+        receipt = listing.split('if (replyDraw.value === receipt && admissionFrame() == receipt)', 1)[1].split('actions.onReplyAdmissionReady(receipt.revision)', 1)[0]
+        self.assertNotIn('.finish()', receipt)
+        self.assertNotIn('admissionWasVisible', listing)
+        control = (CHAT / 'ReplyPresentationControl.kt').read_text()
+        self.assertIn('settledTurn != turn || pendingLanes.isNotEmpty() || hasUnspentInk()', control)
+        self.assertIn('turn.status == RunStatus.COMPLETED && !hasUnspentInk()', control)
+        self.assertIn('if (reply?.reasoningStopped == true) presentation.stopAtVisible()', screen)
+        self.assertIn('rows.any { it.listKey == previousKey }) presentation.finish()', screen)
         boundary = listing.split('val ordered = remember(sourceWorkflow, requestComplete)', 1)[1].split('val bodySources', 1)[0]
         self.assertIn('source.copy(body = source.body + source.pending, pending = emptyList())', boundary)
         self.assertNotIn('running = false', boundary)

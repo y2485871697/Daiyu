@@ -152,7 +152,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
     private fun renewMediaPreviews(conversation: String?) {
         // A drawer retains visible thumbnails, not full-screen decoding or original streams.
         mediaPreviews?.close()
-        mediaPreviews = if (visible && !closed && conversation != null) PreviewLease(controller, conversation) else null
+        mediaPreviews = if (visible && !closed) PreviewLease(controller, conversation) else null
     }
 
     /** Prepare the final page lease before a newly accepted media row becomes visible. */
@@ -257,12 +257,18 @@ internal class ImageChatHost private constructor(controller: ChatController) {
     fun actions(launch: () -> Unit): ImageAttachmentsActions {
         val target = session
         val generation = visit
+        val previewLease = mediaPreviews
         fun current() = !closed && visible && session === target && visit == generation
         return ImageAttachmentsActions(
             onSelect = { if (current()) requestSelection(it, launch) },
             onPreview = { if (current()) target.attachments.openPreview(it) },
             onRemove = { if (current()) remove(it) },
             onDismissPreview = { if (current()) target.attachments.closePreview(it) },
+            openOriginal = { image ->
+                if (current() && image.owner == target.owner &&
+                    target.attachments.state.value.ready.any { it.attachment == image })
+                    previewLease?.openDraftOriginal(target.owner, image) else null
+            },
         )
     }
 
@@ -591,6 +597,14 @@ internal class PreviewLease(private val controller: ChatController, val conversa
         } catch (failure: Throwable) {
             opened?.close()
             throw failure
+        }
+    }
+
+    suspend fun openDraftOriginal(owner: ImageAttachmentOwner, image: ImageAttachment):
+        app.daiyu.android.ui.media.ChatMediaPreviewOriginal {
+        check(owner == image.owner && (conversation == null || owner.conversationId == conversation)) { "media_image_owner_mismatch" }
+        return original(image.mime, messageMediaDisplayName("image", image.mime)) {
+            controller.imageAttachments.store.read(owner, image).inputStream()
         }
     }
 

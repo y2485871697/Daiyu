@@ -1,0 +1,80 @@
+"""Guard live attachment input, shared preview and full-screen sheet bar behavior."""
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "app/src/main/kotlin/app/daiyu/android"
+DEVICE = ROOT / "app/src/androidTest/kotlin/app/daiyu/android"
+
+
+class AttachmentPreviewSystemBarsContract(unittest.TestCase):
+    def test_sheet_draws_system_bar_background_before_forcing_full_window(self):
+        text = (SRC / "ui/components/PreviewDialog.kt").read_text()
+        effect = text.split("DisposableEffect(window, bottomSheet)", 1)[1].split("onDispose", 1)[0]
+        sheet = effect.split("if (bottomSheet) {", 1)[1]
+        self.assertLess(sheet.index("FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS"), sheet.index("setLayout("))
+        self.assertIn("window?.setDimAmount(0f)", effect)
+        self.assertIn("else window?.usePlatformDialogFade()", effect)
+        self.assertIn(".windowInsetsPadding(WindowInsets.safeDrawing).imePadding()", text)
+        fixture = (DEVICE / "PreviewDialogStatusBarActivityTest.kt").read_text()
+        for value in ("testBottomSheetStatusBarUsesTheSameTranslucentScrimAsThePage", "FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS",
+                      "Type.statusBars()", "captureScreenNode(viewport)", "listOf(statusY, pageY)",
+                      "listOf(false, true)", "background.red * .75f", "closeOuter()"):
+            self.assertIn(value, fixture)
+
+    def test_live_attachment_pixels_are_native_and_only_retiring_frames_use_raster(self):
+        text = (SRC / "ui/screens/chat/conversation/ComposerAttachmentExit.kt").read_text()
+        live = text.rsplit(".drawWithContent {", 1)[1]
+        self.assertIn("this@drawWithContent.drawContent()", live)
+        self.assertEqual(2, live.count("drawContent()"))
+        self.assertNotIn("drawImage(", live)
+        self.assertIn("drawImage(pixels, topLeft = Offset(0f, size.height - pixels.height)", text)
+        self.assertIn("animateContentSize(tween(180", text)
+        fixture = (DEVICE / "ui/screens/chat/attachments/ImageAttachmentsUiTest.kt").read_text()
+        for value in ("testCompactStripScrollsRealPixelsAndCaptionClicksNeverRemoveAttachments", "performTouchInput { swipeLeft() }",
+                      "performTouchInput { swipeRight() }", "colorPixels(\"image_attachments_strip\"",
+                      "testAcceptedRealImageChipKeepsItsPixelsUntilItsComposerHeightRetires"):
+            self.assertIn(value, fixture)
+
+    def test_compact_caption_and_thumbnail_share_preview_without_overriding_remove(self):
+        text = (SRC / "ui/screens/chat/attachments/ImageAttachments.kt").read_text()
+        compact = text.split("if (compact) {", 1)[1].split("        return", 1)[0]
+        self.assertIn('modifier = Modifier.testTag("image_attachments_item:${item.key.id}").then(previewModifier)', compact)
+        self.assertIn('thumbnailModifier = previewModifier.testTag("image_attachments_thumbnail:${item.key.id}")', compact)
+        self.assertIn("onRemove = { actions.onRemove(item.key) }", compact)
+        self.assertIn("else Modifier", compact)
+
+    def test_compact_preview_uses_frozen_ordered_gallery_and_keeps_decode_retry(self):
+        text = (SRC / "ui/screens/chat/attachments/ImageAttachments.kt").read_text()
+        self.assertIn("if (compact) ComposerImageAttachmentPreview(state, item, actions, loadPreview, numberOffset)", text)
+        viewer = text.split("private fun ComposerImageAttachmentPreview(", 1)[1].split("/** Full-screen", 1)[0]
+        for value in ("remember(opened.key)", "state.ready.mapIndexed", "key = item.key.id", "edge.coerceIn(1, 2048)",
+                      "actions.openOriginal(item.attachment)", "ChatMediaPreviewDialog(selection)", "actions.onDismissPreview(opened.key)"):
+            self.assertIn(value, viewer)
+        self.assertNotIn("DialogProperties", viewer)
+        modern = (SRC / "ui/media/ChatMediaPreviewHost.kt").read_text()
+        self.assertIn("LaunchedEffect(item, attempt)", modern)
+        self.assertIn('testTag("chat-media-preview-retry:${item.key}")', modern)
+        fixture = (DEVICE / "ui/screens/chat/attachments/ImageAttachmentsUiTest.kt").read_text()
+        self.assertIn("testCompactPreviewPagesBothWaysAndRetriesWithoutChangingTheDraft", fixture)
+        self.assertIn("assertEquals(2048, fullEdge.get())", fixture)
+
+    def test_draft_originals_require_current_membership_and_route_or_edit_lifetime(self):
+        host = (SRC / "ImageChatHost.kt").read_text()
+        actions = host.split("fun actions(launch:", 1)[1].split("    fun send(", 1)[0]
+        for value in ("val previewLease = mediaPreviews", "current() && image.owner == target.owner",
+                      "target.attachments.state.value.ready.any { it.attachment == image }",
+                      "previewLease?.openDraftOriginal(target.owner, image)"):
+            self.assertIn(value, actions)
+        self.assertIn("mediaPreviews = if (visible && !closed) PreviewLease(controller, conversation) else null", host)
+        self.assertIn("controller.imageAttachments.store.read(owner, image).inputStream()", host)
+        edit = (SRC / "MessageEditImageDraft.kt").read_text()
+        for value in ("private val originals = MessageMediaOriginals()", "!live || image.owner != owner || image !in ready",
+                      "originals.retain(stream)", "originals.close()"):
+            self.assertIn(value, edit)
+        self.assertIn("testDraftPreviewOriginalsAreExactOwnerScopedAndRevokedWithoutSending", (DEVICE / "ImageChatHostActivityTest.kt").read_text())
+        self.assertIn("testEditDraftPreviewReadsOnlyItsOwnOriginalAndCloseRevokesTheStream", (DEVICE / "EditingAttachmentSelectionTest.kt").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

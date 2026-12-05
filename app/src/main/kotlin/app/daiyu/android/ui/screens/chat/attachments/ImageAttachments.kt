@@ -54,6 +54,10 @@ import androidx.compose.ui.window.DialogProperties
 import app.daiyu.android.R
 import app.daiyu.android.media.ImageAttachment
 import app.daiyu.android.media.ImageAttachmentFailure
+import app.daiyu.android.ui.media.ChatMediaPreviewDialog
+import app.daiyu.android.ui.media.ChatMediaPreviewItem
+import app.daiyu.android.ui.media.ChatMediaPreviewOriginal
+import app.daiyu.android.ui.media.chatMediaPreviewSelection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -67,6 +71,7 @@ data class ImageAttachmentsActions(
     val onPreview: (ImageAttachmentItemKey) -> Unit,
     val onRemove: (ImageAttachmentItemKey) -> Unit,
     val onDismissPreview: (ImageAttachmentItemKey) -> Unit,
+    val openOriginal: suspend (ImageAttachment) -> ChatMediaPreviewOriginal? = { null },
 )
 
 /**
@@ -121,7 +126,8 @@ fun ImageAttachments(
             Text(stringResource(R.string.image_attachments_empty), style = MiuixTheme.textStyles.footnote1,
                 color = colors.onSurfaceVariantSummary, modifier = Modifier.padding(bottom = 4.dp))
         } else if (state.items.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("image_attachments_strip"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 state.items.forEachIndexed { index, item ->
                     key(if (item is ImageAttachmentItem.Ready) item.attachment else item.key) {
                         AttachmentTile(item, numberOffset + index + 1, enabled && state.canRemove(item.key), actions, loadPreview, compact)
@@ -131,7 +137,10 @@ fun ImageAttachments(
         }
     }
     state.ready.firstOrNull { it.key == state.preview }?.let { item ->
-        key(item.key) { ImageAttachmentPreview(item, actions, loadPreview) }
+        key(item.key) {
+            if (compact) ComposerImageAttachmentPreview(state, item, actions, loadPreview, numberOffset)
+            else ImageAttachmentPreview(item, actions, loadPreview)
+        }
     }
 }
 
@@ -187,7 +196,7 @@ private fun AttachmentTile(
                 is ImageAttachmentItem.Failed -> failureText(item.failure)
             },
             removable = removable, onRemove = { actions.onRemove(item.key) },
-            modifier = Modifier.testTag("image_attachments_item:${item.key.id}"),
+            modifier = Modifier.testTag("image_attachments_item:${item.key.id}").then(previewModifier),
             thumbnailModifier = previewModifier.testTag("image_attachments_thumbnail:${item.key.id}"),
             labelModifier = when (item) {
                 is ImageAttachmentItem.Importing -> Modifier.testTag("image_attachments_importing:${item.key.id}")
@@ -272,6 +281,28 @@ private fun AttachmentImage(
         is PreviewResult.Loaded -> Image(current.bitmap, contentDescription = description,
             modifier = modifier.fillMaxSize().testTag("image_attachments_preview_loaded:${item.key.id}"), contentScale = contentScale)
     }
+}
+
+@Composable
+private fun ComposerImageAttachmentPreview(
+    state: ImageAttachmentsUiState,
+    opened: ImageAttachmentItem.Ready,
+    actions: ImageAttachmentsActions,
+    loadPreview: ImageAttachmentPreviewLoader,
+    numberOffset: Int,
+) {
+    val selection = remember(opened.key) {
+        val gallery = state.ready.mapIndexed { index, item ->
+            ChatMediaPreviewItem(
+                key = item.key.id, mimeType = item.attachment.mime,
+                displayName = "图片 ${numberOffset + index + 1}",
+                loadImage = { edge -> loadPreview(item.attachment, edge.coerceIn(1, 2048)) },
+                openOriginal = { actions.openOriginal(item.attachment) },
+            )
+        }
+        checkNotNull(chatMediaPreviewSelection(gallery, opened.key.id))
+    }
+    ChatMediaPreviewDialog(selection) { actions.onDismissPreview(opened.key) }
 }
 
 /** Full-screen fitted preview with bounded zoom/pan. Original persisted image is never altered. */

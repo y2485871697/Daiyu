@@ -28,7 +28,7 @@ adb_stage() {
 APK=$(find delivery -maxdepth 1 -name '*.apk' -print -quit)
 test -n "$APK"
 mkdir -p smoke
-rm -f smoke/stages.txt smoke/readiness-command.txt smoke/platform-tests.txt smoke/instrumentation-result.json smoke/selection.json smoke/instrumentation-shards.json smoke/instrumentation-targets.txt smoke/shard-plan.json smoke/webview.txt smoke/webview-package.txt smoke/logcat-before.txt smoke/properties-before.txt smoke/hwui-renderer.txt smoke/logcat-first-boot.txt smoke/ime-default-restored.txt smoke/readiness.txt smoke/ime-enabled-before.txt smoke/ime-enabled-selected.txt smoke/ime-enabled-after.txt smoke/ime-fixture-{path,enable,set,selected,package,after}.txt smoke/rcs-fixture-{emulator,before,stop,stopped,disable,disabled}.txt smoke/video-fixture-{before,disable,disabled}.txt smoke/gmail-fixture-{query,before,jobs-stop,jobs-drained,stop,stop-drained,jobs,stopped,disable,disabled}.txt smoke/logcat-pre-reboot.txt smoke/logcat-before-display.txt smoke/launcher-fixture-{package,park,stopped}.txt smoke/framework-serial.txt smoke/framework-reconnect.txt
+rm -f smoke/stages.txt smoke/readiness-command.txt smoke/platform-tests.txt smoke/instrumentation-result.json smoke/selection.json smoke/instrumentation-shards.json smoke/instrumentation-targets.txt smoke/shard-plan.json smoke/webview.txt smoke/webview-package.txt smoke/logcat-before.txt smoke/properties-before.txt smoke/hwui-renderer.txt smoke/logcat-first-boot.txt smoke/ime-default-restored.txt smoke/readiness.txt smoke/ime-enabled-before.txt smoke/ime-enabled-selected.txt smoke/ime-enabled-after.txt smoke/ime-fixture-{path,enable,set,selected,package,after}.txt smoke/rcs-fixture-{emulator,before,stop,stopped,disable,disabled}.txt smoke/video-fixture-{before,disable,disabled}.txt smoke/gmail-fixture-{query,before,jobs-stop,jobs-drained,stop,stop-drained,jobs,stopped,disable,disabled}.txt smoke/logcat-pre-reboot.txt smoke/launcher-fixture.txt smoke/framework-serial.txt smoke/framework-reconnect.txt
 rm -rf smoke/settings-ui smoke/visual-diagnostics smoke/instrumentation-progress
 # Explicitly name every source test class: legacy default discovery scans all dependency DEX.
 target_spec=$(python3 - <<'PYCOUNT'
@@ -742,20 +742,24 @@ verify_display_baseline() {
   grep -Fx 'Override size: 320x640' "smoke/display-size-$phase.txt"
   awk '/Physical density:/ {density=$NF} /Override density:/ {density=$NF} END {exit density != 160}' "smoke/display-density-$phase.txt"
 }
-# Do not resize API26's launcher while its first asynchronous shortcut bind is running.
-# Keep Settings in front and stop only the verified image launcher; the normal
-# reboot below starts HOME again with the persisted display configuration.
+# Preserve first-boot crashes before isolating the launcher from display changes.
+adb_stage logcat-before 20 logcat -d -b all > smoke/logcat-before.txt
+if grep -Eq 'FATAL EXCEPTION|Fatal signal [0-9]+|GL errors!' smoke/logcat-before.txt; then exit 1; fi
 if test "$api" = 26; then
-  adb_stage logcat-before-display 20 logcat -d -b all > smoke/logcat-before-display.txt
-  if grep -Eq 'FATAL EXCEPTION|Fatal signal [0-9]+|GL errors!' smoke/logcat-before-display.txt; then exit 1; fi
-  adb_stage launcher-fixture-package 15 shell cmd package list packages -s -f com.google.android.apps.nexuslauncher | tr -d '\r' > smoke/launcher-fixture-package.txt
-  grep -Fx 'package:/system/priv-app/NexusLauncherPrebuilt/NexusLauncherPrebuilt.apk=com.google.android.apps.nexuslauncher' smoke/launcher-fixture-package.txt
-  adb_stage launcher-fixture-park 20 shell am start -W -a android.settings.SETTINGS | tr -d '\r' > smoke/launcher-fixture-park.txt
-  grep -Eq '^Status: ok$' smoke/launcher-fixture-park.txt
-  grep -Eq '^Activity: com\.android\.settings/' smoke/launcher-fixture-park.txt
-  adb_stage launcher-fixture-stop 15 shell am force-stop --user 0 com.google.android.apps.nexuslauncher
-  adb_stage launcher-fixture-stopped 15 shell dumpsys package com.google.android.apps.nexuslauncher > smoke/launcher-fixture-stopped.txt
-  grep -Eq '^[[:space:]]*User 0:.*stopped=true' smoke/launcher-fixture-stopped.txt
+  adb_stage home-fixture 25 shell sh > smoke/launcher-fixture.txt <<'HOMEPREP'
+set -e
+package=$(cmd package list packages -s -f com.google.android.apps.nexuslauncher | tr -d '\r')
+printf '%s\n' "$package"
+test "$package" = 'package:/system/priv-app/NexusLauncherPrebuilt/NexusLauncherPrebuilt.apk=com.google.android.apps.nexuslauncher'
+park=$(am start -W -a android.settings.SETTINGS | tr -d '\r')
+printf '%s\n' "$park"
+printf '%s\n' "$park" | grep -Fx 'Status: ok'
+printf '%s\n' "$park" | grep -E '^Activity: com\.android\.settings/'
+am force-stop --user 0 com.google.android.apps.nexuslauncher
+stopped=$(dumpsys package com.google.android.apps.nexuslauncher)
+printf '%s\n' "$stopped"
+printf '%s\n' "$stopped" | grep -E '^[[:space:]]*User 0:.*stopped=true'
+HOMEPREP
 fi
 adb_stage display-size 15 shell wm size 320x640
 adb_stage display-density 15 shell wm density 160
@@ -764,8 +768,6 @@ adb_stage memory 15 shell cat /proc/meminfo > smoke/memory-start.txt
 if test -n "${EMULATOR_RAM_MB:-}"; then
   awk -v expected="$EMULATOR_RAM_MB" '/^MemTotal:/ {found=1; if ($2 < expected * 1024 * 0.9) exit 1} END {if (!found) exit 1}' smoke/memory-start.txt
 fi
-adb_stage logcat-before 20 logcat -d -b all > smoke/logcat-before.txt
-if grep -Eq 'FATAL EXCEPTION|Fatal signal [0-9]+|GL errors!' smoke/logcat-before.txt; then exit 1; fi
 # API26 preloads launcher/IME at the native tablet size. Reboot once with the
 # persisted logical phone size so their process-local resources start there.
 # Check and retain the first boot's crashes before any restart can remove them.

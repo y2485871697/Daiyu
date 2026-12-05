@@ -910,6 +910,49 @@ class MarkdownAdmissionCompositionTest {
     }
 
 
+    @Test fun blockedInkFramesNeverBecomeCatchupTimeAfterPaint() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        val text = "字".repeat(1_000)
+        val source = MarkdownTypingSource("answer", text)
+        val projection = projectMarkdown(listOf(text))
+        var ink: MarkdownInk? = null
+        var time = 1_000_000_000L
+        suspend fun frame() {
+            Snapshot.sendApplyNotifications()
+            repeat(12) { yield() }
+            time += 16_000_000L
+            if (clock.hasAwaiters) clock.sendFrame(time)
+            repeat(12) { yield() }
+        }
+        try {
+            composition.setContent {
+                CompositionLocalProvider(LocalMarkdownReceiptClock provides { time }) {
+                    val reveal = rememberMarkdownReveal(listOf(source), projection,
+                        streaming = true, terminal = false, initialBaseline = emptyList(), streamSnapshot = true)
+                    ink = rememberPartInk(reveal, "answer")
+                }
+            }
+            repeat(8) { frame() }
+            val cursor = checkNotNull(ink)
+            assertEquals("No draw means no spent ink", 0.0, cursor.position, 0.0)
+            for (blockedFrames in listOf(1, 2, 3, 60)) {
+                cursor.paintPosition(0, text.length, false)
+                val before = cursor.position
+                frame()
+                assertEquals("A paint admits only this frame's 240 graphemes/s budget", 3.84, cursor.position - before, .000000001)
+                repeat(blockedFrames) { frame() }
+                assertEquals("Frames without a new draw cannot spend ink", before + 3.84, cursor.position, .000000001)
+            }
+            cursor.paintPosition(0, text.length, false)
+            val before = cursor.position
+            frame()
+            assertEquals("Even a long native paint gap cannot produce catchup", 3.84, cursor.position - before, .000000001)
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
+
     @Test fun backgroundAdvancesWithoutAWindowFrameAndPauseAndReturnRevokeIt() = runBlocking {
         val clock = BroadcastFrameClock()
         val recomposer = Recomposer(coroutineContext + clock)

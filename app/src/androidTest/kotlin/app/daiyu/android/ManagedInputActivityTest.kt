@@ -124,6 +124,7 @@ class ManagedInputActivityTest : WiredActivityTestCase() {
                 flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
             }
             var readyWindowId = -1
+            var windowReadiness = "not sampled"
             try { awaitControl("accessibility target window attached and focused") {
                 readyWindowId = if (view.isAttachedToWindow && view.hasWindowFocus() &&
                     view.windowToken == token) {
@@ -132,6 +133,12 @@ class ManagedInputActivityTest : WiredActivityTestCase() {
                 } else -1
                 val windows = automation.windows
                 try {
+                    windowReadiness = "attached=${view.isAttachedToWindow} focused=${view.hasWindowFocus()} " +
+                        "sameToken=${view.windowToken == token} windows=" + windows.joinToString { other ->
+                            val bounds = android.graphics.Rect()
+                            other.getBoundsInScreen(bounds)
+                            "id=${other.id},type=${other.type},layer=${other.layer},focused=${other.isFocused},bounds=$bounds"
+                        }
                     windows.any { other ->
                         val bounds = android.graphics.Rect()
                         other.getBoundsInScreen(bounds)
@@ -139,7 +146,7 @@ class ManagedInputActivityTest : WiredActivityTestCase() {
                     }
                 } finally { windows.forEach { it.recycle() } }
             } } catch (timeout: junit.framework.AssertionFailedError) {
-                throw AssertionError("Accessibility target window not ready: id=$readyWindowId flags=${automation.serviceInfo.flags}", timeout)
+                throw AssertionError("Accessibility target window not ready: id=$readyWindowId flags=${automation.serviceInfo.flags} $windowReadiness", timeout)
             }
             var lastSample = "not sampled"
             fun sample(): TouchFrame? {

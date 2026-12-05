@@ -27,6 +27,7 @@ internal class RunControlFixture(base:Context,
     modelFactory: ((ModelSettings) -> ModelPort)? = null,
     beforeModel: () -> Unit = {},
     initialSettings: ModelSettings = ModelSettings("https://example.invalid","run-control","synthetic-key",false),
+    afterSendRowsWritten: () -> Unit = {},
 ) : AutoCloseable {
     private class FixtureApplication(base:Context):Application() {
         init {attachBaseContext(base)}
@@ -47,7 +48,7 @@ internal class RunControlFixture(base:Context,
                 override fun read() = bytes?.clone()
                 override fun write(record: ByteArray?) { bytes = record?.clone() }
             }), BalanceQuery { error("Unexpected fixture balance request") }) }) else null
-    val database=ConversationDatabase(application)
+    val database=ConversationDatabase(application, afterSendRowsWritten)
     private val alias="app.daiyu.android.test.run-control.${UUID.randomUUID()}"
     val settings=ModelSettingsStore(application,alias)
     internal val diagnosticsFile = java.io.File(application.cacheDir, "run-control-diagnostics-$alias/state.json")

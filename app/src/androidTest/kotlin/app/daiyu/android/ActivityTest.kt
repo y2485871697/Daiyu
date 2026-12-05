@@ -88,7 +88,14 @@ class ActivityTest : WiredActivityTestCase() {
             assertTrue("stream growth follows the measured bottom", bottom <= viewport.bottom + 2f)
             val followingRange = messageRange()
             assertEquals("stream reaches actual scroll end", followingRange.maxValue(), followingRange.value(), 0.01f)
-            node("chat-messages").performTouchInput { swipeDown(startY = height * 0.7f, endY = height * 0.9f) }
+            awaitNodeTouchReady(messages)
+            val listBounds = messages.fetchSemanticsNode().boundsInRoot
+            val composerTop = node("chat-composer-surface").fetchSemanticsNode().boundsInRoot.top
+            val touchHeight = minOf(listBounds.bottom, composerTop) - listBounds.top
+            assertTrue("history gesture must stay above the composer", touchHeight > 0f)
+            messages.performTouchInput { swipeDown(startY = touchHeight * 0.4f, endY = touchHeight * 0.8f) }
+            ui.waitForIdle()
+            assertTrue("the history gesture must detach from the live tail", !atScrollEnd())
             val stateField = MainActivity::class.java.getDeclaredField("chatState\$delegate").apply { isAccessible = true }
             lateinit var anchorTurn: ChatTurnUi.User
             controlMain {

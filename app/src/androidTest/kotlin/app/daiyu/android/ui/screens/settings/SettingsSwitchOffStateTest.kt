@@ -31,6 +31,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class SettingsSwitchOffStateTest : WiredActivityTestCase() {
+    override val requiresWindowDraw = true
     private fun verifyOff(compact: Boolean) {
         for (dark in listOf(false, true)) for (enabled in listOf(false, true))
             for (scale in listOf(1f, .8f)) for (direction in listOf(LayoutDirection.Ltr, LayoutDirection.Rtl)) {

@@ -130,7 +130,9 @@ class CatalogModelEditorLayoutTest : WiredActivityTestCase() {
             unit.assertTextEquals("K").performClick().assertTextEquals("M")
             revealEditor("settings-field:上下文窗口").assertEditableText("0.131072")
             unit.performClick().assertTextEquals("K")
+            val firstSave = saves + 1
             node("dialog-confirm").performClick()
+            ui.waitUntil(5_000) { saves == firstSave }
             assertEquals("131072", checkNotNull(saved).contextWindow)
             node("dialog-cancel").performClick()
             show(dark = dark, initial = checkNotNull(saved))
@@ -139,7 +141,9 @@ class CatalogModelEditorLayoutTest : WiredActivityTestCase() {
             ui.onNodeWithText("该值用于会话裁剪和上下文预算。留空时使用远端或官方目录值。", useUnmergedTree = true).assertDoesNotExist()
             revealEditor("catalog-model-context-unit").performClick()
             revealEditor("settings-field:上下文窗口").performTextReplacement("1.5")
+            val secondSave = saves + 1
             node("dialog-confirm").performClick()
+            ui.waitUntil(5_000) { saves == secondSave }
             assertEquals("1500000", checkNotNull(saved).contextWindow)
             node("dialog-cancel").performClick()
             show(dark = dark, initial = checkNotNull(saved))

@@ -710,6 +710,19 @@ fake_boot_id() {
   else printf '11111111-1111-1111-1111-111111111111\n'; fi
 }
 case "$*" in
+ 'shell cmd package list packages -s -f com.google.android.apps.nexuslauncher')
+  [ "$CASE" != launcher-package-fail ] || exit 7
+  if [ "$CASE" = launcher-wrong-package ]; then printf 'package:/data/app/Foreign.apk=com.google.android.apps.nexuslauncher\n'
+  else printf 'package:/system/priv-app/NexusLauncherPrebuilt/NexusLauncherPrebuilt.apk=com.google.android.apps.nexuslauncher\n'; fi ;;
+ 'shell am start -W -a android.settings.SETTINGS')
+  [ "$CASE" != launcher-park-fail ] || exit 7
+  if [ "$CASE" = launcher-park-wrong ]; then printf 'Status: ok\nActivity: other/.Settings\n'
+  else printf 'Status: ok\nActivity: com.android.settings/.Settings\n'; fi ;;
+ 'shell am force-stop --user 0 com.google.android.apps.nexuslauncher')
+  [ "$CASE" != launcher-stop-fail ] || exit 7 ;;
+ 'shell dumpsys package com.google.android.apps.nexuslauncher')
+  if [ "$CASE" = launcher-not-stopped ]; then printf '    User 0: installed=true stopped=false\n'
+  else printf '    User 0: installed=true stopped=true\n'; fi ;;
  'shell wm size 320x640') [ "$CASE" != display-fail ] || exit 7; printf '320x640' > smoke/display-size-state ;;
  'shell wm density 160') printf '160' > smoke/display-density-state ;;
  'shell wm size')
@@ -1063,6 +1076,29 @@ exit 0
             self.assertLess(calls.index('shell getprop debug.hwui.renderer'), probe)
             self.assertEqual((self.root / 'smoke/hwui-renderer.txt').read_text(), '\n')
 
+    def test_api26_parks_and_stops_verified_launcher_before_resizing_without_disabling_it(self):
+        result = self.smoke()
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+        ordered = ['logcat -d -b all',
+                   'shell cmd package list packages -s -f com.google.android.apps.nexuslauncher',
+                   'shell am start -W -a android.settings.SETTINGS',
+                   'shell am force-stop --user 0 com.google.android.apps.nexuslauncher',
+                   'shell dumpsys package com.google.android.apps.nexuslauncher',
+                   'shell wm size 320x640', 'reboot']
+        self.assertEqual([calls.index(c) for c in ordered], sorted(calls.index(c) for c in ordered))
+        self.assertFalse(any('disable' in c and 'nexuslauncher' in c for c in calls))
+        self.assertTrue((self.root / 'smoke/logcat-before-display.txt').exists())
+        for case in ('launcher-package-fail', 'launcher-wrong-package', 'launcher-park-fail',
+                     'launcher-park-wrong', 'launcher-stop-fail', 'launcher-not-stopped'):
+            with self.subTest(case=case):
+                result = self.smoke(case=case)
+                self.assertNotEqual(result.returncode, 0)
+                failed_calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+                self.assertNotIn('shell wm size 320x640', failed_calls)
+                self.assertNotIn('reboot', failed_calls)
+                self.assertFalse(any(c.startswith('install ') for c in failed_calls))
+
     def test_api26_reboots_once_after_override_without_losing_first_boot_crashes(self):
         for api in (26, 37):
             with self.subTest(api=api):
@@ -1080,7 +1116,8 @@ exit 0
                                      (self.root / 'smoke/ime-default-restored.txt').read_bytes())
                 self.assertFalse(any('logcat -c' in c for c in calls))
                 self.assertEqual([c for c in calls if 'force-stop' in c],
-                                 ['shell cmd activity force-stop --user 0 com.google.android.apps.messaging'] +
+                                 ['shell am force-stop --user 0 com.google.android.apps.nexuslauncher',
+                                  'shell cmd activity force-stop --user 0 com.google.android.apps.messaging'] +
                                  ['shell cmd activity force-stop --user 0 com.google.android.gm'] * 2 if api == 26 else [])
 
     def test_api26_isolates_only_exact_preinstalled_rcs_before_reboot(self):
@@ -1095,7 +1132,8 @@ exit 0
                          'package:com.google.android.apps.messaging\n')
         self.assertFalse(any('logcat -c' in call for call in calls))
         self.assertEqual([call for call in calls if 'force-stop' in call],
-                         ['shell cmd activity force-stop --user 0 com.google.android.apps.messaging'] +
+                         ['shell am force-stop --user 0 com.google.android.apps.nexuslauncher',
+                          'shell cmd activity force-stop --user 0 com.google.android.apps.messaging'] +
                          ['shell cmd activity force-stop --user 0 com.google.android.gm'] * 2)
         for api, case in ((37, 'ok'), (26, 'rcs-absent')):
             with self.subTest(api=api, case=case):
@@ -1171,7 +1209,8 @@ exit 0
                          'package:com.google.android.videos\n')
         self.assertFalse(any('logcat -c' in call for call in calls))
         self.assertEqual([call for call in calls if 'force-stop' in call],
-                         ['shell cmd activity force-stop --user 0 com.google.android.apps.messaging'] +
+                         ['shell am force-stop --user 0 com.google.android.apps.nexuslauncher',
+                          'shell cmd activity force-stop --user 0 com.google.android.apps.messaging'] +
                          ['shell cmd activity force-stop --user 0 com.google.android.gm'] * 2)
         for api, case in ((37, 'ok'), (26, 'video-absent')):
             with self.subTest(api=api, case=case):
@@ -1245,7 +1284,8 @@ exit 0
                          'package:/system/app/PrebuiltGmail/PrebuiltGmail.apk=com.google.android.gm\n')
         self.assertFalse(any('logcat -c' in call for call in calls))
         self.assertEqual([call for call in calls if 'force-stop' in call],
-                         ['shell cmd activity force-stop --user 0 com.google.android.apps.messaging'] +
+                         ['shell am force-stop --user 0 com.google.android.apps.nexuslauncher',
+                          'shell cmd activity force-stop --user 0 com.google.android.apps.messaging'] +
                          ['shell cmd activity force-stop --user 0 com.google.android.gm'] * 2)
         for api, case in ((37, 'ok'), (26, 'gmail-absent'), (26, 'gmail-near-package')):
             with self.subTest(api=api, case=case):

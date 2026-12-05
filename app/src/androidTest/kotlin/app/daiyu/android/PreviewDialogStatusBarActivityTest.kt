@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.test.SemanticsMatcher
@@ -61,7 +62,11 @@ class PreviewDialogStatusBarActivityTest : WiredActivityTestCase() {
             thirdOpen.value = false
             activity.setContent {
                 AgentAppTheme(appearance.value, applyInterfaceScale = true, onResolvedDarkModeChange = { resolvedDark ->
-                    val background = resolveAppearanceColors(appearance.value, resolvedDark).background
+                    val background = backgroundOverride ?: resolveAppearanceColors(appearance.value, resolvedDark).background
+                    @Suppress("DEPRECATION")
+                    activity.window.statusBarColor = background.toArgb()
+                    @Suppress("DEPRECATION")
+                    activity.window.navigationBarColor = background.toArgb()
                     val lightBars = colorContentColor(background) == Color.Black
                     WindowCompat.getInsetsController(activity.window, activity.window.decorView).apply {
                         isAppearanceLightStatusBars = lightBars
@@ -228,7 +233,11 @@ class PreviewDialogStatusBarActivityTest : WiredActivityTestCase() {
                 assertEquals(background.green, pixel.green, .035f)
                 assertEquals(background.blue, pixel.blue, .035f)
             } finally { pageCapture.asAndroidBitmap().recycle() }
-            mainThread { outerOpen.value = true }
+            mainThread {
+                @Suppress("DEPRECATION")
+                assertEquals("Host status bar must match the fixture background", background.toArgb(), activity.window.statusBarColor)
+                outerOpen.value = true
+            }
             ui.waitForIdle()
             assertDialogWindowAndHostBars("modal-outer")
             awaitDialogEnter(node("modal-outer"))

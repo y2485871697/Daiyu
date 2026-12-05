@@ -315,10 +315,17 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
             assertEquals(before, fixture.settings.localModelCatalogSnapshot())
         }
         node("dialog-cancel").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty() }
         reveal("local-model-rename:extra-local").performClick()
+        awaitDialogEnter(node("catalog-model-editor"))
         node("catalog-model-editor").scrollToDescendant(hasTestTag("local-model-delete:extra-local"))
+        awaitNodeTouchReady(node("local-model-delete:extra-local"))
         node("local-model-delete:extra-local").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("删除这个本地模型？").fetchSemanticsNodes().size == 1 }
+        awaitUniqueTag("dialog-cancel")
+        awaitNodeTouchReady(node("dialog-cancel"))
         node("dialog-cancel").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("删除这个本地模型？").fetchSemanticsNodes().isEmpty() }
         assertEquals(before, fixture.settings.localModelCatalogSnapshot()); assertEquals(saved, fixture.settings.load())
         assertEquals(0, fixture.opens.get())
     }

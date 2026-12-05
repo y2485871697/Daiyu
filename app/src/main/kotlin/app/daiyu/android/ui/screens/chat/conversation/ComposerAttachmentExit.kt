@@ -93,6 +93,8 @@ internal fun ComposerAttachmentExit(content: @Composable () -> Unit) {
             val revision = frame.visualRevision
             val width = size.width.toInt()
             val height = size.height.toInt()
+            // Refresh native display lists before software drawing can mark their layers clean.
+            drawContent()
             if (frame.targetHeight > 0 && width > 0 && height > 0) {
                 if (frame.bitmap?.width != width || frame.bitmap?.height != height) {
                     frame.bitmap = ImageBitmap(width, height)
@@ -104,8 +106,6 @@ internal fun ComposerAttachmentExit(content: @Composable () -> Unit) {
                     this@drawWithContent.drawContent()
                 }
                 rasterProbe?.invoke(checkNotNull(frame.bitmap), revision, frame.targetHeight)
-                // Only exit frames use the raster; live scrolling keeps its native layers.
-                drawContent()
             }
         },
     ) {

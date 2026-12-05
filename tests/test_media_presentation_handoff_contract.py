@@ -35,7 +35,7 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         raster = source.rsplit('.drawWithContent {', 1)[1]
         self.assertNotIn('drawImage(checkNotNull(frame.bitmap))', raster)
         self.assertEqual(2, raster.count('drawContent()'))
-        self.assertLess(raster.index('rasterProbe?.invoke'), raster.rindex('drawContent()'))
+        self.assertLess(raster.index('drawContent()'), raster.index('draw(this, layoutDirection'))
         self.assertIn('drawImage(pixels, topLeft = Offset(0f, size.height - pixels.height)', source)
         self.assertIn('size.height / frame.exitStartHeight', source)
         self.assertIn('frame.targetHeight = child.height', source)

@@ -27,6 +27,7 @@ class AttachmentPreviewSystemBarsContract(unittest.TestCase):
         live = text.rsplit(".drawWithContent {", 1)[1]
         self.assertIn("this@drawWithContent.drawContent()", live)
         self.assertEqual(2, live.count("drawContent()"))
+        self.assertLess(live.index("drawContent()"), live.index("draw(this, layoutDirection"))
         self.assertNotIn("drawImage(", live)
         self.assertIn("drawImage(pixels, topLeft = Offset(0f, size.height - pixels.height)", text)
         self.assertIn("animateContentSize(tween(180", text)

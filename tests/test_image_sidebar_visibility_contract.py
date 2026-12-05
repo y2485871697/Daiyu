@@ -37,7 +37,17 @@ class ImageSidebarVisibilityContract(unittest.TestCase):
         source = (SRC / "ImageChatHost.kt").read_text()
         media = source.split("private fun renewMediaPreviews(", 1)[1].split("fun syncConversation", 1)[0]
         self.assertIn("mediaPreviews?.close()", media)
-        self.assertIn("if (visible && !closed && conversation != null) PreviewLease(controller, conversation) else null", media)
+        self.assertIn("if (visible && !closed) PreviewLease(controller, conversation) else null", media)
+        actions = source.split("fun actions(launch:", 1)[1].split("    fun send(", 1)[0]
+        for guard in ("val previewLease = mediaPreviews", "visit == generation", "session === target",
+                      "current() && image.owner == target.owner",
+                      "target.attachments.state.value.ready.any { it.attachment == image }"):
+            self.assertIn(guard, actions)
+        draft = source.split("suspend fun openDraftOriginal(", 1)[1].split("suspend fun openImageOriginal", 1)[0]
+        self.assertIn("owner == image.owner && (conversation == null || owner.conversationId == conversation)", draft)
+        history = source.split("private fun imageAuthority(", 1)[1].split("suspend fun loadDisplay", 1)[0]
+        self.assertIn("conversation != null", history)
+        self.assertIn("image.reference.owner == image.expectedOwner", history)
         self.assertNotIn("historyLoader =", media)
         close = source.split("    fun close() {", 1)[1].split("    private fun attach", 1)[0]
         self.assertIn("thumbnailsVisible = false", close)
@@ -55,7 +65,9 @@ class ImageSidebarVisibilityContract(unittest.TestCase):
                       "testRealPageExitRevokesThumbnailRetainedWhileSidebarWasOpen",
                       "assertSame(loader, host().historyLoader)", "assertFalse(media.isOpen())",
                       'node("drawer-dock-settings").performClick()', "assertFalse(pickerOpened)",
-                      "loader.load(image.expectedOwner, image.reference, 128)"):
+                      "loader.load(image.expectedOwner, image.reference, 128)",
+                      "testDraftPreviewOriginalsAreExactOwnerScopedAndRevokedWithoutSending",
+                      "assertSame(thumbnails, host().draftLoader)", "actions.openOriginal(image)"):
             self.assertIn(check, regression)
 
 

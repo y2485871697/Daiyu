@@ -135,32 +135,50 @@ class ProviderFailureBoundaryTest {
     }
 
     @Test fun bufferedDeliveryFailureDoesNotAttachThePriorExternalReadFailure() {
-        val partial = created + "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"m\",\"content_index\":0,\"delta\":\"ok\"}\n\n"
-        val readFailed = java.util.concurrent.atomic.AtomicBoolean()
-        fun broken() = object : Connection() {
-            override fun getInputStream(): ByteArrayInputStream = object : ByteArrayInputStream(partial.toByteArray()) {
-                override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
-                    if (available() == 0) { readFailed.set(true); throw IOException(sentinel) }
-                    return super.read(bytes, offset, length)
+        for (acknowledged in listOf(false, true)) for (failRead in listOf(false, true)) {
+            val prefix = if (failRead) "x".repeat(512) else ""
+            fun delta(sequence: Int, text: String) = "data: " +
+                "{\"type\":\"response.output_text.delta\",\"sequence_number\":$sequence," +
+                "\"item_id\":\"m\",\"content_index\":0,\"delta\":\"$text\"}\n\n"
+            val partial = created + (if (failRead) delta(1, prefix) else "") +
+                delta(if (failRead) 2 else 1, "ok")
+            val readFailed = java.util.concurrent.atomic.AtomicBoolean()
+            val firstDelivered = java.util.concurrent.atomic.AtomicBoolean()
+            val conn = object : Connection() {
+                override fun getInputStream(): ByteArrayInputStream = object : ByteArrayInputStream(partial.toByteArray()) {
+                    override fun available(): Int = if (failRead && firstDelivered.get())
+                        maxOf(1, super.available()) else super.available()
+                    override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                        if (super.available() == 0) { readFailed.set(true); throw IOException(sentinel) }
+                        return super.read(bytes, offset, length)
+                    }
                 }
             }
-        }
-        for (acknowledged in listOf(false, true)) {
-            readFailed.set(false)
             var calls = 0
-            val session = if (acknowledged) resumable { calls++; broken() }
-                else port(ProviderProtocol.RESPONSES) { calls++; broken() }.open(emptyList())
+            var deliveries = 0
+            val session = if (acknowledged) resumable { calls++; conn }
+                else port(ProviderProtocol.RESPONSES) { calls++; conn }.open(emptyList())
             val original = ModelRequestException(ModelFailure.PERMISSION)
+            fun consume(event: ModelEvent) {
+                if (event is ModelEvent.TextFinal) {
+                    deliveries++
+                    if (failRead && event.text == prefix) firstDelivered.set(true)
+                    else { assertEquals(prefix + "ok", event.text); throw original }
+                }
+            }
             val observed = failure {
                 if (acknowledged) (session as CheckpointedResumableModelSession).nextAcknowledged(emptyList()) { batch ->
-                    if (batch.events.any { it is ModelEvent.TextFinal }) throw original
+                    batch.events.forEach(::consume)
                     ModelDeliveryAck.ACCEPTED
-                } else session.next(emptyList()) { if (it is ModelEvent.TextFinal) throw original }
+                } else session.next(emptyList(), ::consume)
             }
             assertSame(original, observed)
-            assertTrue(readFailed.get())
+            assertEquals("sparse delivery precedes the next read; ready transport failures still flush pending output",
+                failRead, readFailed.get())
+            assertEquals(if (failRead) 2 else 1, deliveries)
             assertTrue(original.suppressed.isEmpty())
             assertFalse(StringWriter().also { original.printStackTrace(PrintWriter(it)) }.toString().contains(sentinel))
+            assertTrue(conn.disconnected)
             assertEquals(1, calls)
         }
     }

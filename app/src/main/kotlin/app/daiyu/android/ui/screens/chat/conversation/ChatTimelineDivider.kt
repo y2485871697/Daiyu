@@ -115,7 +115,7 @@ private fun TimelineNotice(id: String, label: String, title: String, hasDetails:
     val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val traceOwner = remember(id) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
     val coordinates = remember(id) { arrayOfNulls<LayoutCoordinates>(1) }
-    Row(Modifier.fillMaxWidth().testTag("timeline:$id").onGloballyPositioned { coordinates[0] = it }
+    Row(Modifier.fillMaxWidth().onGloballyPositioned { coordinates[0] = it }
         .drawWithContent {
             drawContent()
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
@@ -126,7 +126,7 @@ private fun TimelineNotice(id: String, label: String, title: String, hasDetails:
                     "visible_top_px" to placed?.boundsInWindow()?.top,
                     "visible_bottom_px" to placed?.boundsInWindow()?.bottom)
             }
-        }.padding(vertical = 10.dp),
+        }.testTag("timeline:$id").padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-left:$id"))
         Row(Modifier.clip(RoundedCornerShape(8.dp)).then(if (!hasDetails) Modifier else Modifier.clickable(

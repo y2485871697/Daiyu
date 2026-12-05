@@ -144,6 +144,17 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
         source = (ANDROID / 'ui/screens/chat/conversation/ReasoningWorkflowTest.kt').read_text()
         drain = source.split('private fun awaitActiveDrain(', 1)[1].split('private fun assertDisclosure', 1)[0]
         self.assertLess(drain.index('ui.waitForIdle()'), drain.index('var previous = shown()'))
+        ink = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/MarkdownInk.kt').read_text()
+        clock = ink.split('LaunchedEffect(ink, admission, busy, paused)', 1)[1].split('return ink', 1)[0]
+        self.assertIn('ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9)', clock)
+        self.assertIn('before = now', clock)
+        self.assertNotIn('snapshotFlow', clock)
+        self.assertNotIn('reanchoring', clock)
+        unit = (ROOT / 'app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/MarkdownAdmissionCompositionTest.kt').read_text()
+        for token in ('blockedInkFramesNeverBecomeCatchupTimeAfterPaint', 'listOf(1, 2, 3, 60)',
+                      '3.84, cursor.position - before', 'Frames without a new draw cannot spend ink'):
+            self.assertIn(token, unit)
+
         frame = drain.split('val previousTime = ui.mainClock.currentTime', 1)[1]
         self.assertLess(frame.index('ui.waitForIdle()'), frame.index('awaitNativeWindowDraw'))
         for token in ('frameSeconds * 240.0', 'current.length - previous.length !in 0..maxGlyphs',

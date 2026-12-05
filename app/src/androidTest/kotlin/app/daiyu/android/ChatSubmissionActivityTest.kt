@@ -28,7 +28,9 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
     private val preparing = CountDownLatch(1)
     private val release = CountDownLatch(1)
     private val reject = AtomicBoolean()
-    internal override fun createFixture() = RunControlFixture(instrumentation.targetContext, beforeModel = {
+    private val afterSend = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
+    internal override fun createFixture() = RunControlFixture(instrumentation.targetContext,
+        afterSendRowsWritten = { afterSend.get()?.invoke() }, beforeModel = {
         preparing.countDown()
         check(release.await(30, TimeUnit.SECONDS))
         check(!reject.get()) { "test preparation rejection" }
@@ -184,18 +186,27 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         val committing = token.javaClass.getDeclaredField("committing").apply { isAccessible = true }
         val paused = token.javaClass.getDeclaredField("pauseAfterCommit").apply { isAccessible = true }
         val preview = checkNotNull(fixture.controller.regenerationPreview())
-        mainThread {
-            committing.setBoolean(token, true)
-            assertTrue(fixture.controller.cancelRegeneration(preview))
-            assertTrue(paused.getBoolean(token))
-            assertTrue(checkNotNull(fixture.controller.regenerationPreview()).pausing)
+        val pauseRecorded = CountDownLatch(1)
+        afterSend.set {
+            controlMain {
+                assertTrue("Pause must occur inside the real commit gate", committing.getBoolean(token))
+                assertNull(fixture.controller.active)
+                assertTrue(fixture.controller.cancelRegeneration(preview))
+                assertTrue(paused.getBoolean(token))
+                assertTrue(checkNotNull(fixture.controller.regenerationPreview()).pausing)
+                assertEquals(0, fixture.opens.get())
+            }
+            pauseRecorded.countDown()
         }
         release.countDown()
+        assertTrue("Real SQLite writes reach the pause boundary", pauseRecorded.await(5, TimeUnit.SECONDS))
         awaitControl("committed regeneration runner observes pause") {
             fixture.controller.active?.let { fixture.controller.runState(it)?.pauseRequested } == true
         }
         val owner = checkNotNull(fixture.controller.active)
         assertEquals(conversation.id, owner.conversationId)
+        assertTrue(fixture.database.messages(conversation.id).any { it.second.id == owner.id })
+        assertFalse(fixture.database.messages(conversation.id).any { it.second.id.value == "preview-answer" })
         assertEquals(0, fixture.opens.get())
         mainThread { assertTrue(fixture.controller.stop(owner)) }
         awaitControl("paused committed run drained") { fixture.controller.active == null && !fixture.controller.dataBusy }

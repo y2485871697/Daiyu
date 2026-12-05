@@ -5,7 +5,6 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 
 
 import androidx.compose.runtime.*
-import kotlinx.coroutines.flow.first
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -173,19 +172,11 @@ internal fun rememberPartInk(reveal: MarkdownReveal, id: String, bodyPaintFeedba
     LaunchedEffect(ink, admission, busy, paused) {
         if (busy && !paused) {
             var before = withFrameNanos { it }
-            var reanchoring = false
             while (ink.position < admission.value.toDouble() && !ink.detached) {
-                // When layout has not painted this position, a new clock frame cannot advance it.
-                if (!ink.canStep(currentText, admission.value)) {
-                    snapshotFlow { ink.canStep(currentText, admission.value) }.first { it }
-                    if (ink.position == admission.value.toDouble()) break
-                    reanchoring = true
-                }
                 withFrameNanos { now ->
-                    val delta = now - before
-                    if ((!reanchoring || delta <= 50_000_000L) && currentPlayback?.let { it.paused || it.control.stopped } != true)
-                        ink.advance(currentText, currentBounds, admission.value, delta / 1e9)
-                    reanchoring = false
+                    // advance rejects unpainted ink; blocked frames must not accrue time debt.
+                    if (currentPlayback?.let { it.paused || it.control.stopped } != true)
+                        ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9)
                     before = now
                 }
             }

@@ -28,6 +28,19 @@ class RegenerationHandoffContract(unittest.TestCase):
         self.assertIn('if (token.pauseAfterCommit) owned.pause()', source)
         self.assertIn('controller.cancelRegeneration(renderedRegeneration)', callback)
         self.assertNotIn('guard {', callback)
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
+        commit = device.split('fun testRegenerationCommitBoundaryRetainsPauseUntilRunnerPublication()', 1)[1].split('    fun ', 1)[0]
+        for token in ('afterSend.set {', 'committing.getBoolean(token)', 'assertNull(fixture.controller.active)',
+                      'fixture.controller.cancelRegeneration(preview)', 'paused.getBoolean(token)',
+                      'pauseRecorded.await(5, TimeUnit.SECONDS)', 'fixture.controller.runState(it)?.pauseRequested',
+                      'assertEquals(0, fixture.opens.get())', 'it.second.id == owner.id',
+                      'it.second.id.value == "preview-answer"'):
+            self.assertIn(token, commit)
+        self.assertNotIn('committing.setBoolean', commit)
+        fixture = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/RunControlFixture.kt').read_text()
+        self.assertIn('afterSendRowsWritten: () -> Unit = {}', fixture)
+        self.assertIn('ConversationDatabase(application, afterSendRowsWritten)', fixture)
+
 
     def test_hidden_reply_keeps_measured_extent_until_replaced_or_reader_moves(self):
         rows = (CHAT / 'ChatMessageList.kt').read_text()

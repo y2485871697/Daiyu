@@ -565,6 +565,31 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                       'ChatScrollRequest(2)', 'assertCompactTail("触摸后末尾")'):
             self.assertIn(token, method)
 
+    def test_formal_failure_fixtures_keep_real_touch_save_and_native_draw_boundaries(self):
+        history = (TESTS / 'ActivityTest.kt').read_text()
+        for token in ('node("chat-composer-surface").fetchSemanticsNode().boundsInRoot.top',
+                      'minOf(listBounds.bottom, composerTop) - listBounds.top',
+                      'swipeDown(startY = touchHeight * 0.4f, endY = touchHeight * 0.8f)',
+                      'assertTrue("the history gesture must detach from the live tail", !atScrollEnd())'):
+            self.assertIn(token, history)
+        editor = (TESTS / 'ui/screens/settings/CatalogModelEditorLayoutTest.kt').read_text()
+        for name, expected in (('firstSave', '131072'), ('secondSave', '1500000')):
+            begin = editor.index(f'val {name} = saves + 1')
+            end = editor.index(f'assertEquals("{expected}", checkNotNull(saved).contextWindow)', begin)
+            self.assertIn(f'ui.waitUntil(5_000) {{ saves == {name} }}', editor[begin:end])
+        switches = (TESTS / 'ui/screens/settings/SettingsSwitchOffStateTest.kt').read_text()
+        self.assertIn('override val requiresWindowDraw = true', switches)
+        self.assertIn('distance(pixels[thumbX, y], thumb) < .035f', switches)
+        local = (TESTS / 'LocalCatalogModelsActivityTest.kt').read_text()
+        body = local.split('fun testInvalidRenameAndCancelledDeletionNeverMutateTheCatalog()', 1)[1].split('    fun ', 1)[0]
+        for token in ('awaitDialogEnter(node("catalog-model-editor"))',
+                      'awaitNodeTouchReady(node("local-model-delete:extra-local"))',
+                      'awaitNodeTouchReady(node("dialog-cancel"))',
+                      'ui.onAllNodesWithText("删除这个本地模型？")',
+                      'assertEquals(before, fixture.settings.localModelCatalogSnapshot())',
+                      'assertEquals(0, fixture.opens.get())'):
+            self.assertIn(token, body)
+
     def test_stream_history_anchor_waits_for_native_geometry_and_excludes_empty_rows(self):
         text = (TESTS / 'ActivityTest.kt').read_text()
         body = text.split('fun testStreamingFollowStopsOnTouchAndEarlierHistory()', 1)[1].split('fun testVideoLifecycleBinding', 1)[0]

@@ -23,12 +23,15 @@ class AttachmentPreviewSystemBarsContract(unittest.TestCase):
             self.assertIn(value, fixture)
         pixel_test = fixture.split("fun testBottomSheetStatusBarUsesTheSameTranslucentScrimAsThePage()", 1)[1].split("fun testNestedSheet", 1)[0]
         ordered = ("initiallyOpen = false", 'captureScreenNode(node("modal-page"))',
-                   "background.red, pixel.red, .035f", "mainThread { outerOpen.value = true }",
+                   "background.red, pixel.red, .035f", "outerOpen.value = true",
                    'assertDialogWindowAndHostBars("modal-outer")', "captureScreenNode(viewport)",
                    "background.red * .75f, pixel.red, .035f")
         cursor = 0
         for token in ordered:
             cursor = pixel_test.index(token, cursor) + len(token)
+        self.assertIn("activity.window.statusBarColor = background.toArgb()", fixture)
+        self.assertIn("activity.window.navigationBarColor = background.toArgb()", fixture)
+        self.assertIn('assertEquals("Host status bar must match the fixture background", background.toArgb(), activity.window.statusBarColor)', pixel_test)
         self.assertIn("visual-diagnostics/sheet-status-bars/$dark.png", pixel_test)
         self.assertIn("throw failure", pixel_test)
 

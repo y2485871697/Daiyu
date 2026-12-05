@@ -38,6 +38,13 @@ internal class ControllerVideoHistorySnapshot internal constructor(
         require(rows.all { it.conversationId == conversation })
         validateVideoHistory(this.rows, inputs)
     }
+    internal fun retaining(retained: List<Message>): ControllerVideoHistorySnapshot =
+        ControllerVideoHistorySnapshot(conversation, exists, retained, retained.map { row ->
+            val owners = MessageHistory.expand(listOf(row)).filter { it.role == Message.USER_ROLE }
+                .map { MessageVideoOwner(it.conversationId.value, it.id.value) }.toSet()
+            inputs.filter { it.owner in owners }
+        })
+
     internal fun appended(user: Message, assistant: Message, inputs: List<MessageVideoInput>) =
         ControllerVideoHistorySnapshot(conversation, true, rows + listOf(user, assistant),
             sidecars + listOf(inputs, emptyList()))
@@ -165,6 +172,15 @@ internal class ControllerMessageVideos(
         val rows = snapshot.rows + pendingUser
         validateVideoHistory(rows, snapshot.inputs)
         return freeze(rows, snapshot.inputs, provider, capability, pendingUser, cancelled)
+    }
+
+    fun preflightRevision(snapshot: ControllerVideoHistorySnapshot, provider: ProviderSnapshot,
+        capability: OpenRouterVideoCapability?, user: Message, inputs: List<MessageVideoInput>,
+        cancelled: () -> Boolean): ControllerVideoModelPlan {
+        val rows = snapshot.rows + user
+        val videos = snapshot.inputs + inputs
+        validateVideoHistory(rows, videos)
+        return freeze(rows, videos, provider, capability, user, cancelled)
     }
 
     private fun freeze(rows: List<Message>, inputs: List<MessageVideoInput>, provider: ProviderSnapshot,

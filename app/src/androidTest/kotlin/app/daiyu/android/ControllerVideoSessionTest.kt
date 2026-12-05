@@ -41,6 +41,9 @@ class ControllerVideoSessionTest : InstrumentationTestCase() {
             if (useDefaultPermission) super.showRun(prompt, text, decision)
             else { prompts += prompt; decisions += decision }
         }
+        override fun showResubmission(prompt: VideoApprovalGate.Prompt, text: String, decision: (Boolean) -> Unit) {
+            prompts += prompt; decisions += decision
+        }
         override fun showPost(prompt: ControllerVideoPostPrompt, decision: (Boolean) -> Unit) = error("no model open in this test")
     }
     private lateinit var ui: Ui
@@ -82,7 +85,7 @@ class ControllerVideoSessionTest : InstrumentationTestCase() {
             "https://openrouter.ai/api/v1/models", settings.requestEndpoint(), setOf("text", "video"),
             { epoch.get() == revision }) as OpenRouterVideoEvidence
     }
-    private fun newSession(): ControllerVideoSession {
+    private fun newSession(resubmission: Boolean = false): ControllerVideoSession {
         val snapshot = ControllerVideoHistory(db).capture(conversation)
         val run = RunId(UUID.randomUUID().toString())
         val assistant = Message(MessageId("active-${run.value}"), conversation, run, Message.ASSISTANT_ROLE,
@@ -91,7 +94,7 @@ class ControllerVideoSessionTest : InstrumentationTestCase() {
             ui.editor.revision, ui.editor.text, provider, epoch.get(), MessageHistory.expand(snapshot.rows), snapshot.inputs)
         return main {
             ControllerVideoSession(Handler(Looper.getMainLooper()), db, provider, epoch.get(), sessions.size.toLong(), epoch::get,
-                { settings }, ui, ui.editor, snapshot, assistant, request, { true }, { null }, {}).also { sessions += it }
+                { settings }, ui, ui.editor, snapshot, assistant, request, { true }, { null }, {}, resubmission = resubmission).also { sessions += it }
         }
     }
     private class Wait(val done: CountDownLatch, val result: AtomicReference<Any?>)
@@ -125,6 +128,33 @@ class ControllerVideoSessionTest : InstrumentationTestCase() {
         assertTrue(replay.done.await(5, TimeUnit.SECONDS))
         assertTrue(replay.result.get() is Throwable)
         assertTrue(main { ui.decisions.isEmpty() })
+    }
+
+    fun testResubmissionRequiresFreshDecisionAndRejectsCancelAndStaleApproval() {
+        seed(1)
+        val before = ControllerVideoHistory(db).capture(conversation)
+        main { ui.useDefaultPermission = true }
+        val cancelled = newSession(resubmission = true)
+        val first = authorize(cancelled)
+        awaitPrompt(1)
+        assertEquals(1L, first.done.count)
+        assertEquals(before.inputs.single().references, main { ui.prompts.single().inventory })
+        val oldDecision = main { ui.decisions.single() }
+        main { oldDecision(false) }
+        assertTrue(first.done.await(5, TimeUnit.SECONDS))
+        assertTrue(first.result.get() is Throwable)
+        assertTrue(cancelled.isRevoked())
+        assertTrue(before.same(ControllerVideoHistory(db).capture(conversation)))
+        val next = newSession(resubmission = true)
+        val second = authorize(next)
+        awaitPrompt(2)
+        main { oldDecision(true) }
+        assertEquals(1L, second.done.count)
+        assertFalse(next.isRevoked())
+        main { ui.decisions.last()(true) }
+        assertTrue(second.done.await(5, TimeUnit.SECONDS))
+        assertTrue(second.result.get() is OpenRouterVideoCapability)
+        assertTrue(before.same(ControllerVideoHistory(db).capture(conversation)))
     }
 
     fun testTrustedDefaultCannotAdmitAnEditorThatStoppedBeforeRunAuthorization() {

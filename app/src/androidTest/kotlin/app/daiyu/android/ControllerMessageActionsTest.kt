@@ -269,6 +269,170 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(0, f.opens.get())
     }
 
+    fun testRegenerationBeforeAttachmentTailDoesNotReadOrResendRemovedAssets() {
+        val seen = AtomicReference<List<Message>>()
+        val f = fresh { rows, sink -> seen.set(rows); sink(ModelEvent.TextFinal("new", "earlier answer")) }
+        val owner = seed(f)
+        val first = history(f, owner.id)
+        val id = MessageId(UUID.randomUUID().toString())
+        val user = Message(id, owner.id, RunId(UUID.randomUUID().toString()), Message.USER_ROLE,
+            listOf(MessageBlock.Text("body", "later file /workspace/later.txt and folder /workspace/later"),
+                MessageBlock.Image(MessageImageReference(MessageImageOwner(owner.id.value, id.value),
+                    UUID.randomUUID().toString(), "image/png", 4, "a".repeat(64), 2, 2))), RunStatus.COMPLETED)
+        val videoOwner = MessageVideoOwner(owner.id.value, id.value)
+        val ref = MessageVideoReference(videoOwner, UUID.randomUUID().toString(), "video/mp4", 3,
+            "b".repeat(64), 1000, 32, 24)
+        val answer = user.copy(id = MessageId(UUID.randomUUID().toString()), role = Message.ASSISTANT_ROLE,
+            blocks = listOf(MessageBlock.Text("answer", "later answer")), status = RunStatus.RUNNING)
+        f.db.send(user, answer, videoInputs = listOf(MessageVideoInput(videoOwner, listOf(ref))))
+        f.db.save(answer.copy(status = RunStatus.COMPLETED))
+        f.db.draft(owner.id, "separate draft")
+        val target = snapshot(f, owner.id).targets.getValue(first.last().id.value)
+        val result = action(f, MessageAction.REGENERATE, target) as MessageActionResult.Regenerated
+        assertEquals(RegenerationSendOutcome.ACCEPTED, result.outcome)
+        awaitRunFinished(f)
+        assertEquals(1, f.opens.get())
+        assertEquals(listOf(first.first()), seen.get())
+        val after = ControllerVideoHistory(f.db).capture(owner.id)
+        assertEquals(2, after.rows.size); assertTrue(after.inputs.isEmpty())
+        assertEquals("separate draft", f.db.conversations().single().draft)
+    }
+
+    fun testRegenerationAndEditOfOriginalVideoKeepFileReferencesAndDraftWithoutOldReplies() {
+        val seen = java.util.concurrent.CopyOnWriteArrayList<List<Message>>()
+        val f = fresh { rows, sink -> seen.add(rows); sink(ModelEvent.TextFinal("new", "new reply")) }
+        val owner = f.db.create("default")
+        val clip = File(f.app.filesDir, "revision-video.mp4")
+        encodeSmallMp4(clip)
+        val assets = f.controller.videoAttachments.store
+        val draftOwner = VideoAttachmentOwner(owner.id.value, UUID.randomUUID().toString())
+        val attachment = assets.import(draftOwner, clip.inputStream())
+        val text = "original\n文件: /workspace/input.txt\n目录: /workspace/project"
+        val user = Message(MessageId(UUID.randomUUID().toString()), owner.id, RunId(UUID.randomUUID().toString()),
+            Message.USER_ROLE, listOf(MessageBlock.Text("text", text)), RunStatus.COMPLETED)
+        val ref = assets.prepare(MessageVideoOwner(owner.id.value, user.id.value), attachment)
+        val answer = user.copy(id = MessageId(UUID.randomUUID().toString()), role = Message.ASSISTANT_ROLE,
+            blocks = listOf(MessageBlock.Text("answer", "old reply")), status = RunStatus.RUNNING)
+        f.db.send(user, answer, videoInputs = listOf(MessageVideoInput(ref.owner, listOf(ref))))
+        f.db.save(answer.copy(status = RunStatus.COMPLETED))
+        assets.remove(draftOwner, attachment)
+        f.db.draft(owner.id, "unrelated current draft")
+        for (edit in listOf(false, true)) {
+            val rows = history(f, owner.id)
+            val target = snapshot(f, owner.id).targets.getValue(if (edit) user.id.value else rows.last().id.value)
+            val expectedText = if (edit) text.replace("original", "edited") else text
+            val result = action(f, if (edit) MessageAction.SAVE_EDIT else MessageAction.REGENERATE,
+                target, expectedText.takeIf { edit }) as MessageActionResult.Regenerated
+            assertEquals(RegenerationSendOutcome.ACCEPTED, result.outcome)
+            awaitRunFinished(f)
+            val request = seen.last()
+            assertEquals(1, request.size)
+            val blocks = request.single().blocks.filterIsInstance<MessageBlock.Text>()
+            assertEquals(expectedText, blocks.first().text)
+            assertTrue(blocks.last().text.contains("Linux 路径:"))
+            assertFalse(blocks.last().text.contains("data:video/"))
+            val actual = ControllerVideoHistory(f.db).capture(owner.id)
+            assertEquals(2, actual.rows.size)
+            assertEquals(ref, actual.inputs.single().references.single())
+            assertEquals("unrelated current draft", f.db.conversations().single().draft)
+            assertTrue(clip.readBytes().contentEquals(assets.openOriginal(ref.owner, ref).use { it.readBytes() }))
+        }
+        assertEquals(2, f.opens.get())
+    }
+
+    fun testImageAdditionRebindsVideoAndFailedAcceptanceKeepsOriginalSidecarsAndDraft() {
+        val f = fresh(); val owner = f.db.create("default")
+        val clip = File(f.app.filesDir, "mixed-revision.mp4")
+        encodeSmallMp4(clip)
+        val videos = f.controller.videoAttachments.store
+        val videoOwner = VideoAttachmentOwner(owner.id.value, UUID.randomUUID().toString())
+        val imported = videos.import(videoOwner, clip.inputStream())
+        val user = Message(MessageId(UUID.randomUUID().toString()), owner.id, RunId(UUID.randomUUID().toString()),
+            Message.USER_ROLE, listOf(MessageBlock.Text("text", "original mixed input")), RunStatus.COMPLETED)
+        val ref = videos.prepare(MessageVideoOwner(owner.id.value, user.id.value), imported)
+        val answer = user.copy(id = MessageId(UUID.randomUUID().toString()), role = Message.ASSISTANT_ROLE,
+            blocks = listOf(MessageBlock.Text("answer", "old mixed reply")), status = RunStatus.RUNNING)
+        f.db.send(user, answer, videoInputs = listOf(MessageVideoInput(ref.owner, listOf(ref))))
+        f.db.save(answer.copy(status = RunStatus.COMPLETED)); f.db.draft(owner.id, "normal draft")
+        val images = MessageImageAssetStore(File(f.app.filesDir, "mixed-images"))
+        val drafts = app.daiyu.android.media.ImageAttachmentStore(File(f.app.filesDir, "mixed-drafts"),
+            app.daiyu.android.media.AndroidImageInspector())
+        val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        val bytes = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        bitmap.recycle()
+        val imageOwner = app.daiyu.android.media.ImageAttachmentOwner(owner.id.value, "mixed-edit")
+        val added = drafts.import(imageOwner, bytes.inputStream())
+        val store = MessageActionStore(f.db, ContextService(f.app, f.db), images,
+            MessageVideoBackupAssets(videos), draftImages = drafts)
+        val before = ControllerVideoHistory(f.db).capture(owner.id)
+        val target = store.snapshot(owner.id).targets.getValue(user.id.value)
+        val revision = store.prepareRegeneration(target, "", listOf(added))
+        assertTrue(revision.user.id != user.id)
+        val rebound = revision.videos.single().references.single()
+        assertEquals(ref.copy(owner = rebound.owner), rebound)
+        assertEquals(revision.user.id.value, rebound.owner.messageId)
+        assertTrue(clip.readBytes().contentEquals(videos.openOriginal(rebound.owner, rebound).use { it.readBytes() }))
+        assertTrue(before.same(ControllerVideoHistory(f.db).capture(owner.id)))
+        val run = RunId(UUID.randomUUID().toString())
+        val nextUser = revision.user.copy(runId = run)
+        val nextAnswer = answer.copy(id = MessageId(UUID.randomUUID().toString()), runId = run,
+            blocks = emptyList())
+        fun commit() = DatabaseTransactions { f.db.writableDatabase }.run { db ->
+            store.commitRevision(db, revision)
+            f.db.send(nextUser, nextAnswer, preserveDraft = true, videoInputs = revision.videos)
+        }
+        f.db.writableDatabase.execSQL("CREATE TRIGGER reject_rebound_video BEFORE INSERT ON message_video_inputs " +
+            "BEGIN SELECT RAISE(IGNORE); END")
+        assertTrue(runCatching { commit() }.isFailure)
+        assertTrue(before.same(ControllerVideoHistory(f.db).capture(owner.id)))
+        assertEquals("normal draft", f.db.conversations().single().draft)
+        assertTrue(clip.readBytes().contentEquals(videos.openOriginal(ref.owner, ref).use { it.readBytes() }))
+        f.db.writableDatabase.execSQL("DROP TRIGGER reject_rebound_video")
+        commit()
+        val actual = ControllerVideoHistory(f.db).capture(owner.id)
+        assertEquals(listOf(nextUser, nextAnswer), actual.rows)
+        assertEquals(revision.videos.map { it.owner to it.references }, actual.inputs.map { it.owner to it.references })
+        assertEquals("normal draft", f.db.conversations().single().draft)
+        assertEquals(0, f.opens.get())
+    }
+
+    fun testRegenerationWithArchivedVideoUsesSummaryWithoutReopeningOriginal() {
+        val seen = AtomicReference<List<Message>>()
+        val f = fresh { rows, sink -> seen.set(rows); sink(ModelEvent.TextFinal("new", "after summary")) }
+        val owner = f.db.create("default")
+        val id = MessageId(UUID.randomUUID().toString())
+        val user = Message(id, owner.id, RunId(UUID.randomUUID().toString()), Message.USER_ROLE,
+            listOf(MessageBlock.Text("text", "archived video")), RunStatus.COMPLETED)
+        val videoOwner = MessageVideoOwner(owner.id.value, id.value)
+        val ref = MessageVideoReference(videoOwner, UUID.randomUUID().toString(), "video/mp4", 3,
+            "a".repeat(64), 1000, 32, 24)
+        val answer = user.copy(id = MessageId(UUID.randomUUID().toString()), role = Message.ASSISTANT_ROLE,
+            blocks = listOf(MessageBlock.Text("answer", "archived answer")), status = RunStatus.RUNNING)
+        f.db.send(user, answer, videoInputs = listOf(MessageVideoInput(videoOwner, listOf(ref))))
+        f.db.save(answer.copy(status = RunStatus.COMPLETED))
+        val archived = history(f, owner.id)
+        val sidecars = mapOf(user.id.value to MessageVideoInputCodec.encode(user, listOf(MessageVideoInput(videoOwner, listOf(ref)))))
+        val hash = app.daiyu.android.context.PrivateBlobs(f.app).put(ArchiveCodec.encodeDocument(archived, 2, sidecars))
+        f.db.writableDatabase.insertOrThrow("context_archives", null, android.content.ContentValues().apply {
+            put("id", "video-summary"); put("conversation_id", owner.id.value); put("prefix_count", 2)
+            put("revision", app.daiyu.android.domain.context.ContextRevision.digest(archived))
+            put("summary", "video was already summarized"); put("blob_hash", hash); put("created", 1); put("active", 1)
+        })
+        seed(f, owner)
+        val rows = history(f, owner.id)
+        val target = snapshot(f, owner.id).targets.getValue(rows.last().id.value)
+        val result = action(f, MessageAction.REGENERATE, target) as MessageActionResult.Regenerated
+        assertEquals(RegenerationSendOutcome.ACCEPTED, result.outcome)
+        awaitRunFinished(f)
+        assertEquals(1, f.opens.get())
+        val request = checkNotNull(seen.get())
+        assertTrue(request.any { it.id.value == "summary-video-summary" })
+        assertFalse(request.any { it.id == user.id || it.id == answer.id })
+        val actual = ControllerVideoHistory(f.db).capture(owner.id)
+        assertEquals(ref, actual.inputs.single().references.single())
+        assertEquals(archived, actual.rows.take(2))
+    }
+
     fun testRetryUnknownToolRejectsButRegenerationStartsFreshWithoutOldToolDispatch() {
         val seen = AtomicReference<List<Message>>()
         val f = fresh { history, sink -> seen.set(history); sink(ModelEvent.TextFinal("new", "regenerated")) }
@@ -804,7 +968,9 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         val edit = service.originalUserEdit(target)
         assertEquals("original video", edit.text)
         assertEquals(listOf(reference), edit.videos)
-        assertTrue(runCatching { service.prepareRegeneration(target, "edited video text") }.isFailure)
+        val editRevision = service.prepareRegeneration(target, "edited video text")
+        assertEquals(listOf(MessageVideoInput(reference.owner, listOf(reference))), editRevision.videos)
+        assertEquals("edited video text", (editRevision.user.blocks.single() as MessageBlock.Text).text)
         assertEquals(before, history(f, owner.id))
         // No backup-style replace is allowed: an ignored real sidecar insert must roll back
         // conversation/messages/witnesses together, while leaving source originals readable.

@@ -4253,18 +4253,55 @@ class ChatController internal constructor(private val application:Application,
         } catch (_:Exception) {problem="图片冻结失败或模型不支持";notifyChanged();return null}
         if (actionRevision != null) user = actionRevision.user.copy(runId = run)
         val assistant=Message(mcpPreparation?.assistantMessageId ?: gui?.assistantId ?: terminalJobPreparation?.identity?.assistantMessageId ?: virtualDisplay?.assistantId ?: terminalRun?.preview?.identity?.assistantMessageId ?: videoAttempt?.assistantId ?: generation?.identity?.assistantMessageId ?: browserPreparation?.identity?.assistantMessageId ?: imageAttempt?.assistantId ?: MessageId(UUID.randomUUID().toString()),conversationId,run,"assistant",emptyList(),RunStatus.RUNNING,createdAt=acceptedAt)
+        val preparedContext = try {
+            // All sends, including the very first message, share the same frozen policy/budget.
+            val coordinator = contextPreparation
+            val summary = checkNotNull(runtimeStore).summaryPreparation(conversationId, run, assistant.id, token.cancellation)
+            token.summaryPreparation = summary
+            // Budget the exact confirmed GUI model input in the ORIGINAL preparation, including
+            // compression trigger and final admission. Only this projection enters Runner; user,
+            // draft CAS and database.send stay unchanged. No re-observe or second resource owner.
+            val modelUser = if (gui == null) user else app.daiyu.android.gui.GuiConfirmedModelPort.project(
+                user, checkNotNull(gui.delivery))
+            val frozen = coordinator.freeze(conversationId,listOf(modelUser),token.cancellation, summaryUsage = summary.usagePort,
+                contextWindowOverride = requestProvider.contextWindowOverride, chatProvider = requestProvider,
+                nextSummaryUsage = summary.nextUsagePort, followChatModelWindow = voiceConversation)
+            if (actionRevision != null) {
+                val history = contextService.prepareActionSend(conversationId, actionRevision.prefix, frozen.policy, listOf(modelUser), actionRevision.videos)
+                app.daiyu.android.context.PreparedSendContext(frozen, history,
+                    app.daiyu.android.domain.context.ContextRevision.digest(actionRevision.original))
+            } else coordinator.prepare(frozen)
+        } catch (failure: Exception) {
+            problem = when (failure) {
+                is java.util.concurrent.CancellationException ->
+                    "上下文准备已取消"
+                is app.daiyu.android.context.ContextCapacityExceededException ->
+                    "上下文超出发送预算"
+                is app.daiyu.android.context.SummaryProfileUnavailableException ->
+                    "独立摘要配置不可用（${failure.reason.name}），请重新保存"
+                else -> "上下文或摘要准备失败"
+            }
+            notifyChanged(); return null
+        }
+        if(preparationCancelled(token)) return null
         val physicalVideoHistory = try { ControllerVideoHistory(database).capture(conversationId) }
         catch (_: Exception) {
             problem="原视频来源无法确认";notifyChanged();return null
         }
-        val hasVideoFiles = videoAttempt != null || physicalVideoHistory.inputs.isNotEmpty()
+        val retainedVideoHistory = if (actionRevision == null) physicalVideoHistory
+            else physicalVideoHistory.retaining(actionRevision.prefix)
+        val modelVideoHistory = if (actionRevision == null) physicalVideoHistory
+            else physicalVideoHistory.retaining(retainedVideoModelRows(preparedContext.messages))
+        val revisionVideos = actionRevision?.videos.orEmpty()
+        val modelVideoInputs = modelVideoHistory.inputs + revisionVideos
+        val hasVideoFiles = videoAttempt != null || modelVideoInputs.isNotEmpty()
         var videoPrepared: PreparedControllerVideoSend? = null
         var preparedVideoPlan: ControllerVideoModelPlan? = null
         val projectVideoSettings: (ModelSettings) -> ModelSettings = { saved ->
             app.daiyu.android.model.ReasoningRequestPolicy.freeze(ProviderSnapshot.capture(saved), reasoningIntent)
                 .asModelSettings()
         }
-        val videoInventory = physicalVideoHistory.inputs.flatMap { it.references } + videoAttempt?.request?.videos.orEmpty()
+        val videoInventory = modelVideoInputs.flatMap { it.references } + videoAttempt?.request?.videos.orEmpty()
         val nativeVideoEligible = hasVideoFiles && token.videoEditor != null && videoUi != null &&
             canProbeNativeVideo(requestProvider, videoInventory) && frozenReconnect.responsesBackground == null &&
             !withChildren && imageAttempt == null && generation == null && terminalRun == null && terminalJobRun == null &&
@@ -4299,7 +4336,7 @@ class ChatController internal constructor(private val application:Application,
                                 run.value, run.value, requestProvider, epoch, MessageHistory.expand(physicalVideoHistory.rows), physicalVideoHistory.inputs)
                         else app.daiyu.android.model.videos.FrozenVideoApprovalRequest.forText(conversationId.value,
                             run.value, run.value, editor.revision, text, requestProvider, epoch,
-                            MessageHistory.expand(physicalVideoHistory.rows), physicalVideoHistory.inputs)
+                            MessageHistory.expand(modelVideoHistory.rows + listOfNotNull(user.takeIf { actionRevision != null })), modelVideoInputs)
                         created = ControllerVideoSession(handler, database, requestProvider, epoch, videoRunEpoch.incrementAndGet(), videoConfigurationEpoch::get,
                             { projectVideoSettings(frozenProvider.settings) }, ui, editor, physicalVideoHistory, assistant, frozen,
                             isParentCurrent = { synchronized(this) {
@@ -4311,7 +4348,8 @@ class ChatController internal constructor(private val application:Application,
                                 token.cancellation.cancel()
                                 val owned = synchronized(this) { resources?.takeIf { it.initial.runId == run } }
                                 owned?.let(::stopRun)
-                            }).also { token.video = it; videoSession = it }
+                            }, retainedSnapshot = retainedVideoHistory, resubmission = actionRevision != null)
+                            .also { token.video = it; videoSession = it }
                     } catch (_: Exception) { } finally { ready.countDown() }
                 }
                 while (!ready.await(50, TimeUnit.MILLISECONDS)) check(!preparationCancelled(token))
@@ -4322,7 +4360,9 @@ class ChatController internal constructor(private val application:Application,
                     check(it.user == user && it.assistant == assistant) { "video_candidate_changed" }
                     user = it.user
                 }
-                preparedVideoPlan = if (videoPrepared != null) messageVideos.preflight(physicalVideoHistory, requestProvider,
+                preparedVideoPlan = if (actionRevision != null)
+                    messageVideos.preflightRevision(modelVideoHistory, requestProvider, capability, user, revisionVideos) { session.isRevoked() }
+                else if (videoPrepared != null) messageVideos.preflight(physicalVideoHistory, requestProvider,
                     capability, videoPrepared) { session.isRevoked() }
                 else messageVideos.preflightText(physicalVideoHistory, requestProvider, capability, user) { session.isRevoked() }
                 session to capability
@@ -4341,7 +4381,9 @@ class ChatController internal constructor(private val application:Application,
                 check(it.user == user && it.assistant == assistant) { "video_candidate_changed" }
                 user = it.user
             }
-            messageVideoFiles.preflight(physicalVideoHistory, requestProvider, user, videoPrepared, workspace) {
+            if (actionRevision != null) messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, user,
+                revisionVideos, workspace) { preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get() }
+            else messageVideoFiles.preflight(physicalVideoHistory, requestProvider, user, videoPrepared, workspace) {
                 preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get()
             }
         } catch (failure: app.daiyu.android.media.video.VideoAttachmentException) {
@@ -4357,42 +4399,10 @@ class ChatController internal constructor(private val application:Application,
             notifyChanged(); return null
         }
         val videoPlan = preparedVideoPlan
-        val preparedContext = try {
-            // All sends, including the very first message, share the same frozen policy/budget.
-            val coordinator = contextPreparation
-            val summary = checkNotNull(runtimeStore).summaryPreparation(conversationId, run, assistant.id, token.cancellation)
-            token.summaryPreparation = summary
-            // Budget the exact confirmed GUI model input in the ORIGINAL preparation, including
-            // compression trigger and final admission. Only this projection enters Runner; user,
-            // draft CAS and database.send stay unchanged. No re-observe or second resource owner.
-            val modelUser = if (gui == null) user else app.daiyu.android.gui.GuiConfirmedModelPort.project(
-                user, checkNotNull(gui.delivery))
-            val frozen = coordinator.freeze(conversationId,listOf(modelUser),token.cancellation, summaryUsage = summary.usagePort,
-                contextWindowOverride = requestProvider.contextWindowOverride, chatProvider = requestProvider,
-                nextSummaryUsage = summary.nextUsagePort, followChatModelWindow = voiceConversation)
-            if (actionRevision != null) {
-                check(videoPlan == null)
-                val history = contextService.prepareActionSend(conversationId, actionRevision.prefix, frozen.policy, listOf(modelUser))
-                app.daiyu.android.context.PreparedSendContext(frozen, history,
-                    app.daiyu.android.domain.context.ContextRevision.digest(actionRevision.original))
-            } else coordinator.prepare(frozen)
-        } catch (failure: Exception) {
-            problem = when (failure) {
-                is java.util.concurrent.CancellationException ->
-                    "上下文准备已取消"
-                is app.daiyu.android.context.ContextCapacityExceededException ->
-                    "上下文超出发送预算"
-                is app.daiyu.android.context.SummaryProfileUnavailableException ->
-                    "独立摘要配置不可用（${failure.reason.name}），请重新保存"
-                else -> "上下文或摘要准备失败"
-            }
-            notifyChanged(); return null
-        }
-        if(preparationCancelled(token)) return null
         val imageHistory = try {
             if (videoPlan != null) emptyList() else
-                ((actionRevision?.prefix ?: contextService.displayHistory(conversationId)) + preparedContext.messages)
-                    .distinctBy { it.id }
+                if (actionRevision != null) preparedContext.messages else
+                    (contextService.displayHistory(conversationId) + preparedContext.messages).distinctBy { it.id }
         } catch (_: Exception) {
             problem="图片历史读取失败";notifyChanged();return null
         }
@@ -4436,7 +4446,10 @@ class ChatController internal constructor(private val application:Application,
                         sessionContext = screenSessionContext(conversationId, run.value))
                 })
                 nativeVideoWithFileFallback(nativeModel) {
-                    val filePlan = messageVideoFiles.preflight(physicalVideoHistory, requestProvider, user,
+                    val filePlan = if (actionRevision != null)
+                        messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, user,
+                            revisionVideos, workspace) { !isRunUnfenced(assistant) }
+                    else messageVideoFiles.preflight(physicalVideoHistory, requestProvider, user,
                         videoPrepared, workspace) { !isRunUnfenced(assistant) }
                     fileVideoModel(filePlan)
                 }
@@ -4870,7 +4883,7 @@ class ChatController internal constructor(private val application:Application,
                             requestHeader = app.daiyu.android.context.HarnessRequestPolicy.header(requestProvider, assistantContext.systemPrompt),
                             initialMeter = app.daiyu.android.storage.CloudContextUsageStore.meter(database.readableDatabase,
                                 conversationId, checkNotNull(runtimeStore).contextUsageModel(conversationId)),
-                            videoInputs = videoPlan?.inputs ?: physicalVideoHistory.inputs) { activity ->
+                            videoInputs = videoPlan?.inputs ?: modelVideoInputs) { activity ->
                             synchronized(this) {
                                 val original = reconnectResources
                                 if (original != null && resources === original && !original.fenced) {
@@ -4995,6 +5008,7 @@ class ChatController internal constructor(private val application:Application,
                 if (actionRevision != null) messageActionStore.commitRevision(db, actionRevision)
                 database.send(user,assistant,conversation==null,assistantContext.assistantId,
                     preserveDraft = actionRevision != null, replyIdentity = replyIdentity,
+                    videoInputs = revisionVideos,
                     expectedWorkspaceBinding = token.workspaceBinding,
                     expectedModelBinding = frozenProvider.editor.slotId to checkNotNull(frozenProvider.localModelIdentity))
                 } } catch (failure: Exception) {
@@ -5039,7 +5053,7 @@ class ChatController internal constructor(private val application:Application,
             } catch (_: Exception) { titleNotice = "独立标题配置不可用" }
         }
         imageAttempt?.accepted(saved)
-        nativeVideo?.first?.accepted(user, videoPrepared?.inputs.orEmpty())
+        nativeVideo?.first?.accepted(user, videoPrepared?.inputs ?: revisionVideos)
         synchronized(this) { virtualDisplay?.accepted = true; gui?.accepted = true }
         generation?.session?.recordPersistence(generation.identity, GenerationPersistenceReceipt.Accepted(saved))
         val lifetime=RunResources(assistant,owned,tools,auxiliaryPort,token.summaryPreparation, requestProvider,
@@ -5447,6 +5461,8 @@ class ChatController internal constructor(private val application:Application,
         retainedImages: List<app.daiyu.android.domain.MessageImageReference>? = null,
         complete: (MessageActionResult) -> Unit): Boolean {
         val retainedImageSelection = retainedImages?.toList()
+        val revisionEditor = if (action == MessageAction.REGENERATE || action == MessageAction.SAVE_EDIT)
+            videoUi?.editor()?.takeIf { it.visible && it.conversation == target.conversationId.value } else null
         val stableBranch = action == MessageAction.BRANCH && target.branchPrefixSize != null
         synchronized(this) {
             if (stableBranch) { if (!messageBranchAvailable()) return false }
@@ -5514,7 +5530,9 @@ class ChatController internal constructor(private val application:Application,
                             if (action == MessageAction.SAVE_EDIT) retainedImageSelection else null)
                         val owner = database.conversations().single { it.id == target.conversationId }
                         val text = revision.user.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }
-                        val token = synchronized(this) { if (closed) null else reservePreparation(owner.id) }
+                        val token = synchronized(this) { if (closed) null else reservePreparation(owner.id).also {
+                            it.videoEditor = revisionEditor
+                        } }
                         var saved: Conversation? = null
                         val outcome = if (token == null) RegenerationSendOutcome.NOT_SENT else try {
                             saved = try { sendPrepared(token, owner, text, withChildren = conversationChildrenEnabled(owner), actionRevision = revision) }

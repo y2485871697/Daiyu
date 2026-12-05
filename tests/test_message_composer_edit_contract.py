@@ -32,7 +32,9 @@ class MessageComposerEditContract(unittest.TestCase):
         self.assertIn('text == editor.text && editor.canSubmit', main)
         store = (SRC / 'storage/MessageActionStore.kt').read_text()
         self.assertIn('addAll(selectedBlocks.filterNot { it is MessageBlock.Text })', store)
-        self.assertIn('重新提交原视频需要新的上传批准', store)
+        self.assertNotIn('重新提交原视频需要新的上传批准', store)
+        self.assertIn('val selectedVideos = videoInputs.filter', store)
+        self.assertIn('MessageRevision(target, history, prefix, user, retainedVideos)', store)
 
     def test_message_owned_attachments_are_borrowed_not_imported(self):
         main = (SRC / 'MainActivity.kt').read_text()

@@ -351,8 +351,9 @@ internal class MarkdownTypingState(private val baseline: List<MarkdownTypingSour
             lastFrame = 0L
             return previous
         }
-        if (streamSnapshot && !(expected.terminal && expected.paceTerminal)) {
-            // Live receipts already have a producer clock. An undisplayed terminal suffix does not.
+        if (streamSnapshot) {
+            // Ink-backed lanes use MarkdownInk for both live and terminal pacing. Admission
+            // must not run a second clock that can trail the same cursor after viewport handoff.
             position = end.toDouble()
             lastAdvanceFrame = frameNanos
             onAdvance()

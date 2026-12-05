@@ -23,7 +23,10 @@ import kotlinx.coroutines.runBlocking
 
 /** Rendering work during real pointer drag and fling; not a hardware frame-rate benchmark. */
 class StreamingScrollTest : WiredActivityTestCase() {
-    override val requiresWindowDraw get() = name == "testReadingHistoryPacesActualBodyAndReturningDoesNotReplayIt"
+    override val requiresWindowDraw get() = name in setOf(
+        "testReadingHistoryPacesActualBodyAndReturningDoesNotReplayIt",
+        "testCompletedBodyReturnsAtItsSpentInkFrontierWithoutSilentRetyping",
+    )
     fun testBodyRevealKeepsDraggingAndFlingingWithoutWalkingTheDocument() = verifyScroll(false)
     fun testThoughtRevealKeepsDraggingAndFlingingWithoutWalkingTheDocument() = verifyScroll(true)
 
@@ -87,6 +90,73 @@ class StreamingScrollTest : WiredActivityTestCase() {
         assertEquals("Returning must not vibrate for the offscreen prefix", completed, ticks.get())
         ui.runOnUiThread { body += " fresh" }
         ui.waitUntil(5_000) { ticks.get() > completed }
+    }
+
+    fun testCompletedBodyReturnsAtItsSpentInkFrontierWithoutSilentRetyping() {
+        val ticks = AtomicInteger()
+        val history = (0..25).map { ChatTurnUi.Assistant("previous-$it", status = RunStatus.COMPLETED,
+            finalText = "previous paragraph $it") }
+        val initial = ChatTurnUi.Assistant("terminal-tail", status = RunStatus.RUNNING, isStreaming = true)
+        var tail by mutableStateOf(initial)
+        var navigation by mutableStateOf(ChatScrollRequest(1))
+        val control = ReplyPresentationControl(initial.listKey, true)
+        control.updateFeedback(initial)
+        val playback = ReplyPlayback(control, false)
+        val ready = java.util.concurrent.atomic.AtomicBoolean(false)
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.size(320.dp, 360.dp)) {
+                    ChatMessageList(history + tail, ChatScreenActions(
+                        onVisibleTextAdvance = { ticks.incrementAndGet() },
+                        onTerminalTextAdvance = { ticks.incrementAndGet() },
+                    ), scrollRequest = navigation, replyPlayback = playback, onViewportReady = ready::set,
+                        turnExtras = { turn -> if (turn.id == initial.id && turn.finalText.isEmpty()) Box(Modifier.size(24.dp)) })
+                }
+            }
+        } }
+        val row = ui.onNodeWithTag("chat-turn:terminal-tail", useUnmergedTree = true)
+        ui.waitUntil(5_000) { ready.get() && row.isDisplayed() }
+        val prefix = "painted prefix"
+        mainThread { tail = initial.copy(finalText = prefix) }
+        ui.waitUntil(5_000) { ticks.get() > 0 && ui.onNodeWithText(prefix, useUnmergedTree = true).isDisplayed() }
+        mainThread { navigation = ChatScrollRequest(2, listKey = history.first().listKey, followBottom = false) }
+        ui.waitUntil(5_000) { !row.isDisplayed() && ui.onNodeWithText("previous paragraph 0", useUnmergedTree = true).isDisplayed() }
+        val before = ticks.get()
+        val text = prefix + " terminal words".repeat(50) + " terminal end"
+        mainThread {
+            tail = initial.copy(status = RunStatus.COMPLETED, isStreaming = false, finalText = text)
+            control.updateFeedback(tail)
+        }
+        ui.waitUntil(10_000) { ticks.get() >= before + 3 }
+        fun pending(): Boolean {
+            var result = true
+            mainThread { result = control.pending(tail) }
+            return result
+        }
+        ui.waitUntil(10_000) { !pending() }
+        val completed = ticks.get()
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread { navigation = ChatScrollRequest(3, listKey = tail.listKey, followBottom = false) }
+            for (frame in 0 until 60) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.waitForIdle()
+                if (row.isDisplayed()) break
+            }
+            row.assertIsDisplayed()
+            repeat(6) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
+            ui.onNode(hasText(text) and hasAnyAncestor(hasTestTag("chat-turn:terminal-tail")),
+                useUnmergedTree = true).assertExists()
+            assertFalse("A remount must not restart an already consumed admission clock", pending())
+            val settled = ticks.get()
+            assertEquals("No feedback may replay the spent prefix", completed, settled)
+            repeat(20) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
+            ui.onNode(hasText(text) and hasAnyAncestor(hasTestTag("chat-turn:terminal-tail")),
+                useUnmergedTree = true).assertExists()
+            assertFalse(pending())
+            assertEquals(settled, ticks.get())
+        } finally { ui.mainClock.autoAdvance = true }
+        assertEquals(0, fixture.opens.get())
     }
 
     private fun readingAnchorY(): Float = ui.onNode(

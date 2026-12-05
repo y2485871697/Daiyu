@@ -36,6 +36,22 @@ class AssistantPickerClickCompletionContractTest(unittest.TestCase):
         for forbidden in ['Thread.sleep', 'SystemClock.sleep', 'performSemanticsAction', 'awaitNodeWindowFocus', 'mainThread {']:
             self.assertNotIn(forbidden, body)
 
+    def test_missing_action_identity_records_bounded_evidence_without_retrying_or_hiding_failure(self):
+        source = SOURCE.read_text(encoding='utf-8')
+        lookup = source.split('private fun layout(text: String)', 1)[1].split('private fun recordLayoutFailure', 1)[0]
+        self.assertEqual(1, lookup.count('ui.onNodeWithText(text, useUnmergedTree = true)'))
+        self.assertIn('catch (failure: AssertionError)', lookup)
+        self.assertIn('recordLayoutFailure(text, failure)\n            throw failure', lookup)
+        evidence = source.split('private fun recordLayoutFailure', 1)[1].split('private fun assertType', 1)[0]
+        for token in ('visual-diagnostics/assistant-actions', 'fixtureDescription', 'target=$text',
+                      'density=${density.get()}', 'selected=$selected', 'edited=$edited',
+                      'deleted=$deleted', 'dismissed=$dismissed', 'maxDepth = 24', 'tree.take(65_536)',
+                      'instrumentation.uiAutomation.takeScreenshot()', 'screen.recycle()',
+                      'exceptionOrNull()?.let(failure::addSuppressed)'):
+            self.assertIn(token, evidence)
+        for forbidden in ('Thread.sleep', 'SystemClock.sleep', 'repeat(', 'performClick', 'performTouchInput'):
+            self.assertNotIn(forbidden, lookup + evidence)
+
     def test_real_single_selection_click_completes_before_original_oracles(self):
         body = SOURCE.read_text(encoding='utf-8').split(
             'fun testSearchStillFiltersRealProfilesAndSelectionUsesOriginalId()', 1)[1]

@@ -45,7 +45,12 @@ class AuxiliaryModelDefaultsContract(unittest.TestCase):
         self.assertIn('main.imageInputSupported != false || !independentModels.visionSelection().enabled', capture)
         self.assertLess(capture.index('main.imageInputSupported != false'), capture.index('independentModels.freeze('))
         send = controller.split('val imageHistory =', 1)[1].split('var auxiliaryPort:', 1)[0]
-        self.assertIn('actionRevision?.prefix ?: contextService.displayHistory(conversationId)', send)
+        self.assertIn('if (videoPlan != null) emptyList() else', send)
+        self.assertIn('if (actionRevision != null) preparedContext.messages else', send)
+        self.assertIn('(contextService.displayHistory(conversationId) + preparedContext.messages).distinctBy { it.id }', send)
+        self.assertNotIn('actionRevision?.prefix', send)
+        revision = send.split('if (actionRevision != null)', 1)[1].split('else', 1)[0]
+        self.assertNotIn('displayHistory', revision)
         self.assertIn('provider, imageHistory + user)', send)
         self.assertIn('+ preparedContext.messages)', send)
         self.assertLess(controller.index('val preparedContext ='), controller.index('val imageHistory ='))

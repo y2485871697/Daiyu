@@ -36,8 +36,10 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
     private var dismissed by mutableStateOf(false)
     private var edited: String? = null
     private var deleted: String? = null
+    private var fixtureDescription = ""
 
     private fun show(scale: Float = 1f, dark: Boolean = false) {
+        fixtureDescription = "dark=$dark scale=$scale"
         val fixtureKey = Any()
         val assets = FileAssistantAssets(instrumentation.targetContext)
         val profiles = listOf(
@@ -109,10 +111,35 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
         }
     }
     private fun layout(text: String): TextLayoutResult {
-        val results = mutableListOf<TextLayoutResult>()
-        ui.onNodeWithText(text, useUnmergedTree = true)
-            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(results)) }
-        return results.single()
+        try {
+            val results = mutableListOf<TextLayoutResult>()
+            ui.onNodeWithText(text, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(results)) }
+            return results.single()
+        } catch (failure: AssertionError) {
+            recordLayoutFailure(text, failure)
+            throw failure
+        }
+    }
+
+    private fun recordLayoutFailure(text: String, failure: AssertionError) {
+        runCatching {
+            val directory = java.io.File(activity.getExternalFilesDir(null),
+                "visual-diagnostics/assistant-actions").apply { mkdirs() }
+            val tree = ui.onAllNodes(isRoot(), useUnmergedTree = true).printToString(maxDepth = 24)
+            java.io.File(directory, "state.txt").writeText(
+                "$fixtureDescription target=$text density=${density.get()} " +
+                    "selected=$selected edited=$edited deleted=$deleted dismissed=$dismissed " +
+                    "clock=${ui.mainClock.currentTime} autoAdvance=${ui.mainClock.autoAdvance}\n" +
+                    "${failure.message}\n" + tree.take(65_536))
+            instrumentation.uiAutomation.takeScreenshot()?.let { screen ->
+                try {
+                    java.io.File(directory, "screen.png").outputStream().use {
+                        screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                } finally { screen.recycle() }
+            }
+        }.exceptionOrNull()?.let(failure::addSuppressed)
     }
 
     private fun assertType(text: String, size: TextUnit, lineHeight: TextUnit) {

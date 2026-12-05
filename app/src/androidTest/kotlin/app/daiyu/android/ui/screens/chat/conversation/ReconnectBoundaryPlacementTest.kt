@@ -2,8 +2,10 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.semantics.SemanticsProperties
 import java.util.concurrent.atomic.AtomicInteger
 import androidx.compose.runtime.mutableStateOf
@@ -16,11 +18,70 @@ import app.daiyu.android.timeline.*
 import app.daiyu.android.ui.app.AgentAppTheme
 
 class ReconnectBoundaryPlacementTest : WiredActivityTestCase() {
+    protected override val requiresWindowDraw: Boolean
+        get() = name == "testStoppingReconnectKeepsAcceptedBodyPaintAndDoesNotReleaseTheUndisplayedSuffix"
     private val anchor = TimelineAnchor("c", "r", "a", 0)
     private fun message(text: String) = Message(MessageId("a"), ConversationId("c"), RunId("r"),
         Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("body", text)), RunStatus.COMPLETED)
     private fun event(offset: Long, id: String = "one") = ChatTimelineEntry.Reconnect(id, anchor,
         1L, "running", 10L, "network", 0, "model", ReconnectPosition(offset))
+
+    fun testStoppingReconnectKeepsAcceptedBodyPaintAndDoesNotReleaseTheUndisplayedSuffix() {
+        val prefix = "Accepted body remains painted."
+        val source = prefix + " Undisplayed suffix must stay hidden."
+        var row by mutableStateOf(message(prefix).copy(status = RunStatus.RUNNING))
+        val entry = event(prefix.length.toLong())
+        var copied: String? = null
+        lateinit var control: ReplyPresentationControl
+        val advances = AtomicInteger()
+        mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+            val timeline = withStoppedRuns(listOf(row), listOf(entry))
+            val lines = timeline.filterIsInstance<ChatTimelineEntry.Reconnect>()
+            val turns = ChatTurnMapper.map(listOf(row), reconnects = lines)
+            val turn = turns.single() as ChatTurnUi.Assistant
+            control = remember { ReplyPresentationControl(turn.listKey, true) }
+            SideEffect { if (row.status == RunStatus.STOPPED) control.stopAtVisible() }
+            ChatMessageList(turns, ChatScreenActions(onCopy = { copied = it },
+                onVisibleTextAdvance = { advances.incrementAndGet() }), timeline = timeline,
+                replyPlayback = ReplyPlayback(control, false))
+        } } }
+        ui.waitUntil(5_000) { ui.onAllNodesWithText(prefix).fetchSemanticsNodes().size == 1 }
+        ui.onNodeWithText(prefix).assertIsDisplayed()
+        fun assertPrefixPainted() {
+            val image = captureScreenNode(ui.onNodeWithText(prefix), advanceAnimationClock = false)
+            val pixels = image.toPixelMap()
+            val background = pixels[0, 0]
+            var ink = 0
+            for (y in 0 until image.height) for (x in 0 until image.width) {
+                val pixel = pixels[x, y]
+                if (kotlin.math.abs(pixel.red - background.red) + kotlin.math.abs(pixel.green - background.green) +
+                    kotlin.math.abs(pixel.blue - background.blue) > .1f) ink++
+            }
+            assertTrue("The accepted prefix must have native painted ink", ink >= prefix.length)
+        }
+        assertPrefixPainted()
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread {
+                control.stopAtVisible()
+                row = row.copy(blocks = listOf(MessageBlock.Text("body", source)), status = RunStatus.STOPPED)
+            }
+            repeat(24) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
+            ui.onNodeWithText(prefix).assertIsDisplayed()
+            ui.onAllNodesWithText("Undisplayed suffix", substring = true).assertCountEquals(0)
+            ui.onAllNodesWithTag("timeline:one").assertCountEquals(0)
+            ui.onAllNodesWithText("已停止").assertCountEquals(1)
+            assertPrefixPainted()
+            ui.onNodeWithContentDescription("复制回答").performClick()
+            assertEquals(anchor.listKey, copied)
+            val stoppedAdvances = advances.get()
+            repeat(24) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
+            ui.onNodeWithText(prefix).assertIsDisplayed()
+            assertEquals(stoppedAdvances, advances.get())
+            assertTrue(control.stopped)
+            assertEquals("running", entry.status)
+        } finally { ui.mainClock.autoAdvance = true }
+    }
 
     fun testLeadingBodyAcrossReconnectRemainsAboveTheOnlyToolWorkflow() {
         val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("next"), "search", "{}"), "done")

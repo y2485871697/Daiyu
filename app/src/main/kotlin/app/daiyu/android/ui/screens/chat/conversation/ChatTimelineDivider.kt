@@ -11,6 +11,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -54,6 +59,7 @@ internal fun reconnectLabel(status: String, elapsedMs: Long): String = when (sta
 
 @Composable
 internal fun ChatTimelineDivider(entry: ChatTimelineEntry, nowMs: () -> Long = SystemClock::elapsedRealtime) {
+    if (entry is ChatTimelineEntry.Reconnect && !entry.noticeVisible) return
     if (entry is ChatTimelineEntry.Compression && entry.messages <= 0 && entry.failure == null) return
     val supplied = (entry as? ChatTimelineEntry.Reconnect)?.elapsedMs ?: 0L
     var elapsed by remember(entry.id) { mutableLongStateOf(supplied) }
@@ -107,7 +113,20 @@ private fun TimelineNotice(id: String, label: String, title: String, hasDetails:
     var showDetails by remember(id) { mutableStateOf(false) }
     val line = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .5f)
     val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-    Row(Modifier.fillMaxWidth().testTag("timeline:$id").padding(vertical = 10.dp),
+    val traceOwner = remember(id) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
+    val coordinates = remember(id) { arrayOfNulls<LayoutCoordinates>(1) }
+    Row(Modifier.fillMaxWidth().testTag("timeline:$id").onGloballyPositioned { coordinates[0] = it }
+        .drawWithContent {
+            drawContent()
+            if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
+                val placed = coordinates[0]?.takeIf { it.isAttached }
+                app.daiyu.android.diagnostics.ChatGeometryTrace.record("timeline_notice_draw",
+                    "owner" to traceOwner, "compression" to compression, "details" to hasDetails,
+                    "top_px" to placed?.positionInWindow()?.y, "height_px" to size.height,
+                    "visible_top_px" to placed?.boundsInWindow()?.top,
+                    "visible_bottom_px" to placed?.boundsInWindow()?.bottom)
+            }
+        }.padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-left:$id"))
         Row(Modifier.clip(RoundedCornerShape(8.dp)).then(if (!hasDetails) Modifier else Modifier.clickable(

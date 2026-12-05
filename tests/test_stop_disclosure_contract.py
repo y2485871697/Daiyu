@@ -74,6 +74,20 @@ class StopDisclosureContractTest(unittest.TestCase):
         self.assertEqual(2, store.count('is ChatTimelineEntry.Stopped -> error("display_only_timeline_entry")'))
         self.assertNotIn('"kind", "stopped"', store)
 
+    def test_stopping_keeps_positioned_source_cuts_without_persisting_display_flags(self):
+        source = (ROOT / 'app/src/main/kotlin/app/daiyu/android/timeline/StoppedTimeline.kt').read_text()
+        self.assertEqual(2, source.count('entry.takeIf { it.position != null }?.copy(status = "stopped", noticeVisible = false)'))
+        divider = (CHAT / 'ChatTimelineDivider.kt').read_text()
+        guard = 'if (entry is ChatTimelineEntry.Reconnect && !entry.noticeVisible) return'
+        self.assertLess(divider.index(guard), divider.index('LaunchedEffect(entry.id, status, supplied)'))
+        store = (ROOT / 'app/src/main/kotlin/app/daiyu/android/timeline/ChatTimelineStore.kt').read_text()
+        self.assertNotIn('noticeVisible', store.split('fun encode(', 1)[1])
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ReconnectBoundaryPlacementTest.kt').read_text()
+        self.assertIn('testStoppingReconnectKeepsAcceptedBodyPaintAndDoesNotReleaseTheUndisplayedSuffix', device)
+        self.assertIn('control.stopAtVisible()', device)
+        self.assertIn('assertPrefixPainted()', device)
+        self.assertIn('assertEquals(stoppedAdvances, advances.get())', device)
+
     def test_main_projects_stop_boundaries_before_mapping_from_the_same_message_snapshot(self):
         source = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()
         begin = source.index('val savedTimeline = timelineEntries.takeIf { timelineConversation == selected?.id }')

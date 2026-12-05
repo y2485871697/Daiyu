@@ -62,6 +62,24 @@ class SseReaderTest {
         val half = "x".repeat(524_288)
         failure(ModelFailure.PROTOCOL) { events("data: $half\ndata: $half\n\n") }
     }
+    @Test fun framingLimitsReportOnlyTheFixedStageAndLimitCondition() {
+        val half = "x".repeat(524_288)
+        for (wire in listOf(":${"x".repeat(1_048_576)}", "data: $half\ndata: $half\n\n")) {
+            val trace = ProviderRequestTrace()
+            var deliveries = 0
+            trace.reader(wire.byteInputStream()).use { reader ->
+                val rejected = assertThrows(ModelRequestException::class.java) {
+                    SseReader.read(reader) { deliveries++; true }
+                }
+                val diagnosed = providerTransportFailure(rejected, false, trace) as ModelRequestException
+                assertEquals(ModelFailure.PROTOCOL, diagnosed.failure)
+                assertEquals(app.daiyu.android.domain.ModelStreamStage.SSE_FRAME, diagnosed.diagnostic!!.transport!!.streamStage)
+                assertEquals(app.daiyu.android.domain.ModelStreamIssue.CONTENT_LIMIT, diagnosed.diagnostic!!.transport!!.streamIssue)
+            }
+            assertEquals(0, deliveries)
+        }
+    }
+
     @Test fun bufferedReadAheadRetainsTheUnconsumedTail() {
         for (ending in listOf("\n", "\r", "\r\n")) {
             val reader = BufferedReader(StringReader("data: first$ending${ending}data: second\n\n"), 128)

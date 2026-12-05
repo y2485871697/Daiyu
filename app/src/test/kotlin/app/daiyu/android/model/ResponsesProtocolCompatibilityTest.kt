@@ -7,6 +7,52 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ResponsesProtocolCompatibilityTest {
+    @Test fun protocolDiagnosticsNameOnlyTheFixedEventStageAndRejectedCondition() {
+        val canary = "PRIVATE_CONTENT_UNKNOWN_EVENT"
+        fun frame(event: String) = "data: $event\n\n"
+        val fixtures = listOf(
+            frame("{invalid $canary}") to (ModelStreamStage.JSON_ENVELOPE to ModelStreamIssue.JSON_SHAPE),
+            frame("""{"payload":"$canary"}""") to (ModelStreamStage.JSON_ENVELOPE to ModelStreamIssue.JSON_SHAPE),
+            frame("""{"type":"response.output_text.delta","item_id":"$canary","delta":"x","content_index":-1}""") to
+                (ModelStreamStage.TEXT_DELTA to ModelStreamIssue.INDEX_VALUE),
+            frame("""{"type":"response.output_text.delta","item_id":"$canary"}""") to
+                (ModelStreamStage.TEXT_DELTA to ModelStreamIssue.JSON_SHAPE),
+            frame("""{"type":"response.output_item.done","item":{"type":"function_call","call_id":"$canary","name":"lookup","arguments":"not-json"}}""") to
+                (ModelStreamStage.OUTPUT_ITEM_STOP to ModelStreamIssue.TOOL_ARGUMENTS),
+            frame("""{"type":"response.completed","response":{"status":"failed","output":[]}}""") to
+                (ModelStreamStage.RESPONSE_COMPLETED to ModelStreamIssue.RESPONSE_STATUS),
+            frame("""{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call_output"}]}}""") to
+                (ModelStreamStage.RESPONSE_COMPLETED to ModelStreamIssue.TOOL_CONFIRMATION))
+        for ((wire, expected) in fixtures) {
+            val trace = ProviderRequestTrace()
+            val events = mutableListOf<ModelEvent>()
+            val failure = trace.reader(wire.byteInputStream()).use { reader ->
+                assertThrows(ModelRequestException::class.java) { ResponsesStream.readBuffered(reader, { false }, events::add) }
+            }
+            val diagnosed = providerTransportFailure(failure, false, trace) as ModelRequestException
+            val transport = diagnosed.diagnostic!!.transport!!
+            assertEquals(expected.first, transport.streamStage)
+            assertEquals(expected.second, transport.streamIssue)
+            assertEquals(ModelFailure.PROTOCOL, diagnosed.failure)
+            assertFalse(transport.toString().contains(canary))
+            assertFalse(diagnosed.detailedMessage.contains(canary))
+            assertTrue(events.none { it is ModelEvent.ToolReady || it is ModelEvent.ProtocolOutput || it is ModelEvent.Usage })
+        }
+    }
+
+    @Test fun consumerFailureNeverBecomesAProviderProtocolDiagnostic() {
+        val trace = ProviderRequestTrace()
+        val failure = org.json.JSONException("PRIVATE_SINK_FAILURE")
+        val wire = "data: {\"type\":\"response.output_text.done\",\"item_id\":\"text\",\"text\":\"accepted\"}\n\n"
+        trace.reader(wire.byteInputStream()).use { reader ->
+            val caught = assertThrows(org.json.JSONException::class.java) {
+                ResponsesStream.readBuffered(reader, { false }, { throw failure })
+            }
+            assertSame(failure, caught)
+        }
+        assertNull(trace.streamIssue)
+    }
+
     private fun frame(value: JSONObject) = "data: $value\n\n"
     private fun event(type: String) = JSONObject().put("type", type)
     private fun call(arguments: String = "{}") = JSONObject().put("type", "function_call").put("call_id", "call").put("name", "lookup").put("arguments", arguments)

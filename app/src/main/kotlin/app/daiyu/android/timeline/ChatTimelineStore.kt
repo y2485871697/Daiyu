@@ -54,7 +54,9 @@ sealed interface ChatTimelineEntry {
         override val created: Long) : ChatTimelineEntry
     data class Reconnect(override val id: String, override val anchor: TimelineAnchor,
         override val created: Long, val status: String, val elapsedMs: Long, val reason: String,
-        val round: Int, val model: String, val position: ReconnectPosition? = null) : ChatTimelineEntry
+        val round: Int, val model: String, val position: ReconnectPosition? = null,
+        /** Derived display state; the accepted cut survives when the stop notice replaces its label. */
+        val noticeVisible: Boolean = true) : ChatTimelineEntry
 }
 
 /** Only the original live budget may resume a stopped display row; terminal owners are fenced. */

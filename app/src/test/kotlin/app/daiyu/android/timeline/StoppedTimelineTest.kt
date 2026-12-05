@@ -29,6 +29,21 @@ class StoppedTimelineTest {
         assertEquals(1, timeline.size)
         assertTrue(timeline.single() is ChatTimelineEntry.Stopped)
     }
+    @Test fun positionedReconnectRetainsItsExactCutWhileOnlyTheStopNoticeRemainsVisible() {
+        val owner = message().copy(blocks = listOf(MessageBlock.Text("body", "accepted")))
+        val event = reconnect(TimelineAnchor.at(listOf(owner), 0), "running")
+            .copy(position = ReconnectPosition(8))
+        val timeline = withStoppedRuns(listOf(owner), listOf(event))
+        val cut = timeline.filterIsInstance<ChatTimelineEntry.Reconnect>().single()
+        assertEquals(event.copy(status = "stopped", noticeVisible = false), cut)
+        assertEquals(1, timeline.filterIsInstance<ChatTimelineEntry.Stopped>().size)
+        assertEquals(timeline, withStoppedRuns(listOf(owner), timeline))
+        assertEquals(event.copy(status = "stopped"), ChatTimelineStore.decode(event.id, event.created,
+            ChatTimelineStore.encode(cut)))
+        assertEquals("running", event.status)
+        assertTrue(event.noticeVisible)
+    }
+
     @Test fun everyNonStoppedStatusKeepsItsIndependentReconnectEvidence() {
         for (status in RunStatus.entries.filter { it != RunStatus.STOPPED }) {
             val owner = message(status)

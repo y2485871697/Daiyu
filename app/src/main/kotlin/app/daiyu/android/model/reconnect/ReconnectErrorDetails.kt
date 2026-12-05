@@ -4,7 +4,7 @@ import app.daiyu.android.domain.ModelFailure
 import app.daiyu.android.domain.ModelRequestDiagnostic
 
 internal fun reconnectErrorDetails(reason: ModelFailure, diagnostic: ModelRequestDiagnostic? = null): String =
-    app.daiyu.android.domain.modelFailureDetails(reason, diagnostic?.copy(transport = null))
+    app.daiyu.android.domain.modelFailureDetails(reason, diagnostic)
 
 private val storedTransportDiagnostic = Regex(
     "\n\n(?:诊断：(POST|RESUME) · [A-Z_]+ · [A-Z_]+\n请求 |" +

@@ -22,7 +22,7 @@ class ResponsesProtocolCompatibilityTest {
             frame("""{"type":"response.completed","response":{"status":"failed","output":[]}}""") to
                 (ModelStreamStage.RESPONSE_COMPLETED to ModelStreamIssue.RESPONSE_STATUS),
             frame("""{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call_output"}]}}""") to
-                (ModelStreamStage.RESPONSE_COMPLETED to ModelStreamIssue.TOOL_CONFIRMATION))
+                (ModelStreamStage.RESPONSE_COMPLETED to ModelStreamIssue.TOOL_OUTPUT_ECHO))
         for ((wire, expected) in fixtures) {
             val trace = ProviderRequestTrace()
             val events = mutableListOf<ModelEvent>()
@@ -91,6 +91,40 @@ class ResponsesProtocolCompatibilityTest {
         ResponsesStream.read((item + item + frame(terminal(call("{\"b\":2,\"a\":1}")))).reader().buffered(), { false }, events::add)
         assertEquals(1, events.filterIsInstance<ModelEvent.ToolReady>().size)
     }
+    @Test fun terminalToolConflictsReportTheExactConditionWithoutPublishingAnyTools() {
+        val privateName = "PRIVATE_TOOL_NAME"
+        val privateArguments = "{\"secret\":\"PRIVATE_ARGUMENTS\"}"
+        val done = frame(event("response.output_item.done").put("item", call(privateArguments).put("name", privateName)))
+        val fixtures = listOf(
+            done + frame(terminal()) to ModelStreamIssue.TOOL_UNCONFIRMED,
+            done + frame(terminal(call(privateArguments).put("name", "changed"))) to ModelStreamIssue.TOOL_NAME_MISMATCH,
+            done + frame(terminal(call("{}").put("name", privateName))) to ModelStreamIssue.TOOL_ARGUMENT_MISMATCH,
+            done + frame(terminal(call(privateArguments).put("name", privateName),
+                call(privateArguments).put("name", privateName))) to ModelStreamIssue.TOOL_DUPLICATE_ID,
+            done + frame(terminal(call(privateArguments).put("name", privateName).put("call_id", "different"))) to
+                ModelStreamIssue.TOOL_UNCONFIRMED,
+            done + frame(terminal(call(privateArguments).put("name", privateName),
+                JSONObject().put("type", "function_call_output").put("call_id", "call").put("output", "PRIVATE_OUTPUT"))) to
+                ModelStreamIssue.TOOL_OUTPUT_ECHO,
+        )
+        for ((wire, issue) in fixtures) {
+            val trace = ProviderRequestTrace()
+            val events = mutableListOf<ModelEvent>()
+            val failure = trace.reader(wire.byteInputStream()).use { reader ->
+                assertThrows(ModelRequestException::class.java) { ResponsesStream.readBuffered(reader, { false }, events::add) }
+            }
+            val diagnosed = providerTransportFailure(failure, false, trace) as ModelRequestException
+            assertEquals(ModelFailure.PROTOCOL, diagnosed.failure)
+            assertEquals(ModelStreamStage.RESPONSE_COMPLETED, diagnosed.diagnostic!!.transport!!.streamStage)
+            assertEquals(issue, diagnosed.diagnostic!!.transport!!.streamIssue)
+            assertTrue(events.none { it is ModelEvent.ToolReady || it is ModelEvent.ProtocolOutput || it is ModelEvent.Usage })
+            for (secret in listOf(privateName, "PRIVATE_ARGUMENTS", "PRIVATE_OUTPUT")) {
+                assertFalse(diagnosed.diagnostic.toString().contains(secret))
+                assertFalse(diagnosed.detailedMessage.contains(secret))
+            }
+        }
+    }
+
     @Test fun rejectedTerminalBatchRollsBackBeforeReplay() {
         val state = ResponsesStream.State()
         val packet = terminal(call()).put("sequence_number", 1)

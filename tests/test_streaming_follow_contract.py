@@ -229,7 +229,7 @@ class LiveWorkflowReasoningFollowContract(unittest.TestCase):
         self.assertIn('documentFollow = turn.listKey == documentFollowOwner,', source)
         self.assertIn('|| tail.hasLiveWorkflowReasoning()) &&', source)
         # The reply wave gap keeps its own owner; workflow thoughts do not reserve it.
-        self.assertIn('val tailClearance = if (liveDocumentOwner != null) 28.dp else ChatTailClearance', source)
+        self.assertIn('val tailClearance = if (bodyDocumentOwner != null) 28.dp else ChatTailClearance', source)
         helper = workflow.split('fun ChatTurnUi.Assistant.hasLiveWorkflowReasoning()', 1)[1].split('internal fun', 1)[0]
         self.assertIn('?.takeIf { it.steps.isEmpty() }?.reasoning', helper)
         self.assertIn('reasoning.activeSinceNanos != null && hasReportedReasoningText(reasoning.text)', helper)
@@ -247,3 +247,15 @@ class ReasoningCardSameFrameGrowthTest(unittest.TestCase):
         self.assertIn('|| viewportCorrection || sameFrameReasoning', correction)
         self.assertLess(correction.index('val sameFrameReasoning'), correction.index('if (!viewportCorrection && !sameFrameReasoning'))
 
+    def test_reconnect_transport_state_never_selects_the_document_padding(self):
+        source = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        document = source.split('val bodyDocumentOwner =', 1)[1].split('val liveDocumentOwner =', 1)[0]
+        self.assertIn('tail.status == RunStatus.RUNNING', document)
+        self.assertIn('tail.hasBodyTextActions()', document)
+        self.assertNotIn('tail.isStreaming', document)
+        self.assertIn('val tailClearance = if (bodyDocumentOwner != null) 28.dp else ChatTailClearance', source)
+        self.assertIn('"follow_clearance_px" to currentFollowClearancePx', source)
+        test = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageSpacingTest.kt').read_text()
+        self.assertIn('testReconnectTransportPausesKeepTheSameDocumentGeometryAndPaintedText', test)
+        self.assertIn('before, bottom(), 1f', test)
+        self.assertIn('first[x, y], next[x, y]', test)

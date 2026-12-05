@@ -173,7 +173,7 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
         awaitImeFrame(ui.onNodeWithTag("spacing-host"), visible = false)
         // The reserved composer includes its 10dp outer top padding; the surface does not.
         val tailTurn = screen.turns.lastOrNull() as? ChatTurnUi.Assistant
-        val expectedGap = if (tailTurn?.status == RunStatus.RUNNING && tailTurn.isStreaming && !tailTurn.stopRequested) 28f else 8f
+        val expectedGap = if (tailTurn?.status == RunStatus.RUNNING && !tailTurn.stopRequested) 28f else 8f
         var lastGeometry = "marker not sampled"
         try {
             ui.waitUntil(5_000) {
@@ -375,6 +375,48 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
             mainThread { screen = screen.copy(turns = listOf(screen.turns.first(), terminal.copy(status = RunStatus.COMPLETED, isStreaming = false))) }
             assertCompactTail("触摸后末尾")
             ui.onNode(hasContentDescription("复制回答") and hasAnyAncestor(hasTestTag("chat-turn:tail"))).assertIsDisplayed()
+        }
+    }
+
+    fun testReconnectTransportPausesKeepTheSameDocumentGeometryAndPaintedText() {
+        for (scale in listOf(1f, .8f)) {
+            show(scale, running = true)
+            val original = screen.turns.last() as ChatTurnUi.Assistant
+            val host = ui.onNodeWithTag("spacing-host").fetchSemanticsNode()
+            val nativeView = (host.root as androidx.compose.ui.platform.ViewRootForTest).view
+            fun bottom(): Float {
+                val coordinates = ui.onNodeWithTag("chat-turn:tail").fetchSemanticsNode().layoutInfo.coordinates
+                return coordinates.positionInRoot().y + coordinates.size.height
+            }
+            val before = bottom()
+            val composer = ui.onNodeWithTag("chat-composer-surface").fetchSemanticsNode().boundsInRoot
+            val baseline = captureScreenNode(ui.onNodeWithText("初始末尾", substring = true), advanceAnimationClock = false)
+            val previousClock = ui.mainClock.autoAdvance
+            ui.mainClock.autoAdvance = false
+            try {
+                for (streaming in listOf(false, true, false, true)) {
+                    mainThread { screen = screen.copy(turns = screen.turns.dropLast(1) + original.copy(isStreaming = streaming)) }
+                    repeat(24) { frame ->
+                        ui.mainClock.advanceTimeByFrame()
+                        ui.waitForIdle()
+                        awaitNativeWindowDraw(nativeView)
+                        assertEquals("Transport state must not move unchanged text: scale=$scale streaming=$streaming frame=$frame ${tailGeometry()}",
+                            before, bottom(), 1f)
+                        assertEquals(composer, ui.onNodeWithTag("chat-composer-surface").fetchSemanticsNode().boundsInRoot)
+                        assertEquals(original.finalText, (screen.turns.last() as ChatTurnUi.Assistant).finalText)
+                    }
+                    val painted = captureScreenNode(ui.onNodeWithText("初始末尾", substring = true), advanceAnimationClock = false)
+                    assertEquals(baseline.width, painted.width)
+                    assertEquals(baseline.height, painted.height)
+                    val first = baseline.toPixelMap()
+                    val next = painted.toPixelMap()
+                    for (y in 0 until baseline.height) for (x in 0 until baseline.width) {
+                        assertEquals("Reconnect must not retype or erase existing ink at $x,$y", first[x, y], next[x, y])
+                    }
+                }
+            } finally { ui.mainClock.autoAdvance = previousClock }
+            assertCompactTail("初始末尾")
+            assertEquals(0, fixture.opens.get())
         }
     }
 

@@ -62,4 +62,25 @@ class ModelFailureDetailsTest {
             modelFailureDetails(ModelFailure.REQUEST, diagnostic.copy(providerDetail = null)))
     }
 
+    @Test fun toolConfirmationDetailsDescribeOnlyTheRejectedCondition() {
+        val reasons = mapOf(
+            ModelStreamIssue.TOOL_OUTPUT_ECHO to "工具结果当作新调用",
+            ModelStreamIssue.TOOL_DUPLICATE_ID to "重复的工具调用编号",
+            ModelStreamIssue.TOOL_UNCONFIRMED to "缺少此前声明的工具调用",
+            ModelStreamIssue.TOOL_NAME_MISMATCH to "不同的工具名称",
+            ModelStreamIssue.TOOL_ARGUMENT_MISMATCH to "不同的工具参数",
+        )
+        for ((issue, description) in reasons) {
+            val diagnostic = ModelRequestDiagnostic(transport = ModelTransportDiagnostic(
+                ModelTransportPhase.DECODING, ModelTransportCause.PROTOCOL, ModelRequestKind.POST,
+                100, 80, 54, 2, true, false, streamStage = ModelStreamStage.RESPONSE_COMPLETED, streamIssue = issue))
+            val details = modelFailureDetails(ModelFailure.PROTOCOL, diagnostic)
+            assertTrue(details.startsWith("PROTOCOL\n\n"))
+            assertTrue(details.contains(description))
+            assertTrue(details.contains("未执行"))
+            assertFalse(details.contains(issue.name))
+            assertFalse(details.contains("DECODING"))
+        }
+    }
+
 }

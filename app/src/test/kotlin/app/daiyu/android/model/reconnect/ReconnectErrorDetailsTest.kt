@@ -66,4 +66,17 @@ class ReconnectErrorDetailsTest {
             reconnectErrorDetailsForDisplay(stored))
     }
 
+    @Test fun toolConflictExplanationSurvivesTheReconnectDisplayBoundary() {
+        val diagnostic = ModelRequestDiagnostic(transport = ModelTransportDiagnostic(
+            ModelTransportPhase.DECODING, ModelTransportCause.PROTOCOL, ModelRequestKind.POST,
+            100, 80, 54, 2, true, false, streamStage = ModelStreamStage.RESPONSE_COMPLETED,
+            streamIssue = ModelStreamIssue.TOOL_ARGUMENT_MISMATCH))
+        val detail = reconnectErrorDetails(ModelFailure.PROTOCOL, diagnostic)
+        assertEquals(modelFailureDetails(ModelFailure.PROTOCOL, diagnostic), detail)
+        assertEquals(detail, reconnectErrorDetailsForDisplay(detail))
+        assertTrue(detail.contains("不同的工具参数"))
+        assertFalse(detail.contains("TOOL_ARGUMENT_MISMATCH"))
+        assertFalse(detail.contains("DECODING"))
+    }
+
 }

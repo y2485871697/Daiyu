@@ -590,10 +590,14 @@ internal fun ChatMessageList(
     val occlusionPx = with(density) { composerBottomInset.roundToPx() }
     val currentDensity by rememberUpdatedState(density.density)
     val currentOcclusionPx by rememberUpdatedState(occlusionPx)
-    val liveDocumentOwner = (turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { tail ->
-        tailCompressions.isEmpty() && tail.status == RunStatus.RUNNING && tail.isStreaming && !tail.stopRequested && !tail.reasoningStopped &&
+    // Transport pauses do not change the displayed document's bottom clearance.
+    val bodyDocumentOwner = (turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { tail ->
+        tailCompressions.isEmpty() && tail.status == RunStatus.RUNNING && !tail.stopRequested && !tail.reasoningStopped &&
             tail.workProcess?.running != true && tail.hasBodyTextActions() && replyPlayback?.control?.stopped != true
     }?.listKey
+    val liveDocumentOwner = bodyDocumentOwner?.takeIf {
+        (turns.lastOrNull() as? ChatTurnUi.Assistant)?.isStreaming == true
+    }
     // Streaming thoughts inside a running workflow grow like body text. Move the viewport with the item in the
     // same frame; otherwise a new line is admitted at the edge and the frame follower lifts it afterwards.
     val documentFollowOwner = liveDocumentOwner ?: (turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { tail ->
@@ -609,7 +613,7 @@ internal fun ChatMessageList(
         (turns.lastOrNull() as? ChatTurnUi.Assistant)?.workflowContent()?.work == null
     }
     val currentPacedDocumentOwner by rememberUpdatedState(pacedDocumentOwner)
-    val tailClearance = if (liveDocumentOwner != null) 28.dp else ChatTailClearance
+    val tailClearance = if (bodyDocumentOwner != null) 28.dp else ChatTailClearance
     val currentFollowClearancePx by rememberUpdatedState(with(density) { tailClearance.roundToPx() })
     val currentDragging by rememberUpdatedState(dragging)
     val currentTurns by rememberUpdatedState(turns)
@@ -1594,6 +1598,7 @@ internal fun ChatMessageList(
                             "scroll_serial_pending" to (currentScrollSerial != null && currentScrollSerial != consumedScrollSerial),
                             "presentation_active" to presentationActive, "tail_run_status" to tail?.status?.name,
                             "tail_streaming" to tail?.isStreaming, "tail_content_count" to tail?.content?.size,
+                            "follow_clearance_px" to currentFollowClearancePx,
                             "tail_bounded" to currentNestedTail.bounded, "tail_viewport_offset_px" to currentNestedTail.viewportOffset,
                             "tail_inner_scroll_px" to currentNestedTail.scrollOffset, "tail_max_offset_px" to currentNestedTail.maxOffset)
                     }

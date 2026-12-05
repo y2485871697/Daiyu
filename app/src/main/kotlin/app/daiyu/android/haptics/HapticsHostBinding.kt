@@ -25,6 +25,7 @@ class HapticsHostBinding(
     private val handler = Handler(Looper.getMainLooper())
     val feedback = runtime.attach(view, conversationId)
     private var visibleOutput = true
+    private var pacedOutput = false
     private var enabled = true
     private var closed = false
     private var current: Run? = null
@@ -69,6 +70,13 @@ class HapticsHostBinding(
         publishLifecycle()
     }
 
+    fun setPacedOutput(value: Boolean) {
+        checkMain()
+        pacedOutput = value
+        feedback.pacedOutput(value)
+        current?.session?.pacedOutput(value)
+    }
+
     fun beginRun(runId: String, messageId: String): Run {
         checkMain()
         check(!closed && enabled)
@@ -77,6 +85,7 @@ class HapticsHostBinding(
         current?.stop()
         return Run(runId, messageId, runtime.attach(view, conversationId)).also {
             current = it
+            it.session.pacedOutput(pacedOutput)
             publishLifecycle()
         }
     }

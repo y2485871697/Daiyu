@@ -48,6 +48,12 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         source = next
         return this
     }
+    fun resumeDetached(next: MarkdownTypingSource): MarkdownInk? {
+        val previous = source ?: return null
+        if (previous != next && !markdownTypingAppends(listOf(previous), listOf(next))) return null
+        source = next
+        return this
+    }
     fun covers(next: MarkdownTypingSource, length: Int) = source == next && position >= length
     var onGlyphDrawn: ((Int) -> Unit)? = null
     fun reportDraw(offset: Int, whole: Int, boundaries: MarkdownTextBoundaries) {

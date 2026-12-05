@@ -146,6 +146,10 @@ class HapticsRuntime internal constructor(
                 HapticDelivery.FAILED -> HC.MOTOR_FAILED
             })
         }
+        fun pacedOutput(enabled: Boolean) = dispatch { if (!disposed) engine.pacedOutput(owner, enabled) }
+        fun pacedAdvance(reasoning: Boolean) = dispatch {
+            if (!disposed) engine.pacedAdvance(owner, reasoning)
+        }
         fun backgroundOutput(graphemes: Int, reasoning: Boolean = false) = dispatch {
             if (!disposed) engine.backgroundOutput(owner, graphemes, reasoning)
         }

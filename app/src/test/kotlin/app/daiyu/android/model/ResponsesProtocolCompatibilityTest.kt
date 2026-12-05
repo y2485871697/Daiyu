@@ -143,4 +143,24 @@ class ResponsesProtocolCompatibilityTest {
             assertThrows(ModelRequestException::class.java) { ResponsesStream.read((frame(data) + frame(terminal())).reader().buffered(), { false }, {}) }
         }
     }
+    @Test fun missingToolConfirmationReportsOnlyCountsAndDistinguishesOmissionFromRekey() {
+        val announced = frame(event("response.output_item.done").put("item", call()))
+        for ((items, expected) in listOf(
+            emptyList<JSONObject>() to listOf(1, 0, 0),
+            listOf(call().put("call_id", "PRIVATE_OTHER_ID")) to listOf(1, 1, 0))) {
+            val trace = ProviderRequestTrace()
+            val events = mutableListOf<ModelEvent>()
+            val failure = trace.reader((announced + frame(terminal(*items.toTypedArray()))).byteInputStream()).use { reader ->
+                assertThrows(ModelRequestException::class.java) { ResponsesStream.readBuffered(reader, { false }, events::add) }
+            }
+            val diagnosed = providerTransportFailure(failure, false, trace) as ModelRequestException
+            val transport = diagnosed.diagnostic!!.transport!!
+            assertEquals(ModelStreamIssue.TOOL_UNCONFIRMED, transport.streamIssue)
+            assertEquals(expected, listOf(transport.announcedToolCalls, transport.confirmedToolCalls, transport.matchedToolCalls))
+            assertTrue(events.none { it is ModelEvent.ToolReady || it is ModelEvent.ProtocolOutput || it is ModelEvent.Usage })
+            assertFalse(transport.toString().contains("PRIVATE_OTHER_ID"))
+            assertFalse(diagnosed.detailedMessage.contains("PRIVATE_OTHER_ID"))
+        }
+    }
+
 }

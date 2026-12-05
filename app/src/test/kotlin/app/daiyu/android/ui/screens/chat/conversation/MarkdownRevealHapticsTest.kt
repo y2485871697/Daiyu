@@ -279,4 +279,61 @@ class MarkdownRevealHapticsTest {
         f.engine.setForeground(true); f.engine.detach(f.owner); f.frame(target, 1200, 4)
         assertEquals(0, f.requests.size)
     }
+    @Test fun settlementCannotSilenceRetainedInkBeforeItsLastCharacter() {
+        val live = ChatTurnUi.Assistant("reply", status = app.daiyu.android.domain.RunStatus.RUNNING)
+        val done = live.copy(status = app.daiyu.android.domain.RunStatus.COMPLETED, finalText = "正文".repeat(100))
+        val control = ReplyPresentationControl(live.listKey, true)
+        control.updateFeedback(live)
+        val lane = control.lane("body:reply", MarkdownParserIdentity(defaultMarkdownParser), 0L) { emptyList() }
+        val source = MarkdownTypingSource("final", done.finalText)
+        val part = backgroundInkPart(lane, source, source.text, DetachedLane.BODY)
+        control.updateFeedback(done)
+        control.setSettled(done, true)
+        assertTrue(control.permitsTerminalFeedback(done))
+        part.ink.detached = true
+        part.ink.advanceDetached(part.text, part.boundaries, .016)
+        control.setSettled(done, true)
+        assertTrue("A layout completion is not the retained ink frontier", control.permitsTerminalFeedback(done))
+        repeat(200) { part.ink.advanceDetached(part.text, part.boundaries, .016) }
+        control.setSettled(done, true)
+        assertFalse(control.permitsTerminalFeedback(done))
+        control.reportPending(Any(), true)
+        control.updateFeedback(done)
+        assertFalse("A stale layout token cannot rearm settled history", control.permitsTerminalFeedback(done))
+    }
+
+    @Test fun unpaintedBackgroundCursorSurvivesAppendAndReturnWithoutDuplicateDrawFeedback() {
+        val lane = ReplyTypingLane(emptyList())
+        val source = MarkdownTypingSource("body", "后台😀正文".repeat(40))
+        val part = backgroundInkPart(lane, source, source.text, DetachedLane.BODY)
+        assertNull(part.ink.resumePainted(source))
+        assertSame(part.ink, part.ink.resumeDetached(source))
+        part.ink.detached = true
+        repeat(10) { part.ink.advanceDetached(part.text, part.boundaries, .016) }
+        val frontier = part.ink.position
+        val appended = source.copy(text = source.text + "新增")
+        val next = backgroundInkPart(lane, appended, appended.text, DetachedLane.BODY)
+        assertSame(part.ink, next.ink)
+        assertEquals(frontier, next.ink.position, 0.0)
+        assertNull(next.ink.resumeDetached(source))
+        next.ink.detached = false
+        val counts = mutableListOf<Int>()
+        next.ink.onGlyphDrawn = { counts.add(it) }
+        next.ink.reportDraw(0, next.boundaries.floor(frontier.toInt()), next.boundaries)
+        assertTrue(counts.isEmpty())
+        val replacement = backgroundInkPart(lane, source.copy(text = "替换"), "替换", DetachedLane.BODY)
+        assertNotSame(next.ink, replacement.ink)
+        assertEquals(2.0, replacement.ink.position, 0.0)
+    }
+
+    @Test fun backgroundDoesNotReplayBaselineOrFinishedReasoning() {
+        val source = MarkdownTypingSource("body", "历史正文")
+        val historical = backgroundInkPart(ReplyTypingLane(listOf(source)), source, source.text, DetachedLane.BODY)
+        assertEquals(source.text.length.toDouble(), historical.ink.position, 0.0)
+        val reason = backgroundInkPart(ReplyTypingLane(emptyList()), source, source.text, DetachedLane.ENDED_REASON)
+        assertEquals(source.text.length.toDouble(), reason.ink.position, 0.0)
+        val active = backgroundInkPart(ReplyTypingLane(emptyList()), source, source.text, DetachedLane.ACTIVE_REASON)
+        assertEquals(0.0, active.ink.position, 0.0)
+    }
+
 }

@@ -555,6 +555,9 @@ internal object RuntimeDiagnostics {
                         .put("socket_detail", transport.socketDetail.name)
                         .put("stream_stage", transport.streamStage?.name ?: "NONE")
                         .put("stream_issue", transport.streamIssue?.name ?: "NONE")
+                    transport.announcedToolCalls?.let { value.put("announced_tool_calls", it) }
+                    transport.confirmedToolCalls?.let { value.put("confirmed_tool_calls", it) }
+                    transport.matchedToolCalls?.let { value.put("matched_tool_calls", it) }
                 }
             }
         }

@@ -553,6 +553,7 @@ internal fun ChatMessageList(
         mutableStateOf(initialChatPositionPending(scrollRequest, consumedScrollSerial, followBottom))
     }
     val pageActive by rememberUpdatedState(app.daiyu.android.ui.navigation.LocalPageContentActive.current)
+    val pageInputOwned by rememberUpdatedState(app.daiyu.android.ui.navigation.LocalPageInputOwned.current)
     val presentationActive by rememberUpdatedState(LocalChatPresentationActive.current)
     val currentHistoryReady by rememberUpdatedState(historyReady)
     val currentPresentationReady by rememberUpdatedState(onPresentationReady)
@@ -595,12 +596,28 @@ internal fun ChatMessageList(
         derivedStateOf { listState.layoutInfo.viewportSize.height }
     }
     val replacementAnchor = remember(submissionPreview?.key) {
-        if (submissionPreview?.replaceFromKey == null) null else listState.layoutInfo.visibleItemsInfo
-            .firstOrNull { it.offset + it.size > listState.layoutInfo.viewportStartOffset }
-            ?.let { it.key.toString() to it.offset }
+        if (submissionPreview?.replaceFromKey == null) null else {
+            val retained = replacementSpace.retainedBefore(submissionPreview.replaceFromKey)
+            val layout = listState.layoutInfo
+            val visible = layout.visibleItemsInfo.firstOrNull { row ->
+                retained.any { it.listKey == row.key } && row.offset + row.size > layout.viewportStartOffset
+            }
+            visible?.let { it.key.toString() to it.offset }
+                ?: retained.lastOrNull()?.let { it.listKey to layout.viewportStartOffset }
+        }
     }
     if (submissionPreview?.replaceFromKey != null && replacementSpace.anchorKey == null)
         replacementSpace.captureAnchor(replacementAnchor?.first, replacementAnchor?.second)
+    LaunchedEffect(submissionPreview?.key, revisionExit, replacementAnchor) {
+        if (revisionExit != null || replacementAnchor == null || !scrollResumed || !pageActive) return@LaunchedEffect
+        val gesture = touchEpoch
+        withFrameNanos { }
+        if (touchEpoch != gesture || !scrollResumed || !pageActive || listState.isScrollInProgress) return@LaunchedEffect
+        val (key, offset) = replacementAnchor
+        val anchor = turns.indexOfFirst { it.listKey == key }
+        if (anchor >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.key == key })
+            listState.scrollToItem(anchor, -offset)
+    }
     val replacementClearancePx = replacementSpace.clearance(turns, submissionPreview, turnHeights,
         with(density) { ChatTurnSpacing.roundToPx() }, with(density) { pendingReplyGap.roundToPx() },
         replacementViewportHeight, touchEpoch, scrollRequest?.serial)
@@ -703,6 +720,11 @@ internal fun ChatMessageList(
             else if (replyPlayback.control.permitsTerminalFeedback(tailAssistant)) actions.onTerminalTextAdvance(tailAssistant.listKey)
             else HapticTrace.mark(HC.TERMINAL_GATE)
         }
+    }
+    if (tailAssistant != null && replyPlayback != null && replyPlayback.control.matches(tailAssistant)) {
+        BackgroundReplyBody(tailAssistant.listKey, replyPlayback, workflowAdmissions.scope(tailAssistant.listKey, false),
+            revealResetEpoch, { !scrollResumed && pageInputOwned && !currentRetainingRows },
+            actions.readBackgroundReply, actions.onBackgroundTextAdvance)
     }
     val assistantOwnerKey by rememberUpdatedState(tailAssistant?.listKey)
     val turnKeys = remember(turns) { turns.map { it.listKey } }
@@ -1513,12 +1535,6 @@ internal fun ChatMessageList(
             if (frame != null) chatView.invalidate()
         }
     }
-    val admissionInputOwned = app.daiyu.android.ui.navigation.LocalPageInputOwned.current
-    var admissionWasVisible by remember(replyPlayback?.control) { mutableStateOf(false) }
-    SideEffect {
-        if (presentationActive && pageActive) admissionWasVisible = true
-        else if (admissionWasVisible && !admissionInputOwned) replyPlayback?.control?.finish()
-    }
     // Read confirmation observes existing measured layout only; it never changes follow/scroll.
     LaunchedEffect(listState, actions.hasCompletionToRead) {
         if (!actions.hasCompletionToRead) return@LaunchedEffect
@@ -1649,7 +1665,6 @@ internal fun ChatMessageList(
                             // has returned. A newer source/revision cannot consume the receipt.
                             if (replyDraw.value === receipt && admissionFrame() == receipt) {
                                 replyDraw.value = null
-                                if (receipt.hidden) replyPlayback?.control?.finish()
                                 actions.onReplyAdmissionReady(receipt.revision)
                             }
                         }

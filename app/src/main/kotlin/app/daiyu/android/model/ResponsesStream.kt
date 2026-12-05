@@ -461,6 +461,9 @@ internal object ResponsesStream {
                             checkProtocol(confirmed.put(value.id.value, value) == null, ModelStreamIssue.TOOL_DUPLICATE_ID)
                         }
                     }
+                    trace?.announcedToolCalls = calls.size
+                    trace?.confirmedToolCalls = confirmed.size
+                    trace?.matchedToolCalls = calls.keys.count { it in confirmed }
                     calls.forEach { (id, value) -> confirmCall(value, confirmed[id]) }
                     calls.clear(); calls.putAll(confirmed)
                     usage=ProviderUsage.responses(response)

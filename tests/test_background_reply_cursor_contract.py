@@ -1,0 +1,56 @@
+"""Background uses the retained cursor; Android recording ports verify actual delivery."""
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / 'app/src/main/kotlin/app/daiyu/android'
+CHAT = APP / 'ui/screens/chat/conversation'
+
+
+class BackgroundReplyCursorContract(unittest.TestCase):
+    def test_background_cursor_is_latest_exact_owner_and_cancellable_without_window_frames(self):
+        body = (CHAT / 'BackgroundReplyBody.kt').read_text()
+        for token in ['snapshotFlow', 'collectLatest', 'currentRead(key) != turn', 'currentRead(key) == turn',
+                      '!currentPlayback.paused', '!playback.control.stopped', 'playback.control.pending(turn)',
+                      'finally { next.forEach { it.ink.detached = false } }', 'delay(16)',
+                      'backgroundInkPart(lane, part.source', 'part.kind.pulses(turn.status)']:
+            self.assertIn(token, body)
+        for token in ['withFrameNanos', 'Vibrator', 'Thread.sleep', 'while (isActive)', 'engine.backgroundOutput']:
+            self.assertNotIn(token, body)
+        screen = (CHAT / 'ChatScreen.kt').read_text()
+        for token in ['readBackgroundReply = suppliedActions.readBackgroundReply',
+                      'onBackgroundTextAdvance = suppliedActions.onBackgroundTextAdvance',
+                      'readBackgroundReply = { key -> latest.value.readBackgroundReply(key) }']:
+            self.assertIn(token, screen)
+        self.assertIn('!scrollResumed && pageInputOwned && !currentRetainingRows', (CHAT / 'ChatMessageList.kt').read_text())
+        main = (APP / 'MainActivity.kt').read_text().split('readBackgroundReply = { key ->', 1)[1].split('onInteractiveModeChange', 1)[0]
+        for token in ['!voiceForeground', 'editorGeneration == renderedEditorGeneration', 'tail?.listKey == key',
+                      'hapticsHost?.backgroundAdvance(renderedConversation, reasoning)', 'store.read().backgroundOn']:
+            self.assertIn(token, main)
+
+    def test_pacing_suppresses_network_debt_but_keeps_existing_motor_policy(self):
+        engine = (ROOT / 'core-domain/src/main/kotlin/app/daiyu/android/domain/haptics/HapticEngine.kt').read_text()
+        for token in ['if (host.pacedOutput == enabled) return',
+                      'it.owner === owner && it.background && it.toolId == null',
+                      'if (host.pacedOutput || !allowed(host, reasoning) || backgroundVisible(host.conversation)) return',
+                      'if (!host.pacedOutput || foreground || !allowed(host, reasoning)) return null']:
+            self.assertIn(token, engine)
+        binding = (APP / 'haptics/HapticsHostBinding.kt').read_text()
+        for token in ['feedback.pacedOutput(value)', 'current?.session?.pacedOutput(value)', 'it.session.pacedOutput(pacedOutput)']:
+            self.assertIn(token, binding)
+        control = (CHAT / 'ReplyPresentationControl.kt').read_text()
+        self.assertIn('turn.status == RunStatus.COMPLETED && !hasUnspentInk()', control)
+        self.assertNotIn('admissionWasVisible', (CHAT / 'ChatMessageList.kt').read_text())
+
+    def test_replacement_anchor_cannot_be_the_removed_tail_or_steal_a_gesture(self):
+        chat = (CHAT / 'ChatMessageList.kt').read_text()
+        anchor = chat.split('val replacementAnchor =', 1)[1].split('val replacementClearancePx', 1)[0]
+        for token in ['replacementSpace.retainedBefore(submissionPreview.replaceFromKey)',
+                      'retained.any { it.listKey == row.key }', 'retained.lastOrNull()',
+                      'touchEpoch != gesture', 'listState.isScrollInProgress', 'listState.scrollToItem(anchor, -offset)']:
+            self.assertIn(token, anchor)
+        tests = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
+        for token in ['testRegeneratingTallAnswerRestoresARetainedQuestionInsteadOfAnEmptyPlaceholderViewport',
+                      'question.bottom > list.top && question.top < list.bottom',
+                      'assertEquals(original, fixture.database.messages(conversation.id))', 'assertEquals(0, fixture.opens.get())']:
+            self.assertIn(token, tests)

@@ -12,6 +12,7 @@ class HapticEngine(private val clock: HapticClock) {
         var resumed: Boolean,
         var visible: Boolean,
         var enabled: Boolean,
+        var pacedOutput: Boolean = false,
     )
     private data class Pending(val owner: Owner, val reasoning: Boolean, val background: Boolean, val toolId: String? = null)
     private val hosts = linkedMapOf<Owner, Host>()
@@ -47,6 +48,16 @@ class HapticEngine(private val clock: HapticClock) {
         if (!enabled && activeHost === host) cancelActive()
         if (resumed && enabled) claim(host.conversation)
         prune()
+    }
+
+    fun pacedOutput(owner: Owner, enabled: Boolean) {
+        val host = hosts[owner] ?: return
+        if (host.pacedOutput == enabled) return
+        host.pacedOutput = enabled
+        if (enabled) {
+            pending.removeAll { it.owner === owner && it.background && it.toolId == null }
+            if (pending.isEmpty()) nextTick = null
+        }
     }
 
     fun detach(owner: Owner) {
@@ -135,7 +146,7 @@ class HapticEngine(private val clock: HapticClock) {
     /** Visible output has its own reveal clock; do not scan network text that cannot emit a tick. */
     fun backgroundOutput(owner: Owner, reasoning: Boolean = false, graphemes: () -> Int) {
         val host = hosts[owner] ?: return
-        if (!allowed(host, reasoning) || backgroundVisible(host.conversation)) return
+        if (host.pacedOutput || !allowed(host, reasoning) || backgroundVisible(host.conversation)) return
         // The foreground chat (including its history viewport) returned above. A hidden
         // chat on another page still uses the bounded event queue, including reasoning.
         val count = graphemes()
@@ -161,6 +172,16 @@ class HapticEngine(private val clock: HapticClock) {
         val host = hosts[owner] ?: return null
         if (!visible(host) || !allowed(host, false) || !claimTool(host, id)) return null
         return visibleAdvance(owner)
+    }
+
+    /** Uses the retained reveal cursor instead of queuing network arrivals. */
+    fun pacedAdvance(owner: Owner, reasoning: Boolean): HapticDelivery? {
+        val host = hosts[owner] ?: return null
+        if (!host.pacedOutput || foreground || !allowed(host, reasoning)) return null
+        val now = clock.nowMillis()
+        if (now - lastTick < 32L) return null
+        lastTick = now
+        return generation(host)
     }
 
     /** Completion markers retain their independent notification behavior. */

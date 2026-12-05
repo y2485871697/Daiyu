@@ -160,6 +160,8 @@ data class ChatScreenActions(
     val onReplyAdmissionReady: (Long) -> Unit = {},
     val hasCompletionToRead: Boolean = true,
     val onTerminalTextAdvance: (String) -> Unit = onVisibleTextAdvance,
+    val readBackgroundReply: (String) -> ChatTurnUi.Assistant? = { null },
+    val onBackgroundTextAdvance: (String, Boolean) -> Unit = { _, _ -> },
 )
 
 /** Same callbacks behind a stable instance: rows skip recomposition while the host rebuilds actions. */
@@ -212,6 +214,8 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
         onVisibleTextAdvance = { p0 -> latest.value.onVisibleTextAdvance(p0) },
         onVisibleToolCard = { key, callId -> latest.value.onVisibleToolCard(key, callId) },
         onTerminalTextAdvance = { key -> latest.value.onTerminalTextAdvance(key) },
+        readBackgroundReply = { key -> latest.value.readBackgroundReply(key) },
+        onBackgroundTextAdvance = { key, reasoning -> latest.value.onBackgroundTextAdvance(key, reasoning) },
         replyAdmissionRevision = a.replyAdmissionRevision,
         replyAdmissionKeys = a.replyAdmissionKeys,
         onReplyAdmissionReady = { revision -> latest.value.onReplyAdmissionReady(revision) },
@@ -253,6 +257,8 @@ internal fun DaiyuChatScreen(
         regenerationPreparing = suppliedActions.regenerationPreparing,
         messageSpeechEnabled = suppliedActions.messageSpeechEnabled,
         messageActionsCovered = true,
+        readBackgroundReply = suppliedActions.readBackgroundReply,
+        onBackgroundTextAdvance = suppliedActions.onBackgroundTextAdvance,
     )
     val suppliedCallActions = callActions
     val callActions = if (presentationActive) suppliedCallActions else DoubaoCallActions()

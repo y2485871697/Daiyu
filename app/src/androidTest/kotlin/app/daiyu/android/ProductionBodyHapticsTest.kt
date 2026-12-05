@@ -268,4 +268,51 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
         } finally { session.release.countDown() }
     }
 
+    fun testOptedInBackgroundSpendsBodyInkAndReturnDoesNotReplaySettledOutput() {
+        mainThread {
+            val store = checkNotNull(recording).store
+            assertTrue(store.write(store.read().copy(background = true, backgroundReasoning = true)))
+        }
+        val session = fixture.session("后台连续输出。".repeat(160), holdSeconds = 120)
+        val automatic = ui.mainClock.autoAdvance
+        try {
+            setDraft("后台按同一正文进度输出")
+            val send = node("chat-send")
+            awaitNodeWindowFocus(send)
+            send.performClick()
+            ui.waitUntil(10_000) { session.entered.count == 0L }
+            val emit = checkNotNull(session.sink.get())
+            emit(ModelEvent.TextDelta("body", "前台起始。".repeat(30)))
+            ui.waitUntil(10_000) { times.size >= 2 }
+            val original = activity
+            mainThread { assertTrue(original.moveTaskToBack(true)) }
+            ui.waitUntil(5_000) { original.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED }
+            val before = requests.count { it.background }
+            emit(ModelEvent.TextDelta("body", "后台仍有正文继续推进。".repeat(60)))
+            ui.waitUntil(10_000) { requests.count { it.background } >= before + 4 }
+            session.release.countDown()
+            ui.waitUntil(10_000) { fixture.controller.active == null }
+            val terminal = requests.count { it.background }
+            ui.waitUntil(10_000) { requests.count { it.background } >= terminal + 2 }
+            ui.mainClock.autoAdvance = false
+            mainThread {
+                instrumentation.targetContext.startActivity(android.content.Intent(instrumentation.targetContext, MainActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            }
+            ui.waitUntil(5_000) { ui.mainClock.advanceTimeByFrame()
+                original.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED }
+            ui.mainClock.autoAdvance = automatic
+            ui.waitUntil(20_000) { if (!ui.mainClock.autoAdvance) ui.mainClock.advanceTimeByFrame()
+                ui.onAllNodesWithTag("chat-send").fetchSemanticsNodes().size == 1 }
+            assertEquals(1, fixture.opens.get())
+            assertTrue(requests.any { it.background })
+            val settled = times.size
+            node("chat-messages").performTouchInput { swipeDown() }
+            node("chat-messages").performTouchInput { swipeUp() }
+            ui.waitForIdle()
+            assertEquals("Returning or scrolling cannot replay spent background ink", settled, times.size)
+        } finally { session.release.countDown(); ui.mainClock.autoAdvance = automatic }
+    }
+
 }

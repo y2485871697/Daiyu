@@ -13,6 +13,8 @@ import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.timeline.ReconnectPosition
 import app.daiyu.android.timeline.TimelineAnchor
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
@@ -907,5 +909,60 @@ class MarkdownAdmissionCompositionTest {
         assertEquals(uninterrupted, trace(60))
     }
 
+
+    @Test fun backgroundAdvancesWithoutAWindowFrameAndPauseAndReturnRevokeIt() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        val current = mutableStateOf(ChatTurnUi.Assistant("background", status = RunStatus.RUNNING,
+            finalText = "后台😀".repeat(100)))
+        val control = ReplyPresentationControl("background", true)
+        val playback = ReplyPlayback(control, false)
+        val scope = WorkflowVisualScope(false)
+        val background = mutableStateOf(true)
+        var advances = 0
+        var frameTime = 1_000_000_000L
+        val lane = control.lane("body:background", MarkdownParserIdentity(defaultMarkdownParser), 0L) { emptyList() }
+        try {
+            composition.setContent {
+                BackgroundReplyBody("background", playback, scope, 0L, { background.value },
+                    { current.value }, { _, reasoning -> assertFalse(reasoning); advances++ })
+            }
+            withTimeout(5_000) {
+                while (lane.inks.isEmpty()) {
+                    Snapshot.sendApplyNotifications()
+                    if (clock.hasAwaiters) { frameTime += 16_000_000L; clock.sendFrame(frameTime) }
+                    delay(1)
+                }
+            }
+            val ink = lane.inks.getValue("final")
+            withTimeout(5_000) { while (advances < 3) { Snapshot.sendApplyNotifications(); delay(16) } }
+            assertTrue(ink.position > 0.0)
+            assertTrue(ink.position < current.value.finalText.length)
+            control.pause(true)
+            Snapshot.sendApplyNotifications(); delay(32)
+            val paused = ink.position
+            val pulses = advances
+            delay(64)
+            assertEquals(paused, ink.position, 0.0)
+            assertEquals(pulses, advances)
+            assertFalse(ink.detached)
+            control.pause(false)
+            current.value = current.value.copy(finalText = current.value.finalText + "追加正文")
+            Snapshot.sendApplyNotifications()
+            withTimeout(5_000) { while (advances == pulses) { Snapshot.sendApplyNotifications(); delay(16) } }
+            assertSame(ink, lane.inks.getValue("final"))
+            background.value = false
+            Snapshot.sendApplyNotifications(); delay(32)
+            val returned = ink.position
+            val returnedPulses = advances
+            delay(64)
+            assertEquals(returned, ink.position, 0.0)
+            assertEquals(returnedPulses, advances)
+            assertFalse(ink.detached)
+            assertSame(ink, ink.resumeDetached(MarkdownTypingSource("final", current.value.finalText)))
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
 
 }

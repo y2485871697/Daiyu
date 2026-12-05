@@ -26,6 +26,9 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     val hasRemaining: Boolean get() = remaining.value
     fun targetLength(length: Int) { documentEnd = length }
 
+    private var leafEnds = emptyList<Int>()
+    fun layoutLeaves(ends: List<Int>) { leafEnds = ends }
+
     val baselineEnd = start
     var position by mutableDoubleStateOf(start.toDouble()); private set
     private val paintedEnds = mutableMapOf<Int, Double>()
@@ -110,7 +113,9 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     }
 
     private fun step(text: String, boundaries: MarkdownTextBoundaries, limit: Int, seconds: Double) {
-        val end = boundaries.floor(limit.coerceIn(0, text.length))
+        val admittedEnd = boundaries.floor(limit.coerceIn(0, text.length))
+        val leafIndex = leafEnds.binarySearch(position.toInt()).let { if (it >= 0) it + 1 else -it - 1 }
+        val end = if (detached) admittedEnd else minOf(admittedEnd, leafEnds.getOrNull(leafIndex) ?: admittedEnd)
         if (position >= end) return
         var start = boundaries.floor(position.toInt())
         var next = boundaries.next(start)
@@ -118,7 +123,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         // At 48 remaining graphemes the upstream speed already saturates (48 / .2 == 240).
         var scan = start
         var count = 0
-        while (scan < end && count < 49) { scan = boundaries.next(scan); count++ }
+        while (scan < admittedEnd && count < 49) { scan = boundaries.next(scan); count++ }
         var budget = ((count - fraction) / .2).coerceIn(36.0, 240.0) * seconds.coerceIn(0.0, .05) + fraction
         while (budget >= 1.0 && next <= end) {
             start = next

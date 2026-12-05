@@ -223,6 +223,18 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
         mainThread { activity.select(conversation) }
         awaitControl("history ready") { !fixture.controller.dataBusy && retainedControls(activity).messageActionsEnabled }
         val session = fixture.session(holdSeconds = 120)
+        val haptics = java.util.concurrent.ConcurrentHashMap<app.daiyu.android.diagnostics.RuntimeDiagnostics.Code,
+            java.util.concurrent.atomic.AtomicInteger>()
+        val states = java.util.ArrayDeque<String>()
+        val hapticObservation = app.daiyu.android.diagnostics.HapticTrace.observe { code, _ ->
+            haptics.getOrPut(code) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
+        }
+        val geometryObservation = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") in setOf("reply_detached_state", "reply_reveal_source", "reply_body_state")) {
+                if (states.size == 32) states.removeFirst()
+                states.addLast(row.toString())
+            }
+        }
         try {
             setDraft("scroll during body output")
             val send = node("chat-send")
@@ -235,11 +247,19 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             node("chat-messages").scrollToDescendant(hasTestTag("chat-turn:older-user-6"))
             node("chat-turn:older-user-6").assertIsDisplayed()
             val before = times.size
-            ui.waitUntil(10_000) { times.size >= before + 3 }
+            try { ui.waitUntil(10_000) { times.size >= before + 3 } }
+            catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+                throw AssertionError("Detached body ticks $before -> ${times.size}, " +
+                    "haptics=${haptics.mapKeys { it.key.name }.mapValues { it.value.get() }}, states=$states", failure)
+            }
             assertEquals(1, fixture.opens.get())
             assertNotNull(fixture.controller.active)
             node("chat-turn:older-user-6").assertIsDisplayed()
-        } finally { session.release.countDown() }
+        } finally {
+            geometryObservation.close()
+            hapticObservation.close()
+            session.release.countDown()
+        }
     }
 
     fun testEnabledBackgroundOutputCommitsAndUsesBackgroundMotorRequestsWithoutReopen() {

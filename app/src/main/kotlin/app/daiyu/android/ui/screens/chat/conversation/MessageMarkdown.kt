@@ -203,6 +203,8 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
     } }
     val admitted = visibility ?: rememberUpdatedState(visibleCharacters)
     val ink = LocalMarkdownInk.current
+    val leafEnds = remember(blocks) { blocks?.let(::markdownLeafEnds).orEmpty() }
+    SideEffect { ink?.layoutLeaves(leafEnds) }
     val control = LocalReplyPlayback.current?.control
     val visible = remember(admitted, ink, control) { derivedStateOf {
         ink?.layoutEnd(admitted.value, control?.stopped == true) ?: admitted.value

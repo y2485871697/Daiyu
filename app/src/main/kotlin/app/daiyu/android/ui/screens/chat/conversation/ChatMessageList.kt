@@ -712,6 +712,17 @@ internal fun ChatMessageList(
                 row.offset + row.size > bottom + 1 || nestedTail.bounded && nestedTail.scrollOffset + 1 < nestedTail.maxOffset)
         }
     } }
+    SideEffect {
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+            app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_detached_state",
+                "detached" to detachedBody.value, "follow" to followBottom,
+                "page_active" to pageActive, "presentation_active" to presentationActive,
+                "resumed" to scrollResumed, "initial" to initialPositionPending, "retained" to retainingRows,
+                "matched" to (tailAssistant != null && replyPlayback?.control?.matches(tailAssistant) == true),
+                "pending" to (tailAssistant != null && replyPlayback?.control?.pending(tailAssistant) == true),
+                "paused" to replyPlayback?.paused, "finished" to replyPlayback?.control?.finished,
+                "bounded" to nestedTail.bounded)
+    }
     if (detachedBody.value && tailAssistant != null && replyPlayback != null && replyPlayback.control.matches(tailAssistant) &&
         (tailAssistant.status == RunStatus.RUNNING || tailAssistant.status == RunStatus.COMPLETED && replyPlayback.control.pending(tailAssistant))) {
         val part = reconnectPartsByKey[tailAssistant.listKey]?.parts?.lastOrNull()

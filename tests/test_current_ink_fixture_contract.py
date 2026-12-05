@@ -8,6 +8,31 @@ CHAT = DEVICE / "ui/screens/chat/conversation"
 
 
 class CurrentInkFixtureContract(unittest.TestCase):
+    def test_native_leaf_boundary_keeps_the_real_append_only_and_raster_oracles(self):
+        main = ROOT / "app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation"
+        ink = (main / "MarkdownInk.kt").read_text()
+        renderer = (main / "MessageMarkdown.kt").read_text()
+        self.assertIn("leafEnds.binarySearch(position.toInt())", ink)
+        self.assertIn("if (detached) admittedEnd else minOf(admittedEnd", ink)
+        self.assertIn("while (scan < admittedEnd && count < 49)", ink)
+        self.assertIn("SideEffect { ink?.layoutLeaves(leafEnds) }", renderer)
+        unit = (ROOT / "app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/MarkdownRevealTest.kt").read_text()
+        for token in ("nativeLeafBoundaryMustDrawBeforeTheFollowingHeadingIsAdmitted",
+                      "nestedMarkdownLeafEndsUseTheSameDisplayOffsetsAsTextBudgets",
+                      "detachedCursorDoesNotWaitForNativeLeafDrawsAndReturnDoesNotReplay"):
+            self.assertIn(token, unit)
+        composition = (ROOT / "app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/MarkdownAdmissionCompositionTest.kt").read_text()
+        self.assertIn("runningDetachedBodyKeepsTheUnpaintedRetainedCursorAcrossReceiptUpdates", composition)
+        device = (CHAT / "ChatStreamingOcclusionTest.kt").read_text()
+        self.assertIn("expectedFull.startsWith(displayed) && displayed.startsWith(previousText)", device)
+        self.assertIn('saveDiagnostic(sampleImage, "prefix-$index"', device)
+        self.assertIn("0, differences)", device)
+        scroll = (DEVICE / "ProductionBodyHapticsTest.kt").read_text().split(
+            "fun testScrollingToEarlierMessagesKeepsThePaintedLiveBodyTicking()", 1)[1].split("    fun ", 1)[0]
+        self.assertIn("ui.waitUntil(10_000) { times.size >= before + 3 }", scroll)
+        self.assertIn("geometryObservation.close()", scroll)
+        self.assertIn("hapticObservation.close()", scroll)
+
     def test_native_fence_is_shared_and_keeps_the_manual_clock_unchanged(self):
         base = (DEVICE / "ComposeActivityTestCase.kt").read_text()
         fence = base.split("protected fun awaitNativeWindowDraw(", 1)[1].split("protected fun captureScreenNode", 1)[0]

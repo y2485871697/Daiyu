@@ -603,7 +603,7 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                       'tapped.innerScroll, afterTap.innerScroll, 1.0',
                       'else assertFalse("new text must not pull the unbounded list to the end", atScrollEnd())'):
             self.assertIn(token, case)
-        self.assertEqual(3, case.count('ui.waitUntil(5_000) {\n                '))
+        self.assertEqual(4, case.count('ui.waitUntil(5_000) {\n                '))
         self.assertNotIn('touchedRange.value() < touchedRange.maxValue()', case)
 
     def test_stream_history_anchor_waits_for_native_geometry_and_excludes_empty_rows(self):

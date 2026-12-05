@@ -87,11 +87,12 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
 
     def test_pending_draft_is_only_hidden_for_its_exact_editor_and_ticket(self):
         main = (APP / 'MainActivity.kt').read_text()
-        pending = main.split('val hideSubmittedDraft =', 1)[1].split('val regeneration =', 1)[0]
+        pending = main.split('val hideTextSubmission =', 1)[1].split('val regeneration =', 1)[0]
         for guard in ('inlineMessageEditor == null',
                       'pending.editorOwner == ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision)',
                       'pending.text == draft', 'controller.textSendState()?.ticket === pending.ticket'):
             self.assertIn(guard, pending)
+        self.assertIn('val hideSubmittedDraft = hideTextSubmission || regeneration?.editedText != null', main)
         self.assertIn('ComposerUi(text = if (hideSubmittedDraft) "" else inlineMessageEditor?.text ?: draft', main)
         self.assertIn('selectionStart = if (hideSubmittedDraft) 0 else', main)
         self.assertIn('selectionEnd = if (hideSubmittedDraft) 0 else', main)
@@ -117,13 +118,15 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
     def test_regeneration_preview_is_admission_scoped_and_rolls_back(self):
         controller = (APP / 'ChatController.kt').read_text()
         action = controller.split('internal fun messageAction(', 1)[1].split('internal fun skillManagement()', 1)[0]
-        self.assertLess(action.index('if (!idleAvailable()'), action.index('regenerationPreview = RegenerationPreview(target)'))
+        self.assertLess(action.index('if (!idleAvailable()'), action.index('regenerationPreview = RegenerationPreview(target,'))
         self.assertIn('val actionExecutor = if (stableBranch) messageBranchExecutor else executor', action)
-        self.assertLess(action.index('regenerationPreview = RegenerationPreview(target)'), action.index('actionExecutor.execute'))
+        self.assertLess(action.index('regenerationPreview = RegenerationPreview(target,'), action.index('actionExecutor.execute'))
         self.assertIn('acceptedAssistantId = token.admittedVoiceOwner?.id?.value', action)
         self.assertIn('regenerationPreview?.target === target', action)
         self.assertIn('RegenerationSendOutcome.ACCEPTED && acceptedAssistantId != null', action)
-        self.assertIn('regenerationPreview?.copy(assistantId = acceptedAssistantId, replyIdentity = acceptedReplyIdentity) else null', action)
+        self.assertIn('regenerationPreview?.copy(assistantId = acceptedAssistantId, replyIdentity = acceptedReplyIdentity,', action)
+        self.assertIn('userId = revisionPreparation?.admittedUserId) else null', action)
+        self.assertIn('editedText = replacementText.takeIf { action == MessageAction.SAVE_EDIT }', action)
 
     def test_real_activity_tests_hold_before_commit_and_keep_zero_open_oracle(self):
         source = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()

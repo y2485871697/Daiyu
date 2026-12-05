@@ -72,6 +72,11 @@ class PetPresentationContractTest(unittest.TestCase):
         gate = text.split('viewTreeObserver.addOnPreDrawListener', 1)[1].split('private fun windowOriginMatches', 1)[0]
         self.assertIn('else if (!windowOriginMatches(this, next))', gate)
         self.assertIn('postInvalidateOnAnimation()', gate)
+        hidden = gate.split('else if (!windowOriginMatches(this, next)) {', 1)[1].split('} else { alpha = 1f', 1)[0]
+        self.assertIn('alpha = 0f', hidden)
+        self.assertIn('true', hidden)
+        self.assertNotIn('false', hidden)
+        self.assertNotIn('alpha = 1f', hidden)
         self.assertLess(gate.index('windowOriginMatches(this, next)'), gate.index('alpha = 1f'))
         applied = text.split('private fun windowOriginMatches', 1)[1].split('private fun placement', 1)[0]
         self.assertIn('current.getLocationOnScreen(screen)', applied)

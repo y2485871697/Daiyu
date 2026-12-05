@@ -29,7 +29,15 @@ class ActivityTest : WiredActivityTestCase() {
         mainThread { activity.select(conversation) }
         val session = fixture.session("结束", holdSeconds = 120)
         val frames = java.util.ArrayDeque<String>()
+        data class TailScrollFrame(val following: Boolean, val touchEpoch: Long, val bounded: Boolean,
+            val viewportOffset: Double, val innerScroll: Double)
+        val tailFrame = java.util.concurrent.atomic.AtomicReference<TailScrollFrame>()
         val observation = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") == "chat_list_draw") {
+                tailFrame.set(TailScrollFrame(row.getBoolean("follow_bottom"), row.getLong("touch_epoch"),
+                    row.getBoolean("tail_bounded"), row.getDouble("tail_viewport_offset_px"),
+                    row.getDouble("tail_inner_scroll_px")))
+            }
             if (row.optString("event") in setOf("chat_list_draw", "tail", "follow", "restore", "list_anchor_correction")) {
                 if (frames.size == 64) frames.removeFirst()
                 frames.addLast(row.toString())
@@ -93,9 +101,19 @@ class ActivityTest : WiredActivityTestCase() {
             val composerTop = node("chat-composer-surface").fetchSemanticsNode().boundsInRoot.top
             val touchHeight = minOf(listBounds.bottom, composerTop) - listBounds.top
             assertTrue("history gesture must stay above the composer", touchHeight > 0f)
+            val beforeDrag = checkNotNull(tailFrame.get())
             messages.performTouchInput { swipeDown(startY = touchHeight * 0.4f, endY = touchHeight * 0.8f) }
-            ui.waitForIdle()
-            assertTrue("the history gesture must detach from the live tail", !atScrollEnd())
+            ui.waitUntil(5_000) {
+                val after = tailFrame.get()
+                after != null && after.touchEpoch > beforeDrag.touchEpoch && !after.following &&
+                    if (beforeDrag.bounded) after.bounded && after.innerScroll < beforeDrag.innerScroll - 1.0
+                    else !atScrollEnd()
+            }
+            val afterDrag = checkNotNull(tailFrame.get())
+            assertTrue("the history gesture must detach from the live tail", afterDrag.touchEpoch > beforeDrag.touchEpoch && !afterDrag.following)
+            if (beforeDrag.bounded) assertTrue("the bounded body must actually scroll toward history",
+                afterDrag.innerScroll < beforeDrag.innerScroll - 1.0)
+            else assertFalse("the unbounded list must leave its scroll end", atScrollEnd())
             val stateField = MainActivity::class.java.getDeclaredField("chatState\$delegate").apply { isAccessible = true }
             lateinit var anchorTurn: ChatTurnUi.User
             controlMain {
@@ -146,11 +164,25 @@ class ActivityTest : WiredActivityTestCase() {
             val originalHeight = tailRow.fetchSemanticsNode().size.height
             val preTapRange = messageRange()
             assertEquals("tap begins at the scroll end", preTapRange.maxValue(), preTapRange.value(), 0.01f)
+            val beforeTap = checkNotNull(tailFrame.get())
             node("chat-messages").performTouchInput { click(center) }
+            ui.waitUntil(5_000) {
+                tailFrame.get()?.let { it.touchEpoch > beforeTap.touchEpoch && !it.following } == true
+            }
+            val tapped = checkNotNull(tailFrame.get())
             append("post-tap streaming revision published", "点击后正文\n".repeat(60))
             awaitTailGrowth(originalHeight)
-            val touchedRange = messageRange()
-            assertTrue("a down without a drag also stops follow", touchedRange.value() < touchedRange.maxValue())
+            ui.waitUntil(5_000) {
+                tailFrame.get()?.let { !it.following && it.touchEpoch == tapped.touchEpoch &&
+                    if (tapped.bounded) it.bounded && it.viewportOffset > tapped.viewportOffset + 1.0 &&
+                        kotlin.math.abs(it.innerScroll - tapped.innerScroll) <= 1.0
+                    else !atScrollEnd() } == true
+            }
+            val afterTap = checkNotNull(tailFrame.get())
+            assertTrue("a down without a drag also stops follow", !afterTap.following && afterTap.touchEpoch == tapped.touchEpoch)
+            if (tapped.bounded) assertEquals("new text preserves the bounded body reading position",
+                tapped.innerScroll, afterTap.innerScroll, 1.0)
+            else assertFalse("new text must not pull the unbounded list to the end", atScrollEnd())
             session.release.countDown()
             awaitControl("stream finished") { fixture.controller.active == null }
             mainThread { activity.select(null) }

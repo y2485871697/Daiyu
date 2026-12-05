@@ -87,19 +87,25 @@ class ActivityTest : WiredActivityTestCase() {
             val followingRange = messageRange()
             assertEquals("stream reaches actual scroll end", followingRange.maxValue(), followingRange.value(), 0.01f)
             node("chat-messages").performTouchInput { swipeDown(startY = height * 0.7f, endY = height * 0.9f) }
-            node("chat-messages").performScrollToIndex(8)
+            lateinit var anchorKey: String
+            controlMain {
+                val historyUsers = shown().map { it.second }.filter {
+                    it.role == Message.USER_ROLE && it.id.value.startsWith("su-")
+                }
+                assertTrue("loaded history must contain a middle user anchor", historyUsers.size > 4)
+                anchorKey = historyUsers[4].id.value
+            }
+            messages.performScrollToKey(anchorKey)
             ui.mainClock.advanceTimeByFrame()
             ui.waitForIdle()
             awaitNodeTouchReady(messages)
-            val candidates = ui.onAllNodes(SemanticsMatcher("turn tag") {
-                it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("chat-turn:") == true
-            }, useUnmergedTree = true).fetchSemanticsNodes()
-            val anchorCandidate = candidates.first { !it.boundsInRoot.isEmpty &&
-                it.config[SemanticsProperties.TestTag].startsWith("chat-turn:su-") &&
-                it.positionInRoot.y >= viewport.top && it.positionInRoot.y + it.size.height <= viewport.bottom }
-            val tag = anchorCandidate.config[SemanticsProperties.TestTag]
+            val tag = "chat-turn:$anchorKey"
             awaitNodeTouchReady(node(tag))
             val anchor = node(tag).fetchSemanticsNode()
+            val anchorViewport = messages.fetchSemanticsNode().boundsInRoot
+            assertTrue("the chosen historical user must be fully visible", !anchor.boundsInRoot.isEmpty &&
+                anchor.positionInRoot.y >= anchorViewport.top &&
+                anchor.positionInRoot.y + anchor.size.height <= anchorViewport.bottom)
             val top = anchor.positionInRoot.y
             val preTapMarker = "触摸前正文完毕"
             append("post-swipe streaming revision published", "新正文\n".repeat(100) + "$preTapMarker\n")
@@ -141,7 +147,7 @@ class ActivityTest : WiredActivityTestCase() {
             node(tailTag).assertDoesNotExist()
             assertEquals(1, fixture.opens.get())
         } catch (failure: Throwable) {
-            val report = java.io.File(instrumentation.targetContext.cacheDir,
+            val report = java.io.File(activity.getExternalFilesDir(null),
                 "visual-diagnostics/stream-history-anchor/frames.jsonl")
             mainThread {
                 check(report.parentFile!!.isDirectory || report.parentFile!!.mkdirs())

@@ -95,6 +95,12 @@ class SearchHistorySheetContract(unittest.TestCase):
         self.assertIn('horizontalArrangement = Arrangement.Center', loading)
         self.assertIn('R.string.search_loading', loading)
         self.assertIn('requests.cancel(); onDismiss()', dialog)
+        tests = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/SearchHistoryDialogTest.kt").read_text()
+        helper = tests.split("private fun assertInitialLoadingCentered()", 1)[1].split("fun testInitialLoadingStaysCentered", 1)[0]
+        self.assertIn("awaitStableWindowFrame(view)", helper)
+        self.assertIn("else contentNode.boundsInRoot to loadingNode.boundsInRoot", helper)
+        self.assertIn("assertEquals(content.center.y, loading.center.y, 2f)", helper)
+        self.assertIn('awaitDialogImeFrame(node("usage-glass-dialog"), visible = true)', tests)
 
     def test_resume_keeps_request_and_results_without_automatic_reread(self):
         dialog = (SRC / 'ui/app/SearchHistoryDialog.kt').read_text()

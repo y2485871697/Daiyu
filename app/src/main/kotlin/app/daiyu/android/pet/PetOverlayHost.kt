@@ -144,7 +144,8 @@ internal class PetOverlayHost(
                 else if (!windowOriginMatches(this, next)) {
                     alpha = 0f
                     postInvalidateOnAnimation()
-                    false
+                    // Commit the hidden frame so WindowManager can apply the pending position.
+                    true
                 } else { alpha = 1f; true }
             }
         }

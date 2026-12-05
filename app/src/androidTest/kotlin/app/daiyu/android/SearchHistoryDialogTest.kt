@@ -541,10 +541,18 @@ class SearchHistoryDialogTest : WiredActivityTestCase() {
         ui.onNodeWithText(activity.getString(R.string.search_cancel)).assertDoesNotExist()
     }
 
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     private fun assertInitialLoadingCentered() {
         assertNoCancelButton()
-        val content = node("search-history-content").fetchSemanticsNode().boundsInRoot
-        val loading = node("search:loading-content").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val contentNode = node("search-history-content").fetchSemanticsNode()
+        val loadingNode = node("search:loading-content").assertIsDisplayed().fetchSemanticsNode()
+        assertSame(contentNode.root, loadingNode.root)
+        val view = (contentNode.root as androidx.compose.ui.platform.ViewRootForTest).view
+        val (content, loading) = awaitStableWindowFrame(view) {
+            if (!contentNode.layoutInfo.isPlaced || !loadingNode.layoutInfo.isPlaced ||
+                !contentNode.layoutInfo.coordinates.isAttached || !loadingNode.layoutInfo.coordinates.isAttached) null
+            else contentNode.boundsInRoot to loadingNode.boundsInRoot
+        }
         assertEquals(content.center.x, loading.center.x, 2f)
         assertEquals(content.center.y, loading.center.y, 2f)
         assertTrue(loading.top >= content.top && loading.bottom <= content.bottom)
@@ -562,6 +570,7 @@ class SearchHistoryDialogTest : WiredActivityTestCase() {
             node("search:query").performClick().performTextReplacement("历史")
             ui.mainClock.advanceTimeBy(200)
             ui.waitUntil(5_000) { entered.count == 0L }
+            awaitDialogImeFrame(node("usage-glass-dialog"), visible = true)
             assertInitialLoadingCentered()
             dismissIme()
             awaitDialogImeFrame(node("usage-glass-dialog"), visible = false)

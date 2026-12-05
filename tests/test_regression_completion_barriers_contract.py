@@ -569,8 +569,9 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         text = (TESTS / 'ActivityTest.kt').read_text()
         body = text.split('fun testStreamingFollowStopsOnTouchAndEarlierHistory()', 1)[1].split('fun testVideoLifecycleBinding', 1)[0]
         tokens = ['dismissIme()', 'awaitImeFrame(messages, visible = false)',
-                  'append("initial streaming revision published"', 'performScrollToIndex(8)',
-                  'awaitNodeTouchReady(messages)', 'val candidates =', '!it.boundsInRoot.isEmpty',
+                  'append("initial streaming revision published"', 'messages.performScrollToKey(anchorKey)',
+                  'awaitNodeTouchReady(messages)', 'val tag = "chat-turn:$anchorKey"',
+                  'awaitNodeTouchReady(node(tag))', 'val anchor = node(tag).fetchSemanticsNode()',
                   'val top = anchor.positionInRoot.y', 'append("post-swipe streaming revision published"',
                   'assertEquals("touch stops streaming follow", top, node(tag).fetchSemanticsNode().positionInRoot.y, 1f)']
         cursor = 0
@@ -578,9 +579,10 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
             position = body.index(token, cursor)
             cursor = position + len(token)
         self.assertIn('assertEquals("prepend preserves visible key offset", top, node(tag).fetchSemanticsNode().positionInRoot.y, 1f)', body)
-        for token in ('it.config[SemanticsProperties.TestTag].startsWith("chat-turn:su-")',
-                      'it.positionInRoot.y >= viewport.top',
-                      'it.positionInRoot.y + it.size.height <= viewport.bottom',
+        for token in ('it.role == Message.USER_ROLE && it.id.value.startsWith("su-")',
+                      'anchor.positionInRoot.y >= anchorViewport.top',
+                      'anchor.positionInRoot.y + anchor.size.height <= anchorViewport.bottom',
+                      'activity.getExternalFilesDir(null)',
                       'awaitNodeTouchReady(node(tag))', 'val anchor = node(tag).fetchSemanticsNode()',
                       'ChatGeometryTrace.observe', 'if (frames.size == 64) frames.removeFirst()',
                       'visual-diagnostics/stream-history-anchor/frames.jsonl', 'throw failure', 'observation.close()'):

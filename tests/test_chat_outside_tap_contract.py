@@ -43,7 +43,8 @@ class ChatOutsideTapContractTest(unittest.TestCase):
         self.assertLess(dismiss.index('hideChatInputIme(focus, keyboard, view)'), dismiss.index('inputDismissInProgress = false'))
         self.assertIn('ChatTopBar(state.title, actions, modifier = dismissInputOnTap', text)
         self.assertIn('modifier = dismissInputOnTap.testTag("chat-status")', text)
-        self.assertIn('val displayedTurns = submissionTurns(state.turns, state.submissionPreview)', text)
+        self.assertIn('rememberMessageRevisionExit(state.turns, state.submissionPreview, presentationActive)', text)
+        self.assertIn('val displayedTurns = revisionExit?.original ?: submissionTurns(state.turns, state.submissionPreview)', text)
         self.assertIn('ChatMessageList(displayedTurns, actions, Modifier.fillMaxSize().then(dismissInputOnTap)', text)
         composer = text.split('}, composer = { backdrop ->', 1)[1]
         self.assertIn('onInputFocusChanged = { focused ->', composer)

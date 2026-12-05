@@ -59,7 +59,8 @@ class SettingsDiagnosticSummariesContractTest(unittest.TestCase):
         self.assertIn('.assertIsOn()', case)
         self.assertIn('awaitControl("logging disabled")', case)
         self.assertIn('node("dialog-cancel").performClick()', case)
-        self.assertIn('assertArrayEquals(saved, fixture.diagnostics.exportSnapshot())', case)
+        self.assertIn('assertArrayEquals(durableBefore, fixture.diagnosticsFile.readBytes())', case)
+        self.assertIn('assertDisabledSnapshotRetainsLog(saved, fixture.diagnostics.exportSnapshot())', case)
         self.assertIn('assertEquals(databaseBefore, fixture.database.exportBackup())', case)
         self.assertIn('assertEquals(0, fixture.opens.get())', case)
         self.assertIn('hasText(summary) and hasAnyAncestor(hasTestTag("settings-row:$title"))', source)
@@ -69,8 +70,19 @@ class SettingsDiagnosticSummariesContractTest(unittest.TestCase):
         self.assertNotRegex(case, r"Thread\.sleep|delay\(")
         export = source.split("fun testExportWritesOnlyStructuredSnapshotToAnExplicitDocumentTarget()", 1)[1].split("fun testDiagnosticWriteFailure", 1)[0]
         self.assertIn('awaitControl("logging disabled before export")', export)
-        self.assertIn('assertArrayEquals(fixture.diagnostics.exportSnapshot(), actual)', export)
+        self.assertIn('assertDisabledSnapshotRetainsLog(actual, fixture.diagnostics.exportSnapshot())', export)
         self.assertIn('assertFalse(fixture.diagnostics.state.value.enabled)', export)
+        helper = source.split("private fun assertDisabledSnapshotRetainsLog(", 1)[1].split("    fun testAction", 1)[0]
+        for token in ('expected.remove("runtime_trace"); actual.remove("runtime_trace")',
+                      'assertEquals(expected.toString(), actual.toString())',
+                      'earlierTrace.length() - count + index', 'laterTrace.getJSONObject(index).toString()',
+                      'Existing runtime evidence must survive cancellation/export',
+                      'assertEquals(minOf(256, earlierTrace.length() + appended), laterTrace.length())',
+                      'assertEquals("CHAT_PRESENTATION", row.getString("stage"))',
+                      'assertEquals("END", row.getString("code"))', 'detail.get(key) is Number'):
+            self.assertIn(token, helper)
+        self.assertIn('"RUN_FAILED"', export)
+
 
 
 if __name__ == "__main__":

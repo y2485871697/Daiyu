@@ -13,6 +13,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class ActivityTest : WiredActivityTestCase() {
+    override val requiresWindowDraw get() = name == "testStreamingFollowStopsOnTouchAndEarlierHistory"
     fun testStreamingFollowStopsOnTouchAndEarlierHistory() {
         val db = fixture.database
         val conversation = db.create("default")
@@ -25,6 +26,13 @@ class ActivityTest : WiredActivityTestCase() {
         }
         mainThread { activity.select(conversation) }
         val session = fixture.session("结束", holdSeconds = 120)
+        val frames = java.util.ArrayDeque<String>()
+        val observation = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") in setOf("chat_list_draw", "tail", "follow", "restore", "list_anchor_correction")) {
+                if (frames.size == 64) frames.removeFirst()
+                frames.addLast(row.toString())
+            }
+        }
         try {
             val prompt = "流式滚动验证"
             setDraft(prompt)
@@ -86,9 +94,12 @@ class ActivityTest : WiredActivityTestCase() {
             val candidates = ui.onAllNodes(SemanticsMatcher("turn tag") {
                 it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("chat-turn:") == true
             }, useUnmergedTree = true).fetchSemanticsNodes()
-            val anchor = candidates.first { !it.boundsInRoot.isEmpty &&
-                it.boundsInRoot.bottom > viewport.top && it.boundsInRoot.top < viewport.bottom }
-            val tag = anchor.config[SemanticsProperties.TestTag]
+            val anchorCandidate = candidates.first { !it.boundsInRoot.isEmpty &&
+                it.config[SemanticsProperties.TestTag].startsWith("chat-turn:su-") &&
+                it.positionInRoot.y >= viewport.top && it.positionInRoot.y + it.size.height <= viewport.bottom }
+            val tag = anchorCandidate.config[SemanticsProperties.TestTag]
+            awaitNodeTouchReady(node(tag))
+            val anchor = node(tag).fetchSemanticsNode()
             val top = anchor.positionInRoot.y
             val preTapMarker = "触摸前正文完毕"
             append("post-swipe streaming revision published", "新正文\n".repeat(100) + "$preTapMarker\n")
@@ -129,7 +140,16 @@ class ActivityTest : WiredActivityTestCase() {
             mainThread { activity.select(null) }
             node(tailTag).assertDoesNotExist()
             assertEquals(1, fixture.opens.get())
+        } catch (failure: Throwable) {
+            val report = java.io.File(instrumentation.targetContext.cacheDir,
+                "visual-diagnostics/stream-history-anchor/frames.jsonl")
+            mainThread {
+                check(report.parentFile!!.isDirectory || report.parentFile!!.mkdirs())
+                report.writeText(frames.joinToString("\n", postfix = "\n"))
+            }
+            throw failure
         } finally {
+            observation.close()
             session.release.countDown()
         }
     }

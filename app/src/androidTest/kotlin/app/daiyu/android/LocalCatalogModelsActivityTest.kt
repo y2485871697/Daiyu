@@ -184,20 +184,27 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         awaitDialogTouchReady(node("catalog-model-context-unit"))
         node("catalog-model-context-unit").assertTextEquals("K").performClick().assertTextEquals("M")
         node("settings-field:上下文窗口").performTextReplacement("1.5")
-        node("dialog-confirm").performClick()
+        node("settings-field:上下文窗口").assertEditableText("1.5")
+        node("dialog-confirm").assertIsEnabled().performClick()
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty()
+        }
         awaitControl("million-token window saved") {
             fixture.settings.localModelCatalogSnapshot()!!.models.single { it.id == "extra-local" }
                 .settings.contextWindowOverride == 1500000
         }
-        ui.waitUntil(5_000) { ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty() }
         reveal("local-model-rename:extra-local").performClick()
         awaitUniqueTag("catalog-model-editor")
         awaitDialogTouchReady(node("catalog-model-context-unit"))
         node("settings-field:上下文窗口").assertEditableText("1.5")
         node("catalog-model-context-unit").assertTextEquals("M").performClick().assertTextEquals("K")
         node("settings-field:上下文窗口").assertEditableText("1500")
-        node("dialog-confirm").performClick()
-        ui.waitUntil(5_000) { ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty() }
+        node("dialog-confirm").assertIsEnabled().performClick()
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.onAllNodesWithTag("catalog-model-editor").fetchSemanticsNodes().isEmpty()
+        }
         assertEquals(1500000, fixture.settings.localModelCatalogSnapshot()!!.models.single { it.id == "extra-local" }
             .settings.contextWindowOverride)
         assertEquals(settings, fixture.settings.load())

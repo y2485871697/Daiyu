@@ -8,6 +8,11 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.domain.RunStatus
 
@@ -45,7 +50,21 @@ internal fun ReconnectedAssistantTurn(
         turn.status != RunStatus.RUNNING && parts.parts.all { ready[it.turn.listKey] == it && settled[it.turn.listKey] == it }
     val identityIndex = parts.parts.indexOfFirst { it.turn.hasVisibleResponse() }.coerceAtLeast(0)
     val liveScope = LocalWorkflowVisualScope.current
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val traceOwner = remember(turn.listKey) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
+    val coordinates = remember(turn.listKey) { arrayOfNulls<LayoutCoordinates>(1) }
+    Column(Modifier.onGloballyPositioned { coordinates[0] = it }.drawWithContent {
+        drawContent()
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+            app.daiyu.android.diagnostics.ChatGeometryTrace.record("reconnect_parts_draw",
+                "owner" to traceOwner, "parts" to parts.parts.size, "cuts" to parts.placedIds.size,
+                "running" to (turn.status == RunStatus.RUNNING), "stopped" to (turn.status == RunStatus.STOPPED),
+                "source_units" to turn.reconnectSource?.content?.sumOf { item -> when (item) {
+                    is MessageContentUi.Text -> item.text.length.toLong()
+                    is MessageContentUi.Reasoning -> item.reported.text.length.toLong()
+                    else -> 1L
+                } }, "top_px" to coordinates[0]?.takeIf { it.isAttached }?.positionInWindow()?.y,
+                "height_px" to size.height)
+    }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         parts.parts.forEachIndexed { index, part -> key(part.turn.listKey) {
             // A reconnect changes the display key, not the presentation age of accepted content.
             val partScope = if (part.after.isNotEmpty()) remember { WorkflowVisualScope(baseline = true) } else liveScope

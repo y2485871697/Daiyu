@@ -40,7 +40,8 @@ internal object ChatGeometryTrace {
         val listeners = observers.iterator()
         if (target != null && (event == "disclosure_draw" || event == "tail_clip_draw" ||
                 event == "reply_text_draw" || event == "reply_reveal_source" || event == "reply_body_state" ||
-                event == "reasoning_disclosure_state" || event == "workflow_disclosure_state")) {
+                event == "reasoning_disclosure_state" || event == "workflow_disclosure_state" ||
+                event == "timeline_notice_draw" || event == "reconnect_parts_draw")) {
             // Stationary owners must not evict the gesture that reproduced a jump.
             val owner = values.firstOrNull { it.first == "owner" }?.second
             if (owner != null) {

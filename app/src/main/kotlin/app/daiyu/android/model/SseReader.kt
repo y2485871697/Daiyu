@@ -26,7 +26,11 @@ object SseReader {
                 }
                 if (next == '\r'.code) { skipLf = true; return line.toString() }
                 if (next == '\n'.code) return line.toString()
-                if (line.length == 1_048_576) throw ModelRequestException(ModelFailure.PROTOCOL)
+                if (line.length == 1_048_576) {
+                    trace?.streamStage = app.daiyu.android.domain.ModelStreamStage.SSE_FRAME
+                    trace?.streamIssue = app.daiyu.android.domain.ModelStreamIssue.CONTENT_LIMIT
+                    throw ModelRequestException(ModelFailure.PROTOCOL)
+                }
                 line.append(next.toChar())
             }
         }
@@ -37,7 +41,11 @@ object SseReader {
                 if(data.isNotEmpty()) {trace?.frameReceived();if (!consume(data.toString().removeSuffix("\n"))) return;data.setLength(0)}
             } else if(line.startsWith("data:")) {
                 val value=line.substring(5).removePrefix(" ")
-                if(data.length+value.length>1_048_576) throw ModelRequestException(ModelFailure.PROTOCOL)
+                if(data.length+value.length>1_048_576) {
+                    trace?.streamStage = app.daiyu.android.domain.ModelStreamStage.SSE_FRAME
+                    trace?.streamIssue = app.daiyu.android.domain.ModelStreamIssue.CONTENT_LIMIT
+                    throw ModelRequestException(ModelFailure.PROTOCOL)
+                }
                 data.append(value).append('\n')
             }
         }

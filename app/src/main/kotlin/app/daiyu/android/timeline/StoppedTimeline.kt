@@ -27,9 +27,14 @@ internal fun withStoppedRuns(messages: List<Message>, timeline: List<ChatTimelin
             ChatTimelineEntry.Stopped("stopped:${anchor.listKey}", anchor, messages[owner].createdAt ?: 0L)
         }
     }
-    return timeline.filterNot { entry ->
-        entry is ChatTimelineEntry.Stopped || entry is ChatTimelineEntry.Reconnect && entry.status in setOf("running", "stopped") &&
-            ownerByAnchor[entry.anchor.listKey] in stoppedOwners
+    return timeline.mapNotNull { entry ->
+        when {
+            entry is ChatTimelineEntry.Stopped -> null
+            entry is ChatTimelineEntry.Reconnect && entry.status in setOf("running", "stopped") &&
+                ownerByAnchor[entry.anchor.listKey] in stoppedOwners ->
+                entry.takeIf { it.position != null }?.copy(status = "stopped", noticeVisible = false)
+            else -> entry
+        }
     } + stops
 }
 
@@ -72,8 +77,13 @@ internal fun withStoppedDisplayRows(window: app.daiyu.android.storage.MessageDis
     val stops = stopped.mapNotNull { owner -> lastByOwner[owner]?.let { anchor ->
         ChatTimelineEntry.Stopped("stopped:${anchor.listKey}", anchor, rows[owner].createdAt ?: 0L)
     } }
-    return timeline.filterNot { entry ->
-        entry is ChatTimelineEntry.Stopped || entry is ChatTimelineEntry.Reconnect && entry.status in setOf("running", "stopped") &&
-            ownerByAnchor[entry.anchor.listKey] in stopped
+    return timeline.mapNotNull { entry ->
+        when {
+            entry is ChatTimelineEntry.Stopped -> null
+            entry is ChatTimelineEntry.Reconnect && entry.status in setOf("running", "stopped") &&
+                ownerByAnchor[entry.anchor.listKey] in stopped ->
+                entry.takeIf { it.position != null }?.copy(status = "stopped", noticeVisible = false)
+            else -> entry
+        }
     } + stops
 }

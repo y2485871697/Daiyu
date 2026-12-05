@@ -163,6 +163,8 @@ class ResponsesModel internal constructor(
                 }
                 if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", true) != true) {
                     resumeAllowed = false
+                    trace.streamStage = ModelStreamStage.HTTP_HEADERS
+                    trace.streamIssue = ModelStreamIssue.CONTENT_TYPE
                     throw ModelRequestException(ModelFailure.PROTOCOL)
                 }
                 trace.phase = ModelTransportPhase.READING_STREAM
@@ -487,8 +489,11 @@ class ResponsesModel internal constructor(
                     retryAuthentication(status, authentication)
                     throw ProviderHttpFailure.from(conn, status, cancelled::get, request = wireRequest, extraRedactions = requestRedactions)
                 }
-                if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", ignoreCase = true) != true)
+                if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", ignoreCase = true) != true) {
+                    trace.streamStage = ModelStreamStage.HTTP_HEADERS
+                    trace.streamIssue = ModelStreamIssue.CONTENT_TYPE
                     throw ModelRequestException(ModelFailure.PROTOCOL)
+                }
                 trace.phase = ModelTransportPhase.READING_STREAM
                 trace.reader(conn.inputStream).useProviderResponse { reader ->
                     resumeAllowed = backgroundResume != null

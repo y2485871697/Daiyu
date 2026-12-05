@@ -23,6 +23,42 @@ class ChatTurnMapperTest {
     )
     private fun mapped(message: Message) = ChatTurnMapper.map(listOf(message)).single() as ChatTurnUi.Assistant
 
+    @Test fun positionedStoppedDisplayRowsKeepTheSameSourceWindowsAndPartKeys() {
+        val text = text("body", "accepted suffix")
+        val row = app.daiyu.android.storage.MessageDisplayRow(MessageId("assistant"), ConversationId("conversation"),
+            RunId("run"), Message.ASSISTANT_ROLE, listOf(text), RunStatus.RUNNING, null, 12L, emptyList())
+        val window = app.daiyu.android.storage.MessageDisplayWindow(listOf(1L to row))
+        val anchor = app.daiyu.android.timeline.TimelineAnchor("conversation", "run", "assistant", 0)
+        val event = app.daiyu.android.timeline.ChatTimelineEntry.Reconnect("reconnect", anchor, 1L,
+            "running", 2L, "NETWORK", 0, "model", app.daiyu.android.timeline.ReconnectPosition(8))
+        val before = ChatTurnMapper.mapDisplay(window, reconnects = listOf(event)).single() as ChatTurnUi.Assistant
+        val stoppedWindow = window.copy(rows = listOf(1L to row.copy(status = RunStatus.STOPPED)))
+        val timeline = app.daiyu.android.timeline.withStoppedDisplayRows(stoppedWindow, listOf(event))
+        val cut = timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>().single()
+        assertFalse(cut.noticeVisible)
+        assertEquals("stopped", cut.status)
+        assertEquals(event.position, cut.position)
+        val after = ChatTurnMapper.mapDisplay(stoppedWindow, reconnects = listOf(cut)).single() as ChatTurnUi.Assistant
+        val beforeParts = reconnectParts(before, listOf(event)).parts
+        val afterParts = reconnectParts(after, listOf(cut)).parts
+        assertEquals(before.listKey, after.listKey)
+        assertEquals(beforeParts.map { it.turn.listKey }, afterParts.map { it.turn.listKey })
+        fun windows(parts: List<ReconnectPart>) = parts.flatMap { it.turn.content }
+            .filterIsInstance<MessageContentUi.Text>().map { item ->
+                Triple(item.text, item.markdownWindow!!.start, item.markdownWindow!!.end)
+            }
+        assertEquals(windows(beforeParts), windows(afterParts))
+        assertEquals("accepted suffix", afterParts.flatMap { it.turn.content }
+            .filterIsInstance<MessageContentUi.Text>().joinToString("") { it.text })
+        assertTrue(beforeParts.flatMap { it.turn.content }.filterIsInstance<MessageContentUi.Text>()
+            .all { it.markdownWindow!!.streaming })
+        assertTrue(afterParts.flatMap { it.turn.content }.filterIsInstance<MessageContentUi.Text>()
+            .none { it.markdownWindow!!.streaming })
+        assertEquals(1, timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Stopped>().size)
+        assertEquals(timeline, app.daiyu.android.timeline.withStoppedDisplayRows(stoppedWindow, timeline))
+        assertEquals(RunStatus.RUNNING, row.status)
+    }
+
     @Test fun stoppedDisplayTimelineMatchesMapperWithSupplementAndRepeatedSegments() {
         val question = text("q", "supplement")
         val row = app.daiyu.android.storage.MessageDisplayRow(MessageId("assistant"), ConversationId("conversation"),

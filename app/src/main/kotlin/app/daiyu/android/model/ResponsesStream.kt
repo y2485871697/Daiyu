@@ -8,9 +8,6 @@ import java.io.BufferedReader
 internal object ResponsesStream {
     /** The provider stopped at its output cap after visible text and no tool call; the reply may be continued. */
     class OutputLimitReached(val texts: List<Pair<String, String>>) : ModelRequestException(ModelFailure.INCOMPLETE)
-    private fun checkProtocol(valid:Boolean) {
-        if(!valid) throw ModelRequestException(ModelFailure.PROTOCOL)
-    }
     fun read(reader:BufferedReader, cancelled:()->Boolean, sink:(ModelEvent)->Unit):List<String> {
         var deliveryFailure:Exception?=null
         try {
@@ -121,6 +118,13 @@ internal object ResponsesStream {
         var pendingFrames = 0
         var startedNanos = 0L
         var deliveryFailure: Exception? = null
+        val trace = (reader as? ProviderRequestTrace.Reader)?.trace
+        fun checkProtocol(valid: Boolean, issue: ModelStreamIssue = ModelStreamIssue.VALIDATION) {
+            if (!valid) {
+                trace?.streamIssue = issue
+                throw ModelRequestException(ModelFailure.PROTOCOL)
+            }
+        }
         fun clearPending() { pending.clear(); base = null; tail = null; pendingKey = null; pendingCharacters = 0; pendingFrames = 0 }
         fun discardPending() { base?.let(::restore); clearPending() }
         fun flushPending() {
@@ -157,30 +161,32 @@ internal object ResponsesStream {
         fun index(event: JSONObject, key: String, fallback: Int = 0): Int {
             val value = event.opt(key)
             if (value == null || value === JSONObject.NULL) return fallback
-            checkProtocol(value is Int || value is Long)
+            checkProtocol(value is Int || value is Long, ModelStreamIssue.INDEX_VALUE)
             val number = (value as Number).toLong()
-            checkProtocol(number in 0..Int.MAX_VALUE.toLong())
+            checkProtocol(number in 0..Int.MAX_VALUE.toLong(), ModelStreamIssue.INDEX_VALUE)
             return number.toInt()
         }
         fun done(event: JSONObject, key: String, apply: (String) -> Unit) {
             val value = event.opt(key)
             if (value == null || value === JSONObject.NULL) return
-            checkProtocol(value is String)
+            checkProtocol(value is String, ModelStreamIssue.JSON_SHAPE)
             apply(value as String)
         }
         fun call(item: JSONObject): ToolInvocation {
-            checkProtocol(item.optString("status", "completed") == "completed")
+            checkProtocol(item.optString("status", "completed") == "completed", ModelStreamIssue.TOOL_STATUS)
             val id = item.getString("call_id"); val name = item.getString("name")
-            checkProtocol(id.isNotBlank() && name.isNotBlank())
+            checkProtocol(id.isNotBlank() && name.isNotBlank(), ModelStreamIssue.TOOL_IDENTITY)
             val arguments = item.getString("arguments")
+            trace?.streamIssue = ModelStreamIssue.TOOL_ARGUMENTS
             MessagesRequest.jsonObject(arguments)
+            trace?.streamIssue = null
             return ToolInvocation(ToolCallId(id), name, arguments)
         }
         fun bindSearch(index: Int?, id: String): String {
-            checkProtocol(id.isNotBlank() && id.length <= 200)
+            checkProtocol(id.isNotBlank() && id.length <= 200, ModelStreamIssue.ITEM_IDENTITY)
             if (index != null) {
-                checkProtocol(searchIds[index]?.let { it == id } != false)
-                checkProtocol(searchIds.none { (other, value) -> other != index && value == id })
+                checkProtocol(searchIds[index]?.let { it == id } != false, ModelStreamIssue.ITEM_IDENTITY)
+                checkProtocol(searchIds.none { (other, value) -> other != index && value == id }, ModelStreamIssue.ITEM_IDENTITY)
                 searchIds[index] = id
             }
             return id
@@ -191,7 +197,7 @@ internal object ResponsesStream {
             return bindSearch(output, supplied ?: output?.let(searchIds::get) ?: throw ModelRequestException(ModelFailure.PROTOCOL))
         }
         fun search(id: String, phase: NativeSearchPhase) {
-            checkProtocol(id.isNotBlank() && id.length <= 200)
+            checkProtocol(id.isNotBlank() && id.length <= 200, ModelStreamIssue.ITEM_IDENTITY)
             sink(ModelEvent.NativeSearch(id, phase))
         }
         fun searchItem(item: JSONObject) {
@@ -223,7 +229,7 @@ internal object ResponsesStream {
                     "refusal" -> part.getString("refusal")
                     else -> ""
                 }
-            }.also { checkProtocol(it.length <= 2_000_000) }
+            }.also { checkProtocol(it.length <= 2_000_000, ModelStreamIssue.CONTENT_LIMIT) }
         }
         fun text(event:JSONObject, value:String, final:Boolean) {
             val rawId = event.getString("item_id")
@@ -231,7 +237,7 @@ internal object ResponsesStream {
             val index = index(event, "content_index")
             val known = textAliases[rawId] ?: rawId.takeIf(parts::containsKey)
             val indexed = slot?.let(textIds::get)
-            checkProtocol(known == null || indexed == null || known == indexed)
+            checkProtocol(known == null || indexed == null || known == indexed, ModelStreamIssue.ITEM_IDENTITY)
             val id = indexed ?: known ?: rawId
             if (slot == null && known == null && final && value.isNotBlank() &&
                 parts.values.any { it[index] == value }) {
@@ -241,7 +247,7 @@ internal object ResponsesStream {
                 return
             }
             if (slot != null) {
-                checkProtocol(textIds.none { (other, value) -> other != slot && value == id })
+                checkProtocol(textIds.none { (other, value) -> other != slot && value == id }, ModelStreamIssue.ITEM_IDENTITY)
                 textIds[slot] = id
                 textAliases[rawId] = id
             }
@@ -251,7 +257,7 @@ internal object ResponsesStream {
             }
             content[index] = if (final) value else content.getOrDefault(index, "") + value
             val combined = content.values.joinToString("")
-            checkProtocol(combined.length <= 2_000_000)
+            checkProtocol(combined.length <= 2_000_000, ModelStreamIssue.CONTENT_LIMIT)
             sink(ModelEvent.TextFinal(id, combined))
         }
         fun resolveTextIds(finalText: Map<Int, Pair<String, String>>): Map<Int, String> {
@@ -281,10 +287,10 @@ internal object ResponsesStream {
         fun reasoningId(rawId: String, outputIndex: Int?): String {
             val known = reasoningAliases[rawId]
             val indexed = outputIndex?.let(reasoningIds::get)
-            checkProtocol(known == null || indexed == null || known == indexed)
+            checkProtocol(known == null || indexed == null || known == indexed, ModelStreamIssue.ITEM_IDENTITY)
             val id = indexed ?: known ?: rawId
             if (outputIndex != null) {
-                checkProtocol(reasoningIds.none { (index, value) -> index != outputIndex && value == id })
+                checkProtocol(reasoningIds.none { (index, value) -> index != outputIndex && value == id }, ModelStreamIssue.ITEM_IDENTITY)
                 reasoningIds[outputIndex] = id
             }
             reasoningAliases[rawId] = id
@@ -293,12 +299,12 @@ internal object ResponsesStream {
         fun summary(event:JSONObject, value:String, final:Boolean) {
             val id=reasoningId(event.getString("item_id"), outputIndex(event))
             val index=index(event, "summary_index", index(event, "content_index"))
-            checkProtocol(index>=0)
+            checkProtocol(index>=0, ModelStreamIssue.INDEX_VALUE)
             val content=summaries.getOrPut(id) {sortedMapOf()}
             content[index]=if(final) value.takeUnless { it.isBlank() && content[index]?.isNotBlank() == true }
                 ?: content.getValue(index) else content.getOrDefault(index,"")+value
             val combined=content.values.joinToString("")
-            checkProtocol(combined.length<=2_000_000)
+            checkProtocol(combined.length<=2_000_000, ModelStreamIssue.CONTENT_LIMIT)
             sink(ModelEvent.ReasoningDelta(id,combined, cumulative = true))
         }
         fun summaryItem(item:JSONObject, outputIndex: Int? = null) {
@@ -317,7 +323,7 @@ internal object ResponsesStream {
             // Empty/redacted terminal metadata closes the item; it is not a text correction.
             val finalContent = if (content.values.none { it.isNotBlank() }) summaries[id] ?: content else content
             val combined=finalContent.values.joinToString("")
-            checkProtocol(combined.length<=2_000_000)
+            checkProtocol(combined.length<=2_000_000, ModelStreamIssue.CONTENT_LIMIT)
             summaries[id]=finalContent
             sink(ModelEvent.ReasoningFinal(id,combined))
         }
@@ -325,17 +331,38 @@ internal object ResponsesStream {
         SseReader.read(reader) { data ->
             if(cancelled()) throw InterruptedException()
             if(data=="[DONE]") { flushPending(); return@read false }
-            val event=try {JSONObject(data)} catch (_:org.json.JSONException) {throw ModelRequestException(ModelFailure.PROTOCOL)}
-            if(!event.has("type")) throw ModelRequestException(ModelFailure.PROTOCOL)
+            trace?.streamStage = ModelStreamStage.JSON_ENVELOPE
+            trace?.streamIssue = null
+            val event = try { JSONObject(data) } catch (_: org.json.JSONException) {
+                trace?.streamIssue = ModelStreamIssue.JSON_SHAPE
+                throw ModelRequestException(ModelFailure.PROTOCOL)
+            }
+            checkProtocol(event.has("type"), ModelStreamIssue.JSON_SHAPE)
+            val type = event.getString("type")
+            trace?.streamStage = when (type) {
+                "response.created", "response.in_progress", "response.queued" -> ModelStreamStage.RESPONSE_START
+                "response.output_item.added" -> ModelStreamStage.OUTPUT_ITEM_START
+                "response.output_item.done" -> ModelStreamStage.OUTPUT_ITEM_STOP
+                "response.output_text.delta", "response.refusal.delta" -> ModelStreamStage.TEXT_DELTA
+                "response.output_text.done", "response.refusal.done" -> ModelStreamStage.BLOCK_STOP
+                "response.reasoning_summary_text.delta" -> ModelStreamStage.THINKING_DELTA
+                "response.reasoning_summary_text.done", "response.reasoning_summary_part.done" -> ModelStreamStage.REASONING_PART
+                "response.completed" -> ModelStreamStage.RESPONSE_COMPLETED
+                "response.incomplete" -> ModelStreamStage.RESPONSE_INCOMPLETE
+                "response.failed", "error" -> ModelStreamStage.ERROR
+                "response.web_search_call.in_progress", "response.web_search_call.searching",
+                "response.web_search_call.completed", "response.web_search_call.failed",
+                "response.web_search_call.incomplete" -> ModelStreamStage.SEARCH_EVENT
+                else -> ModelStreamStage.UNKNOWN_EVENT
+            }
             val seq = if(event.has("sequence_number")) {
                 val raw = event.get("sequence_number")
-                checkProtocol(raw is Int || raw is Long)
+                checkProtocol(raw is Int || raw is Long, ModelStreamIssue.SEQUENCE)
                 (raw as Number).toLong()
             } else null
             val seen = tail ?: acknowledgedSequence
             if (seq != null && seen != null && seq <= seen) return@read true
-            if (acknowledgedSink != null) checkProtocol(seq != null && seq >= 0)
-            val type = event.getString("type")
+            if (acknowledgedSink != null) checkProtocol(seq != null && seq >= 0, ModelStreamIssue.SEQUENCE)
             val deltaFrame = bufferDeltas && type in setOf("response.output_text.delta", "response.refusal.delta", "response.reasoning_summary_text.delta")
             val key = if (deltaFrame) "$type:${event.optString("item_id")}:${event.optInt("content_index", 0)}:${event.optInt("summary_index", 0)}" else null
             if (!deltaFrame || key != pendingKey) flushPending()
@@ -344,8 +371,8 @@ internal object ResponsesStream {
             val response = event.optJSONObject("response")
             if (acknowledgedSink != null && response != null && response.has("id")) {
                 val id = response.getString("id")
-                checkProtocol(id.matches(Regex("resp_[A-Za-z0-9_-]{1,180}")))
-                checkProtocol(responseId == null || responseId == id)
+                checkProtocol(id.matches(Regex("resp_[A-Za-z0-9_-]{1,180}")), ModelStreamIssue.RESPONSE_ID)
+                checkProtocol(responseId == null || responseId == id, ModelStreamIssue.RESPONSE_ID)
                 responseId = id
             }
             try {
@@ -365,27 +392,27 @@ internal object ResponsesStream {
                 "response.web_search_call.incomplete" -> search(searchEventId(event), NativeSearchPhase.INCOMPLETE)
                 "response.reasoning_summary_text.delta" -> {
                     val delta=event.getString("delta");chars+=delta.length
-                    checkProtocol(chars<=2_000_000)
+                    checkProtocol(chars<=2_000_000, ModelStreamIssue.CONTENT_LIMIT)
                     summary(event,delta,false)
                 }
                 "response.reasoning_summary_text.done" -> done(event,"text") { summary(event,it,true) }
                 "response.reasoning_summary_part.done" -> {
                     val part=event.getJSONObject("part")
                     if (part.optString("type") == "summary_text") {
-                        checkProtocol(part.opt("text") is String)
+                        checkProtocol(part.opt("text") is String, ModelStreamIssue.JSON_SHAPE)
                         summary(event, part.getString("text"), true)
                     }
                 }
                 "response.output_text.delta","response.refusal.delta" -> {
                     val delta=event.getString("delta");chars+=delta.length
-                    checkProtocol(chars<=2_000_000)
+                    checkProtocol(chars<=2_000_000, ModelStreamIssue.CONTENT_LIMIT)
                     text(event,delta,false)
                 }
                 "response.output_text.done" -> done(event,"text") { text(event,it,true) }
                 "response.refusal.done" -> done(event,"refusal") { text(event,it,true) }
                 "response.output_item.done" -> {
                     val item=event.getJSONObject("item")
-                    checkProtocol(item.optString("type") != "function_call_output")
+                    checkProtocol(item.optString("type") != "function_call_output", ModelStreamIssue.TOOL_CONFIRMATION)
                     if (item.optString("type") == "web_search_call") {
                         try { ResponsesSearchProtocol.validateItem(item) } catch (_: IllegalArgumentException) {
                             throw ModelRequestException(ModelFailure.PROTOCOL)
@@ -401,12 +428,12 @@ internal object ResponsesStream {
                     if(item.getString("type")=="function_call") {
                         val value = call(item)
                         val previous = calls.putIfAbsent(value.id.value, value)
-                        checkProtocol(previous == null || sameCall(previous, value))
+                        checkProtocol(previous == null || sameCall(previous, value), ModelStreamIssue.TOOL_CONFIRMATION)
                     }
                 }
                 "response.completed" -> {
                     val response=event.getJSONObject("response")
-                    checkProtocol(response.getString("status")=="completed")
+                    checkProtocol(response.getString("status")=="completed", ModelStreamIssue.RESPONSE_STATUS)
                     val out=response.getJSONArray("output")
                     try {
                         val messageIds = mutableSetOf<String>()
@@ -414,9 +441,9 @@ internal object ResponsesStream {
                             val item = out.getJSONObject(i)
                             if (item.optString("type") == "message") {
                                 val id = item.optString("id")
-                                checkProtocol(id.isNotBlank() && messageIds.add(id))
+                                checkProtocol(id.isNotBlank() && messageIds.add(id), ModelStreamIssue.ITEM_IDENTITY)
                             }
-                            checkProtocol(out.getJSONObject(i).optString("type") != "function_call_output")
+                            checkProtocol(out.getJSONObject(i).optString("type") != "function_call_output", ModelStreamIssue.TOOL_CONFIRMATION)
                             ResponsesSearchProtocol.validateItem(out.getJSONObject(i))
                         }
                     } catch (_: IllegalArgumentException) { throw ModelRequestException(ModelFailure.PROTOCOL) }
@@ -425,17 +452,17 @@ internal object ResponsesStream {
                         val item=out.getJSONObject(i)
                         if(item.getString("type")=="function_call") {
                             val value = call(item)
-                            checkProtocol(confirmed.put(value.id.value, value) == null)
+                            checkProtocol(confirmed.put(value.id.value, value) == null, ModelStreamIssue.TOOL_CONFIRMATION)
                         }
                     }
-                    checkProtocol(calls.all { (id, value) -> confirmed[id]?.let { sameCall(value, it) } == true })
+                    checkProtocol(calls.all { (id, value) -> confirmed[id]?.let { sameCall(value, it) } == true }, ModelStreamIssue.TOOL_CONFIRMATION)
                     calls.clear(); calls.putAll(confirmed)
                     usage=ProviderUsage.responses(response)
                     val finalReasoning = (0 until out.length()).map { it to out.getJSONObject(it) }
                         .filter { it.second.optString("type") == "reasoning" }
                     checkProtocol(finalReasoning.map { it.second.getString("id") }.let { ids ->
                         ids.all { it.isNotBlank() } && ids.distinct().size == ids.size
-                    })
+                    }, ModelStreamIssue.ITEM_IDENTITY)
                     // Indexed identities take precedence. For old gateways without indices,
                     // only a unique exact match among unmatched items in this response is usable.
                     finalReasoning.filter { (i, item) -> i in reasoningIds || item.optString("id") in reasoningAliases }
@@ -484,13 +511,13 @@ internal object ResponsesStream {
                         finalText[i]?.let { (id, full) ->
                             pendingText.remove(id)
                             val displayed = ResponsesSearchProtocol.displayText(item, full)
-                            checkProtocol(displayed.length<=2_000_000)
+                            checkProtocol(displayed.length<=2_000_000, ModelStreamIssue.CONTENT_LIMIT)
                             sink(ModelEvent.TextFinal(displayIds[i] ?: id, displayed))
                         }
                     }
                     pendingText.forEach { (id, values) ->
                         val full = values.values.joinToString("")
-                        checkProtocol(full.length <= 2_000_000)
+                        checkProtocol(full.length <= 2_000_000, ModelStreamIssue.CONTENT_LIMIT)
                         sink(ModelEvent.TextFinal(id, full))
                     }
                     pendingText.clear()
@@ -550,6 +577,10 @@ internal object ResponsesStream {
         flushPending()
         } catch (failure: Exception) {
             if (failure !== deliveryFailure) {
+                if (failure is org.json.JSONException)
+                    trace?.let { if (it.streamIssue == null) it.streamIssue = ModelStreamIssue.JSON_SHAPE }
+                else if (failure is ModelRequestException && failure.failure == ModelFailure.PROTOCOL)
+                    trace?.let { if (it.streamIssue == null) it.streamIssue = ModelStreamIssue.VALIDATION }
                 if (cancelled() || failure is InterruptedException || failure is java.util.concurrent.CancellationException) discardPending()
                 else flushPending()
             }

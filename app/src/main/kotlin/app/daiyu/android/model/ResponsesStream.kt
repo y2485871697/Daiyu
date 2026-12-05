@@ -217,7 +217,13 @@ internal object ResponsesStream {
             a is Number && b is Number -> a.toString().toBigDecimal().compareTo(b.toString().toBigDecimal()) == 0
             else -> a == b
         }
-        fun sameCall(a: ToolInvocation, b: ToolInvocation): Boolean = a.id == b.id && a.name == b.name && sameJson(MessagesRequest.jsonObject(a.arguments), MessagesRequest.jsonObject(b.arguments))
+        fun confirmCall(expected: ToolInvocation, actual: ToolInvocation?) {
+            checkProtocol(actual != null && expected.id == actual.id, ModelStreamIssue.TOOL_UNCONFIRMED)
+            val confirmed = checkNotNull(actual)
+            checkProtocol(expected.name == confirmed.name, ModelStreamIssue.TOOL_NAME_MISMATCH)
+            checkProtocol(sameJson(MessagesRequest.jsonObject(expected.arguments), MessagesRequest.jsonObject(confirmed.arguments)),
+                ModelStreamIssue.TOOL_ARGUMENT_MISMATCH)
+        }
         fun outputIndex(event: JSONObject): Int? =
             if (!event.has("output_index") || event.isNull("output_index")) null else index(event, "output_index")
         fun fullText(item: JSONObject): String {
@@ -412,7 +418,7 @@ internal object ResponsesStream {
                 "response.refusal.done" -> done(event,"refusal") { text(event,it,true) }
                 "response.output_item.done" -> {
                     val item=event.getJSONObject("item")
-                    checkProtocol(item.optString("type") != "function_call_output", ModelStreamIssue.TOOL_CONFIRMATION)
+                    checkProtocol(item.optString("type") != "function_call_output", ModelStreamIssue.TOOL_OUTPUT_ECHO)
                     if (item.optString("type") == "web_search_call") {
                         try { ResponsesSearchProtocol.validateItem(item) } catch (_: IllegalArgumentException) {
                             throw ModelRequestException(ModelFailure.PROTOCOL)
@@ -428,7 +434,7 @@ internal object ResponsesStream {
                     if(item.getString("type")=="function_call") {
                         val value = call(item)
                         val previous = calls.putIfAbsent(value.id.value, value)
-                        checkProtocol(previous == null || sameCall(previous, value), ModelStreamIssue.TOOL_CONFIRMATION)
+                        if (previous != null) confirmCall(previous, value)
                     }
                 }
                 "response.completed" -> {
@@ -443,7 +449,7 @@ internal object ResponsesStream {
                                 val id = item.optString("id")
                                 checkProtocol(id.isNotBlank() && messageIds.add(id), ModelStreamIssue.ITEM_IDENTITY)
                             }
-                            checkProtocol(out.getJSONObject(i).optString("type") != "function_call_output", ModelStreamIssue.TOOL_CONFIRMATION)
+                            checkProtocol(out.getJSONObject(i).optString("type") != "function_call_output", ModelStreamIssue.TOOL_OUTPUT_ECHO)
                             ResponsesSearchProtocol.validateItem(out.getJSONObject(i))
                         }
                     } catch (_: IllegalArgumentException) { throw ModelRequestException(ModelFailure.PROTOCOL) }
@@ -452,10 +458,10 @@ internal object ResponsesStream {
                         val item=out.getJSONObject(i)
                         if(item.getString("type")=="function_call") {
                             val value = call(item)
-                            checkProtocol(confirmed.put(value.id.value, value) == null, ModelStreamIssue.TOOL_CONFIRMATION)
+                            checkProtocol(confirmed.put(value.id.value, value) == null, ModelStreamIssue.TOOL_DUPLICATE_ID)
                         }
                     }
-                    checkProtocol(calls.all { (id, value) -> confirmed[id]?.let { sameCall(value, it) } == true }, ModelStreamIssue.TOOL_CONFIRMATION)
+                    calls.forEach { (id, value) -> confirmCall(value, confirmed[id]) }
                     calls.clear(); calls.putAll(confirmed)
                     usage=ProviderUsage.responses(response)
                     val finalReasoning = (0 until out.length()).map { it to out.getJSONObject(it) }

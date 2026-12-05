@@ -13,7 +13,9 @@ class ResponsesProtocolDiagnosticsContract(unittest.TestCase):
         self.assertIn('trace?.streamStage = when (type)', source)
         self.assertIn('ModelStreamStage.UNKNOWN_EVENT', source)
         self.assertIn('trace?.streamIssue = issue', source)
-        self.assertIn('ModelStreamIssue.TOOL_CONFIRMATION', source)
+        for issue in ('TOOL_OUTPUT_ECHO', 'TOOL_DUPLICATE_ID', 'TOOL_UNCONFIRMED',
+                      'TOOL_NAME_MISMATCH', 'TOOL_ARGUMENT_MISMATCH'):
+            self.assertIn('ModelStreamIssue.' + issue, source)
         self.assertIn('if (failure !== deliveryFailure)', source)
         self.assertNotIn('RuntimeDiagnostics.', source)
         self.assertNotIn('Log.', source)
@@ -46,6 +48,16 @@ class ResponsesProtocolDiagnosticsContract(unittest.TestCase):
             self.assertIn('positionInWindow()', source)
             self.assertIn(f'event == "{event}"', (APP / 'diagnostics/ChatGeometryTrace.kt').read_text())
 
+
+    def test_tool_confirmation_stays_strict_and_distinguishes_missing_conflicting_and_echoed_items(self):
+        source = (APP / 'model/ResponsesStream.kt').read_text()
+        self.assertIn('calls.forEach { (id, value) -> confirmCall(value, confirmed[id]) }', source)
+        self.assertIn('confirmed.put(value.id.value, value) == null', source)
+        self.assertIn('sameJson(MessagesRequest.jsonObject(expected.arguments), MessagesRequest.jsonObject(confirmed.arguments))', source)
+        test = (ROOT / 'app/src/test/kotlin/app/daiyu/android/model/ResponsesProtocolCompatibilityTest.kt').read_text()
+        self.assertIn('terminalToolConflictsReportTheExactConditionWithoutPublishingAnyTools', test)
+        self.assertIn('repeatedDoneIsIdempotentAndFinalArgumentsCompareAsJson', test)
+        self.assertIn('diagnosed.diagnostic.toString().contains(secret)', test)
 
 if __name__ == '__main__':
     unittest.main()

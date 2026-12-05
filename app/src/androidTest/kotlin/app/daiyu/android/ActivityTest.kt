@@ -30,13 +30,13 @@ class ActivityTest : WiredActivityTestCase() {
         val session = fixture.session("结束", holdSeconds = 120)
         val frames = java.util.ArrayDeque<String>()
         data class TailScrollFrame(val following: Boolean, val touchEpoch: Long, val bounded: Boolean,
-            val viewportOffset: Double, val innerScroll: Double)
+            val viewportOffset: Double, val innerScroll: Double, val maxOffset: Double)
         val tailFrame = java.util.concurrent.atomic.AtomicReference<TailScrollFrame>()
         val observation = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
             if (row.optString("event") == "chat_list_draw") {
                 tailFrame.set(TailScrollFrame(row.getBoolean("follow_bottom"), row.getLong("touch_epoch"),
                     row.getBoolean("tail_bounded"), row.getDouble("tail_viewport_offset_px"),
-                    row.getDouble("tail_inner_scroll_px")))
+                    row.getDouble("tail_inner_scroll_px"), row.getDouble("tail_max_offset_px")))
             }
             if (row.optString("event") in setOf("chat_list_draw", "tail", "follow", "restore", "list_anchor_correction")) {
                 if (frames.size == 64) frames.removeFirst()
@@ -69,6 +69,11 @@ class ActivityTest : WiredActivityTestCase() {
                 }
             }
             fun awaitTailGrowth(previousHeight: Int) = ui.waitUntil(5_000) {
+                if (!ui.mainClock.autoAdvance) {
+                    ui.mainClock.advanceTimeByFrame()
+                    ui.waitForIdle()
+                    awaitNativeWindowDraw(activity.window.decorView)
+                }
                 val row = ui.onAllNodesWithTag(tailTag, useUnmergedTree = true)
                     .fetchSemanticsNodes(atLeastOneRootRequired = false).singleOrNull()
                 row != null && row.size.height > previousHeight
@@ -164,25 +169,38 @@ class ActivityTest : WiredActivityTestCase() {
             val originalHeight = tailRow.fetchSemanticsNode().size.height
             val preTapRange = messageRange()
             assertEquals("tap begins at the scroll end", preTapRange.maxValue(), preTapRange.value(), 0.01f)
-            val beforeTap = checkNotNull(tailFrame.get())
-            node("chat-messages").performTouchInput { click(center) }
-            ui.waitUntil(5_000) {
-                tailFrame.get()?.let { it.touchEpoch > beforeTap.touchEpoch && !it.following } == true
-            }
-            val tapped = checkNotNull(tailFrame.get())
-            append("post-tap streaming revision published", "点击后正文\n".repeat(60))
-            awaitTailGrowth(originalHeight)
-            ui.waitUntil(5_000) {
-                tailFrame.get()?.let { !it.following && it.touchEpoch == tapped.touchEpoch &&
-                    if (tapped.bounded) it.bounded && it.viewportOffset > tapped.viewportOffset + 1.0 &&
-                        kotlin.math.abs(it.innerScroll - tapped.innerScroll) <= 1.0
-                    else !atScrollEnd() } == true
-            }
-            val afterTap = checkNotNull(tailFrame.get())
-            assertTrue("a down without a drag also stops follow", !afterTap.following && afterTap.touchEpoch == tapped.touchEpoch)
-            if (tapped.bounded) assertEquals("new text preserves the bounded body reading position",
-                tapped.innerScroll, afterTap.innerScroll, 1.0)
-            else assertFalse("new text must not pull the unbounded list to the end", atScrollEnd())
+            val tapAutoAdvance = ui.mainClock.autoAdvance
+            ui.mainClock.autoAdvance = false
+            try {
+                ui.waitForIdle()
+                awaitNativeWindowDraw(activity.window.decorView)
+                val beforeTap = checkNotNull(tailFrame.get())
+                node("chat-messages").performTouchInput { click(center) }
+                ui.waitUntil(5_000) {
+                    ui.mainClock.advanceTimeByFrame()
+                    ui.waitForIdle()
+                    awaitNativeWindowDraw(activity.window.decorView)
+                    tailFrame.get()?.let { it.touchEpoch > beforeTap.touchEpoch && !it.following } == true
+                }
+                val tapped = checkNotNull(tailFrame.get())
+                append("post-tap streaming revision published", "点击后正文\n".repeat(60))
+                awaitTailGrowth(originalHeight)
+                ui.waitUntil(5_000) {
+                    ui.mainClock.advanceTimeByFrame()
+                    ui.waitForIdle()
+                    awaitNativeWindowDraw(activity.window.decorView)
+                    tailFrame.get()?.let { !it.following && it.touchEpoch == tapped.touchEpoch &&
+                        if (tapped.bounded) it.bounded && it.maxOffset > tapped.maxOffset + 1.0 &&
+                            kotlin.math.abs(it.viewportOffset - tapped.viewportOffset) <= 1.0 &&
+                            kotlin.math.abs(it.innerScroll - tapped.innerScroll) <= 1.0
+                        else !atScrollEnd() } == true
+                }
+                val afterTap = checkNotNull(tailFrame.get())
+                assertTrue("a down without a drag also stops follow", !afterTap.following && afterTap.touchEpoch == tapped.touchEpoch)
+                if (tapped.bounded) assertEquals("new text preserves the bounded body reading position",
+                    tapped.innerScroll, afterTap.innerScroll, 1.0)
+                else assertFalse("new text must not pull the unbounded list to the end", atScrollEnd())
+            } finally { ui.mainClock.autoAdvance = tapAutoAdvance }
             session.release.countDown()
             awaitControl("stream finished") { fixture.controller.active == null }
             mainThread { activity.select(null) }

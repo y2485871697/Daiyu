@@ -135,8 +135,9 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
                 times.size >= beforeResume + 2
             }
             assertEquals("Resuming reveal must not open another request", 1, fixture.opens.get())
+            ui.mainClock.autoAdvance = originalAutoAdvance
             ui.waitUntil(20_000) {
-                ui.mainClock.advanceTimeByFrame()
+                if (!ui.mainClock.autoAdvance) ui.mainClock.advanceTimeByFrame()
                 ui.onAllNodesWithTag("chat-send").fetchSemanticsNodes().size == 1
             }
             val settled = times.size

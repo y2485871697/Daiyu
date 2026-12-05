@@ -32,6 +32,22 @@ class MarkdownRevealTest {
         assertEquals(.576, short.position, .00001)
     }
 
+    @Test fun integralInkFramesDoNotAdmitAFloatingPointGhostGlyph() {
+        val text = "字".repeat(1000)
+        val bounds = MarkdownTextBoundaries(text)
+        val ink = MarkdownInk(0)
+        repeat(50) {
+            ink.paintPosition(0, text.length, false)
+            ink.advance(text, bounds, text.length, .016)
+        }
+        assertEquals(192.0, ink.position, 0.0)
+        assertEquals(192, ink.layoutEnd(text.length, false))
+        ink.paintPosition(0, text.length, false)
+        ink.advance(text, bounds, text.length, .001)
+        assertEquals(192.24, ink.position, .000000001)
+        assertEquals(193, ink.layoutEnd(text.length, false))
+    }
+
     @Test fun blockedInkWaitsForItsOwnPaintAndStillAcceptsAShorterLimit() {
         val ink = MarkdownInk(0)
         val text = "ab"

@@ -598,12 +598,15 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                       'row.getDouble("tail_inner_scroll_px")', 'afterDrag.touchEpoch > beforeDrag.touchEpoch',
                       'afterDrag.innerScroll < beforeDrag.innerScroll - 1.0',
                       'else assertFalse("the unbounded list must leave its scroll end", atScrollEnd())',
-                      'it.viewportOffset > tapped.viewportOffset + 1.0',
+                      'it.maxOffset > tapped.maxOffset + 1.0',
+                      'kotlin.math.abs(it.viewportOffset - tapped.viewportOffset) <= 1.0',
+                      'row.getDouble("tail_max_offset_px")',
                       'kotlin.math.abs(it.innerScroll - tapped.innerScroll) <= 1.0',
                       'tapped.innerScroll, afterTap.innerScroll, 1.0',
                       'else assertFalse("new text must not pull the unbounded list to the end", atScrollEnd())'):
             self.assertIn(token, case)
-        self.assertEqual(4, case.count('ui.waitUntil(5_000) {\n                '))
+        self.assertEqual(5, case.count('ui.waitUntil(5_000)'))
+        self.assertIn('finally { ui.mainClock.autoAdvance = tapAutoAdvance }', case)
         self.assertNotIn('touchedRange.value() < touchedRange.maxValue()', case)
 
     def test_stream_history_anchor_waits_for_native_geometry_and_excludes_empty_rows(self):

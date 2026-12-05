@@ -1411,7 +1411,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
 
     fun testTerminalPacedTextKeepsItsActualPaintedEndNearComposer() {
         val seed = "已显示的正文用于测量当前可见末行。".repeat(24)
-        val full = seed + "最后一段还在逐字输出，不能预留空白或暂停绘制。".repeat(20)
+        val full = seed + "最后一段还在逐字输出，不能预留空白或暂停绘制。".repeat(40)
         verifyTerminalPacedText(seed, full)
     }
 
@@ -1453,7 +1453,9 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
 
             需要我展开讲某一个，或者换成英文/其他语言的资料吗？
         """.trimIndent()
-        verifyTerminalPacedText("", full, withTools = true, resumeAtFrame = resumeAtFrame, slowReceipts = slowReceipts)
+        // A single 240-grapheme/s ink clock must still be unfinished at the resume boundary.
+        verifyTerminalPacedText("", "$full\n\n$full", withTools = true,
+            resumeAtFrame = resumeAtFrame, slowReceipts = slowReceipts)
     }
 
     private fun verifyTerminalPacedText(seed: String, full: String, withTools: Boolean = false,
@@ -1587,19 +1589,29 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 val frontier = (checkNotNull(position) - preceding).coerceIn(0.0, result.layoutInput.text.length.toDouble())
                 val region = androidx.compose.ui.geometry.Rect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
                 val clock = ui.mainClock.currentTime
-                val reference = try {
+                val referenceImage = try {
                     ui.runOnUiThread {
                         inkFrame = InkFrame(listOf(InkGlyph(result, node.positionInRoot - bounds.topLeft, frontier = frontier)),
                             listOf(region), 0f, image.height.toFloat())
                         inkReference = true
                     }
-                    captureScreenNode(host, advanceAnimationClock = false).toPixelMap()
+                    captureScreenNode(host, advanceAnimationClock = false)
                 } finally { ui.runOnUiThread { inkReference = false; inkFrame = null } }
+                val reference = referenceImage.toPixelMap()
                 assertEquals("The independent ink reference must not advance typing", clock, ui.mainClock.currentTime)
                 val differences = latestLineRasterDifferences(image, reference, left, top, right, bottom)
-                if (differences != 0) saveDiagnostic(bitmap, "ink-${ui.mainClock.currentTime}",
-                    "differences=$differences frontier=$frontier roi=$left,$top,$right,$bottom " +
-                        frameDiagnostic(-1, Float.NaN, layouts))
+                if (differences != 0) {
+                    val mismatches = mutableListOf<String>()
+                    for (y in top until bottom) for (x in left until right) {
+                        val contrast = inkDelta(reference[x, y], Color.White)
+                        if (inkDelta(image[x, y], reference[x, y]) > maxOf(2f / 255f, contrast * .15f) && mismatches.size < 32)
+                            mismatches += "$x,$y actual=${image[x, y]} reference=${reference[x, y]}"
+                    }
+                    val detail = "differences=$differences frontier=$frontier roi=$left,$top,$right,$bottom " +
+                        frameDiagnostic(-1, Float.NaN, layouts) + "\n" + mismatches.joinToString("\n")
+                    saveDiagnostic(bitmap, "ink-${ui.mainClock.currentTime}", detail)
+                    saveDiagnostic(referenceImage, "ink-reference-${ui.mainClock.currentTime}", detail)
+                }
                 assertEquals("The latest revealed line must match its independently rasterized fractional ink: ${geometry()}",
                     0, differences)
             }

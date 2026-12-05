@@ -99,15 +99,55 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
         self.assertLess(case.index('val originalAutoAdvance = ui.mainClock.autoAdvance'), case.index('try {'))
         self.assertLess(case.index('ui.mainClock.autoAdvance = false'), case.index('instrumentation.targetContext.startActivity'))
         for deadline, condition in ((5_000, 'original.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED'),
-                                    (10_000, 'times.size >= beforeResume + 2'),
-                                    (20_000, 'ui.onAllNodesWithTag("chat-send").fetchSemanticsNodes().size == 1')):
+                                    (10_000, 'times.size >= beforeResume + 2')):
             self.assertIn(f'ui.waitUntil({deadline:,}) {{'.replace(',', '_') +
                           '\n                ui.mainClock.advanceTimeByFrame()\n                ' + condition, case)
+        drain = case.split('assertEquals("Resuming reveal must not open another request", 1, fixture.opens.get())', 1)[1]
+        self.assertLess(drain.index('ui.mainClock.autoAdvance = originalAutoAdvance'), drain.index('ui.waitUntil(20_000)'))
+        self.assertIn('ui.onAllNodesWithTag("chat-send").fetchSemanticsNodes().size == 1', drain)
         cleanup = case.rsplit('finally {', 1)[1]
         self.assertIn('ui.mainClock.autoAdvance = originalAutoAdvance', cleanup)
         self.assertIn('observation.close()', cleanup)
         self.assertIn('hapticObservation.close()', cleanup)
         self.assertNotIn('Thread.sleep', case)
+
+    def test_ink_integral_roundoff_does_not_admit_ghost_glyphs(self):
+        chat = ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
+        source = (chat / 'MarkdownInk.kt').read_text()
+        step = source.split('private fun step(', 1)[1].split('internal val LocalMarkdownInk', 1)[0]
+        for token in ('seconds.coerceIn(0.0, .05)', 'coerceIn(36.0, 240.0)',
+                      'kotlin.math.round(cursor)', 'Math.ulp(cursor) * 4'):
+            self.assertIn(token, step)
+        tests = (ROOT / 'app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/MarkdownRevealTest.kt').read_text()
+        case = tests.split('fun integralInkFramesDoNotAdmitAFloatingPointGhostGlyph()', 1)[1].split('    @Test', 1)[0]
+        for token in ('repeat(50)', 'assertEquals(192.0, ink.position, 0.0)',
+                      'assertEquals(192, ink.layoutEnd', 'assertEquals(192.24, ink.position',
+                      'assertEquals(193, ink.layoutEnd'):
+            self.assertIn(token, case)
+
+    def test_terminal_pixel_fixture_keeps_duration_resume_and_strict_oracle(self):
+        source = (ANDROID / 'ui/screens/chat/conversation/ChatStreamingOcclusionTest.kt').read_text()
+        plain = source.split('fun testTerminalPacedTextKeepsItsActualPaintedEndNearComposer()', 1)[1].split('    fun ', 1)[0]
+        self.assertIn('.repeat(40)', plain)
+        tool = source.split('private fun verifyTerminalPacedToolAnswer(', 1)[1].split('private fun verifyTerminalPacedText(', 1)[0]
+        self.assertIn('"$full\\n\\n$full"', tool)
+        tail = source.split('private fun verifyTerminalPacedText(', 1)[1]
+        for token in ('pendingFrames > 120 && growthFrames > 120', 'prefix != expectedFull',
+                      'typingPending()', 'mismatches.size < 32', 'saveDiagnostic(referenceImage,',
+                      '0, differences)', 'gapProblems.isEmpty()', 'assertEquals(0, fixture.opens.get())'):
+            self.assertIn(token, tail)
+
+    def test_active_drain_fences_both_samples_without_raising_the_speed_cap(self):
+        source = (ANDROID / 'ui/screens/chat/conversation/ReasoningWorkflowTest.kt').read_text()
+        drain = source.split('private fun awaitActiveDrain(', 1)[1].split('private fun assertDisclosure', 1)[0]
+        self.assertLess(drain.index('ui.waitForIdle()'), drain.index('var previous = shown()'))
+        frame = drain.split('val previousTime = ui.mainClock.currentTime', 1)[1]
+        self.assertLess(frame.index('ui.waitForIdle()'), frame.index('awaitNativeWindowDraw'))
+        for token in ('frameSeconds * 240.0', 'current.length - previous.length !in 0..maxGlyphs',
+                      'throw AssertionError', 'take(65_536)', 'currentFeedback - previousFeedback in 0..maxFeedback'):
+            self.assertIn(token, frame)
+        self.assertNotIn('Thread.sleep', drain)
+        self.assertNotIn('maxGlyphs * 2', drain)
 
     def test_editor_long_press_waits_for_visible_ime_before_original_back(self):
         case = (ANDROID / 'ConversationWorkspaceActivityTest.kt').read_text().split(

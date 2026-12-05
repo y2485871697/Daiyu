@@ -49,6 +49,8 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         checkFrame: (String) -> Boolean,
     ) {
         check(!ui.mainClock.autoAdvance)
+        ui.waitForIdle()
+        awaitNativeWindowDraw(activity.window.decorView)
         var previous = shown()
         var previousFeedback = feedback()
         var previousFeedbackTime = android.os.SystemClock.uptimeMillis()
@@ -59,6 +61,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         repeat(maxFrames) {
             val previousTime = ui.mainClock.currentTime
             ui.mainClock.advanceTimeByFrame()
+            ui.waitForIdle()
             awaitNativeWindowDraw(activity.window.decorView)
             val frameSeconds = ((ui.mainClock.currentTime - previousTime) / 1000.0).coerceAtMost(.05)
             val maxGlyphs = kotlin.math.ceil(frameSeconds * 240.0).toInt()
@@ -66,8 +69,12 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             val currentFeedback = feedback()
             assertTrue("Only received text may be revealed", expected.startsWith(current))
             assertTrue("Drain cannot retract its prefix", current.startsWith(previous))
-            assertTrue("Fixture must stay within 240 graphemes/s: ${previous.length}->${current.length}",
-                current.length - previous.length in 0..maxGlyphs)
+            if (current.length - previous.length !in 0..maxGlyphs) {
+                throw AssertionError("Fixture must stay within 240 graphemes/s: ${previous.length}->${current.length} " +
+                    "clock=$previousTime->${ui.mainClock.currentTime} seconds=$frameSeconds limit=$maxGlyphs " +
+                    "feedback=$previousFeedback->$currentFeedback\n" +
+                    ui.onAllNodes(isRoot(), useUnmergedTree = true).printToString(maxDepth = 24).take(65_536))
+            }
             val feedbackTime = android.os.SystemClock.uptimeMillis()
             val maxFeedback = ((feedbackTime - previousFeedbackTime) / ReplyCharacterTicks.PERIOD).toInt() + 1
             assertTrue("Visible feedback must respect the native tick period: $previousFeedback->$currentFeedback",

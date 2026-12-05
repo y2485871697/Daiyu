@@ -704,7 +704,8 @@ class StreamingOcclusionContract(unittest.TestCase):
         probe = method.split('fun pixels(', 1)[1].split('var previousPixels =', 1)[0]
         for token in ('paintSlots.sampleInk("paced-tail")', 'position = it.ink.position',
                       'checkNotNull(position) - preceding', 'frontier = frontier',
-                      'captureScreenNode(host, advanceAnimationClock = false).toPixelMap()',
+                      'val referenceImage = try {', 'referenceImage.toPixelMap()',
+                      'saveDiagnostic(referenceImage, "ink-reference-', 'mismatches.size < 32',
                       'inkReference = true', 'inkReference = false; inkFrame = null',
                       'latestLineRasterDifferences(image, reference, left, top, right, bottom)',
                       '0, differences)'):

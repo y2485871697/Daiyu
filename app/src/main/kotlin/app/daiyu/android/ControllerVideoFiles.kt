@@ -206,6 +206,11 @@ internal class ControllerVideoFiles(private val database: ConversationDatabase,
             provider, user, workspace, cancelled)
     }
 
+    fun preflightRevision(snapshot: ControllerVideoHistorySnapshot, provider: ProviderSnapshot,
+        user: Message, inputs: List<MessageVideoInput>, workspace: ConversationWorkspaceRun,
+        cancelled: () -> Boolean): ControllerVideoModelPlan =
+        freeze(snapshot.rows + user, snapshot.inputs + inputs, provider, user, workspace, cancelled)
+
     private fun freeze(rows: List<Message>, inputs: List<MessageVideoInput>, provider: ProviderSnapshot,
         candidate: Message?, workspace: ConversationWorkspaceRun, cancelled: () -> Boolean): ControllerVideoModelPlan {
         check(!cancelled()) { "video_file_cancelled" }

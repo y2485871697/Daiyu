@@ -202,23 +202,36 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
     }
 
     private fun effective(db: SQLiteDatabase, id: ConversationId, supplied: List<Message>? = null,
-        activeOnly: Boolean = supplied == null, estimate: Boolean = true): PreparedContext {
+        activeOnly: Boolean = supplied == null, estimate: Boolean = true,
+        suppliedVideos: List<app.daiyu.android.model.videos.MessageVideoInput>? = null): PreparedContext {
         val original = supplied ?: read(db, id)
+        fun videos(retained: List<Message>): Map<String, Long> {
+            if (suppliedVideos == null) return videoTokens(db, original, retained)
+            val owners = MessageHistory.expand(retained).filter { it.role == Message.USER_ROLE }.map { it.id.value }.toSet()
+            return DaiyuCompaction.videoTokens(suppliedVideos.filter { it.owner.messageId in owners })
+        }
+        fun sidecars(rows: List<Message>): Map<String, String> = if (suppliedVideos == null) videoSidecars(db, rows)
+            else rows.mapNotNull { row ->
+                val owners = MessageHistory.expand(listOf(row)).map { it.id.value }.toSet()
+                val inputs = suppliedVideos.filter { it.owner.messageId in owners }
+                if (inputs.isEmpty()) null else row.id.value to
+                    app.daiyu.android.storage.MessageVideoInputCodec.encode(row, inputs)
+            }.toMap()
         db.rawQuery("SELECT id,prefix_count,revision,summary,blob_hash FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%'" +
             (if (activeOnly) " AND active=1" else "") + " ORDER BY created DESC,id DESC", arrayOf(id.value)).use { c ->
             while (c.moveToNext()) {
                 val document = ArchiveCodec.decodeDocument(blobs.forConversation(id.value).read(c.getString(4)))
                 val fit = fitArchive(id, original, c.getInt(1), c.getString(2), document) ?: continue
-                if (videoSidecars(db, original.take(fit.physicalCount)) != document.videoSidecars) continue
+                if (sidecars(original.take(fit.physicalCount)) != document.videoSidecars) continue
                 val system = original.takeWhile { it.role == "system" }
                 if (fit.tail.any { it.role == "system" }) continue
                 val messages = system + summaryMessage(id, c.getString(0), c.getString(3)) + fit.tail
-                val videos = videoTokens(db, original, fit.tail)
+                val videos = videos(fit.tail)
                 return PreparedContext(messages, if (estimate) estimateTokens(messages) + videos.values.sum() else 0L,
                     c.getString(0), videos)
             }
         }
-        val videos = videoTokens(db, original)
+        val videos = videos(original)
         return PreparedContext(original, if (estimate) estimateTokens(original) + videos.values.sum() else 0L, null, videos)
     }
     fun compress(id: ConversationId, policy: CompressionPolicy, summarizer: ContextSummarizer,
@@ -649,9 +662,14 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         app.daiyu.android.storage.CloudContextUsageStore.invalidate(db, id)
     }
     internal fun prepareActionSend(id: ConversationId, retained: List<Message>, policy: CompressionPolicy,
-        pending: List<Message>): PreparedContext = transactions.run { db ->
+        pending: List<Message>, pendingVideos: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList()): PreparedContext = transactions.run { db ->
         validateActionArchives(db, id)
-        effective(db, id, retained).also { requireCapacity(policy, it.messages + pending, it.videoTokens) }
+        val owners = MessageHistory.expand(retained).filter { it.role == Message.USER_ROLE }.map { it.id.value }.toSet()
+        val inputs = read(db, id).flatMap { app.daiyu.android.storage.SQLiteMessageVideoStore.readVerified(db, it) }
+            .filter { it.owner.messageId in owners }
+        effective(db, id, retained, suppliedVideos = inputs).also {
+            requireCapacity(policy, it.messages + pending, it.videoTokens + DaiyuCompaction.videoTokens(pendingVideos))
+        }
     }
 
     internal fun validateActionArchives(db: SQLiteDatabase, id: ConversationId) = verifyArchives(db, id)

@@ -868,8 +868,27 @@ class MainActivity : ComponentActivity() {
     private val videoHost get() = controller.videoHost
     private val videoUi = object : ControllerVideoUi {
         override fun editor() = ControllerVideoEditor(selected?.id?.value, editorGeneration, draftRevision,
-            draft, activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible)
+            inlineMessageEditor?.text ?: draft,
+            activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible, inlineMessageEditor?.target)
 
+        override fun showResubmission(prompt: app.daiyu.android.model.videos.VideoApprovalGate.Prompt,
+            text: String, decision: (Boolean) -> Unit) {
+            videoDialog?.dismiss()
+            var answered = false
+            fun answer(approved: Boolean) { if (!answered) { answered = true; decision(approved) } }
+            videoDialog = android.app.AlertDialog.Builder(this@MainActivity)
+                .setTitle("重新上传原视频")
+                .setMessage(prompt.disclosure)
+                .setHapticPositiveButton("允许本次上传") { _, _ -> answer(true) }
+                .setHapticNegativeButton("取消") { _, _ -> answer(false) }
+                .setOnCancelListener { answer(false) }.create().also { dialog ->
+                    dialog.setOnDismissListener {
+                        answer(false)
+                        if (videoDialog === dialog) videoDialog = null
+                    }
+                    dialog.show()
+                }
+        }
     }
     private var toolLocationDialog: android.app.AlertDialog? = null
     private var toolLocationQuestion: RunScreenLocation.Question? = null
@@ -3947,7 +3966,7 @@ class MainActivity : ComponentActivity() {
                     ChatMenuAction.ATTACH_IMAGE -> pickEditImages()
                     ChatMenuAction.ATTACH_FILE -> pickChatReference(false)
                     ChatMenuAction.ATTACH_FOLDER -> pickChatReference(true)
-                    ChatMenuAction.ATTACH_VIDEO -> toast("原视频编辑重新发送仍需独立上传批准；请用新消息添加视频")
+                    ChatMenuAction.ATTACH_VIDEO -> toast("编辑时暂不支持新增视频；已有视频会保留，重新上传时单独确认")
                     else -> Unit
                 }
             } else when (action) {

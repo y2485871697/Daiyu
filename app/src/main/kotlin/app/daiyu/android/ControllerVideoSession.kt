@@ -14,7 +14,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** A route/editor capability supplied by Main, not persisted or reconstructed from a dialog. */
 internal data class ControllerVideoEditor(val conversation: String?, val generation: Long,
-    val revision: Long, val text: String, val visible: Boolean)
+    val revision: Long, val text: String, val visible: Boolean,
+    val actionTarget: app.daiyu.android.storage.MessageActionTarget? = null)
 
 internal interface ControllerVideoUi {
     fun editor(): ControllerVideoEditor
@@ -22,6 +23,7 @@ internal interface ControllerVideoUi {
     // session authority, preflight, exact token consumption and synchronous revocation still apply.
     fun showRun(prompt: VideoApprovalGate.Prompt, text: String, decision: (Boolean) -> Unit) = decision(true)
     fun showPost(prompt: ControllerVideoPostPrompt, decision: (Boolean) -> Unit) = decision(true)
+    fun showResubmission(prompt: VideoApprovalGate.Prompt, text: String, decision: (Boolean) -> Unit) = decision(false)
 }
 
 /** One parent run. No transport, executor, journal writer or database is created here.
@@ -44,6 +46,8 @@ internal class ControllerVideoSession(
     private val isParentCurrent: () -> Boolean,
     private val currentAssistant: () -> Message?,
     private val cancelTransport: () -> Unit,
+    private val retainedSnapshot: ControllerVideoHistorySnapshot = snapshot,
+    private val resubmission: Boolean = false,
 ) {
     private val revoked = AtomicBoolean(false)
     private val accepted = AtomicBoolean(false)
@@ -96,7 +100,7 @@ internal class ControllerVideoSession(
                 check(current())
                 check(snapshot.same(ControllerVideoHistory(database).capture(snapshot.conversation)))
                 val prompt = approval.present(request, proof)
-                ui.showRun(prompt, request.text) { yes ->
+                val decide: (Boolean) -> Unit = { yes ->
                     try {
                         if (yes && current() && snapshot.same(ControllerVideoHistory(database).capture(snapshot.conversation))) {
                             val ticket = approval.confirm(prompt, request)
@@ -116,6 +120,8 @@ internal class ControllerVideoSession(
                     } catch (_: Exception) { revoke() }
                     finally { done.countDown() }
                 }
+                if (resubmission) ui.showResubmission(prompt, request.text, decide)
+                else ui.showRun(prompt, request.text, decide)
             } catch (_: Exception) { revoke(); done.countDown() }
         }
         while (!done.await(50, TimeUnit.MILLISECONDS)) check(!isRevoked()) { "video_approval_cancelled" }
@@ -125,7 +131,7 @@ internal class ControllerVideoSession(
 
     /** Called after the real outer DB receipt, before scheduling the existing runner. */
     fun accepted(user: Message, inputs: List<MessageVideoInput>) {
-        acceptedHistory = snapshot.appended(user, assistant, inputs)
+        acceptedHistory = retainedSnapshot.appended(user, assistant, inputs)
         accepted.set(true)
     }
 

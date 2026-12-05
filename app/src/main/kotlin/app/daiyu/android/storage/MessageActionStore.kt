@@ -171,7 +171,10 @@ internal class MessageActionStore(private val database: ConversationDatabase,
             }.toSet()
         }
         val selectedBlocks = selected.blocks.filter { it !is MessageBlock.Image || retained == null || it in retained }
-        require(text.isNotBlank() || selectedBlocks.any { it is MessageBlock.Image } || addedImages.isNotEmpty()) { "消息内容不能为空" }
+        val videoInputs = history.flatMap { SQLiteMessageVideoStore.readVerified(db, it) }
+        val selectedVideos = videoInputs.filter { it.owner.conversationId == selected.conversationId.value &&
+            it.owner.messageId == selected.id.value }
+        require(text.isNotBlank() || selectedBlocks.any { it is MessageBlock.Image } || addedImages.isNotEmpty() || selectedVideos.isNotEmpty()) { "消息内容不能为空" }
         val blocks = if (replacementText == null) selectedBlocks else buildList {
             if (text.isNotBlank()) add(MessageBlock.Text("edited-user", text))
             addAll(selectedBlocks.filterNot { it is MessageBlock.Text })
@@ -179,13 +182,21 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         val prefix = MessageHistoryCut.prefix(history, userIndex)
         // Historical tool results stay data. No prior tool session, approval or attempt is resumed.
         ModelHistory.requireResolvedTools(prefix)
-        require(history.all { SQLiteMessageVideoStore.readVerified(db, it).isEmpty() }) {
-            "重新提交原视频需要新的上传批准"
-        }
         context.validateActionArchives(db, target.conversationId)
         val edited = selected.copy(blocks = blocks, protocolItems = emptyList(),
             historySegments = emptyList(), status = RunStatus.COMPLETED, error = null)
-        MessageRevision(target, history, prefix, if (addedImages.isEmpty()) edited else appendEditImages(edited, addedImages))
+        val user = if (addedImages.isEmpty()) edited else appendEditImages(edited, addedImages)
+        val retainedVideos = if (user.id == selected.id || selectedVideos.isEmpty()) selectedVideos else {
+            val assets = requireNotNull(videos) { "原视频存储不可用" }
+            val owner = app.daiyu.android.media.video.MessageVideoOwner(user.conversationId.value, user.id.value)
+            val references = selectedVideos.flatMap { it.references }
+            val rebound = references.map { it.copy(owner = owner) }
+            val contents = references.map { assets.read(it.owner, it) }
+            check(!cancelled())
+            assets.restore(owner, rebound, contents)
+            listOf(app.daiyu.android.model.videos.MessageVideoInput(owner, rebound))
+        }
+        MessageRevision(target, history, prefix, user, retainedVideos)
     }
 
     private fun appendEditImages(user: Message, added: List<app.daiyu.android.media.ImageAttachment>): Message {

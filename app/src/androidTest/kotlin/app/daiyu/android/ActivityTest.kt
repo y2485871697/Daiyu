@@ -6,6 +6,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import app.daiyu.android.domain.*
 import app.daiyu.android.ui.screens.chat.conversation.ChatMenuAction
+import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
+import app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.storage.ConversationDatabase
 import java.util.UUID
@@ -87,19 +89,20 @@ class ActivityTest : WiredActivityTestCase() {
             val followingRange = messageRange()
             assertEquals("stream reaches actual scroll end", followingRange.maxValue(), followingRange.value(), 0.01f)
             node("chat-messages").performTouchInput { swipeDown(startY = height * 0.7f, endY = height * 0.9f) }
-            lateinit var anchorKey: String
+            val stateField = MainActivity::class.java.getDeclaredField("chatState\$delegate").apply { isAccessible = true }
+            lateinit var anchorTurn: ChatTurnUi.User
             controlMain {
-                val historyUsers = shown().map { it.second }.filter {
-                    it.role == Message.USER_ROLE && it.id.value.startsWith("su-")
-                }
+                val state = (stateField.get(activity) as androidx.compose.runtime.MutableState<*>).value as ChatScreenState
+                assertEquals(conversation.id.value, state.conversationKey)
+                val historyUsers = state.turns.filterIsInstance<ChatTurnUi.User>().filter { it.id.startsWith("su-") }
                 assertTrue("loaded history must contain a middle user anchor", historyUsers.size > 4)
-                anchorKey = historyUsers[4].id.value
+                anchorTurn = historyUsers[4]
             }
-            messages.performScrollToKey(anchorKey)
+            messages.performScrollToKey(anchorTurn.listKey)
             ui.mainClock.advanceTimeByFrame()
             ui.waitForIdle()
             awaitNodeTouchReady(messages)
-            val tag = "chat-turn:$anchorKey"
+            val tag = "chat-turn:${anchorTurn.id}"
             awaitNodeTouchReady(node(tag))
             val anchor = node(tag).fetchSemanticsNode()
             val anchorViewport = messages.fetchSemanticsNode().boundsInRoot

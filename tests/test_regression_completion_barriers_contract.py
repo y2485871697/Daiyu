@@ -569,8 +569,8 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         text = (TESTS / 'ActivityTest.kt').read_text()
         body = text.split('fun testStreamingFollowStopsOnTouchAndEarlierHistory()', 1)[1].split('fun testVideoLifecycleBinding', 1)[0]
         tokens = ['dismissIme()', 'awaitImeFrame(messages, visible = false)',
-                  'append("initial streaming revision published"', 'messages.performScrollToKey(anchorKey)',
-                  'awaitNodeTouchReady(messages)', 'val tag = "chat-turn:$anchorKey"',
+                  'append("initial streaming revision published"', 'messages.performScrollToKey(anchorTurn.listKey)',
+                  'awaitNodeTouchReady(messages)', 'val tag = "chat-turn:${anchorTurn.id}"',
                   'awaitNodeTouchReady(node(tag))', 'val anchor = node(tag).fetchSemanticsNode()',
                   'val top = anchor.positionInRoot.y', 'append("post-swipe streaming revision published"',
                   'assertEquals("touch stops streaming follow", top, node(tag).fetchSemanticsNode().positionInRoot.y, 1f)']
@@ -579,7 +579,11 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
             position = body.index(token, cursor)
             cursor = position + len(token)
         self.assertIn('assertEquals("prepend preserves visible key offset", top, node(tag).fetchSemanticsNode().positionInRoot.y, 1f)', body)
-        for token in ('it.role == Message.USER_ROLE && it.id.value.startsWith("su-")',
+        self.assertNotIn('messages.performScrollToKey(anchorTurn.id)', body)
+        self.assertNotIn('messages.performScrollToKey(anchorKey)', body)
+        for token in ('state.turns.filterIsInstance<ChatTurnUi.User>()',
+                      'it.id.startsWith("su-")', 'anchorTurn = historyUsers[4]',
+                      'assertEquals(conversation.id.value, state.conversationKey)',
                       'anchor.positionInRoot.y >= anchorViewport.top',
                       'anchor.positionInRoot.y + anchor.size.height <= anchorViewport.bottom',
                       'activity.getExternalFilesDir(null)',

@@ -26,7 +26,8 @@ class MessageConfirmationContractTest(unittest.TestCase):
                 if action == "onRegenerate":
                     confirmation = caller.split("action = {", 1)[1].split("}, showCloseButton", 1)[0]
                     self.assertIn("REGEN_CONFIRM_ACCEPTED", confirmation)
-                    self.assertIn(f"messageCallbacks.{action}({argument})", confirmation)
+                    self.assertIn("confirmationRevision != controller.dataRevision", confirmation)
+                    self.assertIn("messageCallbacks.onConfirmRegenerate(id)", confirmation)
                 else:
                     self.assertIn(f"action = {{ messageCallbacks.{action}({argument}) }}", caller)
                 if action == "onDeleteTurn":

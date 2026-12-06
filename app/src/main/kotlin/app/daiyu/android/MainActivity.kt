@@ -3800,11 +3800,15 @@ class MainActivity : ComponentActivity() {
             val target = actionSnapshot?.renderedTargets?.get(id) ?: actionSnapshot?.targets?.get(id)
             val index = chatState.turns.indexOfFirst { it.matchesKey(id) }
             if (target != null && index >= 0 && chatState.turns.drop(index + 1).any { it is ChatTurnUi.User }) {
+                val confirmationRevision = controller.dataRevision
                 regenerationTrace(RuntimeDiagnostics.Code.REGEN_CONFIRM_SHOWN)
                 prompt = ConfirmPrompt("重新生成将删除此回复及后面的消息", "", "确定",
                     action = {
                         regenerationTrace(RuntimeDiagnostics.Code.REGEN_CONFIRM_ACCEPTED)
-                        messageCallbacks.onRegenerate(id)
+                        if (!messageActionOwnerCurrent() || confirmationRevision != controller.dataRevision) {
+                            regenerationTrace(RuntimeDiagnostics.Code.REGEN_STALE)
+                            if (messageActionOwnerCurrent()) toast("会话内容已改变，请重新选择要生成的回复")
+                        } else messageCallbacks.onConfirmRegenerate(id)
                     }, showCloseButton = false, secondaryCancel = true)
             } else messageCallbacks.onRegenerate(id)
         }, onSpeak = speak@{ id ->

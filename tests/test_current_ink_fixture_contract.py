@@ -29,6 +29,8 @@ class CurrentInkFixtureContract(unittest.TestCase):
         self.assertIn("0, differences)", device)
         scroll = (DEVICE / "ProductionBodyHapticsTest.kt").read_text().split(
             "fun testScrollingToEarlierMessagesKeepsThePaintedLiveBodyTicking()", 1)[1].split("    fun ", 1)[0]
+        self.assertLess(scroll.index('ui.waitUntil(5_000) { detached.get() }'), scroll.index('val before = times.size'))
+        self.assertLess(scroll.index('val before = times.size'), scroll.index('"接着输出新的正文。"'))
         self.assertIn("ui.waitUntil(10_000) { times.size >= before + 3 }", scroll)
         self.assertIn("geometryObservation.close()", scroll)
         self.assertIn("hapticObservation.close()", scroll)

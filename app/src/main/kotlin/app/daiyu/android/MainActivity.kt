@@ -3751,7 +3751,8 @@ class MainActivity : ComponentActivity() {
             if (activityUsable() && !voiceForeground && retainedPage == "chat" && !sidebarVisible &&
                 selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
                 tail?.listKey == key && !tail.stopRequested && tail.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED))
-                hapticsHost?.backgroundAdvance(renderedConversation, reasoning)
+                hapticsHost?.backgroundAdvance(renderedConversation, reasoning) ?: HapticTrace.mark(HC.BINDING_GONE)
+            else HapticTrace.mark(HC.BACKGROUND_HOST_REJECTED)
         },
         onInteractiveModeChange = { enabled -> if (currentChat()) controller.interactiveMode.setEnabled(enabled) },
         onMore = { if (currentChat()) refreshAutomaticCompression() },

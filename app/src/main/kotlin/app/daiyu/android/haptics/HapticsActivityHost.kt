@@ -90,8 +90,8 @@ internal class HapticsActivityHost(
 
     fun backgroundAdvance(conversationId: String?, reasoning: Boolean) {
         checkMain()
-        if (!closed) chat?.binding?.takeIf { it.conversationId == conversationId }
-            ?.feedback?.pacedAdvance(reasoning)
+        val feedback = if (closed) null else chat?.binding?.takeIf { it.conversationId == conversationId }?.feedback
+        if (feedback == null) HapticTrace.mark(HC.BINDING_GONE) else feedback.pacedAdvance(reasoning)
     }
 
     fun toolCardDrawn(conversationId: String?, runId: String, messageId: String, callId: String): Boolean {

@@ -520,6 +520,25 @@ class HapticEngineTest {
         assertEquals(3, f.port.requests.size)
     }
 
+    @Test fun pacedBackgroundReportsWhyAnAdvanceCannotReachTheMotor() {
+        val f = Fixture()
+        val skips = mutableListOf<HapticEngine.TickSkip>()
+        fun advance() = f.engine.pacedAdvance(f.owner, false) { skips.add(it) }
+        assertNull(advance())
+        f.engine.pacedOutput(f.owner, true)
+        assertNull(advance())
+        f.engine.setForeground(false)
+        f.engine.updateSettings(f.engine.settings.copy(background = false))
+        assertNull(advance())
+        f.engine.updateSettings(f.engine.settings.copy(background = true))
+        assertEquals(HapticDelivery.PLAYED, advance())
+        assertNull(advance())
+        f.engine.detach(f.owner)
+        assertNull(advance())
+        assertEquals(listOf(HapticEngine.TickSkip.NOT_PACED, HapticEngine.TickSkip.FOREGROUND,
+            HapticEngine.TickSkip.NOT_ALLOWED, HapticEngine.TickSkip.THROTTLED, HapticEngine.TickSkip.NO_OWNER), skips)
+    }
+
     @Test fun pacedBackgroundStillHonorsEverySettingOwnerAndDetach() {
         val f = Fixture()
         f.engine.pacedOutput(f.owner, true)

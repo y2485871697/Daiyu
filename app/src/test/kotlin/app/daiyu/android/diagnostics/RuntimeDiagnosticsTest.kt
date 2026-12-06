@@ -356,7 +356,8 @@ class RuntimeDiagnosticsTest {
             val transport = ModelTransportDiagnostic(ModelTransportPhase.DECODING, ModelTransportCause.PROTOCOL,
                 ModelRequestKind.POST, 12, 10, 3, 0, true, true,
                 streamStage = ModelStreamStage.RESPONSE_COMPLETED, streamIssue = ModelStreamIssue.TOOL_UNCONFIRMED,
-                announcedToolCalls = 2, confirmedToolCalls = 1, matchedToolCalls = 0)
+                announcedToolCalls = 2, confirmedToolCalls = 1, matchedToolCalls = 0,
+                terminalOutputCount = 1, announcedSlotMin = 0, announcedSlotMax = 2)
             RuntimeDiagnostics.begin(RuntimeDiagnostics.Stage.MODEL_REQUEST)
                 .end(ModelRequestException(ModelFailure.PROTOCOL, ModelRequestDiagnostic(transport = transport)))
             RuntimeDiagnostics.awaitWrites()
@@ -366,6 +367,9 @@ class RuntimeDiagnosticsTest {
             assertEquals(2, row.getInt("announced_tool_calls"))
             assertEquals(1, row.getInt("confirmed_tool_calls"))
             assertEquals(0, row.getInt("matched_tool_calls"))
+            assertEquals(1, row.getInt("terminal_output_count"))
+            assertEquals(0, row.getInt("announced_slot_min"))
+            assertEquals(2, row.getInt("announced_slot_max"))
             for (key in listOf("call_id", "name", "arguments", "output", "body", "message")) assertFalse(row.has(key))
             repeat(8) {
                 repeat(48) { RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.UI_DISPATCH, RuntimeDiagnostics.Code.END) }

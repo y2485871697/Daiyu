@@ -33,6 +33,8 @@ internal object RuntimeDiagnostics {
         BODY_NO_SOURCE, BODY_WAIT_WORK, BODY_WAIT_REASON, BODY_WAIT_PARSE, BODY_NO_CURSOR, BODY_NO_PAINT,
         BODY_SOURCE_CHANGED, BODY_TAKEOVER, BODY_CAUGHT_UP, DETACHED_REASON, DETACHED_BODY,
         REPLY_CONTROL_PROJECTION, BACKGROUND_CURSOR, BACKGROUND_MOTOR_SUBMITTED,
+        BACKGROUND_NOT_PACED, BACKGROUND_FOREGROUND, BACKGROUND_READ_REJECTED, BACKGROUND_WAIT, BACKGROUND_NO_PENDING,
+        BACKGROUND_HOST_REJECTED, BACKGROUND_RINGER_MODE, BACKGROUND_FILTER,
         INK_DRAW, INK_NO_LISTENER, DOCUMENT_DRAW, DETACHED_ADVANCE, TICK_OFFER,
         TICK_EXPIRED, TICK_FIRE, TICK_DISPOSED, INK_CALLBACK_BLOCKED, ROW_FORWARD, ROW_HIDDEN, TERMINAL_GATE,
         HOST_REJECT, HOST_FORWARD, BINDING_GONE, SESSION_CLOSED, NO_OWNER,
@@ -567,6 +569,9 @@ internal object RuntimeDiagnostics {
                     if (transport.streamIssue == app.daiyu.android.domain.ModelStreamIssue.TOOL_UNCONFIRMED) {
                         value.put("terminal_item_kinds", JSONObject(transport.terminalItemKinds.mapKeys { it.key.name }))
                         value.put("unconfirmed_slot_kinds", JSONObject(transport.unconfirmedSlotKinds.mapKeys { it.key.name }))
+                        transport.terminalOutputCount?.let { value.put("terminal_output_count", it) }
+                        transport.announcedSlotMin?.let { value.put("announced_slot_min", it) }
+                        transport.announcedSlotMax?.let { value.put("announced_slot_max", it) }
                     }
                 }
             }

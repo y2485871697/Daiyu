@@ -32,15 +32,18 @@ class ReconnectBoundaryPlacementTest : WiredActivityTestCase() {
         var row by mutableStateOf(message(prefix).copy(status = RunStatus.RUNNING))
         val entry = event(prefix.length.toLong())
         var copied: String? = null
+        var stopping by mutableStateOf(false)
         lateinit var control: ReplyPresentationControl
         val advances = AtomicInteger()
         mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
             val timeline = withStoppedRuns(listOf(row), listOf(entry))
             val lines = timeline.filterIsInstance<ChatTimelineEntry.Reconnect>()
-            val turns = ChatTurnMapper.map(listOf(row), reconnects = lines)
-            val turn = turns.single() as ChatTurnUi.Assistant
+            val turns = ChatTurnMapper.map(listOf(row), reconnects = lines).map {
+                (it as ChatTurnUi.Assistant).copy(stopRequested = stopping)
+            }
+            val turn = turns.single()
             control = remember { ReplyPresentationControl(turn.listKey, true) }
-            SideEffect { if (row.status == RunStatus.STOPPED) control.stopAtVisible() }
+            SideEffect { if (turn.reasoningStopped) control.stopAtVisible() }
             ChatMessageList(turns, ChatScreenActions(onCopy = { copied = it },
                 onVisibleTextAdvance = { advances.incrementAndGet() }), timeline = timeline,
                 replyPlayback = ReplyPlayback(control, false))
@@ -64,6 +67,16 @@ class ReconnectBoundaryPlacementTest : WiredActivityTestCase() {
         try {
             mainThread {
                 control.stopAtVisible()
+                stopping = true
+            }
+            repeat(24) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
+            ui.onNodeWithText(prefix).assertIsDisplayed()
+            ui.onNodeWithTag("message-regenerate:${anchor.listKey}").assertDoesNotExist()
+            ui.onNodeWithContentDescription("复制回答").assertDoesNotExist()
+            ui.onAllNodesWithText("已停止").assertCountEquals(0)
+            assertPrefixPainted()
+            mainThread {
+                stopping = false
                 row = row.copy(blocks = listOf(MessageBlock.Text("body", source)), status = RunStatus.STOPPED)
             }
             repeat(24) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }

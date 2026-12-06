@@ -37,11 +37,12 @@ internal class MarkdownReveal(
     val inkEnabled: Boolean = false,
     val diagnosticOwner: Long = 0L,
     private val requestedSources: Map<String, MarkdownTypingSource> = emptyMap(),
+    private val inkBaseline: Map<String, Int>? = null,
     val onDocumentAdvance: () -> Unit = {},
 ) {
     fun displayText(id: String) = target?.parts?.firstOrNull { it.source.id == id }?.displayed.orEmpty()
     fun inkFor(id: String, stopped: Boolean): MarkdownInk {
-        val start = target?.let { it.limit(id, it.start) } ?: 0
+        val start = if (inkBaseline != null) inkBaseline[id] ?: 0 else target?.let { it.limit(id, it.start) } ?: 0
         val part = target?.parts?.firstOrNull { it.source.id == id }
         val previous = publication.inks[id]
         val ink = if (previous != null && part != null) {
@@ -381,11 +382,24 @@ internal fun rememberMarkdownReveal(
     }
     val exact = exactProjection && baselineLength != null && target != null &&
         target.parts == parts && target.parts.map { it.source } == sources
+    // The layout frontier may already admit the entire received snapshot; only the initial baseline is silent.
+    val inkBaseline = remember(streamSnapshot, baselineProjection, baseline, parts) {
+        if (!streamSnapshot) null else {
+            val parsed = baselineProjection
+            val byId = parts.orEmpty().associateBy { it.source.id }
+            baseline.mapIndexedNotNull { index, source ->
+                val part = byId[source.id] ?: return@mapIndexedNotNull null
+                if (parsed == null || parsed.sources.getOrNull(index) != source.text ||
+                    !markdownTypingAppends(listOf(source), listOf(part.source))) return@mapIndexedNotNull null
+                source.id to parsed.displayTextAt(index).length.coerceAtMost(part.length)
+            }.toMap()
+        }
+    }
     val currentTarget = rememberUpdatedState(target)
     val budgets = remember(identity, resetEpoch, frame, publication) { MarkdownRevealBudgets(currentTarget, frame, publication) }
     val requestedSources = remember(sources) { sources.associateBy { it.id } }
-    return remember(target, frame, exact, budgets, streamSnapshot, sources) {
-        MarkdownReveal(target, frame, exact, budgets, budgets.publication, streamSnapshot, diagnosticOwner, requestedSources) { currentAdvance() }
+    return remember(target, frame, exact, budgets, streamSnapshot, sources, inkBaseline) {
+        MarkdownReveal(target, frame, exact, budgets, budgets.publication, streamSnapshot, diagnosticOwner, requestedSources, inkBaseline) { currentAdvance() }
     }
 }
 

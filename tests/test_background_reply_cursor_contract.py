@@ -36,7 +36,9 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         for token in ['if (host.pacedOutput == enabled) return',
                       'it.owner === owner && it.background && it.toolId == null',
                       'if (host.pacedOutput || !allowed(host, reasoning) || backgroundVisible(host.conversation)) return',
-                      'if (!host.pacedOutput || foreground || !allowed(host, reasoning)) return null']:
+                      'if (!host.pacedOutput) { skipped?.invoke(TickSkip.NOT_PACED); return null }',
+                      'if (foreground) { skipped?.invoke(TickSkip.FOREGROUND); return null }',
+                      'if (!allowed(host, reasoning)) { skipped?.invoke(TickSkip.NOT_ALLOWED); return null }']:
             self.assertIn(token, engine)
         binding = (APP / 'haptics/HapticsHostBinding.kt').read_text()
         for token in ['feedback.pacedOutput(value)', 'current?.session?.pacedOutput(value)', 'it.session.pacedOutput(pacedOutput)']:

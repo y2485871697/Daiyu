@@ -332,6 +332,27 @@ class MarkdownRevealHapticsTest {
         assertEquals("Unrecognized live source must not snap to its end", 0.0, replacement.ink.position, 0.0)
     }
 
+    @Test fun aNewInkSourceDoesNotInheritTheAlreadyAdmittedLayoutFrontier() {
+        val source = MarkdownTypingSource("body", "新正文".repeat(100))
+        val target = MarkdownTypingTarget(listOf(MarkdownTypingPart(source, source.text.length)),
+            source.text.length, streaming = true, terminal = false)
+        val frame = androidx.compose.runtime.mutableStateOf(MarkdownTypingFrame(target, target.total))
+        val lane = ReplyTypingLane(emptyList())
+        val publication = MarkdownPaintPublication(lane.inks)
+        val live = MarkdownReveal(target, frame, exact = true, publication = publication,
+            inkEnabled = true, inkBaseline = emptyMap())
+        val ink = live.inkFor(source.id, false)
+        assertEquals(0.0, ink.position, 0.0)
+        assertEquals(source.text.length, live.limit(source.id))
+        ink.paintPosition(0, source.text.length, false)
+        ink.advance(source.text, MarkdownTextBoundaries(source.text), target.total, .016)
+        assertEquals(3.84, ink.position, .000000001)
+        assertSame(ink, live.inkFor(source.id, false))
+        val history = MarkdownReveal(target, frame, exact = true, inkEnabled = true,
+            inkBaseline = mapOf(source.id to target.total))
+        assertEquals(target.total.toDouble(), history.inkFor(source.id, false).position, 0.0)
+    }
+
     @Test fun foregroundStaleParseDoesNotReplaceNewerBackgroundInk() {
         val prefix = MarkdownTypingSource("body", "前台旧解析")
         val full = prefix.copy(text = prefix.text + "后台已接收的新文字".repeat(8))

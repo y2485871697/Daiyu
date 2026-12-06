@@ -177,6 +177,9 @@ class ResponsesProtocolCompatibilityTest {
             assertEquals(expected, listOf(transport.announcedToolCalls, transport.confirmedToolCalls, transport.matchedToolCalls))
             val kind = if (items.isEmpty()) ModelTerminalItemKind.MISSING else ModelTerminalItemKind.DIFFERENT_FUNCTION_CALL
             assertEquals(mapOf(kind to 1), transport.unconfirmedSlotKinds)
+            assertEquals(items.size, transport.terminalOutputCount)
+            assertEquals(0, transport.announcedSlotMin)
+            assertEquals(0, transport.announcedSlotMax)
             assertTrue(events.none { it is ModelEvent.ToolReady || it is ModelEvent.ProtocolOutput || it is ModelEvent.Usage })
             assertFalse(transport.toString().contains("PRIVATE_OTHER_ID"))
             assertFalse(diagnosed.detailedMessage.contains("PRIVATE_OTHER_ID"))

@@ -268,7 +268,7 @@ class MarkdownTypingContract(unittest.TestCase):
         )
         self.assertIn(
             "    val actionsVisible = showActions && when {\n"
-            "        actionRunning && !stoppedFooter -> false\n"
+            "        actionRunning || actionTurn.stopRequested -> false\n"
             "        stoppedFooter -> actionResponseVisible\n"
             "        else -> actionResponseVisible && generationComplete && revealSettled\n",
             assistant)
@@ -277,8 +277,8 @@ class MarkdownTypingContract(unittest.TestCase):
             "            MessageActionBar(actionTurn.actionKey, actions, timestamp = actionTurn.timestamp,\n",
             assistant)
         reconnect = (BASE / "ReconnectedAssistantTurn.kt").read_text()
-        self.assertIn("val actionsReady = turn.status == RunStatus.STOPPED", reconnect)
-        self.assertIn("turn.status != RunStatus.RUNNING && parts.parts.all", reconnect)
+        self.assertIn("val actionsReady = turn.status != RunStatus.RUNNING && !turn.stopRequested", reconnect)
+        self.assertIn("parts.parts.all", reconnect)
         self.assertIn("parts.parts.all { ready[it.turn.listKey] == it && settled[it.turn.listKey] == it }", reconnect)
         self.assertIn("showActions = index == parts.parts.lastIndex && actionsReady, actionTurn = turn", reconnect)
 

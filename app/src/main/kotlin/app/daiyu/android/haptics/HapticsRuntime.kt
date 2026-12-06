@@ -137,6 +137,8 @@ class HapticsRuntime internal constructor(
                 HapticEngine.TickSkip.NOT_VISIBLE -> HC.NOT_VISIBLE
                 HapticEngine.TickSkip.NOT_ALLOWED -> HC.NOT_ALLOWED
                 HapticEngine.TickSkip.THROTTLED -> HC.THROTTLED
+                HapticEngine.TickSkip.NOT_PACED -> HC.BACKGROUND_NOT_PACED
+                HapticEngine.TickSkip.FOREGROUND -> HC.BACKGROUND_FOREGROUND
             }) } ?: return
             HapticTrace.mark(when (result) {
                 HapticDelivery.PLAYED -> HC.VISIBLE_HAPTIC_SUBMITTED
@@ -148,7 +150,15 @@ class HapticsRuntime internal constructor(
         }
         fun pacedOutput(enabled: Boolean) = dispatch { if (!disposed) engine.pacedOutput(owner, enabled) }
         fun pacedAdvance(reasoning: Boolean) = dispatch {
-            if (!disposed) engine.pacedAdvance(owner, reasoning)
+            if (disposed) HapticTrace.mark(HC.SESSION_CLOSED)
+            else engine.pacedAdvance(owner, reasoning) { reason -> HapticTrace.mark(when (reason) {
+                HapticEngine.TickSkip.NO_OWNER -> HC.NO_OWNER
+                HapticEngine.TickSkip.NOT_VISIBLE -> HC.NOT_VISIBLE
+                HapticEngine.TickSkip.NOT_ALLOWED -> HC.NOT_ALLOWED
+                HapticEngine.TickSkip.THROTTLED -> HC.THROTTLED
+                HapticEngine.TickSkip.NOT_PACED -> HC.BACKGROUND_NOT_PACED
+                HapticEngine.TickSkip.FOREGROUND -> HC.BACKGROUND_FOREGROUND
+            }) }
         }
         fun backgroundOutput(graphemes: Int, reasoning: Boolean = false) = dispatch {
             if (!disposed) engine.backgroundOutput(owner, graphemes, reasoning)

@@ -223,6 +223,9 @@ data class ModelTransportDiagnostic(
     val matchedToolCalls: Int? = null,
     val terminalItemKinds: Map<ModelTerminalItemKind, Int> = emptyMap(),
     val unconfirmedSlotKinds: Map<ModelTerminalItemKind, Int> = emptyMap(),
+    val terminalOutputCount: Int? = null,
+    val announcedSlotMin: Int? = null,
+    val announcedSlotMax: Int? = null,
 ) {
     init {
         require(requestElapsedMs >= 0 && sseFrames >= 0)

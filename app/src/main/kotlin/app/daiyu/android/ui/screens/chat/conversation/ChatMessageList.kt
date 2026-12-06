@@ -663,8 +663,9 @@ internal fun ChatMessageList(
     val sentReplyKey = (turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { tail ->
         val request = userMessageEntrance?.request
         val user = turns.getOrNull(turns.lastIndex - 1) as? ChatTurnUi.User
-        tail.status == RunStatus.RUNNING && request != null && user != null &&
+        val accepted = submissionPreview?.settledAssistantId == tail.id || request != null && user != null &&
             (user.matchesKey(request.messageId) || user.matchesKey(request.key))
+        accepted && (tail.status == RunStatus.RUNNING || replyPlayback?.control?.pending(tail) == true)
     }?.listKey
     val workflowAdmissions = remember(revealResetEpoch) { WorkflowVisualAdmissions(assistantTurns.keys, sentReplyKey) }
     assistantTurns.values.forEach { turn ->
@@ -2040,16 +2041,24 @@ internal fun AssistantTurn(
         mutableStateOf(actionSlotSources)
     }
     val followIntent = LocalChatBottomFollowIntent.current
-    val stoppedFooter = actionTurn.status == RunStatus.STOPPED || LocalReplyPlayback.current?.control?.stopped == true
+    val stoppedFooter = actionTurn.status == RunStatus.STOPPED ||
+        actionTurn.status == RunStatus.COMPLETED && LocalReplyPlayback.current?.control?.stopped == true
     val actionRunning = actionTurn.status == RunStatus.RUNNING
     val hasTextActions = remember(actionTurn) { actionTurn.hasMessageActionText() }
     val responseVisible = remember(turn) { turn.hasVisibleResponse() }
     val actionResponseVisible = if (actionTurn === turn) responseVisible
         else remember(actionTurn) { actionTurn.hasVisibleResponse() }
     val actionsVisible = showActions && when {
-        actionRunning && !stoppedFooter -> false
+        actionRunning || actionTurn.stopRequested -> false
         stoppedFooter -> actionResponseVisible
         else -> actionResponseVisible && generationComplete && revealSettled
+    }
+    SideEffect {
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+            app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_action_state",
+                "owner" to reveal.diagnosticOwner, "status" to actionTurn.status.name,
+                "stop_requested" to actionTurn.stopRequested, "stopped_footer" to stoppedFooter,
+                "show_actions" to showActions, "actions_visible" to actionsVisible)
     }
     if (previousActionSlotSources != actionSlotSources) {
         val appended = assistantActionSlotAppended(previousActionSlotSources, actionSlotSources)

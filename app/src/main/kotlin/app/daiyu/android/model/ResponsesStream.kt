@@ -482,6 +482,10 @@ internal object ResponsesStream {
                     trace?.confirmedToolCalls = confirmed.size
                     trace?.matchedToolCalls = calls.keys.count { it in confirmed }
                     if (trace != null && calls.keys.any { it !in confirmed }) {
+                        trace.terminalOutputCount = out.length()
+                        val missingSlots = calls.keys.filter { it !in confirmed }.mapNotNull(callSlots::get)
+                        trace.announcedSlotMin = missingSlots.minOrNull()
+                        trace.announcedSlotMax = missingSlots.maxOrNull()
                         trace.terminalItemKinds = (0 until out.length()).asSequence()
                             .groupingBy { terminalKind(out.optJSONObject(it)) }.eachCount()
                         trace.unconfirmedSlotKinds = calls.keys.asSequence().filter { it !in confirmed }

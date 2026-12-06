@@ -102,6 +102,14 @@ class AndroidHapticPort(view: View) : HapticPort {
             is HapticMotorEffect.OneShot -> VibrationEffect.createOneShot(plan.durationMillis,
                 plan.amplitude ?: VibrationEffect.DEFAULT_AMPLITUDE)
         }
+        if (request.background && app.daiyu.android.diagnostics.RuntimeDiagnostics.enabled) {
+            try {
+                val audio = context.getSystemService(android.media.AudioManager::class.java)
+                val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+                HapticTrace.mark(HC.BACKGROUND_RINGER_MODE, audio?.ringerMode ?: -1)
+                HapticTrace.mark(HC.BACKGROUND_FILTER, notifications?.currentInterruptionFilter ?: -1)
+            } catch (_: Exception) { /* Diagnostic reads never gate the motor. */ }
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             vibrator.vibrate(effect, VibrationAttributes.Builder()
                 .setUsage(if (request.background) VibrationAttributes.USAGE_NOTIFICATION else VibrationAttributes.USAGE_TOUCH).build())

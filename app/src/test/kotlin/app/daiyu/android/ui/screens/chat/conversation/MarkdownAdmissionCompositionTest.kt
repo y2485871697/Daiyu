@@ -973,6 +973,43 @@ class MarkdownAdmissionCompositionTest {
     }
 
 
+    @Test fun delayedFirstInkDoesNotBorrowThePreviousLayoutAdmission() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        val first = "字".repeat(300)
+        val next = first + "新字".repeat(20)
+        val source = mutableStateOf(MarkdownTypingSource("answer", first))
+        val projection = mutableStateOf(projectMarkdown(listOf(first)))
+        var reveal: MarkdownReveal? = null
+        var time = 1_000_000_000L
+        suspend fun frame() {
+            Snapshot.sendApplyNotifications()
+            repeat(12) { yield() }
+            time += 16_000_000L
+            if (clock.hasAwaiters) clock.sendFrame(time)
+            repeat(12) { yield() }
+        }
+        try {
+            composition.setContent {
+                CompositionLocalProvider(LocalMarkdownReceiptClock provides { time }) {
+                    reveal = rememberMarkdownReveal(listOf(source.value), projection.value,
+                        streaming = true, terminal = false, initialBaseline = emptyList(), streamSnapshot = true)
+                }
+            }
+            repeat(12) { frame() }
+            assertEquals(first.length, reveal!!.limit("answer"))
+            val parsed = projectMarkdown(listOf(next))
+            source.value = source.value.copy(text = next)
+            projection.value = parsed
+            repeat(12) { frame() }
+            val ink = reveal!!.inkFor("answer", false)
+            assertEquals(0.0, ink.position, 0.0)
+            assertEquals(next.length, reveal!!.limit("answer"))
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
+
     @Test fun blockedInkFramesNeverBecomeCatchupTimeAfterPaint() = runBlocking {
         val clock = BroadcastFrameClock()
         val recomposer = Recomposer(coroutineContext + clock)

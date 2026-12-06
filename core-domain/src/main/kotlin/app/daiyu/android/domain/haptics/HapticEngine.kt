@@ -128,7 +128,7 @@ class HapticEngine(private val clock: HapticClock) {
         return touch(owner, HapticKind.LONG_PRESS)
     }
 
-    enum class TickSkip { NO_OWNER, NOT_VISIBLE, NOT_ALLOWED, THROTTLED }
+    enum class TickSkip { NO_OWNER, NOT_VISIBLE, NOT_ALLOWED, THROTTLED, NOT_PACED, FOREGROUND }
     fun visibleAdvance(owner: Owner, skipped: ((TickSkip) -> Unit)? = null): HapticDelivery? {
         val host = hosts[owner] ?: run { skipped?.invoke(TickSkip.NO_OWNER); return null }
         if (!visible(host)) { skipped?.invoke(TickSkip.NOT_VISIBLE); return null }
@@ -172,10 +172,12 @@ class HapticEngine(private val clock: HapticClock) {
     }
 
     /** Uses the retained reveal cursor instead of queuing network arrivals. */
-    fun pacedAdvance(owner: Owner, reasoning: Boolean): HapticDelivery? {
-        val host = hosts[owner] ?: return null
-        if (!host.pacedOutput || foreground || !allowed(host, reasoning)) return null
-        return cursorTick(host)
+    fun pacedAdvance(owner: Owner, reasoning: Boolean, skipped: ((TickSkip) -> Unit)? = null): HapticDelivery? {
+        val host = hosts[owner] ?: run { skipped?.invoke(TickSkip.NO_OWNER); return null }
+        if (!host.pacedOutput) { skipped?.invoke(TickSkip.NOT_PACED); return null }
+        if (foreground) { skipped?.invoke(TickSkip.FOREGROUND); return null }
+        if (!allowed(host, reasoning)) { skipped?.invoke(TickSkip.NOT_ALLOWED); return null }
+        return cursorTick(host, skipped)
     }
 
     private fun cursorTick(host: Host, skipped: ((TickSkip) -> Unit)? = null): HapticDelivery? {

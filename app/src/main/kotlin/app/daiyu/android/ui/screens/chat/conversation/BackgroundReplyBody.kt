@@ -41,13 +41,14 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
             snapshotFlow { if (currentBackground() && !currentPlayback.paused && !playback.control.finished &&
                 !playback.control.stopped) currentRead(key)?.let { it to currentLivePart(it) } else null }.collectLatest { input ->
                 if (input == null) {
+                    if (currentBackground()) HapticTrace.mark(HC.BACKGROUND_READ_REJECTED)
                     ticks.close()
                     ticks = ticker()
                     before = 0L
                     return@collectLatest
                 }
                 val (turn, part) = input
-                if (!playback.control.pending(turn)) return@collectLatest
+                if (!playback.control.pending(turn)) { HapticTrace.mark(HC.BACKGROUND_NO_PENDING); return@collectLatest }
                 val displayKey = part?.turn?.listKey ?: key
                 val content = (part?.workflow ?: turn.workflowContent()).withResolvedTerminalCards()
                 val reasoning = content.steps.filterIsInstance<MessageContentUi.Reasoning>()
@@ -65,6 +66,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         add(BackgroundInkSource(MarkdownTypingSource(it.itemId, it.text, it.markdownWindow), DetachedLane.BODY))
                     }
                 }
+                if (sources.isEmpty()) HapticTrace.mark(HC.BACKGROUND_WAIT)
                 val projected = projectMarkdown(sources.map { it.source.text },
                     if (turn.status == RunStatus.RUNNING && parser === defaultMarkdownParser) streamingMarkdownParser else parser,
                     windows = sources.map { it.source.window })

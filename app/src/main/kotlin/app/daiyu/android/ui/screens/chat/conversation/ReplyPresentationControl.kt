@@ -36,21 +36,20 @@ internal class ReplyPresentationControl(
     fun matches(turn: ChatTurnUi.Assistant) = turn.listKey == rowKey
     fun observeLive() { observedLive = true }
     fun pending(turn: ChatTurnUi.Assistant) = matches(turn) && observedLive && !finished &&
-        (settledTurn != turn || turn.status != RunStatus.COMPLETED && pendingLanes.isNotEmpty() || hasUnspentInk())
+        (settledTurn != turn || pendingLanes.isNotEmpty() || hasUnspentInk())
     private fun hasUnspentInk() = lanes.values.any { lane -> lane.inks.values.any { it.hasRemaining } }
     fun setSettled(turn: ChatTurnUi.Assistant, settled: Boolean) {
         if (!matches(turn)) return
         if (settled) {
             settledTurn = turn
-            // Disposed layout tokens are not output; retained, unspent ink is.
-            if (turn.status == RunStatus.COMPLETED && !hasUnspentInk()) terminalFeedbackArmed = false
+            if (turn.status == RunStatus.COMPLETED && !pending(turn)) terminalFeedbackArmed = false
         }
         // Removing a lazy row revokes its viewport readiness, not an already displayed terminal reply.
         else if (turn.status == RunStatus.RUNNING && settledTurn == turn) settledTurn = null
     }
     fun settleBackgroundBody(turn: ChatTurnUi.Assistant, lane: ReplyTypingLane) {
         if (!matches(turn) || turn.status != RunStatus.COMPLETED || lane.inks.values.any { it.hasRemaining }) return
-        reportPending(lane.motion, false)
+        clearLanePending(lane)
         setSettled(turn, true)
     }
 
@@ -58,7 +57,11 @@ internal class ReplyPresentationControl(
         lanes.getOrPut(LaneKey(slot, parser, epoch)) { ReplyTypingLane(baseline().toList()) }
     fun skipLane(slot: Any) {
         val skipped = lanes.keys.filter { it.slot == slot }
-        skipped.forEach { key -> lanes.remove(key)?.let { pendingLanes.remove(it.motion) } }
+        skipped.forEach { key -> lanes.remove(key)?.let(::clearLanePending) }
+    }
+    private fun clearLanePending(lane: ReplyTypingLane) {
+        pendingLanes.remove(lane.motion)
+        lane.inks.values.forEach { pendingLanes.remove(it) }
     }
     fun reportPending(token: Any, pending: Boolean) {
         if (pending && !finished) { observedLive = true; pendingLanes[token] = Unit }

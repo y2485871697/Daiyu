@@ -137,8 +137,14 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         assertEquals(original, fixture.database.messages(conversation.id))
         assertEquals(0, fixture.opens.get())
         assertFalse(fixture.controller.cancelRegeneration(stale))
-        ui.onNodeWithTag("chat-turn:preview-answer").assertExists()
-        assertStableGeometry()
+        awaitVisualIdle()
+        val reply = ui.onNodeWithTag("chat-turn:preview-answer").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val question = ui.onNodeWithTag("chat-turn:preview-user").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val composer = ui.onNodeWithTag("chat-composer-surface").fetchSemanticsNode().boundsInRoot
+        assertTrue("Restored reply must occupy the space below the question and above the composer: $question / $reply / $composer",
+            question.bottom <= reply.top && reply.top < composer.top)
+        ui.onNodeWithTag("revision-tail-space").assertDoesNotExist()
+        assertEquals("restoring the original reply must not move the composer", composerBounds, composer)
     }
 
 

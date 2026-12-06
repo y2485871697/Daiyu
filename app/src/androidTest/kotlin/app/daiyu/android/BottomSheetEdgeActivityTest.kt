@@ -108,12 +108,12 @@ class BottomSheetEdgeActivityTest : WiredActivityTestCase() {
         originalWindowBottom: Float? = null) {
         awaitUniqueTag(surfaceTag)
         awaitNodeWindowFocus(node(surfaceTag))
+        ui.mainClock.advanceTimeBy(1_000)
+        awaitVisualIdle()
         if (!ime) {
             val root = (node(surfaceTag).fetchSemanticsNode().root as ViewRootForTest).view.rootView
             dismissIme(root)
         }
-        ui.mainClock.advanceTimeBy(1_000)
-        awaitVisualIdle()
         val surface = node(surfaceTag).assertIsDisplayed().fetchSemanticsNode()
         val view = (surface.root as ViewRootForTest).view
         val viewportTag = if (surfaceTag == "daiyu-choice-sheet") "choice-sheet-viewport" else "preview-dialog-viewport"
@@ -139,7 +139,7 @@ class BottomSheetEdgeActivityTest : WiredActivityTestCase() {
             assertEquals("Viewport fills the dialog window", location[1] + decor.height.toFloat(), viewportBottom, 2f)
             val insets = checkNotNull(ViewCompat.getRootWindowInsets(view))
             assertHorizontalInsets(surfaceTag, surface, viewport, insets)
-            assertEquals(ime, insets.isVisible(WindowInsetsCompat.Type.ime()))
+            assertEquals("IME visibility in $surfaceTag", ime, insets.isVisible(WindowInsetsCompat.Type.ime()))
             if (ime) {
                 // ADJUST_NOTHING may retain the full frame. Subtract from the original
                 // window, never from a viewport that may already have been resized.

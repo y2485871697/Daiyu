@@ -355,6 +355,9 @@ class MarkdownRevealHapticsTest {
         val source = MarkdownTypingSource("final", done.finalText)
         val part = backgroundInkPart(lane, source, source.text, DetachedLane.BODY)
         control.reportPending(lane.motion, true)
+        control.reportPending(part.ink, true)
+        val narration = Any()
+        control.reportPending(narration, true)
         control.settleBackgroundBody(done, lane)
         assertTrue(control.pending(done))
         part.ink.detached = true
@@ -362,6 +365,8 @@ class MarkdownRevealHapticsTest {
         assertTrue(part.ink.position < part.text.length)
         repeat(200) { part.ink.advanceDetached(part.text, part.boundaries, .016) }
         control.settleBackgroundBody(done, lane)
+        assertTrue("Other presentation lanes remain independent", control.pending(done))
+        control.reportPending(narration, false)
         assertFalse(control.pending(done))
     }
 

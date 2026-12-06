@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit
 
 class ActivityTest : WiredActivityTestCase() {
     override val requiresWindowDraw get() = name == "testStreamingFollowStopsOnTouchAndEarlierHistory"
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     fun testStreamingFollowStopsOnTouchAndEarlierHistory() {
         val db = fixture.database
         val conversation = db.create("default")
@@ -174,8 +175,23 @@ class ActivityTest : WiredActivityTestCase() {
             try {
                 ui.waitForIdle()
                 awaitNativeWindowDraw(activity.window.decorView)
+                awaitNodeTouchReady(messages)
+                val list = messages.fetchSemanticsNode()
+                val composer = node("chat-composer-surface").fetchSemanticsNode()
+                val bounds = list.boundsInRoot
+                val readableBottom = minOf(bounds.bottom, composer.boundsInRoot.top)
+                assertTrue("tap must hit the reading viewport above the composer", readableBottom > bounds.top)
+                val point = androidx.compose.ui.geometry.Offset(bounds.center.x, (bounds.top + readableBottom) / 2f) +
+                    (list.positionOnScreen - list.positionInRoot)
                 val beforeTap = checkNotNull(tailFrame.get())
-                node("chat-messages").performTouchInput { click(center) }
+                check(beforeTap.following) { "the native tap must begin while following" }
+                val down = android.os.SystemClock.uptimeMillis()
+                for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                    val event = android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(),
+                        action, point.x, point.y, 0).apply { source = android.view.InputDevice.SOURCE_TOUCHSCREEN }
+                    try { assertTrue("native reading-viewport tap: $action", instrumentation.uiAutomation.injectInputEvent(event, true)) }
+                    finally { event.recycle() }
+                }
                 ui.waitUntil(5_000) {
                     ui.mainClock.advanceTimeByFrame()
                     ui.waitForIdle()

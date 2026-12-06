@@ -77,6 +77,11 @@ class RegenerationHandoffContract(unittest.TestCase):
         self.assertIn('testRegenerationBranchChromeDoesNotFlickerWhileItsMutationFenceIsHeld', device)
         self.assertIn('differentPixels(pause, frameWithoutClockAdvance("chat-control"))', device)
         self.assertIn('assertEquals(0, mutations)', device)
+        branch = device.split('fun testRegenerationBranchChromeDoesNotFlickerWhileItsMutationFenceIsHeld()', 1)[1].split('private fun ', 1)[0]
+        for token in ('awaitVisualIdle()', 'awaitNativeWindowDraw(activity.window.decorView)',
+                      'differentPixels(preparing, frameWithoutClockAdvance("regeneration-action-bar"))',
+                      'assertEquals(1, branches)', 'assertEquals(0, mutations)'):
+            self.assertIn(token, branch)
 
 if __name__ == '__main__':
     unittest.main()

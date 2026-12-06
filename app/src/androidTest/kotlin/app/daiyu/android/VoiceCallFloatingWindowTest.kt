@@ -1313,6 +1313,7 @@ class VoiceCallFloatingWindowTest {
         val panelGetter = root.javaClass.getDeclaredMethod("getPanelBounds").apply { isAccessible = true }
         val enteredFrames = java.util.concurrent.atomic.AtomicInteger()
         val inputCount = java.util.concurrent.atomic.AtomicInteger()
+        val repeatedTimes = java.util.concurrent.atomic.AtomicInteger()
         val startedAt = SystemClock.uptimeMillis()
         val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layouts++ }
         val driver = object : android.view.Choreographer.FrameCallback {
@@ -1321,6 +1322,15 @@ class VoiceCallFloatingWindowTest {
                     if (!driving) return
                     enteredFrames.incrementAndGet()
                     try {
+                        val last = inputFrames.lastOrNull()
+                        check(last == null || time >= last) { "drag frame time moved backward: $last -> $time" }
+                        // Choreographer may deliver an equal adjusted animation time after resync.
+                        // Do not add another six moves to a time bucket we already exercised.
+                        if (time == last) {
+                            repeatedTimes.incrementAndGet()
+                            android.view.Choreographer.getInstance().postFrameCallback(this)
+                            return
+                        }
                         val p = root.layoutParams as WindowManager.LayoutParams
                         viewports += p.width to p.height
                         val bounds = (panelGetter.invoke(root) as androidx.compose.ui.geometry.Rect).inflate(shadow.toFloat())
@@ -1349,7 +1359,7 @@ class VoiceCallFloatingWindowTest {
                 android.view.Choreographer.getInstance().postFrameCallback(driver)
             }
             val finished = completed.await(30, java.util.concurrent.TimeUnit.SECONDS)
-            android.util.Log.i("NativeCallDragContinuous", "finished=$finished entered=${enteredFrames.get()} inputs=${inputCount.get()} elapsedMs=${SystemClock.uptimeMillis() - startedAt}; structural watchdog, not a presentation FPS measurement")
+            android.util.Log.i("NativeCallDragContinuous", "finished=$finished entered=${enteredFrames.get()} inputs=${inputCount.get()} repeatedTimes=${repeatedTimes.get()} elapsedMs=${SystemClock.uptimeMillis() - startedAt}; structural watchdog, not a presentation FPS measurement")
             assertTrue("72-vsync structural input completes without per-move draw waits: callbacks=${enteredFrames.get()} inputs=${inputCount.get()}", finished)
             failure?.let { throw it }
             await("last continuous drag displacement consumed") {

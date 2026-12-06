@@ -38,9 +38,11 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
         val admittedOwner = ownerEpoch
         fun invoke(action: MessageAction, id: String, text: String? = null,
             images: List<app.daiyu.android.media.ImageAttachment> = emptyList(),
-            retainedImages: List<app.daiyu.android.domain.MessageImageReference>? = null) {
+            retainedImages: List<app.daiyu.android.domain.MessageImageReference>? = null,
+            confirmedRegeneration: Boolean = false) {
             val regeneration = action == MessageAction.REGENERATE
-            if (lease !== token || !isCurrent()) {
+            val ownsAction = if (confirmedRegeneration) ownerEpoch === admittedOwner else lease === token
+            if (!ownsAction || !isCurrent()) {
                 if (regeneration) regenerationTrace(Code.REGEN_STALE)
                 return
             }
@@ -78,6 +80,7 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
         }
         return Callbacks(
             onRegenerate = { invoke(MessageAction.REGENERATE, it) },
+            onConfirmRegenerate = { invoke(MessageAction.REGENERATE, it, confirmedRegeneration = true) },
             onBranch = { invoke(MessageAction.BRANCH, it) },
             onEditUser = { invoke(MessageAction.EDIT_USER, it) },
             onSaveEdit = { id, text -> invoke(MessageAction.SAVE_EDIT, id, text) },
@@ -86,7 +89,8 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
             onDeleteTurn = { invoke(MessageAction.DELETE_TURN, it) },
             onRetryStep = { invoke(MessageAction.RETRY_STEP, it) })
     }
-    data class Callbacks(val onRegenerate: (String) -> Unit, val onBranch: (String) -> Unit,
+    data class Callbacks(val onRegenerate: (String) -> Unit, val onConfirmRegenerate: (String) -> Unit,
+        val onBranch: (String) -> Unit,
         val onEditUser: (String) -> Unit, val onSaveEdit: (String, String) -> Unit, val onDeleteTurn: (String) -> Unit, val onRetryStep: (String) -> Unit,
         val onSaveEditImages: (String, String, List<app.daiyu.android.media.ImageAttachment>,
             List<app.daiyu.android.domain.MessageImageReference>?) -> Unit)

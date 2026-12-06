@@ -111,6 +111,35 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         try { await(done) } finally { main { f.controller.unobserve(listener) } }
     }
 
+    fun testRegenerationConfirmationSurvivesSameOwnerRebindButNotOwnerInvalidation() {
+        val f = fresh()
+        val conversation = seed(f, n = 2)
+        val before = history(f, conversation.id)
+        val snap = snapshot(f, conversation.id)
+        val target = snap.targets.entries.first { it.value.role == Message.ASSISTANT_ROLE }.key
+        val done = CountDownLatch(1)
+        val result = AtomicReference<MessageActionResult>()
+        main {
+            val host = ControllerMessageActionHost(f.controller)
+            val invalid = host.bind(snap, { true }) { fail("Invalidated confirmation delivered $it") }
+            host.invalidate()
+            invalid.onConfirmRegenerate(target)
+            assertFalse(f.controller.dataBusy)
+            val confirmed = host.bind(snap, { true }) { result.set(it); done.countDown() }
+            host.bind(snap, { true }) { fail("Unrelated binding delivered $it") }
+            confirmed.onRegenerate(target)
+            assertFalse(f.controller.dataBusy)
+            confirmed.onConfirmRegenerate(target)
+            assertTrue(f.controller.dataBusy)
+        }
+        await(done)
+        val accepted = result.get() as MessageActionResult.Regenerated
+        assertEquals(RegenerationSendOutcome.ACCEPTED, accepted.outcome)
+        awaitRunFinished(f)
+        assertEquals(1, f.opens.get())
+        assertFalse(before == history(f, conversation.id))
+    }
+
     fun testEditReturnsOriginalTextWithoutSavingOrSending() {
         val f = fresh(); val owner = seed(f)
         f.db.draft(owner.id, "unsent draft")

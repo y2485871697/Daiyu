@@ -230,10 +230,12 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
         val haptics = java.util.concurrent.ConcurrentHashMap<app.daiyu.android.diagnostics.RuntimeDiagnostics.Code,
             java.util.concurrent.atomic.AtomicInteger>()
         val states = java.util.ArrayDeque<String>()
+        val detached = java.util.concurrent.atomic.AtomicBoolean()
         val hapticObservation = app.daiyu.android.diagnostics.HapticTrace.observe { code, _ ->
             haptics.getOrPut(code) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
         }
         val geometryObservation = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") == "reply_detached_state") detached.set(row.optBoolean("detached"))
             if (row.optString("event") in setOf("reply_detached_state", "reply_reveal_source", "reply_body_state")) {
                 if (states.size == 32) states.removeFirst()
                 states.addLast(row.toString())
@@ -250,7 +252,9 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             node("chat-messages").performTouchInput { swipeDown() }
             node("chat-messages").scrollToDescendant(hasTestTag("chat-turn:older-user-6"))
             node("chat-turn:older-user-6").assertIsDisplayed()
+            ui.waitUntil(5_000) { detached.get() }
             val before = times.size
+            emit(ModelEvent.TextDelta("body", "接着输出新的正文。".repeat(48)))
             try { ui.waitUntil(10_000) { times.size >= before + 3 } }
             catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
                 throw AssertionError("Detached body ticks $before -> ${times.size}, " +

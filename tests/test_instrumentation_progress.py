@@ -102,6 +102,40 @@ class InstrumentationProgressTest(unittest.TestCase):
             self.assertTrue(list(directory.glob('*-final.json')))
             self.assertEqual(output.getvalue(), b'')
 
+    def test_stall_review_is_timed_from_last_completion_and_rearmed_only_by_progress(self):
+        clock = 0
+        repeated = frame(1, 2, "testTwo")
+        events = iter([(10, frame(1) + frame(0) + repeated), (1800, None),
+                       (1810, None), (2000, repeated), (3600, None),
+                       (4000, frame(0, 2, "testTwo") + frame(1, 3, "testThree")),
+                       (5400, None), (5800, None), (6000, b"")])
+
+        def get(timeout):
+            nonlocal clock
+            clock, data = next(events)
+            if data is None:
+                raise progress.queue.Empty
+            return data
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            output = io.BytesIO()
+            stderr = io.StringIO()
+            with patch.object(progress.queue, 'Queue') as queue, \
+                    patch.object(progress.time, 'monotonic', side_effect=lambda: clock), \
+                    patch.object(progress.threading, 'Thread', **{'return_value.is_alive.return_value': False}), \
+                    patch.dict(os.environ, {'GITHUB_ACTIONS': 'true'}), contextlib.redirect_stderr(stderr):
+                queue.return_value.get.side_effect = get
+                progress.observe(None, output, directory, 3)
+            reviews = [json.loads(path.read_text()) for path in sorted(directory.glob('*-stall-review.json'))]
+            self.assertEqual([(r['elapsed_seconds'], r['unique_completed']) for r in reviews],
+                             [(1810, 1), (5800, 2)])
+            self.assertEqual([r['current_frame']['test'] for r in reviews], ["testTwo", "testThree"])
+            self.assertTrue(all(r['progress_unconfirmed'] and not r['acceptance'] for r in reviews))
+            self.assertEqual(stderr.getvalue().count('::warning title=Instrumentation progress requires review::'), 2)
+            self.assertIn(repeated * 2, output.getvalue())
+            self.assertTrue(list(directory.glob('*-final.json')))
+
     def test_pipe_is_forwarded_byte_exact_and_eof_is_final(self):
         raw = frame(1) + frame(0) + b'\xffpartial'
         read_fd, write_fd = os.pipe()

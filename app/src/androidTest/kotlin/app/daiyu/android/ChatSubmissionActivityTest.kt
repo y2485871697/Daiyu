@@ -213,6 +213,8 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
     }
 
     fun testRegeneratingTallAnswerRestoresARetainedQuestionInsteadOfAnEmptyPlaceholderViewport() {
+        fun phase(name: String) { android.util.Log.i("DaiyuFormalPhase", "retained-tall-question:$name") }
+        phase("seed")
         val conversation = fixture.database.create("default")
         val user = Message(MessageId("tall-user"), conversation.id, RunId("tall-run"), Message.USER_ROLE,
             listOf(MessageBlock.Text("question", "保留的问题不能变成白屏")), RunStatus.COMPLETED)
@@ -222,25 +224,47 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         fixture.database.send(user, answer)
         fixture.database.save(answer.copy(status = RunStatus.COMPLETED))
         val original = fixture.database.messages(conversation.id)
+        phase("select")
         mainThread { activity.select(conversation) }
-        awaitControl("tall history ready") { field("messageActionSnapshot") != null && !fixture.controller.dataBusy }
-        ui.onNodeWithTag("chat-messages").performScrollToNode(hasTestTag("chat-turn:tall-answer"))
-        mainThread { retainedControls(activity).onRegenerate("tall-answer") }
-        assertTrue(preparing.await(5, TimeUnit.SECONDS))
-        ui.waitUntil(5_000) { ui.onNodeWithTag("chat-turn:tall-user").isDisplayed() }
-        ui.onNodeWithTag("chat-turn:tall-answer").assertDoesNotExist()
-        ui.onNodeWithTag("regeneration-send-cancel").assertIsEnabled()
-        awaitNativeWindowDraw(activity.window.decorView)
-        val list = ui.onNodeWithTag("chat-messages").fetchSemanticsNode().boundsInRoot
-        val question = ui.onNodeWithTag("chat-turn:tall-user").fetchSemanticsNode().boundsInRoot
-        assertTrue("A retained question must intersect the actual viewport", question.bottom > list.top && question.top < list.bottom)
+        awaitControl("tall history ready") {
+            field("messageActionSnapshot") != null && !fixture.controller.dataBusy &&
+                state().turns.map { it.id } == listOf(user.id.value, answer.id.value)
+        }
+        val automatic = ui.mainClock.autoAdvance
+        ui.mainClock.autoAdvance = false
+        try {
+            phase("position-old-answer")
+            ui.onNodeWithTag("chat-messages").performScrollToIndex(1)
+            ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithTag("chat-turn:tall-answer").assertIsDisplayed()
+            ui.onNodeWithTag("chat-turn:tall-user").assertIsNotDisplayed()
+            phase("regenerate")
+            controlMain { retainedControls(activity).onRegenerate("tall-answer") }
+            assertTrue("Tall regeneration reached model preparation", preparing.await(5, TimeUnit.SECONDS))
+            phase("preview-viewport")
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onNodeWithTag("chat-turn:tall-user").isDisplayed()
+            }
+            ui.onNodeWithTag("chat-turn:tall-answer").assertDoesNotExist()
+            ui.onNodeWithTag("regeneration-send-cancel").assertIsEnabled()
+            phase("native-draw")
+            ui.mainClock.advanceTimeByFrame()
+            ui.waitForIdle()
+            awaitNativeWindowDraw(activity.window.decorView)
+            val list = ui.onNodeWithTag("chat-messages").fetchSemanticsNode().boundsInRoot
+            val question = ui.onNodeWithTag("chat-turn:tall-user").fetchSemanticsNode().boundsInRoot
+            assertTrue("A retained question must intersect the actual viewport", question.bottom > list.top && question.top < list.bottom)
+        } finally { ui.mainClock.autoAdvance = automatic }
         assertEquals(original, fixture.database.messages(conversation.id))
         assertEquals(0, fixture.opens.get())
+        phase("reject")
         reject.set(true)
         release.countDown()
         awaitControl("rejected tall regeneration restored") { !fixture.controller.dataBusy && state().submissionPreview == null }
         assertEquals(original, fixture.database.messages(conversation.id))
         assertEquals(0, fixture.opens.get())
+        phase("complete")
     }
 
 }

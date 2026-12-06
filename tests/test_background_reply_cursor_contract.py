@@ -51,6 +51,8 @@ class BackgroundReplyCursorContract(unittest.TestCase):
             self.assertIn(token, anchor)
         tests = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
         for token in ['testRegeneratingTallAnswerRestoresARetainedQuestionInsteadOfAnEmptyPlaceholderViewport',
+                      'performScrollToIndex(1)', 'phase("native-draw")',
+                      'ui.mainClock.autoAdvance = false',
                       'question.bottom > list.top && question.top < list.bottom',
                       'assertEquals(original, fixture.database.messages(conversation.id))', 'assertEquals(0, fixture.opens.get())']:
             self.assertIn(token, tests)

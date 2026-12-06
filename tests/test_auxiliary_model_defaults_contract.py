@@ -51,7 +51,7 @@ class AuxiliaryModelDefaultsContract(unittest.TestCase):
         self.assertNotIn('actionRevision?.prefix', send)
         revision = send.split('if (actionRevision != null)', 1)[1].split('else', 1)[0]
         self.assertNotIn('displayHistory', revision)
-        self.assertIn('provider, imageHistory + user)', send)
+        self.assertIn('provider, if (reuseStoredUser) imageHistory else imageHistory + user)', send)
         self.assertIn('+ preparedContext.messages)', send)
         self.assertLess(controller.index('val preparedContext ='), controller.index('val imageHistory ='))
         self.assertIn('if (auxiliaryNeeded) independentModels.visionSelection()', send)

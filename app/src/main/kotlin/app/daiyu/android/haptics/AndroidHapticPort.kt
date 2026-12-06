@@ -22,7 +22,7 @@ import java.lang.ref.WeakReference
 class AndroidHapticPort(view: View) : HapticPort {
     private val view = WeakReference(view)
     private val context = view.context.applicationContext
-    private var motorStarted = false
+    private var needsCancel = false
 
     @Suppress("DEPRECATION")
     private fun vibrator(): Vibrator? = if (Build.VERSION.SDK_INT >= 31) {
@@ -35,8 +35,7 @@ class AndroidHapticPort(view: View) : HapticPort {
     } catch (_: Exception) { true }
 
     override fun play(request: HapticRequest): HapticDelivery {
-        if (!systemEnabled()) return HapticDelivery.SYSTEM_DISABLED
-        return try {
+        val result = if (!systemEnabled()) HapticDelivery.SYSTEM_DISABLED else try {
             if (!request.generation && !request.background && request.agentAction == null && request.intensity == HapticIntensity.DEFAULT) {
                 val target = view.get()
                 val accepted = if (request.preview) {
@@ -44,7 +43,7 @@ class AndroidHapticPort(view: View) : HapticPort {
                         HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
                 } else target?.performHapticFeedback(constant(request.kind))
                 if (accepted == true) {
-                    motorStarted = true
+                    needsCancel = true
                     return HapticDelivery.PLAYED
                 }
                 return HapticDelivery.UNAVAILABLE
@@ -52,6 +51,14 @@ class AndroidHapticPort(view: View) : HapticPort {
             motor(request)
         } catch (_: SecurityException) { HapticDelivery.PERMISSION_DENIED }
           catch (_: Exception) { HapticDelivery.FAILED }
+        if (request.background) HapticTrace.mark(when (result) {
+            HapticDelivery.PLAYED -> HC.BACKGROUND_MOTOR_SUBMITTED
+            HapticDelivery.SYSTEM_DISABLED -> HC.MOTOR_SYSTEM_DISABLED
+            HapticDelivery.UNAVAILABLE -> HC.MOTOR_UNAVAILABLE
+            HapticDelivery.PERMISSION_DENIED -> HC.MOTOR_PERMISSION_DENIED
+            HapticDelivery.FAILED -> HC.MOTOR_FAILED
+        })
+        return result
     }
 
     private fun constant(kind: HapticKind): Int = when (kind) {
@@ -75,7 +82,7 @@ class AndroidHapticPort(view: View) : HapticPort {
         request.agentAction?.let { action ->
             val effect = agentEffect(vibrator, action, request.intensity)
             vibrator.vibrate(effect)
-            motorStarted = true
+            needsCancel = true
             return HapticDelivery.PLAYED
         }
         val tick = request.kind == HapticKind.TICK ||
@@ -103,8 +110,7 @@ class AndroidHapticPort(view: View) : HapticPort {
                 .setUsage(if (request.background) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
         }
-        motorStarted = true
-        if (request.background) HapticTrace.mark(HC.BACKGROUND_MOTOR_SUBMITTED)
+        needsCancel = true
         return HapticDelivery.PLAYED
     }
 
@@ -141,8 +147,8 @@ class AndroidHapticPort(view: View) : HapticPort {
 
     /** Never cancel for ordinary overlapping ticks; only runtime close/gate changes call this. */
     override fun cancel() {
-        if (!motorStarted) return
-        motorStarted = false
+        if (!needsCancel) return
+        needsCancel = false
         try { vibrator()?.cancel() } catch (_: Exception) { /* Permission may have been revoked. */ }
     }
 }

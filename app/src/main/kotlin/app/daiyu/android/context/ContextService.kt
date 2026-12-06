@@ -203,7 +203,8 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
 
     private fun effective(db: SQLiteDatabase, id: ConversationId, supplied: List<Message>? = null,
         activeOnly: Boolean = supplied == null, estimate: Boolean = true,
-        suppliedVideos: List<app.daiyu.android.model.videos.MessageVideoInput>? = null): PreparedContext {
+        suppliedVideos: List<app.daiyu.android.model.videos.MessageVideoInput>? = null,
+        keepUser: MessageId? = null): PreparedContext {
         val original = supplied ?: read(db, id)
         fun videos(retained: List<Message>): Map<String, Long> {
             if (suppliedVideos == null) return videoTokens(db, original, retained)
@@ -223,6 +224,7 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
                 val document = ArchiveCodec.decodeDocument(blobs.forConversation(id.value).read(c.getString(4)))
                 val fit = fitArchive(id, original, c.getInt(1), c.getString(2), document) ?: continue
                 if (sidecars(original.take(fit.physicalCount)) != document.videoSidecars) continue
+                if (keepUser != null && MessageHistory.expand(fit.tail).none { it.id == keepUser && it.role == Message.USER_ROLE }) continue
                 val system = original.takeWhile { it.role == "system" }
                 if (fit.tail.any { it.role == "system" }) continue
                 val messages = system + summaryMessage(id, c.getString(0), c.getString(3)) + fit.tail
@@ -662,12 +664,13 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         app.daiyu.android.storage.CloudContextUsageStore.invalidate(db, id)
     }
     internal fun prepareActionSend(id: ConversationId, retained: List<Message>, policy: CompressionPolicy,
-        pending: List<Message>, pendingVideos: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList()): PreparedContext = transactions.run { db ->
+        pending: List<Message>, pendingVideos: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList(),
+        keepUser: MessageId? = null): PreparedContext = transactions.run { db ->
         validateActionArchives(db, id)
         val owners = MessageHistory.expand(retained).filter { it.role == Message.USER_ROLE }.map { it.id.value }.toSet()
         val inputs = read(db, id).flatMap { app.daiyu.android.storage.SQLiteMessageVideoStore.readVerified(db, it) }
             .filter { it.owner.messageId in owners }
-        effective(db, id, retained, suppliedVideos = inputs).also {
+        effective(db, id, retained, suppliedVideos = inputs, keepUser = keepUser).also {
             requireCapacity(policy, it.messages + pending, it.videoTokens + DaiyuCompaction.videoTokens(pendingVideos))
         }
     }

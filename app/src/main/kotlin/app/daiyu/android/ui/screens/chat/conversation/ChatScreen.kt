@@ -123,6 +123,7 @@ data class ChatScreenActions(
     val onControlRelease: () -> Unit = {},
     val onPrimaryTap: () -> Unit = {},
     val onCancelSend: () -> Unit = {},
+    val onPauseRegeneration: () -> Unit = {},
     val onPrimaryLongPress: () -> Unit = {},
     val onAttach: () -> Unit = {},
     val onVoice: () -> Unit = {},
@@ -136,6 +137,7 @@ data class ChatScreenActions(
     val messageActionsEnabled: Boolean = true,
     val messageBranchEnabled: Boolean = true,
     val regenerationPreparing: Boolean = false,
+    val regenerationTargetKeys: Set<String>? = null,
     val messageSpeechEnabled: Boolean = true,
     val messageActionsCovered: Boolean = false,
     val onCopy: (String) -> Unit = {},
@@ -168,7 +170,7 @@ data class ChatScreenActions(
 @Composable
 internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions {
     val latest = rememberUpdatedState(a)
-    return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.regenerationPreparing, a.messageSpeechEnabled, a.messageActionsCovered, a.editingMessageKey, a.hasCompletionToRead, a.replyAdmissionRevision, a.replyAdmissionKeys, a.onProjectedDraftEdit == null) { ChatScreenActions(
+    return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.regenerationPreparing, a.regenerationTargetKeys, a.messageSpeechEnabled, a.messageActionsCovered, a.editingMessageKey, a.hasCompletionToRead, a.replyAdmissionRevision, a.replyAdmissionKeys, a.onProjectedDraftEdit == null) { ChatScreenActions(
         onOpenSidebar = { latest.value.onOpenSidebar() },
         onMore = { latest.value.onMore() },
         onCompressionSendBlocked = { latest.value.onCompressionSendBlocked() },
@@ -183,6 +185,7 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
         onControlRelease = { latest.value.onControlRelease() },
         onPrimaryTap = { latest.value.onPrimaryTap() },
         onCancelSend = { latest.value.onCancelSend() },
+        onPauseRegeneration = { latest.value.onPauseRegeneration() },
         onPrimaryLongPress = { latest.value.onPrimaryLongPress() },
         onAttach = { latest.value.onAttach() },
         onVoice = { latest.value.onVoice() },
@@ -196,6 +199,7 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
         messageActionsEnabled = a.messageActionsEnabled,
         messageBranchEnabled = a.messageBranchEnabled,
         regenerationPreparing = a.regenerationPreparing,
+        regenerationTargetKeys = a.regenerationTargetKeys,
         messageSpeechEnabled = a.messageSpeechEnabled,
         messageActionsCovered = a.messageActionsCovered,
         onCopy = { p0 -> latest.value.onCopy(p0) },

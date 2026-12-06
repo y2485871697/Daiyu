@@ -79,10 +79,10 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         awaitControl("preview published during preparation") { state().submissionPreview?.replaceFromKey != null }
         ui.onNodeWithTag("chat-turn:preview-answer").assertDoesNotExist()
         ui.onNodeWithTag("chat-turn:preview-user").assertExists()
-        assertEquals(original, fixture.database.messages(conversation.id))
+        assertEquals(original.dropLast(1), fixture.database.messages(conversation.id))
         assertNull(fixture.controller.active)
         assertEquals(0, fixture.opens.get())
-        ui.onNodeWithTag("regeneration-send-cancel").assertIsEnabled().assertContentDescriptionEquals("取消重新生成")
+        ui.onNodeWithTag("regeneration-pause").assertIsEnabled().assertContentDescriptionEquals("暂停")
         ui.onNodeWithTag("chat-send").assertDoesNotExist()
         repeat(4) { assertStableGeometry() }
         mainThread { assertNull(state().statusText) }
@@ -91,13 +91,13 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         return conversation to original
     }
 
-    fun testRegenerationHidesReplyWhilePreparingAndRestoresItOnRejection() {
+    fun testRegenerationKeepsDurableCutOnRejectedSend() {
         reject.set(true)
         val (conversation, original) = regenerateBeforeReceipt()
         release.countDown()
-        awaitControl("preparation rejection") { !fixture.controller.dataBusy && fixture.controller.regenerationPreview() == null }
-        ui.waitUntil(5_000) { ui.onAllNodesWithTag("chat-turn:preview-answer").fetchSemanticsNodes().isNotEmpty() }
-        assertEquals(original, fixture.database.messages(conversation.id))
+        awaitControl("preparation rejection leaves cut in place") { !fixture.controller.dataBusy && fixture.controller.regenerationPreview() == null }
+        ui.onNodeWithTag("chat-turn:preview-answer").assertDoesNotExist()
+        assertEquals(original.dropLast(1), fixture.database.messages(conversation.id))
         assertEquals(0, fixture.opens.get())
     }
 
@@ -126,27 +126,31 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         session.release.countDown()
         awaitControl("regenerated run finished") { fixture.controller.active == null }
     }
-    fun testRegenerationCancelPreservesHistoryAndRejectsControlsFromThePreviousAttempt() {
+    fun testPauseBeforeModelPreparationDoesNotCancelOrRestoreTheCut() {
+        val session = fixture.session(holdSeconds = 120)
         val (conversation, original) = regenerateBeforeReceipt()
         val stale = checkNotNull(fixture.controller.regenerationPreview())
-        ui.onNodeWithTag("regeneration-send-cancel").performClick()
-        awaitControl("cancellation fenced") { fixture.controller.regenerationPreview()?.cancelling == true }
-        ui.onNodeWithTag("regeneration-send-cancel").assertIsNotEnabled()
+        ui.onNodeWithTag("regeneration-pause").performClick()
+        awaitControl("pause recorded for exact replacement") { fixture.controller.regenerationPreview()?.pausing == true }
+        ui.onNodeWithTag("regeneration-pause").assertIsNotEnabled()
+        assertEquals(original.dropLast(1), fixture.database.messages(conversation.id))
         release.countDown()
-        awaitControl("cancel drained") { !fixture.controller.dataBusy && fixture.controller.regenerationPreview() == null }
-        assertEquals(original, fixture.database.messages(conversation.id))
+        awaitControl("replacement pauses before first model request") {
+            val owner = fixture.controller.active
+            owner != null && fixture.controller.runState(owner)?.phase == app.daiyu.android.domain.runtime.ExecutionPhase.PAUSED && !fixture.controller.dataBusy
+        }
+        val owner = checkNotNull(fixture.controller.active)
+        assertEquals(owner.id, fixture.database.messages(conversation.id).last().second.id)
+        assertEquals(original.dropLast(1), fixture.database.messages(conversation.id).dropLast(1))
         assertEquals(0, fixture.opens.get())
-        assertFalse(fixture.controller.cancelRegeneration(stale))
-        awaitVisualIdle()
-        val reply = ui.onNodeWithTag("chat-turn:preview-answer").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val question = ui.onNodeWithTag("chat-turn:preview-user").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val composer = ui.onNodeWithTag("chat-composer-surface").fetchSemanticsNode().boundsInRoot
-        assertTrue("Restored reply must occupy the space below the question and above the composer: $question / $reply / $composer",
-            question.bottom <= reply.top && reply.top < composer.top)
-        ui.onNodeWithTag("revision-tail-space").assertDoesNotExist()
-        assertEquals("restoring the original reply must not move the composer", composerBounds, composer)
+        ui.onNodeWithTag("chat-turn:preview-answer").assertDoesNotExist()
+        ui.onNodeWithTag("chat-control").assertContentDescriptionEquals("继续").performClick()
+        assertTrue(session.entered.await(5, TimeUnit.SECONDS))
+        assertFalse(fixture.controller.pauseRegeneration(stale))
+        assertEquals(1, fixture.opens.get())
+        session.release.countDown()
+        awaitControl("resumed replacement completed") { fixture.controller.active == null }
     }
-
 
     fun testEditedSendClearsComposerBeforePreparationAndRestoresExactEditOnRejection() {
         reject.set(true)
@@ -197,7 +201,7 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
             controlMain {
                 assertTrue("Pause must occur inside the real commit gate", committing.getBoolean(token))
                 assertNull(fixture.controller.active)
-                assertTrue(fixture.controller.cancelRegeneration(preview))
+                assertTrue(fixture.controller.pauseRegeneration(preview))
                 assertTrue(paused.getBoolean(token))
                 assertTrue(checkNotNull(fixture.controller.regenerationPreview()).pausing)
                 assertEquals(0, fixture.opens.get())
@@ -253,7 +257,7 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
                 ui.onNodeWithTag("chat-turn:tall-user").isDisplayed()
             }
             ui.onNodeWithTag("chat-turn:tall-answer").assertDoesNotExist()
-            ui.onNodeWithTag("regeneration-send-cancel").assertIsEnabled()
+            ui.onNodeWithTag("regeneration-pause").assertIsEnabled()
             phase("native-draw")
             ui.mainClock.advanceTimeByFrame()
             ui.waitForIdle()
@@ -265,13 +269,13 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
                 question.top - list.top in 0f..(32 * activity.resources.displayMetrics.density))
             ui.onNodeWithTag("revision-tail-space").assertDoesNotExist()
         } finally { ui.mainClock.autoAdvance = automatic }
-        assertEquals(original, fixture.database.messages(conversation.id))
+        assertEquals(original.dropLast(1), fixture.database.messages(conversation.id))
         assertEquals(0, fixture.opens.get())
         phase("reject")
         reject.set(true)
         release.countDown()
-        awaitControl("rejected tall regeneration restored") { !fixture.controller.dataBusy && state().submissionPreview == null }
-        assertEquals(original, fixture.database.messages(conversation.id))
+        awaitControl("rejected tall regeneration retains committed cut") { !fixture.controller.dataBusy && state().submissionPreview == null }
+        assertEquals(original.dropLast(1), fixture.database.messages(conversation.id))
         assertEquals(0, fixture.opens.get())
         phase("complete")
     }

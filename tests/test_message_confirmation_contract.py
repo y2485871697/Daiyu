@@ -14,39 +14,19 @@ class MessageConfirmationContractTest(unittest.TestCase):
     def callback(self, start, end):
         return self.main.split(start, 1)[1].split(end, 1)[0]
 
-    def test_both_callers_use_only_confirm_cancel_and_local_close_opt_out(self):
-        for start, end, title, action, argument in (
-            ("onDeleteTurn = delete@{ id ->", "}, onRetryStep =", "删除这条消息及后面的内容？", "onDeleteTurn", "firstSourceKey"),
-            ("onRegenerate = regenerate@{ id ->", "}, onSpeak =", "重新生成将删除此回复及后面的消息", "onRegenerate", "id"),
-        ):
-            with self.subTest(action=action):
-                caller = self.callback(start, end)
-                label = '删除' if action == 'onDeleteTurn' else '确定'
-                self.assertIn(f'ConfirmPrompt("{title}", "", "{label}",', caller)
-                if action == "onRegenerate":
-                    confirmation = caller.split("action = {", 1)[1].split("}, showCloseButton", 1)[0]
-                    self.assertIn("REGEN_CONFIRM_ACCEPTED", confirmation)
-                    self.assertIn("confirmationRevision != controller.dataRevision", confirmation)
-                    self.assertIn("messageCallbacks.onConfirmRegenerate(id)", confirmation)
-                else:
-                    self.assertIn(f"action = {{ messageCallbacks.{action}({argument}) }}", caller)
-                if action == "onDeleteTurn":
-                    self.assertIn("val firstSourceKey = chatState.turns.firstOrNull { it.matchesKey(id) }?.listKey ?: id", caller)
-                if action == "onDeleteTurn":
-                    self.assertIn("showCloseButton = false, deletionAppearance = true", caller)
-                else:
-                    self.assertIn("showCloseButton = false, secondaryCancel = true", caller)
-                    self.assertNotIn("deletionAppearance", caller)
-                for forbidden in ("ChoicePrompt(", "listOf(", "destructive = true"):
-                    self.assertNotIn(forbidden, caller)
-
-    def test_regeneration_condition_and_immediate_branch_are_unchanged(self):
-        caller = self.callback("onRegenerate = regenerate@{ id ->", "}, onSpeak =")
-        for token in ("actionSnapshot?.renderedTargets?.get(id) ?: actionSnapshot?.targets?.get(id)",
-                      "val index = chatState.turns.indexOfFirst { it.matchesKey(id) }", "target != null && index >= 0",
-                      "chatState.turns.drop(index + 1).any { it is ChatTurnUi.User }",
-                      "else messageCallbacks.onRegenerate(id)"):
-            self.assertIn(token, caller)
+    def test_delete_keeps_confirmation_while_regeneration_admits_directly(self):
+        deletion = self.callback("onDeleteTurn = delete@{ id ->", "}, onRetryStep =")
+        self.assertIn('ConfirmPrompt("删除这条消息及后面的内容？", "", "删除",', deletion)
+        self.assertIn('action = { messageCallbacks.onDeleteTurn(firstSourceKey) }', deletion)
+        self.assertIn('showCloseButton = false, deletionAppearance = true', deletion)
+        self.assertIn('val firstSourceKey = chatState.turns.firstOrNull { it.matchesKey(id) }?.listKey ?: id', deletion)
+        caller = self.callback("onRegenerate = { id ->", "}, onSpeak =")
+        self.assertIn('messageCallbacks.onRegenerate(firstSourceKey)', caller)
+        self.assertIn('publishChat(rowsChanged = false)', caller)
+        self.assertNotIn('ConfirmPrompt', caller)
+        bar = (APP / 'ui/screens/chat/conversation/MessageActionBar.kt').read_text()
+        self.assertIn('actions.regenerationTargetKeys?.contains(id) != false', bar)
+        self.assertIn('onClick = { actions.onRegenerate(id) }, enabled = canRegenerate', bar)
 
     def test_regeneration_preparation_is_silent_without_hiding_other_status(self):
         status = self.main.split("statusText = controller.problem ?: when {", 1)[1].split("composer = ComposerUi(", 1)[0]
@@ -61,9 +41,9 @@ class MessageConfirmationContractTest(unittest.TestCase):
         self.assertIn("mainThread { assertNull(state().statusText) }", activity)
         self.assertIn('ui.onNodeWithText("正在准备重新生成…").assertDoesNotExist()', activity)
         self.assertIn('ui.onNodeWithTag("chat-status").assertDoesNotExist()', activity)
-        for token in ("testRegenerationHidesReplyWhilePreparingAndRestoresItOnRejection",
+        for token in ("testRegenerationKeepsDurableCutOnRejectedSend",
                       "testAcceptedRegenerationReplacesPreviewOnlyAfterExactNewReplyIsPublished",
-                      "assertEquals(original, fixture.database.messages(conversation.id))",
+                      "assertEquals(original.dropLast(1), fixture.database.messages(conversation.id))",
                       "assertEquals(1, fixture.opens.get())"):
             self.assertIn(token, activity)
 
@@ -111,13 +91,13 @@ class MessageConfirmationContractTest(unittest.TestCase):
 
     def test_android_regression_exercises_actual_routes_and_theme_pixels(self):
         test = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/MessageConfirmationActivityTest.kt").read_text()
-        for token in ("retainedControls(activity).onDeleteTurn", "retainedControls(activity).onRegenerate",
+        for token in ("retainedControls(activity).onDeleteTurn", 'node(button).assertIsEnabled().performClick()',
                       '"cancel", "back", "outside"', "KEYCODE_BACK", "exportBackup()",
                       'assertCountEquals(1)', 'assertCountEquals(0)', '"确定"',
                       "cancel.width, confirm.width", "captureScreenNode", "actions.secondaryContainer",
                       "actions.onSecondary", "actions.primary", "actions.onPrimary", "fixture.opens.get()",
                       "testDeleteConfirmKeepsEarlierMessagesAndCommitsOnce",
-                      "testRegenerateConfirmMakesOneRequestAndTruncatesLaterMessages"):
+                      "testRegenerateButtonMakesOneRequestAndTruncatesLaterMessagesWithoutConfirmation"):
             self.assertIn(token, test)
 
 

@@ -10,8 +10,9 @@ class MessageGenerationActionsContract(unittest.TestCase):
     def test_native_action_bar_and_long_press_menu_share_capability(self):
         bar = (SRC / "ui/screens/chat/conversation/MessageActionBar.kt").read_text()
         self.assertIn("messageActionsEnabled && actions.messageActionsEnabled", bar)
-        for call in ("onEditUser", "onRegenerate", "onDeleteTurn"):
+        for call in ("onEditUser", "onDeleteTurn"):
             self.assertIn("actions." + call + "(id) }, enabled = actionsEnabled", bar)
+        self.assertIn("actions.onRegenerate(id) }, enabled = canRegenerate", bar)
         self.assertIn("if (actionsEnabled) 1f else .38f", bar)
         self.assertIn("branchEnabled && actions.messageBranchEnabled", bar)
         menu = (SRC / "ui/screens/chat/conversation/ChatMenus.kt").read_text().split("internal fun UserTurnMenu", 1)[1].split("internal fun ChatVoiceModeMenu", 1)[0]
@@ -27,14 +28,15 @@ class MessageGenerationActionsContract(unittest.TestCase):
         self.assertIn("messageActionsCovered = !chatRouteSelected || sidebarVisible", activity)
         self.assertIn("controller.loadMessageBranchSnapshot(owner)", activity)
         self.assertIn("if (!controller.messageMutationsAvailable()) return@delete", activity)
-        regen = activity.split("onRegenerate = regenerate@", 1)[1].split("}, onSpeak =", 1)[0]
-        for token in ("if (!controller.messageMutationsAvailable()) {", "REGEN_BUSY", "return@regenerate"):
+        regen = activity.split("onRegenerate = {", 1)[1].split("}, onSpeak =", 1)[0]
+        for token in ("messageCallbacks.onRegenerate(firstSourceKey)", "REGEN_TAP"):
             self.assertIn(token, regen)
         speech = activity.split("onSpeak = speak@{ id ->", 1)[1].split("onBranch = branch@", 1)[0]
         self.assertNotIn("messageMutationsAvailable()", speech)
         self.assertIn("speechHost.owner != renderedSpeechOwner", speech)
         host = (SRC / "ControllerMessageActions.kt").read_text()
         self.assertIn("action != MessageAction.BRANCH && !controller.messageMutationsAvailable()", host)
+        self.assertIn("REGEN_BUSY", host)
 
     def test_live_branch_uses_an_independent_worker_and_lifetime_pin(self):
         controller = (SRC / "ChatController.kt").read_text()

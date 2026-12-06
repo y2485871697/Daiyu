@@ -32,7 +32,8 @@ internal object MessageHistoryCut {
     }
 }
 
-/** Immutable prospective edit. Preparation reads the original; only accepted send commits the cut. */
+/** An edit commits with send; explicit regeneration can commit its exact cut before preparing the send. */
 internal data class MessageRevision(val target: MessageActionTarget, val original: List<Message>,
     val prefix: List<Message>, val user: Message,
-    val videos: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList())
+    val videos: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList(),
+    val regenerationRetained: List<Message>? = null)

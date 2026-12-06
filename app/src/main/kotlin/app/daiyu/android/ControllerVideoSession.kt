@@ -130,7 +130,7 @@ internal class ControllerVideoSession(
     }
 
     /** Called after the real outer DB receipt, before scheduling the existing runner. */
-    fun accepted(user: Message, inputs: List<MessageVideoInput>) {
+    fun accepted(user: Message?, inputs: List<MessageVideoInput>) {
         acceptedHistory = retainedSnapshot.appended(user, assistant, inputs)
         accepted.set(true)
     }

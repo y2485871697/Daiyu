@@ -60,5 +60,5 @@ class BackgroundReplyCursorContract(unittest.TestCase):
                       'performScrollToIndex(1)', 'phase("native-draw")',
                       'ui.mainClock.autoAdvance = false',
                       'question.bottom > list.top && question.top < list.bottom',
-                      'assertEquals(original, fixture.database.messages(conversation.id))', 'assertEquals(0, fixture.opens.get())']:
+                      'assertEquals(original.dropLast(1), fixture.database.messages(conversation.id))', 'assertEquals(0, fixture.opens.get())']:
             self.assertIn(token, tests)

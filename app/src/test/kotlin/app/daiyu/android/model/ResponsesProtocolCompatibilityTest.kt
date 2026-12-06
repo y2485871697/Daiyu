@@ -162,7 +162,7 @@ class ResponsesProtocolCompatibilityTest {
     }
 
     @Test fun missingToolConfirmationReportsOnlyCountsAndDistinguishesOmissionFromRekey() {
-        val announced = frame(event("response.output_item.done").put("item", call()))
+        val announced = frame(event("response.output_item.done").put("output_index", 0).put("item", call()))
         for ((items, expected) in listOf(
             emptyList<JSONObject>() to listOf(1, 0, 0),
             listOf(call().put("call_id", "PRIVATE_OTHER_ID")) to listOf(1, 1, 0))) {
@@ -175,6 +175,8 @@ class ResponsesProtocolCompatibilityTest {
             val transport = diagnosed.diagnostic!!.transport!!
             assertEquals(ModelStreamIssue.TOOL_UNCONFIRMED, transport.streamIssue)
             assertEquals(expected, listOf(transport.announcedToolCalls, transport.confirmedToolCalls, transport.matchedToolCalls))
+            val kind = if (items.isEmpty()) ModelTerminalItemKind.MISSING else ModelTerminalItemKind.DIFFERENT_FUNCTION_CALL
+            assertEquals(mapOf(kind to 1), transport.unconfirmedSlotKinds)
             assertTrue(events.none { it is ModelEvent.ToolReady || it is ModelEvent.ProtocolOutput || it is ModelEvent.Usage })
             assertFalse(transport.toString().contains("PRIVATE_OTHER_ID"))
             assertFalse(diagnosed.detailedMessage.contains("PRIVATE_OTHER_ID"))

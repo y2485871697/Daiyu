@@ -15,7 +15,7 @@ class AttachmentRevisionContract(unittest.TestCase):
         self.assertIn('physicalVideoHistory.retaining(retainedVideoModelRows(preparedContext.messages.filterNot {', send)
         self.assertIn('it.conversationId == user.conversationId && it.id == user.id', send)
         self.assertIn('physicalVideoHistory.retaining(actionRevision.prefix)', send)
-        self.assertIn('val modelVideoInputs = modelVideoHistory.inputs + revisionVideos', send)
+        self.assertIn('val modelVideoInputs = modelVideoHistory.inputs + if (reuseStoredUser) emptyList() else revisionVideos', send)
         self.assertIn('val videoInventory = modelVideoInputs.flatMap', send)
         self.assertIn('ControllerVideoHistory(database).assertCurrent(db, physicalVideoHistory)', send)
         self.assertLess(send.index('messageActionStore.commitRevision(db, actionRevision)'),
@@ -23,7 +23,8 @@ class AttachmentRevisionContract(unittest.TestCase):
         self.assertIn('videoInputs = revisionVideos', send)
         self.assertIn('videoInputs = videoPlan?.inputs ?: modelVideoInputs', send)
         self.assertNotIn('check(videoPlan == null)', send)
-        self.assertEqual(2, send.count('messageVideoFiles.preflightRevision(modelVideoHistory'))
+        self.assertEqual(2, send.count('messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, user,'))
+        self.assertEqual(2, send.count('messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, null,'))
         self.assertIn('messageVideos.preflightRevision(modelVideoHistory', send)
 
     def test_original_sidecars_survive_identity_change_without_reusing_upload_permission(self):
@@ -32,12 +33,12 @@ class AttachmentRevisionContract(unittest.TestCase):
         self.assertIn('val videoInputs = history.flatMap { SQLiteMessageVideoStore.readVerified(db, it) }', store)
         self.assertIn('it.owner.messageId == selected.id.value', store)
         self.assertIn('assets.restore(owner, rebound, contents)', store)
-        self.assertIn('MessageRevision(target, history, prefix, user, retainedVideos)', store)
+        self.assertIn('regenerationRetained = if (replacementText == null) MessageHistoryCut.prefix(history, index) else null', store)
         self.assertNotIn('OpenRouterVideoCapability.grant', store)
         context = (SRC / 'context/ContextService.kt').read_text()
         action = context.split('internal fun prepareActionSend(', 1)[1].split('internal fun validateActionArchives', 1)[0]
         self.assertIn('SQLiteMessageVideoStore.readVerified', action)
-        self.assertIn('effective(db, id, retained, suppliedVideos = inputs)', action)
+        self.assertIn('effective(db, id, retained, suppliedVideos = inputs, keepUser = keepUser)', action)
         self.assertIn('it.videoTokens + DaiyuCompaction.videoTokens(pendingVideos)', action)
 
     def test_resubmission_requires_fresh_explicit_decision_and_binds_real_editor(self):
@@ -63,9 +64,8 @@ class AttachmentRevisionContract(unittest.TestCase):
     def test_revision_assertions_compare_durable_identity_and_video_values(self):
         source = (ANDROID / 'ControllerMessageActionsTest.kt').read_text()
         tail = source.split('fun testRegenerationBeforeAttachmentTailDoesNotReadOrResendRemovedAssets()', 1)[1].split('fun testRegenerationAndEditOfOriginalVideo', 1)[0]
-        for token in ('acceptedUser.runId != first.first().runId',
-                      'assertEquals(after.rows.last().runId, acceptedUser.runId)',
-                      'first.first().copy(runId = acceptedUser.runId)',
+        for token in ('assertFalse(after.rows.last().runId == acceptedUser.runId)',
+                      'assertEquals(first.first(), acceptedUser)',
                       'assertEquals(listOf(acceptedUser), seen.get())',
                       'assertTrue(after.inputs.isEmpty())'):
             self.assertIn(token, tail)

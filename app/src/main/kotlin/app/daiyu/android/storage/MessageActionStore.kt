@@ -196,7 +196,8 @@ internal class MessageActionStore(private val database: ConversationDatabase,
             assets.restore(owner, rebound, contents)
             listOf(app.daiyu.android.model.videos.MessageVideoInput(owner, rebound))
         }
-        MessageRevision(target, history, prefix, user, retainedVideos)
+        MessageRevision(target, history, prefix, if (replacementText == null) selected else user, retainedVideos,
+            regenerationRetained = if (replacementText == null) MessageHistoryCut.prefix(history, index) else null)
     }
 
     private fun appendEditImages(user: Message, added: List<app.daiyu.android.media.ImageAttachment>): Message {
@@ -232,8 +233,16 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     }
 
     /** Called inside the existing send transaction after provider preflight and original-history CAS. */
+    fun commitRegenerationCut(revision: MessageRevision) = transactions.run { db ->
+        val retained = checkNotNull(revision.regenerationRetained)
+        val history = authorize(db, revision.target)
+        check(history == revision.original)
+        context.validateActionArchives(db, revision.target.conversationId)
+        commitPrefix(db, revision.target.conversationId, history, retained)
+    }
+
     fun commitRevision(db: SQLiteDatabase, revision: MessageRevision) {
-        check(db.inTransaction())
+        check(db.inTransaction() && revision.regenerationRetained == null)
         val history = authorize(db, revision.target)
         check(history == revision.original)
         commitPrefix(db, revision.target.conversationId, history, revision.prefix, revision.user.id)

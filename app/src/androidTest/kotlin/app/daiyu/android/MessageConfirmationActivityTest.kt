@@ -48,18 +48,13 @@ class MessageConfirmationActivityTest : WiredActivityTestCase() {
         return conversation to messages
     }
 
-    private fun open(regenerate: Boolean, messages: List<Message>) {
-        mainThread {
-            if (regenerate) retainedControls(activity).onRegenerate(messages[1].id.value)
-            else retainedControls(activity).onDeleteTurn(messages[2].id.value)
-        }
-        val surface = if (regenerate) "chat-selection-sheet" else "delete-confirm-dialog"
+    private fun openDelete(messages: List<Message>) {
+        mainThread { retainedControls(activity).onDeleteTurn(messages[2].id.value) }
+        val surface = "delete-confirm-dialog"
         awaitUniqueTag(surface)
         awaitNodeWindowFocus(node(surface))
-        ui.onNodeWithText(if (regenerate) "重新生成将删除此回复及后面的消息" else "删除这条消息及后面的内容？")
-            .assertIsDisplayed()
-        assertActions(if (regenerate) "确定" else "删除",
-            if (regenerate) "取消" else instrumentation.targetContext.getString(R.string.action_cancel))
+        ui.onNodeWithText("删除这条消息及后面的内容？").assertIsDisplayed()
+        assertActions("删除", instrumentation.targetContext.getString(R.string.action_cancel))
     }
 
     private fun assertActions(confirmText: String = "确定", cancelText: String = "取消") {
@@ -84,11 +79,11 @@ class MessageConfirmationActivityTest : WiredActivityTestCase() {
         }
     }
 
-    fun testBothConfirmationsCancelBackAndOutsideLeaveHistoryUnchanged() {
+    fun testDeleteConfirmationCancelBackAndOutsideLeaveHistoryUnchanged() {
         val (_, messages) = seed()
         val before = fixture.database.exportBackup()
-        for (regenerate in listOf(false, true)) for (action in listOf("cancel", "back", "outside")) {
-            open(regenerate, messages)
+        for (action in listOf("cancel", "back", "outside")) {
+            openDelete(messages)
             when (action) {
                 "cancel" -> node("dialog-cancel").performTouchInput { click() }
                 "back" -> instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -102,7 +97,7 @@ class MessageConfirmationActivityTest : WiredActivityTestCase() {
 
     fun testDeleteConfirmKeepsEarlierMessagesAndCommitsOnce() {
         val (conversation, messages) = seed()
-        open(false, messages)
+        openDelete(messages)
         val oldConfirm = node("dialog-confirm").fetchSemanticsNode().config[SemanticsActions.OnClick].action
         node("dialog-confirm").performTouchInput { click() }
         mainThread { oldConfirm?.invoke() }
@@ -114,23 +109,25 @@ class MessageConfirmationActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testRegenerateConfirmMakesOneRequestAndTruncatesLaterMessages() {
+    fun testRegenerateButtonMakesOneRequestAndTruncatesLaterMessagesWithoutConfirmation() {
         val (conversation, messages) = seed()
-        fixture.session("confirmed replacement", held = false)
-        open(true, messages)
-        assertEquals(0, fixture.opens.get())
-        val oldConfirm = node("dialog-confirm").fetchSemanticsNode().config[SemanticsActions.OnClick].action
-        node("dialog-confirm").performTouchInput { click() }
-        mainThread { oldConfirm?.invoke() }
-        awaitClosed()
+        fixture.session("direct replacement", held = false)
+        val answer = messages[1]
+        val key = app.daiyu.android.timeline.TimelineAnchor(conversation.id.value,
+            answer.runId.value, answer.id.value, 0).listKey
+        val button = "message-regenerate:$key"
+        ui.onNodeWithTag("chat-messages").performScrollToIndex(1)
+        awaitUniqueTag(button)
+        node(button).assertIsEnabled().performClick()
+        ui.onAllNodesWithTag("dialog-confirm").assertCountEquals(0)
         awaitControl("regeneration completed") {
             !fixture.controller.dataBusy && fixture.controller.active == null && fixture.opens.get() == 1
         }
         val stored = fixture.database.messages(conversation.id).map { it.second }
         assertEquals(2, stored.size)
-        assertFalse(messages.first().runId == stored.first().runId)
-        assertEquals(messages.first().copy(runId = stored.first().runId), stored.first())
-        assertTrue(stored.last().blocks.filterIsInstance<MessageBlock.Text>().any { it.text == "confirmed replacement" })
+        assertEquals(messages.first(), stored.first())
+        assertFalse(stored.first().runId == stored.last().runId)
+        assertTrue(stored.last().blocks.filterIsInstance<MessageBlock.Text>().any { it.text == "direct replacement" })
         assertEquals(1, fixture.opens.get())
     }
 

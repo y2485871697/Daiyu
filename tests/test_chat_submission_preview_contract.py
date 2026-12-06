@@ -66,14 +66,15 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertNotIn('正在准备上下文并核实发送结果', main)
         self.assertNotIn('text = "取消发送准备"', main)
         self.assertIn('val renderedTextSend = pendingTextSend', main)
-        self.assertIn('else renderedTextSend?.let(::cancelPendingTextSend)', main)
+        self.assertIn('onCancelSend = { renderedTextSend?.let(::cancelPendingTextSend) }', main)
         projection = main.split('preparingSendKey = pendingTextSend?.takeIf', 1)[1].split('editorGeneration =', 1)[0]
         self.assertIn('it.ticket === pending.ticket', projection)
         self.assertIn('?.ticket?.previewKey', projection)
         self.assertNotIn('it.result', projection)
         self.assertIn('statusText = controller.problem ?: when {', main)
         composer = (CHAT / 'ChatComposer.kt').read_text()
-        self.assertIn('if (regenerating || preparingSend) actions.onCancelSend()', composer)
+        self.assertIn('if (regenerating) actions.onPauseRegeneration()', composer)
+        self.assertIn('else if (preparingSend) actions.onCancelSend()', composer)
         self.assertNotIn('key(state.preparingSendKey ?: state.controlOwnerKey)', composer)
         self.assertIn('return pointerInput(Unit)', composer)
         self.assertIn('if (!enabledAtDown) return@awaitEachGesture', composer)
@@ -125,14 +126,14 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertIn('regenerationPreview?.target === target', action)
         self.assertIn('RegenerationSendOutcome.ACCEPTED && acceptedAssistantId != null', action)
         self.assertIn('regenerationPreview?.copy(assistantId = acceptedAssistantId, replyIdentity = acceptedReplyIdentity,', action)
-        self.assertIn('userId = revisionPreparation?.admittedUserId) else null', action)
+        self.assertIn('userId = revisionPreparation?.admittedUserId)', action)
         self.assertIn('editedText = replacementText.takeIf { action == MessageAction.SAVE_EDIT }', action)
 
     def test_real_activity_tests_hold_before_commit_and_keep_zero_open_oracle(self):
         source = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
-        for oracle in ('preparing.await(5, TimeUnit.SECONDS)', 'assertEquals(original, fixture.database.messages(conversation.id))',
+        for oracle in ('preparing.await(5, TimeUnit.SECONDS)', 'assertEquals(original.dropLast(1), fixture.database.messages(conversation.id))',
                        'assertEquals(0, fixture.opens.get())', 'assertNull(fixture.controller.active)',
-                       'testRegenerationHidesReplyWhilePreparingAndRestoresItOnRejection',
+                       'testRegenerationKeepsDurableCutOnRejectedSend',
                        'testAcceptedRegenerationReplacesPreviewOnlyAfterExactNewReplyIsPublished'):
             self.assertIn(oracle, source)
 

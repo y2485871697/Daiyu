@@ -483,8 +483,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
         expectedWorkspaceBinding: String? = null,
         expectedModelBinding: Pair<String, String>? = modelBinding(if (newConversation) null else user.conversationId)?.let {
             it.providerSlotId to it.localModelIdentity
-        }):Conversation {
-        require(user.conversationId==assistant.conversationId && user.runId==assistant.runId)
+        }, reuseStoredUser: Boolean = false):Conversation {
+        require(user.conversationId == assistant.conversationId && (reuseStoredUser || user.runId == assistant.runId))
+        require(!reuseStoredUser || preserveDraft && !newConversation)
         require(!preserveDraft || !newConversation)
         require(replyIdentity == null || replyIdentity.assistantId == expectedAssistantId)
         require(user.role=="user" && user.status==RunStatus.COMPLETED && assistant.role=="assistant" && assistant.status==RunStatus.RUNNING)
@@ -520,24 +521,32 @@ class ConversationDatabase internal constructor(context: Context, private val af
             }
             check(db.update("conversations",ContentValues().apply {if (!preserveDraft) put("draft","");put("updated",System.currentTimeMillis())},"id=?",arrayOf(user.conversationId.value))==1) {"会话不存在"}
             // RAISE(IGNORE) can return -1 without throwing, even from insertOrThrow.
-            val userRowId=db.insertOrThrow("messages",null,values(user))
-            check(userRowId != -1L) {"用户消息未持久化"}
+            val userRowId = if (reuseStoredUser) {
+                check(MessageHistory.expand(videoHistory.rows).lastOrNull { it.role == Message.USER_ROLE } == user) {
+                    "重新生成的原用户消息已变化"
+                }
+                check(videoHistory.inputs.filter { it.owner.messageId == user.id.value } == videoInputs)
+                null
+            } else db.insertOrThrow("messages", null, values(user)).also {
+                check(it != -1L) { "用户消息未持久化" }
+            }
             val assistantRowId=db.insertOrThrow("messages",null,values(assistant))
             check(assistantRowId != -1L) {"运行消息未持久化"}
             if (replyIdentity != null) AssistantReplyIdentities.insert(db, assistant, replyIdentity)
             afterSendRowsWritten()
-            SQLiteMessageVideoStore.insert(db, user, videoInputs)
+            if (userRowId != null) SQLiteMessageVideoStore.insert(db, user, videoInputs)
             SQLiteMessageVideoStore.insert(db, assistant, emptyList())
             // Verify both receipts after all inserts, so trigger side effects cannot leave a half-run.
-            for((rowId,message) in listOf(userRowId to user,assistantRowId to assistant)) {
+            for((rowId,message) in listOfNotNull(userRowId?.let { it to user }, assistantRowId to assistant)) {
                 check(db.rawQuery("SELECT 1 FROM messages WHERE seq=? AND id=? AND conversation_id=? AND run_id=? AND role=? AND status=?",
                     arrayOf(rowId.toString(),message.id.value,message.conversationId.value,message.runId.value,message.role,message.status.name)).use {it.moveToFirst()}) {"发送消息身份不匹配"}
                 // Reuse the chunked reader rather than putting large blocks in one CursorWindow.
                 check(storedMessage(db,message.conversationId,message.id.value)==message) {"发送消息内容不匹配"}
             }
             check(AssistantReplyIdentities.read(db, assistant) == replyIdentity) { "发送回复身份回执不一致" }
-            validateRunHistory(db,user.conversationId,user.runId)
-            app.daiyu.android.ControllerVideoHistory(this).assertAppended(db, videoHistory, user, assistant, videoInputs)
+            validateRunHistory(db, assistant.conversationId, assistant.runId)
+            app.daiyu.android.ControllerVideoHistory(this).assertAppended(db, videoHistory,
+                user.takeUnless { reuseStoredUser }, assistant, if (reuseStoredUser) emptyList() else videoInputs)
             conversation=db.rawQuery("SELECT title,updated,folder,pinned,rowid,length(CAST(draft AS BLOB))=0,assistant_id,workspace_binding,sidebar_date FROM conversations WHERE id=?",arrayOf(user.conversationId.value)).use {
                 check(it.moveToFirst() && (newConversationRowId==null || it.getLong(4)==newConversationRowId)) {"发送会话身份不匹配"}
                 val nextDraft = if (preserveDraft) db.rawQuery("SELECT draft FROM conversations WHERE id=?", arrayOf(user.conversationId.value)).use { c ->

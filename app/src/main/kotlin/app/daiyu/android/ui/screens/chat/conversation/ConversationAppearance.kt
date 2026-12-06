@@ -68,9 +68,10 @@ internal fun ConversationIconButton(
     enabled: Boolean = true,
     minWidth: Dp = 25.dp,
     minHeight: Dp = 25.dp,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    Box(Modifier.size(minWidth, minHeight).conversationClickable(enabled = enabled, onClick = onClick),
+    Box(modifier.size(minWidth, minHeight).conversationClickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center) { content() }
 }
 

@@ -14,7 +14,7 @@ class ConversationDeleteCloseContractTest(unittest.TestCase):
         self.assertIn("val showCloseButton: Boolean = true", prompt)
         turn = main.split("onDeleteTurn = delete@{ id ->", 1)[1].split("}, onRetryStep =", 1)[0]
         self.assertIn("showCloseButton = false", turn)
-        regenerate = main.split("onRegenerate = { id ->", 1)[1].split("}, onSpeak =", 1)[0]
+        regenerate = main.split("onRegenerate = regenerate@{ id ->", 1)[1].split("}, onSpeak =", 1)[0]
         self.assertNotIn("ConfirmPrompt", regenerate)
         self.assertEqual(3, main.count("showCloseButton = false"))
 

@@ -525,7 +525,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 check(MessageHistory.expand(videoHistory.rows).lastOrNull { it.role == Message.USER_ROLE } == user) {
                     "重新生成的原用户消息已变化"
                 }
-                check(videoHistory.inputs.filter { it.owner.messageId == user.id.value } == videoInputs)
+                val retainedVideos = videoHistory.inputs.filter { it.owner.messageId == user.id.value }
+                check(MessageVideoInputCodec.encode(user, retainedVideos) == MessageVideoInputCodec.encode(user, videoInputs)) {
+                    "regeneration_video_sidecars_changed"
+                }
                 null
             } else db.insertOrThrow("messages", null, values(user)).also {
                 check(it != -1L) { "用户消息未持久化" }

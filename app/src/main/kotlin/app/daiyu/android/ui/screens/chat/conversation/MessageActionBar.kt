@@ -79,12 +79,13 @@ internal fun MessageActionBar(
                 Icon(Icons.Rounded.CallSplit, "分支", Modifier.size(14.dp), tint = colors.muted.copy(alpha = if (canBranch || interactionEnabled && branchEnabled && actions.regenerationPreparing) 1f else .38f))
             }
         }
-        val canRegenerate = actionsEnabled && acceptsInput && actions.regenerationTargetKeys?.contains(id) != false
+        val regenerationAvailable = actionsEnabled && actions.regenerationTargetKeys?.contains(id) != false
+        val canRegenerate = regenerationAvailable && acceptsInput
         if (showRegenerateAction) TooltipBox(text = "重新生成", enabled = canRegenerate) {
             ConversationIconButton(onClick = { actions.onRegenerate(id) }, enabled = canRegenerate,
                 modifier = Modifier.testTag("message-regenerate:$id")) {
                 Icon(DaiyuIcons.Regenerate, "重新生成", Modifier.size(13.dp),
-                    tint = colors.muted.copy(alpha = if (canRegenerate) 1f else .38f))
+                    tint = colors.muted.copy(alpha = if (regenerationAvailable) 1f else .38f))
             }
         }
         TooltipBox(text = "删除", enabled = actionsEnabled && acceptsInput) {

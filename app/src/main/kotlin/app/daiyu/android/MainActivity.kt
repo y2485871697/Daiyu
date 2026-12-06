@@ -3800,8 +3800,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         },
-        onRegenerate = { id ->
+        onRegenerate = regenerate@{ id ->
             regenerationTrace(RuntimeDiagnostics.Code.REGEN_TAP)
+            if (!controller.messageMutationsAvailable()) {
+                regenerationTrace(RuntimeDiagnostics.Code.REGEN_BUSY)
+                return@regenerate
+            }
             val firstSourceKey = chatState.turns.firstOrNull { it.matchesKey(id) }?.listKey ?: id
             messageCallbacks.onRegenerate(firstSourceKey)
             if (controller.regenerationPreview()?.let { it.target.conversationId.value == renderedConversation } == true)

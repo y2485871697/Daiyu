@@ -20,7 +20,7 @@ class MessageConfirmationContractTest(unittest.TestCase):
         self.assertIn('action = { messageCallbacks.onDeleteTurn(firstSourceKey) }', deletion)
         self.assertIn('showCloseButton = false, deletionAppearance = true', deletion)
         self.assertIn('val firstSourceKey = chatState.turns.firstOrNull { it.matchesKey(id) }?.listKey ?: id', deletion)
-        caller = self.callback("onRegenerate = { id ->", "}, onSpeak =")
+        caller = self.callback("onRegenerate = regenerate@{ id ->", "}, onSpeak =")
         self.assertIn('messageCallbacks.onRegenerate(firstSourceKey)', caller)
         self.assertIn('publishChat(rowsChanged = false)', caller)
         self.assertNotIn('ConfirmPrompt', caller)

@@ -610,9 +610,10 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                       'tapped.innerScroll, afterTap.innerScroll, 1.0',
                       'else assertFalse("new text must not pull the unbounded list to the end", atScrollEnd())'):
             self.assertIn(token, case)
-        for token in ('composer.boundsInRoot.top', 'list.positionOnScreen - list.positionInRoot',
-                      'MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP',
-                      'instrumentation.uiAutomation.injectInputEvent(event, true)'):
+        for token in ('composer.boundsInRoot.top', 'awaitNativeWindowDraw(listView)',
+                      'messages.performTouchInput { down(point) }',
+                      'finally { messages.performTouchInput { up() } }',
+                      'it.touchEpoch > beforeTap.touchEpoch && !it.following'):
             self.assertIn(token, case)
         self.assertEqual(5, case.count('ui.waitUntil(5_000)'))
         self.assertIn('finally { ui.mainClock.autoAdvance = tapAutoAdvance }', case)

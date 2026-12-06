@@ -184,6 +184,31 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
         }
     }
 
+    fun testRegenerationReusesExactSidecarAndRejectsChangedVideoMetadata() {
+        val id = database.create(database.selectedAssistantId()).id
+        val (user, assistant) = pair(id)
+        val original = input(user)
+        database.send(user, assistant, videoInputs = listOf(original))
+        database.save(assistant.copy(status = RunStatus.COMPLETED))
+        database.draft(id, "independent draft")
+        val actions = MessageActionStore(database, app.daiyu.android.context.ContextService(scoped, database),
+            app.daiyu.android.media.MessageImageAssetStore(File(scoped.filesDir, "video-regeneration-images")))
+        val revision = actions.prepareRegeneration(actions.snapshot(id).targets.getValue(assistant.id.value))
+        actions.commitRegenerationCut(revision)
+        val afterCut = snapshot()
+        val (_, replacement) = pair(id)
+        val changed = MessageVideoInput(original.owner, original.references.map { it.copy(sha256 = "a".repeat(64)) })
+        rejects { database.send(user, replacement, videoInputs = listOf(changed), preserveDraft = true, reuseStoredUser = true) }
+        assertUnchanged(afterCut)
+        val reloaded = database.videoInputs(listOf(user)).single()
+        assertNotSame(original, reloaded)
+        assertEquals(projection(listOf(original)), projection(listOf(reloaded)))
+        database.send(user, replacement, videoInputs = listOf(reloaded), preserveDraft = true, reuseStoredUser = true)
+        assertEquals(listOf(user, replacement), physicalHistory(id))
+        assertEquals(projection(listOf(original)), projection(database.videoInputs(listOf(user))))
+        assertEquals("independent draft", database.conversations().single().draft)
+    }
+
     fun testWrongInputAndReferenceOwnersRollBackMessagesAndBothDrafts() {
         val retained = database.create(database.selectedAssistantId()).id
         database.draft(retained, "keep conversation draft"); database.draft("keep composer")

@@ -28,9 +28,15 @@ class MessageGenerationActionsContract(unittest.TestCase):
         self.assertIn("messageActionsCovered = !chatRouteSelected || sidebarVisible", activity)
         self.assertIn("controller.loadMessageBranchSnapshot(owner)", activity)
         self.assertIn("if (!controller.messageMutationsAvailable()) return@delete", activity)
-        regen = activity.split("onRegenerate = {", 1)[1].split("}, onSpeak =", 1)[0]
+        regen = activity.split("onRegenerate = regenerate@{", 1)[1].split("}, onSpeak =", 1)[0]
         for token in ("messageCallbacks.onRegenerate(firstSourceKey)", "REGEN_TAP"):
             self.assertIn(token, regen)
+        self.assertLess(regen.index("if (!controller.messageMutationsAvailable())"),
+                        regen.index("messageCallbacks.onRegenerate(firstSourceKey)"))
+        self.assertIn("return@regenerate", regen)
+        bar = (SRC / "ui/screens/chat/conversation/MessageActionBar.kt").read_text()
+        self.assertIn("val canRegenerate = regenerationAvailable && acceptsInput", bar)
+        self.assertIn("if (regenerationAvailable) 1f else .38f", bar)
         speech = activity.split("onSpeak = speak@{ id ->", 1)[1].split("onBranch = branch@", 1)[0]
         self.assertNotIn("messageMutationsAvailable()", speech)
         self.assertIn("speechHost.owner != renderedSpeechOwner", speech)

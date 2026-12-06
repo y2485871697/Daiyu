@@ -164,6 +164,8 @@ class ActivityTest : WiredActivityTestCase() {
             val located = ui.onNodeWithTag("chat-turn:su-21")
             ui.waitUntil(5_000) { located.isDisplayed() }
             assertTrue(located.fetchSemanticsNode().positionInRoot.y >= viewport.top - 2f)
+            dismissIme()
+            awaitImeFrame(messages, visible = false)
             mainThread { retainedControls(activity).onMenuAction(ChatMenuAction.BOTTOM) }
             awaitFollowingEnd(preTapMarker)
             val tailRow = node(tailTag).assertIsDisplayed()
@@ -174,37 +176,34 @@ class ActivityTest : WiredActivityTestCase() {
             ui.mainClock.autoAdvance = false
             try {
                 ui.waitForIdle()
-                awaitNativeWindowDraw(activity.window.decorView)
                 awaitNodeTouchReady(messages)
                 val list = messages.fetchSemanticsNode()
+                val listView = (list.root as androidx.compose.ui.platform.ViewRootForTest).view
+                awaitNativeWindowDraw(listView)
                 val composer = node("chat-composer-surface").fetchSemanticsNode()
                 val bounds = list.boundsInRoot
                 val readableBottom = minOf(bounds.bottom, composer.boundsInRoot.top)
                 assertTrue("tap must hit the reading viewport above the composer", readableBottom > bounds.top)
-                val point = androidx.compose.ui.geometry.Offset(bounds.center.x, (bounds.top + readableBottom) / 2f) +
-                    (list.positionOnScreen - list.positionInRoot)
+                val point = androidx.compose.ui.geometry.Offset(bounds.center.x,
+                    bounds.top + (readableBottom - bounds.top) * 0.4f) - list.positionInRoot
                 val beforeTap = checkNotNull(tailFrame.get())
-                check(beforeTap.following) { "the native tap must begin while following" }
-                val down = android.os.SystemClock.uptimeMillis()
-                for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
-                    val event = android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(),
-                        action, point.x, point.y, 0).apply { source = android.view.InputDevice.SOURCE_TOUCHSCREEN }
-                    try { assertTrue("native reading-viewport tap: $action", instrumentation.uiAutomation.injectInputEvent(event, true)) }
-                    finally { event.recycle() }
-                }
-                ui.waitUntil(5_000) {
-                    ui.mainClock.advanceTimeByFrame()
-                    ui.waitForIdle()
-                    awaitNativeWindowDraw(activity.window.decorView)
-                    tailFrame.get()?.let { it.touchEpoch > beforeTap.touchEpoch && !it.following } == true
-                }
+                check(beforeTap.following) { "the reading-viewport tap must begin while following" }
+                messages.performTouchInput { down(point) }
+                try {
+                    ui.waitUntil(5_000) {
+                        ui.mainClock.advanceTimeByFrame()
+                        ui.waitForIdle()
+                        awaitNativeWindowDraw(listView)
+                        tailFrame.get()?.let { it.touchEpoch > beforeTap.touchEpoch && !it.following } == true
+                    }
+                } finally { messages.performTouchInput { up() } }
                 val tapped = checkNotNull(tailFrame.get())
                 append("post-tap streaming revision published", "点击后正文\n".repeat(60))
                 awaitTailGrowth(originalHeight)
                 ui.waitUntil(5_000) {
                     ui.mainClock.advanceTimeByFrame()
                     ui.waitForIdle()
-                    awaitNativeWindowDraw(activity.window.decorView)
+                    awaitNativeWindowDraw(listView)
                     tailFrame.get()?.let { !it.following && it.touchEpoch == tapped.touchEpoch &&
                         if (tapped.bounded) it.bounded && it.maxOffset > tapped.maxOffset + 1.0 &&
                             kotlin.math.abs(it.viewportOffset - tapped.viewportOffset) <= 1.0 &&

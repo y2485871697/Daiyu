@@ -334,7 +334,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
 
     fun testLegacyTerminalAnswerStartsTypingOnlyAfterWorkflowDisposal() = verifyAnswerAdmission(mixed = false, terminal = true)
     fun testMixedTerminalAnswerStartsTypingOnlyAfterWorkflowDisposal() = verifyAnswerAdmission(mixed = true, terminal = true)
-    fun testUnclassifiedLiveAnswerWaitsForTurnEndThenWorkflowDisposal() = verifyAnswerAdmission(mixed = true, terminal = false)
+    fun testLiveAnswerUsesReceivedPrefixBeforeTurnEndAfterWorkflowDisposal() = verifyAnswerAdmission(mixed = true, terminal = false)
 
     fun testLegacyTerminalBodyTypesWithoutAStreamingSnapshot() = verifyAnswerAdmission(mixed = false, terminal = true, streamed = false)
     fun testMixedTerminalBodyTypesWithoutAStreamingSnapshot() = verifyAnswerAdmission(mixed = true, terminal = true, streamed = false)
@@ -427,13 +427,6 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             }
             if (workflow) ui.onNodeWithTag("tool-step:t1").assertIsDisplayed()
             mainThread { ready = true; done = terminal }
-            if (!terminal) {
-                ui.mainClock.advanceTimeBy(600)
-                ui.onNodeWithText(answer, useUnmergedTree = true).assertDoesNotExist()
-                assertEquals(0, advances.get())
-                assertDisclosure("work-process-header", expanded = true)
-                mainThread { done = true }
-            }
             val textMatcher = (hasTestTag("message-content-text:0") or
                 hasAnyAncestor(hasTestTag("message-content-text:0"))) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
             var firstVisible: String? = null
@@ -469,6 +462,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             assertTrue("The first received chunk must actually type after workflow disposal: first=$firstVisible trace=$admissionFrames\n$admissionPaints",
                 firstVisible!!.length in 1 until firstChunk.length)
             assertTrue(firstChunk.startsWith(firstVisible!!))
+            if (!terminal) assertFalse("The received prefix must paint before request completion", done)
             assertTrue(advances.get() > 0)
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
@@ -1184,7 +1178,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         assertDisclosure("work-process-header", expanded = true)
     }
 
-    fun testLiveAnswerStaysPendingUntilTurnEndAndOuterWorkflowExit() {
+    fun testLiveAnswerWaitsForActiveThoughtAndOuterExitButNotTurnEnd() {
         prepare()
         var source by mutableStateOf(message(listOf(tool("t1")), listOf(
             ReportedReasoning("r1", "first summary", 0L, System.nanoTime(), blockOffset = 0))).copy(status = RunStatus.RUNNING))
@@ -1196,12 +1190,11 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             ui.mainClock.advanceTimeBy(300)
             ui.onNodeWithText("first summary").assertIsDisplayed()
             assertDisclosure("work-process-header", expanded = true)
-            mainThread { source = source.copy(blocks = source.blocks + MessageBlock.Text("answer", "answer"),
-                reportedReasoning = source.reportedReasoning.map { it.frozen() }) }
+            mainThread { source = source.copy(blocks = source.blocks + MessageBlock.Text("answer", "answer")) }
             ui.mainClock.advanceTimeBy(600)
             ui.onNodeWithText("answer").assertDoesNotExist()
             assertDisclosure("work-process-header", expanded = true)
-            mainThread { source = source.copy(status = RunStatus.COMPLETED) }
+            mainThread { source = source.copy(reportedReasoning = source.reportedReasoning.map { it.frozen() }) }
             ui.mainClock.advanceTimeByFrame()
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
@@ -1219,7 +1212,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                     false
                 } else ui.onNodeWithText("answer").isDisplayed()
             }
-            assertEquals(RunStatus.COMPLETED, source.status)
+            assertEquals(RunStatus.RUNNING, source.status)
             ui.onNodeWithText("first summary").assertDoesNotExist()
             ui.onNodeWithTag("work-process-header").performClick()
             ui.mainClock.advanceTimeBy(300)
@@ -1234,10 +1227,9 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         try {
             for (mixed in listOf(false, true)) {
                 var answer by mutableStateOf(false)
-                var done by mutableStateOf(false)
                 val id = if (mixed) "mixed" else "legacy"
                 mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                    val base = mapped(message(listOf(tool(id)), emptyList()).copy(status = if (done) RunStatus.COMPLETED else RunStatus.RUNNING))
+                    val base = mapped(message(listOf(tool(id)), emptyList()).copy(status = RunStatus.RUNNING))
                     val step = base.workProcess!!.segments.flatMap { it.steps }.single()
                     val body = if (answer) "answer" else ""
                     androidx.compose.runtime.key(id) {
@@ -1251,12 +1243,12 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                 ui.onNodeWithTag("tool-step:$id").assertIsDisplayed()
                 assertDisclosure("work-process-header", expanded = true)
                 mainThread { answer = true }
-                ui.mainClock.advanceTimeBy(400)
-                assertDisclosure("work-process-header", expanded = true)
-                ui.onNodeWithText("answer").assertDoesNotExist()
-                mainThread { done = true }
-                ui.mainClock.advanceTimeByFrame()
-                assertDisclosure("work-process-header", expanded = false)
+                ui.waitUntil(5_000) {
+                    ui.mainClock.advanceTimeByFrame()
+                    ui.onNodeWithText("answer").assertDoesNotExist()
+                    ui.onNodeWithTag("work-process-header").fetchSemanticsNode().config[
+                        SemanticsProperties.StateDescription] == "已折叠"
+                }
                 ui.onNodeWithTag("tool-step:$id").assertExists()
                 ui.onNodeWithText("answer").assertDoesNotExist()
                 ui.mainClock.advanceTimeBy(48)

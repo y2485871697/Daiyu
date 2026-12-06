@@ -120,6 +120,7 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             val backgroundTicks = times.size
             val cursor = app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.BACKGROUND_CURSOR
             val beforeCursor = haptics[cursor]?.get() ?: 0
+            emit(ModelEvent.TextDelta("body", "关闭后台振动也不暂停文字。".repeat(30)))
             ui.waitUntil(5_000) { (haptics[cursor]?.get() ?: 0) > beforeCursor }
             assertFalse("Background vibration is off, not background ink", requests.any { it.background })
             session.release.countDown()

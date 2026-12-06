@@ -95,16 +95,16 @@ class ReleaseChatRecoveryContract(unittest.TestCase):
         self.assertIn('else AssistantWorkflowContent(work, steps, tail, leading = leading)', ordered)
         android = (DEVICE / 'ReasoningWorkflowTest.kt').read_text()
         for name in ('testTerminalAutoCollapseAndManualReopenDoNotBlockTheAnswer',
-                     'testLiveAnswerStaysPendingUntilTurnEndAndOuterWorkflowExit',
+                     'testLiveAnswerWaitsForActiveThoughtAndOuterExitButNotTurnEnd',
                      'testToolOnlyAnswerWaitsForOuterExitInBothContentPaths'):
             self.assertIn('fun ' + name, android)
-        self.assertNotIn('testDefaultOpenWorkflowReleasesTheAnswerWhileTheTurnIsStillRunning', android)
-        cases = android.split('fun testLiveAnswerStaysPendingUntilTurnEndAndOuterWorkflowExit', 1)[1].split(
+        self.assertIn('testLiveAnswerUsesReceivedPrefixBeforeTurnEndAfterWorkflowDisposal', android)
+        cases = android.split('fun testLiveAnswerWaitsForActiveThoughtAndOuterExitButNotTurnEnd', 1)[1].split(
             'fun testStopImmediatelyRemoves', 1)[0]
         self.assertIn('ui.mainClock.autoAdvance = false', cases)
         self.assertIn('ui.mainClock.advanceTimeBy(48)', cases)
-        self.assertLess(cases.index('ui.onNodeWithText("answer").assertDoesNotExist()'), cases.index('source.copy(status = RunStatus.COMPLETED)'))
-        self.assertIn('assertEquals(RunStatus.COMPLETED, source.status)', cases)
+        self.assertLess(cases.index('ui.onNodeWithText("answer").assertDoesNotExist()'), cases.index('source.copy(reportedReasoning = source.reportedReasoning.map { it.frozen() })'))
+        self.assertIn('assertEquals(RunStatus.RUNNING, source.status)', cases)
         self.assertIn('for (mixed in listOf(false, true))', cases)
         self.assertIn('androidx.compose.runtime.key(id)', cases)
         self.assertGreaterEqual(cases.count('ui.onNodeWithText("answer").assertDoesNotExist()'), 6)

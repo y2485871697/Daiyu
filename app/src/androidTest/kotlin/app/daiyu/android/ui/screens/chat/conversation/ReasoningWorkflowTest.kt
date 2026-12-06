@@ -525,6 +525,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
 
     private fun verifyNarrationFeedback(mixed: Boolean) {
         val text = "过程输出".repeat(100)
+        val scope = WorkflowVisualScope(baseline = false)
         var source by mutableStateOf(message(listOf(tool("t1").copy(result = null)), emptyList()).copy(status = RunStatus.RUNNING))
         val advances = java.util.concurrent.atomic.AtomicInteger()
         ui.mainClock.autoAdvance = false
@@ -532,11 +533,14 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                 val turn = ChatTurnMapper.map(listOf(source), dedicatedTool = { _, _ -> if (mixed) "probe" else null })
                     .single() as ChatTurnUi.Assistant
-                AssistantTurn(turn, ChatScreenActions(), onVisibleAdvance = { advances.incrementAndGet() })
+                CompositionLocalProvider(LocalWorkflowVisualScope provides scope) {
+                    AssistantTurn(turn, ChatScreenActions(), onVisibleAdvance = { advances.incrementAndGet() })
+                }
             } } }
             ui.mainClock.advanceTimeBy(400)
             mainThread { source = source.copy(blocks = source.blocks + MessageBlock.Text("narration", text)) }
             ui.mainClock.advanceTimeBy(500)
+            ui.onNodeWithTag("work-process-header").assertDoesNotExist()
             ui.onNodeWithText(text, useUnmergedTree = true).assertDoesNotExist()
             assertEquals(0, advances.get())
             mainThread {
@@ -552,8 +556,10 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                 if (!value.isNullOrEmpty()) first = value
                 first != null
             }
-            assertTrue("Confirmed narration must actually type", first!!.length in 1 until text.length)
-            assertTrue(text.startsWith(first!!))
+            val prefix = checkNotNull(first)
+            assertTrue("Confirmed narration must actually type: first=${prefix.length}/${text.length}, mixed=$mixed",
+                prefix.length in 1 until text.length)
+            assertTrue(text.startsWith(prefix))
             val drainFrames = ArrayDeque<String>()
             try {
                 val readShown: () -> String = {

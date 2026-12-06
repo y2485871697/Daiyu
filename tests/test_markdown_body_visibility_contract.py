@@ -21,7 +21,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
         leaf = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun markdownLineSpace', 1)[0]
         refresh = leaf.split('LaunchedEffect(clearance, owner) {', 1)[1].split('val publicationCheck', 1)[0]
-        self.assertIn('Triple(frame.layout?.size?.height, clearance.availableHeight(frame.coordinates), playback?.paused == true)', refresh)
+        self.assertIn('Triple(frame.layout?.let(::inkHeight), clearance.availableHeight(frame.coordinates), playback?.paused == true)', refresh)
         self.assertNotIn('Triple(frame.layout,', refresh)
         self.assertIn('}.collect { refreshAdmission() }', refresh)
         self.assertIn('snapshotFlow { publicationCheck() }.collect { publication?.setPending(owner, !it) }', leaf)
@@ -177,7 +177,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         clearance = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun TextLayoutResult.canPaintPrefixOf', 1)[0]
         for token in ('val candidateText = if (playback?.paused == true) displayedText else text',
                       'frame.layout = candidate', 'val future = nextLineText?.let { ScrollTextTiming.timed(Part.NEXT_LINE) { lineMeasurer.measureMarkdownNextLine(candidate, it) } }',
-                      'it.lineCount > candidate.lineCount', '(it.size.height - candidate.size.height).coerceAtLeast(0)',
+                      '(inkHeight(it) - inkHeight(candidate)).coerceAtLeast(0)',
                       'if (playback?.paused != true &&', 'clearance.prepareLine(owner, 0)',
                       'BasicText(displayedText, modifier.layout',
                       'inkHeight(actual) <= available + .01f',
@@ -189,16 +189,17 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertNotIn('== text', publication)
         self.assertNotIn('frame.layout = future', clearance)
         self.assertNotIn('BasicText(nextLineText', clearance)
-        self.assertNotIn('getLineBottom(', clearance)
+        self.assertNotIn('getLineBottom(', clearance.split('internal fun TextLayoutResult.markdownPrefixHeight', 1)[0])
+        self.assertIn('hasMoreText -> layout.markdownPrefixHeight()', clearance)
         future = clearance.split('val future = nextLineText?.let {', 1)[1].split('val drawn = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.drawn }', 1)[0]
         self.assertIn('lineMeasurer.measureMarkdownNextLine(candidate, it)', future)
-        self.assertIn('(it.size.height - candidate.size.height).coerceAtLeast(0)', future)
+        self.assertIn('(inkHeight(it) - inkHeight(candidate)).coerceAtLeast(0)', future)
         helper = ui.split('internal fun TextMeasurer.measureMarkdownNextLine(', 1)[1].split('internal fun markdownLineSpace(', 1)[0]
         for token in ('val input = candidate.layoutInput',
                       'if (!text.text.startsWith(input.text.text)) return null',
                       'constraints = input.constraints.copy(minHeight = 0)',
                       'density = input.density, layoutDirection = input.layoutDirection, fontFamilyResolver = input.fontFamilyResolver',
-                      'val nextLine = candidate.lineCount',
+                      "val nextLine = if (input.text.text.endsWith('\\n')) candidate.lineCount - 1 else candidate.lineCount",
                       'val probe = measurePrefix(text, maxLines = nextLine + 1)',
                       'if (probe.lineCount <= nextLine) return null',
                       'val start = probe.getLineStart(nextLine)',
@@ -212,14 +213,14 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('val lineMeasurer = rememberTextMeasurer(cacheSize = 2)', clearance)
         self.assertNotIn('val bottomPadding =', clearance)
         self.assertIn('val drawn = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.drawn }\n                ?.takeIf { it.canPaintPrefixOf(candidate) && it.layoutInput.text.isNotEmpty() }', clearance)
-        self.assertIn('frame.nextAdvance = future?.takeIf { it.lineCount > candidate.lineCount }', clearance)
-        self.assertIn('(frame.nextAdvance == 0 || drawn == null || candidate.size.height > drawn.size.height)', clearance)
+        self.assertIn('frame.nextAdvance = future?.let {', clearance)
+        self.assertIn('(frame.nextAdvance == 0 || drawn == null || inkHeight(candidate) > inkHeight(drawn))', clearance)
         self.assertIn('fun prepareNextLine()', clearance)
-        self.assertIn('clearance.bodyEndInLeaf(frame.coordinates), drawn?.size?.height?.toFloat()', clearance)
+        self.assertIn('clearance.bodyEndInLeaf(frame.coordinates), drawn?.let { inkHeight(it).toFloat() }', clearance)
         prepare = clearance.split('fun prepareNextLine()', 1)[1].split('fun placed(', 1)[0]
         self.assertIn('if (playback?.paused == true) return', prepare)
         self.assertIn('it.canPaintPrefixOf(candidate)', prepare)
-        self.assertIn('val growthPending = candidate != null && drawn != null && candidate.size.height > drawn.size.height', prepare)
+        self.assertIn('val growthPending = candidate != null && drawn != null && inkHeight(candidate) > inkHeight(drawn)', prepare)
         self.assertIn('clearance.prepareLine(owner, if (growthPending) 0 else markdownLineSpace(frame.nextAdvance,', prepare)
         self.assertNotIn('candidate.layoutInput.text != drawn.layoutInput.text', prepare)
         display = clearance.split('val displayedText by remember(', 1)[1].split('val candidateText =', 1)[0]

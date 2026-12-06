@@ -1031,7 +1031,11 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
 
     private fun paintedBottom(node: SemanticsNode, result: androidx.compose.ui.text.TextLayoutResult): Float? {
         val top = node.positionInRoot.y
-        val bottom = top + result.getLineBottom(result.lineCount - 1)
+        val text = result.layoutInput.text.text
+        val lastInkLine = (0 until result.lineCount).lastOrNull { line ->
+            text.substring(result.getLineStart(line), result.getLineEnd(line)).isNotBlank()
+        } ?: return null
+        val bottom = top + result.getLineBottom(lastInkLine)
         val entering = generateSequence(node.parent) { it.parent }.filter {
             it.config.getOrNull(WorkflowEntryEntering)?.invoke() == true
         }.toList()

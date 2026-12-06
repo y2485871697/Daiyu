@@ -688,7 +688,8 @@ class StreamingOcclusionContract(unittest.TestCase):
                       "maximumGap = ChatTailClearance.value + if (settled) 64f else 26f",
                       "0, differences)", "index < 90", "growthFrames > 120", "paintedGrowth >= 5",
                       "Lifecycle.State.CREATED", "Lifecycle.State.RESUMED",
-                      "if (entering.isEmpty()) return bottom", "it.config.getOrNull(WorkflowEntryEntering)?.invoke() == true",
+                      "result.getLineBottom(lastInkLine)", "if (entering.isEmpty()) return bottom",
+                      "it.config.getOrNull(WorkflowEntryEntering)?.invoke() == true",
                       "it.positionInRoot.y + it.size.height"):
             self.assertIn(token, source)
         observation = source.split("fun paintedBottom(", 1)[1].split("fun testNewToolHeaderHasNoPartialInkAtTheOriginalSafetyEdge(", 1)[0]

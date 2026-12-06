@@ -71,7 +71,7 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
         self.assertNotIn('.finish()', receipt)
         self.assertNotIn('admissionWasVisible', listing)
         control = (CHAT / 'ReplyPresentationControl.kt').read_text()
-        self.assertIn('settledTurn != turn || pendingLanes.isNotEmpty() || hasUnspentInk()', control)
+        self.assertIn('settledTurn != turn || turn.status != RunStatus.COMPLETED && pendingLanes.isNotEmpty() || hasUnspentInk()', control)
         self.assertIn('turn.status == RunStatus.COMPLETED && !hasUnspentInk()', control)
         self.assertIn('if (reply?.reasoningStopped == true) presentation.stopAtVisible()', screen)
         self.assertIn('rows.any { it.listKey == previousKey }) presentation.finish()', screen)

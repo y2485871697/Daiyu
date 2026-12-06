@@ -36,6 +36,7 @@ internal class MarkdownReveal(
     internal val publication: MarkdownPaintPublication = MarkdownPaintPublication(),
     val inkEnabled: Boolean = false,
     val diagnosticOwner: Long = 0L,
+    private val requestedSources: Map<String, MarkdownTypingSource> = emptyMap(),
     val onDocumentAdvance: () -> Unit = {},
 ) {
     fun displayText(id: String) = target?.parts?.firstOrNull { it.source.id == id }?.displayed.orEmpty()
@@ -43,10 +44,17 @@ internal class MarkdownReveal(
         val start = target?.let { it.limit(id, it.start) } ?: 0
         val part = target?.parts?.firstOrNull { it.source.id == id }
         val previous = publication.inks[id]
-        val ink = if (previous != null && part != null) previous.forSource(part.source, start, stopped)
-            else previous ?: MarkdownInk(if (stopped) 0 else start, part?.source)
+        val ink = if (previous != null && part != null) {
+            if (renderIsBehindInk(id, previous)) previous
+            else previous.forSource(part.source, start, stopped)
+        } else previous ?: MarkdownInk(if (stopped) 0 else start, part?.source)
         publication.inks[id] = ink
         return ink
+    }
+    fun renderIsBehindInk(id: String, ink: MarkdownInk): Boolean {
+        val parsed = target?.parts?.firstOrNull { it.source.id == id }?.source ?: return true
+        val requested = requestedSources[id] ?: return false
+        return ink.aheadOf(parsed, requested)
     }
     private val completion = derivedStateOf { exact && target != null && visible() >= target.total }
     val settled: Boolean get() = completion.value && publication.settled(target)
@@ -363,7 +371,7 @@ internal fun rememberMarkdownReveal(
     DisposableEffect(playback?.control, motion, retainedLane) {
         onDispose {
             motion.target?.let { if (retainedLane == null) motion.pause(it) else motion.detach(it) }
-            if (retainedLane == null) playback?.control?.reportPending(motion, false)
+            playback?.control?.reportPending(motion, false)
         }
     }
     val clearanceOwner = remember(motion) { Any() }
@@ -375,8 +383,9 @@ internal fun rememberMarkdownReveal(
         target.parts == parts && target.parts.map { it.source } == sources
     val currentTarget = rememberUpdatedState(target)
     val budgets = remember(identity, resetEpoch, frame, publication) { MarkdownRevealBudgets(currentTarget, frame, publication) }
-    return remember(target, frame, exact, budgets, streamSnapshot) {
-        MarkdownReveal(target, frame, exact, budgets, budgets.publication, streamSnapshot, diagnosticOwner) { currentAdvance() }
+    val requestedSources = remember(sources) { sources.associateBy { it.id } }
+    return remember(target, frame, exact, budgets, streamSnapshot, sources) {
+        MarkdownReveal(target, frame, exact, budgets, budgets.publication, streamSnapshot, diagnosticOwner, requestedSources) { currentAdvance() }
     }
 }
 

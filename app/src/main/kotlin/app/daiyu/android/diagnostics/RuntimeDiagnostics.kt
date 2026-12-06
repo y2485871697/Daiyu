@@ -509,9 +509,12 @@ internal object RuntimeDiagnostics {
         if (directory == null || (!enabled && attachment == null && presentation == null) || epoch != generation.get()) return
         try {
             val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment, presentation)
+            val retainProtocol = (failure as? app.daiyu.android.domain.ModelRequestException)?.diagnostic?.transport
+                ?.streamIssue == app.daiyu.android.domain.ModelStreamIssue.TOOL_UNCONFIRMED
             executor.execute {
                 try { lock.withLock {
                     if (generation.get() != epoch) return@withLock
+                    if (retainProtocol) appendProtocolFailure(row)
                     val missing = dropped.getAndSet(0)
                     if (missing > 0) append(JSONObject().put("code", Code.DROPPED.name).put("count", missing).toString())
                     append(row)
@@ -611,6 +614,19 @@ internal object RuntimeDiagnostics {
         } catch (_: Throwable) { } finally { lock.unlock() }
     }
 
+    // The noisy UI ring can rotate in seconds. Keep only a few already-sanitized failures separately.
+    private fun appendProtocolFailure(row: String) {
+        val root = directory ?: return
+        check(root.isDirectory || root.mkdirs())
+        val file = File(root, PROTOCOL_FAILURES)
+        val rows = if (file.isFile && file.length() <= 128 * 1024) file.readLines().takeLast(7) else emptyList()
+        val tmp = File(root, "$PROTOCOL_FAILURES.tmp")
+        try {
+            tmp.writeText((rows + row).joinToString("\n", postfix = "\n"))
+            check(tmp.renameTo(file))
+        } finally { tmp.delete() }
+    }
+
     private fun append(text: String) {
         val root = directory ?: return
         check(root.isDirectory || root.mkdirs())
@@ -680,17 +696,32 @@ internal object RuntimeDiagnostics {
                 } catch (_: Exception) { }
             } }
         }
-        JSONArray(rows.toList())
+        if (childOnly) return@withLock JSONArray(rows.toList())
+        val failureFile = File(root, PROTOCOL_FAILURES)
+        val retained = if (failureFile.isFile && failureFile.length() <= 128 * 1024) {
+            failureFile.readLines().takeLast(8).mapNotNull { line ->
+                try { JSONObject(line) } catch (_: org.json.JSONException) { null }
+            }
+        } else emptyList()
+        val present = rows.mapTo(mutableSetOf()) { it.toString() }
+        val missing = retained.filter { present.add(it.toString()) }
+        if (missing.isEmpty()) JSONArray(rows.toList())
+        else JSONArray((rows.toList().takeLast(256 - missing.size) + missing)
+            .sortedBy { it.optLong("time_ms", Long.MAX_VALUE) })
     }
 
     fun clear() = lock.withLock {
         backGeneration.incrementAndGet()
         generation.incrementAndGet()
         active.clear()
-        directory?.let { root -> for (i in 0..2) File(root, "trace-$i.jsonl").let { check(!it.exists() || it.delete()) } }
+        directory?.let { root ->
+            for (name in (0..2).map { "trace-$it.jsonl" } + listOf(PROTOCOL_FAILURES, "$PROTOCOL_FAILURES.tmp"))
+                File(root, name).let { check(!it.exists() || it.delete()) }
+        }
         dropped.set(0)
         childDropped.set(0)
     }
 
+    private const val PROTOCOL_FAILURES = "tool-unconfirmed.jsonl"
     internal const val FILE_BYTES = 512 * 1024
 }

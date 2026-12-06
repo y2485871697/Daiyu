@@ -323,7 +323,46 @@ class MarkdownRevealHapticsTest {
         assertTrue(counts.isEmpty())
         val replacement = backgroundInkPart(lane, source.copy(text = "替换"), "替换", DetachedLane.BODY)
         assertNotSame(next.ink, replacement.ink)
-        assertEquals(2.0, replacement.ink.position, 0.0)
+        assertEquals("Unrecognized live source must not snap to its end", 0.0, replacement.ink.position, 0.0)
+    }
+
+    @Test fun foregroundStaleParseDoesNotReplaceNewerBackgroundInk() {
+        val prefix = MarkdownTypingSource("body", "前台旧解析")
+        val full = prefix.copy(text = prefix.text + "后台已接收的新文字".repeat(8))
+        val lane = ReplyTypingLane(emptyList())
+        val background = backgroundInkPart(lane, full, full.text, DetachedLane.BODY)
+        background.ink.detached = true
+        repeat(7) { background.ink.advanceDetached(background.text, background.boundaries, .016) }
+        background.ink.detached = false
+        val frontier = background.ink.position
+        val old = MarkdownTypingTarget(listOf(MarkdownTypingPart(prefix, prefix.text.length)), 0, true, false)
+        val frame = androidx.compose.runtime.mutableStateOf(MarkdownTypingFrame(old, prefix.text.length))
+        val render = MarkdownReveal(old, frame, exact = false, publication = MarkdownPaintPublication(lane.inks),
+            requestedSources = mapOf(full.id to full))
+        assertTrue(render.renderIsBehindInk("body", background.ink))
+        assertSame(background.ink, render.inkFor("body", stopped = false))
+        assertEquals(frontier, background.ink.position, 0.0)
+        assertTrue(background.ink.hasRemaining)
+        val rewritten = full.copy(text = "不同正文")
+        assertFalse(background.ink.aheadOf(prefix, rewritten))
+    }
+
+    @Test fun backgroundCompletionClearsPresentationPauseOnlyAfterLastGrapheme() {
+        val live = ChatTurnUi.Assistant("reply", status = app.daiyu.android.domain.RunStatus.RUNNING)
+        val done = live.copy(status = app.daiyu.android.domain.RunStatus.COMPLETED, finalText = "前后台😀继续".repeat(20))
+        val control = ReplyPresentationControl(live.listKey, true)
+        val lane = control.lane("body:reply", MarkdownParserIdentity(defaultMarkdownParser), 0L) { emptyList() }
+        val source = MarkdownTypingSource("final", done.finalText)
+        val part = backgroundInkPart(lane, source, source.text, DetachedLane.BODY)
+        control.reportPending(lane.motion, true)
+        control.settleBackgroundBody(done, lane)
+        assertTrue(control.pending(done))
+        part.ink.detached = true
+        assertTrue(part.ink.advanceDetachedGraphemes(part.text, part.boundaries, .05) in 1..ReplyCharacterTicks.BURST)
+        assertTrue(part.ink.position < part.text.length)
+        repeat(200) { part.ink.advanceDetached(part.text, part.boundaries, .016) }
+        control.settleBackgroundBody(done, lane)
+        assertFalse(control.pending(done))
     }
 
     @Test fun backgroundDoesNotReplayBaselineOrFinishedReasoning() {

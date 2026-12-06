@@ -739,7 +739,12 @@ internal fun ChatMessageList(
     if (tailAssistant != null && replyPlayback != null && replyPlayback.control.matches(tailAssistant)) {
         BackgroundReplyBody(tailAssistant.listKey, replyPlayback, workflowAdmissions.scope(tailAssistant.listKey, false),
             revealResetEpoch, { !scrollResumed && pageInputOwned && !currentRetainingRows },
-            actions.readBackgroundReply, actions.onBackgroundTextAdvance)
+            actions.readBackgroundReply, actions.onBackgroundTextAdvance,
+            livePart = { current ->
+                if (reconnects.isEmpty()) null
+                else if (assistantTurns[current.listKey] == current) reconnectPartsByKey[current.listKey]?.parts?.lastOrNull()
+                else reconnectParts(current, reconnects).parts.lastOrNull()
+            })
     }
     val assistantOwnerKey by rememberUpdatedState(tailAssistant?.listKey)
     val turnKeys = remember(turns) { turns.map { it.listKey } }

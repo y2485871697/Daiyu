@@ -149,6 +149,7 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
                 if (!ui.mainClock.autoAdvance) ui.mainClock.advanceTimeByFrame()
                 ui.onAllNodesWithTag("chat-send").fetchSemanticsNodes().size == 1
             }
+            node("chat-control").assertDoesNotExist()
             val settled = times.size
             node("chat-messages").performTouchInput { swipeDown() }
             node("chat-messages").performTouchInput { swipeUp() }
@@ -336,6 +337,7 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
                 ui.onAllNodesWithTag("chat-send").fetchSemanticsNodes().size == 1 }
             assertEquals(1, fixture.opens.get())
             assertTrue(requests.any { it.background })
+            node("chat-control").assertDoesNotExist()
             val settled = times.size
             node("chat-messages").performTouchInput { swipeDown() }
             node("chat-messages").performTouchInput { swipeUp() }

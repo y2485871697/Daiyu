@@ -244,12 +244,23 @@ class RenamePresentationActivityTest : WiredActivityTestCase() {
             ui.runOnIdle { data.enabled = true }
             ui.onNodeWithContentDescription("Worker模型").assertIsEnabled().performClick()
             awaitUniqueTag("chat-model-picker")
-            node("chat-model-option:other-local").performClick()
-            awaitControl("non-GPT model selected from actual picker") {
-                data.repository.snapshot(data.editor.owner).profiles.single().modelId == "other-local"
-            }
             awaitNodeWindowFocus(node("chat-model-picker"))
+            awaitDialogEnter(node("chat-model-picker"))
             dismissIme()
+            awaitDialogImeFrame(node("chat-model-picker"), visible = false)
+            val otherModel = "chat-model-option:other-local"
+            node("chat-model-list").scrollToDescendant(hasTestTag(otherModel))
+            val option = node(otherModel)
+            awaitNodeTouchReady(option)
+            option.performTouchInput { click() }
+            ui.waitUntil(5_000) {
+                data.repository.snapshot(data.editor.owner).profiles.single().modelId == "other-local" ||
+                    data.editor.state is SubAgentEditorState.Error
+            }
+            assertEquals("Non-GPT option must be saved; editor=${(data.editor.state as? SubAgentEditorState.Error)?.reason}",
+                "other-local", data.repository.snapshot(data.editor.owner).profiles.single().modelId)
+            node(otherModel).assertIsSelected()
+            awaitNodeWindowFocus(node("chat-model-picker"))
             instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
             ui.waitUntil(5_000) { ui.onAllNodesWithTag("chat-model-picker").fetchSemanticsNodes().isEmpty() }
             node("subagent-gpt-speed-worker").assertDoesNotExist()

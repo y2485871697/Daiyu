@@ -245,6 +245,16 @@ class MessageMarkdownTest : WiredActivityTestCase() {
                         softWrap = true, constraints = constraints, density = Density(1f, fontScale),
                         layoutDirection = LayoutDirection.Ltr)
                     val first = native("Ag")
+                    for (lineBreak in listOf("\n", "\r\n")) {
+                        val prefix = native("Ag$lineBreak")
+                        val next = native("Ag${lineBreak}端")
+                        assertTrue(prefix.size.height > prefix.markdownPrefixHeight())
+                        assertEquals(kotlin.math.ceil(prefix.getLineBottom(0)).toInt(), prefix.markdownPrefixHeight())
+                        val future = checkNotNull(measurer.measureMarkdownNextLine(prefix,
+                            AnnotatedString("Ag${lineBreak}端${lineBreak}未到的下一行")))
+                        assertEquals(next.layoutInput.text, future.layoutInput.text)
+                        assertEquals(next.size.height, future.markdownPrefixHeight())
+                    }
                     for ((received, expected) in listOf(
                         "Ag\n\nAg" to "Ag\n",
                         "Ag\r\nAg\r\nAg" to "Ag\r\nAg",

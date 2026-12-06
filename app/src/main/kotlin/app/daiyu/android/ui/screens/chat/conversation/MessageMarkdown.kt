@@ -268,10 +268,14 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         BasicText(text, modifier, style, softWrap = softWrap)
         return
     }
-    // The input is already bounded to the current grapheme. Reserve a real trailing blank
-    // line as well: BasicText places it even when the last character is a newline.
-    fun inkHeight(layout: TextLayoutResult): Int = if (ink != null && inkControl?.stopped == true)
-        ink.visibleHeight(layout, inkOffset, true) else layout.size.height
+    val hasMoreText by rememberUpdatedState(nextLineText != null)
+    // A prefix ending at a hard break creates a native empty line before any ink reaches it.
+    fun inkHeight(layout: TextLayoutResult): Int = when {
+        ink == null -> layout.size.height
+        inkControl?.stopped == true -> ink.visibleHeight(layout, inkOffset, true)
+        hasMoreText -> layout.markdownPrefixHeight()
+        else -> layout.size.height
+    }
     if (clearance == null) {
         var result by remember { mutableStateOf<TextLayoutResult?>(null) }
         val bounds = remember(ink, text.text) { ink?.let { MarkdownTextBoundaries(text.text) } }
@@ -341,9 +345,9 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             candidate != null && it.canPaintPrefixOf(candidate) && it.layoutInput.text.isNotEmpty()
         }
         // Finish the current native line before reserving the following one.
-        val growthPending = candidate != null && drawn != null && candidate.size.height > drawn.size.height
+        val growthPending = candidate != null && drawn != null && inkHeight(candidate) > inkHeight(drawn)
         clearance.prepareLine(owner, if (growthPending) 0 else markdownLineSpace(frame.nextAdvance,
-            clearance.bodyEndInLeaf(frame.coordinates), drawn?.size?.height?.toFloat()))
+            clearance.bodyEndInLeaf(frame.coordinates), drawn?.let { inkHeight(it).toFloat() }))
     }
     fun placed(coordinates: LayoutCoordinates) {
         frame.coordinates = coordinates
@@ -367,7 +371,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
     }
     LaunchedEffect(clearance, owner) {
         snapshotFlow {
-            Triple(frame.layout?.size?.height, clearance.availableHeight(frame.coordinates), playback?.paused == true)
+            Triple(frame.layout?.let(::inkHeight), clearance.availableHeight(frame.coordinates), playback?.paused == true)
         }.collect { refreshAdmission() }
     }
     val publicationCheck by rememberUpdatedState { published() }
@@ -399,13 +403,11 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                 frame.layout = candidate
             frame.measureConstraints = textConstraints
             val future = nextLineText?.let { ScrollTextTiming.timed(Part.NEXT_LINE) { lineMeasurer.measureMarkdownNextLine(candidate, it) } }
-            frame.nextAdvance = future?.takeIf { it.lineCount > candidate.lineCount }?.let {
-                (it.size.height - candidate.size.height).coerceAtLeast(0)
-            } ?: 0
+            frame.nextAdvance = future?.let { (inkHeight(it) - inkHeight(candidate)).coerceAtLeast(0) } ?: 0
             val drawn = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.drawn }
                 ?.takeIf { it.canPaintPrefixOf(candidate) && it.layoutInput.text.isNotEmpty() }
             if (playback?.paused != true &&
-                (frame.nextAdvance == 0 || drawn == null || candidate.size.height > drawn.size.height))
+                (frame.nextAdvance == 0 || drawn == null || inkHeight(candidate) > inkHeight(drawn)))
                 clearance.prepareLine(owner, 0)
             layout(constraints.constrainWidth(maxOf(candidate.size.width, committed.width)),
                 constraints.constrainHeight(if (ink == null) maxOf(candidate.size.height, committed.height) else inkHeight(candidate))) {
@@ -457,13 +459,20 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
     }
 }
 
+internal fun TextLayoutResult.markdownPrefixHeight(): Int {
+    val text = layoutInput.text.text
+    if (!text.endsWith('\n')) return size.height
+    val lastGlyph = text.indexOfLast { it != '\n' && it != '\r' }
+    return if (lastGlyph < 0) 0 else kotlin.math.ceil(getLineBottom(getLineForOffset(lastGlyph))).toInt()
+}
+
 internal fun TextMeasurer.measureMarkdownNextLine(candidate: TextLayoutResult, text: AnnotatedString): TextLayoutResult? {
     val input = candidate.layoutInput
     if (!text.text.startsWith(input.text.text)) return null
     fun measurePrefix(prefix: AnnotatedString, maxLines: Int = Int.MAX_VALUE) = measure(prefix, input.style,
         softWrap = input.softWrap, maxLines = maxLines, constraints = input.constraints.copy(minHeight = 0),
         density = input.density, layoutDirection = input.layoutDirection, fontFamilyResolver = input.fontFamilyResolver)
-    val nextLine = candidate.lineCount
+    val nextLine = if (input.text.text.endsWith('\n')) candidate.lineCount - 1 else candidate.lineCount
     val probe = measurePrefix(text, maxLines = nextLine + 1)
     if (probe.lineCount <= nextLine) return null
     val start = probe.getLineStart(nextLine)

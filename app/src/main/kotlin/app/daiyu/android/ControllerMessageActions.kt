@@ -1,8 +1,12 @@
 package app.daiyu.android
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.domain.Conversation
 import app.daiyu.android.storage.MessageActionSnapshot
 import app.daiyu.android.storage.MessageActionTarget
+
+internal fun regenerationTrace(code: Code) = RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.UI_DISPATCH, code)
 
 internal enum class MessageAction { EDIT_USER, SAVE_EDIT, BRANCH, DELETE_TURN, REGENERATE, RETRY_STEP }
 /** Receipt for THIS preparation, not inferred from a later history refresh or another send. */
@@ -35,11 +39,22 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
         fun invoke(action: MessageAction, id: String, text: String? = null,
             images: List<app.daiyu.android.media.ImageAttachment> = emptyList(),
             retainedImages: List<app.daiyu.android.domain.MessageImageReference>? = null) {
-            if (lease !== token || !isCurrent()) return
-            if (action != MessageAction.BRANCH && !controller.messageMutationsAvailable()) return
+            val regeneration = action == MessageAction.REGENERATE
+            if (lease !== token || !isCurrent()) {
+                if (regeneration) regenerationTrace(Code.REGEN_STALE)
+                return
+            }
+            if (action != MessageAction.BRANCH && !controller.messageMutationsAvailable()) {
+                if (regeneration) {
+                    regenerationTrace(Code.REGEN_BUSY)
+                    result(MessageActionResult.Rejected("请等待运行、恢复或数据操作结束后再重新生成"))
+                }
+                return
+            }
             val target: MessageActionTarget? = if (action == MessageAction.RETRY_STEP) snapshot?.steps?.get(id)
                 else (snapshot?.renderedTargets?.get(id) ?: snapshot?.targets?.get(id))
             if (target == null) {
+                if (regeneration) regenerationTrace(Code.REGEN_NO_TARGET)
                 result(MessageActionResult.Rejected("消息操作快照不可用；请刷新后重试")); return
             }
             val admitted = controller.messageAction(action, target, replacementText = text, editImages = images,
@@ -48,8 +63,17 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
                 // work is in flight. Rebinding fences old gestures, not an admitted receipt.
                 // Branch UNKNOWN is already retained by the controller, outside this UI lease;
                 // do NOT relax the fence to deliver navigation/editor effects to an old host.
-                if (ownerEpoch === admittedOwner && isResultCurrent()) result(it)
+                val current = ownerEpoch === admittedOwner && isResultCurrent()
+                if (regeneration) regenerationTrace(when {
+                    !current -> Code.REGEN_RECEIPT_STALE
+                    it is MessageActionResult.Regenerated && it.outcome == RegenerationSendOutcome.ACCEPTED -> Code.REGEN_ACCEPTED
+                    it is MessageActionResult.Regenerated && it.cancelled -> Code.REGEN_CANCELLED
+                    it is MessageActionResult.Unknown || it is MessageActionResult.Regenerated && it.outcome == RegenerationSendOutcome.UNKNOWN -> Code.REGEN_UNKNOWN
+                    else -> Code.REGEN_REJECTED
+                })
+                if (current) result(it)
             }
+            if (regeneration) regenerationTrace(if (admitted) Code.REGEN_ADMITTED else Code.REGEN_REJECTED)
             if (!admitted) result(MessageActionResult.Rejected("请等待运行、恢复或数据操作结束后再操作消息"))
         }
         return Callbacks(

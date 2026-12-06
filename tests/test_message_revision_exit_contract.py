@@ -29,14 +29,14 @@ class MessageRevisionExitContract(unittest.TestCase):
                       'assertFalse(checkNotNull(entrance).claimed)', 'testFastReceiptRetainsOriginalSuffixUntilExitFinishes'):
             self.assertIn(token, device)
 
-    def test_replacement_reading_never_forces_follow_and_gestures_release_the_anchor(self):
+    def test_edited_replacement_reading_anchor_and_gesture_release(self):
         rows = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertNotIn('replacementGesture', rows)
         self.assertIn('item(key = key, contentType = "revision-tail-space")', rows)
         viewport = rows.split('val replacementViewportHeight by', 1)[1].split('val replacementAnchor =', 1)[0]
-        self.assertIn('remember(listState, submissionPreview?.replaceFromKey)', viewport)
+        self.assertIn('remember(listState, anchoredReplacement?.replaceFromKey)', viewport)
         self.assertIn('derivedStateOf {', viewport)
-        self.assertIn('if (submissionPreview?.replaceFromKey == null) 0 else listState.layoutInfo.viewportSize.height', viewport)
+        self.assertIn('if (anchoredReplacement?.replaceFromKey == null) 0 else listState.layoutInfo.viewportSize.height', viewport)
         self.assertIn('replacementViewportHeight, touchEpoch, scrollRequest?.serial)', rows)
         self.assertNotIn('listState.layoutInfo.viewportSize.height, touchEpoch', rows)
         self.assertIn('replacementSpace.anchorMessageId', rows)

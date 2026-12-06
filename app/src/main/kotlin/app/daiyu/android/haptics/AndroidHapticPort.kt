@@ -13,6 +13,8 @@ import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.annotation.RequiresApi
+import app.daiyu.android.diagnostics.HapticTrace
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 import app.daiyu.android.domain.haptics.*
 import java.lang.ref.WeakReference
 
@@ -102,6 +104,7 @@ class AndroidHapticPort(view: View) : HapticPort {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
         }
         motorStarted = true
+        if (request.background) HapticTrace.mark(HC.BACKGROUND_MOTOR_SUBMITTED)
         return HapticDelivery.PLAYED
     }
 

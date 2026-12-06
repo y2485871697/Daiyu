@@ -36,6 +36,8 @@ internal class ProviderRequestTrace(
     var announcedToolCalls: Int? = null
     var confirmedToolCalls: Int? = null
     var matchedToolCalls: Int? = null
+    var terminalItemKinds: Map<ModelTerminalItemKind, Int> = emptyMap()
+    var unconfirmedSlotKinds: Map<ModelTerminalItemKind, Int> = emptyMap()
     var promptCache: PromptCacheRequestTrace? = null
 
     fun localDisconnectRequested() { locallyDisconnected = true }
@@ -80,7 +82,9 @@ internal class ProviderRequestTrace(
             streamIssue = streamIssue.takeIf { reason == ModelFailure.PROTOCOL },
             announcedToolCalls = announcedToolCalls.takeIf { reason == ModelFailure.PROTOCOL },
             confirmedToolCalls = confirmedToolCalls.takeIf { reason == ModelFailure.PROTOCOL },
-            matchedToolCalls = matchedToolCalls.takeIf { reason == ModelFailure.PROTOCOL })
+            matchedToolCalls = matchedToolCalls.takeIf { reason == ModelFailure.PROTOCOL },
+            terminalItemKinds = terminalItemKinds.takeIf { streamIssue == ModelStreamIssue.TOOL_UNCONFIRMED }.orEmpty(),
+            unconfirmedSlotKinds = unconfirmedSlotKinds.takeIf { streamIssue == ModelStreamIssue.TOOL_UNCONFIRMED }.orEmpty())
     }
 
     private fun socketDetail(failure: Throwable): ModelSocketDetail {

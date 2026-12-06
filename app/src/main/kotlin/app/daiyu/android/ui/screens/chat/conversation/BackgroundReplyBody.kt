@@ -5,6 +5,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import app.daiyu.android.diagnostics.HapticTrace
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 import app.daiyu.android.domain.RunStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -25,7 +27,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
             if (turn == null || !playback.control.pending(turn)) return@collectLatest
             val content = turn.workflowContent()
             val reasoning = content.steps.filterIsInstance<MessageContentUi.Reasoning>()
-            val released = visualScope.bodyWasReleased(key) || content.work?.running != true &&
+            val released = visualScope.bodyWasReleased(key) || content.hasLiveAnswerTail() || content.work?.running != true &&
                 reasoning.none { it.reported.activeSinceNanos != null }
             val sources = buildList {
                 content.leading.filterIsInstance<MessageContentUi.Text>().forEach {
@@ -58,8 +60,10 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     !playback.control.stopped && currentRead(key) == turn) {
                     val part = next.firstOrNull { it.ink.position < it.text.length } ?: break
                     val now = System.nanoTime()
-                    if (part.ink.advanceDetached(part.text, part.boundaries, (now - before) / 1e9) && part.kind.pulses(turn.status))
-                        currentAdvance(key, part.kind == DetachedLane.ACTIVE_REASON)
+                    if (part.ink.advanceDetached(part.text, part.boundaries, (now - before) / 1e9)) {
+                        if (part.kind == DetachedLane.BODY) HapticTrace.mark(HC.BACKGROUND_CURSOR, part.ink.position.toInt())
+                        if (part.kind.pulses(turn.status)) currentAdvance(key, part.kind == DetachedLane.ACTIVE_REASON)
+                    }
                     before = now
                     delay(16)
                 }

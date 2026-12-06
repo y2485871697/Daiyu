@@ -199,6 +199,9 @@ enum class ModelStreamIssue { VALIDATION, JSON_SHAPE, JSON_VALUE, EMPTY_RESPONSE
     TOOL_CONFIRMATION, TOOL_OUTPUT_ECHO, TOOL_DUPLICATE_ID, TOOL_UNCONFIRMED,
     TOOL_NAME_MISMATCH, TOOL_ARGUMENT_MISMATCH, RESPONSE_STATUS, SEQUENCE, RESPONSE_ID }
 
+enum class ModelTerminalItemKind { MESSAGE, REASONING, FUNCTION_CALL, FUNCTION_CALL_OUTPUT, WEB_SEARCH_CALL,
+    CUSTOM_TOOL_CALL, COMPUTER_CALL, FILE_SEARCH_CALL, OTHER, MISSING, UNINDEXED }
+
 data class ModelTransportDiagnostic(
     val phase: ModelTransportPhase,
     val cause: ModelTransportCause,
@@ -218,6 +221,8 @@ data class ModelTransportDiagnostic(
     val announcedToolCalls: Int? = null,
     val confirmedToolCalls: Int? = null,
     val matchedToolCalls: Int? = null,
+    val terminalItemKinds: Map<ModelTerminalItemKind, Int> = emptyMap(),
+    val unconfirmedSlotKinds: Map<ModelTerminalItemKind, Int> = emptyMap(),
 ) {
     init {
         require(requestElapsedMs >= 0 && sseFrames >= 0)

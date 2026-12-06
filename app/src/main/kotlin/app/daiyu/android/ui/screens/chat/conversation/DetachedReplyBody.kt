@@ -29,7 +29,7 @@ internal fun DetachedReplyBody(turn: ChatTurnUi.Assistant, workflow: AssistantWo
     val ordered = workflow ?: rememberAssistantWorkflowContent(turn)
     // Workflow narration and the pending answer are not admitted answer text.
     val reasoning = remember(ordered.steps) { ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported } }
-    val bodyReleased = visualScope.bodyWasReleased(turn.listKey) ||
+    val bodyReleased = visualScope.bodyWasReleased(turn.listKey) || ordered.hasLiveAnswerTail() ||
         ordered.work?.running != true && reasoning.none { it.activeSinceNanos != null }
     if (!bodyReleased && (ordered.body.isNotEmpty() || ordered.pending.isNotEmpty()))
         SideEffect { HapticTrace.mark(if (reasoning.any { it.activeSinceNanos != null }) HC.BODY_WAIT_REASON else HC.BODY_WAIT_WORK) }

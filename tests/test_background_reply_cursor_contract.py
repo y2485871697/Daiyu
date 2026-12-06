@@ -24,8 +24,10 @@ class BackgroundReplyCursorContract(unittest.TestCase):
             self.assertIn(token, screen)
         self.assertIn('!scrollResumed && pageInputOwned && !currentRetainingRows', (CHAT / 'ChatMessageList.kt').read_text())
         main = (APP / 'MainActivity.kt').read_text().split('readBackgroundReply = { key ->', 1)[1].split('onInteractiveModeChange', 1)[0]
+        self.assertNotIn('store.read().backgroundOn', main)
+        self.assertIn('HC.BACKGROUND_CURSOR', body)
         for token in ['!voiceForeground', 'editorGeneration == renderedEditorGeneration', 'tail?.listKey == key',
-                      'hapticsHost?.backgroundAdvance(renderedConversation, reasoning)', 'store.read().backgroundOn']:
+                      'hapticsHost?.backgroundAdvance(renderedConversation, reasoning)']:
             self.assertIn(token, main)
 
     def test_pacing_suppresses_network_debt_but_keeps_existing_motor_policy(self):
@@ -45,7 +47,7 @@ class BackgroundReplyCursorContract(unittest.TestCase):
     def test_replacement_anchor_cannot_be_the_removed_tail_or_steal_a_gesture(self):
         chat = (CHAT / 'ChatMessageList.kt').read_text()
         anchor = chat.split('val replacementAnchor =', 1)[1].split('val replacementClearancePx', 1)[0]
-        for token in ['replacementSpace.retainedBefore(submissionPreview.replaceFromKey)',
+        for token in ['replacementSpace.retainedBefore(anchoredReplacement.replaceFromKey)',
                       'retained.any { it.listKey == row.key }', 'retained.lastOrNull()',
                       'touchEpoch != gesture', 'listState.isScrollInProgress', 'listState.scrollToItem(anchor, -offset)']:
             self.assertIn(token, anchor)

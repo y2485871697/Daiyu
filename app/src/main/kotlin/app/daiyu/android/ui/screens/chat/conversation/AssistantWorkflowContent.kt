@@ -77,6 +77,18 @@ internal fun ChatTurnUi.Assistant.workflowContent(): AssistantWorkflowContent {
     else AssistantWorkflowContent(work, steps, body, narration, leading = leadingContent)
 }
 
+internal fun AssistantWorkflowContent.hasLiveAnswerTail(): Boolean =
+    pending.any { it is MessageContentUi.Text && it.text.isNotBlank() } && steps.none {
+        when (it) {
+            is MessageContentUi.Reasoning -> it.reported.activeSinceNanos != null
+            is MessageContentUi.Tool -> it.step.state == WorkStepState.PENDING
+            else -> false
+        }
+    }
+
+internal fun AssistantWorkflowContent.admitAnswerTail(): AssistantWorkflowContent =
+    if (pending.isEmpty()) this else copy(body = body + pending, pending = emptyList())
+
 /** Mixed content is authoritative; an empty legacy list is not evidence of body text. */
 internal fun ChatTurnUi.Assistant.hasBodyTextActions(): Boolean =
     if (content.isNotEmpty()) content.any { it is MessageContentUi.Text && it.text.isNotBlank() }

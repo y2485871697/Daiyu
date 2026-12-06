@@ -32,6 +32,7 @@ internal object RuntimeDiagnostics {
         INPUT_TEXT_DELTA, INPUT_TEXT_FINAL, INPUT_REASON_DELTA, INPUT_REASON_FINAL, INPUT_OTHER,
         BODY_NO_SOURCE, BODY_WAIT_WORK, BODY_WAIT_REASON, BODY_WAIT_PARSE, BODY_NO_CURSOR, BODY_NO_PAINT,
         BODY_SOURCE_CHANGED, BODY_TAKEOVER, BODY_CAUGHT_UP, DETACHED_REASON, DETACHED_BODY,
+        BACKGROUND_CURSOR, BACKGROUND_MOTOR_SUBMITTED,
         INK_DRAW, INK_NO_LISTENER, DOCUMENT_DRAW, DETACHED_ADVANCE, TICK_OFFER,
         TICK_EXPIRED, TICK_FIRE, TICK_DISPOSED, INK_CALLBACK_BLOCKED, ROW_FORWARD, ROW_HIDDEN, TERMINAL_GATE,
         HOST_REJECT, HOST_FORWARD, BINDING_GONE, SESSION_CLOSED, NO_OWNER,
@@ -57,6 +58,8 @@ internal object RuntimeDiagnostics {
         CACHE_BYPASS,
         RECEIPT_ACCEPTED,
         RECEIPT_STALE,
+        REGEN_TAP, REGEN_CONFIRM_SHOWN, REGEN_CONFIRM_ACCEPTED, REGEN_STALE, REGEN_BUSY, REGEN_NO_TARGET,
+        REGEN_ADMITTED, REGEN_ACCEPTED, REGEN_CANCELLED, REGEN_UNKNOWN, REGEN_REJECTED, REGEN_RECEIPT_STALE,
         SUPPLEMENT_QUEUED, SUPPLEMENT_UI_RECEIPT, SUPPLEMENT_EDITOR_SETTLED, SUPPLEMENT_COMMIT_ACCEPTED,
         SUPPLEMENT_COMMIT_REJECTED, SUPPLEMENT_COMMIT_UNCONFIRMED,
         SUMMARY_REDUCED, SUMMARY_NOT_REDUCED, SUMMARY_EMPTY,
@@ -558,6 +561,10 @@ internal object RuntimeDiagnostics {
                     transport.announcedToolCalls?.let { value.put("announced_tool_calls", it) }
                     transport.confirmedToolCalls?.let { value.put("confirmed_tool_calls", it) }
                     transport.matchedToolCalls?.let { value.put("matched_tool_calls", it) }
+                    if (transport.streamIssue == app.daiyu.android.domain.ModelStreamIssue.TOOL_UNCONFIRMED) {
+                        value.put("terminal_item_kinds", JSONObject(transport.terminalItemKinds.mapKeys { it.key.name }))
+                        value.put("unconfirmed_slot_kinds", JSONObject(transport.unconfirmedSlotKinds.mapKeys { it.key.name }))
+                    }
                 }
             }
         }

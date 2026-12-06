@@ -23,7 +23,12 @@ class MessageConfirmationContractTest(unittest.TestCase):
                 caller = self.callback(start, end)
                 label = '删除' if action == 'onDeleteTurn' else '确定'
                 self.assertIn(f'ConfirmPrompt("{title}", "", "{label}",', caller)
-                self.assertIn(f"action = {{ messageCallbacks.{action}({argument}) }}", caller)
+                if action == "onRegenerate":
+                    confirmation = caller.split("action = {", 1)[1].split("}, showCloseButton", 1)[0]
+                    self.assertIn("REGEN_CONFIRM_ACCEPTED", confirmation)
+                    self.assertIn(f"messageCallbacks.{action}({argument})", confirmation)
+                else:
+                    self.assertIn(f"action = {{ messageCallbacks.{action}({argument}) }}", caller)
                 if action == "onDeleteTurn":
                     self.assertIn("val firstSourceKey = chatState.turns.firstOrNull { it.matchesKey(id) }?.listKey ?: id", caller)
                 if action == "onDeleteTurn":

@@ -592,14 +592,16 @@ internal fun ChatMessageList(
     val density = LocalDensity.current
     val turnHeights = remember { mutableStateMapOf<String, Int>() }
     val replacementSpace = remember { RegenerationTailSpace() }
-    val replacementViewportHeight by remember(listState, submissionPreview?.replaceFromKey) {
+    val bottomRegeneration = submissionPreview?.takeIf { it.replaceFromKey != null && it.text == null }
+    val anchoredReplacement = submissionPreview.takeUnless { it === bottomRegeneration }
+    val replacementViewportHeight by remember(listState, anchoredReplacement?.replaceFromKey) {
         derivedStateOf {
-            if (submissionPreview?.replaceFromKey == null) 0 else listState.layoutInfo.viewportSize.height
+            if (anchoredReplacement?.replaceFromKey == null) 0 else listState.layoutInfo.viewportSize.height
         }
     }
-    val replacementAnchor = remember(submissionPreview?.key) {
-        if (submissionPreview?.replaceFromKey == null) null else {
-            val retained = replacementSpace.retainedBefore(submissionPreview.replaceFromKey)
+    val replacementAnchor = remember(anchoredReplacement?.key) {
+        if (anchoredReplacement?.replaceFromKey == null) null else {
+            val retained = replacementSpace.retainedBefore(anchoredReplacement.replaceFromKey)
             val layout = listState.layoutInfo
             val visible = layout.visibleItemsInfo.firstOrNull { row ->
                 retained.any { it.listKey == row.key } && row.offset + row.size > layout.viewportStartOffset
@@ -608,9 +610,9 @@ internal fun ChatMessageList(
                 ?: retained.lastOrNull()?.let { it.listKey to layout.viewportStartOffset }
         }
     }
-    if (submissionPreview?.replaceFromKey != null && replacementSpace.anchorKey == null)
+    if (anchoredReplacement?.replaceFromKey != null && replacementSpace.anchorKey == null)
         replacementSpace.captureAnchor(replacementAnchor?.first, replacementAnchor?.second)
-    LaunchedEffect(submissionPreview?.key, revisionExit, replacementAnchor) {
+    LaunchedEffect(anchoredReplacement?.key, revisionExit, replacementAnchor) {
         if (revisionExit != null || replacementAnchor == null || !scrollResumed || !pageActive) return@LaunchedEffect
         val gesture = touchEpoch
         withFrameNanos { }
@@ -620,7 +622,7 @@ internal fun ChatMessageList(
         if (anchor >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.key == key })
             listState.scrollToItem(anchor, -offset)
     }
-    val replacementClearancePx = replacementSpace.clearance(turns, submissionPreview, turnHeights,
+    val replacementClearancePx = replacementSpace.clearance(turns, anchoredReplacement, turnHeights,
         with(density) { ChatTurnSpacing.roundToPx() }, with(density) { pendingReplyGap.roundToPx() },
         replacementViewportHeight, touchEpoch, scrollRequest?.serial)
     val replacementClearance = with(density) { replacementClearancePx.toDp() }
@@ -1186,6 +1188,27 @@ internal fun ChatMessageList(
             if (unwrapped && !committed) nestedTail.bounded = true
             nestedTail.migrating = false
         }
+    }
+    var placedRegeneration by remember { mutableStateOf<String?>(null) }
+    val regenerationGesture = remember(bottomRegeneration?.key) { touchEpoch }
+    val regenerationNavigation = remember(bottomRegeneration?.key) { scrollRequest?.serial }
+    LaunchedEffect(bottomRegeneration?.key, scrollResumed, pageActive, retainingRows) {
+        val preview = bottomRegeneration ?: return@LaunchedEffect
+        if (placedRegeneration == preview.key || !scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
+        listState.stopScroll(MutatePriority.PreventUserInput)
+        withFrameNanos { }
+        if (touchEpoch != regenerationGesture || currentScrollSerial != regenerationNavigation || currentDragging ||
+            !scrollResumed || !pageActive || currentRetainingRows || currentTailIndex < 0) return@LaunchedEffect
+        replacementSpace.clearAnchor()
+        disclosureViewport.cancelAnchor()
+        listState.scrollToItem(currentTailIndex)
+        followBottom = true
+        wasDragged = false
+        placedRegeneration = preview.key
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+            app.daiyu.android.diagnostics.ChatGeometryTrace.record("regeneration_position",
+                "scroll_back" to listState.canScrollBackward, "scroll_forward" to listState.canScrollForward,
+                "tail_index" to currentTailIndex, "touch_epoch" to touchEpoch)
     }
     val requestedIndex = scrollRequest?.targetIndex(turns) ?: -1
     LaunchedEffect(scrollRequest, requestedIndex, turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows) {
@@ -1934,9 +1957,10 @@ internal fun AssistantTurn(
 ) = key(turn.listKey) {
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
     val requestComplete = turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
-    val ordered = remember(sourceWorkflow, requestComplete) {
+    val liveAnswer = turn.status == RunStatus.RUNNING && sourceWorkflow.hasLiveAnswerTail()
+    val ordered = remember(sourceWorkflow, requestComplete, liveAnswer) {
         sourceWorkflow.withResolvedTerminalCards().let { source ->
-            if (!requestComplete) source else source.copy(body = source.body + source.pending, pending = emptyList())
+            if (requestComplete || liveAnswer) source.admitAnswerTail() else source
         }
     }
     val bodySources = remember(ordered.leading, ordered.body) {

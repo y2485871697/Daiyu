@@ -42,7 +42,7 @@ class RegenerationHandoffContract(unittest.TestCase):
         self.assertIn('ConversationDatabase(application, afterSendRowsWritten)', fixture)
 
 
-    def test_hidden_reply_keeps_measured_extent_until_replaced_or_reader_moves(self):
+    def test_edited_tail_keeps_extent_but_regeneration_positions_the_real_bottom(self):
         rows = (CHAT / 'ChatMessageList.kt').read_text()
         for token in ('RegenerationTailSpace()', 'turnHeights[turn.listKey] = it.height',
                       'replacementSpace.placeholderKey?.let', '!holdingReplacement',
@@ -54,7 +54,9 @@ class RegenerationHandoffContract(unittest.TestCase):
                       'turns.indexOfLast { it.id == anchorId }', 'extent - filled - pendingGap'):
             self.assertIn(token, space)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
-        for oracle in ('"retained user must not jump", userBounds.top, user.top, 1f',
+        for token in ('it.replaceFromKey != null && it.text == null', 'listState.scrollToItem(currentTailIndex)', 'followBottom = true'):
+            self.assertIn(token, rows)
+        for oracle in ('Retained question must land beside the composer', '"revision-tail-space").assertDoesNotExist()',
                        '"composer geometry must not change", composerBounds, composer',
                        'assertEquals(original, fixture.database.messages(conversation.id))',
                        'testRegenerationCancelPreservesHistoryAndRejectsControlsFromThePreviousAttempt'):

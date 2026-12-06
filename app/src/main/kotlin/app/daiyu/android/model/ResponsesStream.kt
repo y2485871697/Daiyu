@@ -36,6 +36,19 @@ internal object ResponsesStream {
         }
     }
 
+    private fun terminalKind(item: JSONObject?): ModelTerminalItemKind = when (item?.optString("type")) {
+        null -> ModelTerminalItemKind.MISSING
+        "message" -> ModelTerminalItemKind.MESSAGE
+        "reasoning" -> ModelTerminalItemKind.REASONING
+        "function_call" -> ModelTerminalItemKind.FUNCTION_CALL
+        "function_call_output" -> ModelTerminalItemKind.FUNCTION_CALL_OUTPUT
+        "web_search_call" -> ModelTerminalItemKind.WEB_SEARCH_CALL
+        "custom_tool_call" -> ModelTerminalItemKind.CUSTOM_TOOL_CALL
+        "computer_call" -> ModelTerminalItemKind.COMPUTER_CALL
+        "file_search_call" -> ModelTerminalItemKind.FILE_SEARCH_CALL
+        else -> ModelTerminalItemKind.OTHER
+    }
+
     /** Working deltas are bounded; only an accepted batch advances the resumable cursor. */
     class State(private val bufferDeltas: Boolean = false, private val nanoTime: () -> Long = System::nanoTime,
         private val summaryRequest: Boolean = false) {
@@ -46,6 +59,7 @@ internal object ResponsesStream {
         private var output:List<String>?=null
         private var usage:ModelEvent.Usage?=null
         private val calls=linkedMapOf<String,ToolInvocation>()
+        private val callSlots = mutableMapOf<String, Int>()
         private val parts=mutableMapOf<String,SortedMap<Int,String>>()
         private val textIds = linkedMapOf<Int, String>()
         private val textAliases = linkedMapOf<String, String>()
@@ -76,7 +90,7 @@ internal object ResponsesStream {
         }.toString()
 
         private data class Memory(val id: String?, val sequence: Long?, val output: List<String>?,
-            val usage: ModelEvent.Usage?, val calls: Map<String, ToolInvocation>,
+            val usage: ModelEvent.Usage?, val calls: Map<String, ToolInvocation>, val callSlots: Map<String, Int>,
             val parts: Map<String, SortedMap<Int, String>>,
             val textIds: Map<Int, String>, val textAliases: Map<String, String>,
             val pendingText: Map<String, SortedMap<Int, String>>,
@@ -85,13 +99,14 @@ internal object ResponsesStream {
             val pendingReasoning: Map<String, String>, val chars: Int)
         private fun capture(): Memory {
             fun copy(values: Map<String, SortedMap<Int, String>>) = values.mapValues { java.util.TreeMap(it.value) }
-            return Memory(responseId, acknowledgedSequence, output, usage, LinkedHashMap(calls), copy(parts),
+            return Memory(responseId, acknowledgedSequence, output, usage, LinkedHashMap(calls), HashMap(callSlots), copy(parts),
                 LinkedHashMap(textIds), LinkedHashMap(textAliases), copy(pendingText), copy(summaries),
                 LinkedHashMap(searchIds), LinkedHashMap(reasoningIds), LinkedHashMap(reasoningAliases), LinkedHashMap(pendingReasoning), chars)
         }
         private fun restore(saved: Memory) {
             responseId = saved.id; acknowledgedSequence = saved.sequence; output = saved.output; usage = saved.usage
             calls.clear(); calls.putAll(saved.calls)
+            callSlots.clear(); callSlots.putAll(saved.callSlots)
             parts.clear(); parts.putAll(saved.parts)
             textIds.clear(); textIds.putAll(saved.textIds)
             textAliases.clear(); textAliases.putAll(saved.textAliases)
@@ -435,6 +450,8 @@ internal object ResponsesStream {
                         val value = call(item)
                         val previous = calls.putIfAbsent(value.id.value, value)
                         if (previous != null) confirmCall(previous, value)
+                        val slot = event.opt("output_index")
+                        if (slot is Int && slot >= 0) callSlots.putIfAbsent(value.id.value, slot)
                     }
                 }
                 "response.completed" -> {
@@ -464,6 +481,13 @@ internal object ResponsesStream {
                     trace?.announcedToolCalls = calls.size
                     trace?.confirmedToolCalls = confirmed.size
                     trace?.matchedToolCalls = calls.keys.count { it in confirmed }
+                    if (trace != null && calls.keys.any { it !in confirmed }) {
+                        trace.terminalItemKinds = (0 until out.length()).asSequence()
+                            .groupingBy { terminalKind(out.optJSONObject(it)) }.eachCount()
+                        trace.unconfirmedSlotKinds = calls.keys.asSequence().filter { it !in confirmed }
+                            .groupingBy { id -> callSlots[id]?.let { terminalKind(out.optJSONObject(it)) }
+                                ?: ModelTerminalItemKind.UNINDEXED }.eachCount()
+                    }
                     calls.forEach { (id, value) -> confirmCall(value, confirmed[id]) }
                     calls.clear(); calls.putAll(confirmed)
                     usage=ProviderUsage.responses(response)

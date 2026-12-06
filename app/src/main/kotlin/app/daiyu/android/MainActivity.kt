@@ -3731,7 +3731,6 @@ class MainActivity : ComponentActivity() {
         readBackgroundReply = { key ->
             if (activityUsable() && !voiceForeground && retainedPage == "chat" && !sidebarVisible &&
                 selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
-                (application as ChatApplication).hapticsRuntime.store.read().backgroundOn &&
                 controller.active?.let { controller.runState(it)?.pauseRequested } != true) {
                 (chatState.turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { it.listKey == key &&
                     !it.stopRequested && it.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) }
@@ -3792,12 +3791,21 @@ class MainActivity : ComponentActivity() {
             }
         },
         onRegenerate = regenerate@{ id ->
-            if (!controller.messageMutationsAvailable()) return@regenerate
+            regenerationTrace(RuntimeDiagnostics.Code.REGEN_TAP)
+            if (!controller.messageMutationsAvailable()) {
+                regenerationTrace(RuntimeDiagnostics.Code.REGEN_BUSY)
+                toast("请等待运行、恢复或数据操作结束后再重新生成")
+                return@regenerate
+            }
             val target = actionSnapshot?.renderedTargets?.get(id) ?: actionSnapshot?.targets?.get(id)
             val index = chatState.turns.indexOfFirst { it.matchesKey(id) }
             if (target != null && index >= 0 && chatState.turns.drop(index + 1).any { it is ChatTurnUi.User }) {
+                regenerationTrace(RuntimeDiagnostics.Code.REGEN_CONFIRM_SHOWN)
                 prompt = ConfirmPrompt("重新生成将删除此回复及后面的消息", "", "确定",
-                    action = { messageCallbacks.onRegenerate(id) }, showCloseButton = false, secondaryCancel = true)
+                    action = {
+                        regenerationTrace(RuntimeDiagnostics.Code.REGEN_CONFIRM_ACCEPTED)
+                        messageCallbacks.onRegenerate(id)
+                    }, showCloseButton = false, secondaryCancel = true)
             } else messageCallbacks.onRegenerate(id)
         }, onSpeak = speak@{ id ->
             if (displayWindow != null || !activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible ||

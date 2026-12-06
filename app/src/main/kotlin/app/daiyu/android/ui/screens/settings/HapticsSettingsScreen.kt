@@ -145,6 +145,9 @@ internal fun HapticsSettingsScreen(
                 }
             }
         }
+        if (settings.backgroundOn) item(key = "background_vibration_policy") {
+            SettingsNote("后台震动受系统的铃声模式及通知震动设置影响。关闭代鱼的后台震动不会暂停逐字输出。")
+        }
         error?.let { message -> item(key = "haptics_error") { SettingsNote(message, error = true) } }
     }
     top.yukonga.miuix.kmp.window.WindowDialog(show = intensityDialog, title = "震动幅度",

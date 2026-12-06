@@ -502,7 +502,7 @@ class StreamingOcclusionContract(unittest.TestCase):
                       "protectMeasuredTail && last.size != nestedTail.contentHeight", "layout = listState.layoutInfo"):
             self.assertIn(token, correction)
         self.assertNotIn("nestedTail.migrating || nestedTail.followCatchup", correction)
-        self.assertIn("if (nestedTail.followCatchup && !viewportCorrection) return", correction)
+        self.assertIn("if (nestedTail.followCatchup && !viewportCorrection && !boundedTerminalReveal) return", correction)
         self.assertIn("if (!protectMeasuredTail && resumeFollowPending", correction)
         self.assertIn("readyTurns[activeTail.listKey] == activeTail", correction)
         self.assertIn("revealedTurns[activeTail.listKey] != activeTail", correction)

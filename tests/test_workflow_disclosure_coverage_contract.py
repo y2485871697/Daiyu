@@ -264,7 +264,7 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
                       'val boundedTerminalReveal = nestedTail.bounded && currentTailKey == assistantOwnerKey &&',
                       'if (!protectMeasuredTail && (activeTail?.status == RunStatus.RUNNING || nestedTail.bounded)) return',
                       'val protectMeasuredTail = shortBoundedTail || boundedTerminalReveal || viewportCorrection',
-                      'if (nestedTail.followCatchup && !viewportCorrection) return',
+                      'if (nestedTail.followCatchup && !viewportCorrection && !boundedTerminalReveal) return',
                       'if (!protectMeasuredTail && resumeFollowPending',
                       'activeTail.status != RunStatus.RUNNING && !activeTail.isStreaming',
                       'readyTurns[activeTail.listKey] == activeTail',

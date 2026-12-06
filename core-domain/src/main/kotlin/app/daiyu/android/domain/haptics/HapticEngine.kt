@@ -133,10 +133,7 @@ class HapticEngine(private val clock: HapticClock) {
         val host = hosts[owner] ?: run { skipped?.invoke(TickSkip.NO_OWNER); return null }
         if (!visible(host)) { skipped?.invoke(TickSkip.NOT_VISIBLE); return null }
         if (!allowed(host, false)) { skipped?.invoke(TickSkip.NOT_ALLOWED); return null }
-        val now = clock.nowMillis()
-        if (now - lastTick < 32L) { skipped?.invoke(TickSkip.THROTTLED); return null }
-        lastTick = now
-        return generation(host)
+        return cursorTick(host, skipped)
     }
 
     /** Call once per newly arrived grapheme batch, not once per UI rebind. */
@@ -178,8 +175,12 @@ class HapticEngine(private val clock: HapticClock) {
     fun pacedAdvance(owner: Owner, reasoning: Boolean): HapticDelivery? {
         val host = hosts[owner] ?: return null
         if (!host.pacedOutput || foreground || !allowed(host, reasoning)) return null
+        return cursorTick(host)
+    }
+
+    private fun cursorTick(host: Host, skipped: ((TickSkip) -> Unit)? = null): HapticDelivery? {
         val now = clock.nowMillis()
-        if (now - lastTick < 32L) return null
+        if (now - lastTick < 32L) { skipped?.invoke(TickSkip.THROTTLED); return null }
         lastTick = now
         return generation(host)
     }

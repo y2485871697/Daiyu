@@ -405,10 +405,10 @@ class ChatMessageListMeasurePhaseTest : WiredActivityTestCase() {
         fun turn(): ChatTurnUi.Assistant {
             val blocks = buildList<app.daiyu.android.domain.MessageBlock> {
                 repeat(count) { index ->
-                    add(app.daiyu.android.domain.MessageBlock.Tool(app.daiyu.android.domain.ToolInvocation(
-                        app.daiyu.android.domain.ToolCallId("gate-tool-$index"), "lookup", "{}"), "done"))
                     if (index % 3 == 2) add(app.daiyu.android.domain.MessageBlock.Text(
                         "gate-narration-$index", "这是一段夹在工具节点之间的普通叙述。"))
+                    add(app.daiyu.android.domain.MessageBlock.Tool(app.daiyu.android.domain.ToolInvocation(
+                        app.daiyu.android.domain.ToolCallId("gate-tool-$index"), "lookup", "{}"), "done"))
                 }
             }
             val message = app.daiyu.android.domain.Message(app.daiyu.android.domain.MessageId("gate-tail"),
@@ -446,6 +446,7 @@ class ChatMessageListMeasurePhaseTest : WiredActivityTestCase() {
         fun number(diagnostic: String, name: String): Float =
             Regex("\\b$name=([0-9]+(?:\\.[0-9]+)?)").find(diagnostic)?.groupValues?.get(1)?.toFloat()
                 ?: error("Missing $name: $diagnostic")
+        ui.waitUntil(5_000) { geometry().contains("follow=true canFollow=true") }
         val settled = geometry()
         assertTrue("Must start as the actual follower: $settled", settled.contains("follow=true canFollow=true"))
         assertTrue("Must not repeat the old zero-offset fixture: $settled", number(settled, "a") > 1f && number(settled, "q") > 1f)

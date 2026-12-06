@@ -525,7 +525,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
 
     private fun verifyNarrationFeedback(mixed: Boolean) {
         val text = "过程输出".repeat(100)
-        var source by mutableStateOf(message(listOf(tool("t1")), emptyList()).copy(status = RunStatus.RUNNING))
+        var source by mutableStateOf(message(listOf(tool("t1").copy(result = null)), emptyList()).copy(status = RunStatus.RUNNING))
         val advances = java.util.concurrent.atomic.AtomicInteger()
         ui.mainClock.autoAdvance = false
         try {
@@ -539,7 +539,9 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             ui.mainClock.advanceTimeBy(500)
             ui.onNodeWithText(text, useUnmergedTree = true).assertDoesNotExist()
             assertEquals(0, advances.get())
-            mainThread { source = source.copy(blocks = source.blocks + tool("t2")) }
+            mainThread {
+                source = source.copy(blocks = listOf(tool("t1"), MessageBlock.Text("narration", text), tool("t2")))
+            }
             var first: String? = null
             val matcher = (hasTestTag("message-content-text:1") or hasAnyAncestor(hasTestTag("message-content-text:1"))) and
                 SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)

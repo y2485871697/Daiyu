@@ -120,14 +120,12 @@ internal fun DetachedReplyBody(turn: ChatTurnUi.Assistant, workflow: AssistantWo
             if (next == null) {
                 if (targets.any { it.lane == DetachedLane.BODY }) HapticTrace.mark(HC.BODY_CAUGHT_UP)
                 if (exact && currentTurn.status == RunStatus.COMPLETED) {
-                    playback.control.reportPending(lane.motion, false)
-                    playback.control.setSettled(currentTurn, true)
+                    playback.control.settleBackgroundBody(currentTurn, lane)
                 }
                 snapshotFlow { targets.any { it.ink.position < it.text.length } ||
                     exact && currentTurn.status == RunStatus.COMPLETED }.first { it }
                 if (targets.none { it.ink.position < it.text.length } && exact && currentTurn.status == RunStatus.COMPLETED) {
-                    playback.control.reportPending(lane.motion, false)
-                    playback.control.setSettled(currentTurn, true)
+                    playback.control.settleBackgroundBody(currentTurn, lane)
                     break
                 }
             }

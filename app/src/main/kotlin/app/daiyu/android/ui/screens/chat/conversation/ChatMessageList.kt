@@ -943,6 +943,8 @@ internal fun ChatMessageList(
             val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
             "follow=$followBottom canFollow=${canFollowBottom()} dragging=$currentDragging initial=$initialPositionPending" +
                 " retained=$currentRetainingRows resumed=$scrollResumed page=$pageActive exact=$exactNavigationOwnsScroll" +
+                " replacement=$holdingReplacement scrollPending=${currentScrollSerial != null && currentScrollSerial != consumedScrollSerial}" +
+                " disclosureAnchored=${disclosureViewport.active != null} tailPresent=${currentTailIndex >= 0}" +
                 " bounded=${state.bounded} migrating=${state.migrating} catchup=${state.followCatchup}" +
                 " a=${state.scrollOffset} q=${state.viewportOffset} H=${state.contentHeight} max=${state.maxOffset}" +
                 " item=${item?.offset}/${item?.size} origin=${state.itemOrigin} actual=$actual viewport=${viewport?.size?.height}" +
@@ -999,7 +1001,7 @@ internal fun ChatMessageList(
                 revealedTurns[activeTail.listKey] != activeTail
             val protectMeasuredTail = shortBoundedTail || boundedTerminalReveal || viewportCorrection || sameFrameReasoning ||
                 workflowTextGrowth
-            if (nestedTail.followCatchup && !viewportCorrection) return
+            if (nestedTail.followCatchup && !viewportCorrection && !boundedTerminalReveal) return
             if (!protectMeasuredTail && (activeTail?.status == RunStatus.RUNNING || nestedTail.bounded)) return
             var last = layout.visibleItemsInfo.lastOrNull {
                 it.index == currentTailIndex && it.key == currentTailKey

@@ -558,8 +558,13 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                       'assertTrue("A long append must actually traverse an intermediate painted frontier", intermediate)',
                       'finally { ui.mainClock.autoAdvance = wasAdvancing }'):
             self.assertIn(token, helper)
+        order = ('ui.mainClock.autoAdvance = false', 'instrumentation.runOnMainSync { publish() }',
+                 'ui.mainClock.advanceTimeByFrame()', 'awaitNativeWindowDraw(nativeView)', 'paintSlots.sampleInk("tail")')
+        self.assertEqual([helper.index(token) for token in order], sorted(helper.index(token) for token in order))
         method = source.split('fun testSameItemStreamingGrowthFollowsUntilTouchAndExplicitBottomRestoresIt()', 1)[1].split('    fun ', 1)[0]
-        self.assertLess(method.index('awaitAppendedTailPaint(first.finalText, receivedText)'),
+        self.assertLess(method.index('awaitAppendedTailPaint(first.finalText, receivedText) {'),
+                        method.index('first.copy(finalText = receivedText)'))
+        self.assertLess(method.index('first.copy(finalText = receivedText)'),
                         method.index('assertCompactTail("流式增高末尾")'))
         for token in ('ui.waitUntil(5_000)', 'performTouchInput { click(center) }',
                       'ChatScrollRequest(2)', 'assertCompactTail("触摸后末尾")'):

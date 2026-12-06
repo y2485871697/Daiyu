@@ -316,7 +316,7 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
         }
     }
 
-    private fun awaitAppendedTailPaint(previousText: String, receivedText: String) {
+    private fun awaitAppendedTailPaint(previousText: String, receivedText: String, publish: () -> Unit) {
         val previousLength = markdownBlocksLength(app.daiyu.android.MarkdownParser.parse(previousText))
         val expectedLength = markdownBlocksLength(app.daiyu.android.MarkdownParser.parse(receivedText))
         val wasAdvancing = ui.mainClock.autoAdvance
@@ -326,6 +326,8 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
             val nativeView = (host.root as androidx.compose.ui.platform.ViewRootForTest).view
             var previous = previousLength
             var reached = false
+            // Publish only after stopping automatic advancement, or synchronization can finish the whole append.
+            instrumentation.runOnMainSync { publish() }
             var intermediate = false
             for (frame in 0 until expectedLength - previousLength + 30) {
                 ui.mainClock.advanceTimeByFrame()
@@ -353,9 +355,9 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
             traceFirstGrowth("scale=$scale") {
                 val first = screen.turns.last() as ChatTurnUi.Assistant
                 val receivedText = first.finalText + "\n\n" + answer("流式增高末尾", 30)
-                mainThread { screen = screen.copy(turns = listOf(screen.turns.first(),
-                    first.copy(finalText = receivedText))) }
-                awaitAppendedTailPaint(first.finalText, receivedText)
+                awaitAppendedTailPaint(first.finalText, receivedText) {
+                    screen = screen.copy(turns = listOf(screen.turns.first(), first.copy(finalText = receivedText)))
+                }
                 assertCompactTail("流式增高末尾")
             }
             traceFirstGrowth("scale=$scale detached append") {

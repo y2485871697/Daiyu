@@ -146,7 +146,8 @@ class ResponsesProtocolCompatibilityTest {
     @Test fun unconfirmedToolReportsOnlyBoundedTerminalSlotKinds() {
         val events = mutableListOf<ModelEvent>()
         val announced = frame(event("response.output_item.done").put("output_index", 1).put("item", call()))
-        val terminal = frame(terminal(JSONObject().put("type", "message").put("id", "PRIVATE_ID"),
+        val terminal = frame(terminal(JSONObject().put("type", "message").put("id", "PRIVATE_ID")
+            .put("content", JSONArray().put(JSONObject().put("type", "output_text").put("text", "PRIVATE_TEXT"))),
             JSONObject().put("type", "PRIVATE_TYPE")))
         val trace = ProviderRequestTrace()
         val failure = trace.reader((announced + terminal).byteInputStream()).use { reader ->

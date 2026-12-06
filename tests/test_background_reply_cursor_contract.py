@@ -42,7 +42,10 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         for token in ['feedback.pacedOutput(value)', 'current?.session?.pacedOutput(value)', 'it.session.pacedOutput(pacedOutput)']:
             self.assertIn(token, binding)
         control = (CHAT / 'ReplyPresentationControl.kt').read_text()
-        self.assertIn('turn.status == RunStatus.COMPLETED && !pending(turn)', control)
+        self.assertIn('turn.status == RunStatus.COMPLETED && !terminalInkPending(turn)', control)
+        motor_gate = control.split('private fun terminalInkPending', 1)[1].split('fun matches', 1)[0]
+        self.assertIn('settledTurn != turn || hasUnspentInk()', motor_gate)
+        self.assertNotIn('pendingLanes', motor_gate)
         self.assertNotIn('admissionWasVisible', (CHAT / 'ChatMessageList.kt').read_text())
 
     def test_replacement_anchor_cannot_be_the_removed_tail_or_steal_a_gesture(self):

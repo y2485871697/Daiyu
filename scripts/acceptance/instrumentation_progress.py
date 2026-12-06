@@ -16,6 +16,7 @@ import time
 import threading
 
 INTERVAL_SECONDS = 1800
+STALL_REVIEW_SECONDS = 1800
 
 
 class Progress:
@@ -85,10 +86,12 @@ class Progress:
             "output_bytes": self.bytes,
             "output_sha256": self.digest.hexdigest(),
             "raw_tail": self.tail.decode("utf-8", errors="replace"),
-            "progress_unconfirmed": reason == "interval" and completed == self.previous_completed,
+            "progress_unconfirmed": reason == "stall-review" or (
+                reason == "interval" and completed == self.previous_completed),
             "acceptance": False,
         }
-        self.previous_completed = completed
+        if reason != "stall-review":
+            self.previous_completed = completed
         self.sequence += 1
         return result
 
@@ -97,6 +100,7 @@ def collect_diagnostics(directory):
     commands = {
         "logcat": ["logcat", "-d", "-t", "300", "-b", "all"],
         "activity": ["shell", "dumpsys", "activity", "instrumentation"],
+        "test-phase": ["logcat", "-d", "-b", "main", "-s", "DaiyuFormalPhase:I", "*:S"],
         "processes": ["shell", "ps", "-A"],
     }
     exits = {}
@@ -116,6 +120,7 @@ def observe(source, destination, directory, expected_tests):
     progress = Progress(time.monotonic())
     next_audit = progress.started_at + INTERVAL_SECONDS
     diagnostics = None
+    reviewed_completed = None
     evidence_errors = []
 
     def diagnose(directory):
@@ -126,7 +131,7 @@ def observe(source, destination, directory, expected_tests):
         except OSError as error:
             evidence_errors.append(type(error).__name__)
 
-    def save(reason):
+    def save(reason, diagnose_if_unconfirmed):
         nonlocal diagnostics
         directory.mkdir(parents=True, exist_ok=True)
         snapshot = progress.snapshot(time.monotonic(), reason)
@@ -137,7 +142,9 @@ def observe(source, destination, directory, expected_tests):
                         shard=os.environ.get("SMOKE_SHARD_INDEX"),
                         api=os.environ.get("DAILY_API"))
         path = directory / f'{snapshot["sequence"]:04d}-{reason}.json'
-        if snapshot["progress_unconfirmed"] and (diagnostics is None or not diagnostics.is_alive()):
+        if (diagnose_if_unconfirmed and snapshot["progress_unconfirmed"] and (expected_tests <= 0 or
+                snapshot["unique_completed"] < expected_tests) and
+                (diagnostics is None or not diagnostics.is_alive())):
             diagnostic = directory / f'{snapshot["sequence"]:04d}-diagnostics'
             snapshot["diagnostic_directory"] = diagnostic.name
             diagnostics = threading.Thread(target=diagnose, args=(diagnostic,), daemon=True)
@@ -148,9 +155,15 @@ def observe(source, destination, directory, expected_tests):
             "seconds_since_new_completion", "repeated_frames", "progress_unconfirmed")}),
               file=sys.stderr, flush=True)
 
-    def save_evidence(reason):
+    def stall_deadline():
+        completed = len(progress.completed)
+        if completed == reviewed_completed or (expected_tests > 0 and completed >= expected_tests):
+            return float("inf")
+        return progress.last_progress_at + STALL_REVIEW_SECONDS
+
+    def save_evidence(reason, diagnose_if_unconfirmed=True):
         try:
-            save(reason)
+            save(reason, diagnose_if_unconfirmed)
         except OSError as error:
             evidence_errors.append(type(error).__name__)
             print("INSTRUMENTATION_PROGRESS evidence_write_error=" + type(error).__name__,
@@ -173,11 +186,22 @@ def observe(source, destination, directory, expected_tests):
     reader.start()
     while True:
         now = time.monotonic()
+        review_due = now >= stall_deadline()
+        if review_due:
+            reviewed_completed = len(progress.completed)
+            message = (f"No new instrumentation completion for {int(now - progress.last_progress_at)}s "
+                       f"({reviewed_completed}/{expected_tests}); inspect the current test and diagnostics. "
+                       "The shard has not been cancelled.")
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print("::warning title=Instrumentation progress requires review::" + message,
+                      file=sys.stderr, flush=True)
+            save_evidence("stall-review")
         if now >= next_audit:
-            save_evidence("interval")
+            save_evidence("interval", diagnose_if_unconfirmed=not review_due)
             next_audit += INTERVAL_SECONDS
+        wake = min(next_audit, stall_deadline())
         try:
-            data = chunks.get(timeout=max(0, min(1, next_audit - time.monotonic())))
+            data = chunks.get(timeout=max(0, min(1, wake - time.monotonic())))
         except queue.Empty:
             continue
         if isinstance(data, OSError):
@@ -189,7 +213,7 @@ def observe(source, destination, directory, expected_tests):
         progress.feed(data, time.monotonic())
     reader.join(timeout=1)
     if diagnostics is not None:
-        diagnostics.join(timeout=50)
+        diagnostics.join(timeout=66)
         if diagnostics.is_alive():
             evidence_errors.append("diagnostic_did_not_finish")
     save_evidence("final")

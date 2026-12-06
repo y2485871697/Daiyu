@@ -217,9 +217,7 @@ class MessageHistoryRegenerationTest {
         replaceHistorical(seed.old.copy(error = "revised unknown evidence; still unknown"))
         val changed = context.displayHistory(seed.id)
         assertNotNull(runCatching { actions.prepareRegeneration(target) }.exceptionOrNull())
-        assertNotNull(runCatching { DatabaseTransactions { db.writableDatabase }.run {
-            actions.commitRevision(it, prepared)
-        } }.exceptionOrNull())
+        assertNotNull(runCatching { actions.commitRegenerationCut(prepared) }.exceptionOrNull())
         assertEquals(changed, context.displayHistory(seed.id))
         assertEquals(LedgerState.UNKNOWN, ledger.transaction { it.single().state })
     }

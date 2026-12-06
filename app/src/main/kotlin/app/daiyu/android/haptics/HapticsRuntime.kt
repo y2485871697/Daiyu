@@ -139,7 +139,7 @@ class HapticsRuntime internal constructor(
                 HapticEngine.TickSkip.THROTTLED -> HC.THROTTLED
             }) } ?: return
             HapticTrace.mark(when (result) {
-                HapticDelivery.PLAYED -> HC.MOTOR_PLAYED
+                HapticDelivery.PLAYED -> HC.VISIBLE_HAPTIC_SUBMITTED
                 HapticDelivery.SYSTEM_DISABLED -> HC.MOTOR_SYSTEM_DISABLED
                 HapticDelivery.UNAVAILABLE -> HC.MOTOR_UNAVAILABLE
                 HapticDelivery.PERMISSION_DENIED -> HC.MOTOR_PERMISSION_DENIED

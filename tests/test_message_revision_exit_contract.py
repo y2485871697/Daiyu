@@ -65,7 +65,7 @@ class MessageRevisionExitContract(unittest.TestCase):
         self.assertIn('!request.background && request.agentAction == null', port)
         self.assertIn('if (request.background) VibrationAttributes.USAGE_NOTIFICATION else VibrationAttributes.USAGE_TOUCH', port)
         self.assertIn('if (request.background) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ASSISTANCE_SONIFICATION', port)
-        self.assertIn('if (!systemEnabled()) return HapticDelivery.SYSTEM_DISABLED', port)
+        self.assertIn('if (!systemEnabled()) HapticDelivery.SYSTEM_DISABLED', port)
         engine = (ROOT / 'core-domain/src/main/kotlin/app/daiyu/android/domain/haptics/HapticEngine.kt').read_text()
         self.assertIn('generation = true, background = !foreground', engine)
         main = (APP / 'MainActivity.kt').read_text()

@@ -485,8 +485,11 @@ internal object ResponsesStream {
                         trace.terminalItemKinds = (0 until out.length()).asSequence()
                             .groupingBy { terminalKind(out.optJSONObject(it)) }.eachCount()
                         trace.unconfirmedSlotKinds = calls.keys.asSequence().filter { it !in confirmed }
-                            .groupingBy { id -> callSlots[id]?.let { terminalKind(out.optJSONObject(it)) }
-                                ?: ModelTerminalItemKind.UNINDEXED }.eachCount()
+                            .groupingBy { id -> callSlots[id]?.let { slot ->
+                                val item = out.optJSONObject(slot)
+                                if (item?.optString("type") == "function_call") ModelTerminalItemKind.DIFFERENT_FUNCTION_CALL
+                                else terminalKind(item)
+                            } ?: ModelTerminalItemKind.UNINDEXED }.eachCount()
                     }
                     calls.forEach { (id, value) -> confirmCall(value, confirmed[id]) }
                     calls.clear(); calls.putAll(confirmed)

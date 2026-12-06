@@ -69,7 +69,7 @@ class BackgroundExecutionContract(unittest.TestCase):
         self.assertIn("if (request.background) VibrationAttributes.USAGE_NOTIFICATION else VibrationAttributes.USAGE_TOUCH", port)
         self.assertIn("if (request.background) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ASSISTANCE_SONIFICATION", port)
         self.assertIn("if (!request.generation && !request.background && request.agentAction == null && request.intensity == HapticIntensity.DEFAULT)", port)
-        self.assertIn("if (!systemEnabled()) return HapticDelivery.SYSTEM_DISABLED", port)
+        self.assertIn("if (!systemEnabled()) HapticDelivery.SYSTEM_DISABLED", port)
         self.assertIn("generation = true, background = !foreground", engine)
         self.assertNotIn("FLAG_BYPASS", port)
         for token in ["settings.generationOn", "settings.backgroundOn", "settings.backgroundReasoningOn"]:

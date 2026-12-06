@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.ui.icons.DaiyuIcons
 import kotlinx.coroutines.delay
@@ -78,9 +79,12 @@ internal fun MessageActionBar(
                 Icon(Icons.Rounded.CallSplit, "分支", Modifier.size(14.dp), tint = colors.muted.copy(alpha = if (canBranch || interactionEnabled && branchEnabled && actions.regenerationPreparing) 1f else .38f))
             }
         }
-        if (showRegenerateAction) TooltipBox(text = "重新生成", enabled = actionsEnabled && acceptsInput) {
-            ConversationIconButton(onClick = { actions.onRegenerate(id) }, enabled = actionsEnabled && acceptsInput) {
-                Icon(DaiyuIcons.Regenerate, "重新生成", Modifier.size(13.dp), tint = actionTint)
+        val canRegenerate = actionsEnabled && acceptsInput && actions.regenerationTargetKeys?.contains(id) != false
+        if (showRegenerateAction) TooltipBox(text = "重新生成", enabled = canRegenerate) {
+            ConversationIconButton(onClick = { actions.onRegenerate(id) }, enabled = canRegenerate,
+                modifier = Modifier.testTag("message-regenerate:$id")) {
+                Icon(DaiyuIcons.Regenerate, "重新生成", Modifier.size(13.dp),
+                    tint = colors.muted.copy(alpha = if (canRegenerate) 1f else .38f))
             }
         }
         TooltipBox(text = "删除", enabled = actionsEnabled && acceptsInput) {

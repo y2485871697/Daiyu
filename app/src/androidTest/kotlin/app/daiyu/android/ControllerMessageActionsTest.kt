@@ -111,7 +111,7 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         try { await(done) } finally { main { f.controller.unobserve(listener) } }
     }
 
-    fun testRegenerationConfirmationSurvivesSameOwnerRebindButNotOwnerInvalidation() {
+    fun testRegenerationRequiresCurrentBindingAndAdmitsOnlyOneTap() {
         val f = fresh()
         val conversation = seed(f, n = 2)
         val before = history(f, conversation.id)
@@ -123,13 +123,13 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
             val host = ControllerMessageActionHost(f.controller)
             val invalid = host.bind(snap, { true }) { fail("Invalidated confirmation delivered $it") }
             host.invalidate()
-            invalid.onConfirmRegenerate(target)
+            invalid.onRegenerate(target)
             assertFalse(f.controller.dataBusy)
-            val confirmed = host.bind(snap, { true }) { result.set(it); done.countDown() }
-            host.bind(snap, { true }) { fail("Unrelated binding delivered $it") }
-            confirmed.onRegenerate(target)
+            val stale = host.bind(snap, { true }) { fail("Stale binding delivered $it") }
+            val current = host.bind(snap, { true }) { result.set(it); done.countDown() }
+            stale.onRegenerate(target)
             assertFalse(f.controller.dataBusy)
-            confirmed.onConfirmRegenerate(target)
+            current.onRegenerate(target)
             assertTrue(f.controller.dataBusy)
         }
         await(done)
@@ -324,9 +324,8 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         val after = ControllerVideoHistory(f.db).capture(owner.id)
         assertEquals(2, after.rows.size); assertTrue(after.inputs.isEmpty())
         val acceptedUser = after.rows.first()
-        assertTrue(acceptedUser.runId != first.first().runId)
-        assertEquals(after.rows.last().runId, acceptedUser.runId)
-        assertEquals(first.first().copy(runId = acceptedUser.runId), acceptedUser)
+        assertFalse(after.rows.last().runId == acceptedUser.runId)
+        assertEquals(first.first(), acceptedUser)
         assertEquals(listOf(acceptedUser), seen.get())
         assertEquals("separate draft", f.db.conversations().single().draft)
     }
@@ -507,7 +506,7 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals("original user 1", request.last().blocks.filterIsInstance<MessageBlock.Text>().single().text)
     }
 
-    fun testRegenerationPreparationFailureLeavesSourceAndDraftUnchanged() {
+    fun testRegenerationPreparationFailureKeepsCommittedCutAndDraft() {
         val f = fresh(configured = false); val owner = seed(f)
         f.db.draft(owner.id, "unrelated draft")
         val before = history(f, owner.id)
@@ -516,10 +515,11 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(RegenerationSendOutcome.NOT_SENT, result.outcome)
         assertEquals(owner.id, result.conversation.id)
         assertEquals("unrelated draft", f.db.conversations().single().draft)
-        assertEquals(before, history(f, owner.id)); assertEquals(0, f.opens.get())
+        assertTrue(result.tailCut)
+        assertEquals(before.dropLast(1), history(f, owner.id)); assertEquals(0, f.opens.get())
     }
 
-    fun testRegenerationUnknownSendRollsBackSourceAndNeverAutomaticallyResends() {
+    fun testRegenerationUnknownSendNeverRestoresCommittedCutOrAutomaticallyResends() {
         val f = fresh(); val owner = seed(f)
         val before = history(f, owner.id)
         val answer = snapshot(f, owner.id).targets.getValue(before.last().id.value)
@@ -529,11 +529,13 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(RegenerationSendOutcome.UNKNOWN, result.outcome)
         assertEquals(owner.id, result.conversation.id)
         assertEquals(1, f.db.conversations().size)
-        assertEquals(before, history(f, owner.id))
+        assertTrue(result.tailCut)
+        assertEquals(before.dropLast(1), history(f, owner.id))
         f.db.writableDatabase.execSQL("DROP TRIGGER ignore_regeneration_send")
         snapshot(f, owner.id)
         assertEquals(1, f.db.conversations().size); assertEquals(0, f.opens.get())
-        assertEquals(before, history(f, owner.id))
+        assertTrue(result.tailCut)
+        assertEquals(before.dropLast(1), history(f, owner.id))
     }
 
     fun testProductionRunnerSegmentsCanRegenerateWithoutAnotherConversation() {

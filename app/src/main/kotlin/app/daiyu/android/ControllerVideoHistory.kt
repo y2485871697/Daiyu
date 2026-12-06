@@ -45,9 +45,9 @@ internal class ControllerVideoHistorySnapshot internal constructor(
             inputs.filter { it.owner in owners }
         })
 
-    internal fun appended(user: Message, assistant: Message, inputs: List<MessageVideoInput>) =
-        ControllerVideoHistorySnapshot(conversation, true, rows + listOf(user, assistant),
-            sidecars + listOf(inputs, emptyList()))
+    internal fun appended(user: Message?, assistant: Message, inputs: List<MessageVideoInput>) =
+        ControllerVideoHistorySnapshot(conversation, true, rows + listOfNotNull(user, assistant),
+            sidecars + if (user == null) listOf(emptyList()) else listOf(inputs, emptyList()))
 
     internal fun same(other: ControllerVideoHistorySnapshot): Boolean =
         conversation == other.conversation && exists == other.exists && rows == other.rows && canonical == other.canonical
@@ -110,7 +110,7 @@ internal class ControllerVideoHistory(private val database: ConversationDatabase
     }
 
     fun assertAppended(db: SQLiteDatabase, expected: ControllerVideoHistorySnapshot,
-        user: Message, assistant: Message, inputs: List<MessageVideoInput>) {
+        user: Message?, assistant: Message, inputs: List<MessageVideoInput>) {
         check(expected.appended(user, assistant, inputs).same(capture(db, expected.conversation))) {
             "video_history_append_unconfirmed"
         }

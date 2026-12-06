@@ -4138,8 +4138,11 @@ class ChatController internal constructor(private val application:Application,
             terminalRun == null && virtualDisplay == null && !withChildren))
         require(shizukuPreparation==null || (imageAttempt==null && shizukuAuthorization!=null))
         require(generation == null || (shizukuPreparation == null && browserBinding == null && imageAttempt == null))
+        val regenerationCut = actionRevision?.regenerationRetained
+        val reuseStoredUser = regenerationCut != null
         if(preparationCancelled(token) || !beginExecution(token)) return null
-        conversation?.id?.let { replyAdmission.awaitReady(it, cancelled = { preparationCancelled(token) }) }
+        // An explicit revision already owns the replacement; never wait for discarded reply ink.
+        if (!reuseStoredUser) conversation?.id?.let { replyAdmission.awaitReady(it, cancelled = { preparationCancelled(token) }) }
         if (preparationCancelled(token)) return null
         synchronized(this) {
             if (token.textTicket != null && pendingTextState?.ticket === token.textTicket) {
@@ -4254,7 +4257,7 @@ class ChatController internal constructor(private val application:Application,
         var user=try {imageAttempt?.prepare(imageAttachments.store,messageImageAssets,acceptedAt) ?:
             Message(videoAttempt?.userId ?: MessageId(UUID.randomUUID().toString()),conversationId,run,"user",listOf(MessageBlock.Text("user",text)),RunStatus.COMPLETED,createdAt=acceptedAt)
         } catch (_:Exception) {problem="图片冻结失败或模型不支持";notifyChanged();return null}
-        if (actionRevision != null) user = actionRevision.user.copy(runId = run)
+        if (actionRevision != null) user = if (reuseStoredUser) actionRevision.user else actionRevision.user.copy(runId = run)
         val assistant=Message(mcpPreparation?.assistantMessageId ?: gui?.assistantId ?: terminalJobPreparation?.identity?.assistantMessageId ?: virtualDisplay?.assistantId ?: terminalRun?.preview?.identity?.assistantMessageId ?: videoAttempt?.assistantId ?: generation?.identity?.assistantMessageId ?: browserPreparation?.identity?.assistantMessageId ?: imageAttempt?.assistantId ?: MessageId(UUID.randomUUID().toString()),conversationId,run,"assistant",emptyList(),RunStatus.RUNNING,createdAt=acceptedAt)
         val preparedContext = try {
             // All sends, including the very first message, share the same frozen policy/budget.
@@ -4266,13 +4269,16 @@ class ChatController internal constructor(private val application:Application,
             // draft CAS and database.send stay unchanged. No re-observe or second resource owner.
             val modelUser = if (gui == null) user else app.daiyu.android.gui.GuiConfirmedModelPort.project(
                 user, checkNotNull(gui.delivery))
-            val frozen = coordinator.freeze(conversationId,listOf(modelUser),token.cancellation, summaryUsage = summary.usagePort,
+            val pending = if (reuseStoredUser) emptyList() else listOf(modelUser)
+            val frozen = coordinator.freeze(conversationId,pending,token.cancellation, summaryUsage = summary.usagePort,
                 contextWindowOverride = requestProvider.contextWindowOverride, chatProvider = requestProvider,
                 nextSummaryUsage = summary.nextUsagePort, followChatModelWindow = voiceConversation)
             if (actionRevision != null) {
-                val history = contextService.prepareActionSend(conversationId, actionRevision.prefix, frozen.policy, listOf(modelUser), actionRevision.videos)
+                val history = contextService.prepareActionSend(conversationId, regenerationCut ?: actionRevision.prefix,
+                    frozen.policy, pending, if (reuseStoredUser) emptyList() else actionRevision.videos,
+                    keepUser = user.id.takeIf { reuseStoredUser })
                 app.daiyu.android.context.PreparedSendContext(frozen, history,
-                    app.daiyu.android.domain.context.ContextRevision.digest(actionRevision.original))
+                    app.daiyu.android.domain.context.ContextRevision.digest(regenerationCut ?: actionRevision.original))
             } else coordinator.prepare(frozen)
         } catch (failure: Exception) {
             if (actionRevision != null) logRevisionPreparationFailure("context", failure)
@@ -4292,14 +4298,14 @@ class ChatController internal constructor(private val application:Application,
         catch (_: Exception) {
             problem="原视频来源无法确认";notifyChanged();return null
         }
-        val retainedVideoHistory = if (actionRevision == null) physicalVideoHistory
+        val retainedVideoHistory = if (actionRevision == null || reuseStoredUser) physicalVideoHistory
             else physicalVideoHistory.retaining(actionRevision.prefix)
         val modelVideoHistory = if (actionRevision == null) physicalVideoHistory
             else physicalVideoHistory.retaining(retainedVideoModelRows(preparedContext.messages.filterNot {
-                it.conversationId == user.conversationId && it.id == user.id
+                !reuseStoredUser && it.conversationId == user.conversationId && it.id == user.id
             }))
         val revisionVideos = actionRevision?.videos.orEmpty()
-        val modelVideoInputs = modelVideoHistory.inputs + revisionVideos
+        val modelVideoInputs = modelVideoHistory.inputs + if (reuseStoredUser) emptyList() else revisionVideos
         val hasVideoFiles = videoAttempt != null || modelVideoInputs.isNotEmpty()
         var videoPrepared: PreparedControllerVideoSend? = null
         var preparedVideoPlan: ControllerVideoModelPlan? = null
@@ -4342,7 +4348,7 @@ class ChatController internal constructor(private val application:Application,
                                 run.value, run.value, requestProvider, epoch, MessageHistory.expand(physicalVideoHistory.rows), physicalVideoHistory.inputs)
                         else app.daiyu.android.model.videos.FrozenVideoApprovalRequest.forText(conversationId.value,
                             run.value, run.value, editor.revision, text, requestProvider, epoch,
-                            MessageHistory.expand(modelVideoHistory.rows + listOfNotNull(user.takeIf { actionRevision != null })), modelVideoInputs)
+                            MessageHistory.expand(modelVideoHistory.rows + listOfNotNull(user.takeIf { actionRevision != null && !reuseStoredUser })), modelVideoInputs)
                         created = ControllerVideoSession(handler, database, requestProvider, epoch, videoRunEpoch.incrementAndGet(), videoConfigurationEpoch::get,
                             { projectVideoSettings(frozenProvider.settings) }, ui, editor, physicalVideoHistory, assistant, frozen,
                             isParentCurrent = { synchronized(this) {
@@ -4366,7 +4372,9 @@ class ChatController internal constructor(private val application:Application,
                     check(it.user == user && it.assistant == assistant) { "video_candidate_changed" }
                     user = it.user
                 }
-                preparedVideoPlan = if (actionRevision != null)
+                preparedVideoPlan = if (reuseStoredUser)
+                    messageVideos.preflight(modelVideoHistory, requestProvider, capability) { session.isRevoked() }
+                else if (actionRevision != null)
                     messageVideos.preflightRevision(modelVideoHistory, requestProvider, capability, user, revisionVideos) { session.isRevoked() }
                 else if (videoPrepared != null) messageVideos.preflight(physicalVideoHistory, requestProvider,
                     capability, videoPrepared) { session.isRevoked() }
@@ -4388,7 +4396,9 @@ class ChatController internal constructor(private val application:Application,
                 check(it.user == user && it.assistant == assistant) { "video_candidate_changed" }
                 user = it.user
             }
-            if (actionRevision != null) messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, user,
+            if (reuseStoredUser) messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, null,
+                emptyList(), workspace) { preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get() }
+            else if (actionRevision != null) messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, user,
                 revisionVideos, workspace) { preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get() }
             else messageVideoFiles.preflight(physicalVideoHistory, requestProvider, user, videoPrepared, workspace) {
                 preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get()
@@ -4416,7 +4426,7 @@ class ChatController internal constructor(private val application:Application,
             problem="图片历史读取失败";notifyChanged();return null
         }
         val auxiliaryNeeded = videoPlan == null && app.daiyu.android.model.auxiliary.requiresAuxiliaryVision(
-            provider, imageHistory + user)
+            provider, if (reuseStoredUser) imageHistory else imageHistory + user)
         val auxiliaryEpoch = independentModels.generation()
         val auxiliarySelection = if (auxiliaryNeeded) independentModels.visionSelection()
             else app.daiyu.android.model.auxiliary.AuxiliaryModelSelection(false, "", "")
@@ -4455,7 +4465,10 @@ class ChatController internal constructor(private val application:Application,
                         sessionContext = screenSessionContext(conversationId, run.value))
                 })
                 nativeVideoWithFileFallback(nativeModel) {
-                    val filePlan = if (actionRevision != null)
+                    val filePlan = if (reuseStoredUser)
+                        messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, null,
+                            emptyList(), workspace) { !isRunUnfenced(assistant) }
+                    else if (actionRevision != null)
                         messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, user,
                             revisionVideos, workspace) { !isRunUnfenced(assistant) }
                     else messageVideoFiles.preflight(physicalVideoHistory, requestProvider, user,
@@ -4474,8 +4487,8 @@ class ChatController internal constructor(private val application:Application,
                 }
             // Authorize raw owners/segments even before LOCAL auxiliary preflight image reads.
             // The candidate capability is not installed in the post-accept leaf callback.
-            authorization?.preflight(imageHistory, user)
-            val plan=messageImages.freeze(imageHistory,auxiliaryFrozen?.provider ?: provider,user) {
+            if (reuseStoredUser) authorization?.authorize(imageHistory) else authorization?.preflight(imageHistory, user)
+            val plan=messageImages.freeze(imageHistory,auxiliaryFrozen?.provider ?: provider,user.takeUnless { reuseStoredUser }) {
                 preparationCancelled(token) || !auxiliaryCurrent() ||
                     imageAttempt?.handle?.isCancelled()==true || shizukuPreparation?.isCancelled()==true
             }
@@ -5015,10 +5028,10 @@ class ChatController internal constructor(private val application:Application,
                 }
                 ControllerVideoHistory(database).assertCurrent(db, physicalVideoHistory)
                 databaseSendEntered=true
-                if (actionRevision != null) messageActionStore.commitRevision(db, actionRevision)
+                if (actionRevision != null && !reuseStoredUser) messageActionStore.commitRevision(db, actionRevision)
                 database.send(user,assistant,conversation==null,assistantContext.assistantId,
                     preserveDraft = actionRevision != null, replyIdentity = replyIdentity,
-                    videoInputs = revisionVideos,
+                    videoInputs = revisionVideos, reuseStoredUser = reuseStoredUser,
                     expectedWorkspaceBinding = token.workspaceBinding,
                     expectedModelBinding = frozenProvider.editor.slotId to checkNotNull(frozenProvider.localModelIdentity))
                 } } catch (failure: Exception) {
@@ -5064,7 +5077,8 @@ class ChatController internal constructor(private val application:Application,
             } catch (_: Exception) { titleNotice = "独立标题配置不可用" }
         }
         imageAttempt?.accepted(saved)
-        nativeVideo?.first?.accepted(user, videoPrepared?.inputs ?: revisionVideos)
+        nativeVideo?.first?.accepted(user.takeUnless { reuseStoredUser },
+            if (reuseStoredUser) emptyList() else videoPrepared?.inputs ?: revisionVideos)
         synchronized(this) { virtualDisplay?.accepted = true; gui?.accepted = true }
         generation?.session?.recordPersistence(generation.identity, GenerationPersistenceReceipt.Accepted(saved))
         val lifetime=RunResources(assistant,owned,tools,auxiliaryPort,token.summaryPreparation, requestProvider,
@@ -5468,36 +5482,28 @@ class ChatController internal constructor(private val application:Application,
     }
 
     internal data class RegenerationPreview(val target: MessageActionTarget, val assistantId: String? = null,
-        val replyIdentity: AssistantReplyIdentity? = null, val cancelling: Boolean = false,
+        val replyIdentity: AssistantReplyIdentity? = null,
         val editedText: String? = null, val userId: String? = null, val pausing: Boolean = false,
-        val key: String = UUID.randomUUID().toString())
+        val cutWithoutReply: Boolean = false, val key: String = UUID.randomUUID().toString())
     private var regenerationPreview: RegenerationPreview? = null
     @Synchronized internal fun regenerationPreview(): RegenerationPreview? = regenerationPreview
     @Synchronized internal fun acknowledgeRegenerationPreview(preview: RegenerationPreview) {
-        if (regenerationPreview === preview && preview.assistantId != null) regenerationPreview = null
+        if (regenerationPreview === preview) regenerationPreview = null
     }
 
-    internal fun cancelRegeneration(preview: RegenerationPreview): Boolean {
-        var admitted: Message? = null
-        var cancelled: Preparation? = null
-        synchronized(this) {
-            val current = regenerationPreview?.takeIf { it.key == preview.key } ?: return false
+    internal fun pauseRegeneration(preview: RegenerationPreview): Boolean {
+        val admitted = synchronized(this) {
+            val current = regenerationPreview?.takeIf { it.key == preview.key && !it.pausing } ?: return false
             if (closed) return false
             val token = preparation?.takeIf { it.revisionKey == preview.key }
-            if (token != null && !token.committing && token.admittedVoiceOwner == null) {
-                token.revoked = true
-                cancelled = token
-                regenerationPreview = current.copy(cancelling = true)
-            } else {
-                admitted = active?.takeIf { it.id.value == current.assistantId && it.conversationId == current.target.conversationId }
-                if (admitted == null && token == null) return false
-                token?.pauseAfterCommit = true
-                regenerationPreview = current.copy(pausing = true)
-            }
+            val owner = active?.takeIf { it.id.value == current.assistantId && it.conversationId == current.target.conversationId }
+            if (current.cutWithoutReply || owner == null && token == null) return false
+            token?.pauseAfterCommit = true
+            regenerationPreview = current.copy(pausing = true)
+            owner
         }
-        cancelled?.cancellation?.cancel()
         admitted?.let(::pause)
-        replyAdmission.wake()
+        regenerationTrace(RuntimeDiagnostics.Code.REGEN_PAUSE_REQUESTED)
         notifyChanged()
         return true
     }
@@ -5584,26 +5590,40 @@ class ChatController internal constructor(private val application:Application,
                     MessageAction.REGENERATE, MessageAction.SAVE_EDIT -> {
                         val token = checkNotNull(revisionPreparation)
                         val owner = database.conversations().single { it.id == target.conversationId }
-                        if (preparationCancelled(token)) MessageActionResult.Regenerated(owner, RegenerationSendOutcome.NOT_SENT, cancelled = true)
-                        else {
-                            val revision = messageActionStore.prepareRegeneration(target,
-                                if (action == MessageAction.SAVE_EDIT) requireNotNull(replacementText) else null,
-                                if (action == MessageAction.SAVE_EDIT) editImages else emptyList(),
-                                if (action == MessageAction.SAVE_EDIT) retainedImageSelection else null)
-                            val text = revision.user.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }
-                            val saved = try { sendPrepared(token, owner, text, withChildren = conversationChildrenEnabled(owner), actionRevision = revision) }
-                                catch (failure: Exception) { logRevisionPreparationFailure("send", failure); null }
-                            val outcome = when {
-                                saved != null -> RegenerationSendOutcome.ACCEPTED
-                                token.persistenceUnconfirmed -> RegenerationSendOutcome.UNKNOWN
-                                else -> RegenerationSendOutcome.NOT_SENT
+                        val revision = messageActionStore.prepareRegeneration(target,
+                            if (action == MessageAction.SAVE_EDIT) requireNotNull(replacementText) else null,
+                            if (action == MessageAction.SAVE_EDIT) editImages else emptyList(),
+                            if (action == MessageAction.SAVE_EDIT) retainedImageSelection else null)
+                        if (action == MessageAction.REGENERATE && !preparationCancelled(token)) {
+                            // Cut before model/media preflight. A later failed send cannot restore this tail.
+                            val runs = (revision.original - checkNotNull(revision.regenerationRetained).toSet())
+                                .filter { it.role == Message.ASSISTANT_ROLE }.map { it.runId.value }.toSet()
+                            val revocations = synchronized(this) {
+                                runs.mapNotNull { run ->
+                                    generationRunPublicationSeals.add(target.conversationId.value to run)
+                                    generationResources?.sealRunPublicationAdmission(target.conversationId.value, run)
+                                }
                             }
-                            acceptedAssistantId = token.admittedVoiceOwner?.id?.value
-                            acceptedReplyIdentity = token.replyIdentity
-                            changed = outcome != RegenerationSendOutcome.NOT_SENT
-                            MessageActionResult.Regenerated(saved ?: owner, outcome,
-                                cancelled = outcome == RegenerationSendOutcome.NOT_SENT && preparationCancelled(token))
+                            revocations.forEach { it.revokeOnWorker() }
+                            closeGenerationOutputReaders(setOf(target.conversationId.value))
+                            messageActionStore.commitRegenerationCut(revision)
+                            replyAdmission.supersede(target.conversationId)
+                            changed = true
+                            regenerationTrace(RuntimeDiagnostics.Code.REGEN_CUT_COMMITTED)
                         }
+                        val text = revision.user.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }
+                        val saved = try { sendPrepared(token, owner, text, withChildren = conversationChildrenEnabled(owner), actionRevision = revision) }
+                            catch (failure: Exception) { logRevisionPreparationFailure("send", failure); null }
+                        val outcome = when {
+                            saved != null -> RegenerationSendOutcome.ACCEPTED
+                            token.persistenceUnconfirmed -> RegenerationSendOutcome.UNKNOWN
+                            else -> RegenerationSendOutcome.NOT_SENT
+                        }
+                        acceptedAssistantId = token.admittedVoiceOwner?.id?.value
+                        acceptedReplyIdentity = token.replyIdentity
+                        val tailCut = changed
+                        changed = changed || outcome != RegenerationSendOutcome.NOT_SENT
+                        MessageActionResult.Regenerated(saved ?: owner, outcome, tailCut = tailCut)
                     }
                 }
             } catch (failure: app.daiyu.android.context.BranchRolledBack) {
@@ -5625,7 +5645,9 @@ class ChatController internal constructor(private val application:Application,
                     if (regenerationPreview?.target === target) regenerationPreview =
                         if (result is MessageActionResult.Regenerated && result.outcome == RegenerationSendOutcome.ACCEPTED && acceptedAssistantId != null)
                             regenerationPreview?.copy(assistantId = acceptedAssistantId, replyIdentity = acceptedReplyIdentity,
-                                userId = revisionPreparation?.admittedUserId) else null
+                                userId = revisionPreparation?.admittedUserId)
+                        else if (result is MessageActionResult.Regenerated && result.tailCut)
+                            regenerationPreview?.copy(cutWithoutReply = true) else null
                     dataBusy = false
                     if (stableBranch) messageActionReaders--
                     if (changed) dataRevision++

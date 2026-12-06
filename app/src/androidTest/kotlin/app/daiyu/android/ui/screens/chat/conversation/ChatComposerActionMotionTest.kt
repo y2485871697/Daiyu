@@ -307,19 +307,20 @@ class ChatComposerActionMotionTest private constructor(private val scale: Compos
         var state by mutableStateOf(ComposerUi(enabled = false, regenerationPreparingKey = "exact-revision"))
         val events = mutableListOf<String>()
         val actions = ChatScreenActions(onSend = { events.add("send") },
-            onCancelSend = { events.add("cancel") }, onPrimaryTap = { events.add("pause") })
+            onCancelSend = { events.add("cancel") }, onPauseRegeneration = { events.add("early-pause") },
+            onPrimaryTap = { events.add("pause") })
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                 Box(Modifier.width(320.dp)) { ChatComposer(state, actions) }
             }
         } }
-        node("regeneration-send-cancel").assertIsEnabled().assertContentDescriptionEquals("取消重新生成")
+        node("regeneration-pause").assertIsEnabled().assertContentDescriptionEquals("暂停")
         node("chat-send").assertDoesNotExist()
         node("chat-attach").assertIsNotEnabled()
         ui.mainClock.autoAdvance = false
         val tags = listOf("chat-model", "chat-attach", "chat-reasoning")
         val chrome = tags.associateWith { frameWithoutClockAdvance(it) }
-        val pause = frameWithoutClockAdvance("regeneration-send-cancel")
+        val pause = frameWithoutClockAdvance("regeneration-pause")
         mainThread { state = state.copy(regenerationPreparingKey = null, enabled = true,
             phase = ComposerPhase.RUNNING, controlOwnerKey = "accepted-reply") }
         repeat(6) {
@@ -335,11 +336,11 @@ class ChatComposerActionMotionTest private constructor(private val scale: Compos
         mainThread { state = state.copy(enabled = false, phase = ComposerPhase.IDLE,
             regenerationPreparingKey = "next-revision") }
         ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
-        node("regeneration-send-cancel").performClick()
-        mainThread { state = state.copy(regenerationCancelling = true) }
+        node("regeneration-pause").performClick()
+        mainThread { state = state.copy(regenerationPausing = true) }
         ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
-        node("regeneration-send-cancel").assertIsNotEnabled().assertContentDescriptionEquals("正在取消重新生成")
-        assertEquals(listOf("pause", "cancel"), events)
+        node("regeneration-pause").assertIsNotEnabled().assertContentDescriptionEquals("正在暂停")
+        assertEquals(listOf("pause", "early-pause"), events)
     }
 
     fun testRegenerationBranchChromeDoesNotFlickerWhileItsMutationFenceIsHeld() {

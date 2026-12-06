@@ -3549,7 +3549,7 @@ class MainActivity : ComponentActivity() {
             editorMatches() && currentChatControlAvailable() && renderedOwner != null && it.id == renderedOwner.id && it.runId == renderedOwner.runId && it.conversationId == renderedOwner.conversationId
         }
         fun actionUnavailable() { toast("操作未完成，请稍后再试") }
-        val actionSnapshot = if (!chatRouteSelected || sidebarVisible) null else messageActionSnapshot?.takeIf {
+        val actionSnapshot = if (!chatRouteSelected || sidebarVisible || messageActionKey?.data != controller.dataRevision) null else messageActionSnapshot?.takeIf {
             it.conversationId.value == renderedConversation && messageActionRenderedRevision.matches(it, shown.map { row -> row.second })
         }
         fun messageActionOwnerCurrent() = displayWindow == null && editorOwnerMatches() && draftRevision == renderedDraftRevision &&
@@ -3592,7 +3592,10 @@ class MainActivity : ComponentActivity() {
                         }
                         when (outcome.outcome) {
                             RegenerationSendOutcome.ACCEPTED -> Unit
-                            RegenerationSendOutcome.NOT_SENT -> if (!outcome.cancelled) toast(controller.problem ?: "发送未受理")
+                            RegenerationSendOutcome.NOT_SENT -> {
+                                if (outcome.tailCut) refreshMessageActionHistory()
+                                toast(controller.problem ?: "发送未受理")
+                            }
                             RegenerationSendOutcome.UNKNOWN -> {
                                 refreshMessageActionHistory()
                                 toast("重新生成结果未确认")
@@ -3681,6 +3684,13 @@ class MainActivity : ComponentActivity() {
                 publishChat(rowsChanged = false)
         },
         messageActionsEnabled = controller.messageMutationsAvailable(behindCompressionDialog),
+        regenerationTargetKeys = actionSnapshot?.let { snapshot ->
+            (snapshot.targets.keys + snapshot.renderedTargets.keys).filterTo(mutableSetOf()) { key ->
+                (snapshot.renderedTargets[key] ?: snapshot.targets[key])?.let {
+                    it.role == Message.ASSISTANT_ROLE && it.branchPrefixSize == null
+                } == true
+            }
+        } ?: emptySet(),
         messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog),
         regenerationPreparing = renderedRegeneration != null && (controlOwner == null || controller.dataBusy),
         messageSpeechEnabled = displayWindow == null && controller.ready,
@@ -3790,27 +3800,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         },
-        onRegenerate = regenerate@{ id ->
+        onRegenerate = { id ->
             regenerationTrace(RuntimeDiagnostics.Code.REGEN_TAP)
-            if (!controller.messageMutationsAvailable()) {
-                regenerationTrace(RuntimeDiagnostics.Code.REGEN_BUSY)
-                toast("请等待运行、恢复或数据操作结束后再重新生成")
-                return@regenerate
-            }
-            val target = actionSnapshot?.renderedTargets?.get(id) ?: actionSnapshot?.targets?.get(id)
-            val index = chatState.turns.indexOfFirst { it.matchesKey(id) }
-            if (target != null && index >= 0 && chatState.turns.drop(index + 1).any { it is ChatTurnUi.User }) {
-                val confirmationRevision = controller.dataRevision
-                regenerationTrace(RuntimeDiagnostics.Code.REGEN_CONFIRM_SHOWN)
-                prompt = ConfirmPrompt("重新生成将删除此回复及后面的消息", "", "确定",
-                    action = {
-                        regenerationTrace(RuntimeDiagnostics.Code.REGEN_CONFIRM_ACCEPTED)
-                        if (!messageActionOwnerCurrent() || confirmationRevision != controller.dataRevision) {
-                            regenerationTrace(RuntimeDiagnostics.Code.REGEN_STALE)
-                            if (messageActionOwnerCurrent()) toast("会话内容已改变，请重新选择要生成的回复")
-                        } else messageCallbacks.onConfirmRegenerate(id)
-                    }, showCloseButton = false, secondaryCancel = true)
-            } else messageCallbacks.onRegenerate(id)
+            val firstSourceKey = chatState.turns.firstOrNull { it.matchesKey(id) }?.listKey ?: id
+            messageCallbacks.onRegenerate(firstSourceKey)
+            if (controller.regenerationPreview()?.let { it.target.conversationId.value == renderedConversation } == true)
+                publishChat(rowsChanged = false)
         }, onSpeak = speak@{ id ->
             if (displayWindow != null || !activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible ||
                 speechHost.owner != renderedSpeechOwner || selected?.id?.value != renderedConversation ||
@@ -3980,11 +3975,11 @@ class MainActivity : ComponentActivity() {
             }
             queued
         },
-        onCancelSend = {
-            if (renderedRegeneration != null && editorOwnerMatches() &&
-                controller.regenerationPreview()?.key == renderedRegeneration.key) {
-                controller.cancelRegeneration(renderedRegeneration)
-            } else renderedTextSend?.let(::cancelPendingTextSend)
+        onCancelSend = { renderedTextSend?.let(::cancelPendingTextSend) },
+        onPauseRegeneration = {
+            if (renderedRegeneration != null && editorOwnerMatches() && currentChatControlAvailable()) {
+                if (controller.pauseRegeneration(renderedRegeneration)) publishChat(rowsChanged = false)
+            }
         },
         onPrimaryTap = { guard {
             gestureOwner()?.let { owner -> controller.runState(owner)?.let { state ->
@@ -6090,6 +6085,7 @@ class MainActivity : ComponentActivity() {
     private var refreshHistoryRequestSerial = 0L
     private var refreshHistoryTailConversation: ConversationId? = null
     private var lastHistoryDecisionSignature: String? = null
+    private var lastReplyControlProjection: Pair<String?, Int>? = null
     private var loadedWindowReader: (ConversationId, Long, Int) -> List<Pair<Long, Message>> = ::readLoadedWindow
 
     private fun loadedHistoryOwner(id: ConversationId) = controller.active?.takeIf { it.conversationId == id }
@@ -6170,13 +6166,15 @@ class MainActivity : ComponentActivity() {
                     streamingHistoryRefresh.invalidate(); toast("历史读取失败"); return@launch
                 }
                 val (rows, presentations) = prepared
+                val cutPreview = controller.regenerationPreview()?.takeIf { reloadTail && it.target.conversationId == id && it.cutWithoutReply }
                 if (reloadTail) refreshHistoryTailConversation = null
+                cutPreview?.let(controller::acknowledgeRegenerationPreview)
                 val currentOwner = loadedHistoryOwner(id)
                 val refreshed = rows.map { entry ->
                     if (active != null && Triple(entry.second.conversationId, entry.second.id, entry.second.runId) == currentOwner)
                         entry.first to active else entry
                 }
-                if (!historyWindowReady || capturedDisplay != null || refreshed != shown) {
+                if (!historyWindowReady || capturedDisplay != null || refreshed != shown || cutPreview != null) {
                     displayWindow = null
                     if (presentations != null) toolPresentations = presentations
                     historyWindowReady = true
@@ -8066,6 +8064,18 @@ class MainActivity : ComponentActivity() {
             }.toMap()
             val state = controlOwner?.let { controller.runState(it) }
             val phase = composerPhaseForRun(state?.pauseRequested)
+            if (RuntimeDiagnostics.enabled) {
+                // Separate execution state from a terminal reply that only has ink/workflow left.
+                val flags = (if (voiceForeground) 1 else 0) or
+                    (if (controlOwner != null) 2 else 0) or (if (state?.pauseRequested == true) 4 else 0) or
+                    (if (state == null && controller.replyAdmission.pending(selected?.id) && selected != null) 8 else 0)
+                val projection = controlOwner?.id?.value to flags
+                if (projection != lastReplyControlProjection) {
+                    lastReplyControlProjection = projection
+                    RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_PRESENTATION,
+                        RuntimeDiagnostics.Code.REPLY_CONTROL_PROJECTION, count = flags.toLong())
+                }
+            }
             val messageEditBlocked = inlineMessageEditor?.let { !messageEditTargetCurrent(it) } == true
             val savedTimeline = timelineEntries.takeIf { timelineConversation == selected?.id }.orEmpty()
             val visibleTimeline = displayWindow?.let {
@@ -8225,8 +8235,7 @@ class MainActivity : ComponentActivity() {
                     editingMessageCanSubmit = inlineMessageEditor?.let { it.canSubmit && !editReferencePending(it) } == true,
                     editingMessageBlocked = messageEditBlocked,
                     mainContextCompressing = controller.isMainContextCompressing(selected?.id),
-                    regenerationPreparingKey = submissionPreview?.key?.takeIf { regeneration != null && (controlOwner == null || controller.dataBusy) },
-                    regenerationCancelling = regeneration?.cancelling == true,
+                    regenerationPreparingKey = submissionPreview?.key?.takeIf { regeneration != null && !regeneration.cutWithoutReply && (controlOwner == null || controller.dataBusy) },
                     regenerationPausing = regeneration?.pausing == true,
                     preparingSendKey = pendingTextSend?.takeIf { pending ->
                         controller.textSendState()?.let { it.ticket === pending.ticket } == true

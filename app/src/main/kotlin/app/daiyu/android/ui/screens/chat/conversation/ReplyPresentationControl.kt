@@ -35,7 +35,8 @@ internal class ReplyPresentationControl(
 
     fun matches(turn: ChatTurnUi.Assistant) = turn.listKey == rowKey
     fun observeLive() { observedLive = true }
-    fun pending(turn: ChatTurnUi.Assistant) = matches(turn) && observedLive && !finished && (settledTurn != turn || pendingLanes.isNotEmpty() || hasUnspentInk())
+    fun pending(turn: ChatTurnUi.Assistant) = matches(turn) && observedLive && !finished &&
+        (settledTurn != turn || turn.status != RunStatus.COMPLETED && pendingLanes.isNotEmpty() || hasUnspentInk())
     private fun hasUnspentInk() = lanes.values.any { lane -> lane.inks.values.any { it.hasRemaining } }
     fun setSettled(turn: ChatTurnUi.Assistant, settled: Boolean) {
         if (!matches(turn)) return
@@ -47,6 +48,12 @@ internal class ReplyPresentationControl(
         // Removing a lazy row revokes its viewport readiness, not an already displayed terminal reply.
         else if (turn.status == RunStatus.RUNNING && settledTurn == turn) settledTurn = null
     }
+    fun settleBackgroundBody(turn: ChatTurnUi.Assistant, lane: ReplyTypingLane) {
+        if (!matches(turn) || turn.status != RunStatus.COMPLETED || lane.inks.values.any { it.hasRemaining }) return
+        reportPending(lane.motion, false)
+        setSettled(turn, true)
+    }
+
     fun lane(slot: Any, parser: MarkdownParserIdentity, epoch: Long, baseline: () -> List<MarkdownTypingSource>): ReplyTypingLane =
         lanes.getOrPut(LaneKey(slot, parser, epoch)) { ReplyTypingLane(baseline().toList()) }
     fun skipLane(slot: Any) {

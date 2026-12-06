@@ -50,6 +50,11 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         source = next
         return this
     }
+    fun aheadOf(parsed: MarkdownTypingSource, requested: MarkdownTypingSource): Boolean {
+        val current = source ?: return false
+        return parsed != current && markdownTypingAppends(listOf(parsed), listOf(current)) &&
+            markdownTypingAppends(listOf(current), listOf(requested))
+    }
     fun resumeDetached(next: MarkdownTypingSource): MarkdownInk? {
         val previous = source ?: return null
         if (previous != next && !markdownTypingAppends(listOf(previous), listOf(next))) return null
@@ -102,14 +107,23 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     val glyphPaint by lazy(LazyThreadSafetyMode.NONE) { Paint() }
     var detached by mutableStateOf(false)
     // This is the same cursor the next on-screen layout will read, not a motor queue.
-    fun advanceDetached(text: String, boundaries: MarkdownTextBoundaries, seconds: Double): Boolean {
-        if (!detached || position >= text.length) return false
+    fun advanceDetached(text: String, boundaries: MarkdownTextBoundaries, seconds: Double): Boolean =
+        advanceDetachedGraphemes(text, boundaries, seconds) > 0
+
+    fun advanceDetachedGraphemes(text: String, boundaries: MarkdownTextBoundaries, seconds: Double): Int {
+        if (!detached || position >= text.length) return 0
         step(text, boundaries, text.length, seconds)
         val end = boundaries.floor(position.toInt())
-        if (end <= tickFrontier) return false
-        val from = tickFrontier
+        if (end <= tickFrontier) return 0
+        var start = boundaries.floor(tickFrontier)
         tickFrontier = end
-        return (from until end).any { !text[it].isWhitespace() && text[it] != '\uFFFC' }
+        var count = 0
+        while (start < end && count < ReplyCharacterTicks.BURST) {
+            val next = boundaries.next(start)
+            if ((start until next).any { text[it] != '\uFFFC' }) count++
+            start = next
+        }
+        return count
     }
 
     private fun step(text: String, boundaries: MarkdownTextBoundaries, limit: Int, seconds: Double) {
@@ -172,7 +186,11 @@ internal fun rememberPartInk(reveal: MarkdownReveal, id: String, bodyPaintFeedba
     val following = busy && !paused
     SideEffect { clearance?.setTypingPending(ink, following) }
     DisposableEffect(ink, clearance) { onDispose { clearance?.setTypingPending(ink, false) } }
-    SideEffect { ink.targetLength(text.length); reveal.publication.inkPending(ink, busy && control?.stopped != true); control?.reportPending(ink, busy) }
+    SideEffect {
+        if (!reveal.renderIsBehindInk(id, ink)) ink.targetLength(text.length)
+        reveal.publication.inkPending(ink, busy && control?.stopped != true)
+        control?.reportPending(ink, busy)
+    }
     DisposableEffect(ink, control) { onDispose { reveal.publication.inkPending(ink, false); control?.reportPending(ink, false) } }
     LaunchedEffect(ink, admission, busy, paused) {
         if (busy && !paused) {

@@ -367,11 +367,22 @@ class RuntimeDiagnosticsTest {
             assertEquals(1, row.getInt("confirmed_tool_calls"))
             assertEquals(0, row.getInt("matched_tool_calls"))
             for (key in listOf("call_id", "name", "arguments", "output", "body", "message")) assertFalse(row.has(key))
+            repeat(8) {
+                repeat(48) { RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.UI_DISPATCH, RuntimeDiagnostics.Code.END) }
+                RuntimeDiagnostics.awaitWrites()
+            }
+            val exported = RuntimeDiagnostics.export()
+            assertEquals(256, exported.length())
+            val retained = (0 until exported.length()).map(exported::getJSONObject)
+                .single { it.optString("stream_issue") == "TOOL_UNCONFIRMED" }
+            assertEquals(2, retained.getInt("announced_tool_calls"))
             RuntimeDiagnostics.enabled = false
             RuntimeDiagnostics.begin(RuntimeDiagnostics.Stage.MODEL_REQUEST)
                 .end(ModelRequestException(ModelFailure.PROTOCOL, ModelRequestDiagnostic(transport = transport)))
             RuntimeDiagnostics.awaitWrites()
-            assertEquals(rows.length(), RuntimeDiagnostics.export().length())
+            assertEquals(exported.toString(), RuntimeDiagnostics.export().toString())
+            RuntimeDiagnostics.clear()
+            assertEquals(0, RuntimeDiagnostics.export().length())
         } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
     }
 

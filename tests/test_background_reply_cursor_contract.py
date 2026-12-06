@@ -12,8 +12,9 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         body = (CHAT / 'BackgroundReplyBody.kt').read_text()
         for token in ['snapshotFlow', 'collectLatest', 'currentRead(key) != turn', 'currentRead(key) == turn',
                       '!currentPlayback.paused', '!playback.control.stopped', 'playback.control.pending(turn)',
-                      'finally { next.forEach { it.ink.detached = false } }', 'delay(16)',
-                      'backgroundInkPart(lane, part.source', 'part.kind.pulses(turn.status)']:
+                      'next.forEach { it.ink.detached = false }', 'delay(16)',
+                      'backgroundInkPart(lane, shown', 'pending.kind.pulses(turn.status)', 'ReplyCharacterTicks',
+                      'settleBackgroundBody(turn, bodyLane)', 'currentLivePart(it)']:
             self.assertIn(token, body)
         for token in ['withFrameNanos', 'Vibrator', 'Thread.sleep', 'while (isActive)', 'engine.backgroundOutput']:
             self.assertNotIn(token, body)

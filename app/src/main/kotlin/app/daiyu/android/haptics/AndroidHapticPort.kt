@@ -37,7 +37,7 @@ class AndroidHapticPort(view: View) : HapticPort {
     override fun play(request: HapticRequest): HapticDelivery {
         if (!systemEnabled()) return HapticDelivery.SYSTEM_DISABLED
         return try {
-            if (!request.background && request.agentAction == null && request.intensity == HapticIntensity.DEFAULT) {
+            if (!request.generation && !request.background && request.agentAction == null && request.intensity == HapticIntensity.DEFAULT) {
                 val target = view.get()
                 val accepted = if (request.preview) {
                     target?.performHapticFeedback(constant(request.kind),
@@ -47,7 +47,7 @@ class AndroidHapticPort(view: View) : HapticPort {
                     motorStarted = true
                     return HapticDelivery.PLAYED
                 }
-                if (!request.generation) return HapticDelivery.UNAVAILABLE
+                return HapticDelivery.UNAVAILABLE
             }
             motor(request)
         } catch (_: SecurityException) { HapticDelivery.PERMISSION_DENIED }

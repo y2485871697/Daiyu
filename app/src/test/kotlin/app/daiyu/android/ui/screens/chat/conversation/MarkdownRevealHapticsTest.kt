@@ -108,6 +108,7 @@ class MarkdownRevealHapticsTest {
         control.pause(true); assertFalse(control.permitsTerminalFeedback(done)); control.pause(false)
         control.reportPending(Any(), true) // stale lane survives the final draw
         control.setSettled(done, true) // no parent recomposition between settlement and motor callback
+        assertTrue("Workflow work can still keep the pause control active", control.pending(done))
         assertFalse(control.permitsTerminalFeedback(done))
         control.reportPending(Any(), true)
         assertFalse(control.permitsTerminalFeedback(done))
@@ -294,9 +295,14 @@ class MarkdownRevealHapticsTest {
         part.ink.advanceDetached(part.text, part.boundaries, .016)
         control.setSettled(done, true)
         assertTrue("A layout completion is not the retained ink frontier", control.permitsTerminalFeedback(done))
+        val motion = Any()
+        control.reportPending(motion, true)
         repeat(200) { part.ink.advanceDetached(part.text, part.boundaries, .016) }
         control.setSettled(done, true)
+        assertTrue(control.pending(done))
         assertFalse(control.permitsTerminalFeedback(done))
+        control.reportPending(motion, false)
+        assertFalse(control.pending(done))
         control.reportPending(Any(), true)
         control.updateFeedback(done)
         assertFalse("A stale layout token cannot rearm settled history", control.permitsTerminalFeedback(done))

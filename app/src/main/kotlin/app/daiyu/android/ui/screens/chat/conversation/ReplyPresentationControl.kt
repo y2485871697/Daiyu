@@ -28,10 +28,14 @@ internal class ReplyPresentationControl(
     fun updateFeedback(turn: ChatTurnUi.Assistant) {
         if (!matches(turn)) return
         if (turn.status == RunStatus.RUNNING) terminalFeedbackArmed = !turn.stopRequested
-        else if (turn.status != RunStatus.COMPLETED || !pending(turn)) terminalFeedbackArmed = false
+        else if (turn.status != RunStatus.COMPLETED || !terminalInkPending(turn)) terminalFeedbackArmed = false
     }
     fun permitsTerminalFeedback(turn: ChatTurnUi.Assistant) = terminalFeedbackArmed &&
-        turn.status == RunStatus.COMPLETED && !turn.stopRequested && !pauseRequested && pending(turn)
+        turn.status == RunStatus.COMPLETED && !turn.stopRequested && !pauseRequested && terminalInkPending(turn)
+
+    // Workflow motion can keep the composer busy without a glyph left to pulse.
+    private fun terminalInkPending(turn: ChatTurnUi.Assistant) = matches(turn) && observedLive && !finished &&
+        (settledTurn != turn || hasUnspentInk())
 
     fun matches(turn: ChatTurnUi.Assistant) = turn.listKey == rowKey
     fun observeLive() { observedLive = true }
@@ -42,7 +46,7 @@ internal class ReplyPresentationControl(
         if (!matches(turn)) return
         if (settled) {
             settledTurn = turn
-            if (turn.status == RunStatus.COMPLETED && !pending(turn)) terminalFeedbackArmed = false
+            if (turn.status == RunStatus.COMPLETED && !terminalInkPending(turn)) terminalFeedbackArmed = false
         }
         // Removing a lazy row revokes its viewport readiness, not an already displayed terminal reply.
         else if (turn.status == RunStatus.RUNNING && settledTurn == turn) settledTurn = null

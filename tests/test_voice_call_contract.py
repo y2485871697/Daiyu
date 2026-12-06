@@ -524,6 +524,10 @@ class FloatingVoiceCallContract(unittest.TestCase):
         self.assertIn('ordinary height restore is not IME compact', fixture)
         self.assertIn('continuousDiagonalDragKeepsFullShadowViewportAndLocalContentFixed', fixture)
         self.assertIn('diagonal edge dragging never resizes the native surface', fixture)
+        continuous = fixture.split('fun continuousDiagonalDragKeepsFullShadowViewportAndLocalContentFixed()', 1)[1].split('@Test fun ', 1)[0]
+        for token in ('time >= last', 'if (time == last)', 'assertEquals(72, inputFrames.size)',
+                      'inputFrames.zipWithNext().all { (a, b) -> b > a }', 'windows.updatesPerFrame.values.all { it == 1 }'):
+            self.assertIn(token, continuous)
 
 
 if __name__ == '__main__':

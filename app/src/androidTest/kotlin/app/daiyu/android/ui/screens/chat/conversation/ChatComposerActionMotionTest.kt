@@ -351,19 +351,25 @@ class ChatComposerActionMotionTest private constructor(private val scale: Compos
             onBranch = { branches++ }, onRegenerate = { mutations++ }, onDeleteTurn = { mutations++ }))
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                Box(Modifier.width(320.dp)) {
+                Box(Modifier.width(320.dp).background(Color.White)) {
                     MessageActionBar("old-reply", actions, Modifier.testTag("regeneration-action-bar"))
                 }
             }
         } }
         ui.onNodeWithContentDescription("分支").assertIsNotEnabled().performTouchInput { click() }
         ui.onNodeWithContentDescription("重新生成").assertIsNotEnabled().performTouchInput { click() }
+        assertEquals(0, branches)
+        assertEquals(0, mutations)
+        awaitVisualIdle()
         ui.mainClock.autoAdvance = false
+        awaitNativeWindowDraw(activity.window.decorView)
         val preparing = frameWithoutClockAdvance("regeneration-action-bar")
         mainThread { actions = actions.copy(messageBranchEnabled = true, regenerationPreparing = false) }
-        repeat(6) {
+        repeat(6) { frame ->
             ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
-            assertEquals(0, differentPixels(preparing, frameWithoutClockAdvance("regeneration-action-bar")))
+            awaitNativeWindowDraw(activity.window.decorView)
+            assertEquals("regeneration branch handoff changed chrome at frame $frame", 0,
+                differentPixels(preparing, frameWithoutClockAdvance("regeneration-action-bar")))
             ui.onNodeWithContentDescription("重新生成").assertIsNotEnabled()
         }
         ui.onNodeWithContentDescription("分支").assertIsEnabled().performClick()

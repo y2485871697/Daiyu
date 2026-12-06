@@ -10,7 +10,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Hold real model preparation before SQLite acceptance; UI feedback must not wait for it. */
 class ChatSubmissionActivityTest : WiredActivityTestCase() {
     override val requiresWindowDraw: Boolean = true
-    private lateinit var userBounds: androidx.compose.ui.geometry.Rect
     private lateinit var composerBounds: androidx.compose.ui.geometry.Rect
     private fun assertStableGeometry() {
         val automatic = ui.mainClock.autoAdvance
@@ -20,8 +19,10 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
             awaitNativeWindowDraw(activity.window.decorView)
             val user = ui.onNodeWithTag("chat-turn:preview-user").fetchSemanticsNode().boundsInRoot
             val composer = ui.onNodeWithTag("chat-composer-surface").fetchSemanticsNode().boundsInRoot
-            assertEquals("retained user must not jump", userBounds.top, user.top, 1f)
-            assertEquals("retained user height must not change", userBounds.bottom, user.bottom, 1f)
+            val nearComposer = 140 * activity.resources.displayMetrics.density
+            assertTrue("Retained question must land beside the composer, with no removed reply space: $user / $composer",
+                composer.top - user.bottom in 0f..nearComposer)
+            ui.onNodeWithTag("revision-tail-space").assertDoesNotExist()
             assertEquals("composer geometry must not change", composerBounds, composer)
         } finally { ui.mainClock.autoAdvance = automatic }
     }
@@ -71,7 +72,6 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
             ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
             awaitNativeWindowDraw(activity.window.decorView)
         } finally { ui.mainClock.autoAdvance = automatic }
-        userBounds = ui.onNodeWithTag("chat-turn:preview-user").fetchSemanticsNode().boundsInRoot
         composerBounds = ui.onNodeWithTag("chat-composer-surface").fetchSemanticsNode().boundsInRoot
         val original = fixture.database.messages(conversation.id)
         mainThread { retainedControls(activity).onRegenerate("preview-answer") }
@@ -255,6 +255,9 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
             val list = ui.onNodeWithTag("chat-messages").fetchSemanticsNode().boundsInRoot
             val question = ui.onNodeWithTag("chat-turn:tall-user").fetchSemanticsNode().boundsInRoot
             assertTrue("A retained question must intersect the actual viewport", question.bottom > list.top && question.top < list.bottom)
+            assertTrue("A short history stays in its natural top position: $question / $list",
+                question.top - list.top in 0f..(32 * activity.resources.displayMetrics.density))
+            ui.onNodeWithTag("revision-tail-space").assertDoesNotExist()
         } finally { ui.mainClock.autoAdvance = automatic }
         assertEquals(original, fixture.database.messages(conversation.id))
         assertEquals(0, fixture.opens.get())

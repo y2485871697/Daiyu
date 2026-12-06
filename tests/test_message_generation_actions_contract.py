@@ -26,8 +26,10 @@ class MessageGenerationActionsContract(unittest.TestCase):
         self.assertIn("messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog)", activity)
         self.assertIn("messageActionsCovered = !chatRouteSelected || sidebarVisible", activity)
         self.assertIn("controller.loadMessageBranchSnapshot(owner)", activity)
-        for gate in ("return@regenerate", "return@delete"):
-            self.assertIn("if (!controller.messageMutationsAvailable()) " + gate, activity)
+        self.assertIn("if (!controller.messageMutationsAvailable()) return@delete", activity)
+        regen = activity.split("onRegenerate = regenerate@", 1)[1].split("}, onSpeak =", 1)[0]
+        for token in ("if (!controller.messageMutationsAvailable()) {", "REGEN_BUSY", "return@regenerate"):
+            self.assertIn(token, regen)
         speech = activity.split("onSpeak = speak@{ id ->", 1)[1].split("onBranch = branch@", 1)[0]
         self.assertNotIn("messageMutationsAvailable()", speech)
         self.assertIn("speechHost.owner != renderedSpeechOwner", speech)

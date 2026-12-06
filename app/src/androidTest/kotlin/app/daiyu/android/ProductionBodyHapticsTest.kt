@@ -118,6 +118,10 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             mainThread { assertTrue(original.moveTaskToBack(true)) }
             ui.waitUntil(5_000) { original.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED }
             val backgroundTicks = times.size
+            val cursor = app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.BACKGROUND_CURSOR
+            val beforeCursor = haptics[cursor]?.get() ?: 0
+            ui.waitUntil(5_000) { (haptics[cursor]?.get() ?: 0) > beforeCursor }
+            assertFalse("Background vibration is off, not background ink", requests.any { it.background })
             session.release.countDown()
             ui.waitUntil(10_000) { fixture.controller.active == null }
             assertEquals("Background completion must not deliver paint ticks", backgroundTicks, times.size)

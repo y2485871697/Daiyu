@@ -143,6 +143,23 @@ class ResponsesProtocolCompatibilityTest {
             assertThrows(ModelRequestException::class.java) { ResponsesStream.read((frame(data) + frame(terminal())).reader().buffered(), { false }, {}) }
         }
     }
+    @Test fun unconfirmedToolReportsOnlyBoundedTerminalSlotKinds() {
+        val events = mutableListOf<ModelEvent>()
+        val announced = frame(event("response.output_item.done").put("output_index", 1).put("item", call()))
+        val terminal = frame(terminal(JSONObject().put("type", "message").put("id", "PRIVATE_ID"),
+            JSONObject().put("type", "PRIVATE_TYPE")))
+        val trace = ProviderRequestTrace()
+        val failure = trace.reader((announced + terminal).byteInputStream()).use { reader ->
+            assertThrows(ModelRequestException::class.java) { ResponsesStream.readBuffered(reader, { false }, events::add) }
+        }
+        val transport = (providerTransportFailure(failure, false, trace) as ModelRequestException).diagnostic!!.transport!!
+        assertEquals(ModelStreamIssue.TOOL_UNCONFIRMED, transport.streamIssue)
+        assertEquals(mapOf(ModelTerminalItemKind.MESSAGE to 1, ModelTerminalItemKind.OTHER to 1), transport.terminalItemKinds)
+        assertEquals(mapOf(ModelTerminalItemKind.OTHER to 1), transport.unconfirmedSlotKinds)
+        assertFalse(transport.toString().contains("PRIVATE_"))
+        assertTrue(events.none { it is ModelEvent.ToolReady || it is ModelEvent.ProtocolOutput })
+    }
+
     @Test fun missingToolConfirmationReportsOnlyCountsAndDistinguishesOmissionFromRekey() {
         val announced = frame(event("response.output_item.done").put("item", call()))
         for ((items, expected) in listOf(

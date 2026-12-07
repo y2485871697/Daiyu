@@ -293,6 +293,54 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         assertOnlyAlignedDraws("second")
     }
 
+    fun testFirstPageShowsLoadingPixelsUntilItsReadyFrame() {
+        var ready by mutableStateOf(false)
+        var permitted by mutableStateOf(false)
+        val draws = AtomicInteger()
+        val previous = ChatPageHostProbe.observer
+        val liveColor = Color(0xFFB72084)
+        val loading = ui.onNodeWithTag("chat-initial-loading")
+        val live = ui.onNodeWithTag("initial-loading-live-page")
+        try {
+            mainThread {
+                ChatPageHostProbe.observer = ChatPageHostProbe.Observer(
+                    allowReady = { permitted }, onDraw = { _, _, _ -> draws.incrementAndGet() })
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        ChatPageHost("initial-loading") { _, report ->
+                            androidx.compose.runtime.SideEffect { report(ready) }
+                            Box(Modifier.fillMaxSize().background(liveColor).testTag("initial-loading-live-page"))
+                        }
+                    }
+                }
+            }
+            val pixels = captureScreenNode(loading).toPixelMap()
+            val backdrop = pixels[pixels.width / 4, pixels.height / 4]
+            val ink = (pixels.height * 9 / 20 until pixels.height * 11 / 20).any { y ->
+                (pixels.width / 4 until pixels.width * 3 / 4).any { x ->
+                    val pixel = pixels[x, y]
+                    abs(pixel.red - backdrop.red) + abs(pixel.green - backdrop.green) +
+                        abs(pixel.blue - backdrop.blue) > 0.25f
+                }
+            }
+            assertTrue("The initial frame must show a loading label, not only the window background", ink)
+            assertEquals(0, draws.get())
+
+            mainThread { ready = true }
+            loading.assertIsDisplayed()
+            assertEquals("Ready content still waits for its existing commit gate", 0, draws.get())
+            mainThread { permitted = true }
+            ui.waitUntil(5_000) { draws.get() > 0 }
+            loading.assertDoesNotExist()
+            val shown = captureScreenNode(live).toPixelMap()
+            val center = shown[shown.width / 2, shown.height / 2]
+            assertTrue(abs(center.red - liveColor.red) + abs(center.green - liveColor.green) +
+                abs(center.blue - liveColor.blue) < 0.06f)
+        } finally {
+            mainThread { ChatPageHostProbe.observer = previous }
+        }
+    }
+
     fun testColdMarkdownStaysUndrawnAndUnreadUntilItsRealHeightIsReady() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

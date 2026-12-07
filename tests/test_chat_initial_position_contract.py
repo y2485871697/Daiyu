@@ -35,6 +35,13 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('Modifier.clearAndSetSemantics {}', page)
         self.assertNotIn('toImageBitmap', page)
 
+    def test_only_a_visible_host_without_a_committed_chat_shows_loading(self):
+        page = (CHAT.parent / 'ChatPageHost.kt').read_text()
+        self.assertIn('val showInitialLoading = front == null && routeVisible', page)
+        self.assertIn('if (showInitialLoading) pages.last().placeRelative(0, 0)', page)
+        self.assertIn('stringResource(R.string.chat_initial_loading)', page)
+        self.assertIn('val authorized = drawn && requested && active && parentAuthorized', page)
+
     def test_selection_publishes_target_and_fresh_bottom_request_together(self):
         host = HOST.read_text()
         select = host.split('private fun select(conversation: Conversation?, prepared:', 1)[1].split('private fun sendDraft(', 1)[0]

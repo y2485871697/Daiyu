@@ -478,7 +478,7 @@ class ResponsesModel internal constructor(
                 if (settings.requestOptions.voiceTextOnly || settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools)) voiceSearch = VoiceSearchRequestTrace(ProviderProtocol.RESPONSES, wireRequest)
                 conn.send(requestBytes.size.toLong()) { requestBytes.writeTo(it, cancelled::get) }
                 checkCancelled()
-                val status = conn.responseCode(headerWaitMillis = 120_000) {
+                val status = conn.responseCode {
                     ChildModelPostObservation.sent()
                     trace.phase = ModelTransportPhase.WAITING_HEADERS
                     voiceSearch?.sent()
@@ -531,8 +531,7 @@ class ResponsesModel internal constructor(
                     }
                     throw failure
                 }
-                // A claimed header deadline is an uncertain POST even if an interruption races it.
-                if (failure !is ModelResponseHeadersTimeout) checkCancelled()
+                checkCancelled()
                 if (!transportStarted) throw failure
                 val classified = providerTransportFailure(failure, configuringRequest, trace)
                 if (classified !is ModelDeliveryRejectedException &&

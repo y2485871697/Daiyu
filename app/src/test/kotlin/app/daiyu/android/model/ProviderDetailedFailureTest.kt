@@ -21,7 +21,7 @@ class ProviderDetailedFailureTest {
         override fun responseHeader(name: String) = if (name == "x-request-id") "req-456" else null
         override fun setRequestProperty(name: String, value: String) {}
         override fun send(size: Long, write: (OutputStream) -> Unit) {}
-        override fun responseCode(headerWaitMillis: Long, onRequestSent: () -> Unit): Int { onRequestSent(); return status }
+        override fun responseCode(onRequestSent: () -> Unit): Int { onRequestSent(); return status }
         override fun disconnect() {}
     }
     @Test fun allHttpErrorStatusesKeepUnknownProviderCodesAndRequestIdWithoutSecrets() {

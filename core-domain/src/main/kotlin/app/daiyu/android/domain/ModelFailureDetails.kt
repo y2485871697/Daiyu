@@ -47,9 +47,7 @@ fun modelFailureDetails(reason: ModelFailure, diagnostic: ModelRequestDiagnostic
         ?: diagnostic?.rejection?.takeUnless { it == RequestRejection.UNSPECIFIED }?.userMessage
         ?: when (reason) {
             ModelFailure.NETWORK -> "模型连接中断或暂时无法建立，请检查网络与服务商状态。"
-            ModelFailure.TIMEOUT -> if (diagnostic?.transport?.cause == ModelTransportCause.RESPONSE_HEADERS_DEADLINE)
-                "消息已发出，但模型服务未及时返回响应。远端结果未确认，未自动重发。"
-            else "模型请求超时，远端结果尚未确认。"
+            ModelFailure.TIMEOUT -> "模型请求超时，远端结果尚未确认。"
             ModelFailure.AUTHENTICATION -> "模型服务鉴权失败，请检查密钥与认证方式。"
             ModelFailure.PERMISSION -> "模型服务拒绝访问，请检查账户及模型权限。"
             ModelFailure.RATE_LIMIT -> "模型服务限制请求或额度不足，请检查配额。"

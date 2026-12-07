@@ -21,8 +21,8 @@ internal class ModelRequestRetry {
         available = false
     }
     fun failed(failure: Exception, authenticationRetry: Boolean = false) {
-        // An uncertain POST or rejected terminal tool confirmation is not safe to replay.
-        if ((failure as? ModelRequestException)?.mustNotReplay == true) {
+        // A rejected terminal tool confirmation is not a transport interruption.
+        if ((failure as? ModelRequestException)?.hasUnconfirmedTerminalTools == true) {
             completed()
             return
         }

@@ -243,6 +243,7 @@ internal class MarkdownPaintSlotsProbe {
                 val pending = field(publication, "pending") as? Map<*, *>
                 val published = field(publication, "published") as? Map<*, *>
                 appendLine("REVEAL ${location(reveal)} start=${target?.start} total=${target?.total} " +
+                    "initialChars=${publication.initialSources.sumOf { it.text.length }} " +
                     "visible=${frame?.visible} frameMatches=${frame?.target === target} " +
                     "completion=${field(reveal, "completion")} settled=${reveal.settled} " +
                     "PUB=${id(publication)} active=${publication.active} pending=${pending?.size} " +

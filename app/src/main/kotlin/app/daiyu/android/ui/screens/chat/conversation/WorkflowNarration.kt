@@ -50,9 +50,10 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
     private val detachedAnswers = mutableStateMapOf<String, Boolean>()
     fun rememberReleasedBody(key: String) { detachedAnswers[key] = true }
     fun bodyWasReleased(key: String) = detachedAnswers[key] == true
-    private val bodyOwners = mutableSetOf<String>()
+    private val presentedBodies = mutableMapOf<String, List<MarkdownTypingSource>>()
     fun bodyBaseline(key: String, sources: List<MarkdownTypingSource>): List<MarkdownTypingSource> =
-        if (bodyOwners.add(key) && !baseline) emptyList() else sources.toList()
+        if (baseline) sources.toList() else presentedBodies[key].orEmpty()
+    fun bodyPresented(key: String, sources: List<MarkdownTypingSource>) { presentedBodies[key] = sources }
     private val owners = mutableMapOf<String, WorkflowVisualAdmission>()
     private val motions = mutableMapOf<String, WorkflowNodeMotions>()
     fun motions(key: String, steps: List<MessageContentUi>, running: Boolean) = motions.getOrPut(key) {

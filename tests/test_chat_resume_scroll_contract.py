@@ -170,8 +170,12 @@ class ChatResumeScrollContract(unittest.TestCase):
         )
         self.assertNotIn('val bodyRevealEpoch = remember(turn.listKey)', self.chat)
         narration = (BASE / 'WorkflowNarration.kt').read_text()
-        self.assertIn('private val bodyOwners = mutableSetOf<String>()', narration)
-        self.assertIn('if (bodyOwners.add(key) && !baseline) emptyList() else sources.toList()', narration)
+        self.assertIn('private val presentedBodies = mutableMapOf<String, List<MarkdownTypingSource>>()', narration)
+        self.assertIn('if (baseline) sources.toList() else presentedBodies[key].orEmpty()', narration)
+        self.assertIn('fun bodyPresented(key: String, sources: List<MarkdownTypingSource>) { presentedBodies[key] = sources }', narration)
+        self.assertIn('if (bodyControl == null && visualScope != null && bodyVisible && bodySources.isNotEmpty() && '
+                      'revealSettled && reveal.bodyInkComplete()) { SideEffect { visualScope.bodyPresented(turn.listKey, bodySources) } }',
+                      ' '.join(self.chat.split()))
         self.assertIn('live = turn.status == RunStatus.RUNNING || replyPlayback?.control?.pending(turn) == true', self.chat)
         self.assertNotIn('live = turn.status == RunStatus.RUNNING || turn.listKey == currentTailKey', self.chat)
         self.assertIn('remember(identity, resetEpoch, retainedLane) { retainedLane?.baseline ?: (initialBaseline ?: sources).toList() }', self.typing)

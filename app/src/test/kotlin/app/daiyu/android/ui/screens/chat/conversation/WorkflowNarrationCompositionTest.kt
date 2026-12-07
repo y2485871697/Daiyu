@@ -486,13 +486,17 @@ class WorkflowNarrationCompositionTest {
         val owners = WorkflowVisualAdmissions(setOf("history"))
         assertEquals(sources, owners.scope("history", false).bodyBaseline("body", sources))
         val live = owners.scope("live", false)
-        assertTrue(live.bodyBaseline("body", sources).isEmpty())
-        assertEquals("A lazy remount must not replay an admitted chunk", sources,
-            live.bodyBaseline("body", sources))
+        assertTrue(live.bodyBaseline("body", emptyList()).isEmpty())
+        assertTrue("An empty mount before answer admission must not claim the baseline", live.bodyBaseline("body", sources).isEmpty())
+        assertTrue("Reading a baseline again before paint must not promote the received answer", live.bodyBaseline("body", sources).isEmpty())
+        live.bodyPresented("body", sources)
+        assertEquals("A lazy remount must not replay a fully presented chunk", sources, live.bodyBaseline("body", sources))
+        val appended = listOf(sources.single().copy(text = sources.single().text + " then more"))
+        assertEquals("A remount must not baseline a suffix it has not presented", sources, live.bodyBaseline("body", appended))
         val terminal = owners.scope("terminal", false)
         assertTrue("A first hot terminal snapshot must still begin with no displayed body", terminal.bodyBaseline("body", sources).isEmpty())
-        assertEquals("Remounting a terminal body must not claim another empty baseline", sources,
-            terminal.bodyBaseline("body", sources))
+        terminal.bodyPresented("body", sources)
+        assertEquals("Remounting a presented terminal body is silent", sources, terminal.bodyBaseline("body", sources))
         assertEquals(sources, owners.scope("paged-terminal", false, live = false).bodyBaseline("body", sources))
         assertEquals(sources, owners.scope("restoring", true).bodyBaseline("body", sources))
     }
@@ -502,6 +506,7 @@ class WorkflowNarrationCompositionTest {
         val text = listOf(MarkdownTypingSource("body", "首段"))
         val live = entries.scope("new", baseline = true)
         assertTrue(live.bodyBaseline("body", text).isEmpty())
+        live.bodyPresented("body", text)
         assertEquals(text, live.bodyBaseline("body", text))
         assertEquals(text, entries.scope("old", baseline = true).bodyBaseline("body", text))
     }

@@ -259,6 +259,10 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
         assertEquals(8f, (more.left - agents.right) / density, .5f)
         val subtitle = node("chat-subtitle").fetchSemanticsNode().boundsInRoot
         assertEquals(56f, bar.height / density, 1.5f)
+        val topPx = (4f * density).roundToInt()
+        val bottomPx = (2f * density).roundToInt()
+        assertEquals("Center the actual title and subtitle in the padded bar",
+            bar.center.y + (topPx - bottomPx) / 2f, (titleBounds.top + subtitle.bottom) / 2f, 1f)
         assertTrue("Title bar bottom padding: $subtitle / $bar", (bar.bottom - subtitle.bottom) / density in 1f..9f)
     }
 

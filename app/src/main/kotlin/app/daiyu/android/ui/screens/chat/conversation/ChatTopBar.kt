@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -76,8 +75,7 @@ internal fun ChatTopBar(title: String, actions: ChatScreenActions, modifier: Mod
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         ChatIconButton(ChatPreviewIcons.Menu, "打开侧边栏", { expanded = false; actions.onOpenSidebar() },
             Modifier.size(40.dp), tint = chrome.text, iconSize = 22.dp)
-        val titleBlockHeight = with(LocalDensity.current) { 24.sp.toDp() + 18.sp.toDp() } + 4.dp
-        Column(Modifier.weight(1f).heightIn(min = titleBlockHeight)) {
+        Column(Modifier.weight(1f)) {
             Text(title.ifBlank { "新会话" }, Modifier.testTag("chat-title"),
                 color = chrome.text,
                 style = MiuixTheme.textStyles.title3.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight(650)),

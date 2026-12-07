@@ -2,6 +2,8 @@ package app.daiyu.android.context
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.util.JsonReader
+import android.util.JsonToken
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.MessageHistoryCodec
 import app.daiyu.android.storage.MessageTimeCodec
@@ -9,6 +11,11 @@ import app.daiyu.android.storage.MessageImageReferenceCodec
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.nio.charset.CodingErrorAction
+import java.security.DigestInputStream
 import java.security.MessageDigest
 
 /** All services use the SAME helper connection; the owner may inject its transaction callback. */
@@ -57,6 +64,15 @@ class PrivateBlobs(context: Context, private val voiceOwner: String? = null) {
         val source = file(hash); require(source.isFile && source.length() <= MAX_BLOB) { "原文或附件缺档" }
         val bytes = source.readBytes(); require(digest(bytes) == hash) { "原文或附件损坏" }; return bytes
     }
+    internal fun readArchive(hash: String, current: List<Message>): ArchiveCodec.Document {
+        val source = file(hash)
+        require(source.isFile && source.length() <= MAX_BLOB) { "原文或附件缺档" }
+        val sha = MessageDigest.getInstance("SHA-256")
+        val document = source.inputStream().use { input -> ArchiveCodec.readDocument(DigestInputStream(input, sha), current) }
+        require(sha.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == hash) { "原文或附件损坏" }
+        return document
+    }
+
     private fun file(hash: String): File {
         require(hash.matches(Regex("[0-9a-f]{64}"))); val f = File(root, hash)
         require(f.canonicalFile.parentFile == root.canonicalFile); return f
@@ -194,12 +210,94 @@ object ArchiveCodec {
         require(parser.nextClean() == '\u0000') { "归档须为完整JSON" }
         if (parsed is JSONArray) return Document(decodeArray(parsed))
         require(parsed is JSONObject) { "归档格式无效" }
+        return decodeEnvelope(parsed, decodeArray(parsed.getJSONArray("messages")))
+    }
+
+    /** Stream one physical row at a time; do not retain a second copy of unchanged history. */
+    internal fun readDocument(source: InputStream, current: List<Message>): Document {
+        val bounded = object : FilterInputStream(source) {
+            private var count = 0L
+            private fun account(bytes: Int) {
+                if (bytes > 0) count += bytes
+                require(count <= MAX_ARCHIVE_BYTES) { "归档超过大小上限" }
+            }
+            override fun read(): Int = super.read().also { if (it != -1) account(1) }
+            override fun read(bytes: ByteArray, offset: Int, length: Int): Int =
+                super.read(bytes, offset, length).also(::account)
+        }
+        val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return JsonReader(InputStreamReader(bounded, decoder)).use { reader ->
+            fun readRows(): List<Message> {
+                val identities = HashSet<ArchiveIdentity>()
+                reader.beginArray()
+                val rows = buildList {
+                    while (reader.hasNext()) {
+                        require(size < MAX_MESSAGES) { "归档消息数量超限" }
+                        val decoded = decodeMessage(readValue(reader, 0) as? JSONObject ?: error("归档消息格式无效"), identities)
+                        add(current.getOrNull(size)?.takeIf { it == decoded } ?: decoded)
+                    }
+                }
+                reader.endArray()
+                MessageHistory.validate(rows)
+                return rows
+            }
+            val document = if (reader.peek() == JsonToken.BEGIN_ARRAY) Document(readRows()) else {
+                val header = JSONObject()
+                var messages: List<Message>? = null
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    val name = reader.nextName()
+                    require(!header.has(name) && name in ENVELOPE_FIELDS) { "归档字段重复或未知" }
+                    if (name == "messages") {
+                        messages = readRows()
+                        header.put(name, true)
+                    } else header.put(name, readValue(reader, 0))
+                }
+                reader.endObject()
+                decodeEnvelope(header, checkNotNull(messages))
+            }
+            require(reader.peek() == JsonToken.END_DOCUMENT) { "归档须为完整JSON" }
+            document
+        }
+    }
+
+    private fun readValue(reader: JsonReader, depth: Int): Any {
+        require(depth <= 16) { "归档嵌套层数超限" }
+        return when (reader.peek()) {
+            JsonToken.BEGIN_OBJECT -> JSONObject().apply {
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    val key = reader.nextName()
+                    require(length() < MAX_MESSAGES && !has(key)) { "归档字段重复或过多" }
+                    put(key, readValue(reader, depth + 1))
+                }
+                reader.endObject()
+            }
+            JsonToken.BEGIN_ARRAY -> JSONArray().apply {
+                reader.beginArray()
+                while (reader.hasNext()) {
+                    require(length() < MAX_MESSAGES) { "归档元素过多" }
+                    put(readValue(reader, depth + 1))
+                }
+                reader.endArray()
+            }
+            JsonToken.STRING -> reader.nextString()
+            JsonToken.NUMBER -> reader.nextString().let { it.toLongOrNull() ?: it.toDouble() }
+            JsonToken.BOOLEAN -> reader.nextBoolean()
+            JsonToken.NULL -> { reader.nextNull(); JSONObject.NULL }
+            else -> error("归档 JSON 无效")
+        }
+    }
+
+    private val ENVELOPE_FIELDS = setOf("format", "version", "logical_prefix_count", "messages", "video_sidecars")
+
+    private fun decodeEnvelope(parsed: JSONObject, messages: List<Message>): Document {
         val version = parsed.configurationLong("version")
         require(version == 2L || version == 3L)
         parsed.requireFields(setOf("format", "version", "logical_prefix_count", "messages") +
             if (version == 3L) setOf("video_sidecars") else emptySet())
         require(parsed.get("format") == "daiyu-context-archive")
-        val messages = decodeArray(parsed.getJSONArray("messages"))
         val cut = parsed.configurationInt("logical_prefix_count")
         require(cut in 1..MessageHistory.expand(messages).size) { "归档逻辑截点无效" }
         val videos = if (version == 3L) parsed.getJSONObject("video_sidecars").let { value ->
@@ -222,40 +320,42 @@ object ArchiveCodec {
     private fun decodeArray(array: JSONArray): List<Message> {
         require(array.length() <= MAX_MESSAGES) { "归档消息数量超限" }
         val identities = HashSet<ArchiveIdentity>()
-        return (0 until array.length()).map { i ->
-            val m = array.getJSONObject(i)
-            val keys = m.keys().asSequence().toSet() - MessageTimeCodec.FIELD
-            val createdAt = MessageTimeCodec.read(m)
-            require(keys == LEGACY_KEYS || keys == HISTORY_KEYS) { "归档字段不完整或含未知字段" }
-            val id = identity(m, "id"); val conversation = identity(m, "conversation")
-            val run = identity(m, "run"); val role = stringField(m, "role")
-            require(role == "user" || role == "assistant") { "消息归属角色非法" }
-            require(identities.add(ArchiveIdentity(conversation, run, id))) { "归档包含重复消息身份" }
-            val encodedBlocks = m.getJSONArray("blocks")
-            val decodedBlocks = decodeBlocks(encodedBlocks, role)
-            val protocol = decodeProtocol(m.getJSONArray("protocol"))
-            val status = try { RunStatus.valueOf(stringField(m, "status")) }
-                catch (_: Exception) { error("归档状态非法") }
-            val errorText = if (m.isNull("error")) null else stringField(m, "error")
-            checkSize(errorText, "error")
-            val segments = if (m.has("history_segments")) {
-                val encoded = m.getJSONArray("history_segments")
-                require(encoded.length() > 0) { "空历史应使用旧字段形状" }
-                val decoded = MessageHistoryCodec.decode(encoded)
-                // The segment codec validates segment shape and identities.  Validate
-                // the complete owning message as well, rather than trusting JSON IDs.
-                val message = Message(MessageId(id), ConversationId(conversation), RunId(run), role,
-                    decodedBlocks, status, errorText, protocol, decoded, createdAt = createdAt)
-                if (decoded.isNotEmpty()) MessageHistoryCodec.validate(message)
-                decoded
-            } else emptyList()
-            Message(MessageId(id), ConversationId(conversation), RunId(run), role, decodedBlocks,
-                status, errorText, protocol, segments, createdAt = createdAt).also {
-                // A reference is not its own authority: check the enclosing row and
-                // each segment's real message identity, including legacy-shaped rows.
-                MessageImages.validate(it)
-            }
-        }.also { MessageHistory.validate(it) }
+        return (0 until array.length()).map { decodeMessage(array.getJSONObject(it), identities) }
+            .also(MessageHistory::validate)
+    }
+
+    private fun decodeMessage(m: JSONObject, identities: MutableSet<ArchiveIdentity>): Message {
+        val keys = m.keys().asSequence().toSet() - MessageTimeCodec.FIELD
+        val createdAt = MessageTimeCodec.read(m)
+        require(keys == LEGACY_KEYS || keys == HISTORY_KEYS) { "归档字段不完整或含未知字段" }
+        val id = identity(m, "id"); val conversation = identity(m, "conversation")
+        val run = identity(m, "run"); val role = stringField(m, "role")
+        require(role == "user" || role == "assistant") { "消息归属角色非法" }
+        require(identities.add(ArchiveIdentity(conversation, run, id))) { "归档包含重复消息身份" }
+        val encodedBlocks = m.getJSONArray("blocks")
+        val decodedBlocks = decodeBlocks(encodedBlocks, role)
+        val protocol = decodeProtocol(m.getJSONArray("protocol"))
+        val status = try { RunStatus.valueOf(stringField(m, "status")) }
+            catch (_: Exception) { error("归档状态非法") }
+        val errorText = if (m.isNull("error")) null else stringField(m, "error")
+        checkSize(errorText, "error")
+        val segments = if (m.has("history_segments")) {
+            val encoded = m.getJSONArray("history_segments")
+            require(encoded.length() > 0) { "空历史应使用旧字段形状" }
+            val decoded = MessageHistoryCodec.decode(encoded)
+            // The segment codec validates segment shape and identities.  Validate
+            // the complete owning message as well, rather than trusting JSON IDs.
+            val message = Message(MessageId(id), ConversationId(conversation), RunId(run), role,
+                decodedBlocks, status, errorText, protocol, decoded, createdAt = createdAt)
+            if (decoded.isNotEmpty()) MessageHistoryCodec.validate(message)
+            decoded
+        } else emptyList()
+        return Message(MessageId(id), ConversationId(conversation), RunId(run), role, decodedBlocks,
+            status, errorText, protocol, segments, createdAt = createdAt).also {
+            // A reference is not its own authority: check the enclosing row and
+            // each segment's real message identity, including legacy-shaped rows.
+            MessageImages.validate(it)
+        }
     }
 
     fun decodeBlocks(blocks: JSONArray): List<MessageBlock> = decodeBlocks(blocks, null)

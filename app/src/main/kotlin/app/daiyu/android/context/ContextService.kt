@@ -221,7 +221,7 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         db.rawQuery("SELECT id,prefix_count,revision,summary,blob_hash FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%'" +
             (if (activeOnly) " AND active=1" else "") + " ORDER BY created DESC,id DESC", arrayOf(id.value)).use { c ->
             while (c.moveToNext()) {
-                val document = ArchiveCodec.decodeDocument(blobs.forConversation(id.value).read(c.getString(4)))
+                val document = blobs.forConversation(id.value).readArchive(c.getString(4), original)
                 val fit = fitArchive(id, original, c.getInt(1), c.getString(2), document) ?: continue
                 if (sidecars(original.take(fit.physicalCount)) != document.videoSidecars) continue
                 if (keepUser != null && MessageHistory.expand(fit.tail).none { it.id == keepUser && it.role == Message.USER_ROLE }) continue

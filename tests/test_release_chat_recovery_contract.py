@@ -95,11 +95,11 @@ class ReleaseChatRecoveryContract(unittest.TestCase):
         self.assertIn('else AssistantWorkflowContent(work, steps, tail, leading = leading)', ordered)
         android = (DEVICE / 'ReasoningWorkflowTest.kt').read_text()
         for name in ('testTerminalAutoCollapseAndManualReopenDoNotBlockTheAnswer',
-                     'testLiveAnswerWaitsForActiveThoughtAndOuterExitButNotTurnEnd',
+                     'testAnswerWaitsForRequestBoundaryAndOuterExitButNotTurnEnd',
                      'testToolOnlyAnswerWaitsForOuterExitInBothContentPaths'):
             self.assertIn('fun ' + name, android)
-        self.assertIn('testLiveAnswerUsesReceivedPrefixBeforeTurnEndAfterWorkflowDisposal', android)
-        cases = android.split('fun testLiveAnswerWaitsForActiveThoughtAndOuterExitButNotTurnEnd', 1)[1].split(
+        self.assertIn('testConfirmedRequestAnswerUsesReceivedPrefixBeforeTurnEndAfterWorkflowDisposal', android)
+        cases = android.split('fun testAnswerWaitsForRequestBoundaryAndOuterExitButNotTurnEnd', 1)[1].split(
             'fun testStopImmediatelyRemoves', 1)[0]
         self.assertIn('ui.mainClock.autoAdvance = false', cases)
         self.assertIn('ui.mainClock.advanceTimeBy(48)', cases)

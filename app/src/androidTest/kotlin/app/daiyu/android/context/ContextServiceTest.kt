@@ -545,6 +545,31 @@ class ContextServiceTest : InstrumentationTestCase() {
         }
     }
 
+    fun testSendStreamsLargeArchiveAndReusesOnlyExactRows() {
+        val owner = seed(turns = 6, repetitions = 150_000)
+        val original = service.displayHistory(owner)
+        val prefix = original.take(8)
+        val archive = service.compress(owner, CompressionPolicy(keepTurns = 2),
+            ContextSummarizer { "大档案的有效摘要" })!!
+        val hash = compressionRows(owner).single()[4]
+        val prepared = service.prepareSend(owner)
+        assertEquals(archive, prepared.archiveId)
+        assertEquals(original.drop(8), prepared.messages.drop(1))
+        val changed = original.toMutableList().apply { this[0] = this[0].copy(error = "different snapshot") }
+        val file = File(context.filesDir, "neutral-context-blobs/$hash")
+        assertTrue(file.length() > 10_000_000)
+        val document = PrivateBlobs(context).readArchive(hash, changed)
+        assertEquals(prefix, document.messages)
+        assertNotSame(changed[0], document.messages[0])
+        assertSame(changed[1], document.messages[1])
+        val malformed = "[\"".toByteArray() + byteArrayOf(0xc3.toByte(), 0x28) + "\"]".toByteArray()
+        compressionFailure { ArchiveCodec.readDocument(malformed.inputStream(), emptyList()) }
+        // Still valid JSON, but the exact stored bytes no longer match the content address.
+        file.appendText(" ")
+        compressionFailure { service.prepareSend(owner) }
+        assertEquals(original, service.displayHistory(owner))
+    }
+
     fun testMissingCorruptAndDigestMismatchedActiveArchiveRefuseSendWithoutReplacement() {
         listOf("missing", "corrupt", "digest").forEach { mode ->
             val owner = seed(); val original = service.displayHistory(owner)

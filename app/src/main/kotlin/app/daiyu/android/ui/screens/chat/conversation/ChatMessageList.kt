@@ -736,7 +736,7 @@ internal fun ChatMessageList(
         (tailAssistant.status == RunStatus.RUNNING || tailAssistant.status == RunStatus.COMPLETED && replyPlayback.control.pending(tailAssistant))) {
         val part = reconnectPartsByKey[tailAssistant.listKey]?.parts?.lastOrNull()
         DetachedReplyBody(part?.turn ?: tailAssistant, part?.workflow, workflowAdmissions.scope(tailAssistant.listKey, false),
-            replyPlayback, revealResetEpoch, { detachedBody.value }) {
+            replyPlayback, revealResetEpoch, tailAssistant.listKey in actions.replyAdmissionKeys, { detachedBody.value }) {
             HapticTrace.mark(HC.DETACHED_ADVANCE)
             if (tailAssistant.status == RunStatus.RUNNING) actions.onVisibleTextAdvance(tailAssistant.listKey)
             else if (replyPlayback.control.permitsTerminalFeedback(tailAssistant)) actions.onTerminalTextAdvance(tailAssistant.listKey)
@@ -747,6 +747,7 @@ internal fun ChatMessageList(
         BackgroundReplyBody(tailAssistant.listKey, replyPlayback, workflowAdmissions.scope(tailAssistant.listKey, false),
             revealResetEpoch, { !scrollResumed && pageInputOwned && !currentRetainingRows },
             actions.readBackgroundReply, actions.onBackgroundTextAdvance,
+            requestComplete = tailAssistant.listKey in actions.replyAdmissionKeys,
             livePart = { current ->
                 if (reconnects.isEmpty()) null
                 else if (assistantTurns[current.listKey] == current) reconnectPartsByKey[current.listKey]?.parts?.lastOrNull()
@@ -1981,11 +1982,8 @@ internal fun AssistantTurn(
 ) = key(turn.listKey) {
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
     val requestComplete = turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
-    val liveAnswer = turn.status == RunStatus.RUNNING && sourceWorkflow.hasLiveAnswerTail()
-    val ordered = remember(sourceWorkflow, requestComplete, liveAnswer) {
-        sourceWorkflow.withResolvedTerminalCards().let { source ->
-            if (requestComplete || liveAnswer) source.admitAnswerTail() else source
-        }
+    val ordered = remember(sourceWorkflow, requestComplete) {
+        sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)
     }
     val bodySources = remember(ordered.leading, ordered.body) {
         (ordered.leading + ordered.body).filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }

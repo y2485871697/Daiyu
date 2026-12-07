@@ -3,6 +3,7 @@ package app.daiyu.android
 import app.daiyu.android.gui.GuiOperation
 import app.daiyu.android.gui.GuiRuntime
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.SemanticsProperties
 import app.daiyu.android.tasksurface.*
 
 /** Real Main user callback -> production Controller reservation; no fake service grants.
@@ -14,12 +15,24 @@ class GuiMainActivityTest : WiredActivityTestCase() {
         MainActivity::class.java.declaredMethods.single { it.name == name && it.parameterCount == args.size }
             .apply { isAccessible = true }.invoke(activity, *args)
 
+    private fun submitHomePrompt() {
+        val entry = node("gui-prepare-entry").assertIsDisplayed()
+        awaitNodeWindowFocus(entry)
+        entry.performClick()
+        val input = node("prompt-input").assertIsDisplayed()
+        awaitNodeWindowFocus(input)
+        val request = "{\"operation\":\"home\"}"
+        input.performTextReplacement(request)
+        assertEquals(request, input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        val confirm = node("dialog-confirm").assertIsDisplayed().assertIsEnabled()
+        awaitNodeWindowFocus(confirm)
+        confirm.performClick()
+    }
+
     private fun prepareAsk(text: String): ControllerGuiEntry {
         check(fixture.taskSurfaces.save(TaskSurfacePreference.ASK))
         setDraft(text)
-        node("gui-prepare-entry").performClick()
-        node("prompt-input").performTextReplacement("{\"operation\":\"home\"}")
-        node("dialog-confirm").performClick()
+        submitHomePrompt()
         awaitControl("original GUI question is pending before any backend") {
             fixture.controller.guiEntry()?.taskSurface?.decision() === TaskSurfaceDecision.AskPending
         }
@@ -58,9 +71,7 @@ class GuiMainActivityTest : WiredActivityTestCase() {
         check(fixture.taskSurfaces.save(TaskSurfacePreference.BACKGROUND))
         val text = "background GUI is not a foreground fallback"
         setDraft(text)
-        node("gui-prepare-entry").performClick()
-        node("prompt-input").performTextReplacement("{\"operation\":\"home\"}")
-        node("dialog-confirm").performClick()
+        submitHomePrompt()
         awaitControl("unsupported GUI background request completely rejected") { fixture.controller.guiEntry() == null }
         assertNull(fixture.controller.textSendState())
         assertEquals(0, fixture.opens.get())

@@ -24,16 +24,16 @@ private class DetachedPart(val ink: MarkdownInk, val text: String, val lane: Det
 @Composable
 internal fun DetachedReplyBody(turn: ChatTurnUi.Assistant, workflow: AssistantWorkflowContent?,
     visualScope: WorkflowVisualScope, playback: ReplyPlayback, epoch: Long,
-    stillDetached: () -> Boolean, onAdvance: () -> Unit) {
+    requestComplete: Boolean, stillDetached: () -> Boolean, onAdvance: () -> Unit) {
     if (playback.paused || playback.control.stopped || playback.control.finished || turn.stopRequested) return
-    val ordered = workflow ?: rememberAssistantWorkflowContent(turn)
+    val ordered = (workflow ?: rememberAssistantWorkflowContent(turn)).admitAnswerTail(requestComplete)
     // Workflow narration and the pending answer are not admitted answer text.
     val reasoning = remember(ordered.steps) { ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported } }
-    val bodyReleased = visualScope.bodyWasReleased(turn.listKey) || ordered.hasLiveAnswerTail() ||
+    val bodyReleased = visualScope.bodyWasReleased(turn.listKey) || requestComplete ||
         ordered.work?.running != true && reasoning.none { it.activeSinceNanos != null }
     if (!bodyReleased && (ordered.body.isNotEmpty() || ordered.pending.isNotEmpty()))
         SideEffect { HapticTrace.mark(if (reasoning.any { it.activeSinceNanos != null }) HC.BODY_WAIT_REASON else HC.BODY_WAIT_WORK) }
-    val body = if (bodyReleased) ordered.body + ordered.pending else emptyList()
+    val body = if (bodyReleased) ordered.body else emptyList()
     val sources = remember(ordered.leading, body) {
         (ordered.leading + body).filterIsInstance<MessageContentUi.Text>()
             .map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }

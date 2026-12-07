@@ -334,7 +334,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
 
     fun testLegacyTerminalAnswerStartsTypingOnlyAfterWorkflowDisposal() = verifyAnswerAdmission(mixed = false, terminal = true)
     fun testMixedTerminalAnswerStartsTypingOnlyAfterWorkflowDisposal() = verifyAnswerAdmission(mixed = true, terminal = true)
-    fun testLiveAnswerUsesReceivedPrefixBeforeTurnEndAfterWorkflowDisposal() = verifyAnswerAdmission(mixed = true, terminal = false)
+    fun testConfirmedRequestAnswerUsesReceivedPrefixBeforeTurnEndAfterWorkflowDisposal() = verifyAnswerAdmission(mixed = true, terminal = false)
 
     fun testLegacyTerminalBodyTypesWithoutAStreamingSnapshot() = verifyAnswerAdmission(mixed = false, terminal = true, streamed = false)
     fun testMixedTerminalBodyTypesWithoutAStreamingSnapshot() = verifyAnswerAdmission(mixed = true, terminal = true, streamed = false)
@@ -397,19 +397,20 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                 val turn = (ChatTurnMapper.map(listOf(source), reconnects = reconnects).single() as ChatTurnUi.Assistant)
                     .let { if (mixed) it else it.copy(content = emptyList()) }
                 val displayed = turn.copy(isStreaming = streamed && !done)
+                val actions = ChatScreenActions(replyAdmissionKeys = if (ready && !terminal) setOf(turn.listKey) else emptySet())
                 if (listEntry) SideEffect { playback.control.updateFeedback(displayed) }
                 if (listEntry) Box(Modifier.size(320.dp, 480.dp)) {
-                    ChatMessageList(listOf(displayed), ChatScreenActions(
+                    ChatMessageList(listOf(displayed), actions.copy(
                         onVisibleTextAdvance = { advances.incrementAndGet() },
                         onVisibleCompleted = { settled.set(it.isNotEmpty()) }),
                         turnExtras = { paintSlots.Capture("body") }, timeline = reconnects, replyPlayback = playback,
                         onViewportReady = { viewportReady.set(it) })
                 } else if (reconnect) {
                     CompositionLocalProvider(LocalWorkflowVisualScope provides reconnectScope) {
-                        ReconnectedAssistantTurn(displayed, reconnectParts(displayed, reconnects), ChatScreenActions(),
+                        ReconnectedAssistantTurn(displayed, reconnectParts(displayed, reconnects), actions,
                             onVisibleAdvance = { advances.incrementAndGet() }, onRevealSettled = { settled.set(it) })
                     }
-                } else AssistantTurn(displayed, ChatScreenActions(),
+                } else AssistantTurn(displayed, actions,
                     onVisibleAdvance = { advances.incrementAndGet() }, onRevealSettled = { settled.set(it) })
             } } }
             ui.mainClock.advanceTimeBy(if (history) 128 else 400)
@@ -467,7 +468,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             assertTrue("The first received chunk must actually type after workflow disposal: first=$firstVisible trace=$admissionFrames\n$admissionPaints",
                 firstVisible!!.length in 1 until firstChunk.length)
             assertTrue(firstChunk.startsWith(firstVisible!!))
-            if (!terminal) assertFalse("The received prefix must paint before request completion", done)
+            if (!terminal) assertFalse("The confirmed prefix must paint before turn completion", done)
             assertTrue(advances.get() > 0)
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
@@ -1191,14 +1192,49 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         assertDisclosure("work-process-header", expanded = true)
     }
 
-    fun testLiveAnswerWaitsForActiveThoughtAndOuterExitButNotTurnEnd() {
+    fun testUnclassifiedTailFollowedByToolNeverClosesTheWorkflow() {
+        val narration = "仍在工作流程里的文字"
+        var source by mutableStateOf(message(listOf(tool("before")), emptyList()).copy(status = RunStatus.RUNNING))
+        var confirmed by mutableStateOf(false)
+        mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                val turn = mapped(source).copy(isStreaming = true)
+                AssistantTurn(turn, ChatScreenActions(replyAdmissionKeys = if (confirmed) setOf(turn.listKey) else emptySet()))
+            }
+        } }
+        awaitHeader()
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread { source = source.copy(blocks = source.blocks + MessageBlock.Text("narration", narration)) }
+            repeat(40) {
+                ui.mainClock.advanceTimeByFrame()
+                assertDisclosure("work-process-header", expanded = true)
+                ui.onNodeWithText(narration, useUnmergedTree = true).assertDoesNotExist()
+            }
+            mainThread { source = source.copy(blocks = source.blocks + tool("after")) }
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                assertDisclosure("work-process-header", expanded = true)
+                ui.onNodeWithTag("tool-step:after").isDisplayed()
+            }
+            mainThread { confirmed = true }
+            repeat(20) {
+                ui.mainClock.advanceTimeByFrame()
+                assertDisclosure("work-process-header", expanded = true)
+            }
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    fun testAnswerWaitsForRequestBoundaryAndOuterExitButNotTurnEnd() {
         prepare()
         var source by mutableStateOf(message(listOf(tool("t1")), listOf(
             ReportedReasoning("r1", "first summary", 0L, System.nanoTime(), blockOffset = 0))).copy(status = RunStatus.RUNNING))
+        var requestComplete by mutableStateOf(false)
         ui.mainClock.autoAdvance = false
         try {
             mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                AssistantTurn(mapped(source).copy(isStreaming = true), ChatScreenActions())
+                val turn = mapped(source).copy(isStreaming = true)
+                AssistantTurn(turn, ChatScreenActions(replyAdmissionKeys = if (requestComplete) setOf(turn.listKey) else emptySet()))
             } } }
             ui.mainClock.advanceTimeBy(300)
             ui.onNodeWithText("first summary").assertIsDisplayed()
@@ -1208,6 +1244,12 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             ui.onNodeWithText("answer").assertDoesNotExist()
             assertDisclosure("work-process-header", expanded = true)
             mainThread { source = source.copy(reportedReasoning = source.reportedReasoning.map { it.frozen() }) }
+            repeat(40) {
+                ui.mainClock.advanceTimeByFrame()
+                assertDisclosure("work-process-header", expanded = true)
+                ui.onNodeWithText("answer").assertDoesNotExist()
+            }
+            mainThread { requestComplete = true }
             ui.mainClock.advanceTimeByFrame()
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
@@ -1249,7 +1291,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                         AssistantTurn(base.copy(finalText = body, isStreaming = true,
                             content = if (mixed) listOf(MessageContentUi.Tool(step)) +
                                 if (answer) listOf(MessageContentUi.Text("a", body)) else emptyList() else emptyList()),
-                            ChatScreenActions())
+                            ChatScreenActions(replyAdmissionKeys = if (answer) setOf(base.listKey) else emptySet()))
                     }
                 } } }
                 ui.mainClock.advanceTimeBy(300)

@@ -74,7 +74,7 @@ class MarkdownAdmissionCompositionTest {
             composition.setContent {
                 CompositionLocalProvider(LocalReplyPlayback provides playback, LocalMarkdownReceiptClock provides { time }) {
                     if (detached.value) {
-                        DetachedReplyBody(turn, null, scope, playback, 0L, { detached.value }) { pulses++ }
+                        DetachedReplyBody(turn, null, scope, playback, 0L, false, { detached.value }) { pulses++ }
                     } else {
                         reveal = rememberMarkdownReveal(listOf(MarkdownTypingSource("final", full)), projection,
                             streaming = false, terminal = true, paceTerminal = true, streamSnapshot = true,
@@ -127,7 +127,7 @@ class MarkdownAdmissionCompositionTest {
         }
         try {
             composition.setContent {
-                if (detached.value) DetachedReplyBody(turn.value, null, scope, playback, 0L,
+                if (detached.value) DetachedReplyBody(turn.value, null, scope, playback, 0L, false,
                     { detached.value }) { pulses++ }
             }
             repeat(12) { frame() }
@@ -1070,7 +1070,7 @@ class MarkdownAdmissionCompositionTest {
         try {
             composition.setContent {
                 BackgroundReplyBody("background", playback, scope, 0L, { background.value },
-                    { current.value }, { _, reasoning -> assertFalse(reasoning); advances++ })
+                    { current.value }, { _, reasoning -> assertFalse(reasoning); advances++ }, requestComplete = false)
             }
             withTimeout(5_000) {
                 while (lane.inks.isEmpty()) {

@@ -457,6 +457,8 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         }
     }
     private fun captureOwnedProcess(process: Process): OwnedProcess {
+        // This transport owns a native cgroup. The launcher PID is not the guest's identity.
+        if (process is RootScopeCommandProcess) return OwnedProcess(process, -1L, null, null)
         var pidFailure: String? = null
         val pid = try { processPidReader(process) }
         catch (failure: Exception) {
@@ -616,7 +618,10 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                 continue
             }
             val remaining = deadline - System.nanoTime()
-            if (handle.process.isAlive && (remaining <= 0 || !handle.process.waitFor(remaining, TimeUnit.NANOSECONDS))) return false
+            if (handle.process.isAlive && (remaining <= 0 || !handle.process.waitFor(remaining, TimeUnit.NANOSECONDS))) {
+                (handle.process as? RootScopeCommandProcess)?.recordUnconfirmedDrain()
+                return false
+            }
             if (reader == null) return false
             val left = deadline - System.nanoTime()
             if (reader.isAlive && left > 0) TimeUnit.NANOSECONDS.timedJoin(reader, left)

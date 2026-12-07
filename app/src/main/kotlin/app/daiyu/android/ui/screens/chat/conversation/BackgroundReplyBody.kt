@@ -17,12 +17,14 @@ import kotlinx.coroutines.launch
 internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualScope: WorkflowVisualScope,
     epoch: Long, background: () -> Boolean, read: (String) -> ChatTurnUi.Assistant?,
     onAdvance: (String, Boolean) -> Unit,
+    requestComplete: Boolean,
     livePart: (ChatTurnUi.Assistant) -> ReconnectPart? = { null }) {
     val parser = LocalMarkdownParser.current
     val currentBackground by rememberUpdatedState(background)
     val currentRead by rememberUpdatedState(read)
     val currentAdvance by rememberUpdatedState(onAdvance)
     val currentLivePart by rememberUpdatedState(livePart)
+    val currentRequestComplete by rememberUpdatedState(requestComplete)
     val currentPlayback by rememberUpdatedState(playback)
     LaunchedEffect(key, playback.control, parser, epoch) {
         fun uptime() = System.nanoTime() / 1_000_000L
@@ -39,7 +41,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
         var before = 0L
         try {
             snapshotFlow { if (currentBackground() && !currentPlayback.paused && !playback.control.finished &&
-                !playback.control.stopped) currentRead(key)?.let { it to currentLivePart(it) } else null }.collectLatest { input ->
+                !playback.control.stopped) currentRead(key)?.let { Triple(it, currentLivePart(it), currentRequestComplete) } else null }.collectLatest { input ->
                 if (input == null) {
                     if (currentBackground()) HapticTrace.mark(HC.BACKGROUND_READ_REJECTED)
                     ticks.close()
@@ -47,12 +49,12 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     before = 0L
                     return@collectLatest
                 }
-                val (turn, part) = input
+                val (turn, part, requestComplete) = input
                 if (!playback.control.pending(turn)) { HapticTrace.mark(HC.BACKGROUND_NO_PENDING); return@collectLatest }
                 val displayKey = part?.turn?.listKey ?: key
-                val content = (part?.workflow ?: turn.workflowContent()).withResolvedTerminalCards()
+                val content = (part?.workflow ?: turn.workflowContent()).withResolvedTerminalCards().admitAnswerTail(requestComplete)
                 val reasoning = content.steps.filterIsInstance<MessageContentUi.Reasoning>()
-                val released = visualScope.bodyWasReleased(displayKey) || content.hasLiveAnswerTail() || content.work?.running != true &&
+                val released = visualScope.bodyWasReleased(displayKey) || requestComplete || content.work?.running != true &&
                     reasoning.none { it.reported.activeSinceNanos != null }
                 val sources = buildList {
                     content.leading.filterIsInstance<MessageContentUi.Text>().forEach {
@@ -62,7 +64,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         add(BackgroundInkSource(MarkdownTypingSource(it.reported.itemId, it.reported.text, it.markdownWindow),
                             if (it.reported.activeSinceNanos != null) DetachedLane.ACTIVE_REASON else DetachedLane.ENDED_REASON))
                     }
-                    if (released) (content.body + content.pending).filterIsInstance<MessageContentUi.Text>().forEach {
+                    if (released) content.body.filterIsInstance<MessageContentUi.Text>().forEach {
                         add(BackgroundInkSource(MarkdownTypingSource(it.itemId, it.text, it.markdownWindow), DetachedLane.BODY))
                     }
                 }

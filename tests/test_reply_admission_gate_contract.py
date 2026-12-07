@@ -81,8 +81,8 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
         self.assertIn('!hasTerminalDrawReceipt(turn) &&', control)
         self.assertIn('if (reply?.reasoningStopped == true) presentation.stopAtVisible()', screen)
         self.assertIn('rows.any { it.listKey == previousKey }) presentation.finish()', screen)
-        boundary = listing.split('val ordered = remember(sourceWorkflow, requestComplete, liveAnswer)', 1)[1].split('val bodySources', 1)[0]
-        self.assertIn('if (requestComplete || liveAnswer) source.admitAnswerTail() else source', boundary)
+        boundary = listing.split('val ordered = remember(sourceWorkflow, requestComplete)', 1)[1].split('val bodySources', 1)[0]
+        self.assertIn('sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)', boundary)
         self.assertNotIn('running = false', boundary)
         for token in ('(!requestComplete || workflowSettled.value)',
                       'running = work.running && !requestComplete',

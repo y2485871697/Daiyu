@@ -39,18 +39,13 @@ class AssistantWorkflowContentTest {
         }
     }
 
-    @Test fun streamingAnswerTailIsAdmittedAfterThePreviousWorkEndsWithoutChangingItsIdentity() {
+    @Test fun ambiguousTailRequiresRequestBoundaryAndKeepsItsIdentity() {
         val prose = MessageContentUi.Text("answer", "结论仍在逐字输出")
         val thinking = MessageContentUi.Reasoning(thought)
-        val pendingTool = MessageContentUi.Tool(WorkStepUi("t", "查找", "", WorkStepState.PENDING))
-        val completed = thinking.copy(reported = thought.copy(activeSinceNanos = null))
         val workflow = AssistantWorkflowContent(WorkProcessUi(emptyList(), "进行中", true),
-            listOf(completed), emptyList(), pending = listOf(prose))
-        assertFalse(workflow.copy(steps = listOf(thinking.copy(reported = thought.copy(activeSinceNanos = 1)))).hasLiveAnswerTail())
-        assertFalse(workflow.copy(steps = listOf(completed, pendingTool)).hasLiveAnswerTail())
-        assertFalse(workflow.copy(pending = emptyList()).hasLiveAnswerTail())
-        assertTrue(workflow.hasLiveAnswerTail())
-        val admitted = workflow.admitAnswerTail()
+            listOf(thinking.copy(reported = thought.copy(activeSinceNanos = null))), emptyList(), pending = listOf(prose))
+        assertSame(workflow, workflow.admitAnswerTail(requestComplete = false))
+        val admitted = workflow.admitAnswerTail(requestComplete = true)
         assertSame(prose, admitted.body.single())
         assertTrue(admitted.pending.isEmpty())
         assertSame(workflow.work, admitted.work)

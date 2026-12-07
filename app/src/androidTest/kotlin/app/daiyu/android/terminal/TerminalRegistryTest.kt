@@ -624,8 +624,12 @@ class TerminalRegistryTest:InstrumentationTestCase() {
             OperationJournal(File(root, "pty"), "command"), true))
         val uncaught = AtomicReference<Throwable>()
         try {
+            registry.processPidReader = { throw AssertionError("Owned cgroup must not inspect the launcher PID") }
             registry.startRootProcess = { _, _, _ -> process }
             val id = registry.execute("terminal_exec", command(open(registry))).getString("job_id")
+            val running = registry.inspectJob(id)
+            assertTrue(running.isNull("process_identity_failure"))
+            assertFalse(running.getBoolean("scope_drain_confirmed"))
             val pump = Thread.getAllStackTraces().keys.single { it.name == "terminal-log-$id" }
             pump.uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, error -> uncaught.set(error) }
             release.countDown()

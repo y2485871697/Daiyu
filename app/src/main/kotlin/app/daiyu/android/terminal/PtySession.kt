@@ -1,6 +1,7 @@
 package app.daiyu.android.terminal
 
 import org.json.JSONObject
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -17,6 +18,7 @@ class PtySession internal constructor(
 ) : AutoCloseable {
     internal constructor(process: Process, journal: OperationJournal) : this(process, journal, false)
     private val readerFinished = CountDownLatch(1)
+    private val reportedRootDrain = java.util.concurrent.atomic.AtomicReference<RuntimeDiagnostics.Code?>()
     @Volatile private var helloSeen = false
     private var execErrorSeen = false
     @Volatile private var execErrno: Int? = null
@@ -273,6 +275,21 @@ class PtySession internal constructor(
         if (readerFinished.count != 0L &&
             (remaining <= 0 || !readerFinished.await(remaining, TimeUnit.NANOSECONDS))) return false
         return rootDrained && !protocolBroken
+    }
+
+    internal fun recordUnconfirmedRootDrain() {
+        check(rootScoped)
+        val code = when {
+            protocolBroken -> RuntimeDiagnostics.Code.ROOT_SCOPE_PROTOCOL_INVALID
+            execErrno != null -> RuntimeDiagnostics.Code.ROOT_SCOPE_DRAIN_ERROR
+            process.isAlive -> RuntimeDiagnostics.Code.ROOT_SCOPE_LAUNCHER_WAIT
+            readerFinished.count != 0L -> RuntimeDiagnostics.Code.ROOT_SCOPE_READER_WAIT
+            !rootDrained -> RuntimeDiagnostics.Code.ROOT_SCOPE_RECEIPT_MISSING
+            else -> return
+        }
+        if (reportedRootDrain.getAndSet(code) != code)
+            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.RUN_CLEANUP, code,
+                size = execErrno?.toLong() ?: -1, count = if (waitStatus != null) 1 else 0)
     }
 
     companion object {

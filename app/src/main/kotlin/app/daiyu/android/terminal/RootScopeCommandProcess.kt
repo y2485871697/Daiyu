@@ -45,6 +45,7 @@ internal class RootScopeCommandProcess internal constructor(private val session:
     override fun getOutputStream(): OutputStream = object : OutputStream() {
         override fun write(value: Int) { throw IOException("root_command_stdin_not_supported") }
     }
+    internal fun recordUnconfirmedDrain() = session.recordUnconfirmedRootDrain()
     override fun destroy() = session.close()
     override fun destroyForcibly(): Process { destroy(); return this }
     override fun isAlive(): Boolean = !waitFor(1, TimeUnit.MILLISECONDS)

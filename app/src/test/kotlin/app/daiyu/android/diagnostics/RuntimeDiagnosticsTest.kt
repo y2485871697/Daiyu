@@ -350,7 +350,8 @@ class RuntimeDiagnosticsTest {
     }
 
     @Test fun toolConfirmationDiagnosticsExportOnlyNumericCardinality() {
-        RuntimeDiagnostics.install(Files.createTempDirectory("runtime-tool-cardinality").toFile())
+        val root = Files.createTempDirectory("runtime-tool-cardinality").toFile()
+        RuntimeDiagnostics.install(root)
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true
         try {
             val transport = ModelTransportDiagnostic(ModelTransportPhase.DECODING, ModelTransportCause.PROTOCOL,
@@ -376,6 +377,8 @@ class RuntimeDiagnosticsTest {
                 ModelRequestDiagnostic(transport = transport.copy(streamStage = ModelStreamStage.MESSAGE_STOP,
                     streamIssue = ModelStreamIssue.VALIDATION))))
             RuntimeDiagnostics.awaitWrites()
+            val retainedOnDisk = root.resolve("tool-unconfirmed.jsonl").readLines().map { org.json.JSONObject(it) }
+            assertEquals(listOf("TOOL_UNCONFIRMED", "VALIDATION"), retainedOnDisk.map { it.getString("stream_issue") })
             repeat(8) {
                 repeat(48) { RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.UI_DISPATCH, RuntimeDiagnostics.Code.END) }
                 RuntimeDiagnostics.awaitWrites()

@@ -3,6 +3,8 @@ package app.daiyu.android.diagnostics
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -637,7 +639,7 @@ internal object RuntimeDiagnostics {
         val tmp = File(root, "$PROTOCOL_FAILURES.tmp")
         try {
             tmp.writeText((rows + row).joinToString("\n", postfix = "\n"))
-            check(tmp.renameTo(file))
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally { tmp.delete() }
     }
 

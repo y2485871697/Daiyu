@@ -79,11 +79,44 @@ class ResponsesProtocolCompatibilityTest {
     }
     @Test fun itemDoneWithoutTerminalAndServerOutputsCannotExecuteLocally() {
         val item = frame(event("response.output_item.done").put("item", call()))
-        for (stream in listOf(item, item + frame(terminal()), frame(terminal(call(), JSONObject().put("type", "function_call_output").put("call_id", "call").put("output", "remote"))))) {
+        for (stream in listOf(item, frame(terminal(call(), JSONObject().put("type", "function_call_output").put("call_id", "call").put("output", "remote"))))) {
             val events = mutableListOf<ModelEvent>()
             assertThrows(ModelRequestException::class.java) { ResponsesStream.read(stream.reader().buffered(), { false }, events::add) }
             assertTrue(events.none { it is ModelEvent.ToolReady })
         }
+    }
+    @Test fun emptyTerminalListAdoptsOnlyCompletedStreamItemsAtTheirSlots() {
+        val message = JSONObject().put("type", "message").put("id", "msg")
+            .put("content", JSONArray().put(JSONObject().put("type", "output_text").put("text", "before")))
+        for (indexed in listOf(false, true)) {
+            fun done(slot: Int, item: JSONObject) = frame(event("response.output_item.done").apply { if (indexed) put("output_index", slot) }.put("item", item))
+            val events = mutableListOf<ModelEvent>()
+            // Indexed arrival is reversed and skips slot 1 to prove ordering follows output_index.
+            val wire = if (indexed) done(3, call()) + done(0, message) else done(0, message) + done(1, call())
+            val out = ResponsesStream.readBuffered((wire + frame(terminal())).reader().buffered(), { false }, events::add)
+            assertEquals(listOf("message", "function_call"), out.map { JSONObject(it).getString("type") })
+            assertEquals("call", events.filterIsInstance<ModelEvent.ToolReady>().single().invocation.id.value)
+            assertEquals("before", events.filterIsInstance<ModelEvent.TextFinal>().last().text)
+        }
+        // Mixed indexed and unindexed items cannot prove an order, so the call still stays unconfirmed.
+        val gap = frame(event("response.output_item.done").put("item", message)) +
+            frame(event("response.output_item.done").put("output_index", 1).put("item", call()))
+        val trace = ProviderRequestTrace()
+        val events = mutableListOf<ModelEvent>()
+        val failure = trace.reader((gap + frame(terminal())).byteInputStream()).use { reader ->
+            assertThrows(ModelRequestException::class.java) { ResponsesStream.readBuffered(reader, { false }, events::add) }
+        }
+        val diagnosed = providerTransportFailure(failure, false, trace) as ModelRequestException
+        assertEquals(ModelStreamIssue.TOOL_UNCONFIRMED, diagnosed.diagnostic!!.transport!!.streamIssue)
+        assertTrue(events.none { it is ModelEvent.ToolReady || it is ModelEvent.ProtocolOutput })
+        // A text item whose slot would shift after a skipped slot is not rebuilt either.
+        val shifted = frame(event("response.output_item.done").put("output_index", 0).put("item", call())) +
+            frame(event("response.output_item.done").put("output_index", 2).put("item", message))
+        val shiftedEvents = mutableListOf<ModelEvent>()
+        assertThrows(ModelRequestException::class.java) {
+            ResponsesStream.readBuffered((shifted + frame(terminal())).reader().buffered(), { false }, shiftedEvents::add)
+        }
+        assertTrue(shiftedEvents.none { it is ModelEvent.ToolReady })
     }
     @Test fun repeatedDoneIsIdempotentAndFinalArgumentsCompareAsJson() {
         val events = mutableListOf<ModelEvent>()
@@ -96,7 +129,8 @@ class ResponsesProtocolCompatibilityTest {
         val privateArguments = "{\"secret\":\"PRIVATE_ARGUMENTS\"}"
         val done = frame(event("response.output_item.done").put("item", call(privateArguments).put("name", privateName)))
         val fixtures = listOf(
-            done + frame(terminal()) to ModelStreamIssue.TOOL_UNCONFIRMED,
+            done + frame(terminal(JSONObject().put("type", "message").put("id", "m").put("content", JSONArray()))) to
+                ModelStreamIssue.TOOL_UNCONFIRMED,
             done + frame(terminal(call(privateArguments).put("name", "changed"))) to ModelStreamIssue.TOOL_NAME_MISMATCH,
             done + frame(terminal(call("{}").put("name", privateName))) to ModelStreamIssue.TOOL_ARGUMENT_MISMATCH,
             done + frame(terminal(call(privateArguments).put("name", privateName),
@@ -162,10 +196,13 @@ class ResponsesProtocolCompatibilityTest {
     }
 
     @Test fun missingToolConfirmationReportsOnlyCountsAndDistinguishesOmissionFromRekey() {
-        val announced = frame(event("response.output_item.done").put("output_index", 0).put("item", call()))
         for ((items, expected) in listOf(
             emptyList<JSONObject>() to listOf(1, 0, 0),
             listOf(call().put("call_id", "PRIVATE_OTHER_ID")) to listOf(1, 1, 0))) {
+            // An empty list with mixed indexed/unindexed done items is not rebuilt.
+            val mixed = if (items.isEmpty()) frame(event("response.output_item.done").put("item",
+                JSONObject().put("type", "message").put("id", "m").put("content", JSONArray()))) else ""
+            val announced = mixed + frame(event("response.output_item.done").put("output_index", 0).put("item", call()))
             val trace = ProviderRequestTrace()
             val events = mutableListOf<ModelEvent>()
             val failure = trace.reader((announced + frame(terminal(*items.toTypedArray()))).byteInputStream()).use { reader ->

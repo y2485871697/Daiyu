@@ -208,10 +208,8 @@ internal object MessagesStream {
                         block.stopped = true
                         when (block.wire.getString("type")) {
                             "text" -> block.wire.put("text", block.text.toString())
-                            "thinking" -> {
-                                protocol(block.signature.isNotBlank())
-                                block.wire.put("thinking", block.text.toString()).put("signature", block.signature.toString())
-                            }
+                            // Relays that strip signatures still show the text; the unsigned block is never replayed.
+                            "thinking" -> block.wire.put("thinking", block.text.toString()).put("signature", block.signature.toString())
                             else -> if ((block.wire.getString("type") == "tool_use" || MessagesRequest.isServerToolUse(block.wire.getString("type"))) && block.json.isNotEmpty())
                                 block.wire.put("input", MessagesRequest.jsonObject(block.json.toString(), MessagesRequest.MAX_TOOL_INPUT_CONTAINER_DEPTH))
                         }
@@ -261,7 +259,8 @@ internal object MessagesStream {
             if (!terminal) throw ModelRequestException(ModelFailure.INCOMPLETE, transportInterrupted = true)
             trace?.streamStage = ModelStreamStage.SAVED_ENVELOPE
             val content = JSONArray()
-            blocks.values.forEach { content.put(it.wire) }
+            blocks.values.filterNot { it.wire.optString("type") == "thinking" && it.signature.isBlank() }
+                .forEach { content.put(it.wire) }
             // Validate the complete saved envelope (including unknown retained wire fields)
             // before confirming any tool; it must fit both history replay and the next POST.
             val saved = MessagesRequest.message("assistant", content).toString()

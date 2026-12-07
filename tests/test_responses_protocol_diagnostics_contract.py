@@ -57,6 +57,8 @@ class ResponsesProtocolDiagnosticsContract(unittest.TestCase):
         test = (ROOT / 'app/src/test/kotlin/app/daiyu/android/model/ResponsesProtocolCompatibilityTest.kt').read_text()
         self.assertIn('terminalToolConflictsReportTheExactConditionWithoutPublishingAnyTools', test)
         self.assertIn('repeatedDoneIsIdempotentAndFinalArgumentsCompareAsJson', test)
+        self.assertIn('emptyTerminalListAdoptsOnlyCompletedStreamItemsAtTheirSlots', test)
+        self.assertIn('reported.length() != 0 || calls.isEmpty() -> null', source)
         self.assertIn('diagnosed.diagnostic.toString().contains(secret)', test)
 
 if __name__ == '__main__':

@@ -371,6 +371,11 @@ class RuntimeDiagnosticsTest {
             assertEquals(0, row.getInt("announced_slot_min"))
             assertEquals(2, row.getInt("announced_slot_max"))
             for (key in listOf("call_id", "name", "arguments", "output", "body", "message")) assertFalse(row.has(key))
+            // Every protocol failure is retained, not only unconfirmed tools.
+            RuntimeDiagnostics.begin(RuntimeDiagnostics.Stage.MODEL_REQUEST).end(ModelRequestException(ModelFailure.PROTOCOL,
+                ModelRequestDiagnostic(transport = transport.copy(streamStage = ModelStreamStage.MESSAGE_STOP,
+                    streamIssue = ModelStreamIssue.VALIDATION))))
+            RuntimeDiagnostics.awaitWrites()
             repeat(8) {
                 repeat(48) { RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.UI_DISPATCH, RuntimeDiagnostics.Code.END) }
                 RuntimeDiagnostics.awaitWrites()
@@ -380,6 +385,8 @@ class RuntimeDiagnosticsTest {
             val retained = (0 until exported.length()).map(exported::getJSONObject)
                 .single { it.optString("stream_issue") == "TOOL_UNCONFIRMED" }
             assertEquals(2, retained.getInt("announced_tool_calls"))
+            assertEquals("MESSAGE_STOP", (0 until exported.length()).map(exported::getJSONObject)
+                .single { it.optString("stream_issue") == "VALIDATION" }.getString("stream_stage"))
             RuntimeDiagnostics.enabled = false
             RuntimeDiagnostics.begin(RuntimeDiagnostics.Stage.MODEL_REQUEST)
                 .end(ModelRequestException(ModelFailure.PROTOCOL, ModelRequestDiagnostic(transport = transport)))

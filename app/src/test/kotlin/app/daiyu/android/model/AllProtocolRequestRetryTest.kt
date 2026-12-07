@@ -194,7 +194,8 @@ class AllProtocolRequestRetryTest {
             .put("name", "get_battery_status").put("arguments", "{}")
         val wire = frame("response.output_text.delta", JSONObject().put("item_id", "m").put("content_index", 0).put("delta", "kept")) +
             frame("response.output_item.done", JSONObject().put("output_index", 2).put("item", tool)) +
-            frame("response.completed", JSONObject().put("response", JSONObject().put("status", "completed").put("output", JSONArray())))
+            frame("response.completed", JSONObject().put("response", JSONObject().put("status", "completed").put("output",
+                JSONArray().put(JSONObject().put("type", "message").put("id", "m").put("content", JSONArray())))))
         val connections = mutableListOf<Connection>()
         val raw = ResponsesModel(config, { url ->
             Connection(url, if (connections.isEmpty()) wire else response("must not be requested", false)).also(connections::add)

@@ -29,6 +29,22 @@ class MessagesProtocolCompatibilityTest {
         val owner = Message(MessageId("a"), ConversationId("c"), RunId("r"), "assistant", emptyList(), RunStatus.COMPLETED, protocolItems = listOf(saved))
         assertEquals(saved, MessagesRequest.history(listOf(owner)).getJSONObject(0).toString())
     }
+    @Test fun unsignedThinkingStaysVisibleButIsNeverReplayed() {
+        val blocks = listOf(JSONObject().put("type", "thinking").put("thinking", "relay thought"),
+            JSONObject().put("type", "tool_use").put("id", "call").put("name", "lookup").put("input", JSONObject()))
+        val events = mutableListOf<ModelEvent>()
+        val saved = MessagesStream.read(stream(blocks, "tool_use").reader().buffered(), { false }, events::add)
+        assertEquals("relay thought", events.filterIsInstance<ModelEvent.ReasoningFinal>().single().text)
+        assertEquals("call", events.filterIsInstance<ModelEvent.ToolReady>().single().invocation.id.value)
+        val content = JSONObject(saved).getJSONArray("content")
+        assertEquals(listOf("tool_use"), (0 until content.length()).map { content.getJSONObject(it).getString("type") })
+        val owner = Message(MessageId("a"), ConversationId("c"), RunId("r"), "assistant", emptyList(), RunStatus.COMPLETED, protocolItems = listOf(saved))
+        assertEquals(saved, MessagesRequest.history(listOf(owner)).getJSONObject(0).toString())
+        // A signed block is still replayed with its signature.
+        val signed = MessagesStream.read(stream(listOf(JSONObject().put("type", "thinking").put("thinking", "t").put("signature", "sig"),
+            JSONObject().put("type", "text").put("text", "a"))).reader().buffered(), { false }, {})
+        assertEquals("sig", JSONObject(signed).getJSONArray("content").getJSONObject(0).getString("signature"))
+    }
     @Test fun pauseTurnIsNotMisreportedAsCompletedAndCannotAuthorizeTools() {
         val events = mutableListOf<ModelEvent>()
         assertThrows(ModelRequestException::class.java) { MessagesStream.read(stream(listOf(JSONObject().put("type", "text").put("text", "partial")), "pause_turn").reader().buffered(), { false }, events::add) }

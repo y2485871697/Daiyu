@@ -69,6 +69,8 @@ internal object ResponsesStream {
         private val searchIds = linkedMapOf<Int, String>()
         private val reasoningAliases = linkedMapOf<String, String>()
         private val pendingReasoning = linkedMapOf<String, String>()
+        // Completed items announced while streaming; some gateways close with an empty output list.
+        private val doneItems = linkedMapOf<String, Pair<Int?, String>>()
         private var chars=0
         private var poisoned = false
         val canResume: Boolean get() = !poisoned && output == null && responseId != null && acknowledgedSequence != null
@@ -85,6 +87,7 @@ internal object ResponsesStream {
             put("reasoning_ids", JSONObject().apply { reasoningIds.forEach { (index, id) -> put(index.toString(), id) } })
             put("reasoning_aliases", JSONObject().apply { reasoningAliases.forEach { (raw, id) -> put(raw, id) } })
             put("pending_reasoning", JSONObject().apply { pendingReasoning.forEach { (id, item) -> put(id, item) } })
+            put("done_items", org.json.JSONArray(doneItems.values.map { (slot, item) -> JSONObject().put("slot", slot ?: JSONObject.NULL).put("item", item) }))
             put("calls", org.json.JSONArray(calls.values.map { call -> JSONObject().put("id",call.id.value).put("name",call.name).put("arguments",call.arguments) }))
             output?.let { put("output",org.json.JSONArray(it)) }
         }.toString()
@@ -96,12 +99,12 @@ internal object ResponsesStream {
             val pendingText: Map<String, SortedMap<Int, String>>,
             val summaries: Map<String, SortedMap<Int, String>>,
             val searchIds: Map<Int, String>, val reasoningIds: Map<Int, String>, val aliases: Map<String, String>,
-            val pendingReasoning: Map<String, String>, val chars: Int)
+            val pendingReasoning: Map<String, String>, val doneItems: Map<String, Pair<Int?, String>>, val chars: Int)
         private fun capture(): Memory {
             fun copy(values: Map<String, SortedMap<Int, String>>) = values.mapValues { java.util.TreeMap(it.value) }
             return Memory(responseId, acknowledgedSequence, output, usage, LinkedHashMap(calls), HashMap(callSlots), copy(parts),
                 LinkedHashMap(textIds), LinkedHashMap(textAliases), copy(pendingText), copy(summaries),
-                LinkedHashMap(searchIds), LinkedHashMap(reasoningIds), LinkedHashMap(reasoningAliases), LinkedHashMap(pendingReasoning), chars)
+                LinkedHashMap(searchIds), LinkedHashMap(reasoningIds), LinkedHashMap(reasoningAliases), LinkedHashMap(pendingReasoning), LinkedHashMap(doneItems), chars)
         }
         private fun restore(saved: Memory) {
             responseId = saved.id; acknowledgedSequence = saved.sequence; output = saved.output; usage = saved.usage
@@ -116,6 +119,7 @@ internal object ResponsesStream {
             reasoningIds.clear(); reasoningIds.putAll(saved.reasoningIds)
             reasoningAliases.clear(); reasoningAliases.putAll(saved.aliases)
             pendingReasoning.clear(); pendingReasoning.putAll(saved.pendingReasoning)
+            doneItems.clear(); doneItems.putAll(saved.doneItems)
             chars = saved.chars
         }
 
@@ -446,6 +450,9 @@ internal object ResponsesStream {
                         item.optString("id") in reasoningAliases || summaries.isEmpty())
                         summaryItem(item, outputIndex(event))
                     else pendingReasoning[item.getString("id")] = item.toString()
+                    val doneKey = item.optString(if (item.optString("type") == "function_call") "call_id" else "id")
+                        .takeIf { it.isNotBlank() }?.let { "${item.optString("type")}:$it" } ?: "#${doneItems.size}"
+                    doneItems.putIfAbsent(doneKey, outputIndex(event) to item.toString())
                     if(item.getString("type")=="function_call") {
                         val value = call(item)
                         val previous = calls.putIfAbsent(value.id.value, value)
@@ -457,7 +464,24 @@ internal object ResponsesStream {
                 "response.completed" -> {
                     val response=event.getJSONObject("response")
                     checkProtocol(response.getString("status")=="completed", ModelStreamIssue.RESPONSE_STATUS)
-                    val out=response.getJSONArray("output")
+                    val reported=response.getJSONArray("output")
+                    // An empty terminal list only adopts items that already completed in this stream;
+                    // they pass every terminal check below exactly like a provider-supplied list.
+                    // Indexed streams keep output_index order; relays may skip slots, but a text or
+                    // reasoning item must keep its exact slot because identities are bound by index.
+                    // Unindexed streams keep arrival order. Mixed or duplicated slots are not rebuilt.
+                    val slots = doneItems.values.map { it.first }
+                    val rebuilt = when {
+                        reported.length() != 0 || calls.isEmpty() -> null
+                        slots.all { it == null } -> doneItems.values.map { it.second }
+                        slots.none { it == null } && slots.distinct().size == slots.size ->
+                            doneItems.values.sortedBy { it.first }.takeIf { sorted ->
+                                sorted.withIndex().all { (position, entry) -> position == entry.first ||
+                                    JSONObject(entry.second).optString("type") !in setOf("message", "reasoning") }
+                            }?.map { it.second }
+                        else -> null
+                    }
+                    val out = rebuilt?.let { items -> org.json.JSONArray(items.map(::JSONObject)) } ?: reported
                     try {
                         val messageIds = mutableSetOf<String>()
                         for (i in 0 until out.length()) {

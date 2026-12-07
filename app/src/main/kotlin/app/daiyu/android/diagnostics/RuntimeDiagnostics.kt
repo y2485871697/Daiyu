@@ -520,8 +520,8 @@ internal object RuntimeDiagnostics {
         if (directory == null || (!enabled && attachment == null && presentation == null) || epoch != generation.get()) return
         try {
             val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment, presentation)
-            val retainProtocol = (failure as? app.daiyu.android.domain.ModelRequestException)?.diagnostic?.transport
-                ?.streamIssue == app.daiyu.android.domain.ModelStreamIssue.TOOL_UNCONFIRMED
+            val retainProtocol = (failure as? app.daiyu.android.domain.ModelRequestException)?.failure ==
+                app.daiyu.android.domain.ModelFailure.PROTOCOL
             executor.execute {
                 try { lock.withLock {
                     if (generation.get() != epoch) return@withLock
@@ -628,7 +628,7 @@ internal object RuntimeDiagnostics {
         } catch (_: Throwable) { } finally { lock.unlock() }
     }
 
-    // The noisy UI ring can rotate in seconds. Keep only a few already-sanitized failures separately.
+    // The noisy UI ring can rotate in seconds. Keep the last few sanitized protocol failures separately.
     private fun appendProtocolFailure(row: String) {
         val root = directory ?: return
         check(root.isDirectory || root.mkdirs())

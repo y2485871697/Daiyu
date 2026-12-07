@@ -204,9 +204,12 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
             ui.onNodeWithText("2.3s").assertExists()
             // The timer freezes with the model's terminal receipt; the label still waits for native ink.
             val settled = ui.onAllNodesWithText("已思考")
-            ui.mainClock.advanceTimeUntil(timeoutMillis = 1_500) {
+            val deadline = ui.mainClock.currentTime + 1_500
+            // advanceTimeUntil invokes its predicate on the UI thread, which must be free to draw.
+            awaitNativeWindowDraw(activity.window.decorView)
+            while (settled.fetchSemanticsNodes().size != 1 && ui.mainClock.currentTime < deadline) {
+                ui.mainClock.advanceTimeByFrame()
                 awaitNativeWindowDraw(activity.window.decorView)
-                settled.fetchSemanticsNodes().size == 1
             }
             ui.onNodeWithText("已思考").assertExists()
             ui.onNodeWithText("正在思考…").assertDoesNotExist()

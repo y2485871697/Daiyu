@@ -62,6 +62,20 @@ class ModelFailureDetailsTest {
             modelFailureDetails(ModelFailure.REQUEST, diagnostic.copy(providerDetail = null)))
     }
 
+    @Test fun emptyToolTerminalExplainsTheMissingOutputWithoutSuggestingAutomaticReplay() {
+        val transport = ModelTransportDiagnostic(
+            ModelTransportPhase.DECODING, ModelTransportCause.PROTOCOL, ModelRequestKind.POST,
+            100, 80, 54, 2, true, false, streamStage = ModelStreamStage.RESPONSE_COMPLETED,
+            streamIssue = ModelStreamIssue.TOOL_UNCONFIRMED, terminalOutputCount = 0)
+        for (count in listOf(0, 1, null)) {
+            val details = modelFailureDetails(ModelFailure.PROTOCOL,
+                ModelRequestDiagnostic(transport = transport.copy(terminalOutputCount = count)))
+            assertEquals(count == 0, details.contains("最终输出列表为空"))
+            assertTrue(details.contains("不会自动重发请求"))
+            assertTrue(details.contains("请尝试其他模型或接口"))
+        }
+    }
+
     @Test fun toolConfirmationDetailsDescribeOnlyTheRejectedCondition() {
         val reasons = mapOf(
             ModelStreamIssue.TOOL_OUTPUT_ECHO to "工具结果当作新调用",

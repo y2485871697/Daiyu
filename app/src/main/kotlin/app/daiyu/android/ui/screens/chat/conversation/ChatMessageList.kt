@@ -2052,7 +2052,8 @@ internal fun AssistantTurn(
     // Layout can settle while workflow narration still paints, even without a send-admission ticket.
     val terminalDrawn = turn.status == RunStatus.COMPLETED && !turn.reasoningStopped && !stoppedAtVisible &&
         revealSettled && workflowSettled.value
-    SideEffect { onRevealSettled(revealSettled); onTerminalDrawn(terminalDrawn) }
+    SideEffect { onRevealSettled(revealSettled) }
+    SideEffect { onTerminalDrawn(terminalDrawn) }
     DisposableEffect(turn.listKey) {
         onDispose { onContentReady(false); onRevealSettled(false); onContentDisplayed(false); onTerminalDrawn(false) }
     }

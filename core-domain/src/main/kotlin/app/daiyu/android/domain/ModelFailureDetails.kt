@@ -41,6 +41,7 @@ data class ModelProviderDetail private constructor(
 /** Shared by the conversation error sheet, reconnect timeline and retained child results. */
 fun modelFailureDetails(reason: ModelFailure, diagnostic: ModelRequestDiagnostic? = null): String {
     val provider = diagnostic?.providerDetail
+    val transport = diagnostic?.transport
     val code = listOfNotNull(provider?.code ?: diagnostic?.providerCode?.wireName ?: reason.name,
         diagnostic?.httpStatus?.let { "HTTP $it" }).joinToString(" · ")
     val explanation = diagnostic?.unsupportedReasoningEffort?.unsupportedMessage
@@ -57,10 +58,15 @@ fun modelFailureDetails(reason: ModelFailure, diagnostic: ModelRequestDiagnostic
             ModelFailure.CONFIGURATION -> "无法准备模型请求，请检查服务地址及请求头设置。"
             ModelFailure.REQUEST -> "模型服务拒绝请求，具体原因未识别。"
             ModelFailure.CONTEXT_LIMIT -> "请求超过模型上下文限制，请压缩上下文或调整输出上限。"
-            ModelFailure.PROTOCOL -> when (diagnostic?.transport?.streamIssue) {
+            ModelFailure.PROTOCOL -> when (transport?.streamIssue) {
                 ModelStreamIssue.TOOL_OUTPUT_ECHO -> "模型服务把工具结果当作新调用返回，未执行这些内容。"
                 ModelStreamIssue.TOOL_DUPLICATE_ID -> "模型服务在最终回复中返回了重复的工具调用编号，未执行这些调用。"
-                ModelStreamIssue.TOOL_UNCONFIRMED -> "模型服务的最终回复缺少此前声明的工具调用，未执行未确认的调用。"
+                ModelStreamIssue.TOOL_UNCONFIRMED -> {
+                    val problem = if (transport?.terminalOutputCount == 0)
+                        "模型服务的最终输出列表为空，缺少此前声明的工具调用。"
+                    else "模型服务的最终回复缺少此前声明的工具调用。"
+                    "$problem 未执行未确认的调用，遇到此错误后不会自动重发请求。若反复出现，请尝试其他模型或接口，或将此错误交给模型服务商排查。"
+                }
                 ModelStreamIssue.TOOL_NAME_MISMATCH -> "模型服务在流式回复与最终回复中返回了不同的工具名称，未执行这些调用。"
                 ModelStreamIssue.TOOL_ARGUMENT_MISMATCH -> "模型服务在流式回复与最终回复中返回了不同的工具参数，未执行这些调用。"
                 else -> "模型服务未返回兼容的事件流，请检查接口协议。"

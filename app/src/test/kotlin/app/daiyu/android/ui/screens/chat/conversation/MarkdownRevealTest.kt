@@ -943,6 +943,38 @@ class MarkdownRevealTest {
     }
 
 
+    @Test fun exactTerminalDrawSettlesControlsDespiteRetainedOffscreenInk() {
+        val live = ChatTurnUi.Assistant(id = "reply", status = app.daiyu.android.domain.RunStatus.RUNNING)
+        val terminal = live.copy(finalText = "答案", status = app.daiyu.android.domain.RunStatus.COMPLETED)
+        val control = ReplyPresentationControl(live.listKey, initiallyLive = true)
+        val parser = MarkdownParserIdentity(defaultMarkdownParser)
+        val currentBody = control.lane("body:reply", parser, 0L) { emptyList() }
+        val displaced = control.lane("body:reply", parser, 1L) { emptyList() }
+        val staleInk = MarkdownInk(0).apply { targetLength(4) }
+        displaced.inks["old"] = staleInk
+        control.reportPending(displaced.motion, true)
+        control.updateFeedback(live)
+
+        control.setSettled(live, true)
+        control.settleBackgroundBody(terminal, currentBody)
+        assertFalse(control.hasTerminalDrawReceipt(terminal))
+        assertTrue("A body-only receipt cannot settle an outstanding workflow lane", control.pending(terminal))
+        assertTrue(control.permitsTerminalFeedback(terminal))
+        control.setSettled(terminal, false)
+        assertTrue("Keep real presentation controls before the last foreground draw", control.pending(terminal))
+
+        control.setSettled(terminal, true)
+        control.reportPending(staleInk, true)
+        control.setSettled(terminal, false) // Lazy disposal is not a newer reply.
+        assertTrue(staleInk.hasRemaining)
+        assertTrue(control.hasTerminalDrawReceipt(terminal))
+        assertFalse(control.pending(terminal))
+        assertFalse(control.permitsTerminalFeedback(terminal))
+        val revised = terminal.copy(finalText = "更新后的答案")
+        assertFalse(control.hasTerminalDrawReceipt(revised))
+        assertTrue("An old draw does not settle a changed source", control.pending(revised))
+    }
+
     @Test fun historicalRowRetainsItsActualBodyAndReasoningLanes() {
         val admissions = WorkflowVisualAdmissions(emptySet())
         val scope = admissions.scope("old-reply", baseline = false)

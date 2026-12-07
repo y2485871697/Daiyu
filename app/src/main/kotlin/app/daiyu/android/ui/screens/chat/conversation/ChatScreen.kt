@@ -318,6 +318,7 @@ internal fun DaiyuChatScreen(
             app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_presentation",
                 "runtime_phase" to runtimePhase.name, "status" to reply.status.name,
                 "active" to presentationActive, "pending" to presentation.pending(reply),
+                "terminal_draw_receipt" to presentation.hasTerminalDrawReceipt(reply),
                 "finished" to presentation.finished, "paused" to playback.paused,
                 "stopped" to presentation.stopped,
                 "terminal_feedback" to presentation.permitsTerminalFeedback(reply))

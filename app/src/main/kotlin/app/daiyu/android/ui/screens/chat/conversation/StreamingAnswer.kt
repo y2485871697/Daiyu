@@ -90,7 +90,7 @@ internal fun StreamingAnswer(source: String, streaming: Boolean, id: String, rev
     val document = rememberMarkdownDocument(if (frozen) receipt.last?.source.orEmpty() else source, streaming = streaming)
     val shown = if (frozen) receipt.last else document
     val limit = reveal.limit(id)
-    val following = LocalStreamingTextClearance.current != null && LocalChatBottomFollowIntent.current
+    val following = LocalStreamingTextClearance.current != null && LocalChatBottomFollowIntent.current.value
     val bodySize = if (following) Modifier else Modifier.animateContentSize()
     val uri = LocalUriHandler.current
     SideEffect {

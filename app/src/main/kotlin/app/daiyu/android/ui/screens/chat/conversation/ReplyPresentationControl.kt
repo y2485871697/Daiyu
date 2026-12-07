@@ -13,6 +13,7 @@ internal class ReplyPresentationControl(
 ) {
     private var observedLive by mutableStateOf(initiallyLive)
     private var settledTurn by mutableStateOf<ChatTurnUi.Assistant?>(null)
+    private var terminalDrawReceipt by mutableStateOf<ChatTurnUi.Assistant?>(null)
     var pauseRequested by mutableStateOf(false)
         private set
     var finished by mutableStateOf(false)
@@ -35,18 +36,24 @@ internal class ReplyPresentationControl(
 
     // Workflow motion can keep the composer busy without a glyph left to pulse.
     private fun terminalInkPending(turn: ChatTurnUi.Assistant) = matches(turn) && observedLive && !finished &&
-        (settledTurn != turn || hasUnspentInk())
+        !hasTerminalDrawReceipt(turn) && (settledTurn != turn || hasUnspentInk())
 
     fun matches(turn: ChatTurnUi.Assistant) = turn.listKey == rowKey
     fun observeLive() { observedLive = true }
+    fun hasTerminalDrawReceipt(turn: ChatTurnUi.Assistant) = terminalDrawReceipt == turn
     fun pending(turn: ChatTurnUi.Assistant) = matches(turn) && observedLive && !finished &&
-        (settledTurn != turn || pendingLanes.isNotEmpty() || hasUnspentInk())
+        !hasTerminalDrawReceipt(turn) && (settledTurn != turn || pendingLanes.isNotEmpty() || hasUnspentInk())
     private fun hasUnspentInk() = lanes.values.any { lane -> lane.inks.values.any { it.hasRemaining } }
     fun setSettled(turn: ChatTurnUi.Assistant, settled: Boolean) {
         if (!matches(turn)) return
         if (settled) {
             settledTurn = turn
-            if (turn.status == RunStatus.COMPLETED && !terminalInkPending(turn)) terminalFeedbackArmed = false
+            if (turn.status == RunStatus.COMPLETED) {
+                // The visible row has settled this exact reply, including its workflow and all reconnect parts.
+                // Retained lanes from an earlier layout must not keep the composer in playback mode.
+                terminalDrawReceipt = turn
+                terminalFeedbackArmed = false
+            }
         }
         // Removing a lazy row revokes its viewport readiness, not an already displayed terminal reply.
         else if (turn.status == RunStatus.RUNNING && settledTurn == turn) settledTurn = null
@@ -54,7 +61,8 @@ internal class ReplyPresentationControl(
     fun settleBackgroundBody(turn: ChatTurnUi.Assistant, lane: ReplyTypingLane) {
         if (!matches(turn) || turn.status != RunStatus.COMPLETED || lane.inks.values.any { it.hasRemaining }) return
         clearLanePending(lane)
-        setSettled(turn, true)
+        settledTurn = turn
+        if (!terminalInkPending(turn)) terminalFeedbackArmed = false
     }
 
     fun lane(slot: Any, parser: MarkdownParserIdentity, epoch: Long, baseline: () -> List<MarkdownTypingSource>): ReplyTypingLane =

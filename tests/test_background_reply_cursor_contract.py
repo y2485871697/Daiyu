@@ -44,7 +44,8 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         for token in ['feedback.pacedOutput(value)', 'current?.session?.pacedOutput(value)', 'it.session.pacedOutput(pacedOutput)']:
             self.assertIn(token, binding)
         control = (CHAT / 'ReplyPresentationControl.kt').read_text()
-        self.assertIn('turn.status == RunStatus.COMPLETED && !terminalInkPending(turn)', control)
+        self.assertIn('terminalDrawReceipt = turn', control)
+        self.assertIn('!hasTerminalDrawReceipt(turn) &&', control)
         motor_gate = control.split('private fun terminalInkPending', 1)[1].split('fun matches', 1)[0]
         self.assertIn('settledTurn != turn || hasUnspentInk()', motor_gate)
         self.assertNotIn('pendingLanes', motor_gate)

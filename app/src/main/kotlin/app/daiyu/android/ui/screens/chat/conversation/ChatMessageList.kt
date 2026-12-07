@@ -63,6 +63,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.neverEqualPolicy
@@ -106,7 +107,9 @@ import kotlinx.coroutines.flow.collectLatest
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-internal val LocalChatBottomFollowIntent = staticCompositionLocalOf { true }
+private val DefaultChatBottomFollowIntent: State<Boolean> = mutableStateOf(true)
+// Scroll changes the value, not the provider identity of the whole assistant row.
+internal val LocalChatBottomFollowIntent = staticCompositionLocalOf { DefaultChatBottomFollowIntent }
 
 internal val ChatTailClearance = 8.dp
 private val ChatTurnSpacing = 26.dp
@@ -546,7 +549,8 @@ internal fun ChatMessageList(
     }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
     val dragging by listState.interactionSource.collectIsDraggedAsState()
-    var followBottom by rememberSaveable { mutableStateOf(true) }
+    val followIntentState = rememberSaveable { mutableStateOf(true) }
+    var followBottom by followIntentState
     var wasDragged by remember { mutableStateOf(false) }
     var touchEpoch by remember { mutableStateOf(0L) }
     var consumedScrollSerial by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -1758,7 +1762,7 @@ internal fun ChatMessageList(
                             val playback = visualScope.replyPlayback(replyPlayback?.takeIf { it.control.matches(turn) })
                             androidx.compose.runtime.CompositionLocalProvider(
                             LocalReplyPlayback provides playback,
-                            LocalChatBottomFollowIntent provides followBottom,
+                            LocalChatBottomFollowIntent provides followIntentState,
                             LocalChatPresentationActive provides (presentationActive && pageActive && scrollResumed),
                             LocalWorkflowVisualScope provides visualScope,
                             LocalToolCardPaintFeedback provides { callId, header ->
@@ -2051,7 +2055,6 @@ internal fun AssistantTurn(
     var previousActionSlotSources by remember(actionTurn.actionKey, actionTurn.status == RunStatus.RUNNING, actionSlotOwner) {
         mutableStateOf(actionSlotSources)
     }
-    val followIntent = LocalChatBottomFollowIntent.current
     val stoppedFooter = actionTurn.status == RunStatus.STOPPED ||
         actionTurn.status == RunStatus.COMPLETED && LocalReplyPlayback.current?.control?.stopped == true
     val actionRunning = actionTurn.status == RunStatus.RUNNING
@@ -2073,7 +2076,8 @@ internal fun AssistantTurn(
     }
     if (previousActionSlotSources != actionSlotSources) {
         val appended = assistantActionSlotAppended(previousActionSlotSources, actionSlotSources)
-        val retainDetachedSlot = appended && actionSlotOwner && !followIntent && actionSlotHeightPx > 0
+        val retainDetachedSlot = appended && actionSlotOwner && actionSlotHeightPx > 0 &&
+            !LocalChatBottomFollowIntent.current.value
         if (appended && !retainDetachedSlot) actionSlotHeightPx = 0
         // Preserve the reading extent until the new footer is ready or follow intent returns.
         if (!retainDetachedSlot || actionsVisible) previousActionSlotSources = actionSlotSources

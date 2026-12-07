@@ -72,7 +72,7 @@ internal fun ChatTopBar(title: String, actions: ChatScreenActions, modifier: Mod
     val menuExpanded = expanded && menuAvailable
     SideEffect { if (!menuAvailable && expanded) expanded = false }
     val chrome = chatChromeColors()
-    Row(modifier.testTag("chat-top-bar").fillMaxWidth().heightIn(min = 64.dp).padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
+    Row(modifier.testTag("chat-top-bar").fillMaxWidth().heightIn(min = 56.dp).padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         ChatIconButton(ChatPreviewIcons.Menu, "打开侧边栏", { expanded = false; actions.onOpenSidebar() },
             Modifier.size(40.dp), tint = chrome.text, iconSize = 22.dp)

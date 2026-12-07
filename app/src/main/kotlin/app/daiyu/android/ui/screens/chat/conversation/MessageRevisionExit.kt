@@ -12,7 +12,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 
 /** One visual exit for the original suffix; storage and request admission remain independent. */
-internal class MessageRevisionExit(val key: String, val target: String, val original: List<ChatTurnUi>) {
+internal class MessageRevisionExit(val key: String, val target: String, val original: List<ChatTurnUi>,
+    val regeneration: Boolean) {
     val alpha = Animatable(1f)
     var finished by mutableStateOf(false)
         private set
@@ -28,12 +29,14 @@ internal fun rememberMessageRevisionExit(turns: List<ChatTurnUi>, preview: ChatS
     active: Boolean): MessageRevisionExit? {
     var retained by remember { mutableStateOf<MessageRevisionExit?>(null) }
     var previousTurns by remember { mutableStateOf(turns) }
-    val request = preview?.takeIf { it.replaceFromKey != null && it.text != null }
+    val request = preview?.takeIf { it.replaceFromKey != null }
     val created = remember(request?.key) {
         request?.let {
             val target = checkNotNull(it.replaceFromKey)
             val original = turns.takeIf { rows -> rows.any { row -> row.matchesKey(target) } } ?: previousTurns
-            MessageRevisionExit(it.key, target, original.toList())
+            original.takeIf { rows -> rows.any { row -> row.matchesKey(target) } }?.let { rows ->
+                MessageRevisionExit(it.key, target, rows.toList(), regeneration = it.text == null)
+            }
         }
     }
     SideEffect {
@@ -44,7 +47,11 @@ internal fun rememberMessageRevisionExit(turns: List<ChatTurnUi>, preview: ChatS
                 retained = null
         }
     }
-    val exit = created ?: retained?.takeIf { old -> !old.finished && turns.none { it.matchesKey(old.target) } }
+    // Keep a regeneration receipt through the first composition without the preview so its
+    // accepted reply can use the same landing, even if admission beat the fade.
+    val exit = created ?: retained?.takeIf { old ->
+        (old.regeneration || !old.finished) && turns.none { it.matchesKey(old.target) }
+    }
     LaunchedEffect(exit, active) { if (exit != null && !exit.finished) exit.finish(active) }
-    return exit?.takeUnless { it.finished }
+    return exit?.takeUnless { it.finished && !it.regeneration }
 }

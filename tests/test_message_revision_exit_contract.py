@@ -10,13 +10,13 @@ CHAT = APP / 'ui/screens/chat/conversation'
 class MessageRevisionExitContract(unittest.TestCase):
     def test_edit_exit_and_send_entrance_are_separate_ordered_visual_phases(self):
         exit = (CHAT / 'MessageRevisionExit.kt').read_text()
-        for token in ('it.replaceFromKey != null && it.text != null', 'original.dropWhile',
+        for token in ('it.replaceFromKey != null }', 'original.dropWhile',
                       'alpha.animateTo(0f, tween(180', 'val original = turns.takeIf', '?: previousTurns'):
             self.assertIn(token, exit)
         for forbidden in ('database', 'controller', 'Thread.sleep', 'postDelayed'):
             self.assertNotIn(forbidden, exit)
         screen = (CHAT / 'ChatScreen.kt').read_text()
-        self.assertIn('revisionExit?.original ?: submissionTurns', screen)
+        self.assertIn('revisionExit?.original ?: projectedTurns', screen)
         self.assertIn('request?.revisionReady = revisionExit == null', screen)
         entrance = (CHAT / 'UserMessageEntrance.kt').read_text()
         self.assertEqual(2, entrance.count('request.revisionReady && request.mediaReady'))
@@ -28,6 +28,24 @@ class MessageRevisionExitContract(unittest.TestCase):
         for token in ('captureScreenNode', 'suffix ${turn.id} must share exit opacity',
                       'assertFalse(checkNotNull(entrance).claimed)', 'testFastReceiptRetainsOriginalSuffixUntilExitFinishes'):
             self.assertIn(token, device)
+
+    def test_regeneration_fade_and_landing_do_not_gate_runner_and_report_waits_separately(self):
+        screen = (CHAT / 'ChatScreen.kt').read_text()
+        self.assertIn('if (revision?.regeneration == true) projectedTurns else displayedTurns', screen)
+        rows = (CHAT / 'ChatMessageList.kt').read_text()
+        landing = rows.split('var placedRegeneration', 1)[1].split('val requestedIndex', 1)[0]
+        self.assertIn('revisionExit == null', landing)
+        self.assertIn('touchEpoch == regenerationGesture', landing)
+        self.assertIn('scrollRequest?.serial == regenerationNavigation', landing)
+        self.assertIn('listState.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)', landing)
+        self.assertNotIn('withFrameNanos', landing)
+        self.assertIn('pendingRegeneration || lastUser.pending', rows)
+        self.assertIn('Stage.REPLY_WAIT_REASONING', rows)
+        self.assertIn('Stage.REPLY_WAIT_ADMISSION', rows)
+        self.assertIn('else -> reveal.waitStage(text)', rows)
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/MessageRevisionExitTest.kt').read_text()
+        self.assertIn('testRegenerationFadesOriginalReplyEvenIfReceiptArrivesBeforeFade', device)
+        self.assertIn('fading.alpha.value in .1f.. .9f', device)
 
     def test_edited_replacement_reading_anchor_and_gesture_release(self):
         rows = (CHAT / 'ChatMessageList.kt').read_text()

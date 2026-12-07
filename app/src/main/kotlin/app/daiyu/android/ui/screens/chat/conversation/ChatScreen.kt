@@ -275,11 +275,13 @@ internal fun DaiyuChatScreen(
     var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
     val callCoordinates = remember(state.conversationKey) { ChatCallAnchorCoordinates() }
     val latestCallAnchorChanged by rememberUpdatedState(onCallAnchorChanged)
-    val revisionExit = androidx.compose.runtime.key(state.conversationKey) {
+    val revision = androidx.compose.runtime.key(state.conversationKey) {
         rememberMessageRevisionExit(state.turns, state.submissionPreview, presentationActive)
     }
-    val displayedTurns = revisionExit?.original ?: submissionTurns(state.turns, state.submissionPreview)
-    val reply = displayedTurns.lastOrNull() as? ChatTurnUi.Assistant
+    val revisionExit = revision?.takeUnless { it.finished }
+    val projectedTurns = remember(state.turns, state.submissionPreview) { submissionTurns(state.turns, state.submissionPreview) }
+    val displayedTurns = revisionExit?.original ?: projectedTurns
+    val reply = (if (revision?.regeneration == true) projectedTurns else displayedTurns).lastOrNull() as? ChatTurnUi.Assistant
     val runtimePhase = state.composer.phase
     val presentation = remember(state.conversationKey, reply?.listKey) {
         ReplyPresentationControl(reply?.listKey,
@@ -418,7 +420,8 @@ internal fun DaiyuChatScreen(
                     speechMessageId = speechMessageId, speechPreparingMessageId = speechPreparingMessageId, compressionActivities = state.compressionActivities,
                     onPresentationReady = onPresentationReady, historyReady = state.historyReady,
                     retainUnconfirmedRows = !state.historyReady, userMessageEntrance = userMessageEntrance,
-                    hasTurnExtras = hasTurnExtras, replyPlayback = playback, submissionPreview = state.submissionPreview, revisionExit = revisionExit)
+                    hasTurnExtras = hasTurnExtras, replyPlayback = playback, submissionPreview = state.submissionPreview,
+                    revisionExit = revisionExit, regeneration = revision?.takeIf { it.regeneration })
             }
         }, composer = { backdrop ->
             ChatComposer(composer, composerActions, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,

@@ -104,7 +104,11 @@ class MessageRevisionExitTest : WiredActivityTestCase(object : MotionDurationSca
         } finally { ui.mainClock.autoAdvance = true }
     }
 
-    fun testFastReceiptRetainsOriginalSuffixUntilExitFinishes() {
+    fun testFastReceiptRetainsOriginalSuffixUntilExitFinishes() = fastReceiptRetainsOriginalSuffix(edit = true)
+
+    fun testRegenerationFadesOriginalReplyEvenIfReceiptArrivesBeforeFade() = fastReceiptRetainsOriginalSuffix(edit = false)
+
+    private fun fastReceiptRetainsOriginalSuffix(edit: Boolean) {
         val original = ChatTurnUi.User("user", "original", listKey = "old:user")
         val answer = ChatTurnUi.Assistant("old-answer", finalText = "old answer")
         val accepted = original.copy(text = "edited", listKey = "new:user")
@@ -114,21 +118,26 @@ class MessageRevisionExitTest : WiredActivityTestCase(object : MotionDurationSca
         var exit: MessageRevisionExit? = null
         mainThread { activity.setContent {
             val revision = rememberMessageRevisionExit(turns, preview, true)
-            SideEffect { exit = revision; displayed = revision?.original ?: submissionTurns(turns, preview) }
+            SideEffect { exit = revision?.takeUnless { it.finished }; displayed = exit?.original ?: submissionTurns(turns, preview) }
         } }
         ui.waitForIdle()
         ui.mainClock.autoAdvance = false
         try {
             mainThread {
-                turns = listOf(accepted, ChatTurnUi.Assistant("new-answer"))
-                preview = ChatSubmissionPreview("fast", "edited", original.listKey, "new-answer", "user")
+                turns = listOf(if (edit) accepted else original, ChatTurnUi.Assistant("new-answer"))
+                preview = if (edit) ChatSubmissionPreview("fast", "edited", original.listKey, "new-answer", "user")
+                    else ChatSubmissionPreview("fast", replaceFromKey = answer.listKey, settledAssistantId = "new-answer")
             }
             ui.mainClock.advanceTimeByFrame()
             assertEquals(listOf(original, answer), checkNotNull(exit).original)
             assertEquals(listOf(original, answer), displayed)
             mainThread { preview = null }
             ui.mainClock.advanceTimeByFrame()
-            assertNotNull(exit)
+            ui.mainClock.advanceTimeBy(80)
+            val fading = checkNotNull(exit)
+            assertEquals(edit.not(), fading.regeneration)
+            assertTrue(fading.alpha.value in .1f.. .9f)
+            assertEquals(if (edit) setOf(original.listKey, answer.listKey) else setOf(answer.listKey), fading.suffix)
             ui.mainClock.advanceTimeBy(240)
             assertEquals(turns, displayed)
             assertNull(exit)

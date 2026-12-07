@@ -49,7 +49,7 @@ class RegenerationHandoffContract(unittest.TestCase):
                       'turns.indexOfLast { it.id == anchorId }', 'extent - filled - pendingGap'):
             self.assertIn(token, space)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
-        for token in ('it.replaceFromKey != null && it.text == null', 'listState.scrollToItem(currentTailIndex)', 'followBottom = true'):
+        for token in ('it.replaceFromKey != null && it.text == null', 'listState.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)', 'followBottom = true'):
             self.assertIn(token, rows)
         for oracle in ('Retained question must land beside the composer', '"revision-tail-space").assertDoesNotExist()',
                        '"composer geometry must not change", composerBounds, composer',

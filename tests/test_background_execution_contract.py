@@ -64,7 +64,9 @@ class BackgroundExecutionContract(unittest.TestCase):
     def test_original_haptic_settings_motor_usage_and_tick_rate_are_not_replaced(self):
         engine = (ROOT / "core-domain/src/main/kotlin/app/daiyu/android/domain/haptics/HapticEngine.kt").read_text()
         port = (APP / "haptics/AndroidHapticPort.kt").read_text()
-        self.assertIn("if (now - lastTick < 32L) { skipped?.invoke(TickSkip.THROTTLED); return null }", engine)
+        self.assertIn("private fun tickInterval(): Long = if (foreground) 32L else 80L", engine)
+        self.assertIn("if (now - lastTick < tickInterval()) { skipped?.invoke(TickSkip.THROTTLED); return null }", engine)
+        self.assertIn("nextTick = now + interval", engine)
         self.assertIn("VibrationAttributes.USAGE_TOUCH", port)
         self.assertIn("if (request.background) VibrationAttributes.USAGE_NOTIFICATION else VibrationAttributes.USAGE_TOUCH", port)
         self.assertIn("if (request.background) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ASSISTANCE_SONIFICATION", port)

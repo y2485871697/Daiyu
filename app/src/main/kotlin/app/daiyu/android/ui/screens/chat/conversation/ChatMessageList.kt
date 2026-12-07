@@ -498,6 +498,7 @@ internal fun ChatMessageList(
     replyPlayback: ReplyPlayback? = null,
     submissionPreview: ChatSubmissionPreview? = null,
     revisionExit: MessageRevisionExit? = null,
+    regeneration: MessageRevisionExit? = null,
 ) {
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
@@ -528,8 +529,9 @@ internal fun ChatMessageList(
     val compressionVisible = compressionAfter.isNotEmpty()
     // Accepted adds an empty reply item and its spacing. Reserve that same gap before it exists.
     val lastUser = turns.lastOrNull() as? ChatTurnUi.User
+    val pendingRegeneration = revisionExit == null && regeneration != null && submissionPreview?.key == regeneration.key
     val pendingReplyGap = if (tailCompressions.isEmpty() && lastUser != null &&
-        (lastUser.pending || userMessageEntrance?.request?.let {
+        (pendingRegeneration || lastUser.pending || userMessageEntrance?.request?.let {
             lastUser.matchesKey(it.key) || lastUser.matchesKey(it.messageId)
         } == true)) ChatTurnSpacing else 0.dp
     val tailIndex = turns.lastIndex + tailCompressions.size
@@ -930,7 +932,7 @@ internal fun ChatMessageList(
             .collect { state -> if (state?.second == true) state.first.releaseForOutput() }
     }
     fun canFollowBottom(): Boolean =
-        !currentRetainingRows && !holdingReplacement && !initialPositionPending && pageActive && scrollResumed && followBottom && !currentDragging && currentTailIndex >= 0 &&
+        currentRevisionExit == null && !currentRetainingRows && !holdingReplacement && !initialPositionPending && pageActive && scrollResumed && followBottom && !currentDragging && currentTailIndex >= 0 &&
             (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) && !currentNestedTail.migrating && disclosureViewport.active == null
 
     SideEffect {
@@ -1197,26 +1199,28 @@ internal fun ChatMessageList(
             nestedTail.migrating = false
         }
     }
-    var placedRegeneration by remember { mutableStateOf<String?>(null) }
-    val regenerationGesture = remember(bottomRegeneration?.key) { touchEpoch }
-    val regenerationNavigation = remember(bottomRegeneration?.key) { scrollRequest?.serial }
-    LaunchedEffect(bottomRegeneration?.key, scrollResumed, pageActive, retainingRows) {
-        val preview = bottomRegeneration ?: return@LaunchedEffect
-        if (placedRegeneration == preview.key || !scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
-        listState.stopScroll(MutatePriority.PreventUserInput)
-        withFrameNanos { }
-        if (touchEpoch != regenerationGesture || currentScrollSerial != regenerationNavigation || currentDragging ||
-            !scrollResumed || !pageActive || currentRetainingRows || currentTailIndex < 0) return@LaunchedEffect
-        replacementSpace.clearAnchor()
-        disclosureViewport.cancelAnchor()
-        listState.scrollToItem(currentTailIndex)
-        followBottom = true
-        wasDragged = false
-        placedRegeneration = preview.key
-        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
-            app.daiyu.android.diagnostics.ChatGeometryTrace.record("regeneration_position",
-                "scroll_back" to listState.canScrollBackward, "scroll_forward" to listState.canScrollForward,
-                "tail_index" to currentTailIndex, "touch_epoch" to touchEpoch)
+    var placedRegeneration by remember(regeneration?.key) { mutableStateOf<Boolean?>(null) }
+    val regenerationGesture = remember(regeneration?.key) { touchEpoch }
+    val regenerationNavigation = remember(regeneration?.key) { scrollRequest?.serial }
+    val landedReply = tailAssistant != null &&
+        (tailAssistant.id == submissionPreview?.settledAssistantId ||
+            submissionPreview == null && regeneration?.original?.none { it.listKey == tailAssistant.listKey } == true)
+    SideEffect {
+        if (regeneration != null && revisionExit == null && placedRegeneration != landedReply &&
+            touchEpoch == regenerationGesture && scrollRequest?.serial == regenerationNavigation && !currentDragging &&
+            scrollResumed && pageActive && presentationActive && !currentRetainingRows && tailIndex >= 0) {
+            replacementSpace.clearAnchor()
+            disclosureViewport.cancelAnchor()
+            // Apply the cut and its final bottom alignment in the same list measure.
+            // The overshoot is clamped to the end, including the composer inset and tail gap.
+            listState.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)
+            followBottom = true
+            wasDragged = false
+            placedRegeneration = landedReply
+            if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+                app.daiyu.android.diagnostics.ChatGeometryTrace.record("regeneration_position",
+                    "accepted_reply" to landedReply, "tail_index" to tailIndex, "touch_epoch" to touchEpoch)
+        }
     }
     val requestedIndex = scrollRequest?.targetIndex(turns) ?: -1
     LaunchedEffect(scrollRequest, requestedIndex, turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows) {
@@ -1698,6 +1702,8 @@ internal fun ChatMessageList(
                             "tail_streaming" to tail?.isStreaming, "tail_content_count" to tail?.content?.size,
                             "follow_clearance_px" to currentFollowClearancePx,
                             "replacement_clearance_px" to replacementClearancePx,
+                            "revision_alpha" to currentRevisionExit?.alpha?.value,
+                            "regeneration_landed" to placedRegeneration,
                             "tail_bounded" to currentNestedTail.bounded, "tail_viewport_offset_px" to currentNestedTail.viewportOffset,
                             "tail_inner_scroll_px" to currentNestedTail.scrollOffset, "tail_max_offset_px" to currentNestedTail.maxOffset)
                     }
@@ -2134,6 +2140,19 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
             ?.let { RecordReplyUiWait(scope, it.itemId, reveal.waitStage(it)) }
     }
     val answerPending = ordered.body.isNotEmpty()
+    if (app.daiyu.android.diagnostics.RuntimeDiagnostics.enabled && LocalChatPresentationActive.current &&
+        LocalReplyPlayback.current?.let { it.paused || it.control.stopped } != true) {
+        ordered.body.filterIsInstance<MessageContentUi.Text>().firstOrNull {
+            it.text.isNotBlank() && (!bodyVisible || !reveal.wasDrawn(it.itemId, it.text, it.markdownWindow))
+        }?.let { text ->
+            val stage = when {
+                !reasoningReady -> app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.REPLY_WAIT_REASONING
+                !bodyVisible -> app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.REPLY_WAIT_ADMISSION
+                else -> reveal.waitStage(text)
+            }
+            RecordReplyUiWait(scope, text.itemId, stage)
+        }
+    }
     val currentVisibleAdvance = rememberUpdatedState(onVisibleAdvance)
     val notifyVisibleAdvance = remember { { currentVisibleAdvance.value() } }
     if (ordered.leading.isNotEmpty()) {

@@ -252,11 +252,20 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
             controlMain { retainedControls(activity).onRegenerate("tall-answer") }
             assertTrue("Tall regeneration reached model preparation", preparing.await(5, TimeUnit.SECONDS))
             phase("preview-viewport")
+            val oldReply = ui.onNodeWithTag("chat-turn:tall-answer")
+            val retained = ui.onNodeWithTag("chat-turn:tall-user")
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
-                ui.onNodeWithTag("chat-turn:tall-user").isDisplayed()
+                !oldReply.isDisplayed() && retained.isDisplayed()
             }
-            ui.onNodeWithTag("chat-turn:tall-answer").assertDoesNotExist()
+            val firstLanding = retained.fetchSemanticsNode().boundsInRoot
+            repeat(5) {
+                ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
+                awaitNativeWindowDraw(activity.window.decorView)
+                assertEquals("Retained question must not hop after the first landing", firstLanding,
+                    retained.fetchSemanticsNode().boundsInRoot)
+            }
+            oldReply.assertDoesNotExist()
             ui.onNodeWithTag("regeneration-pause").assertIsEnabled()
             phase("native-draw")
             ui.mainClock.advanceTimeByFrame()

@@ -257,7 +257,9 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
         assertEquals(12f, (bar.right - more.right) / density, 1f)
         assertEquals(40f, more.width / density, .5f)
         assertEquals(8f, (more.left - agents.right) / density, .5f)
-        assertEquals(64f, bar.height / density, 1.5f)
+        val subtitle = node("chat-subtitle").fetchSemanticsNode().boundsInRoot
+        assertEquals(56f, bar.height / density, 1.5f)
+        assertTrue("Title bar bottom padding: $subtitle / $bar", (bar.bottom - subtitle.bottom) / density in 1f..9f)
     }
 
     fun testEnlargedComposerFitsControlsWithoutDoubleScalingText() {

@@ -33,8 +33,8 @@ class MessageConfirmationContractTest(unittest.TestCase):
         self.assertNotIn("正在准备重新生成", self.main)
         self.assertNotIn("regeneration", status)
         self.assertNotIn("imageHost.sending ->", status)
-        for token in ("controller.dataBusy -> controller.dataStatus", '!controller.ready -> "恢复会话中"',
-                      '!selectionReady -> "加载会话中"', "messageEditBlocked ->"):
+        for token in ("controller.dataBusy -> controller.dataStatus", 'initialChatReadFailed && !selectionReady -> "会话恢复失败"',
+                      '!selectionReady -> null', "messageEditBlocked ->"):
             self.assertIn(token, status)
         self.assertIn("else -> null", status)
         activity = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt").read_text()

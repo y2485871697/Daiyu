@@ -69,7 +69,7 @@ private class PageFrame {
     var imeBottom = Int.MIN_VALUE
 }
 
-/** Keep the old live composition until the latest whole page is positioned and formatted. */
+/** Draw the real chat on entry; when switching owners, keep the previous page until the target is ready. */
 @Composable
 internal fun ChatPageHost(
     owner: Any?,
@@ -77,7 +77,7 @@ internal fun ChatPageHost(
     motionInsets: WindowInsets = WindowInsets.ime,
     routeVisible: Boolean = true,
     activityVisit: Long = 0,
-    onVisiblePageCommitted: (Boolean) -> Unit = {},
+    exposeInitialChrome: Boolean = false,
     content: PageContent,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -101,14 +101,14 @@ internal fun ChatPageHost(
         if (currentWanted === wanted && wanted.ready && wanted.pendingThumbnails.isEmpty() && wanted.placed &&
             (ChatPageHostProbe.observer?.allowReady?.invoke(owner) ?: true)) committed = wanted
     }
-    SideEffect { onVisiblePageCommitted(routeVisible && active && front === wanted && allowed && wanted.placed) }
     val visits = if (front != null && front !== wanted) listOf(front, wanted) else listOf(wanted)
     Layout(modifier = modifier.fillMaxSize().clipToBounds(), content = {
         visits.forEach { visit -> key(visit) {
-            val drawn = visit === front
+            val drawn = visit === (front ?: wanted)
             val requested = visit === wanted
-            val authorized = drawn && requested && active && parentAuthorized
-            val inputOwned = drawn && requested && parentInputOwned
+            val authorized = visit === front && requested && active && parentAuthorized
+            val exposeSemantics = authorized || front == null && requested && routeVisible && exposeInitialChrome
+            val inputOwned = visit === front && requested && parentInputOwned
             val body = if (requested) content else visit.content
             val report = remember(visit) { { value: Boolean -> visit.ready = value } }
             val layer = rememberGraphicsLayer()
@@ -136,7 +136,7 @@ internal fun ChatPageHost(
                     visit.placed = true
                     ChatPageHostProbe.observer?.onPlaced?.invoke(visit.owner, it.size)
                 }.focusProperties { canFocus = inputOwned }.onPreviewKeyEvent { !authorized }
-                    .then(if (authorized) Modifier else Modifier.clearAndSetSemantics {})
+                    .then(if (exposeSemantics) Modifier else Modifier.clearAndSetSemantics {})
                     .pointerInput(authorized) {
                         if (!authorized) awaitPointerEventScope {
                             while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }

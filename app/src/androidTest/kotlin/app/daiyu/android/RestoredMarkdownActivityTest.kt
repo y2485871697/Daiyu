@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.Application
 import android.os.Bundle
 import android.os.Looper
-import android.view.ViewTreeObserver
 import androidx.compose.ui.test.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.getOrNull
@@ -20,7 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Original Activity content and asynchronous history load; no manual AST preparation. */
 class RestoredMarkdownActivityTest : WiredActivityTestCase() {
-    override val requiresWindowDraw get() = name == "testRecreatedWindowFirstDrawContainsTheRestoredPage"
+    override val requiresWindowDraw get() = name == "testRecreatedWindowDrawsChatBeforeBlockedHistoryRead"
     private lateinit var conversation: Conversation
     private lateinit var original: List<Pair<Long, Message>>
     private val marker = UUID.randomUUID().toString()
@@ -77,18 +76,14 @@ class RestoredMarkdownActivityTest : WiredActivityTestCase() {
         assertEquals(original, fixture.database.messages(conversation.id))
         assertEquals(0, fixture.opens.get())
     }
-    fun testRecreatedWindowFirstDrawContainsTheRestoredPage() {
+    fun testRecreatedWindowDrawsChatBeforeBlockedHistoryRead() {
         ui.waitUntil(5_000) { ui.onAllNodesWithText(rendered, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         val old = activity
         val app = old.application
         val reading = CountDownLatch(1)
         val releaseRead = CountDownLatch(1)
-        val measured = AtomicBoolean()
-        val traversals = AtomicInteger()
-        val draws = AtomicInteger()
+        val nativeDraw = AtomicBoolean()
         val chatDrawn = AtomicBoolean()
-        val firstFrameHasChat = AtomicBoolean()
-        val firstFrameFinished = AtomicBoolean()
         var replacement: MainActivity? = null
         val callbacks = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, state: Bundle?) {
@@ -100,21 +95,13 @@ class RestoredMarkdownActivityTest : WiredActivityTestCase() {
                     check(releaseRead.await(30, TimeUnit.SECONDS))
                     read(id)
                 }
-                ChatPageHostProbe.observer = ChatPageHostProbe.Observer(
-                    allowReady = { false },
-                    onPlaced = { owner, size -> if (owner == conversation.id.value && size.height > 0) measured.set(true) },
-                )
+                ChatPageHostProbe.observer = ChatPageHostProbe.Observer(onDraw = { owner, _, _ ->
+                    if (owner == null && nativeDraw.get() && releaseRead.count != 0L) chatDrawn.set(true)
+                })
             }
             override fun onActivityStarted(activity: Activity) {
                 if (activity !== replacement) return
-                val decor = activity.window.decorView
-                decor.viewTreeObserver.addOnPreDrawListener { traversals.incrementAndGet(); true }
-                decor.viewTreeObserver.addOnDrawListener {
-                    if (draws.incrementAndGet() == 1) decor.post {
-                        firstFrameHasChat.set(chatDrawn.get())
-                        firstFrameFinished.set(true)
-                    }
-                }
+                activity.window.decorView.viewTreeObserver.addOnDrawListener { nativeDraw.set(true) }
             }
             override fun onActivityResumed(activity: Activity) = Unit
             override fun onActivityPaused(activity: Activity) = Unit
@@ -130,22 +117,17 @@ class RestoredMarkdownActivityTest : WiredActivityTestCase() {
             awaitControl("framework creates a different Activity") { replacement != null && old.isDestroyed }
             controlMain { activity = checkNotNull(replacement) }
             assertTrue("recreated Activity reads the selected history", reading.await(5, TimeUnit.SECONDS))
-            ui.waitUntil(5_000) { traversals.get() > 0 }
-            assertEquals("a pending history read must not submit a background frame", 0, draws.get())
+            controlMain { ChatPageHostProbe.drawEpoch++; activity.window.decorView.invalidate() }
+            ui.waitUntil(5_000) { chatDrawn.get() }
+            ui.onNodeWithTag("chat-top-bar", useUnmergedTree = true).assertIsDisplayed()
+            ui.onNodeWithTag("chat-draft", useUnmergedTree = true).assertIsDisplayed().assertIsNotEnabled()
+            ui.onNodeWithTag("chat-status", useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithText(rendered, useUnmergedTree = true).assertDoesNotExist()
 
             releaseRead.countDown()
-            ui.waitUntil(5_000) { measured.get() }
-            val previous = traversals.get()
-            ui.waitUntil(5_000) { traversals.get() > previous }
-            assertEquals("measuring a page is not enough to submit it", 0, draws.get())
-            controlMain {
-                ChatPageHostProbe.observer = ChatPageHostProbe.Observer(onDraw = { owner, _, _ ->
-                    if (owner == conversation.id.value && draws.get() == 1) chatDrawn.set(true)
-                })
-            }
-            ui.waitUntil(5_000) { firstFrameFinished.get() }
-            assertTrue("the first native draw must record the restored chat page", firstFrameHasChat.get())
+            ui.waitUntil(5_000) { ui.onAllNodesWithText(rendered, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText(rendered, useUnmergedTree = true).assertIsDisplayed()
+            ui.onNodeWithTag("chat-draft", useUnmergedTree = true).assertIsEnabled()
             assertEquals(original, fixture.database.messages(conversation.id))
             assertEquals(0, fixture.opens.get())
         } finally {
@@ -156,6 +138,33 @@ class RestoredMarkdownActivityTest : WiredActivityTestCase() {
                 replacement?.let { activity = it }
             }
         }
+    }
+
+    fun testDisplayTailReuseRejectsCommittedMessageMutationAndReloadsDraft() {
+        val db = fixture.database
+        fun tail() = db.initialChatDisplay(conversation.id)
+        val first = tail()
+        assertSame("same process reuses decoded rows", first, tail())
+
+        db.draft(conversation.id, "new persisted draft")
+        assertSame("draft is not part of the display cache", first, tail())
+        assertEquals("new persisted draft", db.visibleConversation(conversation.id)?.draft)
+
+        val id = original.last().second.id.value
+        val sqlite = db.writableDatabase
+        sqlite.beginTransaction()
+        try {
+            sqlite.execSQL("DELETE FROM messages WHERE id=?", arrayOf(id))
+            assertTrue(tail().rows.none { it.second.id.value == id })
+        } finally { sqlite.endTransaction() } // Roll back; no in-flight projection can pollute the cache.
+        assertSame(first, tail())
+
+        sqlite.execSQL("DELETE FROM messages WHERE id=?", arrayOf(id))
+        val changed = tail()
+        assertNotSame("a committed direct SQL deletion invalidates the cache", first, changed)
+        assertTrue(changed.rows.none { it.second.id.value == id })
+        assertSame(changed, tail())
+        assertEquals(0, fixture.opens.get())
     }
 
     fun testSlowInitialHistoryReadDoesNotBlockMainOrRestartOnRefresh() {

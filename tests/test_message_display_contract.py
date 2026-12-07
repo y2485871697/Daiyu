@@ -9,7 +9,9 @@ class MessageDisplayContract(unittest.TestCase):
     def test_pane_does_not_require_authoritative_history(self):
         host = (APP / 'MainActivity.kt').read_text()
         reader = host.split('internal var paneConversationReader:', 1)[1].split('private var paneSelectionJob', 1)[0]
-        self.assertIn('controller.database.displayMessages(conversation.id, latestRunOnly = true, minimumTailRows = 12)', reader)
+        self.assertIn('controller.database.initialChatDisplay(conversation.id)', reader)
+        database = (APP / 'storage/ConversationDatabase.kt').read_text()
+        self.assertIn('displayMessages(id, latestRunOnly = true, minimumTailRows = 12)', database)
         self.assertIn('controller.database.visibleConversation(ConversationId(id))', reader)
         self.assertNotIn('database.conversations(', reader)
         self.assertNotIn('database.messages(', reader)

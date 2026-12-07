@@ -12,7 +12,7 @@ class ChatSettingsFeedbackContractTest(unittest.TestCase):
         status = host.split("statusText = controller.problem ?: when {", 1)[1].split("composer = ComposerUi", 1)[0]
         self.assertIn("controller.dataBusy -> controller.dataStatus", status)
         self.assertNotIn('"处理备份中"', status)
-        for text in ('!controller.ready -> "恢复会话中"', '!selectionReady -> "加载会话中"', 'messageEditBlocked -> when'):
+        for text in ('initialChatReadFailed && !selectionReady -> "会话恢复失败"', '!selectionReady -> null', 'messageEditBlocked -> when'):
             self.assertIn(text, status)
         self.assertIn('preparingSendKey = pendingTextSend?.takeIf', host)
         self.assertIn('mediaSubmissionKey = imageHost.submissionVisualKey', host)

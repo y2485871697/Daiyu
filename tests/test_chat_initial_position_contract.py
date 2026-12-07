@@ -35,22 +35,21 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('Modifier.clearAndSetSemantics {}', page)
         self.assertNotIn('toImageBitmap', page)
 
-    def test_recreated_chat_draw_waits_for_the_actual_visible_page(self):
+    def test_recreated_chat_draws_real_chrome_without_waiting_for_history(self):
         host = HOST.read_text()
-        create = host.split('override fun onCreate(state:', 1)[1].split('setContent {', 1)[0]
-        self.assertIn('if (state != null && retainedPage == "chat") holdRestoredChatFirstDraw(decor)', create)
-        gate = host.split('private fun holdRestoredChatFirstDraw(', 1)[1].split('override fun onCreate', 1)[0]
-        self.assertIn('!voiceForeground || !initialChatPageCommitted', gate)
-        self.assertIn('CHAT_FIRST_DRAW_DEFERRED', gate)
-        self.assertIn('removeOnPreDrawListener(listener)', gate)
-        self.assertIn('ChatScreenState("代鱼", historyReady = false)', host)
+        self.assertNotIn('holdRestoredChatFirstDraw', host)
+        self.assertNotIn('CHAT_FIRST_DRAW_DEFERRED', host)
+        self.assertIn('composer = ComposerUi(enabled = false), historyReady = false', host)
         page = (CHAT.parent / 'ChatPageHost.kt').read_text()
-        self.assertIn('onVisiblePageCommitted(routeVisible && active && front === wanted && allowed && wanted.placed)', page)
+        self.assertIn('val drawn = visit === (front ?: wanted)', page)
+        self.assertIn('val authorized = visit === front && requested && active && parentAuthorized', page)
+        self.assertIn('val inputOwned = visit === front && requested && parentInputOwned', page)
+        self.assertIn('val allowed = wanted.ready && wanted.pendingThumbnails.isEmpty()', page)
         self.assertNotIn('chat_initial_loading', page)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/RestoredMarkdownActivityTest.kt').read_text()
-        self.assertIn('testRecreatedWindowFirstDrawContainsTheRestoredPage', device)
-        self.assertIn('a pending history read must not submit a background frame', device)
-        self.assertIn('the first native draw must record the restored chat page', device)
+        self.assertIn('testRecreatedWindowDrawsChatBeforeBlockedHistoryRead', device)
+        self.assertIn('releaseRead.count != 0L', device)
+        self.assertIn('assertIsDisplayed().assertIsNotEnabled()', device)
 
     def test_selection_publishes_target_and_fresh_bottom_request_together(self):
         host = HOST.read_text()

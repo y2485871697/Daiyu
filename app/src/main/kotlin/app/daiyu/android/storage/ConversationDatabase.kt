@@ -42,9 +42,17 @@ class ConversationDatabase internal constructor(context: Context, private val af
             db.execSQL("PRAGMA synchronous=FULL")
         }
     }
+    private val initialDisplay = RetainedDisplayWindow()
+
+    @Synchronized override fun close() {
+        initialDisplay.clear()
+        super.close()
+    }
+
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
         app.daiyu.android.context.DatabaseTransactions { db }.run { transaction ->
+            RetainedDisplayWindow.install(transaction)
             ConversationOutputTimes.install(transaction)
             SQLiteChildTaskStore.installAssignmentSchema(transaction)
             app.daiyu.android.model.usage.SQLiteChildUsageStore.installSchema(transaction)
@@ -1016,16 +1024,32 @@ class ConversationDatabase internal constructor(context: Context, private val af
         put("created_at", message.createdAt)
     }
     private fun transaction(block:(SQLiteDatabase)->Unit) { val db=writableDatabase;db.beginTransaction();try {block(db);db.setTransactionSuccessful()} finally {db.endTransaction()} }
+    internal fun initialChatDisplay(id: ConversationId) =
+        displayMessages(id, latestRunOnly = true, minimumTailRows = 12)
+
+    internal fun warmInitialChatDisplay(id: ConversationId) {
+        readDisplayMessages(id, Long.MAX_VALUE, 50, latestRunOnly = true, minimumTailRows = 12, warmOnly = true)
+    }
+
     internal fun displayMessages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50,
-        latestRunOnly: Boolean = false, minimumTailRows: Int = 0): MessageDisplayWindow {
+        latestRunOnly: Boolean = false, minimumTailRows: Int = 0): MessageDisplayWindow =
+        readDisplayMessages(id, before, limit, latestRunOnly, minimumTailRows)
+
+    private fun readDisplayMessages(id: ConversationId, before: Long, limit: Int,
+        latestRunOnly: Boolean, minimumTailRows: Int, warmOnly: Boolean = false): MessageDisplayWindow {
         require(limit in 1..200)
         val db = writableDatabase
+        val key = RetainedDisplayWindow.Key(id, before, limit, minimumTailRows)
+            .takeIf { latestRunOnly && before == Long.MAX_VALUE && !db.inTransaction() }
         db.beginTransaction()
         try {
-            val result = MessageDisplayStore.read(db, id, before, limit, latestRunOnly = latestRunOnly, minimumTailRows = minimumTailRows)
+            val revision = key?.let { RetainedDisplayWindow.revision(db) }
+            val cached = if (key != null && revision != null) initialDisplay.get(key, revision) else null
+            val result = cached ?: MessageDisplayStore.read(db, id, before, limit,
+                latestRunOnly = latestRunOnly, minimumTailRows = minimumTailRows)
             // Read sidecars only for the physical rows in this bounded window. Ordinary text
             // conversations keep the cheap display projection, with no original media IO.
-            val enriched = if (result.rows.isEmpty()) result else {
+            val enriched = if (warmOnly || result.rows.isEmpty()) result else {
                 val ids = result.rows.map { it.second.id.value }
                 val placeholders = ids.joinToString(",") { "?" }
                 val videos = mutableMapOf<Pair<RunId, MessageId>, List<app.daiyu.android.media.video.MessageVideoReference>>()
@@ -1044,6 +1068,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 }
                 if (videos.isEmpty()) result else result.copy(videosByOwner = videos)
             }
+            if (cached != null && !warmOnly) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE,
+                RuntimeDiagnostics.Code.CHAT_DISPLAY_MEMORY_HIT, size = cached.rows.size.toLong())
+            else if (cached == null && key != null && revision != null) initialDisplay.put(key, revision, result)
             db.setTransactionSuccessful()
             return enriched
         } finally { db.endTransaction() }

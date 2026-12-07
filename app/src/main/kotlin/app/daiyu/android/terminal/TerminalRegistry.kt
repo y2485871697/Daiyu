@@ -37,6 +37,8 @@ class TerminalRegistry(context: Context) : AutoCloseable {
     internal var beforeJobSave:(()->Unit)?=null
     internal var processStartReader: (Long) -> String? = { processStart(it) }
     internal var processPidReader: (Process) -> Long = { processPid(it) }
+    internal var processPidFailureReader: (Process) -> String = { TerminalProcessIdentity.pidFailure(it) }
+    internal var processStartFailureReader: (Long) -> String = { TerminalProcessIdentity.startFailure(it) }
     internal var daemonExecutable: () -> String? = {
         listOf("/system/bin/setsid", "/system/xbin/setsid").firstOrNull { File(it).canExecute() }
     }
@@ -148,10 +150,10 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                 current.state = "startup_unknown"
                 throw java.io.IOException("linux_tmp_png_startup_unknown_not_replayed", failure)
             }
-            val pid = try { processPidReader(process) } catch (_: Exception) { -1L } catch (_: LinkageError) { -1L }
-            val start = if (pid > 0) try { processStartReader(pid) } catch (_: Exception) { null } else null
+            val handle = captureOwnedProcess(process)
             synchronized(current) {
-                current.handle = OwnedProcess(process, pid, start)
+                current.handle = handle
+                current.processIdentityFailure = handle.identityFailure
                 current.state = "dispatched"
             }
             startLogPump(current, process)
@@ -337,10 +339,11 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                 return dispatchedError(job, "pty_startup_unknown_not_replayed")
             }
             catch(_:Exception) { job.state="start_failed"; saveJob(job); return error("process_start_failed").put("job_id",id) }
-            val pid=try { processPidReader(process) } catch(_:Exception) { -1L } catch(_:LinkageError) { -1L }
-            val start=if (pid > 0L) try { processStartReader(pid) } catch(_:Exception) { null } else null
+            val handle = captureOwnedProcess(process)
             synchronized(job) {
-                job.handle=OwnedProcess(process, pid, start); job.state="dispatched"
+                job.handle = handle
+                job.processIdentityFailure = handle.identityFailure
+                job.state = "dispatched"
             }
             startLogPump(job,process)
             applyCancellation(job)
@@ -436,6 +439,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             .put("owner",job.owner).put("scope",job.scope).put("session_id",job.session)
             .put("lifetime",if(job.mode=="daemon") "independent_of_registry_only_while_same_app_process_lives" else "session")
             .put("state",completion?.state ?: if(process==null) job.state else if(running) "running" else "exited")
+            .put("process_identity_failure", job.processIdentityFailure ?: job.handle?.identityFailure ?: JSONObject.NULL)
             .put("exit_code",exitCode ?: JSONObject.NULL)
             .put("scope_drain_confirmed", completion?.scopeDrained ?: (process is RootScopeCommandProcess && !running))
             .put("execution",completion?.execution ?: if(process==null) (if(job.state in setOf("start_failed", "cancelled_before_dispatch")) "not_executed" else "unknown") else if(running || exitCode == null || job.unknown || !outputComplete) "unknown" else "executed")
@@ -452,6 +456,41 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                 .put("offset",offset).put("next_offset",offset+bytes.size).put("has_more",offset+bytes.size<size).put("total_bytes",size)
         }
     }
+    private fun captureOwnedProcess(process: Process): OwnedProcess {
+        var pidFailure: String? = null
+        val pid = try { processPidReader(process) }
+        catch (failure: Exception) {
+            pidFailure = TerminalProcessIdentity.pidFailureCode(failure)
+            -1L
+        } catch (failure: LinkageError) {
+            pidFailure = TerminalProcessIdentity.pidFailureCode(failure)
+            -1L
+        }
+        if (pid <= 0L && pidFailure == null) {
+            pidFailure = try { processPidFailureReader(process) }
+            catch (failure: Exception) { TerminalProcessIdentity.pidFailureCode(failure) }
+            catch (failure: LinkageError) { TerminalProcessIdentity.pidFailureCode(failure) }
+        }
+        var startFailure: String? = null
+        val start = if (pid > 0L) {
+            try { processStartReader(pid)?.takeIf(String::isNotBlank) }
+            catch (failure: Exception) {
+                startFailure = TerminalProcessIdentity.startFailureCode(failure)
+                null
+            } catch (failure: LinkageError) {
+                startFailure = TerminalProcessIdentity.startFailureCode(failure)
+                null
+            }
+        } else null
+        if (pid > 0L && start == null && startFailure == null) {
+            startFailure = try { processStartFailureReader(pid) }
+            catch (failure: Exception) { TerminalProcessIdentity.startFailureCode(failure) }
+            catch (failure: LinkageError) { TerminalProcessIdentity.startFailureCode(failure) }
+        }
+        val identityFailure = pidFailure ?: startFailure
+        return OwnedProcess(process, pid, start, identityFailure)
+    }
+
     private fun stop(id:String):JSONObject {
         val job=synchronized(jobs) { jobs[id] } ?: return error("owner_process_handle_unavailable_not_stopped")
         if(!owns(job)) return error("job_not_owned_by_conversation_or_run")
@@ -469,14 +508,49 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             job.handle
         } ?: return JSONObject().put("ok", true).put("execution", if(job.state=="dispatching") "unknown" else "not_executed")
             .put("job_id",id).put("state",job.state).put("stop_requested",true).put("stopped",false)
-        if (!signalOwned(job, handle)) return error("process_owner_unverified_not_stopped").put("execution", "unknown").put("job_id", id)
+        if (!signalOwned(job, handle)) {
+            runCatching { saveJob(job) }
+            return error("process_owner_unverified_not_stopped")
+                .put("execution", "unknown").put("job_id", id)
+                .put("process_identity_failure", job.processIdentityFailure ?: handle.identityFailure ?: "process_identity_unverified")
+        }
         val exited=handle.process.waitFor(1500,TimeUnit.MILLISECONDS)
         return page(job,0,16384).put("stopped",exited).put("stop_scope", if(handle.process is RootScopeCommandProcess) "owned_root_scope" else "owned_shell_only; descendants not claimed stopped")
     }
     private fun signalOwned(job: Job, handle: OwnedProcess): Boolean {
         if (!handle.process.isAlive) return true
         if (handle.process is RootScopeCommandProcess) { handle.process.destroy(); return true }
-        if (handle.start==null || processStartReader(handle.pid)!=handle.start) { job.unknown=true; return false }
+        if (handle.pid <= 0L) {
+            job.processIdentityFailure = handle.identityFailure ?: "pid_invalid"
+            job.unknown = true
+            return false
+        }
+        if (handle.start.isNullOrBlank()) {
+            job.processIdentityFailure = handle.identityFailure ?: "process_start_missing"
+            job.unknown = true
+            return false
+        }
+        val currentStart = try { processStartReader(handle.pid)?.takeIf(String::isNotBlank) }
+        catch (failure: Exception) {
+            job.processIdentityFailure = TerminalProcessIdentity.startFailureCode(failure)
+            job.unknown = true
+            return false
+        } catch (failure: LinkageError) {
+            job.processIdentityFailure = TerminalProcessIdentity.startFailureCode(failure)
+            job.unknown = true
+            return false
+        }
+        if (currentStart == null) {
+            job.processIdentityFailure = runCatching { processStartFailureReader(handle.pid) }
+                .getOrElse { TerminalProcessIdentity.startFailureCode(it) }
+            job.unknown = true
+            return false
+        }
+        if (currentStart != handle.start) {
+            job.processIdentityFailure = "process_start_mismatch"
+            job.unknown = true
+            return false
+        }
         handle.process.destroy()
         return true
     }
@@ -484,7 +558,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         if (job.cancelRequested) job.startupCleanup?.let { runCatching { it.requestClose() } }
         val handle=synchronized(job) { if (job.cancelRequested) job.handle else null } ?: return
         job.unknown=true
-        signalOwned(job, handle)
+        if (!signalOwned(job, handle)) runCatching { saveJob(job) }
     }
 
     private fun closeSession(id:String):JSONObject {
@@ -636,7 +710,9 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         val file=File(directory,"${job.id}.json")
         val handle=job.handle
         val value=identity(job.backend).put("scope",job.scope).put("owner",job.owner).put("session_id",job.session).put("mode",job.mode)
-            .put("pid",handle?.pid ?: -1L).put("process_start",handle?.start).put("state",job.state).put("job_id",job.id)
+            .put("pid",handle?.pid ?: -1L).put("process_start",handle?.start)
+            .put("process_identity_failure", job.processIdentityFailure ?: handle?.identityFailure ?: JSONObject.NULL)
+            .put("state",job.state).put("job_id",job.id)
             .put("execution",if(job.state in setOf("start_failed", "cancelled_before_dispatch")) "not_executed" else "unknown")
         job.completion?.takeIf { it.execution == "executed" && it.exitCode != null }?.let { completion ->
             value.put("completion", JSONObject().put("format", 1).put("ok", true)
@@ -706,16 +782,19 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         private fun processPid(process: Process): Long = try {
             (Process::class.java.getMethod("pid").invoke(process) as? Long)?.takeIf { it > 0L } ?: -1L
         } catch (_: Exception) { -1L } catch (_: LinkageError) { -1L }
-        private fun processStart(pid:Long):String?=try {
-            val stat=File("/proc/$pid/stat").readText(); stat.substring(stat.lastIndexOf(')')+2).split(' ')[19]
-        } catch(_:Exception) { null }
+        private fun processStart(pid:Long):String? = TerminalProcessIdentity.readStartToken(pid).value
         private fun error(code:String)=OperationJournal.failure(code)
         private fun fields(vararg fields:Pair<String,String>)=JSONObject().apply { fields.forEach { (name,type) -> put(name,JSONObject().put("type",type)) } }
         private fun schema(name:String,description:String,effect:Boolean,fields:JSONObject,required:List<String>)=JSONObject().put("name",name).put("description",description).put("sideEffect",effect)
             .put("parameters",JSONObject().put("type","object").put("properties",fields).put("required",JSONArray(required)).put("additionalProperties",false))
     }
     private data class JobCompletion(val state: String, val exitCode: Int?, val execution: String, val scopeDrained: Boolean)
-    private data class OwnedProcess(val process: Process, val pid: Long, val start: String?)
+    private data class OwnedProcess(
+        val process: Process,
+        val pid: Long,
+        val start: String?,
+        val identityFailure: String?
+    )
     private class Job(val id:String,val scope:String,val owner:String,val session:String,val mode:String,val command:String,
         val backend:SelectedBackend,val log:File,val script:File,val memoryOnly:Boolean=false) {
         @Volatile var memoryOutput: java.io.ByteArrayOutputStream? =
@@ -725,6 +804,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         @Volatile var completion: JobCompletion? = null
         @Volatile var cancelRequested=false
         @Volatile var handle:OwnedProcess?=null
+        @Volatile var processIdentityFailure: String? = null
         @Volatile var startupCleanup:PtyStartupCleanup?=null
         @Volatile var state="pending"
         @Volatile var unknown=false

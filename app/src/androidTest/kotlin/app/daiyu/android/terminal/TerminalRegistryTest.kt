@@ -500,12 +500,16 @@ class TerminalRegistryTest:InstrumentationTestCase() {
         val registry=fakeRegistry(isolatedContext(root),UUID.randomUUID().toString())
         try {
             registry.processPidReader={ -1L }
+            registry.processPidFailureReader={ "pid_api_missing" }
             registry.processStartReader={ throw AssertionError("unknown PID must not read process identity") }
             registry.startProcess={ process }
             val id=registry.execute("terminal_exec",command(open(registry))).getString("job_id")
             val result=registry.execute("terminal_stop",JSONObject().put("request_id","stop").put("job_id",id))
             assertEquals("process_owner_unverified_not_stopped",result.getString("error"))
+            assertEquals("pid_api_missing", result.getString("process_identity_failure"))
             assertEquals("unknown",result.getString("execution")); assertTrue(process.isAlive)
+            val retained = registry.execute("terminal_poll", JSONObject().put("job_id", id))
+            assertEquals("pid_api_missing", retained.getString("process_identity_failure"))
             registry.close(); assertTrue(process.isAlive)
         } finally { process.destroy(); registry.close(); root.deleteRecursively() }
     }

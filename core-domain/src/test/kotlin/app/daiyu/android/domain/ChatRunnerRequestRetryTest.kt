@@ -39,6 +39,43 @@ class ChatRunnerRequestRetryTest {
         object : ConversationStore { override fun save(message: Message) = error("atomic only") }, tools,
         RunnerOptions(runtimeStore = runtime, reconnect = ReconnectPolicy(delayMillis = delayMillis, budgetFactory = TransportReconnectBudgetFactory { _, _, _ -> budget() }))) {}
 
+    @Test fun terminalToolConfirmationFailureIsNotRetriedOrReopenedOnPause() {
+        for (pause in listOf(false, true)) {
+            val runtime = Runtime()
+            var requests = 0
+            lateinit var runner: ChatRunner
+            val session = object : Session() {
+                override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                    assertEquals(1, ++requests)
+                    sink(ModelEvent.TextDelta("m", "partial"))
+                    if (pause) assertTrue(runner.pause())
+                    throw ModelRequestException(ModelFailure.PROTOCOL, ModelRequestDiagnostic(transport = ModelTransportDiagnostic(
+                        ModelTransportPhase.DECODING, ModelTransportCause.PROTOCOL, ModelRequestKind.POST,
+                        12, 8, 3, 0, true, false, streamStage = ModelStreamStage.RESPONSE_COMPLETED,
+                        streamIssue = ModelStreamIssue.TOOL_UNCONFIRMED)))
+                }
+                override fun resume(sink: (ModelEvent) -> Unit) = error("cannot resume a rejected terminal confirmation")
+            }
+            runner = ChatRunner(port(session), object : ConversationStore {
+                override fun save(message: Message) = error("atomic only")
+            }, BatteryTool { error("unconfirmed tool must not run") }, RunnerOptions(runtimeStore = runtime,
+                reconnect = ReconnectPolicy(failures = setOf(ModelFailure.PROTOCOL),
+                    budgetFactory = TransportReconnectBudgetFactory { _, _, _ -> error("must not start reconnect budget") }))) {}
+            val worker = AtomicReference<Message>(); val failure = AtomicReference<Throwable>()
+            val task = thread { try { worker.set(runner.run(initial(), emptyList())) } catch (error: Throwable) { failure.set(error) } }
+            try {
+                task.join(3_000)
+                assertFalse("rejected terminal confirmation must not wait on pause or reopen", task.isAlive)
+                failure.get()?.let { throw AssertionError(it) }
+                val result = checkNotNull(worker.get())
+                assertEquals(RunStatus.FAILED, result.status)
+                assertTrue(result.error.orEmpty().contains("缺少此前声明的工具调用"))
+                assertEquals(listOf("partial"), result.blocks.filterIsInstance<MessageBlock.Text>().map { it.text })
+                assertEquals(1, requests)
+            } finally { runner.stop(); task.join(3_000) }
+        }
+    }
+
     @Test fun currentRequestRetriesBeyondTwentyWithoutAppendingFailedAttempts() {
         var retries = 0; var budgets = 0
         val runtime = Runtime()

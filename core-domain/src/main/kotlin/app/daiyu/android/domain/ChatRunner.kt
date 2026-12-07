@@ -1274,6 +1274,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                                 ?: if (failure is ModelDeliveryRejectedException && (active is CheckpointedResumableModelSession || active is RequestRetryModelSession))
                                     ModelFailure.NETWORK else null
                             val reported = failure as? ModelRequestException
+                            if (reported?.hasUnconfirmedTerminalTools == true) throw failure
                             // A paused attempt's cancellation is not a new provider error, even after fast resume.
                             val providerDiagnostic = reported?.diagnostic?.let { detail ->
                                 if (detail.transport == null) detail
@@ -1372,6 +1373,9 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 sinkFailure?.let { throw it }
                 if (stopped.get()) throw InterruptedException()
                 repetitiveSurface?.let { throw RepetitiveOutputException(it) }
+                val requestFailure = transportFailure
+                // A provider-confirmation error is final even if a pause raced the last frame.
+                if (requestFailure is ModelRequestException && requestFailure.hasUnconfirmedTerminalTools) throw requestFailure
                 if (breakStream) {
                     // A cancelled stream never confirms pending tools. Only accepted text is retained.
                     cancelSession(active)
@@ -1379,7 +1383,6 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     active = open()
                     continue
                 }
-                val requestFailure = transportFailure
                 if (requestFailure is ModelPreparationChangedException) {
                     cancelSession(active)
                     boundary(rebind = true)

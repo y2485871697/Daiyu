@@ -188,6 +188,25 @@ class AllProtocolRequestRetryTest {
         }
     }
 
+    @Test fun responsesWithMissingTerminalToolConfirmationDoesNotPostAgainEvenWithReconnectEnabled() {
+        val config = ModelSettings("https://fixture.invalid/v1", "fixture", "synthetic", false, protocol = ProviderProtocol.RESPONSES)
+        val tool = JSONObject().put("type", "function_call").put("id", "fc_fixture").put("call_id", "call_fixture")
+            .put("name", "get_battery_status").put("arguments", "{}")
+        val wire = frame("response.output_text.delta", JSONObject().put("item_id", "m").put("content_index", 0).put("delta", "kept")) +
+            frame("response.output_item.done", JSONObject().put("output_index", 2).put("item", tool)) +
+            frame("response.completed", JSONObject().put("response", JSONObject().put("status", "completed").put("output", JSONArray())))
+        val connections = mutableListOf<Connection>()
+        val raw = ResponsesModel(config, { url ->
+            Connection(url, if (connections.isEmpty()) wire else response("must not be requested", false)).also(connections::add)
+        })
+        val result = run(config, raw, ReconnectDurationPreset.WINDOW_30S)
+        assertEquals(RunStatus.FAILED, result.status)
+        assertTrue(result.error.orEmpty().contains("缺少此前声明的工具调用"))
+        assertEquals("kept", result.blocks.filterIsInstance<MessageBlock.Text>().joinToString("") { it.text })
+        assertTrue(result.blocks.none { it is MessageBlock.Tool })
+        assertEquals(listOf("POST"), connections.map { it.requestMethod })
+    }
+
     @Test fun noneNeverRetriesEvenThoughProductionSessionSupportsIt() {
         for (protocol in ProviderProtocol.entries.filter { it != ProviderProtocol.UNKNOWN }) {
             val config = ModelSettings("https://fixture.invalid/v1", "fixture", "synthetic", false, protocol = protocol)

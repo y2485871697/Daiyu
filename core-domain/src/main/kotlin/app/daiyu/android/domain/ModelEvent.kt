@@ -261,6 +261,9 @@ open class ModelRequestException(
     val diagnostic: ModelRequestDiagnostic? = null,
     val transportInterrupted: Boolean = false,
 ) : RuntimeException("Model request failed") {
+    val hasUnconfirmedTerminalTools: Boolean get() =
+        failure == ModelFailure.PROTOCOL && diagnostic?.transport?.streamIssue == ModelStreamIssue.TOOL_UNCONFIRMED
+
     val detailedMessage: String get() = modelFailureDetails(failure, diagnostic)
     val userMessage: String get() {
         val detail = diagnostic ?: return failure.userMessage

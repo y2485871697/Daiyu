@@ -263,8 +263,10 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
     fun testActionsKeepPreviewGeometryAndEditUsesOriginalId() {
         for (dark in listOf(false, true)) for (scale in listOf(1f, .8f)) {
             show(scale, dark)
-            ui.onNodeWithTag("assistant-item-visual-a").performTouchInput { longClick() }
-            awaitUniqueTag("assistant-action-edit")
+            val firstCard = ui.onNodeWithTag("assistant-item-visual-a", useUnmergedTree = true)
+            awaitDialogTouchReady(firstCard)
+            firstCard.performTouchInput { longClick() }
+            awaitUniqueTag("assistant-action-edit") { "$fixtureDescription first long press focused=${activity.hasWindowFocus()}" }
             val (copy, edit, delete) = actionGeometry()
             ui.onNodeWithContentDescription("关闭").assertDoesNotExist()
             ui.waitUntil(5_000) { ui.onAllNodesWithContentDescription("返回").fetchSemanticsNodes().size == 1 }

@@ -7,10 +7,22 @@ data class ChatSubmissionPreview(
     val replaceFromKey: String? = null,
     val settledAssistantId: String? = null,
     val settledUserId: String? = null,
+    val editMedia: ChatEditPreviewMedia? = null,
+) {
+    internal val isEdit get() = replaceFromKey != null && text != null
+}
+
+/** Read-only upload previews; no message-owned identity is created for a draft image. */
+data class ChatEditPreviewMedia(
+    val originals: List<MessageContentUi>,
+    val addedImages: List<app.daiyu.android.media.ImageAttachment>,
+    val loadAddedImage: app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentPreviewLoader,
 )
 
 internal fun submissionTurns(turns: List<ChatTurnUi>, preview: ChatSubmissionPreview?): List<ChatTurnUi> {
     if (preview == null) return turns
+    val text = preview.text.orEmpty()
+    fun pending() = ChatTurnUi.User(preview.key, text, pending = true, editMedia = preview.editMedia)
     val settledId = preview.settledUserId ?: preview.settledAssistantId
     val settledUser = preview.replaceFromKey != null && preview.settledUserId?.let { id -> turns.any {
         it is ChatTurnUi.User && it.id == id && it.listKey != preview.replaceFromKey
@@ -21,11 +33,10 @@ internal fun submissionTurns(turns: List<ChatTurnUi>, preview: ChatSubmissionPre
     preview.replaceFromKey?.let { key ->
         val index = turns.indexOfFirst { it.matchesKey(key) }
         if (index >= 0) return turns.take(index) +
-            if (preview.text != null) listOf(ChatTurnUi.User(preview.key, preview.text, pending = true)) else emptyList()
+            if (preview.text != null) listOf(pending()) else emptyList()
         if (preview.text == null || settledUser) return turns
     }
-    val text = preview.text.orEmpty()
-    val pending = ChatTurnUi.User(preview.key, text, pending = true)
+    val pending = pending()
     val assistantIndex = preview.settledAssistantId?.let { id -> turns.indexOfFirst { it.id == id } } ?: -1
     return if (assistantIndex < 0) turns + pending else turns.take(assistantIndex) + pending + turns.drop(assistantIndex)
 }

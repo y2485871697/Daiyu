@@ -1574,6 +1574,7 @@ class MainActivity : ComponentActivity() {
             (text.isNotBlank() || images.isNotEmpty() || videos.isNotEmpty() || additions.ready.isNotEmpty())
     }
     private var inlineMessageEditor by mutableStateOf<InlineMessageEditor?>(null)
+    private var submittedEditMedia: Pair<String, ChatEditPreviewMedia>? = null
     private val messageActionHost by lazy { ControllerMessageActionHost(controller) }
     private var messageActionVisit = Any()
     private var messageActionSnapshot: app.daiyu.android.storage.MessageActionSnapshot? = null
@@ -3854,7 +3855,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }, onEditUser = messageCallbacks.onEditUser,
-        editingMessageKey = inlineMessageEditor?.key,
+        editingMessageKey = inlineMessageEditor?.key?.takeUnless {
+            renderedRegeneration?.let { it.editedText != null && it.target == inlineMessageEditor?.target } == true
+        },
         onCancelMessageEdit = { if (currentChat() && editorMatches() && renderedInlineVisit != null &&
             inlineMessageEditor?.visit === renderedInlineVisit) {
             clearInlineMessageEditor(); publishChat(rowsChanged = false)
@@ -3946,8 +3949,21 @@ class MainActivity : ComponentActivity() {
             val editor = inlineMessageEditor
             if (editor != null) {
                 if (currentChat() && editorMatches() && !controller.dataBusy && text == editor.text && editor.canSubmit && !editReferencePending(editor) &&
-                    editor.target == (actionSnapshot?.renderedTargets?.get(editor.key) ?: actionSnapshot?.targets?.get(editor.key)))
-                    messageCallbacks.onSaveEditImages(editor.key, text, editor.additions.ready, editor.retainedImages)
+                    editor.target == (actionSnapshot?.renderedTargets?.get(editor.key) ?: actionSnapshot?.targets?.get(editor.key))) {
+                    val added = editor.additions.ready
+                    messageCallbacks.onSaveEditImages(editor.key, text, added, editor.retainedImages)
+                    controller.regenerationPreview()?.takeIf { it.target == editor.target && it.editedText == text }?.let { preview ->
+                        val originals = editor.images + editor.videos.map { reference ->
+                            MessageContentUi.Video(MessageVideoUi(
+                                app.daiyu.android.media.video.MessageVideoOwner(editor.target.conversationId.value, editor.target.messageId.value),
+                                reference))
+                        }
+                        if (originals.isNotEmpty() || added.isNotEmpty()) {
+                            submittedEditMedia = preview.key to ChatEditPreviewMedia(originals, added, editor.additions.loader)
+                        }
+                        publishChat(rowsChanged = false)
+                    }
+                }
                 return@send
             }
             if (editorMatches() && terminalEditor == null && !mcpPreparing && mcpApproval == null && text == draft && pendingTextSend == null && !shizukuWritesBlocked) guard {
@@ -8111,16 +8127,19 @@ class MainActivity : ComponentActivity() {
                     pending.text == draft && controller.textSendState()?.ticket === pending.ticket
             } == true
             val regeneration = controller.regenerationPreview()?.takeIf { it.target.conversationId == selected?.id }
+            if (submittedEditMedia?.first != regeneration?.key) submittedEditMedia = null
             regeneration?.assistantId?.let { id ->
                 regeneration.replyIdentity?.let { identity -> replyIdentities = replyIdentities + (id to identity) }
             }
             val hideSubmittedDraft = hideTextSubmission || regeneration?.editedText != null
             regeneration?.takeIf { it.editedText != null }?.let { preview ->
                 val key = "pending-regeneration:${preview.key}"
-                if (userMessageEntrance?.key != key) userMessageEntrance = UserMessageEntrance(key, waitForIme = true).also {
-                    it.revisionReady = false
-                }
-                preview.userId?.let { userMessageEntrance?.messageId = it }
+                if (submittedEditMedia?.first != preview.key) {
+                    if (userMessageEntrance?.key != key) userMessageEntrance = UserMessageEntrance(key, waitForIme = true).also {
+                        it.revisionReady = false
+                    }
+                    preview.userId?.let { userMessageEntrance?.messageId = it }
+                } else if (userMessageEntrance?.key == key) userMessageEntrance = null
             }
             val submissionPreview = regeneration?.let { preview ->
                 val target = preview.target
@@ -8128,7 +8147,8 @@ class MainActivity : ComponentActivity() {
                     target.messageId.value, target.segmentIndex).listKey
                 app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview("pending-regeneration:${preview.key}",
                     text = preview.editedText, replaceFromKey = key, settledAssistantId = preview.assistantId,
-                    settledUserId = preview.userId.takeIf { preview.editedText != null })
+                    settledUserId = preview.userId.takeIf { preview.editedText != null },
+                    editMedia = submittedEditMedia?.takeIf { it.first == preview.key }?.second)
             } ?: sendPreview
             toolPresentations.scope(selected?.id?.value)
             val receiptsReady = prepareToolReceipts()

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -352,8 +353,10 @@ class ChatComposerActionMotionTest private constructor(private val scale: Compos
             onBranch = { branches++ }, onRegenerate = { mutations++ }, onDeleteTurn = { mutations++ }))
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                Box(Modifier.width(320.dp).background(Color.White)) {
-                    MessageActionBar("old-reply", actions, Modifier.testTag("regeneration-action-bar"))
+                Box(Modifier.safeDrawingPadding()) {
+                    Box(Modifier.width(320.dp).background(Color.White)) {
+                        MessageActionBar("old-reply", actions, Modifier.testTag("regeneration-action-bar"))
+                    }
                 }
             }
         } }

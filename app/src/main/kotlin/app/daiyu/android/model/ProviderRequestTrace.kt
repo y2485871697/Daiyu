@@ -67,6 +67,7 @@ internal class ProviderRequestTrace(
             eof && !completed -> ModelTransportCause.PREMATURE_EOF
             failure is java.net.UnknownHostException -> ModelTransportCause.DNS
             failure is java.net.ConnectException -> ModelTransportCause.CONNECT
+            failure is ModelResponseHeadersTimeout -> ModelTransportCause.RESPONSE_HEADERS_DEADLINE
             failure is java.net.SocketTimeoutException -> ModelTransportCause.TIMEOUT
             failure is javax.net.ssl.SSLException -> ModelTransportCause.TLS
             failure is java.net.SocketException -> ModelTransportCause.SOCKET

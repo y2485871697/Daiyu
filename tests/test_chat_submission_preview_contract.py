@@ -31,7 +31,7 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertIn('submissionTurns(state.turns, state.submissionPreview)', screen)
         self.assertIn('ChatMessageList(displayedTurns, actions', screen)
         preview = (CHAT / 'ChatSubmissionPreview.kt').read_text()
-        self.assertIn('ChatTurnUi.User(preview.key, text, pending = true)', preview)
+        self.assertIn('ChatTurnUi.User(preview.key, text, pending = true, editMedia = preview.editMedia)', preview)
         self.assertIn('turns.take(assistantIndex) + pending + turns.drop(assistantIndex)', preview)
         self.assertIn('turns.take(index)', preview)
         for forbidden in ('database', 'Message(', 'RunStatus.COMPLETED', 'executor', 'controller'):

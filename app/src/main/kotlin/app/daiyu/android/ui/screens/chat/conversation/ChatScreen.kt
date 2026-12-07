@@ -275,8 +275,10 @@ internal fun DaiyuChatScreen(
     var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
     val callCoordinates = remember(state.conversationKey) { ChatCallAnchorCoordinates() }
     val latestCallAnchorChanged by rememberUpdatedState(onCallAnchorChanged)
+    val submittedEdit = state.submissionPreview?.isEdit == true
     val revision = androidx.compose.runtime.key(state.conversationKey) {
-        rememberMessageRevisionExit(state.turns, state.submissionPreview, presentationActive)
+        // An attachment edit takes the bubble slot immediately; ordinary revisions retain the exit.
+        rememberMessageRevisionExit(state.turns, state.submissionPreview?.takeUnless { it.editMedia != null }, presentationActive)
     }
     val revisionExit = revision?.takeUnless { it.finished }
     val projectedTurns = remember(state.turns, state.submissionPreview) { submissionTurns(state.turns, state.submissionPreview) }
@@ -435,7 +437,7 @@ internal fun DaiyuChatScreen(
                     draftFocused = focused
                     if (presentationActive && focused && callUi?.presentation == DoubaoCallPresentation.EXPANDED) callActions.onMinimize()
                 }, isInputDismissInProgress = { inputDismissInProgress },
-                attachmentContent = composerAttachments)
+                hideSubmittedEditAttachments = submittedEdit, attachmentContent = composerAttachments)
         })
     }
     if (callUi != null && voiceAnchor.width > 0f) {

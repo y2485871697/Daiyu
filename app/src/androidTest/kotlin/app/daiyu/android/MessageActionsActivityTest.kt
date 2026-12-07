@@ -405,6 +405,48 @@ class MessageActionsActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
+    fun testEditImageMovesToPendingBubbleBeforeWorkerReceiptAndRestoresOnRejection() {
+        val (conversation, user) = seed { original ->
+            val image = MessageImageReference(MessageImageOwner(original.conversationId.value, original.id.value),
+                UUID.randomUUID().toString(), "image/png", 64, "a".repeat(64), 2, 2)
+            original.copy(blocks = original.blocks + MessageBlock.Image(image))
+        }
+        mainThread { activity.select(conversation) }; readySnapshot()
+        mainThread { retainedControls(activity).onEditUser(user.id.value) }
+        awaitControl("inline image editor") { !fixture.controller.dataBusy && call("getInlineMessageEditor") != null }
+        node("message-edit-cancel").assertIsDisplayed()
+        // Hold only the worker, not the main thread or the controller's admission gate.
+        val release = java.util.concurrent.CountDownLatch(1)
+        val worker = ChatController::class.java.getDeclaredField("executor").apply { isAccessible = true }
+            .get(fixture.controller) as java.util.concurrent.ExecutorService
+        val preferences = fixture.application.getSharedPreferences("model-settings", 0)
+        assertTrue(preferences.edit().putBoolean("credential-rebind-required", true).commit())
+        worker.execute { release.await(45, java.util.concurrent.TimeUnit.SECONDS) }
+        try {
+            mainThread { retainedControls(activity).onSend("original user") }
+            assertTrue(fixture.controller.dataBusy)
+            val preview = (field("chatState") as app.daiyu.android.ui.screens.chat.conversation.ChatScreenState)
+                .submissionPreview
+            assertEquals(user.blocks.filterIsInstance<MessageBlock.Image>().single().reference,
+                (preview?.editMedia?.originals?.single() as? app.daiyu.android.ui.screens.chat.conversation.MessageContentUi.Image)?.image?.reference)
+            node("message-edit-cancel").assertDoesNotExist()
+            node("message-edit-image:0").assertDoesNotExist()
+            ui.onNode(hasTestTag("message-image:1") and hasAnyAncestor(hasTestTag("chat-send-preview")),
+                useUnmergedTree = true).assertIsDisplayed()
+            assertNotNull(call("getInlineMessageEditor"))
+            assertEquals(0, fixture.opens.get())
+        } finally { release.countDown() }
+        try {
+            awaitControl("original attachment restored after rejection") {
+                !fixture.controller.dataBusy && retainedControls(activity).editingMessageKey != null
+            }
+        } finally { preferences.edit().remove("credential-rebind-required").commit() }
+        node("message-edit-cancel").assertIsDisplayed()
+        node("message-edit-image:0").assertIsDisplayed()
+        assertEquals(user, fixture.database.messages(conversation.id).first().second)
+        assertEquals(0, fixture.opens.get())
+    }
+
     fun testEditingMatchingShortcutTextCannotWriteTheOrdinaryDraft() {
         val (conversation, user) = seed()
         mainThread { activity.select(conversation) }; readySnapshot()

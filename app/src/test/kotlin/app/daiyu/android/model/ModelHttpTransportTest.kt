@@ -115,6 +115,48 @@ class ModelHttpTransportTest {
             } finally { blocked.disconnect(); worker.shutdownNow() }
         }
     }
+    @Test(timeout = 10000) fun sentPostWithoutHeadersTimesOutWithoutReplay() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            val connection = open(server)
+            val trace = ProviderRequestTrace()
+            try {
+                post(connection)
+                val failure = try {
+                    connection.responseCode(headerWaitMillis = 100) { trace.phase = ModelTransportPhase.WAITING_HEADERS }
+                    error("expected response header deadline")
+                } catch (timeout: ModelResponseHeadersTimeout) {
+                    providerTransportFailure(timeout, false, trace) as app.daiyu.android.domain.ModelRequestException
+                }
+                assertEquals(ModelFailure.TIMEOUT, failure.failure)
+                assertEquals(ModelTransportPhase.WAITING_HEADERS, failure.diagnostic?.transport?.phase)
+                assertEquals(app.daiyu.android.domain.ModelTransportCause.RESPONSE_HEADERS_DEADLINE,
+                    failure.diagnostic?.transport?.cause)
+                assertTrue(failure.mustNotReplay)
+                assertTrue(failure.detailedMessage.contains("未自动重发"))
+                val retry = app.daiyu.android.model.reconnect.ModelRequestRetry()
+                retry.capture(emptyList()) { error("uncertain POST must not replay") }
+                retry.failed(failure)
+                assertFalse(retry.available)
+                assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+                assertEquals(1, server.requestCount)
+            } finally { connection.disconnect() }
+        }
+    }
+
+    @Test(timeout = 10000) fun receivedHeadersDisarmTheDeadlineBeforeReadingTheBody() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("late body").setBodyDelay(2, TimeUnit.SECONDS))
+            val connection = open(server)
+            try {
+                post(connection)
+                assertEquals(200, connection.responseCode(headerWaitMillis = 1000))
+                assertEquals("late body", connection.inputStream.reader().readText())
+                assertEquals(1, server.requestCount)
+            } finally { connection.disconnect() }
+        }
+    }
+
     @Test fun diagnosticDeadlineCancelsRealBodyReadAndKeepsConfirmedHttpRejection() {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(400).setBody("{\"error\":{}}").setBodyDelay(5, TimeUnit.SECONDS))

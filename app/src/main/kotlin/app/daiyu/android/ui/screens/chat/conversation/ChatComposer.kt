@@ -108,6 +108,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     callUi: DoubaoCallUi? = null,
     callMotion: DoubaoCallMotionState? = null,
     callEntryMotion: DoubaoCallMotionState? = null,
+    hideSubmittedEditAttachments: Boolean = false,
     attachmentContent: @Composable () -> Unit = {}) {
     var lifecycleDismissInProgress by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
@@ -242,7 +243,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                 Box(Modifier.fillMaxWidth().padding(horizontal = 13.dp).height(1.dp)
                     .testTag("chat-composer-divider").background(dividerColor))
                 Column(Modifier.fillMaxWidth()) {
-                    ComposerAttachmentExit {
+                    if (!hideSubmittedEditAttachments) ComposerAttachmentExit {
                     ComposerReferenceChips(references.references, pageActive && state.enabled, visualEnabled,
                         owner = state.draftOwnerKey ?: state.editorGeneration.toString(), revision = state.draftRevision) { reference ->
                         val before = references.references.map { it.serialized }

@@ -65,6 +65,7 @@ sealed interface ChatTurnUi {
         override val ownerMessageId: String = id,
         override val segmentIndex: Int = 0,
         val pending: Boolean = false,
+        val editMedia: ChatEditPreviewMedia? = null,
     ) : ChatTurnUi
 
     data class Assistant(

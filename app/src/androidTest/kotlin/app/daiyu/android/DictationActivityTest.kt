@@ -226,10 +226,14 @@ class DictationActivityTest : WiredActivityTestCase() {
             } catch (failure: AssertionError) {
                 var snapshot = ""
                 controlMain {
+                    val state = host.state.value
+                    val config = fixture.controller.voiceRuntime.configuration.value
                     snapshot = "phase=$phase previous=$previousCount actual=${platform.listeners.size} " +
-                        "state=${host.state.value} creates=${platform.creates} cancels=${platform.cancels} " +
-                        "destroys=${platform.destroys} permission=${platform.permission} requests=$permissionRequests " +
-                        "lifecycle=${activity.lifecycle.currentState} draft=${fixture.database.draft()} opens=${fixture.opens.get()}"
+                        "listening=${state.listening} hasTarget=${state.target != null} creates=${platform.creates} " +
+                        "cancels=${platform.cancels} destroys=${platform.destroys} permission=${platform.permission} " +
+                        "requests=$permissionRequests lifecycle=${activity.lifecycle.currentState} " +
+                        "ready=${fixture.controller.ready} busy=${fixture.controller.dataBusy} " +
+                        "systemDictation=${config?.dictation == "SYSTEM"} opens=${fixture.opens.get()}"
                 }
                 throw AssertionError(snapshot, failure)
             }

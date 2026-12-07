@@ -185,7 +185,7 @@ enum class ProviderErrorCode(val wireName: String) {
 /** Closed transport observations only; no host, URL, body, headers or exception text. */
 enum class ModelTransportPhase { PREPARING, SENDING, WAITING_HEADERS, READING_STREAM, DECODING }
 enum class ModelTransportCause { DNS, CONNECT, TIMEOUT, TLS, SOCKET, IO, PREMATURE_EOF,
-    PARTIAL_SSE_FRAME, PROTOCOL, HTTP, PROVIDER_REJECTION, CONFIGURATION }
+    PARTIAL_SSE_FRAME, PROTOCOL, HTTP, PROVIDER_REJECTION, CONFIGURATION, RESPONSE_HEADERS_DEADLINE }
 enum class ModelRequestKind { POST, RESUME }
 enum class ModelSocketDetail { UNKNOWN, RESET, CLOSED, ABORTED, BROKEN_PIPE, END_OF_STREAM, NETWORK_UNREACHABLE }
 
@@ -263,6 +263,9 @@ open class ModelRequestException(
 ) : RuntimeException("Model request failed") {
     val hasUnconfirmedTerminalTools: Boolean get() =
         failure == ModelFailure.PROTOCOL && diagnostic?.transport?.streamIssue == ModelStreamIssue.TOOL_UNCONFIRMED
+
+    val mustNotReplay: Boolean get() = hasUnconfirmedTerminalTools ||
+        diagnostic?.transport?.cause == ModelTransportCause.RESPONSE_HEADERS_DEADLINE
 
     val detailedMessage: String get() = modelFailureDetails(failure, diagnostic)
     val userMessage: String get() {

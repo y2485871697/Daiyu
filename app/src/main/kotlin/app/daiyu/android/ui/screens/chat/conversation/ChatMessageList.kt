@@ -1912,6 +1912,8 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
                 if (entering?.request?.mediaUnavailable == true) {
                     UserMessageText("附件暂不可用")
                     if (turn.text.isNotBlank()) UserMessageText(turn.text)
+                } else if (turn.pending && turn.editMedia != null) {
+                    PendingEditMedia(turn.text, turn.editMedia, actions, imageLoader)
                 } else if (turn.content.isNotEmpty()) {
                     MessageContent(turn.content, actions, imageLoader, markdown = false, fillWidth = false,
                         textBody = { text, modifier -> UserMessageText(text.text, modifier) })

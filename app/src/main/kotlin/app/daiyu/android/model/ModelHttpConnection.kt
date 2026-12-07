@@ -11,8 +11,12 @@ import okio.BufferedSink
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.HttpsURLConnection
 
 /** The provider owns a single request; the client and connection pool live across tool rounds. */
@@ -24,7 +28,7 @@ internal interface ModelHttpConnection {
     var readTimeout: Int
     fun setRequestProperty(name: String, value: String)
     fun send(size: Long, write: (OutputStream) -> Unit)
-    fun responseCode(onRequestSent: () -> Unit = {}): Int
+    fun responseCode(headerWaitMillis: Long = 0, onRequestSent: () -> Unit = {}): Int
     val contentType: String?
     val inputStream: InputStream
     val errorStream: InputStream?
@@ -33,7 +37,13 @@ internal interface ModelHttpConnection {
     fun disconnect()
 }
 
+internal class ModelResponseHeadersTimeout : SocketTimeoutException()
+
 internal object ModelHttpTransport {
+    private val headerDeadlines by lazy {
+        ScheduledThreadPoolExecutor(1) { task -> Thread(task, "model-header-deadline").apply { isDaemon = true } }
+            .apply { removeOnCancelPolicy = true }
+    }
     // Match the original model transport, without giving OkHttp ownership of request replay.
     internal val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -92,7 +102,7 @@ internal object ModelHttpTransport {
             this.size = size
             writer = write
         }
-        override fun responseCode(onRequestSent: () -> Unit): Int {
+        override fun responseCode(headerWaitMillis: Long, onRequestSent: () -> Unit): Int {
             synchronized(lock) {
                 response?.let { return it.code }
                 check(!executed) { "Model request already attempted" }
@@ -108,18 +118,41 @@ internal object ModelHttpTransport {
                 override fun isOneShot() = true
                 override fun writeTo(sink: BufferedSink) { requireNotNull(write)(sink.outputStream()) }
             } else null
+            // 0: waiting, 1: deadline won, 2: header wait finished.
+            val headerState = AtomicInteger(0)
+            var deadline: ScheduledFuture<*>? = null
+            lateinit var current: Call
+            fun sent() {
+                if (headerWaitMillis > 0) deadline = headerDeadlines.schedule({
+                    if (headerState.compareAndSet(0, 1)) current.cancel()
+                }, headerWaitMillis, TimeUnit.MILLISECONDS)
+                onRequestSent()
+            }
             val request = Request.Builder().url(url).headers(frozenHeaders)
-                .method(requestMethod, body).tag(RequestSent::class.java, RequestSent(onRequestSent)).build()
+                .method(requestMethod, body).tag(RequestSent::class.java, RequestSent(::sent)).build()
             val selected = if (connectTimeout == 20_000 && readTimeout == 600_000) client else
                 client.newBuilder().connectTimeout(connectTimeout.toLong(), TimeUnit.MILLISECONDS)
                     .readTimeout(readTimeout.toLong(), TimeUnit.MILLISECONDS).build()
-            val current = selected.newCall(request)
+            current = selected.newCall(request)
             synchronized(lock) {
                 if (disconnected) throw IOException("Model request cancelled")
                 call = current
             }
-            if (body == null) onRequestSent()
-            val received = current.execute()
+            val received = try {
+                if (body == null) sent()
+                val headers = current.execute()
+                if (!headerState.compareAndSet(0, 2)) {
+                    headers.close()
+                    throw ModelResponseHeadersTimeout()
+                }
+                headers
+            } catch (failure: IOException) {
+                if (headerState.getAndSet(2) == 1) throw ModelResponseHeadersTimeout()
+                throw failure
+            } finally {
+                headerState.set(2)
+                deadline?.cancel(false)
+            }
             val accepted = synchronized(lock) {
                 if (disconnected) false else { response = received; true }
             }
@@ -177,7 +210,7 @@ private class LegacyModelConnection(private val connection: HttpsURLConnection) 
         connection.setFixedLengthStreamingMode(size)
         connection.outputStream.useProviderResource { write(it) }
     }
-    override fun responseCode(onRequestSent: () -> Unit): Int { onRequestSent(); return connection.responseCode }
+    override fun responseCode(headerWaitMillis: Long, onRequestSent: () -> Unit): Int { onRequestSent(); return connection.responseCode }
     override val contentType: String? get() = connection.contentType
     override val inputStream: InputStream get() = connection.inputStream
     override val errorStream: InputStream? get() = connection.errorStream

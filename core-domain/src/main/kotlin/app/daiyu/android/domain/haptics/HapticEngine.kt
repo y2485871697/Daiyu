@@ -182,7 +182,7 @@ class HapticEngine(private val clock: HapticClock) {
 
     private fun cursorTick(host: Host, skipped: ((TickSkip) -> Unit)? = null): HapticDelivery? {
         val now = clock.nowMillis()
-        if (now - lastTick < 32L) { skipped?.invoke(TickSkip.THROTTLED); return null }
+        if (now - lastTick < tickInterval()) { skipped?.invoke(TickSkip.THROTTLED); return null }
         lastTick = now
         return generation(host)
     }
@@ -207,10 +207,13 @@ class HapticEngine(private val clock: HapticClock) {
         if (id.isNotBlank()) toolAppeared(owner, "$id-completed")
     }
 
+    // Leave room for Android's motor dispatch and release; faster notification ticks can cut off each other.
+    private fun tickInterval(): Long = if (foreground) 32L else 80L
+
     private fun schedule(background: Boolean) {
         if (pending.isEmpty() || nextTick != null) return
         val now = clock.nowMillis()
-        nextTick = if (background) now + 32L else maxOf(now, lastTick + 32L)
+        nextTick = maxOf(if (background) now + 32L else now, lastTick + tickInterval())
     }
 
     private fun prune() {
@@ -229,8 +232,9 @@ class HapticEngine(private val clock: HapticClock) {
         val now = clock.nowMillis()
         if (now < due) return
         nextTick = null
-        if (now - lastTick < 32L) {
-            nextTick = lastTick + 32L
+        val interval = tickInterval()
+        if (now - lastTick < interval) {
+            nextTick = lastTick + interval
             return
         }
         val item = pending.removeFirstOrNull() ?: return
@@ -239,7 +243,7 @@ class HapticEngine(private val clock: HapticClock) {
             lastTick = now
             generation(host)
         }
-        if (pending.isNotEmpty()) nextTick = now + 32L
+        if (pending.isNotEmpty()) nextTick = now + interval
     }
 
     private companion object { const val FOREGROUND_ROOM = 6 }

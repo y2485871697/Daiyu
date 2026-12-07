@@ -108,6 +108,7 @@ class AndroidHapticPort(view: View) : HapticPort {
                 val notifications = context.getSystemService(android.app.NotificationManager::class.java)
                 HapticTrace.mark(HC.BACKGROUND_RINGER_MODE, audio?.ringerMode ?: -1)
                 HapticTrace.mark(HC.BACKGROUND_FILTER, notifications?.currentInterruptionFilter ?: -1)
+                if (plan is HapticMotorEffect.OneShot) HapticTrace.mark(HC.BACKGROUND_PULSE_MS, plan.durationMillis.toInt())
             } catch (_: Exception) { /* Diagnostic reads never gate the motor. */ }
         }
         if (Build.VERSION.SDK_INT >= 33) {

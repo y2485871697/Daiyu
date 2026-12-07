@@ -35,12 +35,22 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('Modifier.clearAndSetSemantics {}', page)
         self.assertNotIn('toImageBitmap', page)
 
-    def test_only_a_visible_host_without_a_committed_chat_shows_loading(self):
+    def test_recreated_chat_draw_waits_for_the_actual_visible_page(self):
+        host = HOST.read_text()
+        create = host.split('override fun onCreate(state:', 1)[1].split('setContent {', 1)[0]
+        self.assertIn('if (state != null && retainedPage == "chat") holdRestoredChatFirstDraw(decor)', create)
+        gate = host.split('private fun holdRestoredChatFirstDraw(', 1)[1].split('override fun onCreate', 1)[0]
+        self.assertIn('!voiceForeground || !initialChatPageCommitted', gate)
+        self.assertIn('CHAT_FIRST_DRAW_DEFERRED', gate)
+        self.assertIn('removeOnPreDrawListener(listener)', gate)
+        self.assertIn('ChatScreenState("代鱼", historyReady = false)', host)
         page = (CHAT.parent / 'ChatPageHost.kt').read_text()
-        self.assertIn('val showInitialLoading = front == null && routeVisible', page)
-        self.assertIn('if (showInitialLoading) pages.last().placeRelative(0, 0)', page)
-        self.assertIn('stringResource(R.string.chat_initial_loading)', page)
-        self.assertIn('val authorized = drawn && requested && active && parentAuthorized', page)
+        self.assertIn('onVisiblePageCommitted(routeVisible && active && front === wanted && allowed && wanted.placed)', page)
+        self.assertNotIn('chat_initial_loading', page)
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/RestoredMarkdownActivityTest.kt').read_text()
+        self.assertIn('testRecreatedWindowFirstDrawContainsTheRestoredPage', device)
+        self.assertIn('a pending history read must not submit a background frame', device)
+        self.assertIn('the first native draw must record the restored chat page', device)
 
     def test_selection_publishes_target_and_fresh_bottom_request_together(self):
         host = HOST.read_text()

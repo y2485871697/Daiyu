@@ -1511,7 +1511,6 @@ class MainActivity : ComponentActivity() {
         { activeConversationId -> retainedData.paneSnapshot(activeConversationId) }
     internal data class PaneConversationSnapshot(
         val conversation: Conversation,
-        val conversations: List<Conversation>,
         val messages: List<Pair<Long, Message>>,
         val display: app.daiyu.android.storage.MessageDisplayWindow? = null,
         val presentations: app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache? = null,
@@ -1521,11 +1520,11 @@ class MainActivity : ComponentActivity() {
         val toolReceipts: app.daiyu.android.ui.RetainedToolOutcomes.Snapshot? = null,
         val receiptKey: ToolReceiptKey? = null,
     )
-    internal var paneConversationReader: (String) -> PaneConversationSnapshot = { id ->
-        val conversations = controller.database.conversations()
-        val conversation = conversations.single { it.id.value == id }
-        PaneConversationSnapshot(conversation, conversations, emptyList(),
-            controller.database.displayMessages(conversation.id, latestRunOnly = true, minimumTailRows = 12))
+    internal var paneConversationReader: (String) -> PaneConversationSnapshot? = { id ->
+        controller.database.visibleConversation(ConversationId(id))?.let { conversation ->
+            PaneConversationSnapshot(conversation, emptyList(),
+                controller.database.displayMessages(conversation.id, latestRunOnly = true, minimumTailRows = 12))
+        }
     }
     internal var paneDisplayWindowReader: (ConversationId) -> app.daiyu.android.storage.MessageDisplayWindow =
         { id -> controller.database.displayMessages(id) }
@@ -1542,7 +1541,8 @@ class MainActivity : ComponentActivity() {
     private var paneRefreshRunning = false
     private var paneRefreshClosed = false
     private var paneReadFailureReported = false
-    private var chatState by mutableStateOf(ChatScreenState("代鱼"))
+    private var chatState by mutableStateOf(ChatScreenState("代鱼", historyReady = false))
+    private var initialChatReadFailed = false
     private var interactiveModeEnabled by mutableStateOf(false)
     private var interactiveModeObservation: AutoCloseable? = null
     @Volatile private var selected: Conversation? = null
@@ -2405,6 +2405,32 @@ class MainActivity : ComponentActivity() {
     private fun requireActivityUsable() { check(activityUsable()) { "页面已关闭" } }
 
     private val lifecycleTraceId = System.nanoTime()
+    private var initialChatFirstDraw: android.view.ViewTreeObserver.OnPreDrawListener? = null
+    private var initialChatPageCommitted = false
+
+    private fun holdRestoredChatFirstDraw(decor: android.view.View) {
+        var held = false
+        initialChatFirstDraw = android.view.ViewTreeObserver.OnPreDrawListener {
+            if (retainedPage == "chat" && !sidebarVisible && (!voiceForeground || !initialChatPageCommitted)) {
+                if (!held) {
+                    held = true
+                    RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE,
+                        RuntimeDiagnostics.Code.CHAT_FIRST_DRAW_DEFERRED, count = lifecycleTraceId)
+                }
+                false
+            } else {
+                releaseRestoredChatFirstDraw(decor)
+                true
+            }
+        }.also { decor.viewTreeObserver.addOnPreDrawListener(it) }
+    }
+
+    private fun releaseRestoredChatFirstDraw(decor: android.view.View) {
+        initialChatFirstDraw?.let { listener ->
+            decor.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
+            initialChatFirstDraw = null
+        }
+    }
 
     override fun onCreate(state: Bundle?) {
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.ACTIVITY_CREATE, RuntimeDiagnostics.Code.BEGIN,
@@ -2469,6 +2495,8 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == ChatApplication.OPEN_PET_SETTINGS) retainedPage = "pet-settings"
         app.daiyu.android.diagnostics.WindowFramePerformance.install(this, controller.diagnostics)
         val decor = window.decorView
+        // Do not replace Android's existing surface with a background-only chat frame.
+        if (state != null && retainedPage == "chat") holdRestoredChatFirstDraw(decor)
         app.daiyu.android.diagnostics.ChatViewPresentationTrace(decor, this, lifecycleTraceId)
         decor.viewTreeObserver.addOnDrawListener(object : android.view.ViewTreeObserver.OnDrawListener {
             private var first = true
@@ -2660,6 +2688,7 @@ class MainActivity : ComponentActivity() {
                             app.daiyu.android.ui.screens.chat.conversation.ChatPageHost(
                                 owner = pageState.conversationKey, modifier = Modifier.fillMaxSize(), routeVisible = routeActive && retainedPage == "chat",
                                 activityVisit = lifecycleTraceId,
+                                onVisiblePageCommitted = { initialChatPageCommitted = it },
                                 content = remember(
                                     chatPageState, pageState, pageCompression, pageActions, pageGeneration,
                                     pageImageLoader, pageAssistant, pageUserMessageEntrance,
@@ -6465,6 +6494,7 @@ class MainActivity : ComponentActivity() {
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.ACTIVITY_RESUME, RuntimeDiagnostics.Code.BEGIN,
             count = lifecycleTraceId, size = if (selectionReady) 1 else 0)
         super.onResume(); chatReturnRefresh = null; suspendMessageActionEditor(); voiceForeground = true; speechHost.setForeground(true)
+        initialChatReadFailed = false
         controller.replyAdmission.surface(this, selected?.id?.takeIf { completionPageReadable() })
         if (continuingVoiceCall() && !microphoneGranted()) invalidateConfiguredVoice()
         val pendingCall = pendingFloatingCallAction
@@ -6555,6 +6585,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         controller.replyAdmission.detach(this)
         voiceForeground = false
+        initialChatPageCommitted = false
         if (voiceCallModelPicker) dismissChatModels()
         voiceThinkingVisit = null
         voiceThinkingPicker = null
@@ -6674,6 +6705,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
     override fun onDestroy() {
+        releaseRestoredChatFirstDraw(window.decorView)
         controller.replyAdmission.detach(this)
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.ACTIVITY_DESTROY, RuntimeDiagnostics.Code.BEGIN,
             count = lifecycleTraceId, size = if (isChangingConfigurations) 1 else 0)
@@ -7076,14 +7108,23 @@ class MainActivity : ComponentActivity() {
                 while (paneSelectionRequest === request) {
                     val revision = currentPaneRevision()
                     val snapshot = withContext(Dispatchers.IO) {
-                        val snapshot = read(id)
+                        val snapshot = read(id) ?: return@withContext null
                         val context = coroutineContext
                         preparePaneSnapshot(id, snapshot, prepare, revision.data) { context.ensureActive() }
                     }
                     if (paneSelectionRequest !== request || !activityUsable() ||
-                        (!initial && retainedPage != "chat") || selected?.id != owner || editorGeneration != editor) return@launch
-                    if (revision != currentPaneRevision() || snapshot.timeline != null &&
-                        snapshot.timelineRevision != controller.timelineVersion) continue
+                        (!initial && retainedPage != "chat") || selected?.id != owner || editorGeneration != editor ||
+                        !controller.ready || controller.dataBusy || controller.problem?.startsWith("会话恢复失败") == true) return@launch
+                    if (revision != currentPaneRevision()) continue
+                    if (snapshot == null) {
+                        check(initial) { "会话不存在" }
+                        select(null)
+                        published = true
+                        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE, RuntimeDiagnostics.Code.END,
+                            count = lifecycleTraceId, size = 0)
+                        break
+                    }
+                    if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) continue
                     dataRevision = revision.data
                     titleRevision = revision.title
                     select(snapshot.conversation, snapshot)
@@ -7123,7 +7164,14 @@ class MainActivity : ComponentActivity() {
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (paneSelectionRequest === request && activityUsable()) toast("操作或保存失败")
+                if (paneSelectionRequest === request && activityUsable()) {
+                    if (initial && !published && !selectionReady) {
+                        initialChatReadFailed = true
+                        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE, RuntimeDiagnostics.Code.FAILURE,
+                            count = lifecycleTraceId)
+                        publishChat()
+                    } else toast("操作或保存失败")
+                }
             } finally {
                 if (paneSelectionRequest === request) {
                     paneSelectionRequest = null
@@ -7360,12 +7408,14 @@ class MainActivity : ComponentActivity() {
     internal fun select(conversation: Conversation?) {
         cancelPaneConversationSelection()
         val revision = currentPaneRevision()
-        val prepared = conversation?.let { PaneConversationSnapshot(it, controller.database.conversations(),
-            emptyList(), controller.database.displayMessages(it.id)) }
+        val prepared = conversation?.let {
+            val current = checkNotNull(controller.database.visibleConversation(it.id)) { "会话不存在" }
+            PaneConversationSnapshot(current, emptyList(), controller.database.displayMessages(current.id))
+        }
         if (revision != currentPaneRevision() && conversation != null) { selectPaneConversation(conversation.id.value); return }
         dataRevision = revision.data
         titleRevision = revision.title
-        select(conversation, prepared)
+        select(prepared?.conversation, prepared)
     }
 
     private fun select(conversation: Conversation?, prepared: PaneConversationSnapshot?) {
@@ -7391,15 +7441,16 @@ class MainActivity : ComponentActivity() {
         cancelShizukuEditor()
         cancelBrowserEditor()
         cancelGuiEditor()
-        val list = prepared?.conversations ?: controller.database.conversations()
-        var targetDraft = if (conversation == null) controller.database.draft() else list.first { it.id == conversation.id }.draft
+        var targetDraft = if (conversation == null) controller.database.draft() else
+            (prepared?.conversation ?: checkNotNull(controller.database.visibleConversation(conversation.id))).draft
         if (selectionReady) {
             val id = selected?.id
             // A submitted image revision is already persisted and frozen. Its DB acceptance
             // may precede the UI receipt; writing it again here could resurrect sent text.
             if (!imageHost.sending && !shizukuOwned && !videoSending) {
                 if (id == null) controller.database.draft(draft)
-                else if (list.any { it.id == id && it.draft != draft }) controller.database.draft(id, draft)
+                else if ((prepared?.conversation?.takeIf { it.id == id } ?: controller.database.visibleConversation(id))
+                        ?.let { it.draft != draft } == true) controller.database.draft(id, draft)
             }
             selections[id] = selectionStart to selectionEnd
         }
@@ -7416,6 +7467,7 @@ class MainActivity : ComponentActivity() {
         videoHost.enter(conversation?.id?.value)
         draftRevision = maxOf(draftRevision + 1, imageHost.session.attachments.state.value.draft.revision)
         val restoringSupplement = !selectionReady
+        initialChatReadFailed = false
         selected = conversation; selectionReady = true; draft = targetDraft
         questionCards = emptyMap()
         dismissChatModels()
@@ -7711,13 +7763,9 @@ class MainActivity : ComponentActivity() {
                     }.getOrNull() != (pending.assistant to pending.provider))) cancelTerminalEditor()
             }
             if (!selectionReady) {
-                if (!voiceForeground || paneSelectionRequest != null) return@guard
+                if (!voiceForeground || paneSelectionRequest != null || initialChatReadFailed) return@guard
                 val id = controller.preferences.getString("selected", null)
-                val saved = controller.database.conversations().firstOrNull { it.id.value == id }
-                if (saved == null) select(null) else {
-                    selectPaneConversation(saved.id.value)
-                    publishChat()
-                }
+                if (id.isNullOrBlank()) select(null) else selectPaneConversation(id)
                 return@guard
             }
             if (modelDeletionRevision != controller.modelDeletionRevision) {
@@ -8221,7 +8269,8 @@ class MainActivity : ComponentActivity() {
             val traceProjection = app.daiyu.android.diagnostics.ChatGeometryTrace.active
             val previousProjection = if (traceProjection) chatState else null
             chatState = chatState.copy(title = selected?.title ?: "代鱼", conversationKey = selected?.id?.value,
-                historyReady = historyWindowReady,
+                historyReady = historyWindowReady || initialChatReadFailed ||
+                    !selectionReady && controller.problem?.startsWith("会话恢复失败") == true,
                 scrollRequest = scrollRequest,
                 contentRevision = chatState.contentRevision + if (rowsChanged) 1 else 0,
                 timeline = visibleTimeline,
@@ -8247,6 +8296,7 @@ class MainActivity : ComponentActivity() {
                 userMessageEntrance = userMessageEntrance,
                 statusText = controller.problem ?: when {
                     controller.dataBusy -> controller.dataStatus; !controller.ready -> "恢复会话中";
+                    initialChatReadFailed && !selectionReady -> "会话恢复失败";
                     !selectionReady -> "加载会话中";
                     messageEditBlocked -> when {
                         messageActionLoading != null -> "正在核对消息；未保存编辑已保留"

@@ -3,6 +3,7 @@ package app.daiyu.android.storage
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import app.daiyu.android.ControllerVideoManifestWitness
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
@@ -285,13 +286,21 @@ class ConversationDatabase internal constructor(context: Context, private val af
     internal fun recoverUncheckpointed(db: SQLiteDatabase) {
         db.execSQL("UPDATE messages SET status='INTERRUPTED',error='上次运行中断；未自动重发模型请求或工具' WHERE status='RUNNING' AND NOT EXISTS (SELECT 1 FROM runtime_checkpoints WHERE message_id=messages.id)")
     }
+    private fun conversationRow(c: Cursor) = Conversation(ConversationId(c.getString(0)), c.getString(1),
+        c.getString(2), c.getLong(3), c.getString(4), c.getInt(5) != 0, c.getString(6), c.getString(7), c.getLong(8))
+
+    internal fun visibleConversation(id: ConversationId): Conversation? = readableDatabase.rawQuery(
+        "SELECT id,title,draft,updated,folder,pinned,assistant_id,workspace_binding,sidebar_date FROM conversations WHERE id=? AND id NOT GLOB 'voice-call-*'",
+        arrayOf(id.value),
+    ).use { if (it.moveToFirst()) conversationRow(it) else null }
+
     fun conversations(query:String="",folder:String?=null): List<Conversation> {
         require(query.length<=1000 && (folder==null || folder.length<=200))
         val conditions=mutableListOf<String>("id NOT GLOB 'voice-call-*'");val args=mutableListOf<String>()
         if(folder!=null) {conditions.add("folder=?");args.add(folder)}
         val where=if(conditions.isEmpty()) "" else " WHERE "+conditions.joinToString(" AND ")
         val list=readableDatabase.rawQuery("SELECT id,title,draft,updated,folder,pinned,assistant_id,workspace_binding,sidebar_date FROM conversations$where ORDER BY pinned DESC,updated DESC,id ASC",args.toTypedArray()).use {c->
-            buildList {while(c.moveToNext()) add(Conversation(ConversationId(c.getString(0)),c.getString(1),c.getString(2),c.getLong(3),c.getString(4),c.getInt(5)!=0,c.getString(6),c.getString(7),c.getLong(8)))}
+            buildList {while(c.moveToNext()) add(conversationRow(c))}
         }
         if(query.isEmpty()) return list
         val matches=mutableSetOf<String>()

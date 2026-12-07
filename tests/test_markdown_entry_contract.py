@@ -23,10 +23,9 @@ class MarkdownEntryContract(unittest.TestCase):
         source = (APP / 'MainActivity.kt').read_text()
         refresh = source.split('    private fun refresh() {', 1)[1]
         initial = refresh.split('            if (!selectionReady) {', 1)[1].split('            if (modelDeletionRevision', 1)[0]
-        self.assertIn('if (!voiceForeground || paneSelectionRequest != null) return@guard', initial)
-        self.assertIn('if (saved == null) select(null) else {', initial)
-        self.assertIn('selectPaneConversation(saved.id.value)', initial)
-        self.assertIn('publishChat()', initial)
+        self.assertIn('if (!voiceForeground || paneSelectionRequest != null || initialChatReadFailed) return@guard', initial)
+        self.assertIn('if (id.isNullOrBlank()) select(null) else selectPaneConversation(id)', initial)
+        self.assertNotIn('database.conversations(', initial)
         self.assertIn('controller.ready && selectionReady && controller.problem', source)
         self.assertNotIn('database.messages(', initial)
         selection = source.split('    private fun selectPaneConversation(id: String)', 1)[1].split('    private fun retainedConversation', 1)[0]
@@ -40,10 +39,10 @@ class MarkdownEntryContract(unittest.TestCase):
         self.assertLess(selection.index('preparePaneSnapshot(id, snapshot, prepare, revision.data)'), selection.index('select(snapshot.conversation, snapshot)'))
         self.assertLess(selection.index('select(snapshot.conversation, snapshot)'), selection.index('paneDisplayWindowReader(snapshot.conversation.id)'))
         self.assertIn(
-            'if (revision != currentPaneRevision() || snapshot.timeline != null && '
-            'snapshot.timelineRevision != controller.timelineVersion) continue',
+            'if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) continue',
             ' '.join(selection.split()),
         )
+        self.assertLess(selection.index('if (revision != currentPaneRevision()) continue'), selection.index('if (snapshot == null)'))
         self.assertIn('paneSelectionRequest !== request || !activityUsable()', selection)
 
     def test_cancelled_initial_selection_resumes_and_background_notifications_do_not_restart_it(self):

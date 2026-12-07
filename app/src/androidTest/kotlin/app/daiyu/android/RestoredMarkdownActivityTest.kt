@@ -1,13 +1,18 @@
 package app.daiyu.android
 
+import android.app.Activity
+import android.app.Application
+import android.os.Bundle
+import android.os.Looper
+import android.view.ViewTreeObserver
 import androidx.compose.ui.test.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.getOrNull
 import app.daiyu.android.domain.*
 import app.daiyu.android.ui.screens.chat.conversation.defaultMarkdownParser
 import app.daiyu.android.ui.screens.chat.conversation.markdownProjectionCache
+import app.daiyu.android.ui.screens.chat.conversation.ChatPageHostProbe
 import java.util.UUID
-import android.os.Looper
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -15,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Original Activity content and asynchronous history load; no manual AST preparation. */
 class RestoredMarkdownActivityTest : WiredActivityTestCase() {
+    override val requiresWindowDraw get() = name == "testRecreatedWindowFirstDrawContainsTheRestoredPage"
     private lateinit var conversation: Conversation
     private lateinit var original: List<Pair<Long, Message>>
     private val marker = UUID.randomUUID().toString()
@@ -71,6 +77,87 @@ class RestoredMarkdownActivityTest : WiredActivityTestCase() {
         assertEquals(original, fixture.database.messages(conversation.id))
         assertEquals(0, fixture.opens.get())
     }
+    fun testRecreatedWindowFirstDrawContainsTheRestoredPage() {
+        ui.waitUntil(5_000) { ui.onAllNodesWithText(rendered, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        val old = activity
+        val app = old.application
+        val reading = CountDownLatch(1)
+        val releaseRead = CountDownLatch(1)
+        val measured = AtomicBoolean()
+        val traversals = AtomicInteger()
+        val draws = AtomicInteger()
+        val chatDrawn = AtomicBoolean()
+        val firstFrameHasChat = AtomicBoolean()
+        val firstFrameFinished = AtomicBoolean()
+        var replacement: MainActivity? = null
+        val callbacks = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, state: Bundle?) {
+                if (activity !is MainActivity || activity === old) return
+                replacement = activity
+                val read = activity.paneConversationReader
+                activity.paneConversationReader = { id ->
+                    reading.countDown()
+                    check(releaseRead.await(30, TimeUnit.SECONDS))
+                    read(id)
+                }
+                ChatPageHostProbe.observer = ChatPageHostProbe.Observer(
+                    allowReady = { false },
+                    onPlaced = { owner, size -> if (owner == conversation.id.value && size.height > 0) measured.set(true) },
+                )
+            }
+            override fun onActivityStarted(activity: Activity) {
+                if (activity !== replacement) return
+                val decor = activity.window.decorView
+                decor.viewTreeObserver.addOnPreDrawListener { traversals.incrementAndGet(); true }
+                decor.viewTreeObserver.addOnDrawListener {
+                    if (draws.incrementAndGet() == 1) decor.post {
+                        firstFrameHasChat.set(chatDrawn.get())
+                        firstFrameFinished.set(true)
+                    }
+                }
+            }
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        }
+        controlMain {
+            app.registerActivityLifecycleCallbacks(callbacks)
+            androidx.core.app.ActivityCompat.recreate(old)
+        }
+        try {
+            awaitControl("framework creates a different Activity") { replacement != null && old.isDestroyed }
+            controlMain { activity = checkNotNull(replacement) }
+            assertTrue("recreated Activity reads the selected history", reading.await(5, TimeUnit.SECONDS))
+            ui.waitUntil(5_000) { traversals.get() > 0 }
+            assertEquals("a pending history read must not submit a background frame", 0, draws.get())
+
+            releaseRead.countDown()
+            ui.waitUntil(5_000) { measured.get() }
+            val previous = traversals.get()
+            ui.waitUntil(5_000) { traversals.get() > previous }
+            assertEquals("measuring a page is not enough to submit it", 0, draws.get())
+            controlMain {
+                ChatPageHostProbe.observer = ChatPageHostProbe.Observer(onDraw = { owner, _, _ ->
+                    if (owner == conversation.id.value && draws.get() == 1) chatDrawn.set(true)
+                })
+            }
+            ui.waitUntil(5_000) { firstFrameFinished.get() }
+            assertTrue("the first native draw must record the restored chat page", firstFrameHasChat.get())
+            ui.onNodeWithText(rendered, useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(original, fixture.database.messages(conversation.id))
+            assertEquals(0, fixture.opens.get())
+        } finally {
+            releaseRead.countDown()
+            controlMain {
+                app.unregisterActivityLifecycleCallbacks(callbacks)
+                ChatPageHostProbe.observer = null
+                replacement?.let { activity = it }
+            }
+        }
+    }
+
     fun testSlowInitialHistoryReadDoesNotBlockMainOrRestartOnRefresh() {
         ui.waitUntil(5_000) { ui.onAllNodesWithText(rendered, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         val entered = CountDownLatch(1)

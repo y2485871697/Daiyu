@@ -1,6 +1,5 @@
 <resources>
     <string name="app_name">代鱼</string>
-    <string name="chat_initial_loading">正在加载聊天…</string>
     <string name="message_header">%1$s · %2$s</string>
     <string name="message_user">你</string>
     <string name="tool_details">参数：%1$s\n结果：%2$s</string>

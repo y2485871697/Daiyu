@@ -10,6 +10,8 @@ class MessageDisplayContract(unittest.TestCase):
         host = (APP / 'MainActivity.kt').read_text()
         reader = host.split('internal var paneConversationReader:', 1)[1].split('private var paneSelectionJob', 1)[0]
         self.assertIn('controller.database.displayMessages(conversation.id, latestRunOnly = true, minimumTailRows = 12)', reader)
+        self.assertIn('controller.database.visibleConversation(ConversationId(id))', reader)
+        self.assertNotIn('database.conversations(', reader)
         self.assertNotIn('database.messages(', reader)
         self.assertIn('private var displayWindow by mutableStateOf<', host)
         self.assertIn('displayWindow = prepared?.display', host)

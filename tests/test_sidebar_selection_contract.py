@@ -32,8 +32,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('catch (cancelled: kotlinx.coroutines.CancellationException)', click)
         self.assertIn('select(snapshot.conversation, snapshot)', click)
         self.assertIn(
-            'if (revision != currentPaneRevision() || snapshot.timeline != null && '
-            'snapshot.timelineRevision != controller.timelineVersion) continue',
+            'if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) continue',
             ' '.join(click.split()),
         )
         pause = host.split('override fun onPause() {', 1)[1].split('override fun onStop()', 1)[0]
@@ -43,7 +42,8 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertNotIn('retainedConversation(id)', click)
         self.assertIn('selectedConversationId = pendingPaneConversationId ?: selected?.id?.value', host)
         selected = host.split('private fun select(conversation: Conversation?, prepared:', 1)[1].split('private fun sendDraft(', 1)[0]
-        self.assertIn('prepared?.conversations ?: controller.database.conversations()', selected)
+        self.assertIn('prepared?.conversation?.takeIf { it.id == id } ?: controller.database.visibleConversation(id)', selected)
+        self.assertNotIn('database.conversations()', selected)
         self.assertIn('shown = prepared?.messages.orEmpty().toMutableList()', selected)
         self.assertIn('displayWindow = prepared?.display', selected)
         self.assertNotIn('database.messages(', selected)
@@ -88,9 +88,10 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertNotIn('adoptPreparedToolReceipts', host)
         self.assertNotIn('toolPresentations', io)
         normalized_click = ' '.join(click.split())
+        self.assertLess(normalized_click.index('if (revision != currentPaneRevision()) continue'),
+                        normalized_click.index('if (snapshot == null)'))
         self.assertLess(
-            normalized_click.index('if (revision != currentPaneRevision() || snapshot.timeline != null && '
-                                   'snapshot.timelineRevision != controller.timelineVersion) continue'),
+            normalized_click.index('if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) continue'),
             normalized_click.index('select(snapshot.conversation, snapshot)'),
         )
         selected = host.split('private fun select(conversation: Conversation?, prepared:', 1)[1].split('private fun sendDraft(', 1)[0]

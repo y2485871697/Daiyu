@@ -1,6 +1,5 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
@@ -26,7 +25,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
@@ -38,16 +36,11 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
-import app.daiyu.android.R
 import app.daiyu.android.ui.navigation.LocalPageContentActive
 import app.daiyu.android.ui.navigation.LocalPageInputOwned
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal val LocalChatPresentationActive = compositionLocalOf { true }
 
@@ -84,6 +77,7 @@ internal fun ChatPageHost(
     motionInsets: WindowInsets = WindowInsets.ime,
     routeVisible: Boolean = true,
     activityVisit: Long = 0,
+    onVisiblePageCommitted: (Boolean) -> Unit = {},
     content: PageContent,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -107,8 +101,8 @@ internal fun ChatPageHost(
         if (currentWanted === wanted && wanted.ready && wanted.pendingThumbnails.isEmpty() && wanted.placed &&
             (ChatPageHostProbe.observer?.allowReady?.invoke(owner) ?: true)) committed = wanted
     }
+    SideEffect { onVisiblePageCommitted(routeVisible && active && front === wanted && allowed && wanted.placed) }
     val visits = if (front != null && front !== wanted) listOf(front, wanted) else listOf(wanted)
-    val showInitialLoading = front == null && routeVisible
     Layout(modifier = modifier.fillMaxSize().clipToBounds(), content = {
         visits.forEach { visit -> key(visit) {
             val drawn = visit === front
@@ -175,22 +169,14 @@ internal fun ChatPageHost(
                     }) { body(authorized, report) }
             }
         } }
-        if (showInitialLoading) {
-            Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background).testTag("chat-initial-loading"),
-                contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.chat_initial_loading), style = MiuixTheme.textStyles.body2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            }
-        }
     }) { measurables, constraints ->
         require(constraints.hasBoundedWidth && constraints.hasBoundedHeight)
         val width = constraints.maxWidth
         val height = constraints.maxHeight
         val pages = measurables.map { it.measure(Constraints.fixed(width, height)) }
         layout(width, height) {
-            visits.indices.filter { visits[it] !== front }.forEach { pages[it].placeRelative(0, 0) }
-            visits.indices.filter { visits[it] === front }.forEach { pages[it].placeRelative(0, 0) }
-            if (showInitialLoading) pages.last().placeRelative(0, 0)
+            pages.indices.filter { visits[it] !== front }.forEach { pages[it].placeRelative(0, 0) }
+            pages.indices.filter { visits[it] === front }.forEach { pages[it].placeRelative(0, 0) }
         }
     }
 }

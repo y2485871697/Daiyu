@@ -123,8 +123,8 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('clearanceLayout.followViewport = viewport', observation)
         self.assertIn('internal val ChatTailClearance = 8.dp', self.chat)
         resume = follow.split('val resumeReady =', 1)[1].split('Triple(canFollowBottom()', 1)[0]
-        self.assertIn('readyTurns[tail.listKey] == tail', resume)
-        self.assertNotIn('revealedTurns', resume)
+        self.assertIn('projectionReady(tail)', resume)
+        self.assertNotIn('revealSettled(', resume)
         self.assertIn('if (followDistance <= 0f)', follow)
         self.assertIn('val alignment = resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing', follow)
         self.assertIn("last.size >= layout.viewportSize.height - currentOcclusionPx", follow)
@@ -191,14 +191,13 @@ class ChatResumeScrollContract(unittest.TestCase):
             'layout.visibleItemsInfo.any { it.key == tail.listKey } && '
         )
         normalized_chat = ' '.join(self.chat.split())
-        self.assertEqual(1, normalized_chat.count(resume_prefix + 'readyTurns[tail.listKey] != tail'))
+        self.assertEqual(1, normalized_chat.count(resume_prefix + '!projectionReady(tail)'))
         self.assertEqual(1, normalized_chat.count(resume_prefix +
-            '(readyTurns[tail.listKey] != tail || revealedTurns[tail.listKey] != tail)'))
+            '(!projectionReady(tail) || !revealSettled(tail))'))
         resume = self.chat.split('val resumeReady =', 1)[1].split('Triple(canFollowBottom()', 1)[0]
-        self.assertIn('readyTurns[tail.listKey] == tail', resume)
-        self.assertNotIn('revealedTurns', resume)
-        self.assertNotIn('if (tail.isStreaming) displayedTurns[tail.listKey]', normalized_chat)
-        self.assertNotIn('displayedTurns[tail.listKey] != tail', normalized_chat)
+        self.assertIn('projectionReady(tail)', resume)
+        self.assertNotIn('revealSettled(', resume)
+        self.assertNotIn('displayedTurns', normalized_chat)
         self.assertIn('val contentReady = projection?.sources == sources', self.chat)
         self.assertIn('SideEffect { onContentReady(contentReady) }', self.chat)
         self.assertIn('SideEffect { onContentDisplayed(hasDisplayBody || contentReady) }', self.chat)
@@ -279,9 +278,9 @@ class ChatResumeScrollContract(unittest.TestCase):
         )[1].split('DisposableEffect(userMessageEntrance, listState)', 1)[0]
         formatted = callback.split('val formatted =', 1)[1].split('val confirmedEmpty =', 1)[0]
         self.assertEqual('layout.visibleItemsInfo.none { item -> '
-                         'val turn = currentAssistants[item.key] ?: return@none false readyTurns[turn.listKey] != turn }',
+                         'val turn = currentAssistants[item.key] ?: return@none false !projectionReady(turn) }',
                          ' '.join(formatted.split()))
-        self.assertNotIn('revealedTurns', callback)
+        self.assertNotIn('revealSettled(', callback)
         for token in ('currentHistoryReady && !currentRetainingRows',
                       'layout.viewportSize.width > 0 && layout.viewportSize.height > 0',
                       '!initialPositionPending && layout.visibleItemsInfo.isNotEmpty()',
@@ -289,9 +288,18 @@ class ChatResumeScrollContract(unittest.TestCase):
                       'currentPresentationReady(ready)'):
             self.assertIn(token, callback)
         receipts = self.chat.split('// Read confirmation', 1)[1].split('SideEffect { onViewportReady(', 1)[0]
-        self.assertIn('completedVisibleTurns(visibleKeys, currentAssistants, readyTurns, revealedTurns)', receipts)
-        self.assertIn('revealedTurns[it.listKey] == it', receipts)
+        self.assertIn('completedVisibleTurns(visibleKeys, currentAssistants, ::projectionReady, ::revealSettled)', receipts)
+        self.assertIn('revealSettled(it)', receipts)
 
+
+    def test_reply_readiness_is_scoped_to_one_row_and_keeps_exact_revision(self):
+        self.assertNotIn('mutableStateMapOf<String, ChatTurnUi.Assistant>()', self.chat)
+        self.assertIn('val receipt = ReplyRowReceipt()', self.chat)
+        self.assertIn('nestedStates[turn.listKey]?.receipt?.ready == turn', self.chat)
+        self.assertIn('nestedStates[turn.listKey]?.receipt?.revealed == turn', self.chat)
+        self.assertIn('viewportState?.receipt?.ready = turn.takeIf { ready }', self.chat)
+        self.assertIn('viewportState?.receipt?.revealed = turn.takeIf { settled }', self.chat)
+        self.assertIn('onDispose { onContentReady(false); onRevealSettled(false);', self.chat)
 
     def test_read_grant_observes_raw_callback_but_executes_latest_stable_handler(self):
         raw = 'val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)'
@@ -304,7 +312,7 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('}.collect { (_, _, completed) ->', receipts)
         self.assertEqual(2, receipts.count('withFrameNanos { }'))
         self.assertIn('actions.onVisibleCompleted(completed.filter {', receipts)
-        self.assertIn('current[it.listKey] == it && readyTurns[it.listKey] == it && revealedTurns[it.listKey] == it', receipts)
+        self.assertIn('current[it.listKey] == it && projectionReady(it) && revealSettled(it)', receipts)
         self.assertNotIn('collectLatest', receipts)
         self.assertNotIn('readAction(completed', receipts)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageListMeasurePhaseTest.kt').read_text()

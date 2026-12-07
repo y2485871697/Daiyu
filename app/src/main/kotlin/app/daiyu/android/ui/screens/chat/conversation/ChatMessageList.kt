@@ -224,6 +224,7 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementM
         this.remeasurement = remeasurement
     }
     val textClearance = StreamingTextClearance()
+    val receipt = ReplyRowReceipt()
     var bounded by mutableStateOf(initiallyBounded)
     var migrating by mutableStateOf(false)
     var scrollOffset by mutableStateOf(0f)
@@ -681,9 +682,6 @@ internal fun ChatMessageList(
         }
     }
     SideEffect { workflowAdmissions.retain(assistantTurns.keys) }
-    val readyTurns = remember { mutableStateMapOf<String, ChatTurnUi.Assistant>() }
-    val displayedTurns = remember { mutableStateMapOf<String, ChatTurnUi.Assistant>() }
-    val revealedTurns = remember { mutableStateMapOf<String, ChatTurnUi.Assistant>() }
     val requestTouchEpoch = remember(scrollRequest?.serial) { touchEpoch }
     val exactNavigationOwnsScroll by rememberUpdatedState(
         (scrollRequest?.messageId != null || scrollRequest?.listKey != null) && touchEpoch == requestTouchEpoch)
@@ -692,6 +690,8 @@ internal fun ChatMessageList(
     val workflowTailOwner = remember(tailAssistant) { tailAssistant?.takeIf { it.workflowContent().work != null }?.listKey }
     val currentWorkflowTailOwner by rememberUpdatedState(workflowTailOwner)
     val nestedStates = remember { mutableMapOf<String, StreamingTailViewport>() }
+    fun projectionReady(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.ready == turn
+    fun revealSettled(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.revealed == turn
     val initialQuestionContent = initialPositionPending || resumeFollowPending || !pageActive || !scrollResumed ||
         !presentationActive || retainingRows
     assistantTurns.forEach { (key, turn) ->
@@ -952,8 +952,8 @@ internal fun ChatMessageList(
                 " a=${state.scrollOffset} q=${state.viewportOffset} H=${state.contentHeight} max=${state.maxOffset}" +
                 " item=${item?.offset}/${item?.size} origin=${state.itemOrigin} actual=$actual viewport=${viewport?.size?.height}" +
                 " list=${layout.viewportStartOffset}/${layout.viewportEndOffset} size=${layout.viewportSize.height} padding=${layout.afterContentPadding}" +
-                " occlusion=$currentOcclusionPx clearance=$currentFollowClearancePx ready=${tail == null || readyTurns[tail.listKey] == tail}" +
-                " revealed=${tail == null || revealedTurns[tail.listKey] == tail} resumePending=$resumeFollowPending" +
+                " occlusion=$currentOcclusionPx clearance=$currentFollowClearancePx ready=${tail == null || projectionReady(tail)}" +
+                " revealed=${tail == null || revealSettled(tail)} resumePending=$resumeFollowPending" +
                 " motion=${state.followDiagnostic} sync=${state.clearanceDiagnostic} correction=${state.anchorCorrection}"
         }
     }
@@ -1000,8 +1000,8 @@ internal fun ChatMessageList(
                 currentOcclusionPx - with(density) { 11.dp.roundToPx() + currentFollowClearancePx }
             val boundedTerminalReveal = nestedTail.bounded && currentTailKey == assistantOwnerKey &&
                 activeTail != null && activeTail.status != RunStatus.RUNNING && !activeTail.isStreaming &&
-                readyTurns[activeTail.listKey] == activeTail &&
-                revealedTurns[activeTail.listKey] != activeTail
+                projectionReady(activeTail) &&
+                !revealSettled(activeTail)
             val protectMeasuredTail = shortBoundedTail || boundedTerminalReveal || viewportCorrection || sameFrameReasoning ||
                 workflowTextGrowth
             if (nestedTail.followCatchup && !viewportCorrection && !boundedTerminalReveal) return
@@ -1012,7 +1012,7 @@ internal fun ChatMessageList(
             val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
             if (!protectMeasuredTail && resumeFollowPending && tail != null && !tail.isStreaming &&
                 layout.visibleItemsInfo.any { it.key == tail.listKey } &&
-                (readyTurns[tail.listKey] != tail || revealedTurns[tail.listKey] != tail)) return
+                (!projectionReady(tail) || !revealSettled(tail))) return
             clearanceLayout.correcting = true
             try {
                 if (protectMeasuredTail && last.size != nestedTail.contentHeight) {
@@ -1157,7 +1157,7 @@ internal fun ChatMessageList(
             touchEpoch == migrationTouchEpoch && pageActive && scrollResumed && !exactNavigationOwnsScroll
         // A separate compression tail must not take ownership of the visible reply's inner anchor.
         if (!ownsMigration() || !nestedTail.bounded || tail.status == RunStatus.RUNNING) return@LaunchedEffect
-        while (readyTurns[tail.listKey] != tail || revealedTurns[tail.listKey] != tail) {
+        while (!projectionReady(tail) || !revealSettled(tail)) {
             withFrameNanos { }
             if (!ownsMigration()) return@LaunchedEffect
         }
@@ -1278,7 +1278,7 @@ internal fun ChatMessageList(
                         val visibleKeys = layout.visibleItemsInfo.map { it.key }.toSet()
                         // Hidden initial rows cannot acknowledge a draw until this positioning gate opens.
                         if (currentTurns.filterIsInstance<ChatTurnUi.Assistant>().any {
-                            it.listKey in visibleKeys && it.status != RunStatus.RUNNING && readyTurns[it.listKey] != it
+                            it.listKey in visibleKeys && it.status != RunStatus.RUNNING && !projectionReady(it)
                         }) continue
                         initialPositionPending = retainInitialChatPosition(initialPositionPending, followBottom, aligned = true)
                         break
@@ -1324,7 +1324,7 @@ internal fun ChatMessageList(
             val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
             val resumeReady = !resumeFollowPending || tail == null || tail.isStreaming ||
                 layout.visibleItemsInfo.none { it.key == tail.listKey } ||
-                readyTurns[tail.listKey] == tail
+                projectionReady(tail)
             Triple(canFollowBottom(), Triple(index, last?.offset ?: Int.MIN_VALUE, last?.size ?: 0),
                 Triple(layout.viewportSize, Triple(layout.beforeContentPadding, layout.afterContentPadding,
                     currentOcclusionPx + currentFollowClearancePx),
@@ -1382,7 +1382,7 @@ internal fun ChatMessageList(
                 val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
                 if (resumeFollowPending && tail != null && !tail.isStreaming &&
                     layout.visibleItemsInfo.any { it.key == tail.listKey } &&
-                    readyTurns[tail.listKey] != tail) {
+                    !projectionReady(tail)) {
                     currentNestedTail.followDiagnostic = "wait-resume-format"
                     motion.reset()
                     return@collect
@@ -1574,7 +1574,7 @@ internal fun ChatMessageList(
             it.offset + it.size > layout.viewportStartOffset }.map { it.key }.toSet()
         val targets = keys.map { currentAssistants[it] ?: return null }
         if (targets.any { it.listKey in visible &&
-            (readyTurns[it.listKey] != it || revealedTurns[it.listKey] != it) }) return null
+            (!projectionReady(it) || !revealSettled(it)) }) return null
         return ReplyAdmissionFrame(revision, targets, targets.none { it.listKey in visible })
     }
     LaunchedEffect(listState, actions.replyAdmissionRevision, actions.replyAdmissionKeys) {
@@ -1594,7 +1594,7 @@ internal fun ChatMessageList(
                     it.offset + it.size in (layout.viewportStartOffset + 1)..visibleBottom
             }.map { it.key }.toSet()
             val completed = if (!presentationActive || !scrollResumed || initialPositionPending || !pageActive || currentRetainingRows) emptyList() else
-                completedVisibleTurns(visibleKeys, currentAssistants, readyTurns, revealedTurns)
+                completedVisibleTurns(visibleKeys, currentAssistants, ::projectionReady, ::revealSettled)
             Triple(currentReadAction, layout, completed)
         }.collect { (_, _, completed) ->
             if (presentationActive && scrollResumed && pageActive && !initialPositionPending && !currentRetainingRows && completed.isNotEmpty()) {
@@ -1609,7 +1609,7 @@ internal fun ChatMessageList(
                 }.map { it.key }.toSet()
                 val current = currentAssistants
                 actions.onVisibleCompleted(completed.filter {
-                    presentationActive && scrollResumed && pageActive && !initialPositionPending && !currentRetainingRows && it.listKey in stillVisible && current[it.listKey] == it && readyTurns[it.listKey] == it && revealedTurns[it.listKey] == it
+                    presentationActive && scrollResumed && pageActive && !initialPositionPending && !currentRetainingRows && it.listKey in stillVisible && current[it.listKey] == it && projectionReady(it) && revealSettled(it)
                 }.map { it.listKey }.toSet())
             }
         }
@@ -1619,7 +1619,7 @@ internal fun ChatMessageList(
         snapshotFlow {
             val layout = listState.layoutInfo
             val missing = layout.visibleItemsInfo.count { item ->
-                currentAssistants[item.key]?.let { readyTurns[it.listKey] != it } == true
+                currentAssistants[item.key]?.let { !projectionReady(it) } == true
             }
             // LIST bits: history/retained/initial/page/presentation/resumed/empty/serial/formatted/items.
             val flags = (if (currentHistoryReady) 1L else 0L) or (if (currentRetainingRows) 2L else 0L) or
@@ -1637,7 +1637,7 @@ internal fun ChatMessageList(
             val layout = listState.layoutInfo
             val formatted = layout.visibleItemsInfo.none { item ->
                 val turn = currentAssistants[item.key] ?: return@none false
-                readyTurns[turn.listKey] != turn
+                !projectionReady(turn)
             }
             val confirmedEmpty = currentHistoryReady && currentTurns.isEmpty() && currentTailIndex < 0
             currentHistoryReady && !currentRetainingRows &&
@@ -1747,6 +1747,7 @@ internal fun ChatMessageList(
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 11.dp, bottom = composerBottomInset + tailClearance + pendingReplyGap),
             verticalArrangement = Arrangement.spacedBy(ChatTurnSpacing)) {
             items(turns, key = { it.listKey }, contentType = { if (it is ChatTurnUi.User) "user" else "assistant" }) { turn ->
+                val viewportState = nestedStates[turn.listKey]
                 val turnContent: @Composable () -> Unit = {
                     if (onTurnComposed != null) SideEffect { onTurnComposed(turn.listKey) }
                     when (turn) {
@@ -1797,15 +1798,12 @@ internal fun ChatMessageList(
                                         else HapticTrace.mark(HC.TERMINAL_GATE)
                                     } else HapticTrace.mark(HC.ROW_HIDDEN)
                                 },
-                                onContentDisplayed = { displayed ->
-                                    if (displayed) displayedTurns[turn.listKey] = turn else displayedTurns.remove(turn.listKey)
-                                },
                                 onRevealSettled = { settled ->
-                                    if (settled) revealedTurns[turn.listKey] = turn else revealedTurns.remove(turn.listKey)
+                                    viewportState?.receipt?.revealed = turn.takeIf { settled }
                                     playback?.control?.setSettled(turn, settled)
                                 },
                                 onContentReady = { ready ->
-                                    if (ready) readyTurns[turn.listKey] = turn else readyTurns.remove(turn.listKey)
+                                    viewportState?.receipt?.ready = turn.takeIf { ready }
                                 })
                             turnExtras(turn)
                         } }
@@ -1825,10 +1823,9 @@ internal fun ChatMessageList(
                     } else Modifier).onSizeChanged { turnHeights[turn.listKey] = it.height }.then(if (turn.listKey == currentTailKey) Modifier.onGloballyPositioned { coordinates ->
                     if (coordinates.isAttached) scheduleFollowClearance()
                 } else Modifier)
-                val viewportState = nestedStates[turn.listKey]
                 if (turn is ChatTurnUi.Assistant && viewportState != null) {
                     var releasedClearanceTurn by remember(viewportState) { mutableStateOf<ChatTurnUi.Assistant?>(null) }
-                    val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn
+                    val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealSettled(turn)
                     SideEffect {
                         if (terminalRevealSettled) releasedClearanceTurn = turn
                     }

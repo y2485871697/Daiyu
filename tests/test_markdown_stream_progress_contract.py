@@ -73,7 +73,7 @@ class MarkdownStreamProgressContract(unittest.TestCase):
         self.assertIn('val resumeReady = !resumeFollowPending || tail == null || tail.isStreaming ||', chat)
         self.assertIn('if (!protectMeasuredTail && resumeFollowPending && tail != null && !tail.isStreaming &&', chat)
         self.assertIn('if (resumeFollowPending && tail != null && !tail.isStreaming &&', chat)
-        self.assertGreaterEqual(chat.count('(readyTurns[tail.listKey] != tail || revealedTurns[tail.listKey] != tail)'), 2)
+        self.assertGreaterEqual(chat.count('(!projectionReady(tail) || !revealSettled(tail))'), 2)
         self.assertIn('onContentDisplayed(hasDisplayBody || contentReady)', chat)
         self.assertIn('onContentDisplayed(false)', chat)
         typing = (BASE / 'MarkdownTyping.kt').read_text()

@@ -20,9 +20,9 @@ class StreamingOcclusionContract(unittest.TestCase):
         source = CHAT.read_text()
         scope = source.split('var releasedClearanceTurn by remember(viewportState)', 1)[1].split('val tailViewportHeight', 1)[0]
         observed, effect = scope.split('SideEffect {', 1)
-        self.assertIn('val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn', observed)
+        self.assertIn('val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealSettled(turn)', observed)
         self.assertIn('if (terminalRevealSettled) releasedClearanceTurn = turn', effect)
-        self.assertNotIn('revealedTurns[', effect)
+        self.assertNotIn('revealSettled(', effect)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageListMeasurePhaseTest.kt').read_text()
         method = device.split('fun testTerminalClearanceReactsToDelayedPaintWithoutAnotherListUpdate()', 1)[1].split('private fun mountStreamingViewport(', 1)[0]
         for token in ('LocalMarkdownParser provides parser', 'entered.countDown(); release.await()',
@@ -56,7 +56,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         for token in ("clearance = { currentOcclusionPx + currentFollowClearancePx }",
                       "preserveTextClearance = turn.listKey == currentTailKey &&",
                       "turn.status == RunStatus.RUNNING || releasedClearanceTurn != turn",
-                      "val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn",
+                      "val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealSettled(turn)",
                       "if (terminalRevealSettled) releasedClearanceTurn = turn",
                       "releasedClearanceTurn = turn",
                       "val typingPending: Boolean get() = typingOwners.isNotEmpty()",
@@ -361,7 +361,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertNotIn("listState.layoutInfo", viewport)
         self.assertIn("val tailClearance = if (bodyDocumentOwner != null) 28.dp else ChatTailClearance", source)
         migration = source.split("// Unwrap only after terminal", 1)[1].split("val requestedIndex", 1)[0]
-        for token in ("revealedTurns[tail.listKey] != tail", "while (followBottom && (disclosureViewport.active != null ||",
+        for token in ("!revealSettled(tail)", "while (followBottom && (disclosureViewport.active != null ||",
                       "stopScroll(MutatePriority.PreventUserInput)",
                       "nestedTail.scrollOffset.roundToInt() - nestedTail.viewportOffset",
                       "listState.scrollToItem(index, offset + delta)"):
@@ -504,8 +504,8 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertNotIn("nestedTail.migrating || nestedTail.followCatchup", correction)
         self.assertIn("if (nestedTail.followCatchup && !viewportCorrection && !boundedTerminalReveal) return", correction)
         self.assertIn("if (!protectMeasuredTail && resumeFollowPending", correction)
-        self.assertIn("readyTurns[activeTail.listKey] == activeTail", correction)
-        self.assertIn("revealedTurns[activeTail.listKey] != activeTail", correction)
+        self.assertIn("projectionReady(activeTail)", correction)
+        self.assertIn("!revealSettled(activeTail)", correction)
         self.assertIn("activeTail.status != RunStatus.RUNNING", correction)
         self.assertLess(correction.index("if (protectMeasuredTail && last.size"), correction.index("if (!listState.canScrollForward) {"))
         device = DEVICE.read_text()

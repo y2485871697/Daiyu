@@ -67,12 +67,12 @@ class ChatInitialPositionContract(unittest.TestCase):
         chat = CHAT.read_text()
         initial = chat.split('if (initialPositionPending || userMessageEntrance?.request?.claimed == false) {', 1)[1].split('consumedScrollSerial = request.serial', 1)[0]
         for token in ('withFrameNanos', 'layout.viewportSize.height', 'layout.visibleItemsInfo',
-                      'readyTurns[it.listKey] != it', 'it.listKey in visibleKeys && it.status != RunStatus.RUNNING',
+                      '!projectionReady(it)', 'it.listKey in visibleKeys && it.status != RunStatus.RUNNING',
                       'layout.afterContentPadding - layout.viewportEndOffset', 'listState.canScrollForward',
                       'listState.scrollBy(overflow.toFloat())', 'aligned = true'):
             self.assertIn(token, initial)
-        self.assertNotIn('revealedTurns[', initial)  # Hidden content cannot acknowledge a draw.
-        self.assertIn('readyTurns[it.listKey] == it && revealedTurns[it.listKey] == it', chat)
+        self.assertNotIn('revealSettled(', initial)  # Hidden content cannot acknowledge a draw.
+        self.assertIn('projectionReady(it) && revealSettled(it)', chat)
         self.assertNotIn('animateScroll', initial)
         self.assertLess(initial.index('listState.scrollBy(overflow.toFloat())'), initial.rindex('aligned = true'))
 

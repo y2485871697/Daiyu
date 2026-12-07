@@ -99,8 +99,8 @@ class ReasoningTypewriterContract(unittest.TestCase):
         self.assertIn('ReasoningHandoff(if (baseline) initial else emptyList())', scope)
         chat = (CHAT / 'ChatMessageList.kt').read_text()
         resume = chat.split('val resumeReady =', 1)[1].split('Triple(canFollowBottom()', 1)[0]
-        self.assertNotIn('revealedTurns', resume)
-        self.assertIn('readyTurns[tail.listKey] == tail', resume)
+        self.assertNotIn('revealSettled(', resume)
+        self.assertIn('projectionReady(tail)', resume)
         self.assertIn('resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing', chat)
 
     def test_body_adapter_and_reasoning_share_one_clock(self):

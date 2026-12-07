@@ -104,10 +104,10 @@ class StreamingFollowContract(unittest.TestCase):
         self.assertIn("followBottom = false; wasDragged = false", self.source)
         self.assertIn("consumedScrollSerial = currentScrollSerial", self.source)
         self.assertIn("listState.animateScrollToItem(index)", self.source)
-        self.assertIn("readyTurns[it.listKey] == it", self.source)
+        self.assertIn("projectionReady(it)", self.source)
         resume = self.follow.split("val resumeReady =", 1)[1].split("Triple(canFollowBottom()", 1)[0]
-        self.assertIn("readyTurns[tail.listKey] == tail", resume)
-        self.assertNotIn("revealedTurns", resume)
+        self.assertIn("projectionReady(tail)", resume)
+        self.assertNotIn("revealSettled(", resume)
 
     def test_idle_wait_rechecks_current_layout_without_ending_the_worker(self):
         self.assertIn("if (followDistance <= 0f)", self.follow)

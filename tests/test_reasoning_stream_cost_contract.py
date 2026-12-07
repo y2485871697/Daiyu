@@ -40,10 +40,10 @@ class ReasoningStreamCostContract(unittest.TestCase):
         observer = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text().split('// Read confirmation observes', 1)[1].split('    SideEffect { onViewportReady(', 1)[0]
         self.assertNotIn('LaunchedEffect(userMessageEntrance, listState)', observer)
         self.assertEqual(2, observer.count('withFrameNanos { }'))
-        self.assertIn('completedVisibleTurns(visibleKeys, currentAssistants, readyTurns, revealedTurns)', observer)
+        self.assertIn('completedVisibleTurns(visibleKeys, currentAssistants, ::projectionReady, ::revealSettled)', observer)
         self.assertNotIn('currentTurns.filterIsInstance', observer)
         self.assertIn('val current = currentAssistants', observer)
-        self.assertIn('revealedTurns[it.listKey] == it', observer)
+        self.assertIn('revealSettled(it)', observer)
 
     def test_timer_inputs_exclude_text_without_changing_domain_elapsed_arithmetic(self):
         source = (SRC / 'ui/screens/chat/conversation/ReportedReasoningCard.kt').read_text()

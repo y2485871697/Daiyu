@@ -12,11 +12,11 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         source = (MAIN / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         viewport = source.split('if (turn is ChatTurnUi.Assistant && viewportState != null)', 1)[1].split('else Column(turnModifier)', 1)[0]
         self.assertIn('remember(viewportState) { mutableStateOf<ChatTurnUi.Assistant?>(null) }', viewport)
-        self.assertIn('turn.status != RunStatus.RUNNING && revealedTurns[turn.listKey] == turn', viewport)
+        self.assertIn('turn.status != RunStatus.RUNNING && revealSettled(turn)', viewport)
         self.assertIn('releasedClearanceTurn = turn', viewport)
         self.assertIn('turn.status == RunStatus.RUNNING || releasedClearanceTurn != turn', viewport)
         preserve = viewport.split('preserveTextClearance =', 1)[1].split('documentFollow =', 1)[0]
-        self.assertNotIn('revealedTurns[', preserve)
+        self.assertNotIn('revealSettled(', preserve)
 
     def test_first_node_grows_but_an_arrived_connector_releases_the_full_row(self):
         source = (MAIN / 'ui/screens/chat/conversation/WorkflowTimelineLayout.kt').read_text()

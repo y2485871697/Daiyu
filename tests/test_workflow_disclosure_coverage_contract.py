@@ -267,8 +267,8 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
                       'if (nestedTail.followCatchup && !viewportCorrection && !boundedTerminalReveal) return',
                       'if (!protectMeasuredTail && resumeFollowPending',
                       'activeTail.status != RunStatus.RUNNING && !activeTail.isStreaming',
-                      'readyTurns[activeTail.listKey] == activeTail',
-                      'revealedTurns[activeTail.listKey] != activeTail'):
+                      'projectionReady(activeTail)',
+                      '!revealSettled(activeTail)'):
             self.assertIn(token, correction)
         follow = source.split('fun canFollowBottom(): Boolean =', 1)[1].split('SideEffect {', 1)[0]
         self.assertIn('followBottom && !currentDragging', follow)

@@ -1808,6 +1808,12 @@ internal fun ChatMessageList(
                                 },
                                 onContentReady = { ready ->
                                     viewportState?.receipt?.ready = turn.takeIf { ready }
+                                },
+                                onTerminalDrawn = { drawn ->
+                                    if (drawn && presentationActive && pageActive && scrollResumed && !initialPositionPending &&
+                                        !currentRetainingRows && currentAssistants[turn.listKey] == turn) {
+                                        playback?.control?.confirmTerminalDraw(turn)
+                                    }
                                 })
                             turnExtras(turn)
                         } }
@@ -1971,6 +1977,7 @@ internal fun AssistantTurn(
     workflowContent: AssistantWorkflowContent? = null,
     preparing: Boolean = false,
     actionSlotOwner: Boolean = showActions,
+    onTerminalDrawn: (Boolean) -> Unit = {},
 ) = key(turn.listKey) {
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
     val requestComplete = turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
@@ -2042,8 +2049,13 @@ internal fun AssistantTurn(
         revealSettled && reveal.bodyInkComplete()) {
         SideEffect { visualScope.bodyPresented(turn.listKey, bodySources) }
     }
-    SideEffect { onRevealSettled(revealSettled) }
-    DisposableEffect(turn.listKey) { onDispose { onContentReady(false); onRevealSettled(false); onContentDisplayed(false) } }
+    // Layout can settle while workflow narration still paints, even without a send-admission ticket.
+    val terminalDrawn = turn.status == RunStatus.COMPLETED && !turn.reasoningStopped && !stoppedAtVisible &&
+        revealSettled && workflowSettled.value
+    SideEffect { onRevealSettled(revealSettled); onTerminalDrawn(terminalDrawn) }
+    DisposableEffect(turn.listKey) {
+        onDispose { onContentReady(false); onRevealSettled(false); onContentDisplayed(false); onTerminalDrawn(false) }
+    }
     val actionSlotSources = remember(actionTurn) {
         val workflow = actionTurn.workflowContent()
         (workflow.leading + workflow.body + workflow.pending).filterIsInstance<MessageContentUi.Text>()

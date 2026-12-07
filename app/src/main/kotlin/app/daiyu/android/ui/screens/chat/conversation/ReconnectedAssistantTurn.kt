@@ -32,19 +32,23 @@ internal fun ReconnectedAssistantTurn(
     onContentDisplayed: (Boolean) -> Unit = {},
     onContentReady: (Boolean) -> Unit = {},
     preparing: Boolean = false,
+    onTerminalDrawn: (Boolean) -> Unit = {},
 ) {
     if (parts.parts.isEmpty()) {
         AssistantTurn(turn, actions, imageLoader, dedicatedTool, toolContent, speaking, revealResetEpoch,
-            onVisibleAdvance, onRevealSettled, onContentDisplayed, onContentReady = onContentReady, preparing = preparing)
+            onVisibleAdvance, onRevealSettled, onContentDisplayed, onContentReady = onContentReady,
+            preparing = preparing, onTerminalDrawn = onTerminalDrawn)
         return
     }
     val ready = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
     val displayed = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
     val settled = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
+    val terminalDrawn = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
     SideEffect {
         onContentReady(parts.parts.all { ready[it.turn.listKey] == it })
         onContentDisplayed(parts.parts.all { displayed[it.turn.listKey] == it })
         onRevealSettled(parts.parts.all { settled[it.turn.listKey] == it })
+        onTerminalDrawn(turn.status == RunStatus.COMPLETED && parts.parts.all { terminalDrawn[it.turn.listKey] == it })
     }
     val actionsReady = turn.status != RunStatus.RUNNING && !turn.stopRequested && (
         turn.status == RunStatus.STOPPED ||
@@ -81,7 +85,8 @@ internal fun ReconnectedAssistantTurn(
                     onContentReady = { if (it) ready[part.turn.listKey] = part else ready.remove(part.turn.listKey) },
                     showIdentity = index == identityIndex, showActions = index == parts.parts.lastIndex && actionsReady, actionTurn = turn,
                     actionSlotOwner = index == parts.parts.lastIndex,
-                    workflowContent = part.workflow, preparing = preparing)
+                    workflowContent = part.workflow, preparing = preparing,
+                    onTerminalDrawn = { if (it) terminalDrawn[part.turn.listKey] = part else terminalDrawn.remove(part.turn.listKey) })
             }
             part.after.forEach { entry -> key(entry.id) { ChatTimelineDivider(entry) } }
         } }

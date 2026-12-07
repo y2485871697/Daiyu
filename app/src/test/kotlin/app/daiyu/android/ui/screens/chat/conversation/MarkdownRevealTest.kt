@@ -964,6 +964,12 @@ class MarkdownRevealTest {
         assertTrue("Keep real presentation controls before the last foreground draw", control.pending(terminal))
 
         control.setSettled(terminal, true)
+        assertFalse(control.hasTerminalDrawReceipt(terminal))
+        assertTrue("Ordinary row settlement does not prove the terminal draw", control.pending(terminal))
+        assertTrue(control.permitsTerminalFeedback(terminal))
+        control.confirmTerminalDraw(terminal.copy(stopRequested = true))
+        assertTrue(control.pending(terminal))
+        control.confirmTerminalDraw(terminal)
         control.reportPending(staleInk, true)
         control.setSettled(terminal, false) // Lazy disposal is not a newer reply.
         assertTrue(staleInk.hasRemaining)

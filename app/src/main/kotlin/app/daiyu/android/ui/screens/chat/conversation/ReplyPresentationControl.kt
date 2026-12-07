@@ -48,15 +48,15 @@ internal class ReplyPresentationControl(
         if (!matches(turn)) return
         if (settled) {
             settledTurn = turn
-            if (turn.status == RunStatus.COMPLETED) {
-                // The visible row has settled this exact reply, including its workflow and all reconnect parts.
-                // Retained lanes from an earlier layout must not keep the composer in playback mode.
-                terminalDrawReceipt = turn
-                terminalFeedbackArmed = false
-            }
+            if (turn.status == RunStatus.COMPLETED && !terminalInkPending(turn)) terminalFeedbackArmed = false
         }
         // Removing a lazy row revokes its viewport readiness, not an already displayed terminal reply.
         else if (turn.status == RunStatus.RUNNING && settledTurn == turn) settledTurn = null
+    }
+    fun confirmTerminalDraw(turn: ChatTurnUi.Assistant) {
+        if (!matches(turn) || finished || turn.status != RunStatus.COMPLETED || turn.stopRequested) return
+        terminalDrawReceipt = turn
+        terminalFeedbackArmed = false
     }
     fun settleBackgroundBody(turn: ChatTurnUi.Assistant, lane: ReplyTypingLane) {
         if (!matches(turn) || turn.status != RunStatus.COMPLETED || lane.inks.values.any { it.hasRemaining }) return

@@ -402,6 +402,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                 if (listEntry) Box(Modifier.size(320.dp, 480.dp)) {
                     ChatMessageList(listOf(displayed), actions.copy(
                         onVisibleTextAdvance = { advances.incrementAndGet() },
+                        onTerminalTextAdvance = { advances.incrementAndGet() },
                         onVisibleCompleted = { settled.set(it.isNotEmpty()) }),
                         turnExtras = { paintSlots.Capture("body") }, timeline = reconnects, replyPlayback = playback,
                         onViewportReady = { viewportReady.set(it) })

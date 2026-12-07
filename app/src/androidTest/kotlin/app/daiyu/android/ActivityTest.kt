@@ -185,7 +185,7 @@ class ActivityTest : WiredActivityTestCase() {
                 val readableBottom = minOf(bounds.bottom, composer.boundsInRoot.top)
                 assertTrue("tap must hit the reading viewport above the composer", readableBottom > bounds.top)
                 val point = androidx.compose.ui.geometry.Offset(bounds.center.x,
-                    bounds.top + (readableBottom - bounds.top) * 0.4f) - list.positionInRoot
+                    bounds.top + (readableBottom - bounds.top) * 0.4f) - bounds.topLeft
                 val beforeTap = checkNotNull(tailFrame.get())
                 check(beforeTap.following) { "the reading-viewport tap must begin while following" }
                 messages.performTouchInput { down(point) }

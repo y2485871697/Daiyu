@@ -9,6 +9,9 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         source = (TESTS / 'ui/screens/chat/conversation/ReasoningWorkflowTest.kt').read_text()
         method = source.split('private fun verifyAnswerAdmission(', 1)[1]
         self.assertIn('onViewportReady = { viewportReady.set(it) }', method)
+        list_actions = method.split('ChatMessageList(listOf(displayed), actions.copy(', 1)[1].split('turnExtras =', 1)[0]
+        self.assertIn('onVisibleTextAdvance = { advances.incrementAndGet() }', list_actions)
+        self.assertIn('onTerminalTextAdvance = { advances.incrementAndGet() }', list_actions)
         order = ('if (listEntry) ui.waitUntil(5_000)', 'ui.mainClock.advanceTimeByFrame()',
                  'awaitNativeWindowDraw(activity.window.decorView)', 'viewportReady.get()',
                  'mainThread { ready = true; done = terminal }', 'val admissionFrames',
@@ -610,6 +613,9 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                       'tapped.innerScroll, afterTap.innerScroll, 1.0',
                       'else assertFalse("new text must not pull the unbounded list to the end", atScrollEnd())'):
             self.assertIn(token, case)
+        reading_tap = case.split('val readableBottom =', 1)[1].split('val beforeTap =', 1)[0]
+        self.assertIn(') - bounds.topLeft', reading_tap)
+        self.assertNotIn('list.positionInRoot', reading_tap)
         for token in ('composer.boundsInRoot.top', 'awaitNativeWindowDraw(listView)',
                       'messages.performTouchInput { down(point) }',
                       'finally { messages.performTouchInput { up() } }',

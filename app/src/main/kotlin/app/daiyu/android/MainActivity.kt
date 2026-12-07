@@ -8446,7 +8446,8 @@ class MainActivity : ComponentActivity() {
         if (balanceProvider == null || controller.providerBalances.cached(balanceProvider) !== balanceRuntime) {
             balanceRuntime = null
         }
-        lifecycleScope.launch {
+        // Publish the read-back in a later main-loop turn, even if the IO read completes immediately.
+        lifecycleScope.launch(Dispatchers.Main) {
             val loaded = withContext(Dispatchers.IO) {
                 runCatching {
                     val (editor, editing) = controller.conversationModelEditing(conversation)

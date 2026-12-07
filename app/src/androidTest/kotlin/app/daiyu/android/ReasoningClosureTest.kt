@@ -233,15 +233,18 @@ class ReasoningClosureTest : InstrumentationTestCase() {
         }
     }
 
-    fun testNativeThinkingRequiresSignatureAndNeverLeaksOpaqueFieldsIntoDisplay() {
+    fun testUnsignedNativeThinkingStaysVisibleButIsNotReplayedAndOpaqueFieldsStayHidden() {
         val unsigned = messages(tool = true).split("\n\n").filterNot { it.contains("signature_delta") }.joinToString("\n\n")
         val events = mutableListOf<ModelEvent>()
-        try {
-            MessagesStream.read(unsigned.reader().buffered(), { false }, events::add)
-            fail("unsigned thinking was confirmed")
-        } catch (failure: ModelRequestException) { assertEquals(ModelFailure.PROTOCOL, failure.failure) }
-        assertTrue(events.filterIsInstance<ModelEvent.ReasoningDelta>().isNotEmpty())
-        assertTrue(events.none { it is ModelEvent.ToolReady || it is ModelEvent.ProtocolOutput || it is ModelEvent.Usage })
+        val savedUnsigned = MessagesStream.read(unsigned.reader().buffered(), { false }, events::add)
+        assertEquals("reported native text", events.filterIsInstance<ModelEvent.ReasoningDelta>().single().text)
+        assertEquals("reported native text", events.filterIsInstance<ModelEvent.ReasoningFinal>().single().text)
+        assertEquals("call", events.filterIsInstance<ModelEvent.ToolReady>().single().invocation.id.value)
+        val replay = JSONObject(savedUnsigned).getJSONArray("content")
+        assertEquals(listOf("redacted_thinking", "tool_use"), (0 until replay.length()).map { replay.getJSONObject(it).getString("type") })
+        assertEquals("opaque-redaction", replay.getJSONObject(0).getString("data"))
+        assertEquals("call", replay.getJSONObject(1).getString("id"))
+        assertTrue(events.none { it is ModelEvent.TextDelta || it is ModelEvent.TextFinal })
         val redacted = frames(listOf(
             event("message_start", "message" to JSONObject().put("id", "redacted").put("role", "assistant").put("content", JSONArray())),
             event("content_block_start", "index" to 0, "content_block" to event("redacted_thinking", "data" to "opaque-only")),

@@ -33,7 +33,8 @@ class ChatGptSpeedContractTest(unittest.TestCase):
         cycle = host.split('private fun cycleChatGptSpeed(', 1)[1].split('private fun refreshConfirmedModelLabel()', 1)[0]
         self.assertIn('reloadConfirmedModelLabel(retainBalanceForProvider = expected.editor.slotId)', cycle)
         reload = host.split('private fun reloadConfirmedModelLabel(', 1)[1].split('private fun refreshAutomaticCompression()', 1)[0]
-        before_read = reload.split('lifecycleScope.launch {', 1)[0]
+        before_read, read_back = reload.split('lifecycleScope.launch(Dispatchers.Main) {', 1)
+        self.assertIn('withContext(Dispatchers.IO)', read_back)
         self.assertIn('val balanceProvider = retainBalanceForProvider ?: confirmedGptSpeed?.editor?.slotId', before_read)
         self.assertIn('if (balanceProvider == null ||', before_read)
         self.assertIn('controller.providerBalances.cached(balanceProvider) !== balanceRuntime', before_read)

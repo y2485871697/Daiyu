@@ -350,8 +350,10 @@ class RuntimeDiagnosticsTest {
     }
 
     @Test fun toolConfirmationDiagnosticsExportOnlyNumericCardinality() {
-        val root = Files.createTempDirectory("runtime-tool-cardinality").toFile()
-        RuntimeDiagnostics.install(root)
+        RuntimeDiagnostics.install(Files.createTempDirectory("runtime-tool-cardinality").toFile())
+        // install() keeps the first directory for the process, including when another test installed it.
+        val root = RuntimeDiagnostics::class.java.getDeclaredField("directory").apply { isAccessible = true }
+            .get(RuntimeDiagnostics) as java.io.File
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true
         try {
             val transport = ModelTransportDiagnostic(ModelTransportPhase.DECODING, ModelTransportCause.PROTOCOL,

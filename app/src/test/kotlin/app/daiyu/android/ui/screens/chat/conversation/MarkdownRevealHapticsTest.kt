@@ -353,6 +353,38 @@ class MarkdownRevealHapticsTest {
         assertEquals(target.total.toDouble(), history.inkFor(source.id, false).position, 0.0)
     }
 
+    @Test fun firstExactParseAfterAPlaceholderTypesAndProducesDrawFeedback() {
+        val text = "新正文逐字出现".repeat(32)
+        for (windowed in listOf(false, true)) {
+            val window = if (windowed) app.daiyu.android.MarkdownSourceWindow(text, 0, text.length) else null
+            val source = MarkdownTypingSource("body", text, window)
+            val requested = mapOf(source.id to source)
+            val publication = MarkdownPaintPublication()
+            val noParse = MarkdownReveal(null, androidx.compose.runtime.mutableStateOf(MarkdownTypingFrame(null, 0)),
+                exact = false, publication = publication, inkEnabled = true,
+                requestedSources = requested, inkBaseline = emptyMap())
+            val placeholder = noParse.inkFor(source.id, false)
+            assertEquals(0.0, placeholder.position, 0.0)
+            val target = MarkdownTypingTarget(listOf(MarkdownTypingPart(source, text.length)), 0, true, false)
+            val parsed = MarkdownReveal(target, androidx.compose.runtime.mutableStateOf(MarkdownTypingFrame(target, target.total)),
+                exact = true, publication = publication, inkEnabled = true,
+                requestedSources = requested, inkBaseline = emptyMap())
+            assertSame(placeholder, parsed.inkFor(source.id, true))
+            val ink = parsed.inkFor(source.id, false)
+            assertNotSame(placeholder, ink)
+            assertEquals(0.0, ink.position, 0.0)
+            val ticks = mutableListOf<Int>()
+            ink.onGlyphDrawn = { ticks.add(it) }
+            val boundaries = MarkdownTextBoundaries(text)
+            ink.paintPosition(0, text.length, false)
+            ink.advance(text, boundaries, target.total, .016)
+            val shown = boundaries.floor(ink.position.toInt())
+            assertTrue(shown in 1 until text.length)
+            ink.reportDraw(0, shown, boundaries)
+            assertTrue(ticks.isNotEmpty())
+        }
+    }
+
     @Test fun exactRewriteOfExistingInkIsSilentAndLaterAppendUsesTheSameCursor() {
         val first = MarkdownTypingSource("body", "旧文字")
         val replacement = first.copy(text = "整段替换后的文字")

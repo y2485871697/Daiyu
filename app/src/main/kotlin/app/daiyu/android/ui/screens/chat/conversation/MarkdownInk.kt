@@ -12,11 +12,19 @@ import androidx.compose.ui.text.TextLayoutResult
 
 /** Position is a fractional UTF-16 offset for drawing; the clock spends graphemes, not code units. */
 internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource? = null) {
-    fun forSource(next: MarkdownTypingSource, baseline: Int, stopped: Boolean): MarkdownInk {
+    fun forSource(next: MarkdownTypingSource, baseline: Int, stopped: Boolean, exactRewriteEnd: Int? = null): MarkdownInk {
         if (stopped) return this
         val previous = source
-        if (previous == null || previous != next && !markdownTypingAppends(listOf(previous), listOf(next)))
-            return MarkdownInk(baseline, next)
+        if (previous == null || previous != next && !markdownTypingAppends(listOf(previous), listOf(next))) {
+            // The renderer can allocate ink before the first parse. That placeholder is not a rewrite.
+            val rewrite = exactRewriteEnd != null && previous != null && previous.id == next.id && previous.text.isNotEmpty()
+            val start = if (rewrite) checkNotNull(exactRewriteEnd) else baseline
+            val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+            if (trace.active) trace.record("reply_ink_source",
+                "previous_chars" to previous?.text?.length, "source_chars" to next.text.length,
+                "previous_cursor_chars" to position, "start_chars" to start, "silent_rewrite" to rewrite)
+            return MarkdownInk(start, next)
+        }
         source = next
         return this
     }

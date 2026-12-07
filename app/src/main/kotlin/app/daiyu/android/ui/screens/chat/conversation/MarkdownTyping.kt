@@ -47,8 +47,8 @@ internal class MarkdownReveal(
         val previous = publication.inks[id]
         val ink = if (previous != null && part != null) {
             if (renderIsBehindInk(id, previous)) previous
-            // An exact rewrite replaces existing text silently, like the layout frontier.
-            else previous.forSource(part.source, if (requestedSources[id] == part.source) part.length else start, stopped)
+            else previous.forSource(part.source, start, stopped,
+                exactRewriteEnd = part.length.takeIf { requestedSources[id] == part.source })
         } else previous ?: MarkdownInk(if (stopped) 0 else start, part?.source)
         publication.inks[id] = ink
         return ink

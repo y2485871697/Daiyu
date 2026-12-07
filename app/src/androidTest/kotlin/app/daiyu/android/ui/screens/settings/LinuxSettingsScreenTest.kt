@@ -331,8 +331,14 @@ class LinuxSettingsScreenTest : WiredActivityTestCase() {
         dismissChoice()
         node("linux-distribution-choice").assertTextContains("Debian")
         setRunningMode(RunningMode.ROOT)
-        revealLinux("linux-execution-choice").performClick()
-        node("linux-choice:linux-execution-choice:1").performClick()
+        val execution = revealLinux("linux-execution-choice")
+        awaitNodeTouchReady(execution)
+        execution.performTouchInput { click() }
+        val rootChoice = "linux-choice:linux-execution-choice:1"
+        awaitUniqueTag(rootChoice) { "runningMode=${modes.mode.value}" }
+        val choice = node(rootChoice)
+        awaitDialogTouchReady(choice)
+        choice.performTouchInput { click() }.assertIsSelected()
         dismissChoice()
         revealLinux("linux-execution-choice").assertTextContains("Root 模式 · chroot")
         assertEquals(0, writes.get())

@@ -66,8 +66,10 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
         self.assertIn('owner.update(parent.lifecycle.currentState, active)', retained)
         self.assertIn('val rootActive = retainedRootActive && resumed', host)
         self.assertIn('PageRetainedContent(retainedRootVisible, rootActive, inputOwned = retainedRootActive)', host)
-        self.assertIn('val authorized = drawn && requested && active && parentAuthorized', page)
-        self.assertIn('val inputOwned = drawn && requested && parentInputOwned', page)
+        # The initial chat can draw before any visit owns input. Resume state still only gates actions.
+        self.assertIn('val drawn = visit === (front ?: wanted)', page)
+        self.assertIn('val authorized = visit === front && requested && active && parentAuthorized', page)
+        self.assertIn('val inputOwned = visit === front && requested && parentInputOwned', page)
         self.assertIn('LocalPageInputOwned provides inputOwned', page)
         self.assertIn('focusProperties { canFocus = inputOwned }.onPreviewKeyEvent { !authorized }', page)
         effect = composer.split('LaunchedEffect(inputOwned)', 1)[1].split('val lifecycle =', 1)[0]

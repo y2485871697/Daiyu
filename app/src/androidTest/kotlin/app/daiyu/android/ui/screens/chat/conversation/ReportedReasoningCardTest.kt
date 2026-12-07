@@ -26,6 +26,7 @@ import app.daiyu.android.ui.app.AgentAppTheme
 
 /** Production AssistantTurn rendering, offline component host only. */
 class ReportedReasoningCardTest : WiredActivityTestCase() {
+    override val requiresWindowDraw get() = name == "testRealElapsedTimerUsesOneDecimalFreezesAndSurvivesRemount"
 
     private fun prepareSummaries(vararg sources: String) {
         runBlocking {
@@ -173,40 +174,48 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
         var reported by mutableStateOf(listOf(ReportedReasoning("r", "live summary", 0L, 0L)))
         var live by mutableStateOf(true)
         var mounted by mutableStateOf(true)
-        mainThread { activity.setContent {
-            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                if (mounted) ReportedReasoningCard("timer", reported, live, nanoTime = clock)
+        try {
+            mainThread { activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    if (mounted) ReportedReasoningCard("timer", reported, live, nanoTime = clock)
+                }
+            } }
+            ui.mainClock.advanceTimeBy(32)
+            ui.onNodeWithText("正在思考…").assertExists()
+            ui.onNodeWithText("live summary").assertExists()
+            ui.onNodeWithText("0.0s").assertExists()
+            mainThread { now = 1_200_000_000L }
+            ui.mainClock.advanceTimeBy(200)
+            ui.onNodeWithText("1.2s").assertExists()
+            ui.onNodeWithContentDescription("收起模型已报告的思考 / 摘要").performClick()
+            ui.mainClock.advanceTimeBy(300)
+            ui.onNodeWithText("live summary").assertDoesNotExist()
+            mainThread { mounted = false; now = 2_000_000_000L }
+            ui.mainClock.advanceTimeBy(32)
+            mainThread { mounted = true }
+            ui.mainClock.advanceTimeBy(200)
+            ui.onNodeWithText("2.0s").assertExists()
+            mainThread {
+                reported = listOf(ReportedReasoning("r", "final summary", 2_300L))
+                live = false
+                now = 9_000_000_000L
             }
-        } }
-        ui.mainClock.advanceTimeBy(32)
-        ui.onNodeWithText("正在思考…").assertExists()
-        ui.onNodeWithText("live summary").assertExists()
-        ui.onNodeWithText("0.0s").assertExists()
-        mainThread { now = 1_200_000_000L }
-        ui.mainClock.advanceTimeBy(200)
-        ui.onNodeWithText("1.2s").assertExists()
-        ui.onNodeWithContentDescription("收起模型已报告的思考 / 摘要").performClick()
-        ui.mainClock.advanceTimeBy(300)
-        ui.onNodeWithText("live summary").assertDoesNotExist()
-        mainThread { mounted = false; now = 2_000_000_000L }
-        ui.mainClock.advanceTimeBy(32)
-        mainThread { mounted = true }
-        ui.mainClock.advanceTimeBy(200)
-        ui.onNodeWithText("2.0s").assertExists()
-        mainThread {
-            reported = listOf(ReportedReasoning("r", "final summary", 2_300L))
-            live = false
-            now = 9_000_000_000L
-        }
-        ui.mainClock.advanceTimeBy(200)
-        ui.onNodeWithText("已思考").assertExists()
-        ui.onNodeWithText("2.3s").assertExists()
-        mainThread { now = 12_000_000_000L }
-        ui.mainClock.advanceTimeBy(1_000)
-        ui.onNodeWithText("2.3s").assertExists()
-        ui.onNodeWithText("模型已报告").assertDoesNotExist()
-        ui.onNodeWithText("仅包含供应商实际公开返回的内容；不代表隐藏内部推理。流中断时可能不完整。").assertDoesNotExist()
-        ui.mainClock.autoAdvance = true
+            ui.mainClock.advanceTimeBy(32)
+            ui.onNodeWithText("2.3s").assertExists()
+            // The timer freezes with the model's terminal receipt; the label still waits for native ink.
+            val settled = ui.onAllNodesWithText("已思考")
+            ui.mainClock.advanceTimeUntil(timeoutMillis = 1_500) {
+                awaitNativeWindowDraw(activity.window.decorView)
+                settled.fetchSemanticsNodes().size == 1
+            }
+            ui.onNodeWithText("已思考").assertExists()
+            ui.onNodeWithText("正在思考…").assertDoesNotExist()
+            mainThread { now = 12_000_000_000L }
+            ui.mainClock.advanceTimeBy(1_000)
+            ui.onNodeWithText("2.3s").assertExists()
+            ui.onNodeWithText("模型已报告").assertDoesNotExist()
+            ui.onNodeWithText("仅包含供应商实际公开返回的内容；不代表隐藏内部推理。流中断时可能不完整。").assertDoesNotExist()
+        } finally { ui.mainClock.autoAdvance = true }
     }
 
     fun testUnknownHistoricalTimeIsNotInventedAndCompletionResetsManualExpansion() {

@@ -13,6 +13,7 @@ import app.daiyu.android.browser.host.BrowserTabLifecycle
 import app.daiyu.android.browser.host.BrowserToolSession
 import app.daiyu.android.browser.network.BrowserCloseResult
 import app.daiyu.android.browser.session.*
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
 import app.daiyu.android.domain.tools.*
@@ -344,6 +345,35 @@ class RunCatalogBrowserIntegrationTest {
             assertEquals(listOf(expected, expected), results)
             assertEquals(1, f.observationRegistrations.get())
             assertEquals(1, f.host.requests.get())
+        }
+    }
+
+    @Test fun cleanupTraceRecordsTheFirstFailureWithoutItsReason() {
+        RuntimeDiagnostics.install(java.nio.file.Files.createTempDirectory("run-cleanup-trace").toFile())
+        val wasEnabled = RuntimeDiagnostics.enabled
+        RuntimeDiagnostics.clear()
+        RuntimeDiagnostics.enabled = true
+        try {
+            val sensitiveReason = "private-cleanup-canary"
+            Fixture().use { f ->
+                f.tools.definitions
+                val results = mutableListOf<RunCatalogCloseResult>()
+                f.tools.closeWithResult { results.add(it) }
+                val observation = checkNotNull(f.browserDone.get())
+                observation(RunCatalogCloseResult.Unknown(sensitiveReason))
+                observation(RunCatalogCloseResult.Drained)
+                f.tools.closeWithResult { results.add(it) }
+                assertEquals(List(2) { RunCatalogCloseResult.Unknown(sensitiveReason) }, results)
+            }
+            val rows = RuntimeDiagnostics.export()
+            val cleanup = (0 until rows.length()).map { rows.getJSONObject(it) }
+                .single { it.optString("stage") == "RUN_CLEANUP" }
+            assertEquals("CLEANUP_BROWSER", cleanup.getString("code"))
+            assertEquals(4L, cleanup.getLong("revision_or_count"))
+            assertFalse(rows.toString().contains(sensitiveReason))
+        } finally {
+            RuntimeDiagnostics.clear()
+            RuntimeDiagnostics.enabled = wasEnabled
         }
     }
 

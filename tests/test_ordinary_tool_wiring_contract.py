@@ -86,7 +86,7 @@ class OrdinaryToolWiringContract(unittest.TestCase):
         self.assertIn('registry.configure(plan.transportScope, plan.configuration', job)
         self.assertNotIn('registry.configure(plan.sessionId, plan.configuration', job)
         catalog = (K / 'integration/tools/RunCatalogTools.kt').read_text()
-        self.assertIn('ordinary = createResource { ordinaryFactory?.invoke(', catalog)
+        self.assertRegex(catalog, r'ordinary = createResource\(TraceCode\.CLEANUP_ORDINARY\) \{\s*ordinaryFactory\?\.invoke\(')
 
     def test_image_edit_uses_only_current_message_verified_snapshot(self):
         generation = (K / 'integration/tools/RunOrdinaryGenerationTools.kt').read_text()

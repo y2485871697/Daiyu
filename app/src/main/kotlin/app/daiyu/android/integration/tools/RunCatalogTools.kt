@@ -1,6 +1,7 @@
 package app.daiyu.android.integration.tools
 
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as TraceCode
 import app.daiyu.android.ControllerVirtualDisplaySession
 import app.daiyu.android.vdapproval.R08CleanupApprovalRequest
 import app.daiyu.android.gui.GuiRunSession
@@ -144,6 +145,9 @@ internal class RunCatalogTools(
     private var observationsStarted = false
     private var registeringObservations = false
     private var remainingObservations = 0
+    private enum class CleanupPhase(val traceValue: Long) {
+        CREATE(1), STOP(2), REGISTER_OBSERVER(3), OBSERVED(4), BATCH(5), RELEASE(6),
+    }
     private var closeFailure: RunCatalogCloseResult.Unknown? = null
     private var closeResult: RunCatalogCloseResult? = null
     private val closeObservers = mutableListOf<(RunCatalogCloseResult) -> Unit>()
@@ -178,7 +182,7 @@ internal class RunCatalogTools(
         try {
             // No catalog lifecycle/setup lock is held across host code or external open.
             val session = retainedVirtualDisplaySession ?: virtualDisplaySessionFactory?.let { factory ->
-                createResource { factory(owner, capabilities) }.also { created ->
+                createResource(TraceCode.CLEANUP_VIRTUAL_DISPLAY) { factory(owner, capabilities) }.also { created ->
                     // Keep the returned session even if close won while its factory was running.
                     synchronized(closeLock) { retainedVirtualDisplaySession = created }
                 }
@@ -206,22 +210,24 @@ internal class RunCatalogTools(
             liveMcp?.bind(owner, capabilities, authorization)
             val boundBrowserTools = browser?.bindOwner(owner, authorization)?.tools ?: emptyList()
             createdBackground = backgroundFactory?.let { factory ->
-                createResource { factory(owner, capabilities, authorization) }
+                createResource(TraceCode.CLEANUP_BACKGROUND) { factory(owner, capabilities, authorization) }
             }
             check(!closed.get()) { "run_closed" }
             createdGeneration = generationFactory?.let { factory ->
-                createResource { GenerationCatalogLeaf(factory(owner, capabilities, authorization)) }
+                createResource(TraceCode.CLEANUP_GENERATION) { GenerationCatalogLeaf(factory(owner, capabilities, authorization)) }
             }
             check(!closed.get()) { "run_closed" }
             createdVirtualDisplay = virtualDisplayFactory?.let { factory ->
-                createResource { factory(owner, capabilities, authorization) }
+                createResource(TraceCode.CLEANUP_VIRTUAL_DISPLAY) { factory(owner, capabilities, authorization) }
             }
             // Retain the returned handle even if bind throws or close wins the race.
             createdVirtualDisplay?.bind(owner, capabilities, authorization)
             createdCommands = commandFactory?.let { factory ->
-                createResource { factory(owner, authorization) }
+                createResource(TraceCode.CLEANUP_FIXED_COMMAND) { factory(owner, authorization) }
             }
-            ordinary = createResource { ordinaryFactory?.invoke(owner, capabilities, authorization).orEmpty() }
+            ordinary = createResource(TraceCode.CLEANUP_ORDINARY) {
+                ordinaryFactory?.invoke(owner, capabilities, authorization).orEmpty()
+            }
             val publish = synchronized(closeLock) {
                 commands = createdCommands
                 // Retain late resources even after close so their physical drain is observed.
@@ -325,10 +331,10 @@ internal class RunCatalogTools(
             throw failure
         } finally { if (creating) endCreation() }
     }
-    private fun <T> createResource(factory: () -> T): T = try { factory() }
+    private fun <T> createResource(source: TraceCode, factory: () -> T): T = try { factory() }
     catch (failure: Exception) {
         // A throwing factory handed us no handle proving cleanup of any partial allocation.
-        synchronized(closeLock) { recordCloseFailure() }
+        synchronized(closeLock) { recordCloseFailure(source, CleanupPhase.CREATE) }
         throw failure
     }
     private fun beginCreation() = synchronized(closeLock) {
@@ -421,7 +427,9 @@ internal class RunCatalogTools(
         }
         fun unconfirmed() {
             fenceUncertainTools(invocations.map { it.name }.toSet())
-            if (leaf != null || session != null) synchronized(closeLock) { recordCloseFailure("virtual_display_batch_unconfirmed") }
+            if (leaf != null || session != null) synchronized(closeLock) {
+                recordCloseFailure(TraceCode.CLEANUP_VIRTUAL_DISPLAY, CleanupPhase.BATCH, "virtual_display_batch_unconfirmed")
+            }
             // Do not invent results or finish a ticket when no final central result exists.
         }
     }
@@ -494,15 +502,38 @@ internal class RunCatalogTools(
             catch (_: Exception) {
                 synchronized(closeLock) {
                     failedStops.add(resource)
-                    recordCloseFailure()
+                    recordCloseFailure(cleanupSource(resource), CleanupPhase.STOP)
                 }
             } finally { synchronized(closeLock) { pendingStops-- } }
         }
         advanceClose()
     }
-    // Called only with closeLock held; a generic code avoids leaking resource exception details.
-    private fun recordCloseFailure(reason: String = "catalog_close_unconfirmed") {
-        if (closeFailure == null) closeFailure = RunCatalogCloseResult.Unknown(reason)
+    private fun cleanupSource(resource: AutoCloseable): TraceCode = when {
+        resource === gui -> TraceCode.CLEANUP_GUI
+        resource === liveMcp -> TraceCode.CLEANUP_LIVE_MCP
+        resource === mcp -> TraceCode.CLEANUP_MCP
+        resource === children -> TraceCode.CLEANUP_CHILD_MODELS
+        resource === deviceResources -> TraceCode.CLEANUP_DEVICE
+        resource === platformAction -> TraceCode.CLEANUP_PLATFORM_ACTION
+        resource === shizuku -> TraceCode.CLEANUP_SHIZUKU
+        resource === terminalLeaf -> TraceCode.CLEANUP_TERMINAL
+        resource === terminalJobs -> TraceCode.CLEANUP_TERMINAL_JOB
+        resource === browser -> TraceCode.CLEANUP_BROWSER
+        resource === skills -> TraceCode.CLEANUP_SKILL
+        resource === referenceReader -> TraceCode.CLEANUP_REFERENCE
+        resource is RunCommandTools -> TraceCode.CLEANUP_FIXED_COMMAND
+        resource is GenerationCatalogLeaf -> TraceCode.CLEANUP_GENERATION
+        resource is RunChildTasks -> TraceCode.CLEANUP_BACKGROUND
+        resource is R08VirtualDisplayCatalogLeaf || resource is ControllerVirtualDisplaySession -> TraceCode.CLEANUP_VIRTUAL_DISPLAY
+        resource is RunOwnedToolScope -> TraceCode.CLEANUP_ORDINARY
+        else -> TraceCode.CLEANUP_OTHER
+    }
+
+    // Called under closeLock. Record only fixed categories, never the result's reason or exception.
+    private fun recordCloseFailure(source: TraceCode, phase: CleanupPhase, reason: String = "catalog_close_unconfirmed") {
+        if (closeFailure != null) return
+        closeFailure = RunCatalogCloseResult.Unknown(reason)
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.RUN_CLEANUP, source, count = phase.traceValue)
     }
     internal fun revokeChildren() { background?.revoke() }
 
@@ -696,11 +727,12 @@ internal class RunCatalogTools(
         notifyClosed()
     }
     private fun observeResourceClose(resource: AutoCloseable?, action: ((RunCatalogCloseResult) -> Unit) -> Unit) {
+        val source = if (resource == null) TraceCode.CLEANUP_OTHER else cleanupSource(resource)
         val delivered = AtomicBoolean(false)
         val done: (RunCatalogCloseResult) -> Unit = { result ->
             if (delivered.compareAndSet(false, true)) {
                 synchronized(closeLock) {
-                    if (result is RunCatalogCloseResult.Unknown) recordCloseFailure(result.reason)
+                    if (result is RunCatalogCloseResult.Unknown) recordCloseFailure(source, CleanupPhase.OBSERVED, result.reason)
                     remainingObservations--
                 }
                 notifyClosed()
@@ -713,7 +745,7 @@ internal class RunCatalogTools(
         try { action(done) }
         catch (_: Exception) {
             // Also covers a registration that calls back synchronously and then throws.
-            synchronized(closeLock) { recordCloseFailure() }
+            synchronized(closeLock) { recordCloseFailure(source, CleanupPhase.REGISTER_OBSERVER) }
             done(RunCatalogCloseResult.Unknown("catalog_close_unconfirmed"))
         }
     }
@@ -731,7 +763,7 @@ internal class RunCatalogTools(
             val failure = runCatching { workspacePin?.close() }.exceptionOrNull()
             synchronized(closeLock) {
                 workspaceReleaseFinished = true
-                if (failure != null) recordCloseFailure("workspace_close_unconfirmed")
+                if (failure != null) recordCloseFailure(TraceCode.CLEANUP_WORKSPACE, CleanupPhase.RELEASE, "workspace_close_unconfirmed")
             }
         }
         val notification = synchronized(closeLock) {

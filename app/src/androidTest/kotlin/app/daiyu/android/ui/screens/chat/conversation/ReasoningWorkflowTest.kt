@@ -384,6 +384,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         val settled = java.util.concurrent.atomic.AtomicBoolean()
         val viewportReady = java.util.concurrent.atomic.AtomicBoolean()
         val playback = ReplyPlayback(ReplyPresentationControl(mapped(message(emptyList(), emptyList())).listKey, initiallyLive = !history), runtimePaused = false)
+        val reconnectScope = WorkflowVisualScope(baseline = history)
         ui.mainClock.autoAdvance = false
         try {
             mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
@@ -403,12 +404,16 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                         onVisibleCompleted = { settled.set(it.isNotEmpty()) }),
                         turnExtras = { paintSlots.Capture("body") }, timeline = reconnects, replyPlayback = playback,
                         onViewportReady = { viewportReady.set(it) })
-                } else if (reconnect) ReconnectedAssistantTurn(displayed, reconnectParts(displayed, reconnects), ChatScreenActions(),
-                    onVisibleAdvance = { advances.incrementAndGet() }, onRevealSettled = { settled.set(it) })
-                else AssistantTurn(displayed, ChatScreenActions(),
+                } else if (reconnect) {
+                    CompositionLocalProvider(LocalWorkflowVisualScope provides reconnectScope) {
+                        ReconnectedAssistantTurn(displayed, reconnectParts(displayed, reconnects), ChatScreenActions(),
+                            onVisibleAdvance = { advances.incrementAndGet() }, onRevealSettled = { settled.set(it) })
+                    }
+                } else AssistantTurn(displayed, ChatScreenActions(),
                     onVisibleAdvance = { advances.incrementAndGet() }, onRevealSettled = { settled.set(it) })
             } } }
             ui.mainClock.advanceTimeBy(if (history) 128 else 400)
+            if (reconnect) ui.onNodeWithTag("timeline:cut").assertIsDisplayed()
             if (history) {
                 ui.onNodeWithText(answer, useUnmergedTree = true).assertIsDisplayed()
                 assertEquals(0, advances.get())

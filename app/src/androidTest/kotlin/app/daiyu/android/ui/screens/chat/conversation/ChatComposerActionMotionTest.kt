@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
@@ -368,8 +369,24 @@ class ChatComposerActionMotionTest private constructor(private val scale: Compos
         repeat(6) { frame ->
             ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
             awaitNativeWindowDraw(activity.window.decorView)
-            assertEquals("regeneration branch handoff changed chrome at frame $frame", 0,
-                differentPixels(preparing, frameWithoutClockAdvance("regeneration-action-bar")))
+            val current = frameWithoutClockAdvance("regeneration-action-bar")
+            val changed = differentPixels(preparing, current)
+            if (changed != 0) {
+                val clock = ui.mainClock.currentTime
+                val branch = ui.onNodeWithContentDescription("分支").fetchSemanticsNode().boundsInRoot
+                val bar = node("regeneration-action-bar").fetchSemanticsNode().boundsInRoot
+                val evidence = runCatching {
+                    val dir = java.io.File(requireNotNull(activity.getExternalFilesDir(null)),
+                        "visual-diagnostics/regeneration-branch-chrome").apply { check(mkdirs() || isDirectory) }
+                    listOf("preparing" to preparing, "frame-$frame-$clock" to current).forEach { (file, bitmap) ->
+                        java.io.File(dir, "$file.png").outputStream().use {
+                            check(bitmap.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                        }
+                    }
+                }.exceptionOrNull()
+                assertEquals("regeneration branch handoff changed chrome at frame $frame clock=$clock " +
+                    "branch=$branch bar=$bar evidence=$evidence", 0, changed)
+            }
             ui.onNodeWithContentDescription("重新生成").assertIsNotEnabled()
         }
         ui.onNodeWithContentDescription("分支").assertIsEnabled().performClick()

@@ -353,6 +353,40 @@ class MarkdownRevealHapticsTest {
         assertEquals(target.total.toDouble(), history.inkFor(source.id, false).position, 0.0)
     }
 
+    @Test fun exactRewriteOfExistingInkIsSilentAndLaterAppendUsesTheSameCursor() {
+        val first = MarkdownTypingSource("body", "旧文字")
+        val replacement = first.copy(text = "整段替换后的文字")
+        val next = replacement.copy(text = replacement.text + "继续追加")
+        val publication = MarkdownPaintPublication()
+        fun reveal(source: MarkdownTypingSource): MarkdownReveal {
+            val target = MarkdownTypingTarget(listOf(MarkdownTypingPart(source, source.text.length)),
+                source.text.length, streaming = true, terminal = false)
+            return MarkdownReveal(target, androidx.compose.runtime.mutableStateOf(MarkdownTypingFrame(target, target.total)),
+                exact = true, publication = publication, inkEnabled = true,
+                requestedSources = mapOf(source.id to source), inkBaseline = emptyMap())
+        }
+        val old = reveal(first).inkFor(first.id, false)
+        assertEquals(0.0, old.position, 0.0)
+        val rewritten = reveal(replacement)
+        assertSame(old, rewritten.inkFor(first.id, true))
+        val ink = rewritten.inkFor(first.id, false)
+        assertNotSame(old, ink)
+        assertEquals(replacement.text.length.toDouble(), ink.position, 0.0)
+        val ticks = mutableListOf<Int>()
+        ink.onGlyphDrawn = { ticks.add(it) }
+        ink.reportDraw(0, replacement.text.length, MarkdownTextBoundaries(replacement.text))
+        assertTrue(ticks.isEmpty())
+        assertSame(ink, reveal(next).inkFor(first.id, false))
+        assertEquals(replacement.text.length.toDouble(), ink.position, 0.0)
+        ink.paintPosition(0, next.text.length, false)
+        val boundaries = MarkdownTextBoundaries(next.text)
+        ink.advance(next.text, boundaries, next.text.length, .05)
+        val shown = boundaries.floor(ink.position.toInt())
+        assertTrue(shown in replacement.text.length + 1 until next.text.length)
+        ink.reportDraw(0, shown, boundaries)
+        assertTrue(ticks.isNotEmpty())
+    }
+
     @Test fun foregroundStaleParseDoesNotReplaceNewerBackgroundInk() {
         val prefix = MarkdownTypingSource("body", "前台旧解析")
         val full = prefix.copy(text = prefix.text + "后台已接收的新文字".repeat(8))

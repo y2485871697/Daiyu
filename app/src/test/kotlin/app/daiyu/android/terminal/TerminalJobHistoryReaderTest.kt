@@ -113,6 +113,23 @@ class TerminalJobHistoryReaderTest {
         assertFalse(reader(files).page(owner, original).getBoolean("ok"))
     }
 
+    @Test fun exactIdReadIsConversationScopedAndReturnsUnconfirmedOutputWithoutWriting() = fixture { files, directory ->
+        val good = record(directory)
+        val other = record(directory, owner = "another-conversation")
+        File(directory, "$good.log").writeText("retained")
+        File(directory, "$other.log").writeText("private")
+        val before = snapshot(files)
+        val reader = reader(files)
+        val page = checkNotNull(reader.pageById(owner, good, 2, 4))
+        assertEquals("tain", page.getString("stdout"))
+        assertEquals("unknown", page.getString("execution"))
+        assertTrue(page.getBoolean("history_read_only"))
+        assertNull(reader.pageById(owner, other))
+        assertNull(reader.pageById(owner, "a".repeat(36)))
+        assertNull(reader.pageById(owner, UUID.randomUUID().toString()))
+        assertEquals(before, snapshot(files))
+    }
+
     @Test fun changingOriginalScopeOrSessionBetweenPagesIsRejected() = fixture { files, directory ->
         val id = record(directory)
         val metadata = File(directory, "$id.json")

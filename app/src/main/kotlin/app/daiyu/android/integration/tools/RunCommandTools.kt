@@ -53,6 +53,7 @@ internal class RunCommandTools(
     private val linuxState: TerminalLinuxState? = null,
     private val shizukuUid: Int? = null,
     private val imageReceipt: ((ToolExecutionContext, ByteArray) -> String)? = null,
+    private val readPrevious: (String, Long, Int) -> JSONObject? = { _, _, _ -> null },
 ) : AutoCloseable {
     companion object {
         const val CAPABILITY = "terminal.command.consent"
@@ -105,7 +106,10 @@ internal class RunCommandTools(
                         override fun awaitTermination(timeoutMillis: Long) = registry.awaitOrdinaryTermination(timeoutMillis)
                     }
                 }
-            }, linuxState = linuxState, shizukuUid = shizukuUid, imageReceipt = imageReceipt)
+            }, linuxState = linuxState, shizukuUid = shizukuUid, imageReceipt = imageReceipt,
+                readPrevious = { id, offset, limit ->
+                    TerminalJobHistoryReader(context).pageById(owner.conversationId.value, id, offset, limit)
+                })
         }
     }
     private val lock = Any()
@@ -213,7 +217,7 @@ internal class RunCommandTools(
         }
     }, object : RegisteredTool {
         override val definition = app.daiyu.android.domain.tools.ToolDefinition("terminal_read", 1,
-            "读取本次运行原 job 的真实状态和分页输出；不执行、不重放命令。仅当原任务身份、退出码、完整输出与进程域收尾全部核验后解除该任务的等待门禁；其他不确定状态仍保留。",
+            "按 job_id 只读查询当前会话终端任务的状态和分页输出；旧轮次可读保留记录，不执行、不重放。只有本轮原任务完整退出并核验收尾，才解除该任务的等待门禁。",
             CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(listOf(
                 ArgumentField("job_id", ArgumentType.Text(maxLength = 36, minimumLength = 36)),
                 ArgumentField("offset", ArgumentType.Integer(0, 2097152), required = false),
@@ -239,8 +243,10 @@ internal class RunCommandTools(
                             app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.TOOL_EXECUTION,
                             app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.COMMAND_COMPLETION_VERIFIED)
                     }
-                    ExecutionReceipt.Confirmed((result ?: JSONObject().put("ok", false)
-                        .put("error", "job_not_owned_by_run")).toString())
+                    val readable = result ?: (if (expected == null) readPrevious(id, offset, limit) else null)
+                    if (call.cancelled()) ExecutionReceipt.NotExecuted("terminal_cancelled")
+                    else ExecutionReceipt.Confirmed((readable ?: JSONObject().put("ok", false)
+                        .put("error", "job_not_owned_by_conversation")).toString())
                 }
             })
         }

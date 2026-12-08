@@ -17,11 +17,26 @@ class RunOrdinaryJobToolsTest {
     private var launches = 0
     private var pins = 0
     private var retained = 0
-    private fun scope(configurations: Map<String, TerminalConfiguration>) = RunOrdinaryJobTools(ContextWrapper(null),
+    private fun scope(configurations: Map<String, TerminalConfiguration>, readPrevious: (String) -> JSONObject? = { null }) = RunOrdinaryJobTools(ContextWrapper(null),
         owner, auth, capabilities, configurations, launch = { launches++; error("prepare launched backend") },
-        pinWorkspace = { pins++; error("prepare pinned workspace") }, retainJob = { retained++; error("prepare retained job") })
+        pinWorkspace = { pins++; error("prepare pinned workspace") }, retainJob = { retained++; error("prepare retained job") }, readPrevious = readPrevious)
     private fun arguments(environment: String, mode: String) = JSONObject().put("command", "id -u")
         .put("environment", environment).put("mode", mode).toString()
+    @Test fun nextRunCanReadOriginalBackgroundJobWithoutLaunchingOrClaimingIt() {
+        val id = "00000000-0000-0000-0000-000000000007"
+        var requested: String? = null
+        val tools = scope(mapOf("android" to TerminalConfiguration(workingDirectory = File("/fixed")))) { job ->
+            requested = job
+            JSONObject().put("ok", true).put("execution", "unknown").put("job_id", job)
+        }
+        val registry = ToolRegistry().also { r -> tools.tools.forEach { r.register(it) } }
+        val dispatcher = ToolDispatcher(registry.snapshot(), capabilities, ToolLedger(InMemoryToolLedgerStore()))
+        val result = dispatcher.dispatchOwned(auth, listOf(ToolInvocation(ToolCallId("read-old"),
+            TerminalJobSession.READ, JSONObject().put("job_id", id).toString())), owner).single().outcome as DispatchOutcome.Confirmed
+        assertEquals(id, requested)
+        assertEquals("unknown", JSONObject(result.payload).getString("execution"))
+        assertEquals(0, launches); assertEquals(0, pins); assertEquals(0, retained)
+    }
     @Test fun shizukuAsyncAndDaemonAreExplicitlyRefusedBeforeLedgerOrSideEffects() {
         for (mode in listOf("async", "daemon")) {
             val scope = scope(mapOf("android" to TerminalConfiguration(backend = "shizuku", workingDirectory = File("/fixed"))))

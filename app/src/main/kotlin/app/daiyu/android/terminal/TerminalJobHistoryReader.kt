@@ -74,6 +74,19 @@ internal class TerminalJobHistoryReader(
         } catch (_: Exception) { Scan(emptyList(), skipped, "job_history_unavailable") }
     }
 
+    /** Exact-ID lookup for a trusted conversation, without listing other jobs or opening their logs. */
+    fun pageById(owner: String, id: String, offset: Long = 0, limit: Int = 16384): JSONObject? {
+        requireOwner(owner)
+        require(offset >= 0 && limit in 1..MAX_PAGE_BYTES)
+        return try {
+            requireUuid(id)
+            val record = openDirectory()?.use { directory ->
+                readRecord(directory, id, owner, mutableMapOf())
+            } ?: return null
+            page(owner, record, offset, limit).takeIf { it.optBoolean("ok") }
+        } catch (_: Exception) { null }
+    }
+
     /** Revalidate the exact original locator and owner on EVERY page. Bytes, not characters,
      * define offsets; stdout_base64 preserves UTF-8 split across page boundaries losslessly. */
     fun page(owner: String, original: Record, offset: Long = 0, limit: Int = 16384): JSONObject {

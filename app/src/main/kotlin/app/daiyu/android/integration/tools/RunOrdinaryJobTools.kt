@@ -10,7 +10,8 @@ internal class RunOrdinaryJobTools(private val context: Context, owner: RunExecu
     private val configurations: Map<String, TerminalConfiguration>,
     private val launch: (String) -> TerminalPtyLaunch?,
     private val pinWorkspace: () -> AutoCloseable,
-    private val retainJob: (TerminalJobSession) -> Boolean) : RunOwnedToolScope(owner, authorization) {
+    private val retainJob: (TerminalJobSession) -> Boolean,
+    private val readPrevious: (String) -> org.json.JSONObject? = { null }) : RunOwnedToolScope(owner, authorization) {
     private val jobs = linkedMapOf<String, TerminalJobSession>()
     override val tools = listOf(object : RegisteredTool {
         override val definition = ToolDefinition(TerminalJobSession.START, 1,
@@ -65,14 +66,15 @@ internal class RunOrdinaryJobTools(private val context: Context, owner: RunExecu
         }
     }, object : RegisteredTool {
         override val definition = ToolDefinition(TerminalJobSession.READ, 1,
-            "只读查询同一run已受理job的首个16KiB日志和实际状态，不重放命令。",
+            "凭 job_id 只读查询当前会话（包括上一轮）后台任务的首个16KiB日志和状态；没有可靠退出凭证时保持未知，不重放命令。",
             TerminalJobSession.CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(listOf(
                 ArgumentField("job_id", ArgumentType.Text(36, minimumLength = 36)))))
         override fun prepare(arguments: ToolArguments): PreparedTool {
             val id = arguments.text("job_id")
             require(id.matches(Regex("[a-f0-9-]{36}")))
             return diagnosticRead {
-                synchronized(jobs) { jobs[id] }?.let { ExecutionReceipt.Confirmed(it.inspectOnWorker().toString()) }
+                val result = synchronized(jobs) { jobs[id] }?.inspectOnWorker() ?: readPrevious(id)
+                result?.let { ExecutionReceipt.Confirmed(it.toString()) }
                     ?: ExecutionReceipt.NotExecuted("terminal_job_not_owned")
             }
         }

@@ -4,7 +4,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.channels.OverlappingFileLockException
-import java.nio.file.Files
 import java.security.MessageDigest
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -22,7 +21,7 @@ class OperationJournal internal constructor(
     private val bindingDigest = binding?.let { digest(canonical(it)) }
     private val file: File
     private val lockFile: File
-    private val lock: ReentrantLock
+    private val lockKey: String
     internal var beforeSave: (() -> Unit)? = null
     internal var beforeDirectorySync: (() -> Unit)? = null
     internal var lockTimeoutMillis = 3000L
@@ -33,22 +32,7 @@ class OperationJournal internal constructor(
         TerminalDurability.ensureDirectory(directory, directorySync)
         file = File(directory, "$scope.json")
         lockFile = File(directory, "$scope.lock")
-        lock = synchronized(locks) {
-            locks[file.canonicalPath] ?: run {
-                check(locks.size < 1024) { "Journal registry full; unresolved entries retained" }
-                ReentrantLock().also { locks[file.canonicalPath] = it }
-            }
-        }
-        synchronized(directoryLock) {
-            var count = 0
-            Files.newDirectoryStream(directory.toPath()).use { stream ->
-                for (entry in stream) {
-                    count++
-                    check(count <= 2048) { "Journal directory full; unresolved entries retained" }
-                }
-            }
-            check(file.exists() || count < 2046) { "Journal directory full" }
-        }
+        lockKey = lockFile.canonicalPath
     }
 
     fun once(id: String, name: String, args: JSONObject, operation: () -> JSONObject): JSONObject =
@@ -212,12 +196,18 @@ class OperationJournal internal constructor(
 
     private fun <T> withFileLock(block: () -> T): T {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lockTimeoutMillis)
-        if (!lock.tryLock(lockTimeoutMillis, TimeUnit.MILLISECONDS)) throw IOException("Journal lock deadline")
+        // A waiter is a user too: retain the same lock until both holders and waiters are gone.
+        val entry = synchronized(locks) { locks.getOrPut(lockKey) { ScopeLock() }.also { it.users++ } }
         try {
-            return RandomAccessFile(lockFile, "rw").use { raf ->
-                withChannelLock(raf, deadline, block)
-            }
-        } finally { lock.unlock() }
+            if (!entry.lock.tryLock(lockTimeoutMillis, TimeUnit.MILLISECONDS)) throw IOException("Journal lock deadline")
+            try {
+                return RandomAccessFile(lockFile, "rw").use { raf ->
+                    withChannelLock(raf, deadline, block)
+                }
+            } finally { entry.lock.unlock() }
+        } finally {
+            synchronized(locks) { if (--entry.users == 0) locks.remove(lockKey) }
+        }
     }
 
     private fun <T> withChannelLock(raf: RandomAccessFile, deadline: Long, block: () -> T): T {
@@ -240,8 +230,8 @@ class OperationJournal internal constructor(
 
     companion object {
         private const val MAX_BYTES = 4 * 1024 * 1024
-        private val locks = mutableMapOf<String, ReentrantLock>()
-        private val directoryLock = Any()
+        private class ScopeLock(val lock: ReentrantLock = ReentrantLock(), var users: Int = 0)
+        private val locks = mutableMapOf<String, ScopeLock>()
 
         fun failure(code: String) = JSONObject().put("ok", false).put("error", code).put("execution", "not_executed")
 

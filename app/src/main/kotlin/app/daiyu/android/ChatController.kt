@@ -4727,6 +4727,14 @@ class ChatController internal constructor(private val application:Application,
                                     if (closed || retainedTerminalJobs.size >= 64) false
                                     else { retainedTerminalJobs.add(session); true }
                                 }
+                            }, readPrevious = { id ->
+                                val conversation = realOwner.conversationId
+                                val original = terminalJobRuns(conversation).find { it.jobId == id }
+                                original?.inspectOnWorker()?.takeIf { it.optBoolean("ok") }
+                                    ?: runCatching {
+                                        app.daiyu.android.terminal.TerminalJobHistoryReader(application)
+                                            .pageById(conversation.value, id)
+                                    }.getOrNull()
                             }))
                         scopes.toList()
                     } catch (failure: Throwable) {

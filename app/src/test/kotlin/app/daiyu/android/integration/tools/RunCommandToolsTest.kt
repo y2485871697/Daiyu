@@ -63,6 +63,7 @@ class RunCommandToolsTest {
         val openRequests = mutableSetOf<String>()
         val executionRequests = mutableSetOf<String>()
         private val gate = CommandApprovalGate({ fail("automatic consent must not post UI") }, { ownerCurrent && it === owner })
+        var previous: (String, Long, Int) -> JSONObject? = { _, _, _ -> null }
         val leaf = RunCommandTools(androidConfiguration, owner, task, linuxLaunch,
             approve = { context, effect, disclosure ->
                 assertSame(task, context.authorization)
@@ -72,7 +73,7 @@ class RunCommandToolsTest {
                 if (automaticConsent) gate.await(CommandApprovalRequest(owner, context.invocation.id.value,
                     effect, disclosure), context.cancelled)
                 else { prompts++; approved }
-            }, linuxState = linuxState, imageReceipt = if (!fileImages) null else { context, bytes ->
+            }, linuxState = linuxState, readPrevious = { id, offset, limit -> previous(id, offset, limit) }, imageReceipt = if (!fileImages) null else { context, bytes ->
                 assertSame(owner, context.owner)
                 assertSame(task, context.authorization)
                 assertArrayEquals(byteArrayOf(1, 2, 3), bytes)
@@ -139,6 +140,27 @@ class RunCommandToolsTest {
             command: String = "echo exact", dispatchOwner: RunExecutionOwner = owner) = dispatcher.dispatchOwned(task,
             listOf(ToolInvocation(ToolCallId(id), "terminal_exec", JSONObject().put("command", command)
                 .put("environment", environment).put("timeout_ms", timeout).toString())), dispatchOwner) { cancelled }.single().outcome
+    }
+    @Test fun retainedReadFunnelsThroughCurrentOwnerWithoutOpeningBackend() {
+        val fixture = Fixture()
+        val jobId = "00000000-0000-0000-0000-000000000001"
+        var reads = 0
+        fixture.previous = { id, offset, limit ->
+            assertEquals(jobId, id)
+            assertEquals(0L, offset)
+            assertEquals(16384, limit)
+            reads++
+            JSONObject().put("ok", true).put("job_id", id).put("history_read_only", true)
+        }
+        try {
+            assertEquals(DispatchOutcome.NotExecuted("tool_run_owner_mismatch"),
+                fixture.readJob("foreign-history", dispatchOwner = isolatedCommandOwner()))
+            assertEquals(0, reads)
+            val result = fixture.readJob() as DispatchOutcome.Confirmed
+            assertTrue(JSONObject(result.payload).getBoolean("history_read_only"))
+            assertEquals(1, reads)
+            assertEquals(0, fixture.created)
+        } finally { fixture.leaf.close() }
     }
     @Test fun isolatedOwnersHaveFreshIdentityAndForeignOwnerCannotOpenTransport() {
         val fixture = Fixture()

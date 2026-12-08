@@ -19,6 +19,27 @@ class OperationJournalTest : TestCase() {
         val effective = TerminalArguments.execution(args)
         return journal.once(args.getString("request_id"), "terminal_exec", TerminalArguments.identity(effective), action)
     }
+    fun testNewScopesDoNotStopAtTheOldLifetimeQuotaOrLosePendingEvidence() = fixture { root ->
+        val old = OperationJournal(root, "old", 256, null, {})
+        assertEquals("unknown", run(old, args("pending")) {
+            JSONObject().put("ok", false).put("execution", "unknown")
+        }.optString("execution"))
+        // One JSON and one .lock per legacy scope; this is the field failure boundary.
+        repeat(1022) { index ->
+            File(root, "old-$index.json").writeText("{}")
+            File(root, "old-$index.lock").createNewFile()
+        }
+        assertEquals(2046, root.list()!!.size)
+        repeat(1030) { index ->
+            val next = OperationJournal(root, "new-$index", 256, null, {})
+            assertTrue(next.verifyBinding().getBoolean("ok"))
+        }
+        assertTrue(File(root, "old-1021.json").isFile)
+        assertTrue(run(OperationJournal(root, "old", 256, null, {}), args("pending")) {
+            error("old unknown command must not be replayed")
+        }.getBoolean("replayed_execution"))
+    }
+
     fun testDirectoryAdapterFailuresPreserveReservationAndCommitFences() = fixture { root ->
         for (failAt in listOf(1, 2)) {
             var syncs = 0

@@ -77,3 +77,8 @@ order. An explicit HTTP 429 before streaming can requeue only its rejected attem
 with a fresh usage identity, provider cooldown and reduced concurrency. Unknown results
 or stream failures are never replayed. Cancellation drains all workers before publication
 or release of the parent reservation.
+
+Release run `48100023411/1@b80482af4` passed source contracts, all 48 wire adapter
+tests and 10 saved catalog resolution tests; three fixtures retained serial/shard-local
+assumptions. The replacement fixtures cover the shared clock, drained cancellation,
+ordered merge, and concurrent independent attempts. Full Release validation remains due.

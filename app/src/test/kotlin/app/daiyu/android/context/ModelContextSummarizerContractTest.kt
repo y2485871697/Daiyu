@@ -3,6 +3,8 @@ package app.daiyu.android.context
 import app.daiyu.android.domain.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 
 class ModelContextSummarizerContractTest {
     private val binding = SummaryModelBinding("provider", "summary")
@@ -10,19 +12,20 @@ class ModelContextSummarizerContractTest {
     private fun input(text: String) = CompressionInput(listOf(Message(MessageId("m"), ConversationId("c"),
         RunId("r"), "user", listOf(MessageBlock.Text("body", text)), RunStatus.COMPLETED)), "revision")
     private class Fixture(val replies: (Int) -> String) {
-        val prompts = mutableListOf<String>()
-        var bindings = 0
+        val prompts = Collections.synchronizedList(mutableListOf<String>())
+        private val count = AtomicInteger()
+        val bindings get() = count.get()
         fun model(): BoundSummaryModel {
-            bindings++
+            count.incrementAndGet()
             return BoundSummaryModel(SummaryModelBinding("provider", "summary"), SummaryModelTransport { history, deadline ->
                 deadline.check()
                 val text = (history.single().blocks.single() as MessageBlock.Text).text
                 assertTrue(TokenTailCompression.textTokens(text) + 16 <= 2500)
-                prompts += text
+                val index = synchronized(prompts) { prompts.add(text); prompts.size }
                 object : ModelSession {
                     override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
                         assertTrue(outputs.isEmpty())
-                        sink(ModelEvent.TextFinal("answer", replies(prompts.size)))
+                        sink(ModelEvent.TextFinal("answer", replies(index)))
                     }
                     override fun cancel() {}
                 }
@@ -80,7 +83,7 @@ class ModelContextSummarizerContractTest {
             .summarize(input("start:" + "facts 😀 中 ".repeat(1800) + ":end"))
         assertEquals(checkpoint(), result)
         assertTrue(f.prompts.size > 2); assertEquals(f.prompts.size, f.bindings)
-        assertTrue(f.prompts.first().contains("start:"))
+        assertTrue(f.prompts.any { it.contains("start:") && it.contains("分片 1/") })
         assertTrue(f.prompts.any { it.contains(":end") })
         assertTrue(f.prompts.last().contains("中间摘要"))
         assertTrue(f.prompts.all { !it.contains('\uFFFD') })
@@ -98,7 +101,9 @@ class ModelContextSummarizerContractTest {
                 .summarize(input("x".repeat(30000)))
             fail("partial summary accepted")
         } catch (failure: IllegalStateException) { assertEquals("second chunk failed", failure.message) }
-        assertEquals(2, broken.prompts.size)
+        assertTrue(broken.prompts.size >= 2)
+        assertTrue(broken.prompts.none { it.contains("中间摘要顺序") })
+        assertEquals(broken.prompts.size, broken.prompts.distinct().size)
     }
     @Test fun tooManySourceChunksFailsBeforeAnyPostAndCancellationNeverOpens() {
         val f = Fixture { checkpoint() }

@@ -51,13 +51,18 @@ class MediaSendContract(unittest.TestCase):
         self.assertIn("controller.confirmImageReceipt(frozen, result)", host)
         self.assertIn("lease.acceptedThumbnails(result)", host)
         self.assertIn("lease.installAcceptedThumbnails(thumbnails)", host)
-        self.assertIn("8 * 1024 * 1024", host)
+        image_cache = host.split("private val messageThumbnails =", 1)[1].split("private val messageThumbnailLocks", 1)[0]
+        self.assertIn("ImageThumbnail>(24 * 1024 * 1024)", image_cache)
+        self.assertIn("value.bitmap.asAndroidBitmap().allocationByteCount", image_cache)
         self.assertIn("it.width <= maxEdge && it.height <= maxEdge", host)
         self.assertIn("messageThumbnails.remove(ref)", host)
         self.assertIn("draftThumbnails.evictAll(); messageThumbnails.evictAll()", host)
-        ui = (SRC / "ui/screens/chat/conversation/MessageContent.kt").read_text()
-        self.assertIn("loader.cached(image.expectedOwner, image.reference, 1024)", ui)
-        self.assertIn("loadMessageImage(image, loader, 1024)", ui)
+        conversation = SRC / "ui/screens/chat/conversation"
+        loader = (conversation / "MessageImageLoader.kt").read_text()
+        self.assertIn("const val CHAT_INLINE_IMAGE_EDGE = 1024", loader)
+        ui = (conversation / "MessageContent.kt").read_text()
+        self.assertIn("loader.cached(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)", ui)
+        self.assertIn("loadMessageImage(image, loader, CHAT_INLINE_IMAGE_EDGE)", ui)
 
     def test_retained_media_display_is_scoped_and_refresh_requires_exact_key_and_lease(self):
         source = (SRC / "MainActivity.kt").read_text()

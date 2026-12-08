@@ -362,6 +362,7 @@ class ChatController internal constructor(private val application:Application,
     internal data class TextSendState(val ticket: TextSendTicket, val owner: TextSendOwner,
         val text: String, val result: TextSendResult? = null, val waitingForPresentation: Boolean = false,
         val survivesActivityDestroy: Boolean = false)
+    internal val replyPresentationRetention = app.daiyu.android.ui.screens.chat.conversation.ChatReplyPresentationRetention()
     internal val replyAdmission = app.daiyu.android.domain.runtime.ReplyAdmissionGate()
     private var pendingTextState: TextSendState? = null
     @Synchronized internal fun textSendState(): TextSendState? = pendingTextState

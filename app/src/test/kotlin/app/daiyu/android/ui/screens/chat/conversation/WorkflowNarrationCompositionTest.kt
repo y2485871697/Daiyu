@@ -28,6 +28,36 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [30])
 class WorkflowNarrationCompositionTest {
+    @Test fun backgroundAdmissionRetainsOnlyReachedEntriesAcrossPageRecreation() {
+        val retention = ChatReplyPresentationRetention()
+        val control = ReplyPresentationControl("reply", true)
+        val steps = listOf(
+            MessageContentUi.Tool(WorkStepUi("one", "One", "", WorkStepState.OK)),
+            MessageContentUi.Text("narration", "Not yet presented"),
+            MessageContentUi.Tool(WorkStepUi("two", "Two", "", WorkStepState.PENDING)),
+        )
+        retention.retain("conversation", "reply", control)
+        val scope = control.workflowScope
+        scope.advanceBackgroundEntry("reply", steps, through = 2)
+        val rebuilt = WorkflowVisualAdmissions(setOf("reply"))
+        rebuilt.attach("reply", requireNotNull(retention.find("conversation", "reply")).workflowScope)
+        val restored = rebuilt.scope("reply", baseline = true)
+        assertSame(scope, restored)
+        val entries = restored.owner("reply", steps, running = true)
+        assertTrue(entries.contains("tool:one"))
+        assertFalse(entries.contains("tool:two"))
+        assertFalse(restored.motions("reply", steps, running = true).appear("tool:one"))
+        assertFalse(restored.motions("reply", steps, running = true).complete("tool:one"))
+        assertFalse(restored.awaitsToolPaint("one"))
+        assertTrue(restored.awaitsToolPaint("two"))
+        assertFalse(restored.backgroundClosed("reply", steps))
+        restored.closeInBackground("reply", steps)
+        assertTrue(restored.backgroundClosed("reply", steps))
+        assertFalse(restored.backgroundClosed("reply", steps.dropLast(1)))
+        assertNull(retention.find("other-conversation", "reply"))
+        assertNull(retention.find("conversation", "other-reply"))
+    }
+
     private class NoNodes : AbstractApplier<Unit>(Unit) {
         override fun insertBottomUp(index: Int, instance: Unit) = Unit
         override fun insertTopDown(index: Int, instance: Unit) = Unit

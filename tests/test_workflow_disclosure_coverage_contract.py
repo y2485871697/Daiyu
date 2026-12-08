@@ -247,7 +247,7 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         self.assertIn('if (collapseUp) Alignment.Top else alignment', motion)
         self.assertIn('!value && expanded && !manualChange && collapseUp', motion)
         self.assertIn('anchorAtTop = !upwards || collapseUp && !opening', motion)
-        self.assertIn('val visibility = remember(ownerKey) { MutableTransitionState(expanded) }', source)
+        self.assertIn('val visibility = remember(ownerKey, backgroundClosed) { MutableTransitionState(expanded) }', source)
         self.assertNotIn('remember(ownerKey, stopped) { MutableTransitionState', source)
 
     def test_following_gap_is_single_source_and_catchup_is_not_a_global_scroll_override(self):

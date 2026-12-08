@@ -80,13 +80,15 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     var automaticallyClosed by rememberSaveable(ownerKey, finishing, stopped) { mutableStateOf(false) }
     androidx.compose.runtime.SideEffect { if (finished) automaticallyClosed = true }
     val expanded = currentOverride?.takeUnless { requireClose && finished } ?: (!stopped && !finished && !automaticallyClosed)
-    val visibility = remember(ownerKey) { MutableTransitionState(expanded) }
-    val detailExtent = remember(ownerKey) { WorkflowCardExtent(expanded) }
+    // A collapsed timeline reached offscreen must not replay its exit on the returning window.
+    val backgroundClosed = visualScope?.backgroundClosed(ownerKey, motionItems.orEmpty()) == true
+    val visibility = remember(ownerKey, backgroundClosed) { MutableTransitionState(expanded) }
+    val detailExtent = remember(ownerKey, backgroundClosed) { WorkflowCardExtent(expanded) }
     visibility.targetState = detailExtent.keepsContent(expanded)
     val disclosure = rememberWorkflowDisclosureMotion(ownerKey, visibility, collapseUp = true,
         targetExpanded = expanded, animationIdle = detailExtent.idle(expanded),
         pendingCardHeight = remember(detailExtent) { detailExtent::pendingHeight })
-    LaunchedEffect(expanded, if (expanded) detailExtent.fullHeight else 0) {
+    LaunchedEffect(detailExtent, expanded, if (expanded) detailExtent.fullHeight else 0) {
         detailExtent.animate(expanded, disclosure.closingDetailHeight, disclosure.upwards)
     }
     val fullyClosed = visibility.isIdle && !visibility.currentState && !visibility.targetState

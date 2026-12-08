@@ -26,7 +26,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
     val currentLivePart by rememberUpdatedState(livePart)
     val currentRequestComplete by rememberUpdatedState(requestComplete)
     val currentPlayback by rememberUpdatedState(playback)
-    LaunchedEffect(key, playback.control, parser, epoch) {
+    LaunchedEffect(key, playback.control, visualScope, parser, epoch) {
         fun uptime() = System.nanoTime() / 1_000_000L
         var reasoningTick = false
         var scheduled: kotlinx.coroutines.Job? = null
@@ -53,7 +53,15 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 if (!playback.control.pending(turn)) { HapticTrace.mark(HC.BACKGROUND_NO_PENDING); return@collectLatest }
                 val displayKey = part?.turn?.listKey ?: key
                 val content = (part?.workflow ?: turn.workflowContent()).withResolvedTerminalCards().admitAnswerTail(requestComplete)
+                val activity = content.work?.controlActivity
+                if (activity == ToolActivityUi.PAUSED || activity == ToolActivityUi.PAUSING) return@collectLatest
                 val reasoning = content.steps.filterIsInstance<MessageContentUi.Reasoning>()
+                val stream = turn.status == RunStatus.RUNNING
+                val effectiveParser = if (stream && parser === defaultMarkdownParser) streamingMarkdownParser else parser
+                val narration = content.steps.filterIsInstance<MessageContentUi.Text>()
+                    .map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }
+                val narrationProjection = if (narration.isEmpty()) null else
+                    projectMarkdown(narration.map { it.text }, effectiveParser, windows = narration.map { it.window })
                 val released = visualScope.bodyWasReleased(displayKey) || requestComplete || content.work?.running != true &&
                     reasoning.none { it.reported.activeSinceNanos != null }
                 val sources = buildList {
@@ -69,8 +77,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     }
                 }
                 if (sources.isEmpty()) HapticTrace.mark(HC.BACKGROUND_WAIT)
-                val projected = projectMarkdown(sources.map { it.source.text },
-                    if (turn.status == RunStatus.RUNNING && parser === defaultMarkdownParser) streamingMarkdownParser else parser,
+                val projected = projectMarkdown(sources.map { it.source.text }, effectiveParser,
                     windows = sources.map { it.source.window })
                 if (!currentBackground() || currentPlayback.paused || currentRead(key) != turn) return@collectLatest
                 val bodySources = sources.filter { it.kind == DetachedLane.BODY }.map { it.source }
@@ -84,12 +91,86 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     val shown = source.source.copy(window = projected.windows.getOrNull(index))
                     backgroundInkPart(lane, shown, projected.displayTextAt(index), source.kind)
                 }
+                val leadingCount = content.leading.count { it is MessageContentUi.Text }
+                val reasoningInk = reasoning.mapIndexed { index, step -> step.reported.itemId to next[leadingCount + index] }.toMap()
+                val handoff = visualScope.handoff(displayKey, reasoning.map { it.reported })
+                val workflowAdmission = content.work?.let { visualScope.owner(displayKey, content.steps, running = true) }
+                val narrationLane = workflowAdmission?.takeIf { narrationProjection != null }?.let { admission ->
+                    playback.control.lane(admission, identity, epoch) { admission.liveBaseline(narration) }
+                }
+                val narrationParts = narrationProjection?.let { projection ->
+                    narration.mapIndexed { index, source ->
+                        val text = projection.displayTextAt(index)
+                        source.id to MarkdownTypingPart(source.copy(window = projection.windows.getOrNull(index)), text.length, text)
+                    }.toMap()
+                }.orEmpty()
+                val baselineLength = if (narrationLane == null || narrationLane.baseline.isEmpty()) 0 else {
+                    val baseline = narrationLane.baseline
+                    val projection = projectMarkdown(baseline.map { it.text }, effectiveParser, windows = baseline.map { it.window })
+                    baseline.indices.sumOf { projection.displayTextAt(it).length }
+                }
+                if (!currentBackground() || currentPlayback.paused || currentRead(key) != turn) return@collectLatest
+                val motion = narrationLane?.motion
+                val narrationTarget = motion?.let {
+                    it.receive(narration, System.nanoTime())
+                    it.update(narrationParts.values.toList(), baselineLength, stream, !stream, live = stream)
+                }
+                var workflowIndex = 0
+                var narrationPrefix = 0
+                var admittedThrough = 0
+                val leadingInk = next.take(leadingCount)
+                val answerInk = next.drop(leadingCount + reasoning.size)
                 next.forEach { it.ink.detached = true }
                 if (before == 0L) before = System.nanoTime()
                 try {
                     while (currentBackground() && !currentPlayback.paused && !playback.control.finished &&
                         !playback.control.stopped && currentRead(key) == turn) {
-                        val pending = next.firstOrNull { it.ink.position < it.text.length }
+                        val now = System.nanoTime()
+                        // Do not promote the answer while any earlier workflow step still owns playback.
+                        var pending = leadingInk.firstOrNull { it.hasRemaining() }
+                        var waitForSource = false
+                        if (pending == null && workflowAdmission != null) {
+                            visualScope.releaseLeading(displayKey)
+                            if (motion != null && narrationTarget != null && motion.target !== narrationTarget) break
+                            while (workflowIndex < content.steps.size) {
+                                when (val item = content.steps[workflowIndex]) {
+                                    is MessageContentUi.Text -> {
+                                        val end = narrationPrefix + (narrationParts[item.itemId]?.length ?: 0)
+                                        if (motion != null && narrationTarget != null && motion.visible(narrationTarget) < end) {
+                                            motion.advance(narrationTarget, now, end)
+                                            break
+                                        }
+                                        narrationPrefix = end
+                                    }
+                                    is MessageContentUi.Reasoning -> {
+                                        pending = reasoningInk[item.reported.itemId]?.takeIf { it.hasRemaining() }
+                                        if (pending != null || item.reported.activeSinceNanos != null) {
+                                            waitForSource = pending == null
+                                            break
+                                        }
+                                        handoff.complete(item.reported)
+                                    }
+                                    else -> Unit
+                                }
+                                workflowIndex++
+                            }
+                            val through = (workflowIndex + 1).coerceAtMost(content.steps.size)
+                            if (admittedThrough < through) {
+                                visualScope.advanceBackgroundEntry(displayKey, content.steps, through)
+                                admittedThrough = through
+                            }
+                            if (workflowIndex == content.steps.size && released && (content.work?.running != true || requestComplete)) {
+                                visualScope.closeInBackground(displayKey, content.steps)
+                            }
+                        }
+                        val waitForWorkflow = workflowAdmission != null && workflowIndex < content.steps.size
+                        if (pending == null && !waitForWorkflow) pending = answerInk.firstOrNull { it.hasRemaining() }
+                        if (pending == null && waitForWorkflow) {
+                            before = now
+                            if (waitForSource) break
+                            delay(16)
+                            continue
+                        }
                         if (pending == null) {
                             // Only a complete text-only projection can settle without a foreground workflow receipt.
                             if (part == null && content.work == null && content.pending.isEmpty() && bodySources.isNotEmpty() &&
@@ -98,7 +179,6 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                             before = 0L
                             break
                         }
-                        val now = System.nanoTime()
                         // A replaced network snapshot preserves sub-frame phase, not parse or scheduling debt.
                         val seconds = (now - before).coerceIn(0L, 16_000_000L) / 1e9
                         val credits = pending.ink.advanceDetachedGraphemes(pending.text, pending.boundaries, seconds)
@@ -119,6 +199,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     }
                 } finally {
                     next.forEach { it.ink.detached = false }
+                    if (narrationTarget != null) motion?.pause(narrationTarget)
                 }
             }
         } finally { ticks.close() }
@@ -129,6 +210,7 @@ private class BackgroundInkSource(val source: MarkdownTypingSource, val kind: De
 
 internal class BackgroundInkPart(val ink: MarkdownInk, val text: String, val kind: DetachedLane) {
     val boundaries = MarkdownTextBoundaries(text)
+    fun hasRemaining() = ink.position < text.length
 }
 
 internal fun backgroundInkPart(lane: ReplyTypingLane, source: MarkdownTypingSource, text: String,

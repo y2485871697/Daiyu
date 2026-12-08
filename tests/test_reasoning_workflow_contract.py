@@ -46,8 +46,8 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         self.assertIn('fun appear(key: String) = appeared.add(key)', motion)
         self.assertIn('appeared.add(item.workflowKey(index))', motion)
         appearance = motion[motion.index('internal fun rememberWorkflowToolAppearance'):motion.index('internal fun Modifier.workflowToolAppearance')]
-        self.assertIn('remember(owner, key)', appearance)
-        self.assertIn('WorkflowToolAppearance(owner.appear(key) && enabled)', appearance)
+        self.assertIn('remember(owner, key, alreadyReached)', appearance)
+        self.assertIn('WorkflowToolAppearance(owner.appear(key) && enabled && !alreadyReached)', appearance)
         self.assertIn('snapshotFlow { incoming.value?.fraction() ?: 1f }.first { it >= 1f }', appearance)
         self.assertIn('appearance.progress.animateTo(1f, spring(', appearance)
         self.assertIn('else appearance.progress.snapTo(1f)', appearance)

@@ -252,6 +252,7 @@ internal fun DaiyuChatScreen(
     onPresentationReady: (Boolean) -> Unit = {},
     hasTurnExtras: (ChatTurnUi.Assistant) -> Boolean = { true },
     suppliedUserMessageEntrance: UserMessageEntranceMotion? = null,
+    presentationRetention: ChatReplyPresentationRetention? = null,
 ) {
     val presentationActive = LocalChatPresentationActive.current &&
         app.daiyu.android.ui.navigation.LocalPageContentActive.current
@@ -288,9 +289,15 @@ internal fun DaiyuChatScreen(
     val presentationTurns = if (revision?.regeneration == true) projectedTurns else displayedTurns
     val reply = presentationReply(presentationTurns)
     val runtimePhase = state.composer.phase
-    val presentation = remember(state.conversationKey, reply?.listKey) {
-        ReplyPresentationControl(reply?.listKey,
+    val presentation = remember(state.conversationKey, reply?.listKey, presentationRetention) {
+        presentationRetention?.find(state.conversationKey, reply?.listKey) ?: ReplyPresentationControl(reply?.listKey,
             reply?.status == app.daiyu.android.domain.RunStatus.RUNNING)
+    }
+    SideEffect {
+        val conversation = state.conversationKey
+        if (presentationActive && conversation != null && reply != null &&
+            reply.status == app.daiyu.android.domain.RunStatus.RUNNING)
+            presentationRetention?.retain(conversation, reply.listKey, presentation)
     }
     val conversationKey = state.conversationKey
     val previousKey = reply?.listKey

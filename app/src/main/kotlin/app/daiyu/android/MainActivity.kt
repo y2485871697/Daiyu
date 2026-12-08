@@ -2687,6 +2687,7 @@ class MainActivity : ComponentActivity() {
                                     }, speechMessageId = speechMessageId, speechPreparingMessageId = speechPreparingMessageId,
                                         onPresentationReady = onReady,
                                         suppliedUserMessageEntrance = pageUserMessageEntrance,
+                                        presentationRetention = controller.replyPresentationRetention,
                                         callEntryMotion = floatingCallButtonMotion.takeIf {
                                             shownVoiceCall()?.let { call -> call.sessionKey == floatingCallMotionKey &&
                                                 (call.presentation == DoubaoCallPresentation.EXPANDED ||

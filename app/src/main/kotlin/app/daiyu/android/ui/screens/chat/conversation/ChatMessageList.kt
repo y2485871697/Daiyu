@@ -676,6 +676,11 @@ internal fun ChatMessageList(
         accepted && (tail.status == RunStatus.RUNNING || replyPlayback?.control?.pending(tail) == true)
     }?.listKey
     val workflowAdmissions = remember(revealResetEpoch) { WorkflowVisualAdmissions(assistantTurns.keys, sentReplyKey) }
+    replyPlayback?.let { playback ->
+        tailAssistant?.takeIf { playback.control.matches(it) && playback.control.hasObservedLive() }?.let { turn ->
+            workflowAdmissions.attach(turn.listKey, playback.control.workflowScope)
+        }
+    }
     assistantTurns.values.forEach { turn ->
         workflowAdmissions.scope(turn.listKey, initialPositionPending && turn.listKey != sentReplyKey,
             live = turn.status == RunStatus.RUNNING || replyPlayback?.control?.pending(turn) == true)
@@ -2314,7 +2319,8 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
     val entriesSettled = visualAdmission?.settled(steps) != false
     var settledPhase by remember(ownerKey) { mutableStateOf<Pair<List<MarkdownTypingSource>, Boolean>?>(null) }
     var disclosureExpanded by remember(ownerKey) { mutableStateOf((work.running || observedLive) && !stopped) }
-    val workflowTextSettled = !disclosureExpanded || ((textSources.isEmpty() || settledPhase == textPhase) && entriesSettled)
+    val workflowTextSettled = visualScope?.backgroundClosed(ownerKey, steps) == true || !disclosureExpanded ||
+        ((textSources.isEmpty() || settledPhase == textPhase) && entriesSettled)
     var fullyClosed by remember(ownerKey) { mutableStateOf(false) }
     SideEffect { onWorkflowSettled(workflowTextSettled && (!requireWorkflowClose || fullyClosed)) }
     WorkProcessCard(work, ownerKey, modifier = modifier, nodeMotions = nodeMotions, motionItems = steps,

@@ -23,6 +23,8 @@ internal class ReplyPresentationControl(
 
     private data class LaneKey(val slot: Any, val parser: MarkdownParserIdentity, val epoch: Long)
     private val lanes = mutableMapOf<LaneKey, ReplyTypingLane>()
+    // One active reply owns its visual state even if its window is rebuilt.
+    val workflowScope = WorkflowVisualScope(baseline = false)
     private val pendingLanes = mutableStateMapOf<Any, Unit>()
 
     // Only seeing this very reply run arms its terminal draw callbacks. History can
@@ -42,6 +44,7 @@ internal class ReplyPresentationControl(
 
     fun matches(turn: ChatTurnUi.Assistant) = turn.listKey == rowKey
     fun observeLive() { runtimeObserved = true; observedLive = true }
+    fun hasObservedLive() = observedLive
 
     // Lane readiness can oscillate during layout/remount. Only a terminal receipt (or stopping)
     // relinquishes the composer control for this reply. A historical lane cannot acquire it.
@@ -98,6 +101,19 @@ internal class ReplyPresentationControl(
         private set
     fun stopAtVisible() { if (observedLive) stopped = true; finish() }
     fun finish() { finished = true; pauseRequested = false }
+}
+
+internal class ChatReplyPresentationRetention {
+    private var owner: Pair<String, String>? = null
+    private var control: ReplyPresentationControl? = null
+
+    fun find(conversation: String?, row: String?): ReplyPresentationControl? =
+        control.takeIf { conversation != null && row != null && owner == (conversation to row) }
+
+    fun retain(conversation: String, row: String, presentation: ReplyPresentationControl) {
+        owner = conversation to row
+        control = presentation
+    }
 }
 
 internal class ReplyTypingLane(val baseline: List<MarkdownTypingSource>) {

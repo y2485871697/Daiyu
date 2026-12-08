@@ -31,6 +31,26 @@ class BackgroundReplyCursorContract(unittest.TestCase):
                       'hapticsHost?.backgroundAdvance(renderedConversation, reasoning)']:
             self.assertIn(token, main)
 
+    def test_background_workflow_advances_retained_order_without_faking_a_window_receipt(self):
+        body = (CHAT / 'BackgroundReplyBody.kt').read_text()
+        for token in ('playback.control.lane(admission, identity, epoch)',
+                      'var pending = leadingInk.firstOrNull', 'motion.advance(narrationTarget, now, end)',
+                      'pending != null || item.reported.activeSinceNanos != null',
+                      'visualScope.advanceBackgroundEntry(displayKey, content.steps, through)',
+                      'workflowIndex == content.steps.size && released',
+                      'if (pending == null && !waitForWorkflow) pending = answerInk.firstOrNull'):
+            self.assertIn(token, body)
+        for receipt in ('confirmTerminalDraw(', 'toolPainted(', 'onVisibleToolCard(', 'onReplyAdmissionReady('):
+            self.assertNotIn(receipt, body)
+        scope = (CHAT / 'WorkflowNarration.kt').read_text()
+        self.assertIn('motions(ownerKey, steps, running = true).suppressBackground(prefix)', scope)
+        self.assertIn('key !in paintedToolCards && key !in backgroundTools', scope)
+        screen = (CHAT / 'ChatScreen.kt').read_text()
+        self.assertIn('presentationRetention?.find(state.conversationKey, reply?.listKey)', screen)
+        main = (APP / 'MainActivity.kt').read_text()
+        self.assertIn('presentationRetention = controller.replyPresentationRetention', main)
+        self.assertIn('controller.detachTextSendUi(it.ticket)', main)
+
     def test_pacing_suppresses_network_debt_but_keeps_existing_motor_policy(self):
         engine = (ROOT / 'core-domain/src/main/kotlin/app/daiyu/android/domain/haptics/HapticEngine.kt').read_text()
         for token in ['if (host.pacedOutput == enabled) return',

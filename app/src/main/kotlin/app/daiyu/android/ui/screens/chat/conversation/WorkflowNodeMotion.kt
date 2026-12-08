@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
@@ -39,6 +40,15 @@ internal class WorkflowNodeMotions(initial: List<MessageContentUi> = emptyList()
     private val failed = mutableSetOf<String>()
     private val connected = mutableSetOf<WorkflowEdge>()
     private val baselineNodes = mutableSetOf<String>()
+    private val backgroundNodes = mutableStateMapOf<String, Unit>()
+    fun reachedInBackground(key: String) = key in backgroundNodes
+    fun suppressBackground(items: List<MessageContentUi>) {
+        suppress(items)
+        items.forEachIndexed { index, item ->
+            if (item is MessageContentUi.Tool || item is MessageContentUi.Reasoning)
+                backgroundNodes[item.workflowKey(index)] = Unit
+        }
+    }
     init { suppress(initial) }
     fun appear(key: String) = appeared.add(key)
     fun complete(key: String) = completed.add(key)
@@ -98,8 +108,9 @@ internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible:
             val upstream = rememberUpdatedState(result[from]?.incoming)
             val animate = remember(owner, edge) { owner.connect(edge) }
             val progress = remember(owner, edge) { Animatable(if (animate) 0f else 1f) }
-            LaunchedEffect(progress, enabled) {
-                if (!enabled) progress.snapTo(1f)
+            val alreadyReached = owner.reachedInBackground(edge.from) && owner.reachedInBackground(edge.to)
+            LaunchedEffect(progress, enabled, alreadyReached) {
+                if (!enabled || alreadyReached) progress.snapTo(1f)
                 else if (animate && progress.value < 1f) {
                     snapshotFlow { upstream.value?.fraction() ?: 1f }.first { it >= 1f }
                     progress.animateTo(1f, tween(300, easing = LinearEasing))
@@ -134,7 +145,8 @@ internal fun rememberWorkflowToolAppearance(key: String): WorkflowToolAppearance
     val owner = LocalWorkflowNodeMotions.current ?: return null
     val enabled = LocalWorkflowNodeMotionEnabled.current
     val incoming = rememberUpdatedState(LocalWorkflowLineMotion.current.incoming)
-    val appearance = remember(owner, key) { WorkflowToolAppearance(owner.appear(key) && enabled) }
+    val alreadyReached = owner.reachedInBackground(key)
+    val appearance = remember(owner, key, alreadyReached) { WorkflowToolAppearance(owner.appear(key) && enabled && !alreadyReached) }
     LocalWorkflowItemLayout.current?.appearance = appearance
     LaunchedEffect(appearance, enabled) {
         if (!appearance.settled) {
@@ -171,12 +183,13 @@ internal fun Modifier.workflowCompletion(key: String, complete: Boolean, failed:
     val owner = LocalWorkflowNodeMotions.current ?: return this
     val enabled = LocalWorkflowNodeMotionEnabled.current
     val incoming = rememberUpdatedState(LocalWorkflowLineMotion.current.incoming)
-    val animate = remember(owner, key, complete, failed, enabled) {
+    val alreadyReached = owner.reachedInBackground(key)
+    val animate = remember(owner, key, complete, failed, enabled, alreadyReached) {
         val fresh = if (failed) owner.fail(key) else complete && owner.complete(key)
         fresh && enabled
     }
-    val sharedAppearance = remember(owner, key, complete, failed, enabled) { appearance?.takeUnless { it.settled } }
-    val progress = remember(owner, key, complete, failed, enabled) { Animatable(if (animate) 0f else 1f) }
+    val sharedAppearance = remember(owner, key, complete, failed, enabled, appearance) { appearance?.takeUnless { it.settled } }
+    val progress = remember(owner, key, complete, failed, enabled, alreadyReached) { Animatable(if (animate) 0f else 1f) }
     LaunchedEffect(progress) {
         if (animate && sharedAppearance == null) {
             snapshotFlow { incoming.value?.fraction() ?: 1f }.first { it >= 1f }

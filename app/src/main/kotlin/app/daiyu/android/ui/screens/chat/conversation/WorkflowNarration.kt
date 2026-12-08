@@ -17,6 +17,7 @@ internal class WorkflowVisualAdmissions(initialOwners: Set<String>, sentReplyKey
     private val scopes = initialOwners.associateWith { WorkflowVisualScope(it != sentReplyKey) }.toMutableMap()
     fun scope(owner: String, baseline: Boolean, live: Boolean = true) =
         scopes.getOrPut(owner) { WorkflowVisualScope(baseline || !live) }
+    fun attach(owner: String, scope: WorkflowVisualScope) { scopes[owner] = scope }
     fun retain(owners: Set<String>) { scopes.keys.retainAll(owners) }
 }
 
@@ -30,8 +31,21 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
         paintedToolCards.addAll(keys())
         toolPaintBaselineSeeded = true
     }
-    fun awaitsToolPaint(key: String) = toolPaintBaselineSeeded && key !in paintedToolCards
+    fun awaitsToolPaint(key: String) = toolPaintBaselineSeeded && key !in paintedToolCards && key !in backgroundTools
     fun toolPainted(key: String) { paintedToolCards.add(key) }
+    private val backgroundTools = mutableSetOf<String>()
+    private val backgroundClosures = mutableStateMapOf<String, List<MessageContentUi>>()
+    fun backgroundClosed(owner: String, steps: List<MessageContentUi>) = backgroundClosures[owner] == steps
+    fun closeInBackground(owner: String, steps: List<MessageContentUi>) { backgroundClosures[owner] = steps }
+
+    // This is a presentation baseline, never a visible tool-card receipt.
+    fun advanceBackgroundEntry(ownerKey: String, steps: List<MessageContentUi>, through: Int) {
+        val prefix = steps.take(through)
+        owner(ownerKey, steps, running = true).admit(prefix.mapIndexed { index, item -> item.workflowKey(index) })
+        motions(ownerKey, steps, running = true).suppressBackground(prefix)
+        prefix.filterIsInstance<MessageContentUi.Tool>().forEach { backgroundTools.add(it.step.renderKey) }
+        if (prefix.isNotEmpty()) replyEntrances.add(ReplyEntrancePart.FirstWorkflow)
+    }
     private val replyEntrances = mutableSetOf<ReplyEntrancePart>()
     fun claimReplyEntrance(part: ReplyEntrancePart) = !baseline && replyEntrances.add(part)
     private var replyControl: ReplyPresentationControl? = null
@@ -70,6 +84,7 @@ internal val LocalWorkflowVisualScope = staticCompositionLocalOf<WorkflowVisualS
 internal class WorkflowVisualAdmission(initial: List<String>, private var animateFirstNarration: Boolean) {
     private val admitted = mutableStateMapOf<String, Unit>().apply { initial.forEach { put(it, Unit) } }
     fun contains(key: String) = admitted.containsKey(key)
+    fun liveBaseline(sources: List<MarkdownTypingSource>) = if (animateFirstNarration) emptyList() else sources.toList()
     fun admit(keys: List<String>) { keys.forEach { admitted[it] = Unit } }
     fun settled(steps: List<MessageContentUi>) = steps.withIndex().all { (index, item) -> contains(item.workflowKey(index)) }
     fun initialBaseline(sources: List<MarkdownTypingSource>, baselineOnly: Boolean): List<MarkdownTypingSource> {

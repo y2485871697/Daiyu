@@ -111,7 +111,8 @@ class WorkflowNarrationContract(unittest.TestCase):
     def test_automatic_close_waits_for_narration_but_manual_close_can_finish(self):
         chat = (BASE / 'ChatMessageList.kt').read_text()
         card = (BASE / 'WorkProcessCard.kt').read_text()
-        self.assertIn('workflowTextSettled = !disclosureExpanded || ((textSources.isEmpty() || settledPhase == textPhase) && entriesSettled)', chat)
+        self.assertIn('workflowTextSettled = visualScope?.backgroundClosed(ownerKey, steps) == true || !disclosureExpanded ||', chat)
+        self.assertIn('((textSources.isEmpty() || settledPhase == textPhase) && entriesSettled)', chat)
         self.assertIn('if (narrationSettled) settledPhase = textPhase', chat)
         self.assertIn('finishing && reasoningReady && workflowTextSettled', card)
         self.assertIn('val expanded = currentOverride?.takeUnless { requireClose && finished } ?: (!stopped && !finished && !automaticallyClosed)', card)

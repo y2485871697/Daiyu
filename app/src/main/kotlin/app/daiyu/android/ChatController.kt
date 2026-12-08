@@ -62,6 +62,8 @@ import app.daiyu.android.model.ProviderSnapshot
 import app.daiyu.android.model.generation.*
 import app.daiyu.android.media.GenerationAssetOwner
 import app.daiyu.android.media.AndroidImageAttachments
+import app.daiyu.android.media.ImageAttachmentException
+import app.daiyu.android.media.ImageAttachmentFailure
 import app.daiyu.android.media.ImageAttachmentOwner
 import app.daiyu.android.media.MessageImageAssetStore
 import java.io.File
@@ -4278,7 +4280,7 @@ class ChatController internal constructor(private val application:Application,
                     app.daiyu.android.domain.context.ContextRevision.digest(regenerationCut ?: actionRevision.original))
             } else coordinator.prepare(frozen)
         } catch (failure: Exception) {
-            if (actionRevision != null) logRevisionPreparationFailure("context", failure)
+            logSendModelPreparationFailure("context", failure)
             problem = when (failure) {
                 is java.util.concurrent.CancellationException ->
                     "上下文准备已取消"
@@ -4415,24 +4417,22 @@ class ChatController internal constructor(private val application:Application,
             notifyChanged(); return null
         }
         val videoPlan = preparedVideoPlan
-        val imageHistory = try {
-            if (videoPlan != null) emptyList() else
-                if (actionRevision != null) preparedContext.messages else
-                    (physicalVideoHistory.rows + preparedContext.messages).distinctBy { it.id }
-        } catch (_: Exception) {
-            problem="图片历史读取失败";notifyChanged();return null
-        }
-        val auxiliaryNeeded = videoPlan == null && app.daiyu.android.model.auxiliary.requiresAuxiliaryVision(
-            provider, if (reuseStoredUser) imageHistory else imageHistory + user)
+        // PreparedSendContext includes the pending model user; the physical history is for CAS, not replay.
+        val imageHistory = if (videoPlan != null) emptyList() else preparedContext.messages
+        val imageCandidate = preparedContext.frozen.pendingMessages.singleOrNull()
         val auxiliaryEpoch = independentModels.generation()
-        val auxiliarySelection = if (auxiliaryNeeded) independentModels.visionSelection()
-            else app.daiyu.android.model.auxiliary.AuxiliaryModelSelection(false, "", "")
-        val auxiliaryFrozen = try {
-            if (!auxiliarySelection.enabled) null else independentModels.freeze(IndependentModelSettings.Slot.VISION).also {
-                auxiliarySelection.resolve(listOf(independentModels.visionCandidate(it)))
+        val (auxiliarySelection, auxiliaryFrozen) = try {
+            val auxiliaryNeeded = videoPlan == null &&
+                app.daiyu.android.model.auxiliary.requiresAuxiliaryVision(requestProvider, imageHistory)
+            val selection = if (auxiliaryNeeded) independentModels.visionSelection()
+                else app.daiyu.android.model.auxiliary.AuxiliaryModelSelection(false, "", "")
+            val frozen = if (!selection.enabled) null else independentModels.freeze(IndependentModelSettings.Slot.VISION).also {
+                selection.resolve(listOf(independentModels.visionCandidate(it)))
             }
-        } catch (_: Exception) {
-            problem="独立辅助视觉配置不可用或图片能力未知";notifyChanged();return null
+            selection to frozen
+        } catch (failure: Exception) {
+            logSendModelPreparationFailure("image_route", failure)
+            problem="独立辅助视觉配置或图片历史无法确认";notifyChanged();return null
         }
         val auxiliaryCurrent = { auxiliaryFrozen == null || independentModels.isCurrent(auxiliaryEpoch) }
         if (imageAttempt != null && (imageAttempt.auxiliaryGeneration != auxiliaryEpoch.takeIf { auxiliaryFrozen != null } ||
@@ -4452,6 +4452,7 @@ class ChatController internal constructor(private val application:Application,
             return messageVideoFiles.wrap(delegate, requestProvider, conversationId, assistant.id,
                 plan, workspace) { !isRunUnfenced(assistant) }
         }
+        var modelPreparationStage = "model_factory"
         val preparedModel=try {
             if (nativeVideo != null) {
                 val nativeModel = messageVideos.wrap(requestProvider, nativeVideo.second, conversationId, assistant.id,
@@ -4473,45 +4474,64 @@ class ChatController internal constructor(private val application:Application,
                     fileVideoModel(filePlan)
                 }
             } else if (videoPlan != null) fileVideoModel(videoPlan) else {
-            // Capability preflight is against the actual image route, not the text/main provider.
-            val summaries = preparedContext.messages.filter { row ->
-                preparedContext.archiveId != null && row.id.value == "summary-${preparedContext.archiveId}" &&
-                    row.runId.value == "summary-${preparedContext.archiveId}"
-            }
-            val authorization = if (auxiliaryFrozen == null) null else
-                ControllerVisionAuthorization(database, assistant, summaries) {
-                    auxiliaryCurrent() && !closed
+                // Capability preflight is against the actual image route, not the text/main provider.
+                val summaries = preparedContext.messages.filter { row ->
+                    preparedContext.archiveId != null && row.id.value == "summary-${preparedContext.archiveId}" &&
+                        row.runId.value == "summary-${preparedContext.archiveId}"
                 }
-            // Authorize raw owners/segments even before LOCAL auxiliary preflight image reads.
-            // The candidate capability is not installed in the post-accept leaf callback.
-            if (reuseStoredUser) authorization?.authorize(imageHistory) else authorization?.preflight(imageHistory, user)
-            val plan=messageImages.freeze(imageHistory,auxiliaryFrozen?.provider ?: provider,user.takeUnless { reuseStoredUser }) {
-                preparationCancelled(token) || !auxiliaryCurrent() ||
-                    imageAttempt?.handle?.isCancelled()==true || shizukuPreparation?.isCancelled()==true
-            }
-            val assembledDelegate=sessionModel?.invoke(requestProvider,assistantContext,screenSessionContext(conversationId, run.value))
-                ?: assistantModel?.invoke(requestProvider,assistantContext)
-                ?: if(plan.hasImages && auxiliaryFrozen == null) imageModel(requestProvider) else model(requestConfig)
-            // Auxiliary vision owns a Unit-sink lifecycle and cannot acknowledge background batches.
-            val background = frozenReconnect.responsesBackground.takeIf { auxiliaryFrozen == null }
-            val delegate = if (background != null && assembledDelegate is app.daiyu.android.model.ResponsesModel)
-                assembledDelegate.withBackgroundResume(background) else assembledDelegate
-            if (auxiliaryFrozen == null) messageVideoFiles.wrapLive(delegate, provider, conversationId, workspace) {
-                !isRunUnfenced(assistant)
-            }
-            else {
-                ControllerAuxiliaryVision.create(delegate, auxiliarySelection,
-                    listOf(independentModels.visionCandidate(auxiliaryFrozen)), messageImageResolver(conversationId),
-                    checkNotNull(authorization)::authorize,
-                    beginUsage = { checkNotNull(runtimeStore).auxiliaryUsage(assistant) },
-                    projectMainHistory = { raw, projection ->
-                        messageVideoFiles.projectLiveVideos(raw, projection, conversationId, workspace) { !isRunUnfenced(assistant) }
-                    }).also { auxiliaryPort = it }
-            }
+                val authorization = if (auxiliaryFrozen == null) null else
+                    ControllerVisionAuthorization(database, assistant, summaries) {
+                        auxiliaryCurrent() && !closed
+                    }
+                // Authorize raw owners/segments even before LOCAL auxiliary preflight image reads.
+                // The candidate capability is not installed in the post-accept leaf callback.
+                modelPreparationStage = "image_authorization"
+                if (imageCandidate == null) authorization?.authorize(imageHistory)
+                else authorization?.preflight(imageHistory, imageCandidate,
+                    preparedArchive = actionRevision == null && preparedContext.archiveId != null)
+                modelPreparationStage = "image_preflight"
+                val plan=messageImages.freeze(imageHistory,auxiliaryFrozen?.provider ?: requestProvider,imageCandidate) {
+                    preparationCancelled(token) || !auxiliaryCurrent() ||
+                        imageAttempt?.handle?.isCancelled()==true || shizukuPreparation?.isCancelled()==true
+                }
+                modelPreparationStage = "model_factory"
+                val assembledDelegate=sessionModel?.invoke(requestProvider,assistantContext,screenSessionContext(conversationId, run.value))
+                    ?: assistantModel?.invoke(requestProvider,assistantContext)
+                    ?: if(plan.hasImages && auxiliaryFrozen == null) imageModel(requestProvider) else model(requestConfig)
+                // Auxiliary vision owns a Unit-sink lifecycle and cannot acknowledge background batches.
+                val background = frozenReconnect.responsesBackground.takeIf { auxiliaryFrozen == null }
+                val delegate = if (background != null && assembledDelegate is app.daiyu.android.model.ResponsesModel)
+                    assembledDelegate.withBackgroundResume(background) else assembledDelegate
+                if (auxiliaryFrozen == null) messageVideoFiles.wrapLive(delegate, requestProvider, conversationId, workspace) {
+                    !isRunUnfenced(assistant)
+                }
+                else {
+                    ControllerAuxiliaryVision.create(delegate, auxiliarySelection,
+                        listOf(independentModels.visionCandidate(auxiliaryFrozen)), messageImageResolver(conversationId),
+                        checkNotNull(authorization)::authorize,
+                        beginUsage = { checkNotNull(runtimeStore).auxiliaryUsage(assistant) },
+                        projectMainHistory = { raw, projection ->
+                            messageVideoFiles.projectLiveVideos(raw, projection, conversationId, workspace) { !isRunUnfenced(assistant) }
+                        }).also { auxiliaryPort = it }
+                }
             }
         } catch (failure:Exception) {
-            if (actionRevision != null) logRevisionPreparationFailure("model", failure)
-            problem="图片历史读取、能力检查或模型初始化失败";notifyChanged();return null
+            if (preparationCancelled(token)) return null
+            logSendModelPreparationFailure(modelPreparationStage, failure)
+            problem = when (failure) {
+                is ImageAttachmentException -> when (failure.failure) {
+                    ImageAttachmentFailure.MODEL_UNSUPPORTED -> "本次上下文含图片，当前模型未确认支持图片输入"
+                    ImageAttachmentFailure.TOO_MANY, ImageAttachmentFailure.TOO_LARGE -> "本次上下文的图片超过发送上限"
+                    ImageAttachmentFailure.MISSING, ImageAttachmentFailure.CORRUPT -> "本次上下文中的图片已缺失或损坏"
+                    ImageAttachmentFailure.CANCELLED -> "图片发送准备已取消"
+                    else -> "本次上下文中的图片无法校验或读取"
+                }
+                is app.daiyu.android.model.UnsupportedProviderException -> "当前模型协议不受支持，请检查模型设置"
+                is app.daiyu.android.domain.ModelRequestException -> failure.userMessage
+                else -> if (modelPreparationStage == "model_factory") "模型初始化失败，请检查模型设置"
+                    else "本次上下文的图片或历史记录无法校验"
+            }
+            notifyChanged();return null
         }
         if(preparationCancelled(token)) { auxiliaryPort?.close(); return null }
         // The observer must be OUTSIDE the fully assembled video/image/auxiliary port. It is
@@ -5480,6 +5500,17 @@ class ChatController internal constructor(private val application:Application,
             return false
         }
         return true
+    }
+
+    private fun logSendModelPreparationFailure(stage: String, failure: Exception) {
+        val reason = when (failure) {
+            is ImageAttachmentException -> failure.failure.name
+            is app.daiyu.android.domain.ModelRequestException -> failure.failure.name
+            else -> failure.javaClass.simpleName
+        }
+        // Exception messages can contain provider details, user content or asset paths.
+        android.util.Log.e("DaiyuSendPreparation", "stage=$stage reason=$reason type=${failure.javaClass.name} frames=" +
+            failure.stackTrace.take(12).joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" })
     }
 
     private fun logRevisionPreparationFailure(stage: String, failure: Exception) {

@@ -227,6 +227,13 @@ class IndependentModelProductionTest : InstrumentationTestCase() {
         assertEquals(listOf(originalImage.reference, segmentImage.reference), observations.map { it.image })
         // Expanded rows have matching images but no physical raw owner/segment authorization.
         reject { authorize.authorize(MessageHistory.expand(raw)) }
+        val tail = MessageHistory.expand(listOf(physical)).takeLast(1).single()
+        val retained = listOf(summary, tail, candidate)
+        authorize.preflight(retained, candidate, preparedArchive = true)
+        reject { authorize.preflight(retained, candidate) }
+        reject { authorize.preflight(listOf(summary, tail.copy(blocks = listOf(originalImage)), candidate),
+            candidate, preparedArchive = true) }
+        reject { authorize.authorize(retained) }
         reject { authorize.authorize(raw.dropLast(1) + physical.copy(status = RunStatus.COMPLETED,
             blocks = listOf(MessageBlock.Text("forged", "different outer row")))) }
         reject { authorize.authorize(listOf(summary.copy(id = MessageId("summary-forged")))) }

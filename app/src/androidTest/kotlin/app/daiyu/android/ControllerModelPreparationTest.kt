@@ -118,6 +118,56 @@ class ControllerModelPreparationTest : InstrumentationTestCase() {
         assertEquals("", f.db.conversations().single().draft)
     }
 
+    fun testArchivedMissingImageDoesNotBlockTextButRetainedImageStillBlocks() {
+        for (vision in listOf(false, true)) {
+            val received = AtomicReference<List<Message>?>()
+            val factories = AtomicInteger()
+            val f = fresh(initialSettings = ModelSettings("https://example.invalid", "fixture-model", "fixture-key", false,
+                visionOverride = vision)) {
+                factories.incrementAndGet()
+                CatalogFixturePort { history -> received.set(history); session("accepted") }
+            }
+            val conversation = f.db.create("default")
+            val owner = MessageImageOwner(conversation.id.value, "archived-image-user")
+            val missing = MessageImageReference(owner, UUID.randomUUID().toString(), "image/png", 3, "a".repeat(64), 1, 1)
+            val user = Message(MessageId(owner.messageId), conversation.id, RunId("archived-image-run"), Message.USER_ROLE,
+                listOf(MessageBlock.Image(missing)), RunStatus.COMPLETED)
+            val reply = user.copy(id = MessageId("archived-image-reply"), role = Message.ASSISTANT_ROLE,
+                blocks = listOf(MessageBlock.Text("answer", "old reply")), status = RunStatus.RUNNING)
+            f.db.send(user, reply)
+            f.db.save(reply.copy(status = RunStatus.COMPLETED))
+            val context = app.daiyu.android.context.ContextService(f.app, f.db)
+            val original = context.displayHistory(conversation.id)
+            f.db.draft(conversation.id, "continue with text")
+            assertEquals(vision, f.controller.freezeConversationProvider(conversation.id).settings.requestSnapshot().imageInputSupported)
+            assertNull(f.controller.send(conversation, "continue with text"))
+            val expectedProblem = if (vision) "本次上下文中的图片已缺失或损坏" else "本次上下文含图片，当前模型未确认支持图片输入"
+            assertEquals(expectedProblem, f.controller.problem)
+            assertEquals(0, factories.get())
+            assertEquals("continue with text", f.db.conversations().single().draft)
+            assertEquals(original, context.displayHistory(conversation.id))
+
+            val archive = "archived-image"
+            val hash = app.daiyu.android.context.PrivateBlobs(f.app).put(
+                app.daiyu.android.context.ArchiveCodec.encodeDocument(original, original.size))
+            f.db.writableDatabase.insertOrThrow("context_archives", null, android.content.ContentValues().apply {
+                put("id", archive); put("conversation_id", conversation.id.value); put("prefix_count", original.size)
+                put("revision", app.daiyu.android.domain.context.ContextRevision.digest(original))
+                put("summary", "old image already summarized"); put("blob_hash", hash); put("created", 1); put("active", 1)
+            })
+            assertNotNull(f.controller.problem, f.controller.send(conversation, "continue with text"))
+            awaitState(f) { f.controller.active == null }
+            assertEquals(1, factories.get())
+            val history = checkNotNull(received.get())
+            assertEquals(2, history.size)
+            assertEquals(MessageId("summary-$archive"), history.first().id)
+            assertEquals("continue with text", (history.last().blocks.single() as MessageBlock.Text).text)
+            assertEquals(original, context.displayHistory(conversation.id).take(original.size))
+            assertEquals(RunStatus.COMPLETED, f.db.messages(conversation.id).last().second.status)
+            assertEquals("", f.db.conversations().single().draft)
+        }
+    }
+
     fun testPreparationPrecedesReceiptAndUsesFrozenConfigurationAndTools() {
         lateinit var f: Fixture
         lateinit var conversation: Conversation

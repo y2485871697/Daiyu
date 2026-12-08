@@ -455,6 +455,25 @@ class ControllerVideoWitnessDatabaseTest : InstrumentationTestCase() {
         }
     }
 
+    fun testNewAssistantTriggerChangingOldTextRollsBackEntireSendAndDrafts() {
+        val f = fresh()
+        val old = seed(f)
+        val next = pair(old.user.conversationId)
+        val original = capture(f, old)
+        val sql = f.db.writableDatabase
+        sql.execSQL("""CREATE TRIGGER history_send_fault AFTER INSERT ON messages
+            WHEN NEW.id='${next.assistant.id.value}' BEGIN
+            UPDATE messages SET blocks=replace(blocks,'retained question','changed question')
+            WHERE id='${old.user.id.value}'; END""")
+        val before = snapshot(sql)
+        assertEquals("video_history_append_unconfirmed", rejects { f.db.send(next.user, next.assistant) }.message)
+        assertEquals(before, snapshot(sql))
+        assertTrue(original.same(capture(f, old)))
+        sql.execSQL("DROP TRIGGER history_send_fault")
+        f.db.send(next.user, next.assistant)
+        assertEquals(listOf(old.user, old.assistant, next.user, next.assistant), capture(f, old).rows)
+    }
+
     fun testNewAssistantTriggerDeletingOldSidecarRollsBackEntireSendAndDrafts() {
         val f = fresh()
         val old = seed(f, video = true)

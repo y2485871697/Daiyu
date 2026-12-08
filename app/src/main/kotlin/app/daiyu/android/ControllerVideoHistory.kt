@@ -49,6 +49,9 @@ internal class ControllerVideoHistorySnapshot internal constructor(
         ControllerVideoHistorySnapshot(conversation, true, rows + listOfNotNull(user, assistant),
             sidecars + if (user == null) listOf(emptyList()) else listOf(inputs, emptyList()))
 
+    internal fun matchesSidecar(index: Int, row: Message, inputs: List<MessageVideoInput>): Boolean =
+        canonical[index] == MessageVideoInputCodec.encode(row, inputs)
+
     internal fun same(other: ControllerVideoHistorySnapshot): Boolean =
         conversation == other.conversation && exists == other.exists && rows == other.rows && canonical == other.canonical
 }
@@ -106,13 +109,30 @@ internal class ControllerVideoHistory(private val database: ConversationDatabase
     }
 
     fun assertCurrent(db: SQLiteDatabase, expected: ControllerVideoHistorySnapshot) {
-        check(expected.same(capture(db, expected.conversation))) { "video_history_changed" }
+        check(matches(db, expected)) { "video_history_changed" }
     }
 
     fun assertAppended(db: SQLiteDatabase, expected: ControllerVideoHistorySnapshot,
         user: Message?, assistant: Message, inputs: List<MessageVideoInput>) {
-        check(expected.appended(user, assistant, inputs).same(capture(db, expected.conversation))) {
-            "video_history_append_unconfirmed"
+        check(matches(db, expected.appended(user, assistant, inputs))) { "video_history_append_unconfirmed" }
+    }
+
+    // Keep the exact comparison inside the transaction, but do not materialize a second
+    // decoded history alongside the frozen snapshot. Only one fresh row is live at a time.
+    private fun matches(db: SQLiteDatabase, expected: ControllerVideoHistorySnapshot): Boolean {
+        check(db.inTransaction())
+        SQLiteMessageVideoStore.assertNoOrphans(db)
+        val id = expected.conversation
+        val args = arrayOf(id.value)
+        val exists = db.rawQuery("SELECT 1 FROM conversations WHERE id=?", args).use { it.moveToFirst() }
+        if (exists != expected.exists) return false
+        return db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq", args).use { cursor ->
+            for ((index, row) in expected.rows.withIndex()) {
+                if (!cursor.moveToNext() || cursor.getString(0) != row.id.value) return false
+                val actual = database.storedMessage(db, id, row.id.value)
+                if (actual != row || !expected.matchesSidecar(index, actual, SQLiteMessageVideoStore.read(db, actual))) return false
+            }
+            !cursor.moveToNext()
         }
     }
 }

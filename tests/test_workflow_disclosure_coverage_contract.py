@@ -88,7 +88,10 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         self.assertIn('finished != false && openingTarget > 0 && geometry.value.x >= openingTarget - 1f', extent)
         self.assertIn('!initialized && initiallyExpanded ||', extent)
         self.assertLess(extent.index('openingTarget = fullHeight\n            geometry.animateTo(Offset(fullHeight.toFloat(), 0f), spec)'), extent.index('finished = expanded'))
-        self.assertIn('detailExtent.placed(it.size.height)', work)
+        placement = work.split('layout(detail.width, height) {', 1)[1].split('HorizontalDivider(', 1)[0]
+        self.assertIn('detail.placeRelative(0, detailExtent.contentOffset)', placement)
+        self.assertLess(placement.index('detail.placeRelative('), placement.index('detailExtent.placed(height)'))
+        self.assertNotIn('onGloballyPositioned { detailExtent.placed', work)
         self.assertIn('visibility.targetState = detailExtent.keepsContent(expanded)', work)
         self.assertIn('targetExpanded = expanded, animationIdle = detailExtent.idle(expanded)', work)
         self.assertIn('visibility.isIdle && animationIdle', motion)

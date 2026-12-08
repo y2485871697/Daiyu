@@ -84,9 +84,13 @@ class MessageRevisionExitTest : WiredActivityTestCase(object : MotionDurationSca
             val alpha = checkNotNull(exit).alpha.value
             assertTrue("exit must have intermediate opacity: $alpha", alpha in .1f.. .9f)
             assertEquals(before.getValue(prefix.id), ink(prefix.id), 2f)
-            for (turn in listOf(original, answer, later)) {
+            val targetRatio = ink(original.id) / before.getValue(original.id)
+            assertTrue("the original bubble must visibly fade: $targetRatio", targetRatio in .05f.. .96f)
+            // Screen pixels can use color-managed compositing, which is not linear in encoded RGB.
+            for (turn in listOf(answer, later)) {
                 val ratio = ink(turn.id) / before.getValue(turn.id)
-                assertEquals("suffix ${turn.id} must share exit opacity", alpha, ratio, .08f)
+                assertTrue("suffix ${turn.id} must visibly fade: $ratio", ratio in .05f.. .96f)
+                assertEquals("suffix ${turn.id} must share exit opacity", targetRatio, ratio, .08f)
             }
             assertFalse(checkNotNull(entrance).claimed)
             ui.onNodeWithTag("revision-row:edited-preview").assertDoesNotExist()

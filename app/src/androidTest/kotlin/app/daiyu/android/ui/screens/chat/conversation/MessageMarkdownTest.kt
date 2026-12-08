@@ -1000,8 +1000,12 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         val expanded = androidx.compose.ui.semantics.SemanticsProperties.StateDescription
         header.assert(SemanticsMatcher.expectValue(expanded, "已展开"))
         ui.onNodeWithTag("tool-step:queued-old", useUnmergedTree = true).assertExists()
-        ui.runOnUiThread { revision = 7L }
-        ui.waitUntil(5_000) { receipts.isNotEmpty() }
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnUiThread { revision = 7L }
+            assertTrue(receipts.isEmpty())
+            advanceUntilObserved("old workflow closes and the native draw releases the exact revision") { receipts.isNotEmpty() }
+        } finally { ui.mainClock.autoAdvance = true }
         assertEquals(listOf(7L), receipts.toList())
         header.assert(SemanticsMatcher.expectValue(expanded, "已折叠"))
         ui.onNodeWithTag("tool-step:queued-old", useUnmergedTree = true).assertDoesNotExist()

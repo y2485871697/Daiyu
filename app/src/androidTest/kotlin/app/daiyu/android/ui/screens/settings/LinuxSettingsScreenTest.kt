@@ -3,7 +3,12 @@ package app.daiyu.android.ui.screens.settings
 import android.view.KeyEvent
 import androidx.compose.ui.platform.ViewRootForTest
 import android.app.Activity
-import android.app.Instrumentation
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.core.app.ActivityOptionsCompat
 import android.content.Intent
 import androidx.activity.compose.setContent
 import app.daiyu.android.runningmode.*
@@ -37,7 +42,8 @@ class LinuxSettingsScreenTest : WiredActivityTestCase() {
     private fun show(entries: List<LinuxInstallation> = emptyList(), filesOnly: Boolean = false,
         onOpenTerminal: (() -> Unit)? = null,
         preferenceOverride: android.content.SharedPreferences? = null,
-        selectedReference: LinuxGenerationRef? = null) {
+        selectedReference: LinuxGenerationRef? = null,
+        pickerRegistry: ActivityResultRegistryOwner? = null) {
         settings?.close()
         currentSelection = selectedReference
         pageTitle = if (filesOnly) "工作区" else "Linux 工具环境"
@@ -64,9 +70,12 @@ class LinuxSettingsScreenTest : WiredActivityTestCase() {
         ui.waitUntil(5_000) { page.state.value.listConfirmed }
         mainThread {
             activity.setContent {
-                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                    LinuxSettingsScreen(controller, page, onBack = {}, runningModeStore = modes, filesOnly = filesOnly, onOpenTerminal = onOpenTerminal,
-                        suppliedChoicePreferences = preferences)
+                val registry = pickerRegistry ?: LocalActivityResultRegistryOwner.current
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registry) {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        LinuxSettingsScreen(controller, page, onBack = {}, runningModeStore = modes, filesOnly = filesOnly, onOpenTerminal = onOpenTerminal,
+                            suppliedChoicePreferences = preferences)
+                    }
                 }
             }
         }
@@ -275,51 +284,51 @@ class LinuxSettingsScreenTest : WiredActivityTestCase() {
     }
     fun testRetainedFileToolbarCallbacksExpireAfterSourceSwitchAndDoNotOpenPickers() {
         val pickerLaunches = AtomicInteger()
-        val monitor = object : Instrumentation.ActivityMonitor() {
-            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
-                if (intent.action != Intent.ACTION_OPEN_DOCUMENT && intent.action != Intent.ACTION_CREATE_DOCUMENT) return null
+        val picker = object : ActivityResultRegistry(), ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry get() = this
+            var launchCode: Int? = null
+            override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>,
+                input: I, options: ActivityOptionsCompat?) {
+                val intent = contract.createIntent(activity, input)
+                assertEquals(Intent.ACTION_OPEN_DOCUMENT, intent.action)
+                assertEquals("*/*", intent.type)
+                assertEquals(listOf("*/*"), intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList())
+                launchCode = requestCode
                 pickerLaunches.incrementAndGet()
-                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
             }
         }
-        instrumentation.addMonitor(monitor)
-        try {
-            show()
-            node("linux-tab:files").performClick()
-            ui.waitUntil(5_000) {
-                ui.onAllNodesWithTag("workspace-private-import").fetchSemanticsNodes().singleOrNull()?.let {
-                    it.config.contains(SemanticsActions.OnClick) &&
-                        !it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled)
-                } == true
-            }
-            val oldImport = checkNotNull(node("workspace-private-import").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
-            val oldRefresh = checkNotNull(node("workspace-private-refresh").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
-            revealLinux("linux-files:rootfs").performClick()
-            ui.onNodeWithText("Rootfs 仅供只读浏览，不跟随符号链接，不导入或删除环境文件。").assertDoesNotExist()
-            mainThread { oldImport(); oldRefresh() }
-            assertEquals(0, pickerLaunches.get())
-            ui.onNodeWithText("当前环境暂无可浏览的 Rootfs").assertIsDisplayed()
-            node("workspace-private-import").assertDoesNotExist()
-            revealLinux("linux-files:workspace").performClick()
-            ui.waitUntil(5_000) {
-                ui.onAllNodesWithTag("workspace-private-import").fetchSemanticsNodes().singleOrNull()?.let {
+        show(pickerRegistry = picker)
+        node("linux-tab:files").performClick()
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithTag("workspace-private-import").fetchSemanticsNodes().singleOrNull()?.let {
+                it.config.contains(SemanticsActions.OnClick) &&
                     !it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled)
-                } == true
-            }
-            mainThread { oldImport(); oldRefresh() }
-            assertEquals(0, pickerLaunches.get())
-            val currentImport = node("workspace-private-import").assertIsEnabled().assertIsDisplayed()
-            awaitNodeWindowFocus(currentImport)
-            // Exercise the same toolbar action as the retained callbacks above; verify the real Intent below.
-            currentImport.performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
-            ui.waitUntil(5_000) { pickerLaunches.get() == 1 }
-            assertEquals(1, pickerLaunches.get())
-            node("linux-tab:files").assertIsDisplayed()
-            assertFalse(checkNotNull(owner).state.value.revoked)
-            assertEquals(0, writes.get()); assertEquals(0, fixture.opens.get())
-        } finally {
-            instrumentation.removeMonitor(monitor)
+            } == true
         }
+        val oldImport = checkNotNull(node("workspace-private-import").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val oldRefresh = checkNotNull(node("workspace-private-refresh").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        revealLinux("linux-files:rootfs").performClick()
+        ui.onNodeWithText("Rootfs 仅供只读浏览，不跟随符号链接，不导入或删除环境文件。").assertDoesNotExist()
+        mainThread { oldImport(); oldRefresh() }
+        assertEquals(0, pickerLaunches.get())
+        ui.onNodeWithText("当前环境暂无可浏览的 Rootfs").assertIsDisplayed()
+        node("workspace-private-import").assertDoesNotExist()
+        revealLinux("linux-files:workspace").performClick()
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithTag("workspace-private-import").fetchSemanticsNodes().singleOrNull()?.let {
+                !it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled)
+            } == true
+        }
+        mainThread { oldImport(); oldRefresh() }
+        assertEquals(0, pickerLaunches.get())
+        val currentImport = node("workspace-private-import").assertIsEnabled().assertIsDisplayed()
+        awaitNodeWindowFocus(currentImport)
+        currentImport.performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+        assertEquals(1, pickerLaunches.get())
+        mainThread { picker.dispatchResult(checkNotNull(picker.launchCode), Activity.RESULT_CANCELED, null) }
+        node("linux-tab:files").assertIsDisplayed()
+        assertFalse(checkNotNull(owner).state.value.revoked)
+        assertEquals(0, writes.get()); assertEquals(0, fixture.opens.get())
     }
 
     private fun setRunningMode(mode: RunningMode) {

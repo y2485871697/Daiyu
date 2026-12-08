@@ -163,14 +163,18 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
                 contentMounted = true
                 onDispose { contentMounted = false }
             }
-            Column(Modifier.clipToBounds().onGloballyPositioned { detailExtent.placed(it.size.height) }.layout { measurable, constraints ->
+            Column(Modifier.clipToBounds().layout { measurable, constraints ->
                 val detail = measurable.measure(constraints)
                 detailExtent.fullHeight = detail.height
                 val height = detailExtent.measure(expanded, disclosure.closingDetailHeight)
                 if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) disclosure.trace("extent",
                     "full" to detail.height, "shown" to height, "offset" to detailExtent.contentOffset,
                     "expanded" to expanded, "closing_limit_px" to disclosure.closingDetailHeight)
-                layout(detail.width, height) { detail.placeRelative(0, detailExtent.contentOffset) }
+                layout(detail.width, height) {
+                    detail.placeRelative(0, detailExtent.contentOffset)
+                    // The clipped outer bounds can already be zero while the inner offset is still settling.
+                    detailExtent.placed(height)
+                }
             }) {
                 HorizontalDivider(thickness = 1.dp, color = colors.line)
                 Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 3.dp, bottom = 4.dp)) {

@@ -25,6 +25,7 @@ class VoiceCallFloatingWindowTest {
     private val context = instrumentation.targetContext
     private lateinit var windows: RecordingWindows
     private lateinit var host: VoiceCallFloatingWindow
+    private var originalDrawingEnabled: Boolean? = null
     private var animationScale = "1"
     private var overlayMode = "default"
     private val completed = mutableListOf<Long>()
@@ -177,6 +178,9 @@ class VoiceCallFloatingWindowTest {
         startedAtMillis = SystemClock.elapsedRealtime(), title = "GPT", responseLabel = "助手", modelSelectable = true)
 
     @Before fun setUp() {
+        val renderer = androidx.test.platform.graphics.HardwareRendererCompat.isDrawingEnabled()
+        originalDrawingEnabled = renderer
+        if (!renderer) androidx.test.platform.graphics.HardwareRendererCompat.setDrawingEnabled(true)
         animationScale = shell("settings get global animator_duration_scale")
         shell("settings put global animator_duration_scale 1")
         overlayMode = Regex("SYSTEM_ALERT_WINDOW: (allow|ignore|deny|default|foreground)")
@@ -192,9 +196,13 @@ class VoiceCallFloatingWindowTest {
         try {
             main { if (::host.isInitialized) host.close() }
         } finally {
-            if (animationScale == "null") shell("settings delete global animator_duration_scale")
-            else shell("settings put global animator_duration_scale $animationScale")
-            shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW $overlayMode")
+            try {
+                if (animationScale == "null") shell("settings delete global animator_duration_scale")
+                else shell("settings put global animator_duration_scale $animationScale")
+                shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW $overlayMode")
+            } finally {
+                originalDrawingEnabled?.let { androidx.test.platform.graphics.HardwareRendererCompat.setDrawingEnabled(it) }
+            }
         }
     }
 

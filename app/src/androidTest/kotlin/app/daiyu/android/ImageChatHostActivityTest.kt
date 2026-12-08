@@ -148,6 +148,18 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
     private fun host(): ImageChatHost = MainActivity::class.java.getDeclaredMethod("getImageHost")
         .apply { isAccessible = true }.invoke(activity) as ImageChatHost
 
+    private fun assertSubmittedDraftStillOwned(text: String) {
+        val userId = ui.runOnUiThread {
+            assertEquals(text, invokeHost(activity, "getDraft"))
+            val frozen = checkNotNull(host().session.frozen)
+            assertEquals(text, frozen.text)
+            frozen.identity.userId.value
+        }
+        assertDraft("")
+        ui.onNode(hasAnyAncestor(hasTestTag("chat-turn:$userId")) and hasText(text),
+            useUnmergedTree = true).assertExists()
+    }
+
     private fun pick(count: Int) {
         val clip = ClipData.newRawUri("image", Uri.parse("content://image-host/0"))
         repeat(count - 1) { clip.addItem(ClipData.Item(Uri.parse("content://image-host/${it + 1}"))) }
@@ -1013,7 +1025,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             ui.waitUntil(10_000) { controller.database.messages(conversationId).size == 2 }
             assertEquals("", controller.database.draft())
             assertTrue(host().sending)
-            assertDraft("新会话的非空正文")
+            assertSubmittedDraftStillOwned("新会话的非空正文")
             activity = recreateActivity(activity)
             assertTrue(host().sending)
             assertEquals(acceptedOwner, host().session.owner)
@@ -1076,7 +1088,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             mainThread { assertEquals(false, host().cancelPreparation(host().session, checkNotNull(host().session.attempt))) }
             assertTrue(host().sending) // No fabricated Rejected/Cancelled receipt after the gate.
             assertFalse(checkNotNull(host().session.attempt).cancelled)
-            assertDraft("仅发送一次")
+            assertSubmittedDraftStillOwned("仅发送一次")
             val other = controller.database.create()
             val pendingAttempt = checkNotNull(host().session.attempt)
             val pendingOwner = host().session.owner

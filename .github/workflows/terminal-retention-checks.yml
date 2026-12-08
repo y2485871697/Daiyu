@@ -96,6 +96,7 @@ jobs:
             --tests 'app.daiyu.android.ui.screens.terminal.TerminalTaskOutputTest' \
             --tests 'app.daiyu.android.integration.tools.TerminalJobSessionTest' \
             --tests 'app.daiyu.android.integration.tools.RunCommandToolsTest' \
+            --tests 'app.daiyu.android.integration.tools.RunCatalogToolsTest' \
             --tests 'app.daiyu.android.integration.tools.ShizukuCommandTransportTest' \
             --tests 'app.daiyu.android.ui.screens.chat.conversation.TerminalToolTargetTest' \
             --tests 'app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapperTest' \
@@ -108,7 +109,7 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           root = Path.cwd()
-          expected = {'app.daiyu.android.terminal.RootScopeCommandProcessTest', 'app.daiyu.android.terminal.TerminalGridBufferTest', 'app.daiyu.android.terminal.LinuxRootfsBackupAccessTest', 'app.daiyu.android.ui.screens.chat.conversation.TerminalToolTargetTest', 'app.daiyu.android.ui.screens.terminal.TerminalTaskOutputTest', 'app.daiyu.android.integration.tools.RunCommandToolsTest', 'app.daiyu.android.terminal.LinuxRunnerGenerationPinsTest', 'app.daiyu.android.terminal.PtyRootScopeProtocolTest', 'app.daiyu.android.terminal.LinuxWorkspaceDirectoryTest', 'app.daiyu.android.terminal.LinuxEnvironmentStoreTest', 'app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapperTest', 'app.daiyu.android.integration.tools.ShizukuCommandTransportTest', 'app.daiyu.android.terminal.LinuxSettingsApplicationFreezeTest', 'app.daiyu.android.integration.tools.TerminalJobSessionTest', 'app.daiyu.android.terminal.TerminalRegistryRetentionTest', 'app.daiyu.android.terminal.TerminalJobHistoryReaderTest'}
+          expected = {'app.daiyu.android.terminal.RootScopeCommandProcessTest', 'app.daiyu.android.terminal.TerminalGridBufferTest', 'app.daiyu.android.terminal.LinuxRootfsBackupAccessTest', 'app.daiyu.android.ui.screens.chat.conversation.TerminalToolTargetTest', 'app.daiyu.android.ui.screens.terminal.TerminalTaskOutputTest', 'app.daiyu.android.integration.tools.RunCommandToolsTest', 'app.daiyu.android.integration.tools.RunCatalogToolsTest', 'app.daiyu.android.terminal.LinuxRunnerGenerationPinsTest', 'app.daiyu.android.terminal.PtyRootScopeProtocolTest', 'app.daiyu.android.terminal.LinuxWorkspaceDirectoryTest', 'app.daiyu.android.terminal.LinuxEnvironmentStoreTest', 'app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapperTest', 'app.daiyu.android.integration.tools.ShizukuCommandTransportTest', 'app.daiyu.android.terminal.LinuxSettingsApplicationFreezeTest', 'app.daiyu.android.integration.tools.TerminalJobSessionTest', 'app.daiyu.android.terminal.TerminalRegistryRetentionTest', 'app.daiyu.android.terminal.TerminalJobHistoryReaderTest'}
           suites = [ET.parse(p).getroot() for folder in ('app/build/test-results/testDebugUnitTest',) for p in Path(folder).glob('TEST-*.xml')]
           names = [suite.attrib['name'] for suite in suites]
           import sys

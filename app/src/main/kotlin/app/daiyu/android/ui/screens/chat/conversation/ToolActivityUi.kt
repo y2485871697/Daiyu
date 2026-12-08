@@ -7,7 +7,7 @@ import app.daiyu.android.domain.runtime.ToolDisposition
 /** 将工具回执和运行阶段映射为界面上的活动状态。 */
 enum class ToolActivityUi(val label: String) {
     PENDING(""), QUEUED("排队中"), PREPARING("准备中"), RUNNING("执行中"), WAITING("等待回答"),
-    PAUSING("暂停中"), PAUSED("已暂停"), STOPPING("停止中"), STOPPED("已停止"), INTERRUPTED("已中断"),
+    PAUSING("暂停中"), PAUSED("已暂停"), STOPPING("停止中"), STOPPED("已停止"), INTERRUPTED("已中断"), AWAITING_EXIT("待查询最终退出"),
     SUCCESS("成功"), FAILED("失败"), UNKNOWN("结果未确认"), NOT_EXECUTED("未执行");
 
     val inFlight: Boolean get() = this == RUNNING || this == WAITING || this == PAUSING || this == STOPPING
@@ -15,6 +15,7 @@ enum class ToolActivityUi(val label: String) {
     companion object {
         fun from(state: WorkStepState): ToolActivityUi = when (state) {
             WorkStepState.PENDING -> PENDING
+            WorkStepState.AWAITING_EXIT -> AWAITING_EXIT
             WorkStepState.OK -> SUCCESS
             WorkStepState.FAILED -> FAILED
             WorkStepState.UNKNOWN -> UNKNOWN
@@ -26,7 +27,7 @@ enum class ToolActivityUi(val label: String) {
 data class ToolReceiptUi(val state: WorkStepState, val activity: ToolActivityUi = ToolActivityUi.from(state),
     /** Null means the receipt cannot establish dispatch; a returned result can still establish it. */
     val dispatched: Boolean? = when (activity) {
-        ToolActivityUi.RUNNING, ToolActivityUi.WAITING, ToolActivityUi.SUCCESS, ToolActivityUi.FAILED -> true
+        ToolActivityUi.RUNNING, ToolActivityUi.WAITING, ToolActivityUi.SUCCESS, ToolActivityUi.FAILED, ToolActivityUi.AWAITING_EXIT -> true
         ToolActivityUi.PENDING, ToolActivityUi.QUEUED, ToolActivityUi.NOT_EXECUTED -> false
         else -> null
     })

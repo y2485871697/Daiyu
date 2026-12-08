@@ -1,0 +1,46 @@
+name: 代鱼全量 Python 契约
+run-name: 代鱼全量 Python 契约 ${{ inputs.check_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: 检查目标完整提交 SHA（必须与触发的 main 一致）
+        type: string
+        required: true
+      check_id:
+        description: 本次检查标识（不含凭据）
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  contracts:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+      PYTHONPATH: tests
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: 核对完整源码 SHA
+        run: |
+          test -n "$EXPECTED_SHA"
+          python3 scripts/cooperation/cloud_checks.py --verify-revision-only
+      - name: 运行全量契约（逐项保留输出）
+        shell: bash
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/python-contracts"
+          python3 -u -B -m unittest discover -v -s tests 2>&1 | tee "$RUNNER_TEMP/python-contracts/unittest.log"
+      - name: 保留检查日志
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: python-contracts-${{ github.sha }}
+          path: ${{ runner.temp }}/python-contracts/unittest.log
+          if-no-files-found: warn

@@ -4,6 +4,31 @@ import org.json.JSONObject
 
 /** Validated exit facts only. Never restores a Process, a session or permission to control it. */
 internal object TerminalJobCompletionEvidence {
+    enum class WaitState(val wire: String) { RUNNING("running"), FINALIZING_OUTPUT("finalizing_output") }
+
+    fun matchesLive(value: JSONObject, record: TerminalJobHistoryReader.Record): Boolean =
+        value.opt("owner") == record.owner && value.opt("scope") == record.scope &&
+            value.opt("session_id") == record.sessionId && value.opt("job_id") == record.jobId &&
+            value.opt("backend") == record.backend && value.opt("mode") == record.mode && !value.has("error")
+
+    fun pending(value: JSONObject, record: TerminalJobHistoryReader.Record): WaitState? {
+        if (!matchesLive(value, record) || record.mode != "sync" || value.opt("ok") != true ||
+            value.opt("execution") != "unknown" || value.opt("wait_pending") != true ||
+            !value.isNull("process_identity_failure")) return null
+        return when (value.opt("state")) {
+            "running" -> WaitState.RUNNING.takeIf { value.opt("exit_code") == JSONObject.NULL }
+            "exited" -> WaitState.FINALIZING_OUTPUT.takeIf { value.opt("output_complete") == false }
+            else -> null
+        }
+    }
+
+    fun pendingSnapshot(value: JSONObject, wait: WaitState): JSONObject = JSONObject(value.toString())
+        .put("outcome", "PENDING").put("execution", "in_progress").put("completed", false)
+        .put("wait_state", wait.wire).put("exit_code", JSONObject.NULL).put("replay_allowed", false)
+        .put("snapshot_only", true)
+        .put("message", if (wait == WaitState.RUNNING) "命令在取样时仍在运行；不要重发，请用 terminal_read 按原 job_id 查询。"
+            else "进程已退出，输出仍在收尾；不要重发，请用 terminal_read 按原 job_id 查询。")
+
     /** Only the already-retained transport may supply live evidence; all locator fields are mandatory. */
     fun observed(value: JSONObject, record: TerminalJobHistoryReader.Record): Int? = runCatching {
         require(value.opt("owner") == record.owner && value.opt("scope") == record.scope &&

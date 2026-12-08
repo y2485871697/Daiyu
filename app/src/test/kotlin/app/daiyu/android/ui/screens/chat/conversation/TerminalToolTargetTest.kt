@@ -220,6 +220,25 @@ class TerminalToolTargetTest {
         }
     }
 
+    @Test fun pendingExitSnapshotDoesNotRenderAsSuccessOrKeepTheReplyActive() {
+        val call = ToolInvocation(ToolCallId("pending-exit"), "terminal_exec", "{}")
+        for ((state, label) in listOf("running" to "取样时仍在运行", "finalizing_output" to "进程已退出，输出仍在收尾")) {
+            val result = JSONObject().put("outcome", "PENDING").put("execution", "in_progress")
+                .put("snapshot_only", true).put("completed", false).put("replay_allowed", false)
+                .put("wait_state", state).put("backend", "android").put("uid", 10444).toString()
+            val owner = runtimeOwner(MessageBlock.Tool(call, result)).copy(status = RunStatus.COMPLETED)
+            for (receipt in listOf(WorkStepState.OK, null)) {
+                val turn = ChatTurnMapper.map(listOf(owner), toolState = { _, _ -> receipt }).single() as ChatTurnUi.Assistant
+                val shown = turn.workflowContent().withResolvedTerminalCards()
+                val step = shown.work!!.segments.flatMap { it.steps }.single()
+                assertEquals(WorkStepState.AWAITING_EXIT, step.state)
+                assertEquals(ToolActivityUi.AWAITING_EXIT, step.displayActivity)
+                assertEquals(label, step.detail)
+                assertFalse(step.activity.inFlight)
+            }
+        }
+    }
+
     @Test fun dispatchedUnknownWithoutTargetSurvivesCompletionAndRestoreWithoutInventingIdentity() {
         val call = ToolInvocation(ToolCallId("uncertain-call"), "terminal_exec", """{"environment":"linux","command":"private"}""")
         for (status in listOf(RunStatus.RUNNING, RunStatus.COMPLETED, RunStatus.STOPPED, RunStatus.INTERRUPTED)) {

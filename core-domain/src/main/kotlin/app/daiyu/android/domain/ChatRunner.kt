@@ -1731,6 +1731,12 @@ private fun notExecutedToolResult(toolName: String, code: String): String {
     val original = "{\"ok\":false,\"executed\":false,\"error\":" + jsonQuote(code) + "}"
     if (code == "batch_contains_unknown_replay" || code == "unknown_effect_no_replay" || code == "unknown_effect_protected")
         return original.dropLast(1) + ",\"message\":\"未执行本次调用。不要重放结果未知的操作；可将独立操作或只读核实另行提交。\"}"
+    if (toolName == "terminal_exec") {
+        val prefix = "terminal_previous_job_in_progress:job_id="
+        val job = code.removePrefix(prefix)
+        if (job != code && job.matches(Regex("[a-f0-9-]{36}"))) return original.dropLast(1) +
+            ",\"job_id\":" + jsonQuote(job) + ",\"message\":\"本次新命令未执行。原任务仍在运行或收尾，请用 terminal_read 查询原 job_id，不要重发。\"}"
+    }
     if (toolName !in setOf("screen", "screen_action", "launch_app")) return original
     val hint = when (code) {
         "APPLICATION_WINDOW_NOT_ACTIVE_NOT_EXECUTED", "NO_ACTIVE_EXTERNAL_WINDOW" ->

@@ -178,7 +178,7 @@ data class WorkStepUi(
     val toolCallId: String get() = id
 }
 
-enum class WorkStepState { PENDING, OK, FAILED, UNKNOWN, NOT_EXECUTED }
+enum class WorkStepState { PENDING, AWAITING_EXIT, OK, FAILED, UNKNOWN, NOT_EXECUTED }
 enum class ComposerPhase { IDLE, RUNNING, PAUSED }
 
 /** Null means no controllable owner. PAUSED is a UI projection of pauseRequested, never RunStatus. */

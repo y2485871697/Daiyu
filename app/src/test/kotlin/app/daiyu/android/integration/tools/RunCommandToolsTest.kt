@@ -96,8 +96,11 @@ class RunCommandToolsTest {
                         if (failExecute) throw java.io.IOException("sent but receipt lost")
                         executedCommands.add(arguments.getString("command"))
                         return JSONObject().put("ok", true).put("execution", if (pendingReads > 0) "unknown" else execution)
-                            .put("wait_pending", pendingReads > 0).put("exit_code", exitCode ?: JSONObject.NULL)
-                            .put("job_id", "00000000-0000-0000-0000-000000000001").put("stdout", "exact\n").apply {
+                            .put("wait_pending", pendingReads > 0).put("exit_code", if (pendingReads > 0) JSONObject.NULL else exitCode ?: JSONObject.NULL)
+                            .put("job_id", "00000000-0000-0000-0000-000000000001").put("stdout", "exact\n")
+                            .put("owner", owner.conversationId.value).put("scope", "${owner.runId.value}-android")
+                            .put("session_id", "session").put("backend", "android").put("mode", "sync")
+                            .put("state", if (pendingReads > 0) "running" else "exited").put("output_complete", pendingReads == 0).apply {
                                 if (journalCommitUnknown) put("ok", false).put("execution", "unknown")
                                     .put("error", "journal_commit_unknown_not_replayed")
                             }
@@ -107,7 +110,7 @@ class RunCommandToolsTest {
                         onRead()
                         if (pendingReads > 0) pendingReads--
                         return JSONObject().put("ok", true).put("execution", if (pendingReads > 0) "unknown" else "executed")
-                            .put("wait_pending", pendingReads > 0).put("exit_code", exitCode ?: JSONObject.NULL)
+                            .put("wait_pending", pendingReads > 0).put("exit_code", if (pendingReads > 0) JSONObject.NULL else exitCode ?: JSONObject.NULL)
                             .put("job_id", id).put("stdout", "exact\n")
                             .put("owner", owner.conversationId.value).put("scope", "${owner.runId.value}-android")
                             .put("session_id", "session").put("backend", "android").put("mode", "sync")
@@ -207,9 +210,25 @@ class RunCommandToolsTest {
     @Test(timeout = 5000) fun pendingJobDoesNotBlockReceiptIndefinitely() {
         val fixture = Fixture().apply { pendingReads = Int.MAX_VALUE }
         try {
-            val unknown = fixture.dispatch(timeout = 1) as DispatchOutcome.Unknown
-            assertEquals("terminal_outcome_unknown_no_resend:job_id=00000000-0000-0000-0000-000000000001", unknown.code)
+            val accepted = fixture.dispatch(timeout = 1) as DispatchOutcome.Confirmed
+            val pending = JSONObject(accepted.payload)
+            val id = pending.getString("job_id")
+            assertEquals("00000000-0000-0000-0000-000000000001", id)
+            assertEquals("PENDING", pending.getString("outcome"))
+            assertEquals("running", pending.getString("wait_state"))
+            assertEquals("in_progress", pending.getString("execution"))
+            assertFalse(pending.getBoolean("completed"))
+            assertFalse(pending.getBoolean("replay_allowed"))
+            assertTrue(pending.isNull("exit_code"))
+            assertTrue(pending.getBoolean("snapshot_only"))
             assertEquals(1, fixture.executions)
+            assertTrue((fixture.dispatch(timeout = 1) as DispatchOutcome.Confirmed).replayed)
+            assertEquals(1, fixture.executions)
+            assertEquals(DispatchOutcome.NotExecuted("terminal_previous_job_in_progress:job_id=$id"),
+                fixture.dispatch(id = "blocked", command = "different command"))
+            assertEquals(1, fixture.executions)
+            assertEquals("PENDING", JSONObject((fixture.readJob("still-running") as DispatchOutcome.Confirmed).payload)
+                .getString("outcome"))
             val readsAtDeadline = fixture.reads
             fixture.pendingReads = 1
             val verified = fixture.readJob() as DispatchOutcome.Confirmed
@@ -218,6 +237,48 @@ class RunCommandToolsTest {
             assertTrue(fixture.dispatch(id = "later-command", command = "echo not-a-retry") is DispatchOutcome.Confirmed)
             assertEquals(2, fixture.executions)
             assertEquals(readsAtDeadline + 1, fixture.reads)
+        } finally { fixture.leaf.close() }
+    }
+
+    @Test(timeout = 5000) fun pendingAfterProcessExitDoesNotPublishAFinalExitCode() {
+        val fixture = Fixture().apply {
+            pendingReads = Int.MAX_VALUE
+            readEvidence = { it.put("state", "exited").put("exit_code", 7).put("output_complete", false) }
+        }
+        try {
+            val accepted = fixture.dispatch(timeout = 1) as DispatchOutcome.Confirmed
+            val pending = JSONObject(accepted.payload)
+            assertEquals("PENDING", pending.getString("outcome"))
+            assertEquals("finalizing_output", pending.getString("wait_state"))
+            assertTrue(pending.isNull("exit_code"))
+            assertEquals(1, fixture.executions)
+        } finally { fixture.leaf.close() }
+    }
+
+    @Test(timeout = 5000) fun verifiedExitAtAdmissionClearsPreviousPendingWithoutReplay() {
+        val fixture = Fixture().apply { pendingReads = Int.MAX_VALUE }
+        try {
+            assertTrue(fixture.dispatch(timeout = 1) is DispatchOutcome.Confirmed)
+            val reads = fixture.reads
+            fixture.pendingReads = 1
+            assertTrue(fixture.dispatch("fresh", command = "different command") is DispatchOutcome.Confirmed)
+            assertEquals(reads + 1, fixture.reads)
+            assertEquals(2, fixture.executions)
+            assertTrue((fixture.dispatch("no-repeat", timeout = 1) as DispatchOutcome.Confirmed).replayed)
+            assertEquals(2, fixture.executions)
+        } finally { fixture.leaf.close() }
+    }
+
+    @Test fun mismatchedPendingPollIsUnknownNotPendingAndDoesNotReplay() {
+        val fixture = Fixture().apply {
+            pendingReads = Int.MAX_VALUE
+            readEvidence = { it.put("scope", "foreign-scope") }
+        }
+        try {
+            assertTrue(fixture.dispatch() is DispatchOutcome.Unknown)
+            assertEquals(1, fixture.reads)
+            assertTrue(fixture.dispatch(id = "next", command = "different command") is DispatchOutcome.NotExecuted)
+            assertEquals(1, fixture.executions)
         } finally { fixture.leaf.close() }
     }
 

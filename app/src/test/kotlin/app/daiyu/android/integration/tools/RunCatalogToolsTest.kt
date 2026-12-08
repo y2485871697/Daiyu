@@ -343,6 +343,8 @@ class RunCatalogToolsTest {
     @Test fun originalJobCompletionReopensCommandAdmissionThroughTheCentralCatalogWithoutReplay() {
         var commands = 0
         var execution = "unknown"
+        var completionReady = false
+        var reads = 0
         val job = "00000000-0000-0000-0000-000000000001"
         val caps = SessionCapabilities("run", setOf(RunCommandTools.CAPABILITY))
         val tools = RunCatalogTools(ToolRegistry(), caps, ToolLedger(InMemoryToolLedgerStore()), owner.conversationId, owner.runId,
@@ -355,11 +357,16 @@ class RunCatalogToolsTest {
                                     .put("backend", "android").put("uid", 10444).put("root", false)
                                 else { commands++; JSONObject().put("ok", true).put("job_id", job)
                                     .put("execution", execution).put("exit_code", 0) }
-                            override fun read(id: String, offset: Long, limit: Int) = JSONObject().put("ok", true)
-                                .put("job_id", id).put("owner", token.conversationId.value)
-                                .put("scope", "${token.runId.value}-android").put("session_id", "fixed")
-                                .put("backend", "android").put("mode", "sync").put("state", "exited")
-                                .put("execution", "executed").put("exit_code", 0).put("output_complete", true)
+                            override fun read(id: String, offset: Long, limit: Int): JSONObject {
+                                assertEquals(job, id); assertEquals(0L, offset); assertEquals(1, limit)
+                                reads++
+                                return JSONObject().put("ok", true).put("job_id", id).put("owner", token.conversationId.value)
+                                    .put("scope", "${token.runId.value}-android").put("session_id", "fixed")
+                                    .put("backend", "android").put("mode", "sync").put("state", if (completionReady) "exited" else "running")
+                                    .put("execution", if (completionReady) "executed" else "unknown")
+                                    .put("exit_code", if (completionReady) 0 else JSONObject.NULL)
+                                    .put("output_complete", completionReady)
+                            }
                             override fun close() {}
                             override fun awaitTermination(timeoutMillis: Long) = true
                         }
@@ -373,13 +380,18 @@ class RunCatalogToolsTest {
             assertTrue(tools.execute(owner, listOf(original)) { false }.single().outcome is DispatchOutcome.Unknown)
             assertEquals(DispatchOutcome.NotExecuted("terminal_previous_outcome_unknown_no_resend"),
                 tools.execute(owner, listOf(command("blocked", "independent command"))) { false }.single().outcome)
-            val read = ToolInvocation(ToolCallId("read"), "terminal_read", JSONObject().put("job_id", job).toString())
-            assertTrue(tools.execute(owner, listOf(read)) { false }.single().outcome is DispatchOutcome.Confirmed)
+            assertEquals(1, reads)
+            assertEquals(1, commands)
+            completionReady = true
             execution = "executed"
             assertTrue(tools.execute(owner, listOf(command("next", "new command"))) { false }.single().outcome is DispatchOutcome.Confirmed)
+            assertEquals(2, reads)
             assertEquals(2, commands)
             assertTrue(tools.execute(owner, listOf(original)) { false }.single().outcome is DispatchOutcome.Unknown)
             assertEquals("original command must never be replayed", 2, commands)
+            assertTrue(tools.execute(owner, listOf(command("third", "another new command"))) { false }.single().outcome is DispatchOutcome.Confirmed)
+            assertEquals(2, reads)
+            assertEquals(3, commands)
         } finally { tools.close() }
     }
 

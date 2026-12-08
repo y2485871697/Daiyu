@@ -59,6 +59,7 @@ internal class RunCommandTools(
         const val CAPABILITY = "terminal.command.consent"
         private const val POLL_MILLIS = 250L
         private const val RECEIPT_GRACE_MILLIS = 1000L
+        private const val MAX_VERIFIED_COMPLETIONS = 128
         internal fun androidConfiguration(context: Context, workingDirectory: java.io.File,
             mode: app.daiyu.android.runningmode.RunningMode = app.daiyu.android.runningmode.AndroidRunningModeStore.get(context).mode.value): TerminalConfiguration =
             androidConfiguration(mode,
@@ -116,8 +117,11 @@ internal class RunCommandTools(
     private var closed = false
     private var unknown = false
     private data class AwaitingCompletion(val transport: CommandTransport,
-        val record: TerminalJobHistoryReader.Record)
+        val record: TerminalJobHistoryReader.Record, val callId: ToolCallId)
     private val awaitingCompletion = mutableMapOf<String, AwaitingCompletion>()
+    // A read may settle before the central ledger reports the original Unknown (or replays it).
+    // Remember only verified job IDs in this live owner; old history never opens the gate.
+    private val verifiedCompletions = linkedMapOf<String, ToolCallId>()
     private fun fenced(): Boolean = unknown || awaitingCompletion.isNotEmpty()
     private var linuxClaimed = false
     private val executionLock = Any()
@@ -174,9 +178,40 @@ internal class RunCommandTools(
             else -> null
         }
     }
+    private fun settleCompletion(id: String, expected: AwaitingCompletion, result: JSONObject) {
+        if (TerminalJobCompletionEvidence.observed(result, expected.record) == null) return
+        val settled = synchronized(lock) {
+            if (closed || awaitingCompletion[id] !== expected) false else {
+                awaitingCompletion.remove(id)
+                verifiedCompletions[id] = expected.callId
+                if (verifiedCompletions.size > MAX_VERIFIED_COMPLETIONS)
+                    verifiedCompletions.remove(verifiedCompletions.keys.first())
+                true
+            }
+        }
+        if (settled) app.daiyu.android.diagnostics.RuntimeDiagnostics.event(
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.TOOL_EXECUTION,
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.COMMAND_COMPLETION_VERIFIED)
+    }
+
+    private fun refreshCompletionBeforeApproval(call: ToolExecutionContext): AwaitingCompletion? {
+        if (denied(call) != null || call.cancelled()) return null
+        val expected = synchronized(lock) {
+            if (closed || unknown) null else awaitingCompletion.values.singleOrNull()
+        } ?: return null
+        val id = expected.record.jobId
+        // One bounded status read from the original live transport, not a poll or a command.
+        val result = try { expected.transport.read(id, 0, 1) }
+        catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
+        catch (_: Exception) { return null }
+        if (call.cancelled()) return null
+        settleCompletion(id, expected, result)
+        return expected.takeIf { TerminalJobCompletionEvidence.pending(result, it.record) != null }
+    }
+
     fun tools(): List<RegisteredTool> = listOf(object : RegisteredTool {
         override val definition = app.daiyu.android.domain.tools.ToolDefinition("terminal_exec", 1,
-            "在已选择的 Android ${if (android.backend == "shizuku") "Shizuku（仅真实授权服务，不回退应用 UID）" else if (android.root) "Root" else "应用 UID"} 身份或绑定 Linux 中执行命令。当前会话 Android 工作目录：${android.workingDirectory?.path}；$linuxDescription。已绑定时两者直通同一会话目录；Android 系统命令请选择 android，不在 Linux 内猜测执行。应用内默认许可按本次精确命令和环境放行，无需逐次确认；仍核验真实身份与系统权限，不自动提权、不自动安装、不切换环境。同步等待真实退出和完整输出；timeout_ms 是等待预算，另有最多约 1 秒的收尾查询。超出预算还没确认就返回 UNKNOWN，不代表命令没有执行；不得重发，凭 job_id 用 terminal_read 只读核实并继续不依赖该结果的工作。",
+            "在已选择的 Android ${if (android.backend == "shizuku") "Shizuku（仅真实授权服务，不回退应用 UID）" else if (android.root) "Root" else "应用 UID"} 身份或绑定 Linux 中执行命令。当前会话 Android 工作目录：${android.workingDirectory?.path}；$linuxDescription。已绑定时两者直通同一会话目录；Android 系统命令请选择 android，不在 Linux 内猜测执行。应用内默认许可按本次精确命令和环境放行，无需逐次确认；仍核验真实身份与系统权限，不自动提权、不自动安装、不切换环境。同步等待真实退出和完整输出；timeout_ms 是等待预算，另有最多约 1 秒的收尾查询。超出预算时，已核实在运行或输出收尾的命令返回 PENDING 和 job_id；无法核实才返回 UNKNOWN。两种情况都不得重发。凭 job_id 用 terminal_read 只读取进度和最终退出回执；后续新命令准入前也会对可核实的原任务只读确认一次，凭有效退出凭证才解除该任务的门禁。",
             CAPABILITY, ToolEffect.WRITE, ToolSchema(listOf(
                 ArgumentField("command", ArgumentType.Text(maxLength = 32768, minimumLength = 1)),
                 ArgumentField("environment", ArgumentType.Text(choices = setOf("android", "linux"))),
@@ -194,8 +229,10 @@ internal class RunCommandTools(
                 "工作目录：${config?.linux?.guestWorkingDirectory ?: config?.workingDirectory?.path}\n" +
                 "环境变量：${config?.linux?.environment.orEmpty() + config?.environment.orEmpty()}\n" +
                 "共享映射：${config?.linux?.sharedMounts.orEmpty()}\n等待上限：${timeout}ms\n\n完整命令：\n$command"
+            var previousPending: AwaitingCompletion? = null
             return PreparedTool.approvedWrite(effect,
                 approve = { call ->
+                    previousPending = if (config != null) refreshCompletionBeforeApproval(call) else null
                     val available = synchronized(lock) { !closed && !fenced() } && config != null
                     if (available && denied(call) == null && !call.cancelled() && approve(call, effect, disclosure) &&
                         !call.cancelled() && denied(call) == null)
@@ -206,12 +243,17 @@ internal class RunCommandTools(
                     else -> null
                 } },
                 approvalDeniedCode = { call ->
-                    denied(call)?.code ?: if (synchronized(lock) { fenced() }) {
+                    val pendingId = synchronized(lock) {
+                        previousPending?.record?.jobId?.takeIf { !unknown && awaitingCompletion[it] === previousPending }
+                    }
+                    denied(call)?.code ?: if (call.cancelled()) "terminal_cancelled"
+                    else if (pendingId != null) "terminal_previous_job_in_progress:job_id=$pendingId"
+                    else if (synchronized(lock) { fenced() }) {
                         app.daiyu.android.diagnostics.RuntimeDiagnostics.event(
                             app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.TOOL_EXECUTION,
                             app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.COMMAND_PREVIOUS_OUTCOME_UNKNOWN)
                         "terminal_previous_outcome_unknown_no_resend"
-                    } else if (call.cancelled()) "terminal_cancelled" else "write_approval_denied"
+                    } else "write_approval_denied"
                 },
                 execute = { call -> execute(call, effect, environment, command, timeout) })
         }
@@ -234,16 +276,12 @@ internal class RunCommandTools(
                     val result = if (expected != null) expected.transport.read(id, offset, limit)
                         else handles.asSequence().map { it.read(id, offset, limit) }
                             .firstOrNull { it.optBoolean("ok") }
-                    if (expected != null && result != null &&
-                        TerminalJobCompletionEvidence.observed(result, expected.record) != null) {
-                        val settled = synchronized(lock) {
-                            if (!closed && awaitingCompletion[id] === expected) awaitingCompletion.remove(id) != null else false
-                        }
-                        if (settled) app.daiyu.android.diagnostics.RuntimeDiagnostics.event(
-                            app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.TOOL_EXECUTION,
-                            app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.COMMAND_COMPLETION_VERIFIED)
-                    }
-                    val readable = result ?: (if (expected == null) readPrevious(id, offset, limit) else null)
+                    if (expected != null && result != null) settleCompletion(id, expected, result)
+                    val waiting = if (expected != null && result != null)
+                        TerminalJobCompletionEvidence.pending(result, expected.record) else null
+                    val readable = if (result != null && waiting != null)
+                        TerminalJobCompletionEvidence.pendingSnapshot(result, waiting)
+                    else result ?: (if (expected == null) readPrevious(id, offset, limit) else null)
                     if (call.cancelled()) ExecutionReceipt.NotExecuted("terminal_cancelled")
                     else ExecutionReceipt.Confirmed((readable ?: JSONObject().put("ok", false)
                         .put("error", "job_not_owned_by_conversation")).toString())
@@ -350,17 +388,19 @@ internal class RunCommandTools(
             .put("mode", "sync").put("timeout_ms", timeout))
         val waitNanos = TimeUnit.MILLISECONDS.toNanos(timeout + RECEIPT_GRACE_MILLIS)
         val jobId = raw.optString("job_id").takeIf { it.matches(Regex("[a-f0-9-]{36}")) }
+        val backend = opened.opt("backend") as? String
+        val session = opened.opt("session_id") as? String
+        val record = if (jobId != null && backend in setOf("android", "linux:debian", "linux:alpine") &&
+            !session.isNullOrBlank()) TerminalJobHistoryReader.Record(jobId, owner.conversationId.value,
+            "${owner.runId.value}-$environment", session, "sync", checkNotNull(backend),
+            scopeDrainRequired = opened.opt("root") == true) else null
+        fun retainWait() = synchronized(lock) {
+            if (record != null && !raw.has("error")) {
+                awaitingCompletion[record.jobId] = AwaitingCompletion(registry, record, call.invocation.id)
+            } else unknown = true
+        }
         fun unconfirmed(): ExecutionReceipt.Unknown {
-            synchronized(lock) {
-                val backend = opened.opt("backend") as? String
-                val session = opened.opt("session_id") as? String
-                if (jobId != null && backend in setOf("android", "linux:debian", "linux:alpine") &&
-                    !session.isNullOrBlank() && !raw.has("error")) {
-                    awaitingCompletion[jobId] = AwaitingCompletion(registry, TerminalJobHistoryReader.Record(
-                        jobId, owner.conversationId.value, "${owner.runId.value}-$environment", session, "sync",
-                        checkNotNull(backend), scopeDrainRequired = opened.opt("root") == true))
-                } else unknown = true
-            }
+            retainWait()
             app.daiyu.android.diagnostics.RuntimeDiagnostics.event(
                 app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.TOOL_EXECUTION,
                 app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.COMMAND_COMPLETION_WAITING,
@@ -368,15 +408,14 @@ internal class RunCommandTools(
             val code = "terminal_outcome_unknown_no_resend"
             return ExecutionReceipt.Unknown(if (jobId == null) code else "$code:job_id=$jobId")
         }
-        while (jobId != null && raw.optBoolean("ok") && !raw.has("error") && raw.optBoolean("wait_pending") &&
-            raw.optString("execution") == "unknown") {
-            if (call.cancelled() || synchronized(lock) { closed }) break
+        while (record != null && TerminalJobCompletionEvidence.pending(raw, record) != null) {
+            if (call.cancelled() || synchronized(lock) { closed }) return unconfirmed()
             val remaining = waitNanos - (System.nanoTime() - waitStarted)
             if (remaining <= 0) break
             val next = try {
                 TimeUnit.NANOSECONDS.sleep(minOf(remaining, TimeUnit.MILLISECONDS.toNanos(POLL_MILLIS)))
-                if (call.cancelled() || synchronized(lock) { closed }) break
-                registry.read(jobId, 0, 16384)
+                if (call.cancelled() || synchronized(lock) { closed }) return unconfirmed()
+                registry.read(record.jobId, 0, 16384)
             } catch (interrupted: InterruptedException) {
                 Thread.currentThread().interrupt()
                 return unconfirmed()
@@ -384,9 +423,21 @@ internal class RunCommandTools(
                 return unconfirmed()
             }
             // A failed or mismatched lookup cannot establish that the already dispatched job did not execute.
-            if (!next.optBoolean("ok") || next.has("error") || next.optString("job_id") != jobId ||
-                next.optString("execution") !in setOf("executed", "unknown")) return unconfirmed()
+            if (!next.optBoolean("ok") || !TerminalJobCompletionEvidence.matchesLive(next, record) ||
+                next.optString("execution") !in setOf("executed", "unknown") ||
+                (next.optString("execution") == "executed" && TerminalJobCompletionEvidence.observed(next, record) == null))
+                return unconfirmed()
             raw = next
+        }
+        val waiting = record?.let { TerminalJobCompletionEvidence.pending(raw, it) }
+        if (waiting != null && !call.cancelled() && !synchronized(lock) { closed }) {
+            retainWait()
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.event(
+                app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.TOOL_EXECUTION,
+                app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.COMMAND_COMPLETION_WAITING, count = timeout)
+            // The tool returned a confirmed observation, NOT a completed command. Recording the
+            // snapshot also prevents the original command from being replayed via the central ledger.
+            return ExecutionReceipt.Confirmed(TerminalJobCompletionEvidence.pendingSnapshot(raw, waiting).toString())
         }
         return when (raw.optString("execution")) {
             "executed" -> {
@@ -404,8 +455,12 @@ internal class RunCommandTools(
         synchronized(lock) {
             for (result in results) {
                 val outcome = result.outcome as? DispatchOutcome.Unknown ?: continue
+                // The ledger refuses a retry of the same call without executing it. Do not
+                // turn that refusal into a new hard fence for a locally tracked original call.
+                if (outcome.code == "unknown_effect_protected" &&
+                    (awaitingCompletion.values.any { it.callId == result.callId } || result.callId in verifiedCompletions.values)) continue
                 val id = outcome.code.removePrefix("terminal_outcome_unknown_no_resend:job_id=")
-                if (id !in awaitingCompletion) unknown = true
+                if (awaitingCompletion[id]?.callId != result.callId && verifiedCompletions[id] != result.callId) unknown = true
             }
         }
     }

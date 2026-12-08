@@ -5,7 +5,7 @@ import org.json.JSONObject
 /** 按工具名和操作类型生成卡片分类、标题及摘要。 */
 internal object ToolCardPresentations {
     val categories = setOf("memory", "skills", "delegation", "child_control", "workspace", "terminal", "background_job", "files", "image_read", "browser", "gui", "apps", "device_read", "personal_search", "system_action", "generation", "speech", "mcp", "context", "user_question", "generic")
-    data class Presentation(val category: String, val title: String, val summary: String, val sections: List<ToolDetailSectionUi>, val details: ToolCategoryDetailsUi, val targetLabel: String? = null, val hasScreenScreenshot: Boolean = false, val hasBrowserScreenshot: Boolean = false, val operationGlyph: String = "generic")
+    data class Presentation(val category: String, val title: String, val summary: String, val sections: List<ToolDetailSectionUi>, val details: ToolCategoryDetailsUi, val targetLabel: String? = null, val hasScreenScreenshot: Boolean = false, val hasBrowserScreenshot: Boolean = false, val operationGlyph: String = "generic", val terminalWaiting: Boolean = false)
     private val tools = buildMap {
         fun group(category: String, vararg entries: Pair<String, String>) { entries.forEach { (name, title) -> put(name, category to title) } }
         group("memory", "assistant_memory_search" to "检索记忆", "assistant_memory_read" to "读取记忆", "assistant_memory_write" to "写入记忆")
@@ -67,6 +67,16 @@ internal object ToolCardPresentations {
         }
         val params = numbers(args, paramKeys)
         val output = resultJson.read(65_536)
+        val wait = if (toolName == "terminal_exec" || toolName == "terminal_read") resultJson.read(2_097_152)?.let {
+            if (it.opt("outcome") == "PENDING" && it.opt("execution") == "in_progress" &&
+                it.opt("snapshot_only") == true && it.opt("completed") == false && it.opt("replay_allowed") == false)
+                when (it.opt("wait_state")) {
+                    "running" -> "取样时仍在运行"
+                    "finalizing_output" -> "进程已退出，输出仍在收尾"
+                    else -> null
+                }
+            else null
+        } else null
         val returned = when (toolName) {
             "launch_app" -> if (output?.optString("status") == "PLATFORM_LAUNCH_ACCEPTED_NOT_VERIFIED")
                 listOf("启动请求已受理 · 界面未核实") else emptyList()
@@ -105,6 +115,7 @@ internal object ToolCardPresentations {
             kind.first in setOf("delegation", "child_control") -> ""
             kind.first == "personal_search" -> "仅显示检索范围与数量，私密正文已隐藏"
             params.isNotBlank() -> params
+            wait != null -> wait
             result == null -> "等待执行回执"
             else -> "已收到返回内容，状态以执行回执为准"
         }
@@ -125,7 +136,7 @@ internal object ToolCardPresentations {
         val title = target?.let { "$operationTitle · ${it.label}" } ?: operationTitle
         return Presentation(kind.first, title, summary, sections, details, target?.label, screenScreenshot,
             hasBrowserScreenshot = toolName in setOf("browser_read", "browser_write") && argumentJson.read(Int.MAX_VALUE)?.optString("action") == "screenshot",
-            operationGlyph = toolOperationGlyph(toolName, argumentJson))
+            operationGlyph = toolOperationGlyph(toolName, argumentJson), terminalWaiting = wait != null)
     }
     private fun arrayCount(value: JSONObject?, key: String, label: String): String =
         value?.optJSONArray(key)?.let { "$label：${it.length()}" }.orEmpty()

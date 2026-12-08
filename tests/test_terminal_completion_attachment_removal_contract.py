@@ -12,12 +12,19 @@ class TerminalCompletionAttachmentRemovalContract(unittest.TestCase):
     def test_original_job_read_settles_only_strict_matching_completion_without_execution(self):
         source = (MAIN / "integration/tools/RunCommandTools.kt").read_text()
         read = source.split('"terminal_read", 1,', 1)[1].split('"read_image", 1,', 1)[0]
-        for token in ("expected.transport.read(id, offset, limit)",
-                      "TerminalJobCompletionEvidence.observed(result, expected.record)",
-                      "awaitingCompletion[id] === expected", "awaitingCompletion.remove(id)"):
-            self.assertIn(token, read)
-        self.assertNotIn("registry.execute(", read)
-        self.assertNotIn("unknown = false", read)
+        self.assertIn("expected.transport.read(id, offset, limit)", read)
+        self.assertIn("settleCompletion(id, expected, result)", read)
+        settle = source.split("private fun settleCompletion", 1)[1].split("private fun refreshCompletionBeforeApproval", 1)[0]
+        for token in ("TerminalJobCompletionEvidence.observed(result, expected.record)",
+                      "awaitingCompletion[id] !== expected", "awaitingCompletion.remove(id)", "verifiedCompletions[id] = expected.callId"):
+            self.assertIn(token, settle)
+        approval = source.split("approve = { call ->", 1)[1].split("admit = { call ->", 1)[0]
+        self.assertLess(approval.index("refreshCompletionBeforeApproval(call)"), approval.index("!fenced()"))
+        refresh = source.split("private fun refreshCompletionBeforeApproval", 1)[1].split("fun tools()", 1)[0]
+        self.assertIn("if (closed || unknown) null else awaitingCompletion.values.singleOrNull()", refresh)
+        self.assertIn("expected.transport.read(id, 0, 1)", refresh)
+        self.assertNotIn(".execute(", read + refresh)
+        self.assertNotIn("unknown = false", read + refresh + settle)
         evidence = (MAIN / "terminal/TerminalJobCompletionEvidence.kt").read_text()
         for token in ('value.opt("owner") == record.owner', 'value.opt("scope") == record.scope',
                       'value.opt("session_id") == record.sessionId', 'value.opt("job_id") == record.jobId',
@@ -32,6 +39,24 @@ class TerminalCompletionAttachmentRemovalContract(unittest.TestCase):
         self.assertIn('if ("terminal_exec" in names) commands?.markUnknown()', catalog)
         self.assertIn("originalJobCompletionReopensCommandAdmissionThroughTheCentralCatalogWithoutReplay",
                       (UNIT / "integration/tools/RunCatalogToolsTest.kt").read_text())
+
+    def test_pending_snapshot_separates_command_status_from_the_tool_receipt(self):
+        evidence = (MAIN / "terminal/TerminalJobCompletionEvidence.kt").read_text()
+        for key in ('matchesLive(value, record)', 'value.opt("wait_pending") != true',
+                    'value.isNull("process_identity_failure")', 'WaitState.FINALIZING_OUTPUT',
+                    '.put("snapshot_only", true)', '.put("completed", false)', '.put("replay_allowed", false)'):
+            self.assertIn(key, evidence)
+        source = (MAIN / "integration/tools/RunCommandTools.kt").read_text()
+        self.assertIn('TerminalJobCompletionEvidence.pendingSnapshot(raw, waiting)', source)
+        self.assertIn('terminal_previous_job_in_progress:job_id=', source)
+        self.assertIn('terminal_previous_outcome_unknown_no_resend', source)
+        mapper = (MAIN / "ui/screens/chat/conversation/ChatTurnMapper.kt").read_text()
+        self.assertIn('if (display.terminalWaiting) WorkStepState.AWAITING_EXIT', mapper)
+        command_tests = (UNIT / "integration/tools/RunCommandToolsTest.kt").read_text()
+        for name in ('pendingAfterProcessExitDoesNotPublishAFinalExitCode',
+                     'mismatchedPendingPollIsUnknownNotPendingAndDoesNotReplay',
+                     'verifiedExitAtAdmissionClearsPreviousPendingWithoutReplay'):
+            self.assertIn(name, command_tests)
 
     def test_unknown_terminal_card_is_retained_without_claiming_environment_or_dispatch(self):
         source = (MAIN / "ui/screens/chat/conversation/ChatScreenModels.kt").read_text()

@@ -70,7 +70,7 @@ class LinuxSettingsScreenTest : WiredActivityTestCase() {
         ui.waitUntil(5_000) { page.state.value.listConfirmed }
         mainThread {
             activity.setContent {
-                val registry = pickerRegistry ?: LocalActivityResultRegistryOwner.current
+                val registry = pickerRegistry ?: activity
                 CompositionLocalProvider(LocalActivityResultRegistryOwner provides registry) {
                     AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                         LinuxSettingsScreen(controller, page, onBack = {}, runningModeStore = modes, filesOnly = filesOnly, onOpenTerminal = onOpenTerminal,

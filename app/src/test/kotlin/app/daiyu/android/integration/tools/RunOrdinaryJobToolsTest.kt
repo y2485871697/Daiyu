@@ -10,31 +10,36 @@ import org.junit.Test
 import java.io.File
 
 class RunOrdinaryJobToolsTest {
-    private val owner = runnerOwner(Message(MessageId("m"), ConversationId("c"), RunId("r"),
-        Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING))
+    @get:org.junit.Rule val liveOwners = LiveRunnerOwners()
+    private val message = Message(MessageId("m"), ConversationId("c"), RunId("r"),
+        Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
+    private val owner = runnerOwner(message)
     private val auth = TaskAuthorization("s", "r")
     private val capabilities = SessionCapabilities("s", setOf(TerminalJobSession.CAPABILITY))
     private var launches = 0
     private var pins = 0
     private var retained = 0
-    private fun scope(configurations: Map<String, TerminalConfiguration>, readPrevious: (String) -> JSONObject? = { null }) = RunOrdinaryJobTools(ContextWrapper(null),
-        owner, auth, capabilities, configurations, launch = { launches++; error("prepare launched backend") },
+    private fun scope(configurations: Map<String, TerminalConfiguration>, runOwner: app.daiyu.android.domain.runtime.RunExecutionOwner = owner,
+        readPrevious: (String) -> JSONObject? = { null }) = RunOrdinaryJobTools(ContextWrapper(null),
+        runOwner, auth, capabilities, configurations, launch = { launches++; error("prepare launched backend") },
         pinWorkspace = { pins++; error("prepare pinned workspace") }, retainJob = { retained++; error("prepare retained job") }, readPrevious = readPrevious)
     private fun arguments(environment: String, mode: String) = JSONObject().put("command", "id -u")
         .put("environment", environment).put("mode", mode).toString()
     @Test fun nextRunCanReadOriginalBackgroundJobWithoutLaunchingOrClaimingIt() {
         val id = "00000000-0000-0000-0000-000000000007"
         var requested: String? = null
-        val tools = scope(mapOf("android" to TerminalConfiguration(workingDirectory = File("/fixed")))) { job ->
+        val current = liveOwners.issue(message)
+        val tools = scope(mapOf("android" to TerminalConfiguration(workingDirectory = File("/fixed"))), current) { job ->
             requested = job
             JSONObject().put("ok", true).put("execution", "unknown").put("job_id", job)
         }
         val registry = ToolRegistry().also { r -> tools.tools.forEach { r.register(it) } }
         val dispatcher = ToolDispatcher(registry.snapshot(), capabilities, ToolLedger(InMemoryToolLedgerStore()))
         val result = dispatcher.dispatchOwned(auth, listOf(ToolInvocation(ToolCallId("read-old"),
-            TerminalJobSession.READ, JSONObject().put("job_id", id).toString())), owner).single().outcome as DispatchOutcome.Confirmed
+            TerminalJobSession.READ, JSONObject().put("job_id", id).toString())), current).single().outcome
+        assertTrue(result.toString(), result is DispatchOutcome.Confirmed)
         assertEquals(id, requested)
-        assertEquals("unknown", JSONObject(result.payload).getString("execution"))
+        assertEquals("unknown", JSONObject((result as DispatchOutcome.Confirmed).payload).getString("execution"))
         assertEquals(0, launches); assertEquals(0, pins); assertEquals(0, retained)
     }
     @Test fun shizukuAsyncAndDaemonAreExplicitlyRefusedBeforeLedgerOrSideEffects() {

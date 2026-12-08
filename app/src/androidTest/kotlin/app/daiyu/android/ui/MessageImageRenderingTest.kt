@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.test.*
@@ -254,13 +257,14 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             if (index == mediaIndex) ChatTurnUi.User(owner.messageId, "", content = listOf(media))
             else ChatTurnUi.User("row-$index", "history row $index")
         }
+        var scrollRequest by mutableStateOf(ChatScrollRequest(serial = 1, messageId = "row-20", followBottom = false))
         try {
             mainThread {
                 activity.setContent {
                     AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                         Box(Modifier.size(320.dp, 240.dp)) {
                             ChatMessageList(rows, ChatScreenActions(), imageLoader = loader,
-                                scrollRequest = ChatScrollRequest(serial = 1, messageId = "row-20", followBottom = false))
+                                scrollRequest = scrollRequest)
                         }
                     }
                 }
@@ -271,7 +275,6 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             val mediaNode = if (isVideo) ui.onNodeWithTag("message-video-thumbnail:1", useUnmergedTree = true)
                 else ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true)
             mediaNode.assertIsNotDisplayed()
-            val list = ui.onNodeWithTag("chat-messages", useUnmergedTree = true)
             val bubble = ui.onNodeWithTag("message-user-bubble:${owner.messageId}", useUnmergedTree = true)
             val slot = ui.onNodeWithTag(if (isVideo) "message-video:1" else "message-image:1", useUnmergedTree = true)
             fun assertPrefetchedThumbnailDisplayed(stage: String) {
@@ -284,12 +287,21 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
                     throw AssertionError(details, failure)
                 }
             }
-            list.performScrollToIndex(mediaIndex)
+            fun jumpTo(key: String, target: SemanticsNodeInteraction) {
+                // Drive the same keyed history navigation as the screen, then require
+                // that the destination was laid out before testing thumbnail readiness.
+                mainThread { scrollRequest = ChatScrollRequest(scrollRequest.serial + 1, messageId = key, followBottom = false) }
+                ui.waitUntil(5_000) { target.isDisplayed() }
+            }
+            jumpTo(owner.messageId, bubble)
             assertPrefetchedThumbnailDisplayed("first entry")
-            list.performScrollToIndex(4)
+            assertFalse("Row IO must not have supplied the displayed thumbnail", rowRead.isCompleted)
+            jumpTo("row-4", ui.onNodeWithText("history row 4"))
             mediaNode.assertIsNotDisplayed()
-            list.performScrollToIndex(mediaIndex)
+            jumpTo(owner.messageId, bubble)
             assertPrefetchedThumbnailDisplayed("return entry")
+            assertTrue("The authorized thumbnail cache was never consulted successfully", cacheHits.get() > 0)
+            assertFalse(rowRead.isCompleted)
             val label = if (isVideo) "视频加载中" else "图片加载中"
             ui.onNodeWithText(label, substring = true, useUnmergedTree = true).assertDoesNotExist()
         } finally { rowRead.complete(bitmap) }

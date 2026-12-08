@@ -218,12 +218,16 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
         val warmPixels = AtomicReference<ImageBitmap?>()
         val firstEdge = AtomicInteger()
         val rowRead = CompletableDeferred<ImageBitmap>()
+        val rowReadsEntered = AtomicInteger()
+        val cacheHits = AtomicInteger()
         val loader = object : MessageImageLoader {
             override fun cached(expectedOwner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int) =
                 warmPixels.get().takeIf { !isVideo && expectedOwner == owner && reference == image.reference }
+                    ?.also { cacheHits.incrementAndGet() }
 
             override fun cachedVideo(expectedOwner: MessageVideoOwner, reference: MessageVideoReference, maxEdge: Int) =
                 warmPixels.get().takeIf { isVideo && expectedOwner == videoOwner && reference == videoReference }
+                    ?.also { cacheHits.incrementAndGet() }
 
             override suspend fun load(expectedOwner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int): ImageBitmap {
                 check(!isVideo && expectedOwner == owner && reference == image.reference)
@@ -240,6 +244,7 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
                     warmPixels.set(bitmap)
                     return bitmap
                 }
+                rowReadsEntered.incrementAndGet()
                 return rowRead.await()
             }
         }
@@ -267,12 +272,24 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
                 else ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true)
             mediaNode.assertIsNotDisplayed()
             val list = ui.onNodeWithTag("chat-messages", useUnmergedTree = true)
+            val bubble = ui.onNodeWithTag("message-user-bubble:${owner.messageId}", useUnmergedTree = true)
+            val slot = ui.onNodeWithTag(if (isVideo) "message-video:1" else "message-image:1", useUnmergedTree = true)
+            fun assertPrefetchedThumbnailDisplayed(stage: String) {
+                try {
+                    mediaNode.assertIsDisplayed()
+                } catch (failure: AssertionError) {
+                    val details = "$stage video=$isVideo bubbleDisplayed=${bubble.isDisplayed()} " +
+                        "slotDisplayed=${slot.isDisplayed()} slotBounds=${runCatching { slot.fetchSemanticsNode().boundsInRoot }.getOrNull()} " +
+                        "cacheHits=${cacheHits.get()} rowReads=${rowReadsEntered.get()} rowReadCompleted=${rowRead.isCompleted}"
+                    throw AssertionError(details, failure)
+                }
+            }
             list.performScrollToIndex(mediaIndex)
-            mediaNode.assertIsDisplayed()
+            assertPrefetchedThumbnailDisplayed("first entry")
             list.performScrollToIndex(4)
             mediaNode.assertIsNotDisplayed()
             list.performScrollToIndex(mediaIndex)
-            mediaNode.assertIsDisplayed()
+            assertPrefetchedThumbnailDisplayed("return entry")
             val label = if (isVideo) "视频加载中" else "图片加载中"
             ui.onNodeWithText(label, substring = true, useUnmergedTree = true).assertDoesNotExist()
         } finally { rowRead.complete(bitmap) }

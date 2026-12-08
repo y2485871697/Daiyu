@@ -12,6 +12,7 @@ data class ChatMediaPreviewItem(
     val displayName: String,
     val loadImage: suspend (Int) -> ImageBitmap?,
     val openOriginal: suspend () -> ChatMediaPreviewOriginal?,
+    // Video poster shown while playback prepares; never used for still-image previews.
     val cachedImage: () -> ImageBitmap?,
 ) {
     constructor(key: String, mimeType: String, displayName: String,

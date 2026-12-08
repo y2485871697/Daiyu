@@ -74,11 +74,7 @@ internal fun chatMediaPreviewGallery(turns: List<ChatTurnUi>, lease: PreviewLeas
                 else ChatMediaPreviewItem(messageImagePreviewKey(image), image.reference.mime,
                     messageMediaDisplayName("image", image.reference.mime),
                     loadImage = { edge -> lease.loadDisplay(image, edge.coerceIn(1, 4096)) },
-                    openOriginal = { lease.openImageOriginal(image) },
-                    cachedImage = {
-                        if (!lease.isOpen()) null else displayLoader?.cached(image.expectedOwner, image.reference, 4096)
-                            ?: lease.historyLoader.cached(image.expectedOwner, image.reference, 4096)
-                    })
+                    openOriginal = { lease.openImageOriginal(image) })
             }
             is MessageContentUi.Video -> {
                 val video = item.video

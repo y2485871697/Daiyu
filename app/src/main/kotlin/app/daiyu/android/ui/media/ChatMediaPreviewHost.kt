@@ -212,7 +212,7 @@ private fun ChatMediaPreviewPage(
     val currentTransform by rememberUpdatedState(transform)
     val updateTransform by rememberUpdatedState(onTransform)
     val updateTransforming by rememberUpdatedState(onTransforming)
-    var bitmap by remember(item) { mutableStateOf(item.cachedImage()) }
+    var bitmap by remember(item) { mutableStateOf<ImageBitmap?>(null) }
     var failed by remember(item) { mutableStateOf(false) }
     var attempt by remember(item) { mutableIntStateOf(0) }
     val video = chatMediaPreviewIsVideo(item.mimeType)

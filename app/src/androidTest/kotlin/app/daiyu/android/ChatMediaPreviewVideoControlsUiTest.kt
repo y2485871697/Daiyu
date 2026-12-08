@@ -481,6 +481,42 @@ class ChatMediaPreviewVideoControlsUiTest : WiredActivityTestCase(object : Motio
         }
     }
 
+    fun testImagePreviewWaitsForOriginalInsteadOfShowingCachedThumbnail() {
+        val thumbnail = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888)
+            .apply { eraseColor(android.graphics.Color.MAGENTA) }.asImageBitmap()
+        val original = android.graphics.Bitmap.createBitmap(12, 12, android.graphics.Bitmap.Config.ARGB_8888)
+            .apply { eraseColor(android.graphics.Color.CYAN) }.asImageBitmap()
+        val requestedEdge = java.util.concurrent.atomic.AtomicInteger()
+        val finishLoad = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var opened by mutableStateOf(true)
+        val item = app.daiyu.android.ui.media.ChatMediaPreviewItem(
+            "original-only-image", "image/png", "original.png",
+            loadImage = { edge -> requestedEdge.set(edge); finishLoad.await(); original },
+            openOriginal = { null }, cachedImage = { thumbnail })
+        try {
+            mainThread { activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    if (opened) app.daiyu.android.ui.media.ChatMediaPreviewDialog(
+                        app.daiyu.android.ui.media.ChatMediaPreviewSelection(listOf(item), 0)) { opened = false }
+                }
+            } }
+            ui.waitUntil(5_000) { requestedEdge.get() != 0 }
+            assertEquals(4096, requestedEdge.get())
+            node("chat-media-preview-viewport").assertIsDisplayed()
+            val image = ui.onNodeWithContentDescription(item.displayName)
+            image.assertDoesNotExist()
+            finishLoad.complete(Unit)
+            ui.waitUntil(5_000) {
+                ui.onAllNodesWithContentDescription(item.displayName)
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+            }
+            val pixels = captureScreenNode(image).toPixelMap()
+            val center = pixels[pixels.width / 2, pixels.height / 2]
+            assertTrue("first displayed image must be the decoded original, not the thumbnail",
+                center.red < 0.1f && center.green > 0.9f && center.blue > 0.9f)
+        } finally { mainThread { opened = false }; ui.waitForIdle() }
+    }
+
     fun testVideoPosterRemainsVisibleWhileAuthorizedOriginalIsOpening() {
         val poster = android.graphics.Bitmap.createBitmap(12, 12, android.graphics.Bitmap.Config.ARGB_8888)
             .apply { eraseColor(android.graphics.Color.MAGENTA) }

@@ -5,6 +5,8 @@ import android.content.ContextWrapper
 import android.test.InstrumentationTestCase
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.context.*
+import app.daiyu.android.model.catalog.CatalogLocalEditResult
+import app.daiyu.android.model.catalog.selectionFor
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.testContext
@@ -409,31 +411,42 @@ class ContextManagementWorkerTest : InstrumentationTestCase() {
     fun testProductionWorkerIgnoresAutomaticSettingsAndDescribesExplicitSelectionWithoutCredentials() {
         val appContext = object : ContextWrapper(context) { override fun getApplicationContext(): Context = this }
         val store = app.daiyu.android.storage.ModelSettingsStore(appContext)
-        val settings = ModelSettings("https://catalog-summary.invalid", "summary", "catalog-summary-key", false,
-            contextWindowOverride = 32768)
+        val settings = ModelSettings("https://catalog-summary.invalid", "summary", "catalog-summary-key", false)
         store.save(settings)
         val repository = app.daiyu.android.storage.ProviderRepository(appContext, primary = store)
         val editor = repository.activeEditor()
+        // A context window is a per-model catalog edit, not part of saving the connection.
+        val ticket = checkNotNull(repository.catalogSnapshot(editor).selectionFor(settings.model))
+        val edited = ticket.record.copy(settings = ticket.record.settings.copy(contextWindowOverride = 32768))
+        assertEquals(CatalogLocalEditResult.APPLIED, store.modelCatalog.replaceSelection(ticket, edited) { false })
         val catalog = repository.catalogSnapshot(editor)
         val record = catalog.models.single()
         val selected = CatalogSummaryBindings.encode(app.daiyu.android.storage.ProviderCatalogRunTarget(
             editor, catalog.providerIdentity, catalog.revision, record.settings.localIdentity, record.id, settings.protocol))
-        ProductionCompressionSettingsStore(appContext).save(ProductionCompressionSettings(automatic = false,
-            contextWindowTokens = 1_000_000, reserveTokens = 1000, summaryModel = selected))
-        appContext.getSharedPreferences("model-settings", Context.MODE_PRIVATE).edit()
-            .putString("key", "malformed-private-ciphertext").commit()
+        val automaticStore = ProductionCompressionSettingsStore(appContext)
+        val automatic = ProductionCompressionSettings(automatic = true,
+            contextWindowTokens = 1_000_000, reserveTokens = 1000, summaryModel = selected)
+        automaticStore.save(automatic)
+        assertTrue(appContext.getSharedPreferences("model-settings", Context.MODE_PRIVATE).edit()
+            .putString("key", "malformed-private-ciphertext").commit())
+        assertTrue(store.loadForEditing().credentialUnavailable)
         val lease = seed()
         val production = ContextManagementWorker.production(appContext, service)
         val snapshot = production.snapshot(lease)
-        assertNull(snapshot.savedConfiguration!!.summaryModel)
+        val saved = checkNotNull(snapshot.savedConfiguration)
+        assertFalse(saved.automatic)
+        assertNull(saved.summaryModel)
         assertNull(snapshot.summaryTarget)
-        assertEquals(32768L, snapshot.savedConfiguration!!.contextWindowTokens)
+        assertFalse(snapshot.canCompress)
+        assertEquals(32768L, saved.contextWindowTokens)
         val protocol = app.daiyu.android.model.ProviderProtocol.RESPONSES
         val manual = production.selectCompression(lease, snapshot, ContextManagementSelection(selected, protocol))
         assertTrue(manual.canCompress)
+        assertEquals(saved, manual.savedConfiguration)
         assertEquals(protocol, manual.selectedProtocol)
         assertEquals(settings.requestEndpoint(), manual.summaryTarget!!.endpoint)
         assertEquals(settings.model, manual.summaryTarget!!.apiModel)
+        assertEquals(automatic, automaticStore.snapshot())
         assertEquals(0, requests)
     }
 

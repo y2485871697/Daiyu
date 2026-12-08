@@ -7,6 +7,8 @@ import android.test.InstrumentationTestCase
 import app.daiyu.android.context.*
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.context.CompressionPolicy
+import app.daiyu.android.domain.runtime.RequestCheckpoint
+import app.daiyu.android.domain.runtime.RequestOperation
 import app.daiyu.android.storage.*
 import java.io.File
 import java.util.UUID
@@ -451,18 +453,60 @@ class ControllerContextPreparationTest : InstrumentationTestCase() {
     }
 
     fun testProductionFactoryRejectsMissingSummaryProfileWithoutChatFallback() {
-        val factories=AtomicInteger()
-        val f=fresh(production=true) {factories.incrementAndGet();CatalogFixturePort {session()}}
-        // Real persisted v3 settings -> production policy -> independent profile store.
-        // No injected coordinator/resolver in this test; missing credentials prevent transport I/O.
+        val factories = AtomicInteger()
+        val opened = CountDownLatch(1)
+        val mainInput = AtomicReference<List<Message>>()
+        val f = fresh(production = true) {
+            factories.incrementAndGet()
+            CatalogFixturePort { input -> mainInput.set(input); opened.countDown(); session() }
+        }
+        // Use the real persisted binding, but leave the independent profile absent.
         ProductionCompressionSettingsStore(f.app).save(
-            ProductionCompressionSettings(true,10000,1000,summaryModel = binding))
-        val owner=seed(f);f.db.draft(owner.id,"pending")
-        assertTrue(send(f,owner,"pending") is ChatController.TextSendResult.Rejected)
-        assertEquals("独立摘要配置不可用（MISSING），请重新保存",f.controller.problem)
-        assertEquals(0,factories.get());assertNull(f.controller.active)
-        assertEquals("pending",f.db.conversations().single().draft)
-        assertEquals(12,ContextService(f.app,f.db).displayHistory(owner.id).size)
+            ProductionCompressionSettings(true, 10000, 1000, summaryModel = binding))
+        val owner = seed(f)
+        f.db.draft(owner.id, "pending")
+        val service = ContextService(f.app, f.db)
+        val originals = service.displayHistory(owner.id)
+        val pending = Message(MessageId("pending"), owner.id, RunId("pending-run"), Message.USER_ROLE,
+            listOf(MessageBlock.Text("body", "pending")), RunStatus.COMPLETED)
+        val parent = pending.copy(id = MessageId("assistant"), role = Message.ASSISTANT_ROLE,
+            blocks = emptyList(), status = RunStatus.RUNNING)
+        val chatProvider = ModelSettings("https://example.invalid", "context-fixture", "synthetic-key", false)
+            .requestSnapshot()
+        val coordinator = ProductionContextPreparation.create(f.app, service)
+        val frozen = coordinator.freeze(owner.id, listOf(pending), chatProvider = chatProvider)
+        val prepared = coordinator.prepare(frozen)
+        assertEquals(originals + pending, prepared.messages)
+
+        // Production defers profile resolution until actual compaction. Exercise that boundary
+        // with synthetic cloud pressure, and fence any attempt to open a substitute transport.
+        val runtime = ProductionRunContext(frozen, parent).compressionSnapshot()
+        assertTrue(runtime.automatic)
+        try {
+            runtime.compact(prepared.messages, checkNotNull(runtime.pressureThresholdTokens),
+                runtime.localTokens(prepared.messages, emptyList()),
+                RequestCheckpoint("summary", "attempt", "owner", RequestOperation.NEXT),
+                observe = { fail("missing profile must not emit summary usage") },
+                admit = { fail("missing profile must not admit any summary transport") }, cancelled = { false })
+            fail("compaction must reject the missing independent profile instead of using the chat model")
+        } catch (failure: SummaryProfileUnavailableException) {
+            assertEquals(SummaryProfileUnavailableReason.MISSING, failure.reason)
+        }
+        assertEquals(0, factories.get())
+        assertNull(f.controller.active)
+        assertEquals("pending", f.db.conversations().single().draft)
+        assertEquals(12, originals.size)
+        assertEquals(originals, service.displayHistory(owner.id))
+        assertNull(service.prepareSend(owner.id).archiveId)
+
+        // Without cloud pressure an ordinary send is distinct from a summary fallback.
+        assertTrue(send(f, owner, "pending") is ChatController.TextSendResult.Accepted)
+        await(opened)
+        assertEquals(1, factories.get())
+        val input = mainInput.get()
+        assertTrue(input.none { it.id.value.startsWith("summary-") })
+        assertEquals(1, input.count { row -> row.role == Message.USER_ROLE &&
+            row.blocks.filterIsInstance<MessageBlock.Text>().any { it.text == "pending" } })
     }
 
     fun testCloseAfterCommitGateReturnsReceiptWithoutStartingRunner() {

@@ -76,6 +76,66 @@ class ControllerVideoFilesEntryTest : InstrumentationTestCase() {
             fixture.close()
         }
     }
+    fun testVideoSendExportsNewOriginalWithoutReopeningArchivedOriginal() {
+        val fixture = RunControlFixture(instrumentation.targetContext)
+        val clip = File(fixture.application.filesDir, "after-archive.mp4")
+        var ui: ControllerVideoUi? = null
+        try {
+            awaitControl("controller ready") { fixture.controller.ready }
+            val db = fixture.database
+            val conversation = db.create(db.selectedAssistantId())
+            val oldUser = Message(MessageId("archived-user"), conversation.id, RunId("archived-run"),
+                Message.USER_ROLE, listOf(MessageBlock.Text("text", "archived video")), RunStatus.COMPLETED)
+            val oldAssistant = oldUser.copy(id = MessageId("archived-assistant"), role = Message.ASSISTANT_ROLE,
+                blocks = emptyList(), status = RunStatus.RUNNING)
+            val oldOwner = app.daiyu.android.media.video.MessageVideoOwner(conversation.id.value, oldUser.id.value)
+            val missing = app.daiyu.android.media.video.MessageVideoReference(oldOwner, UUID.randomUUID().toString(),
+                "video/mp4", 3, "a".repeat(64), 1000, 32, 24)
+            val oldInputs = listOf(app.daiyu.android.model.videos.MessageVideoInput(oldOwner, listOf(missing)))
+            db.send(oldUser, oldAssistant, videoInputs = oldInputs)
+            db.save(oldAssistant.copy(status = RunStatus.COMPLETED))
+            val archived = ControllerVideoHistory(db).capture(conversation.id).rows
+            val sidecars = mapOf(oldUser.id.value to app.daiyu.android.storage.MessageVideoInputCodec.encode(oldUser, oldInputs))
+            val hash = app.daiyu.android.context.PrivateBlobs(fixture.application).put(
+                app.daiyu.android.context.ArchiveCodec.encodeDocument(archived, 2, sidecars))
+            db.writableDatabase.insertOrThrow("context_archives", null, android.content.ContentValues().apply {
+                put("id", "video-send-archive"); put("conversation_id", conversation.id.value); put("prefix_count", 2)
+                put("revision", app.daiyu.android.domain.context.ContextRevision.digest(archived))
+                put("summary", "old video already summarized"); put("blob_hash", hash); put("created", 1); put("active", 1)
+            })
+            encodeOfflineBackupMp4(clip)
+            val owner = VideoAttachmentOwner(conversation.id.value, UUID.randomUUID().toString())
+            val video = fixture.controller.videoAttachments.store.import(owner, clip.inputStream())
+            val text = "读取新视频"
+            db.draft(conversation.id, text)
+            val request = VideoDraftRequest(conversation.id.value, owner, 1, text, listOf(video))
+            val editor = ControllerVideoEditor(conversation.id.value, 1, 1, text, true)
+            ui = object : ControllerVideoUi { override fun editor() = editor }
+            val receipt = AtomicReference<VideoDraftReceipt?>()
+            val session = fixture.session(held = false)
+            controlMain {
+                fixture.controller.attachVideoUi(checkNotNull(ui))
+                assertTrue(fixture.controller.sendVideos(conversation, request, editor) { value, _ -> receipt.set(value) })
+            }
+            awaitControl("video accepted") { receipt.get() != null }
+            assertEquals(fixture.controller.problem, VideoDraftOutcome.ACCEPTED, receipt.get()?.outcome)
+            assertTrue("accepted video must reach the model", session.entered.await(20, TimeUnit.SECONDS))
+            assertEquals(1, fixture.opens.get())
+            val history = fixture.histories.single()
+            assertEquals(MessageId("summary-video-send-archive"), history.first().id)
+            assertFalse(history.any { it.id == oldUser.id || it.id == oldAssistant.id })
+            val manifest = history.last().blocks.filterIsInstance<MessageBlock.Text>().single { it.itemId == "local-video-files" }
+            val hostPath = manifest.text.lineSequence().single { it.startsWith("Android 路径: ") }.removePrefix("Android 路径: ")
+            assertTrue(clip.readBytes().contentEquals(File(JSONTokener(hostPath).nextValue() as String).readBytes()))
+            val stored = ControllerVideoHistory(db).capture(conversation.id)
+            assertEquals(archived, stored.rows.take(2))
+            assertEquals(listOf(missing.id, video.id), stored.inputs.flatMap { it.references }.map { it.id })
+        } finally {
+            controlMain { ui?.let(fixture.controller::detachVideoUi) }
+            fixture.close()
+        }
+    }
+
     fun testQueuedTextOnVideoRunReopensOnlyAtBoundaryAndKeepsOriginalPaths() {
         val fixture = RunControlFixture(instrumentation.targetContext)
         val clip = File(fixture.application.filesDir, "queued-video-fixture.mp4")

@@ -172,6 +172,7 @@ class RunnerOptions(
     val onRequestCompletedBoundary: () -> Unit = {},
     val onTerminalTargetChanged: (RunExecutionOwner) -> Unit = {},
     val replyAdmission: ReplyAdmissionGate? = null,
+    val onWorkflowClosureRequested: () -> Unit = {},
 ) {
     init {
         require(batchExecutor == null || receiptBatchExecutor == null)

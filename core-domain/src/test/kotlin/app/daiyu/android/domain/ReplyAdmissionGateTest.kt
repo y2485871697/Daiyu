@@ -12,6 +12,23 @@ class ReplyAdmissionGateTest {
     private val answer = Message(MessageId("answer"), ConversationId("conversation"), RunId("run"),
         Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("body", "shown")), RunStatus.RUNNING)
 
+    @Test fun queuedUserRequiresASeparateClosedWorkflowReceiptEvenAfterInkReceipt() {
+        val gate = ReplyAdmissionGate().apply { surface(Any(), answer.conversationId) }
+        val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("call"), "read", "{}"), "result")
+        val message = answer.copy(blocks = answer.blocks + tool)
+        gate.publish(message)
+        val ink = checkNotNull(gate.target())
+        assertTrue(gate.complete(ink.revision))
+        assertTrue(gate.requireWorkflowClosure(message))
+        val closure = checkNotNull(gate.target())
+        assertTrue(closure.closeWorkflow)
+        assertFalse(gate.complete(ink.revision))
+        assertFalse(gate.requireWorkflowClosure(message))
+        assertTrue(gate.complete(closure.revision))
+        assertFalse(gate.requireWorkflowClosure(message))
+        assertFalse(gate.pending())
+    }
+
     @Test fun receiptsBindExactSourceAndRevisionNotStatusOrToolResult() {
         val gate = ReplyAdmissionGate()
         gate.surface(Any(), answer.conversationId)

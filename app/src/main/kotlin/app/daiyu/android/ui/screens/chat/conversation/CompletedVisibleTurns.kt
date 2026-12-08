@@ -9,6 +9,7 @@ import app.daiyu.android.domain.RunStatus
 internal class ReplyRowReceipt {
     var ready by mutableStateOf<ChatTurnUi.Assistant?>(null)
     var revealed by mutableStateOf<ChatTurnUi.Assistant?>(null)
+    var admissionRevision by mutableStateOf<Long?>(null)
 }
 
 /** Scroll samples inspect only measured visible keys, not the whole loaded history. */

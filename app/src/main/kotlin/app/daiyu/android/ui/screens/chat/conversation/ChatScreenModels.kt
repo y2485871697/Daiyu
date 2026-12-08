@@ -12,6 +12,7 @@ data class ChatScreenState(
     val conversationKey: String? = null,
     val scrollRequest: ChatScrollRequest? = null,
     val contentRevision: Long = 0L,
+    val replyAdmissionRevision: Long? = null,
     val interactiveModeEnabled: Boolean = false,
     val interactiveModeChangeEnabled: Boolean = true,
     val automaticCompression: Boolean? = null,
@@ -66,6 +67,7 @@ sealed interface ChatTurnUi {
         override val segmentIndex: Int = 0,
         val pending: Boolean = false,
         val editMedia: ChatEditPreviewMedia? = null,
+        val attachmentLabel: String? = null,
     ) : ChatTurnUi
 
     data class Assistant(

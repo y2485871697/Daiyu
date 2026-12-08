@@ -963,7 +963,7 @@ class MainActivity : ComponentActivity() {
         shizukuEditor == null && mcpApproval == null && !mcpPreparing && browserApproval == null && generationApproval == null &&
         pendingTextSend == null && controller.textSendState() == null &&
         !imageHost.hasAttachments && !imageHost.busy && !shizukuWritesBlocked
-    @Composable private fun VideoComposerPanel() {
+    @Composable private fun VideoComposerPanel(hideDraft: Boolean) {
         val picker = videoPickerBinding ?: return
         val pick = videoPickEntry
         app.daiyu.android.ui.screens.chat.attachments.VideoAttachments(videoHost, selected?.id?.value,
@@ -974,7 +974,7 @@ class MainActivity : ComponentActivity() {
             }, enabled = videoComposerAvailable(),
             parentBusy = videoSending || controller.active != null || !controller.ready || controller.dataBusy,
             selectionBusy = videoSending || !controller.ready || controller.dataBusy,
-            compact = true, manageLifecycle = false, pickerBinding = picker, pickRequest = pick, onControls = { controls ->
+            compact = true, manageLifecycle = false, pickerBinding = picker, pickRequest = pick, hideDraft = hideDraft, onControls = { controls ->
                 videoComposerControls = controls
                 if (controls != null && pick != null && videoPickEntry === pick) {
                     val current = activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
@@ -998,10 +998,12 @@ class MainActivity : ComponentActivity() {
         videoSending = true
         userEntranceVideoRequest = request
         videoReceiptRequest = request; videoReceiptEditor = original
-        publishChat(rowsChanged = false)
+        val previewKey = "video:${request.owner}:${request.revision}"
+        userMessageEntrance = UserMessageEntrance(previewKey, waitForIme = true)
+        publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))
         val queued = controller.sendVideos(selected, request, original, onPreparedUser = { userId ->
             if (activityUsable() && userEntranceVideoRequest === request && videoUi.editor() == original) {
-                userMessageEntrance = UserMessageEntrance(userId.value, waitForIme = true, waitForMedia = true)
+                userMessageEntrance?.takeIf { it.key == previewKey }?.messageId = userId.value
                 publishChat(rowsChanged = false)
             }
         }) { receipt, _ ->
@@ -1051,6 +1053,8 @@ class MainActivity : ComponentActivity() {
         if (userEntranceVideoRequest === request) userEntranceVideoRequest = null
         videoSending = false
         if (accepted && conversation != null) {
+            chatState.submissionPreview?.takeIf { liveSubmission && it.key == "video:${request.owner}:${request.revision}" &&
+                it.settledUserId != null }?.let { acceptedTextPreview = conversation.id to it }
             selected = conversation; editorGeneration++; draftRevision++
             draft = ""; selectionStart = 0; selectionEnd = 0
             controller.preferences.edit().putString("selected", conversation.id.value).apply()
@@ -2701,8 +2705,8 @@ class MainActivity : ComponentActivity() {
                                         composerAttachments = { if (routeActive && !sidebarVisible) key(editorGeneration) {
                                             val editor = inlineMessageEditor
                                             if (editor == null) {
-                                                ImageComposerPanel()
-                                                if (pageCurrent && presented) VideoComposerPanel()
+                                                if (pageState.composer.mediaSubmissionKey == null) ImageComposerPanel()
+                                                if (pageCurrent && presented) VideoComposerPanel(hideDraft = pageState.composer.mediaSubmissionKey != null)
                                             } else {
                                                 val removalGeneration = editorGeneration
                                                 val removalRevision = draftRevision
@@ -3516,7 +3520,8 @@ class MainActivity : ComponentActivity() {
             else controller.replyAdmission.detach(this@MainActivity)
         }
         DisposableEffect(controller) { onDispose { controller.replyAdmission.detach(this@MainActivity) } }
-        val turns = chatState.turns
+        val state = chatState
+        val turns = state.turns
         val renderedRevealTurns = remember(turns) { indexRevealTurns(turns) }
         return buildChatActions(onVisibleCompleted, renderedRevealTurns)
     }
@@ -3673,11 +3678,15 @@ class MainActivity : ComponentActivity() {
         val replyTarget = controller.replyAdmission.displayTarget()?.takeIf { target ->
             target.conversation.value == renderedConversation && shown.any { target.matches(it.second) }
         }
-        val replyKeys = if (replyTarget == null) emptySet() else renderedRevealTurns.values
-            .filter { it.ownerMessageId == replyTarget.message.value }.map { it.listKey }.toSet()
+        val replyTurns = if (replyTarget == null) emptyList() else renderedRevealTurns.values
+            .filter { it.ownerMessageId == replyTarget.message.value }
+        val replyKeys = replyTurns.mapTo(linkedSetOf()) { it.listKey }
         return ChatScreenActions(
         replyAdmissionRevision = replyTarget?.revision,
         replyAdmissionKeys = replyKeys,
+        workflowClosingKeys = if (replyTarget?.closeWorkflow == true) {
+            setOfNotNull(replyTurns.lastOrNull { it.workProcess != null }?.listKey)
+        } else emptySet(),
         onReplyAdmissionReady = { revision ->
             if (replyTarget != null && revision == replyTarget.revision &&
                 selected?.id == replyTarget.conversation && editorGeneration == renderedEditorGeneration &&
@@ -6076,8 +6085,8 @@ class MainActivity : ComponentActivity() {
         })
         owner.frozen?.takeIf { owner.attempt != null && owner.attempt !== attemptBefore }?.let { frozen ->
             if (userMessageEntrance?.messageId != frozen.identity.userId.value) {
-                userMessageEntrance = UserMessageEntrance(frozen.identity.userId.value, waitForIme = true, waitForMedia = true)
-                publishChat(rowsChanged = false)
+                userMessageEntrance = UserMessageEntrance(frozen.identity.userId.value, waitForIme = true)
+                publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))
             }
         }
     }
@@ -6088,6 +6097,9 @@ class MainActivity : ComponentActivity() {
         if (!activityUsable() || !selectionReady || imageHost.session.owner != receipt.owner ||
             imageHost.session.attachments.state.value.draft.revision != receipt.revision || draftRevision != receipt.revision ||
             (selected != null && selected?.id != receipt.conversation.id) || draft != text) return
+        val activePreview = chatState.submissionPreview?.takeIf { it.settledUserId == receipt.userId.value }
+        if (activePreview != null) acceptedTextPreview = receipt.conversation.id to activePreview.copy(
+            settledAssistantId = receipt.assistantId.value)
         selected = receipt.conversation; editorGeneration++; draftRevision++
         draft = ""; selectionStart = 0; selectionEnd = 0
         controller.preferences.edit().putString("selected", receipt.conversation.id.value).apply()
@@ -7501,9 +7513,7 @@ class MainActivity : ComponentActivity() {
             universal?.result?.invoke(VoiceControlReceipt.Rejected(universal.turn.requestId)); return
         }
         val owner = ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision)
-        // Persist the exact source revision before the worker freezes history or calls a summary model.
-        if (owner.conversationId == null) controller.database.draft(text)
-        else controller.database.draft(owner.conversationId, text)
+        // Changes have already persisted this exact draft; the send transaction will compare it again.
         val pending = PendingTextSend(owner, text)
         if (universal != null) {
             check(universal.expected == owner)
@@ -7536,7 +7546,7 @@ class MainActivity : ComponentActivity() {
             toast(if (unknown) "发送结果未确认" else "本次发送未受理")
         }
         if (queued) userMessageEntrance = UserMessageEntrance(pending.ticket.previewKey, waitForIme = true)
-        publishChat(rowsChanged = true, scrollRequest =
+        publishChat(rowsChanged = false, scrollRequest =
             if (queued) ChatScrollRequest(++scrollSerial) else chatState.scrollRequest)
     }
     private fun cancelPendingTextSend(pending: PendingTextSend) {
@@ -8158,7 +8168,27 @@ class MainActivity : ComponentActivity() {
             regeneration?.assistantId?.let { id ->
                 regeneration.replyIdentity?.let { identity -> replyIdentities = replyIdentities + (id to identity) }
             }
-            val hideSubmittedDraft = hideTextSubmission || regeneration?.editedText != null
+            val imagePreview = imageHost.submissionVisualKey?.let { assistant ->
+                imageHost.session.frozen?.takeIf {
+                    it.revision == draftRevision && it.text == draft && imageHost.session.attempt != null
+                }?.let { frozen ->
+                    app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview(frozen.identity.userId.value,
+                        draft, settledAssistantId = assistant, settledUserId = frozen.identity.userId.value,
+                        editMedia = ChatEditPreviewMedia(emptyList(), frozen.parts.filterIsInstance<ImageSendPart.Image>().map { it.attachment },
+                            imageHost.draftLoader))
+                }
+            }
+            val videoPreview = videoReceiptRequest?.takeIf {
+                videoSending && videoReceiptEditor == videoUi.editor() && videoReceiptEditor?.conversation == selected?.id?.value
+            }?.let { request ->
+                app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview("video:${request.owner}:${request.revision}",
+                    request.text, settledUserId = userMessageEntrance?.messageId?.takeIf {
+                        userEntranceVideoRequest === request && it != "video:${request.owner}:${request.revision}"
+                    },
+                    attachmentLabel = "视频附件 × ${request.videos.size}")
+            }
+            val olderReplyPending = selected?.id?.let(controller.replyAdmission::pending) == true
+            val hideSubmittedDraft = hideTextSubmission || regeneration?.editedText != null || imagePreview != null || videoPreview != null
             regeneration?.takeIf { it.editedText != null }?.let { preview ->
                 val key = "pending-regeneration:${preview.key}"
                 if (submittedEditMedia?.first != preview.key) {
@@ -8176,7 +8206,7 @@ class MainActivity : ComponentActivity() {
                     text = preview.editedText, replaceFromKey = key, settledAssistantId = preview.assistantId,
                     settledUserId = preview.userId.takeIf { preview.editedText != null },
                     editMedia = submittedEditMedia?.takeIf { it.first == preview.key }?.second)
-            } ?: sendPreview
+            } ?: (imagePreview ?: videoPreview)?.takeUnless { olderReplyPending } ?: sendPreview
             toolPresentations.scope(selected?.id?.value)
             val receiptsReady = prepareToolReceipts()
             prepareMessageMedia()
@@ -8252,6 +8282,7 @@ class MainActivity : ComponentActivity() {
                     !selectionReady && controller.problem?.startsWith("会话恢复失败") == true,
                 scrollRequest = scrollRequest,
                 contentRevision = chatState.contentRevision + if (rowsChanged) 1 else 0,
+                replyAdmissionRevision = controller.replyAdmission.displayTarget()?.revision,
                 timeline = visibleTimeline,
                 compressionActivity = null,
                 compressionActivities = visibleCompressions,

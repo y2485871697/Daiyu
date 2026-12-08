@@ -66,6 +66,15 @@ class ChatSubmissionPreviewTest {
         assertSame(complete, submissionTurns(complete, preview))
     }
 
+    @Test fun pendingUserNeverDisarmsOldPlaybackButDurableUserDoes() {
+        val preview = ChatSubmissionPreview("ticket", "new", settledUserId = "new-user")
+        assertSame(answer, presentationReply(submissionTurns(history, preview)))
+        assertSame(answer, presentationReply(submissionTurns(history, null)))
+        assertNull(presentationReply(history + ChatTurnUi.User("new-user", "new")))
+        val newReply = answer.copy(id = "new-reply", listKey = "new-reply")
+        assertSame(newReply, presentationReply(history + ChatTurnUi.User("new-user", "new") + newReply))
+    }
+
     @Test fun cancellationOrRejectionRestoresOriginalListIdentity() {
         assertEquals(3, submissionTurns(history, ChatSubmissionPreview("ticket", "send")).size)
         assertSame(history, submissionTurns(history, null))

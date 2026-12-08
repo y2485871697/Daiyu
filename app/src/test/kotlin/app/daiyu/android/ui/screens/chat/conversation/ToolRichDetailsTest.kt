@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ToolRichDetailsTest {
+    @Test fun largeTerminalEnvelopeDoesNotExpandTechnicalJsonButKeepsStdout() {
+        val tail = "x".repeat(170_000)
+        val result = org.json.JSONObject().put("data", org.json.JSONObject()
+            .put("stdout", "first-output\n$tail").put("token", "private-marker")).toString()
+        val display = ToolRichDetails.project("terminal", "terminal", "{}", result)
+        assertTrue(display.documents.any { it.text.startsWith("first-output") })
+        val raw = display.technical.single { it.title == "原始回执" }.text
+        assertTrue(raw.contains("完整原文未展开"))
+        assertFalse(raw.contains("private-marker"))
+    }
+
     @Test fun knownRejectedCallsShowConcreteSafeReasonsInsteadOfGenericFailure() {
         for ((code, reason) in listOf(
             "invalid_arguments" to "调用参数不符合工具要求",

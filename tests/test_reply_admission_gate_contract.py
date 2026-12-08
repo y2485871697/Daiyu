@@ -27,7 +27,9 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
 
     def test_only_user_admission_waits_and_request_continuation_supersedes_old_receipt(self):
         runner = (DOMAIN / 'ChatRunner.kt').read_text()
-        self.assertIn('if (admitSteering) options.replyAdmission?.awaitReady', runner)
+        self.assertIn('val hadPending = admitSteering && synchronized(terminalLock)', runner)
+        self.assertIn('requireWorkflowClosure(current)', runner)
+        self.assertIn('options.replyAdmission?.awaitReady(initial.conversationId', runner)
         self.assertIn('needed = { synchronized(terminalLock) { pendingSupplements.isNotEmpty() } }', runner)
         self.assertIn('options.replyAdmission?.publish(current)', runner)
         self.assertIn('options.replyAdmission?.supersede()', runner)
@@ -60,7 +62,7 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
         self.assertIn('onReplyAdmissionReady = { revision -> latest.value.onReplyAdmissionReady(revision) }', screen)
         self.assertIn('if (state.composer.preparingSendKey != null) presentation.pause(false)', screen)
         self.assertIn('controller.replyAdmission.displayTarget()', main)
-        self.assertIn('it.ticket === pending.ticket && it.waitingForPresentation', main)
+        self.assertIn('workflowClosingKeys = if (replyTarget?.closeWorkflow == true)', main)
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         for token in ('!projectionReady(it) || !revealSettled(it)',
                       'val receipt = replyDraw.value', 'admissionFrame() == receipt) chatView.post',
@@ -86,12 +88,13 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
         self.assertNotIn('running = false', boundary)
         for token in ('(!requestComplete || workflowSettled.value)',
                       'running = work.running && !requestComplete',
-                      'SideEffect { onWorkflowSettled(workflowTextSettled) }',
+                      'onWorkflowSettled(workflowTextSettled && (!requireWorkflowClose || fullyClosed))',
                       'narration.reveal.settled && narration.reveal.bodyInkComplete()'):
             self.assertIn(token, listing)
         runtime = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/MessageMarkdownTest.kt').read_text()
         for token in ('testRequestDisplayAdmissionWaitsForCurrentParsePauseAndNativeFinalDraw',
                       'testRequestDisplayReceiptWaitsForOpenWorkflowNarrationWithoutCollapsing',
+                      'testQueuedUserReceiptWaitsUntilOldWorkCardHasActuallyClosedWithoutAnswer',
                       'control.pause(true)', 'control.pause(false)', 'assertEquals(listOf(2L), receipts.map { it.first })',
                       'assertTrue(receipts.single().second > beforeFinalDraw)'):
             self.assertIn(token, runtime)

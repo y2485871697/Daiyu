@@ -9,7 +9,7 @@ class ReplyAdmissionGate {
     data class Source(val id: MessageId, val role: String, val blocks: List<MessageBlock>,
         val reasoning: List<Pair<String, String>>)
     data class Target(val revision: Long, val conversation: ConversationId, val run: RunId,
-        val message: MessageId, val sources: List<Source>) {
+        val message: MessageId, val sources: List<Source>, val closeWorkflow: Boolean = false) {
         fun matches(value: Message) = conversation == value.conversationId && run == value.runId &&
             message == value.id && sources == snapshotSources(value)
     }
@@ -47,6 +47,23 @@ class ReplyAdmissionGate {
         }
         wake()
     }
+    /** A queued user needs the additional receipt for the closed card, even if normal ink was already drawn. */
+    fun requireWorkflowClosure(message: Message): Boolean {
+        synchronized(lock) {
+            if (surface == null || conversation != message.conversationId) return false
+            val prior = target
+            if (prior?.closeWorkflow == true && prior.matches(message)) return false
+            val sources = snapshotSources(message)
+            val activeSources = sources.subList(sources.indexOfLast { it.role == Message.USER_ROLE } + 1, sources.size)
+            if (activeSources.none { row -> row.reasoning.any { it.second.isNotBlank() } ||
+                    row.blocks.any { it is MessageBlock.Tool } }) return false
+            target = Target(++revision, message.conversationId, message.runId, message.id, sources, closeWorkflow = true)
+            completed = false
+        }
+        wake()
+        return true
+    }
+
     fun supersede(owner: ConversationId? = null) {
         synchronized(lock) {
             if (owner != null && target?.conversation != owner) return

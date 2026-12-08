@@ -292,18 +292,24 @@ class ControllerVideoProductionEntryTest : WiredActivityTestCase() {
             val editor = (MainActivity::class.java.getDeclaredField("videoUi").apply { isAccessible = true }
                 .get(activity) as ControllerVideoUi).editor()
             val request = VideoDraftRequest(conversation.id.value, owner, 1, editor.text, listOf(video))
-            assertTrue(fixture.controller.sendVideos(conversation, request, editor, onPreparedUser = { userId ->
+            val queued = fixture.controller.sendVideos(conversation, request, editor, onPreparedUser = { userId ->
                 assertEquals(android.os.Looper.getMainLooper(), android.os.Looper.myLooper())
                 assertTrue("no user may be published before presentation admission",
                     fixture.database.messages(conversation.id).none { it.second.id == userId })
                 calls.incrementAndGet()
                 if (refuse) throw IllegalStateException("test presentation refusal")
-            }) { value, _ -> receipt.set(value) })
+            }) { value, _ -> receipt.set(value) }
+            assertEquals(!refuse, queued)
+            assertEquals(1, calls.get())
         }
-        awaitControl("video presentation admission") { receipt.get() != null }
-        assertEquals(1, calls.get())
         // The original is intentionally missing: neither the admitted nor refused path may send.
-        assertEquals(VideoDraftOutcome.REJECTED, receipt.get()?.outcome)
+        if (refuse) {
+            assertNull(receipt.get())
+            assertNull(fixture.controller.videoSendState())
+        } else {
+            awaitControl("video presentation admission") { receipt.get() != null }
+            assertEquals(VideoDraftOutcome.REJECTED, receipt.get()?.outcome)
+        }
         assertTrue(fixture.database.messages(conversation.id).isEmpty())
         assertEquals(0, fixture.opens.get())
     }

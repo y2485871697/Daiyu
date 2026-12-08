@@ -30,6 +30,8 @@ data class ToolRichDetailsUi(
 internal object ToolRichDetails {
     private const val MAX_INPUT = 131_072
     private const val MAX_TEXT = 16_384
+    private const val MAX_TECHNICAL_JSON = 32_768
+    private const val TRUNCATED_JSON = "…结构化回执过长，完整原文未展开；可查看上方已提取字段"
     private val secretKey = Regex("(?i)(password|passwd|pwd|secret|token|authorization|cookie|credential|api.?key|private.?key|access.?key|verification.?code|auth|sensitive|data_base64|验证码)")
     private val privateBlock = Regex("-----BEGIN [^-]*PRIVATE KEY-----[\\s\\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)")
     private val bearer = Regex("(?i)\\b(?:bearer|basic)\\s+[A-Za-z0-9+/_=.-]+")
@@ -40,7 +42,11 @@ internal object ToolRichDetails {
 
     fun scrub(value: String, hidden: Set<String> = emptySet(), limit: Int = MAX_TEXT): String {
         var text = value.take(MAX_INPUT).replace(privateBlock, "[私钥已隐藏]")
-        hidden.filter { it.isNotEmpty() }.sortedByDescending { it.length }.forEach { text = text.replace(it, "[已隐藏]") }
+        hidden.filter { it.isNotEmpty() }.sortedByDescending { it.length }.forEach { secret ->
+            if (text.length > MAX_INPUT) return "[敏感内容已隐藏]"
+            text = text.replace(secret, "[已隐藏]")
+        }
+        if (text.length > MAX_INPUT) return "[敏感内容已隐藏]"
         text = text.replace(bearer, "[认证值已隐藏]").replace(knownToken, "[令牌已隐藏]")
             .replace(assignment) { it.groupValues[1] + "[已隐藏]" }.replace(flags) { it.groupValues[1] + "[已隐藏]" }
             .replace(url) { match -> safeUrl(match.value) }
@@ -385,9 +391,14 @@ internal object ToolRichDetails {
             "not_executed" -> "任务未执行"
             else -> if (launchingDelegation) "未能分配任务" else "本次调用未完成"
         }
+        fun technicalText(raw: String, parsed: JSONObject?): String = when {
+            raw.length > MAX_TECHNICAL_JSON -> TRUNCATED_JSON
+            parsed == null -> scrub(raw, hidden)
+            else -> scrub(sanitizedJson(parsed, 0).toString(2), hidden)
+        }
         val technical = if (cookies || encodedScreenshot || category == "user_question") emptyList() else buildList {
-            if (arguments.isNotBlank()) add(ToolDisclosureUi("调用参数", if (args == null) scrub(arguments, hidden) else scrub(sanitizedJson(args, 0).toString(2), hidden), true))
-            if (!result.isNullOrBlank()) add(ToolDisclosureUi("原始回执", if (privacyRestricted) failure else if (output == null) scrub(result, hidden) else scrub(sanitizedJson(envelope ?: output, 0).toString(2), hidden), true))
+            if (arguments.isNotBlank()) add(ToolDisclosureUi("调用参数", technicalText(arguments, args), true))
+            if (!result.isNullOrBlank()) add(ToolDisclosureUi("原始回执", if (privacyRestricted) failure else technicalText(result, envelope ?: output), true))
         }
         val compact = category in setOf("device_read", "system_action", "terminal", "background_job")
         val receipt = docs.firstOrNull { it.title in setOf("操作回执", "错误回执") }?.text

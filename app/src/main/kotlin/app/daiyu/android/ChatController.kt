@@ -922,34 +922,31 @@ class ChatController internal constructor(private val application:Application,
                 pendingVideoState = VideoSendState(request, editor)
             }
         }
+        val attempt = try {
+            // This entry already owns the main thread. Bind the presentation identity before
+            // dispatch, so starting a send never depends on a timed worker-to-main round trip.
+            ControllerVideoAttempt(request, videoJournal).also { onPreparedUser(it.userId) }
+        } catch (_: Exception) {
+            synchronized(this) { if (pendingVideoState?.request === request) pendingVideoState = null }
+            finishPreparation(token)
+            return false
+        }
         try { executor.execute {
-            var attempt: ControllerVideoAttempt? = null
             val result = try {
-                val original = ControllerVideoAttempt(request, videoJournal).also { attempt = it }
-                val replay = original.reserve(database) // ORIGINAL identity, before any DB write.
+                val replay = attempt.reserve(database)
                 if (replay != null) replay else {
-                    val userId = original.userId
-                    val bindPresentation = java.util.concurrent.FutureTask<Unit> {
-                        if (pendingVideoState?.request === request) onPreparedUser(userId)
-                    }
-                    // Worker only; reserve() has closed its DB transaction before this boundary.
-                    try {
-                        check(handler.post(bindPresentation)) { "video_presentation_unavailable" }
-                        bindPresentation.get(5, java.util.concurrent.TimeUnit.SECONDS)
-                    } finally { bindPresentation.cancel(false) }
-                    sendPrepared(token, conversation, request.text, expectedDraftText = request.text, videoAttempt = original)
-                    token.videoReceipt ?: original.reject()
+                    sendPrepared(token, conversation, request.text, expectedDraftText = request.text, videoAttempt = attempt)
+                    token.videoReceipt ?: attempt.reject()
                 }
             } catch (_: Exception) {
-                token.videoReceipt ?: attempt?.reject() ?: VideoDraftReceipt(request.conversation, request.owner, request.revision,
-                    request.videos, VideoDraftOutcome.UNKNOWN)
+                token.videoReceipt ?: attempt.reject()
             }
             synchronized(this) {
                 if (pendingVideoState?.request === request) pendingVideoState = pendingVideoState?.copy(
-                    receipt = result, conversation = attempt?.acceptedConversation)
+                    receipt = result, conversation = attempt.acceptedConversation)
             }
             finishPreparation(token)
-            handler.post { try { complete(result, attempt?.acceptedConversation) } catch (_: Exception) { } }
+            handler.post { try { complete(result, attempt.acceptedConversation) } catch (_: Exception) { } }
         } } catch (_: java.util.concurrent.RejectedExecutionException) {
             synchronized(this) { if (pendingVideoState?.request === request) pendingVideoState = null }
             finishPreparation(token); return false
@@ -4300,7 +4297,7 @@ class ChatController internal constructor(private val application:Application,
         }
         val retainedVideoHistory = if (actionRevision == null || reuseStoredUser) physicalVideoHistory
             else physicalVideoHistory.retaining(actionRevision.prefix)
-        val modelVideoHistory = if (actionRevision == null) physicalVideoHistory
+        val modelVideoHistory = if (actionRevision == null && preparedContext.archiveId == null) physicalVideoHistory
             else physicalVideoHistory.retaining(retainedVideoModelRows(preparedContext.messages.filterNot {
                 !reuseStoredUser && it.conversationId == user.conversationId && it.id == user.id
             }))
@@ -4345,7 +4342,7 @@ class ChatController internal constructor(private val application:Application,
                         check(!preparationCancelled(token) && ui.editor() == editor)
                         val frozen = if (videoAttempt != null)
                             app.daiyu.android.model.videos.FrozenVideoApprovalRequest.forDraft(videoAttempt.request,
-                                run.value, run.value, requestProvider, epoch, MessageHistory.expand(physicalVideoHistory.rows), physicalVideoHistory.inputs)
+                                run.value, run.value, requestProvider, epoch, MessageHistory.expand(modelVideoHistory.rows), modelVideoHistory.inputs)
                         else app.daiyu.android.model.videos.FrozenVideoApprovalRequest.forText(conversationId.value,
                             run.value, run.value, editor.revision, text, requestProvider, epoch,
                             MessageHistory.expand(modelVideoHistory.rows + listOfNotNull(user.takeIf { actionRevision != null && !reuseStoredUser })), modelVideoInputs)
@@ -4376,9 +4373,9 @@ class ChatController internal constructor(private val application:Application,
                     messageVideos.preflight(modelVideoHistory, requestProvider, capability) { session.isRevoked() }
                 else if (actionRevision != null)
                     messageVideos.preflightRevision(modelVideoHistory, requestProvider, capability, user, revisionVideos) { session.isRevoked() }
-                else if (videoPrepared != null) messageVideos.preflight(physicalVideoHistory, requestProvider,
+                else if (videoPrepared != null) messageVideos.preflight(modelVideoHistory, requestProvider,
                     capability, videoPrepared) { session.isRevoked() }
-                else messageVideos.preflightText(physicalVideoHistory, requestProvider, capability, user) { session.isRevoked() }
+                else messageVideos.preflightText(modelVideoHistory, requestProvider, capability, user) { session.isRevoked() }
                 session to capability
             }
         } catch (failure: Exception) {
@@ -4400,7 +4397,7 @@ class ChatController internal constructor(private val application:Application,
                 emptyList(), workspace) { preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get() }
             else if (actionRevision != null) messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, user,
                 revisionVideos, workspace) { preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get() }
-            else messageVideoFiles.preflight(physicalVideoHistory, requestProvider, user, videoPrepared, workspace) {
+            else messageVideoFiles.preflight(modelVideoHistory, requestProvider, user, videoPrepared, workspace) {
                 preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get()
             }
         } catch (failure: app.daiyu.android.media.video.VideoAttachmentException) {
@@ -4421,7 +4418,7 @@ class ChatController internal constructor(private val application:Application,
         val imageHistory = try {
             if (videoPlan != null) emptyList() else
                 if (actionRevision != null) preparedContext.messages else
-                    (contextService.displayHistory(conversationId) + preparedContext.messages).distinctBy { it.id }
+                    (physicalVideoHistory.rows + preparedContext.messages).distinctBy { it.id }
         } catch (_: Exception) {
             problem="图片历史读取失败";notifyChanged();return null
         }
@@ -4471,7 +4468,7 @@ class ChatController internal constructor(private val application:Application,
                     else if (actionRevision != null)
                         messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, user,
                             revisionVideos, workspace) { !isRunUnfenced(assistant) }
-                    else messageVideoFiles.preflight(physicalVideoHistory, requestProvider, user,
+                    else messageVideoFiles.preflight(modelVideoHistory, requestProvider, user,
                         videoPrepared, workspace) { !isRunUnfenced(assistant) }
                     fileVideoModel(filePlan)
                 }
@@ -4873,6 +4870,7 @@ class ChatController internal constructor(private val application:Application,
             val owned = ChatRunner(observedModel, database, tools,
                 RunnerOptions(replyAdmission = replyAdmission,
                     onRequestCompletedBoundary = { synchronized(this) { notifyChanged() } },
+                    onWorkflowClosureRequested = { synchronized(this) { notifyChanged() } },
                     diagnostics = app.daiyu.android.diagnostics.RuntimeDiagnosticBridge, reconnect=frozenReconnect.runnerPolicyWithDiagnostics { event ->
                     // Capture before enqueueing UI work so a later fence cannot erase an emitted terminal.
                     synchronized(this) {
@@ -5002,7 +5000,7 @@ class ChatController internal constructor(private val application:Application,
             if (videoAttempt != null) {
                 val receipt = videoAttempt.commit(database, physicalVideoHistory, checkNotNull(videoPrepared),
                     checkNotNull(videoPlan), assistantContext.assistantId, frozenDraft, replyIdentity = replyIdentity,
-                    expectedWorkspaceBinding = token.workspaceBinding,
+                    expectedWorkspaceBinding = token.workspaceBinding, modelSnapshot = modelVideoHistory,
                     cancelled = { preparationCancelled(token) || (hasVideoFiles && token.videoRouteEpoch != videoRouteEpoch.get()) },
                     beforeSend = { db ->
                         check(database.modelBinding(conversation?.id) == ConversationModelBinding(

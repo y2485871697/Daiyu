@@ -47,7 +47,7 @@ class AuxiliaryModelDefaultsContract(unittest.TestCase):
         send = controller.split('val imageHistory =', 1)[1].split('var auxiliaryPort:', 1)[0]
         self.assertIn('if (videoPlan != null) emptyList() else', send)
         self.assertIn('if (actionRevision != null) preparedContext.messages else', send)
-        self.assertIn('(contextService.displayHistory(conversationId) + preparedContext.messages).distinctBy { it.id }', send)
+        self.assertIn('(physicalVideoHistory.rows + preparedContext.messages).distinctBy { it.id }', send)
         self.assertNotIn('actionRevision?.prefix', send)
         revision = send.split('if (actionRevision != null)', 1)[1].split('else', 1)[0]
         self.assertNotIn('displayHistory', revision)

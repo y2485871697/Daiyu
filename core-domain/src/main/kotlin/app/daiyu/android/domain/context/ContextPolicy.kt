@@ -7,9 +7,16 @@ import java.security.MessageDigest
 object ContextRevision {
     fun digest(messages: List<Message>): String {
         val hash = MessageDigest.getInstance("SHA-256")
+        val lengthPrefix = java.nio.ByteBuffer.allocate(4)
         fun field(value: String) {
-            val bytes = value.toByteArray(Charsets.UTF_8)
-            hash.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array()); hash.update(bytes)
+            val firstEnd = utf8ChunkEnd(value, 0)
+            if (firstEnd == value.length) {
+                val bytes = value.toByteArray(Charsets.UTF_8)
+                hash.update(lengthPrefix.putInt(0, bytes.size).array()); hash.update(bytes)
+            } else {
+                hash.update(lengthPrefix.putInt(0, utf8ByteCount(value).also { require(it <= Int.MAX_VALUE) }.toInt()).array())
+                visitUtf8Chunks(value) { hash.update(it) }
+            }
         }
         fun blocks(values: List<MessageBlock>) {
             field(values.size.toString())
@@ -73,15 +80,36 @@ data class CompressionPolicy(val enabled: Boolean = false, val contextTokens: Lo
     }
 }
 
+// Do not split surrogate pairs or change the platform's encoding of malformed input.
+private fun utf8ChunkEnd(value: String, start: Int): Int {
+    val end = start + minOf(8192, value.length - start)
+    return if (end < value.length && value[end - 1].isHighSurrogate() && value[end].isLowSurrogate()) end - 1 else end
+}
+
+private inline fun visitUtf8Chunks(value: String, consume: (ByteArray) -> Unit) {
+    var start = 0
+    while (start < value.length) {
+        val end = utf8ChunkEnd(value, start)
+        consume(value.substring(start, end).toByteArray(Charsets.UTF_8))
+        start = end
+    }
+}
+
+private fun utf8ByteCount(value: String): Long {
+    var bytes = 0L
+    visitUtf8Chunks(value) { bytes += it.size }
+    return bytes
+}
+
 /** 按 UTF-8 字节数保守估算上下文大小，显示时与供应商用量区分。 */
 fun estimateTokens(messages: List<Message>): Long = MessageHistory.expand(ModelHistory.project(messages)).sumOf { m ->
     16L + m.blocks.sumOf { b -> when (b) {
-        is MessageBlock.Text -> b.text.toByteArray(Charsets.UTF_8).size.toLong()
+        is MessageBlock.Text -> utf8ByteCount(b.text)
         // A byte-count heuristic only, not provider image usage; never count just the tiny reference.
         is MessageBlock.Image -> b.reference.bytes.toLong()
-        is MessageBlock.Tool -> b.invocation.arguments.toByteArray(Charsets.UTF_8).size.toLong() +
-            (b.result?.toByteArray(Charsets.UTF_8)?.size ?: 0) + b.invocation.name.toByteArray(Charsets.UTF_8).size + 24L
-    } } + m.protocolItems.sumOf { it.toByteArray(Charsets.UTF_8).size.toLong() }
+        is MessageBlock.Tool -> utf8ByteCount(b.invocation.arguments) +
+            (b.result?.let(::utf8ByteCount) ?: 0L) + utf8ByteCount(b.invocation.name) + 24L
+    } } + m.protocolItems.sumOf(::utf8ByteCount)
 }
 
 /** Physical cuts must keep an owner and every present standalone supplement together.

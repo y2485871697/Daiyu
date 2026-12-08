@@ -53,7 +53,9 @@ class ContextHistoryPolicyTest {
     }
 
     @Test fun emptySegmentsKeepFrozenLegacyDigestAlgorithm() {
-        val messages = turn(1)
+        val text = "a".repeat(8191) + "\uD83D\uDE00汉\uD800x\uDC00" + "汉字".repeat(9000)
+        val messages = turn(1).map { it.copy(blocks = listOf(MessageBlock.Text("item", text))) }
+        assertEquals(messages.size * (16L + text.toByteArray(Charsets.UTF_8).size), estimateTokens(messages))
         // Independent frozen pre-history framing; zero segment counts must never be appended.
         val hash = MessageDigest.getInstance("SHA-256")
         fun field(value: String) {

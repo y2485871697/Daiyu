@@ -62,7 +62,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
-internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Modifier = Modifier, allowLiveTiming: Boolean = false, generationComplete: Boolean = !work.running, stopped: Boolean = false, revealResetEpoch: Long = 0L, onVisibleAdvance: () -> Unit = {}, handoff: ReasoningHandoff? = null, onDisclosureHandoffReady: (Boolean) -> Unit = {}, onExpandedChange: (Boolean) -> Unit = {}, answerPending: Boolean = false, workflowTextSettled: Boolean = true, content: (@Composable (Boolean) -> Unit)? = null, nodeMotions: WorkflowNodeMotions? = null, motionItems: List<MessageContentUi>? = null, toolContent: @Composable (WorkStepUi) -> Unit = {}) {
+internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Modifier = Modifier, allowLiveTiming: Boolean = false, generationComplete: Boolean = !work.running, stopped: Boolean = false, revealResetEpoch: Long = 0L, onVisibleAdvance: () -> Unit = {}, handoff: ReasoningHandoff? = null, onDisclosureHandoffReady: (Boolean) -> Unit = {}, onExpandedChange: (Boolean) -> Unit = {}, answerPending: Boolean = false, workflowTextSettled: Boolean = true, requireClose: Boolean = false, content: (@Composable (Boolean) -> Unit)? = null, nodeMotions: WorkflowNodeMotions? = null, motionItems: List<MessageContentUi>? = null, toolContent: @Composable (WorkStepUi) -> Unit = {}) {
     val displayedWork = remember(work) { work.withResolvedTerminalCards() } ?: return
     val segments = displayedWork.segments
     val reasoning = segments.mapNotNull { it.reasoning }
@@ -71,7 +71,7 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
         visualScope?.handoff(ownerKey, reasoning) ?: ReasoningHandoff(reasoning)
     }
     val reasoningReady = stopped || sequence.ready(reasoning)
-    val finishing = !work.running || answerPending
+    val finishing = !work.running || answerPending || requireClose
     val finished = finishing && reasoningReady && workflowTextSettled
     var expandedOverride by rememberSaveable(ownerKey, finishing, stopped) { mutableStateOf<Boolean?>(null) }
     var overrideFinished by rememberSaveable(ownerKey) { mutableStateOf(finishing) }
@@ -79,7 +79,7 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     val currentOverride = expandedOverride.takeIf { overrideFinished == finishing && overrideStopped == stopped }
     var automaticallyClosed by rememberSaveable(ownerKey, finishing, stopped) { mutableStateOf(false) }
     androidx.compose.runtime.SideEffect { if (finished) automaticallyClosed = true }
-    val expanded = currentOverride ?: (!stopped && !finished && !automaticallyClosed)
+    val expanded = currentOverride?.takeUnless { requireClose && finished } ?: (!stopped && !finished && !automaticallyClosed)
     val visibility = remember(ownerKey) { MutableTransitionState(expanded) }
     val detailExtent = remember(ownerKey) { WorkflowCardExtent(expanded) }
     visibility.targetState = detailExtent.keepsContent(expanded)
@@ -136,6 +136,7 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
             val summaryWidth = maxWidth * .56f
             val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale >= 1.2f
             Row(Modifier.fillMaxWidth().testTag("work-process-header").workflowInkClearance().then(disclosure.headerModifier).heightIn(min = 44.dp).conversationClickable {
+                if (requireClose && finished) return@conversationClickable
                 disclosure.toggle(opening = !expanded)
                 overrideFinished = finishing; overrideStopped = stopped; expandedOverride = !expanded
             }
@@ -162,14 +163,18 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
                 contentMounted = true
                 onDispose { contentMounted = false }
             }
-            Column(Modifier.clipToBounds().onGloballyPositioned { detailExtent.placed(it.size.height) }.layout { measurable, constraints ->
+            Column(Modifier.clipToBounds().layout { measurable, constraints ->
                 val detail = measurable.measure(constraints)
                 detailExtent.fullHeight = detail.height
                 val height = detailExtent.measure(expanded, disclosure.closingDetailHeight)
                 if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) disclosure.trace("extent",
                     "full" to detail.height, "shown" to height, "offset" to detailExtent.contentOffset,
                     "expanded" to expanded, "closing_limit_px" to disclosure.closingDetailHeight)
-                layout(detail.width, height) { detail.placeRelative(0, detailExtent.contentOffset) }
+                layout(detail.width, height) {
+                    detail.placeRelative(0, detailExtent.contentOffset)
+                    // The clipped outer bounds can already be zero while the inner offset is still settling.
+                    detailExtent.placed(height)
+                }
             }) {
                 HorizontalDivider(thickness = 1.dp, color = colors.line)
                 Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 3.dp, bottom = 4.dp)) {

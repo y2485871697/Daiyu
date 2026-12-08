@@ -30,7 +30,7 @@ class ReasoningFlowStabilityContractTest(unittest.TestCase):
         work = self.read('WorkProcessCard.kt')
         self.assertIn('rememberSaveable(ownerKey, finishing, stopped)', work)
         self.assertIn('val finished = finishing && reasoningReady', work)
-        self.assertIn('val expanded = currentOverride ?: (!stopped && !finished && !automaticallyClosed)', work)
+        self.assertIn('val expanded = currentOverride?.takeUnless { requireClose && finished } ?: (!stopped && !finished && !automaticallyClosed)', work)
         self.assertIn('rememberSaveable(ownerKey) { mutableStateOf(finishing) }', work)
         self.assertIn('rememberSaveable(ownerKey) { mutableStateOf(stopped) }', work)
         self.assertNotIn('rememberSaveable(step.owner, step.toolCallId)', work)

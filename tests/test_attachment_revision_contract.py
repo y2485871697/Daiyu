@@ -78,13 +78,20 @@ class AttachmentRevisionContract(unittest.TestCase):
 
     def test_revision_failure_diagnostics_are_bounded_without_payloads_or_retries(self):
         source = (SRC / 'ChatController.kt').read_text()
-        diagnostic = source.split('private fun logRevisionPreparationFailure(', 1)[1].split('internal data class RegenerationPreview', 1)[0]
-        for token in ('failure.javaClass.name', 'failure.stackTrace.take(12)',
-                      'it.className', 'it.methodName', 'it.lineNumber'):
-            self.assertIn(token, diagnostic)
-        for token in ('failure.message', 'failure.toString()', 'printStackTrace', 'Thread.sleep', 'sendPrepared('):
-            self.assertNotIn(token, diagnostic)
-        for stage in ('context', 'native_video', 'video_original', 'video_files', 'model', 'acceptance', 'send'):
+        revision = source.split('private fun logRevisionPreparationFailure(', 1)[1].split('internal data class RegenerationPreview', 1)[0]
+        send = source.split('private fun logSendModelPreparationFailure(', 1)[1].split('private fun logRevisionPreparationFailure(', 1)[0]
+        for diagnostic in (revision, send):
+            for token in ('failure.javaClass.name', 'failure.stackTrace.take(12)',
+                          'it.className', 'it.methodName', 'it.lineNumber'):
+                self.assertIn(token, diagnostic)
+            for token in ('failure.message', 'failure.toString()', 'printStackTrace', 'Thread.sleep', 'sendPrepared('):
+                self.assertNotIn(token, diagnostic)
+        for stage in ('native_video', 'video_original', 'video_files', 'acceptance', 'send'):
             self.assertIn('logRevisionPreparationFailure("' + stage + '", failure)', source)
+        for stage in ('context', 'image_route'):
+            self.assertIn('logSendModelPreparationFailure("' + stage + '", failure)', source)
+        self.assertIn('logSendModelPreparationFailure(modelPreparationStage, failure)', source)
+        for stage in ('image_authorization', 'image_preflight', 'model_factory'):
+            self.assertIn('modelPreparationStage = "' + stage + '"', source)
         self.assertIn('edit=$edit problem=${f.controller.problem} opens=${f.opens.get()}',
                       (ANDROID / 'ControllerMessageActionsTest.kt').read_text())

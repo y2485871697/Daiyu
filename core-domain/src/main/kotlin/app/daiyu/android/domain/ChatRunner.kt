@@ -492,14 +492,22 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         val unknownOperations = mutableSetOf<Pair<String, String>>()
         fun awaitPause(admitSteering: Boolean = false) {
             while (true) {
-                if (admitSteering) options.replyAdmission?.awaitReady(initial.conversationId,
-                    cancelled = { stopped.get() || terminalReserved },
-                    needed = { synchronized(terminalLock) { pendingSupplements.isNotEmpty() } })
+                val hadPending = admitSteering && synchronized(terminalLock) { pendingSupplements.isNotEmpty() }
+                if (hadPending) {
+                    if (options.replyAdmission?.requireWorkflowClosure(current) == true) options.onWorkflowClosureRequested()
+                    options.replyAdmission?.awaitReady(initial.conversationId,
+                        cancelled = { stopped.get() || terminalReserved },
+                        needed = { synchronized(terminalLock) { pendingSupplements.isNotEmpty() } })
+                }
                 var waitingForPresentation = false
                 var pending: PendingSupplement? = null
                 val needsCheckpoint = synchronized(terminalLock) {
                     if (stopped.get() || terminalReserved) { boundaryWaiter = null; return }
                     if (admitSteering && pendingSupplements.isNotEmpty() && options.replyAdmission?.pending(initial.conversationId) == true) {
+                        waitingForPresentation = true
+                        return@synchronized false
+                    }
+                    if (admitSteering && !hadPending && pendingSupplements.isNotEmpty()) {
                         waitingForPresentation = true
                         return@synchronized false
                     }

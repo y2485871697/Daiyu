@@ -114,7 +114,7 @@ class WorkflowNarrationContract(unittest.TestCase):
         self.assertIn('workflowTextSettled = !disclosureExpanded || ((textSources.isEmpty() || settledPhase == textPhase) && entriesSettled)', chat)
         self.assertIn('if (narrationSettled) settledPhase = textPhase', chat)
         self.assertIn('finishing && reasoningReady && workflowTextSettled', card)
-        self.assertIn('val expanded = currentOverride ?: (!stopped && !finished && !automaticallyClosed)', card)
+        self.assertIn('val expanded = currentOverride?.takeUnless { requireClose && finished } ?: (!stopped && !finished && !automaticallyClosed)', card)
         self.assertIn('fullyClosed && !contentMounted', card)
         self.assertIn('workflowTimeline = true', chat)
 

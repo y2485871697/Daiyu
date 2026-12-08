@@ -31,7 +31,7 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertIn('submissionTurns(state.turns, state.submissionPreview)', screen)
         self.assertIn('ChatMessageList(displayedTurns, actions', screen)
         preview = (CHAT / 'ChatSubmissionPreview.kt').read_text()
-        self.assertIn('ChatTurnUi.User(preview.key, text, pending = true, editMedia = preview.editMedia)', preview)
+        self.assertIn('ChatTurnUi.User(preview.key, text, pending = true, editMedia = preview.editMedia,', preview)
         self.assertIn('turns.take(assistantIndex) + pending + turns.drop(assistantIndex)', preview)
         self.assertIn('turns.take(index)', preview)
         for forbidden in ('database', 'Message(', 'RunStatus.COMPLETED', 'executor', 'controller'):
@@ -158,7 +158,7 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
     def test_send_first_paint_waits_for_current_tail_geometry_and_reserves_the_reply_gap(self):
         main = (APP / 'MainActivity.kt').read_text()
         send = main.split('private fun sendDraft(', 1)[1].split('private fun cancelPendingTextSend(', 1)[0]
-        self.assertIn('publishChat(rowsChanged = true, scrollRequest =', send)
+        self.assertIn('publishChat(rowsChanged = false, scrollRequest =', send)
         self.assertIn('if (queued) ChatScrollRequest(++scrollSerial) else chatState.scrollRequest', send)
         self.assertNotIn('jumpToBottom()', send)
         rows = (CHAT / 'ChatMessageList.kt').read_text()

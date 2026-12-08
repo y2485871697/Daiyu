@@ -8,6 +8,7 @@ data class ChatSubmissionPreview(
     val settledAssistantId: String? = null,
     val settledUserId: String? = null,
     val editMedia: ChatEditPreviewMedia? = null,
+    val attachmentLabel: String? = null,
 ) {
     internal val isEdit get() = replaceFromKey != null && text != null
 }
@@ -19,10 +20,15 @@ data class ChatEditPreviewMedia(
     val loadAddedImage: app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentPreviewLoader,
 )
 
+/** An uncommitted user bubble never transfers or resets the previous reply's playback. */
+internal fun presentationReply(turns: List<ChatTurnUi>): ChatTurnUi.Assistant? =
+    turns.lastOrNull { it !is ChatTurnUi.User || !it.pending } as? ChatTurnUi.Assistant
+
 internal fun submissionTurns(turns: List<ChatTurnUi>, preview: ChatSubmissionPreview?): List<ChatTurnUi> {
     if (preview == null) return turns
     val text = preview.text.orEmpty()
-    fun pending() = ChatTurnUi.User(preview.key, text, pending = true, editMedia = preview.editMedia)
+    fun pending() = ChatTurnUi.User(preview.key, text, pending = true, editMedia = preview.editMedia,
+        attachmentLabel = preview.attachmentLabel)
     val settledId = preview.settledUserId ?: preview.settledAssistantId
     val settledUser = preview.replaceFromKey != null && preview.settledUserId?.let { id -> turns.any {
         it is ChatTurnUi.User && it.id == id && it.listKey != preview.replaceFromKey

@@ -7,7 +7,6 @@ import app.daiyu.android.domain.context.CompressionPolicy
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
-import app.daiyu.android.domain.context.ContextRevision
 import java.util.Collections
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -169,11 +168,8 @@ class ContextPreparationCoordinator(
         require(frozen.issuer === this) { "准备快照不属于当前协调器" }
         check(frozen.consumed.compareAndSet(false, true)) { "准备快照只能消费一次；不得自动重发" }
         frozen.cancellation.check()
-        // The parent reservation must cover both this read and the later send CAS.
-        val revision = RuntimeDiagnostics.measure(Stage.CONTEXT_REVISION) {
-            ContextRevision.digest(service.displayHistory(frozen.conversationId))
-        }
-        val history = service.prepareSend(frozen.conversationId, frozen.policy, frozen.summarizer,
+        // Read the revision and effective history from the same originals, then CAS on acceptance.
+        val (history, revision) = service.prepareSendWithRevision(frozen.conversationId, frozen.policy, frozen.summarizer,
             pendingMessages = frozen.pendingMessages, cancelled = { frozen.cancellation.isCancelled })
         // Do not add a fallible post-publication phase: cancellation/commit fencing belongs to
         // the parent. Service has already checked cancellation in its publication transaction.

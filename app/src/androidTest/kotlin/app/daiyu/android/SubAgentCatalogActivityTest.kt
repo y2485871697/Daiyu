@@ -48,7 +48,12 @@ class SubAgentCatalogActivityTest : WiredActivityTestCase() {
         awaitDirectory("saved directory published") { source().models.any { it.modelId == "run-control" } }
     }
     private fun assertPickerContainsSavedModel() {
-        ui.onNodeWithContentDescription("草稿模型").assertIsEnabled().performClick()
+        val field = ui.onNodeWithContentDescription("草稿模型")
+        awaitNodeTouchReady(field)
+        field.performClick()
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithText("主模型服务商").fetchSemanticsNodes().isNotEmpty()
+        }
         ui.onNodeWithText("主模型服务商").assertExists()
         ui.onNode(hasText("run-control") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
             .assertExists().assertIsEnabled().performClick()

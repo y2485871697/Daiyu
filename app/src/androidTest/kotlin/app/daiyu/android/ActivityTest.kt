@@ -184,8 +184,11 @@ class ActivityTest : WiredActivityTestCase() {
                 val bounds = list.boundsInRoot
                 val readableBottom = minOf(bounds.bottom, composer.boundsInRoot.top)
                 assertTrue("tap must hit the reading viewport above the composer", readableBottom > bounds.top)
-                val point = androidx.compose.ui.geometry.Offset(bounds.center.x,
-                    bounds.top + (readableBottom - bounds.top) * 0.4f) - bounds.topLeft
+                // Use the readable part of a real row, not padding or an occluded part of the list.
+                val readable = androidx.compose.ui.geometry.Rect(bounds.left, bounds.top, bounds.right, readableBottom)
+                val point = list.children.map { it.boundsInRoot.intersect(readable) }
+                    .filter { !it.isEmpty }.maxByOrNull { it.height }?.center
+                    ?.let { it - bounds.topLeft } ?: error("no readable message row for the follow-detach tap")
                 val beforeTap = checkNotNull(tailFrame.get())
                 check(beforeTap.following) { "the reading-viewport tap must begin while following" }
                 messages.performTouchInput { down(point) }

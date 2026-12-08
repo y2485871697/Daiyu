@@ -439,6 +439,23 @@ class ChatTurnMapperTest {
         }
     }
 
+    @Test fun admittingUserSealsOldWorkflowWhileSameRunRemainsActive() {
+        val active = message(tool("old"), status = RunStatus.RUNNING)
+        val prior = mapped(active)
+        val sealed = active.copy(historySegments = listOf(
+            MessageHistorySegment(active.id, Message.ASSISTANT_ROLE, active.blocks),
+            MessageHistorySegment(MessageId("queued"), Message.USER_ROLE, listOf(text("queued", "continue"))),
+            MessageHistorySegment(active.id, Message.ASSISTANT_ROLE, listOf(tool("new"))),
+        ))
+        val turns = ChatTurnMapper.map(listOf(sealed))
+        val old = turns.first() as ChatTurnUi.Assistant
+        assertEquals(prior.listKey, old.listKey)
+        assertEquals(RunStatus.RUNNING, old.status)
+        assertFalse(old.workProcess!!.running)
+        assertEquals("queued", turns[1].id)
+        assertTrue((turns.last() as ChatTurnUi.Assistant).workProcess!!.running)
+    }
+
     @Test fun streamingProjectionRetainsUnchangedListAndElementIdentity() {
         val user = message(text("question", "question")).copy(id = MessageId("user"), role = Message.USER_ROLE)
         val active = message(text("answer", "answer"), status = RunStatus.RUNNING)

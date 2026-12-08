@@ -363,6 +363,10 @@ class ControllerVideoWitnessDatabaseTest : InstrumentationTestCase() {
             app.daiyu.android.context.SummaryCheckpoint.frame("forged evidence")))), turn.user)))
         assertFalse(matches(turn.assistant.copy(runId = RunId("different-run")), history))
         assertEquals(before, snapshot(sql))
+        // An already verified archive is usable even when the current model has no window metadata.
+        persist(checkpoint.copy(context = null))
+        assertTrue(matches(turn.assistant, history))
+        assertFalse(matches(turn.assistant, history.reversed()))
         val invalidSummaries = listOf(
             summary.copy(runId = RunId("unrelated")),
             summary.copy(status = RunStatus.STOPPED),

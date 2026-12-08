@@ -610,7 +610,10 @@ class DictationActivityTest : WiredActivityTestCase() {
 
     fun testActivityDestructionReleasesAndRecreationNeverReopensMicrophone() {
         setDraft("base")
-        voice()
+        awaitVisualIdle()
+        assertDraft("base")
+        assertEquals("base", fixture.database.draft())
+        voice(phase = "start after persisted draft")
         val old = platform.listeners.last()
         val gateField = MainActivity::class.java.getDeclaredField("audioGate").apply { isAccessible = true }
         val processGate = gateField.get(activity)

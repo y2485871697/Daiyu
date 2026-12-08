@@ -136,7 +136,7 @@ internal class ControllerVideoJournal(private val preferences: SharedPreferences
 
 /** Integration order on the existing Controller preparation lane:
  *  1. Construct, reserve(database); a non-null receipt is REPLAY, return it without preparing.
- *  2. Capture ControllerVideoHistory, prepare originals, preflight ALL physical rows + pending.
+ *  2. Capture ControllerVideoHistory, prepare originals, preflight retained model rows + pending.
  *  3. Build the existing Runner/tools with ControllerMessageVideos.wrap; give it a run-lifetime
  *     cancellation predicate, never preparationCancelled(token) after finishPreparation.
  *  4. commit() performs final physical+sidecar CAS and exact draft CAS in the SAME transaction as
@@ -243,13 +243,15 @@ internal class ControllerVideoAttempt(
         expectedAssistantId: String?, expectedDraftText: String,
         cancelled: () -> Boolean, beforeSend: (SQLiteDatabase) -> Unit = {},
         replyIdentity: app.daiyu.android.assistants.AssistantReplyIdentity? = null,
-        expectedWorkspaceBinding: String? = null): VideoDraftReceipt {
+        expectedWorkspaceBinding: String? = null,
+        modelSnapshot: ControllerVideoHistorySnapshot = snapshot): VideoDraftReceipt {
         check(reserved && !settled && !databaseEntered)
         check(!database.writableDatabase.inTransaction()) { "video_outer_transaction_forbidden" }
         return try {
             check(prepared.user == expectedUser() && prepared.assistant == expectedAssistant())
-            check(plan.history == snapshot.rows + prepared.user && (plan.videos != null || plan.files.isNotEmpty()) &&
-                plan.inputs.map { it.owner to it.references } == (snapshot.inputs + prepared.inputs).map { it.owner to it.references }) {
+            check(modelSnapshot === snapshot || modelSnapshot.same(snapshot.retaining(modelSnapshot.rows))) { "video_model_sidecar_changed" }
+            check(plan.history == modelSnapshot.rows + prepared.user && (plan.videos != null || plan.files.isNotEmpty()) &&
+                plan.inputs.map { it.owner to it.references } == (modelSnapshot.inputs + prepared.inputs).map { it.owner to it.references }) {
                 "video_preflight_required"
             }
             check(MessageVideoInputCodec.encode(prepared.user, prepared.inputs) ==

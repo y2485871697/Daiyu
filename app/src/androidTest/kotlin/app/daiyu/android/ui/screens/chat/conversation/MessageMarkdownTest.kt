@@ -71,6 +71,7 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             name == "testCompletedReadWaitsForCurrentReceivedTextPublicationWithCachedProjection" ||
             name == "testRequestDisplayAdmissionWaitsForCurrentParsePauseAndNativeFinalDraw" ||
             name == "testRequestDisplayReceiptWaitsForOpenWorkflowNarrationWithoutCollapsing" ||
+            name == "testQueuedUserReceiptWaitsUntilOldWorkCardHasActuallyClosedWithoutAnswer" ||
             name == "testStoppedPresentationAdmitsOnlyItsCurrentParsedPrefixAfterNativeDraw"
     private val opened = CopyOnWriteArrayList<String>()
     private val uriHandler = object : UriHandler {
@@ -975,6 +976,48 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             ui.onNodeWithText(source, useUnmergedTree = true).assertTextEquals(source)
             assertTrue(opened.isEmpty())
         } finally { release.countDown(); ui.mainClock.autoAdvance = true }
+    }
+
+    fun testQueuedUserReceiptWaitsUntilOldWorkCardHasActuallyClosedWithoutAnswer() {
+        val first = WorkStepUi("queued-old", "old workflow", "done", WorkStepState.OK)
+        val turn = ChatTurnUi.Assistant("queued-boundary", status = RunStatus.RUNNING,
+            content = listOf(MessageContentUi.Tool(first)))
+        val user = ChatTurnUi.User("admitted-user", "queued message")
+        val next = ChatTurnUi.Assistant("next-workflow", status = RunStatus.RUNNING,
+            content = listOf(MessageContentUi.Tool(first.copy(id = "queued-next", renderKey = "queued-next"))))
+        var turns by mutableStateOf<List<ChatTurnUi>>(listOf(turn))
+        var revision by mutableStateOf<Long?>(null)
+        val receipts = CopyOnWriteArrayList<Long>()
+        show {
+            ChatMessageList(turns, ChatScreenActions(replyAdmissionRevision = revision,
+                replyAdmissionKeys = if (revision != null) setOf(turn.listKey) else emptySet(),
+                workflowClosingKeys = if (revision != null) setOf(turn.listKey) else emptySet(),
+                onReplyAdmissionReady = {
+                    if (receipts.isEmpty()) receipts += it
+                }))
+        }
+        val header = ui.onNodeWithTag("work-process-header")
+        val expanded = androidx.compose.ui.semantics.SemanticsProperties.StateDescription
+        header.assert(SemanticsMatcher.expectValue(expanded, "已展开"))
+        ui.onNodeWithTag("tool-step:queued-old", useUnmergedTree = true).assertExists()
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnUiThread { revision = 7L }
+            assertTrue(receipts.isEmpty())
+            advanceUntilObserved("old workflow closes and the native draw releases the exact revision") { receipts.isNotEmpty() }
+        } finally { ui.mainClock.autoAdvance = true }
+        assertEquals(listOf(7L), receipts.toList())
+        header.assert(SemanticsMatcher.expectValue(expanded, "已折叠"))
+        ui.onNodeWithTag("tool-step:queued-old", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithText(user.text).assertDoesNotExist()
+        ui.onNodeWithTag("tool-step:queued-next", useUnmergedTree = true).assertDoesNotExist()
+        ui.runOnUiThread {
+            revision = null
+            turns = listOf(turn.copy(status = RunStatus.COMPLETED), user, next)
+        }
+        ui.onNodeWithText(user.text).assertExists()
+        ui.onNodeWithTag("tool-step:queued-next", useUnmergedTree = true).assertExists()
+        ui.onNodeWithTag("tool-step:queued-old", useUnmergedTree = true).assertDoesNotExist()
     }
 
     fun testCompletedTurnCannotConfirmReadUntilCurrentMarkdownIsReady() {

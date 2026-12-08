@@ -638,17 +638,18 @@ internal fun ChatMessageList(
     val occlusionPx = with(density) { composerBottomInset.roundToPx() }
     val currentDensity by rememberUpdatedState(density.density)
     val currentOcclusionPx by rememberUpdatedState(occlusionPx)
+    val tailAssistant = presentationReply(turns)
     // Transport pauses do not change the displayed document's bottom clearance.
-    val bodyDocumentOwner = (turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { tail ->
+    val bodyDocumentOwner = tailAssistant?.takeIf { tail ->
         tailCompressions.isEmpty() && tail.status == RunStatus.RUNNING && !tail.stopRequested && !tail.reasoningStopped &&
             tail.workProcess?.running != true && tail.hasBodyTextActions() && replyPlayback?.control?.stopped != true
     }?.listKey
     val liveDocumentOwner = bodyDocumentOwner?.takeIf {
-        (turns.lastOrNull() as? ChatTurnUi.Assistant)?.isStreaming == true
+        tailAssistant?.isStreaming == true
     }
     // Streaming thoughts inside a running workflow grow like body text. Move the viewport with the item in the
     // same frame; otherwise a new line is admitted at the edge and the frame follower lifts it afterwards.
-    val documentFollowOwner = liveDocumentOwner ?: (turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { tail ->
+    val documentFollowOwner = liveDocumentOwner ?: tailAssistant?.takeIf { tail ->
         tailCompressions.isEmpty() && tail.isStreaming && !tail.stopRequested && !tail.reasoningStopped &&
             tail.hasLiveWorkflowReasoning() && replyPlayback?.control?.stopped != true
     }?.listKey
@@ -658,7 +659,7 @@ internal fun ChatMessageList(
     val reasoningDocumentOwner = documentFollowOwner?.takeIf { it != liveDocumentOwner }
     val currentReasoningDocumentOwner by rememberUpdatedState(reasoningDocumentOwner)
     val pacedDocumentOwner = liveDocumentOwner?.takeIf {
-        (turns.lastOrNull() as? ChatTurnUi.Assistant)?.workflowContent()?.work == null
+        tailAssistant?.workflowContent()?.work == null
     }
     val currentPacedDocumentOwner by rememberUpdatedState(pacedDocumentOwner)
     val tailClearance = if (bodyDocumentOwner != null) 28.dp else ChatTailClearance
@@ -681,7 +682,7 @@ internal fun ChatMessageList(
             .seedToolPaint { turn.workflowContent().steps.filterIsInstance<MessageContentUi.Tool>().map { it.step.renderKey } }
     }
     replyPlayback?.let { playback ->
-        (turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf(playback.control::matches)?.let { turn ->
+        tailAssistant?.takeIf(playback.control::matches)?.let { turn ->
             workflowAdmissions.scope(turn.listKey, initialPositionPending).retainReplyControl(playback.control)
         }
     }
@@ -690,7 +691,6 @@ internal fun ChatMessageList(
     val exactNavigationOwnsScroll by rememberUpdatedState(
         (scrollRequest?.messageId != null || scrollRequest?.listKey != null) && touchEpoch == requestTouchEpoch)
     val currentScrollSerial by rememberUpdatedState(scrollRequest?.serial)
-    val tailAssistant = turns.lastOrNull() as? ChatTurnUi.Assistant
     val workflowTailOwner = remember(tailAssistant) { tailAssistant?.takeIf { it.workflowContent().work != null }?.listKey }
     val currentWorkflowTailOwner by rememberUpdatedState(workflowTailOwner)
     val nestedStates = remember { mutableMapOf<String, StreamingTailViewport>() }
@@ -1579,7 +1579,8 @@ internal fun ChatMessageList(
             it.offset + it.size > layout.viewportStartOffset }.map { it.key }.toSet()
         val targets = keys.map { currentAssistants[it] ?: return null }
         if (targets.any { it.listKey in visible &&
-            (!projectionReady(it) || !revealSettled(it)) }) return null
+            (!projectionReady(it) || !revealSettled(it) ||
+                nestedStates[it.listKey]?.receipt?.admissionRevision != revision) }) return null
         return ReplyAdmissionFrame(revision, targets, targets.none { it.listKey in visible })
     }
     LaunchedEffect(listState, actions.replyAdmissionRevision, actions.replyAdmissionKeys) {
@@ -1804,7 +1805,10 @@ internal fun ChatMessageList(
                                     } else HapticTrace.mark(HC.ROW_HIDDEN)
                                 },
                                 onRevealSettled = { settled ->
-                                    viewportState?.receipt?.revealed = turn.takeIf { settled }
+                                    viewportState?.receipt?.let { receipt ->
+                                        receipt.revealed = turn.takeIf { settled }
+                                        receipt.admissionRevision = actions.replyAdmissionRevision.takeIf { settled }
+                                    }
                                     playback?.control?.setSettled(turn, settled)
                                 },
                                 onContentReady = { ready ->
@@ -1929,7 +1933,8 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
                     MessageContent(turn.content, actions, imageLoader, markdown = false, fillWidth = false,
                         textBody = { text, modifier -> UserMessageText(text.text, modifier) })
                 } else {
-                    UserMessageText(turn.text)
+                    if (turn.text.isNotEmpty() || turn.attachmentLabel == null) UserMessageText(turn.text)
+                    turn.attachmentLabel?.let { UserMessageText(it) }
                 }
             }
             UserTurnMenu(pageActive && showMenu, { showMenu = false }, turn.listKey, actions)
@@ -1982,6 +1987,7 @@ internal fun AssistantTurn(
 ) = key(turn.listKey) {
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
     val requestComplete = turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
+    val requireWorkflowClose = turn.listKey in actions.workflowClosingKeys || actionTurn.listKey in actions.workflowClosingKeys
     val ordered = remember(sourceWorkflow, requestComplete) {
         sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)
     }
@@ -2036,7 +2042,7 @@ internal fun AssistantTurn(
     val hasDisplayBody = projection?.sources?.any { it.isNotBlank() } == true
     SideEffect { onContentReady(contentReady) }
     SideEffect { onContentDisplayed(hasDisplayBody || contentReady) }
-    val workflowSettled = remember(turn.listKey, ordered.steps, ordered.work?.running, requestComplete) {
+    val workflowSettled = remember(turn.listKey, ordered.steps, ordered.work?.running, requestComplete, requireWorkflowClose) {
         mutableStateOf(ordered.work == null)
     }
     val bodyControl = LocalReplyPlayback.current?.control
@@ -2121,7 +2127,8 @@ internal fun AssistantTurn(
         AssistantTextContent(turn, ordered, bodyVisible, { answerReleased = true }, actions, bodySources, projection, reveal, generationComplete,
             revealResetEpoch, onVisibleAdvance, handoff, imageLoader, dedicatedTool, toolContent,
             firstReplyPart = showIdentity, replyEntranceActive = replyEntranceActive,
-            requestComplete = requestComplete, onWorkflowSettled = { workflowSettled.value = it })
+            requestComplete = requestComplete, requireWorkflowClose = requireWorkflowClose,
+            onWorkflowSettled = { workflowSettled.value = it })
         if (!turn.error.isNullOrBlank()) {
             ChatFailureDivider(turn.listKey, turn.error)
         }
@@ -2140,7 +2147,7 @@ internal fun AssistantTurn(
 @Composable
 private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantWorkflowContent, bodyVisible: Boolean, onAnswerReleased: () -> Unit, actions: ChatScreenActions, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownReveal, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, imageLoader: MessageImageLoader?, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
     toolContent: @Composable (WorkStepUi) -> Unit, firstReplyPart: Boolean, replyEntranceActive: Boolean,
-    requestComplete: Boolean, onWorkflowSettled: (Boolean) -> Unit) {
+    requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit) {
     val work = ordered.work
     val workReasoning = remember(ordered.steps) { ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported } }
     val reasoningReady = turn.reasoningStopped || handoff.ready(workReasoning)
@@ -2190,7 +2197,7 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
             generationComplete = generationComplete, stopped = turn.reasoningStopped,
             revealResetEpoch = revealResetEpoch, onVisibleAdvance = notifyVisibleAdvance, handoff = handoff,
             entrances = entrances, answerPending = answerPending,
-            requestComplete = requestComplete, onWorkflowSettled = onWorkflowSettled,
+            requestComplete = requestComplete, requireWorkflowClose = requireWorkflowClose, onWorkflowSettled = onWorkflowSettled,
             onAnswerReleased = { if (reasoningReady && answerPending) onAnswerReleased() },
             dedicatedTool = dedicatedTool, toolContent = toolContent, plainNarration = ordered.plainNarration, plainText = turn.content.isEmpty(),
             imageOffset = ordered.leading.count { it is MessageContentUi.Image })
@@ -2280,7 +2287,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
     actions: ChatScreenActions, imageLoader: MessageImageLoader?, live: Boolean, observedLive: Boolean, generationComplete: Boolean,
     stopped: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff,
     entrances: WorkflowEntrances, answerPending: Boolean, onAnswerReleased: () -> Unit,
-    requestComplete: Boolean, onWorkflowSettled: (Boolean) -> Unit,
+    requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit,
     dedicatedTool: @Composable (WorkStepUi) -> Boolean, toolContent: @Composable (WorkStepUi) -> Unit,
     plainNarration: Set<String>, plainText: Boolean, imageOffset: Int, modifier: Modifier) {
     val textSources = remember(steps) { steps.filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) } }
@@ -2293,12 +2300,14 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
     var settledPhase by remember(ownerKey) { mutableStateOf<Pair<List<MarkdownTypingSource>, Boolean>?>(null) }
     var disclosureExpanded by remember(ownerKey) { mutableStateOf((work.running || observedLive) && !stopped) }
     val workflowTextSettled = !disclosureExpanded || ((textSources.isEmpty() || settledPhase == textPhase) && entriesSettled)
-    SideEffect { onWorkflowSettled(workflowTextSettled) }
+    var fullyClosed by remember(ownerKey) { mutableStateOf(false) }
+    SideEffect { onWorkflowSettled(workflowTextSettled && (!requireWorkflowClose || fullyClosed)) }
     WorkProcessCard(work, ownerKey, modifier = modifier, nodeMotions = nodeMotions, motionItems = steps,
         allowLiveTiming = live, generationComplete = generationComplete, stopped = stopped,
         revealResetEpoch = revealResetEpoch, onVisibleAdvance = onVisibleAdvance, handoff = handoff,
-        answerPending = answerPending, workflowTextSettled = workflowTextSettled,
+        answerPending = answerPending, workflowTextSettled = workflowTextSettled, requireClose = requireWorkflowClose,
         onDisclosureHandoffReady = { ready ->
+            fullyClosed = ready
             if (ready) {
                 visualAdmission?.let { playback?.control?.skipLane(it) }
                 onAnswerReleased()

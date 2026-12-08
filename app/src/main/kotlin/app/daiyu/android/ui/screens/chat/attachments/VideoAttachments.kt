@@ -101,6 +101,7 @@ internal fun VideoAttachments(
     onControls: (VideoComposerControls?) -> Unit = {},
     onControlsDisposed: ((VideoComposerControls) -> Unit)? = null,
     pickerBinding: VideoPickerBinding? = null,
+    hideDraft: Boolean = false,
 ) {
     val registry = checkNotNull(LocalActivityResultRegistryOwner.current).activityResultRegistry
     val picker = pickerBinding ?: remember(host, registry, conversation, viewLifecycleOwner, manageLifecycle) { VideoPickerBinding(host, registry) }
@@ -119,7 +120,7 @@ internal fun VideoAttachments(
     if (state.conversation != conversation) return
     key(host, state.owner, state.visit) {
         VideoAttachmentsContent(host, state, text, onHandoff, picker, modifier,
-            enabled && !selectionBusy, enabled && !parentBusy, compact, pickRequest, onControls, onControlsDisposed)
+            enabled && !selectionBusy, enabled && !parentBusy, compact, pickRequest, onControls, onControlsDisposed, hideDraft)
     }
 }
 
@@ -145,6 +146,7 @@ private fun VideoAttachmentsContent(
     pickRequest: Any?,
     onControls: (VideoComposerControls?) -> Unit,
     onControlsDisposed: ((VideoComposerControls) -> Unit)?,
+    hideDraft: Boolean,
 ) {
     var cover by remember { mutableStateOf<VideoChatHost.Item.Ready?>(null) }
     val coverImages = remember(host, state.owner, state.visit, state.revision) {
@@ -178,6 +180,7 @@ private fun VideoAttachmentsContent(
             if (release != null) release(published) else controls(null)
         }
     }
+    if (hideDraft) return
     val colors = MiuixTheme.colorScheme
     val hasStatus = picker.selecting || picker.notice != null || state.storageFailed || state.fenced
     if (!compact || state.items.isNotEmpty() || hasStatus) Column(modifier.fillMaxWidth().then(if (compact) Modifier.padding(horizontal = 13.dp, vertical = 6.dp) else Modifier).testTag("video_attachments"), verticalArrangement = Arrangement.spacedBy(6.dp)) {

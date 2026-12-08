@@ -88,7 +88,12 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                  'assertDraft("")',
                  '} finally {\n            ui.mainClock.autoAdvance = previousAutoAdvance',
                  'android.util.Log.i("ImageHostReadiness", terminalState)')
-        positions = [method.index(token) for token in order]
+        positions = []
+        start_at = 0
+        for token in order:
+            position = method.index(token, start_at)
+            positions.append(position)
+            start_at = position + len(token)
         self.assertEqual(sorted(positions), positions)
         for oracle in ('host().cancelPreparation(session, oldAttempt)',
                        'assertTrue(controller.database.conversations().isEmpty())',
@@ -614,7 +619,8 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                       'else assertFalse("new text must not pull the unbounded list to the end", atScrollEnd())'):
             self.assertIn(token, case)
         reading_tap = case.split('val readableBottom =', 1)[1].split('val beforeTap =', 1)[0]
-        self.assertIn(') - bounds.topLeft', reading_tap)
+        self.assertIn('it - bounds.topLeft', reading_tap)
+        self.assertIn('list.children.map { it.boundsInRoot.intersect(readable) }', reading_tap)
         self.assertNotIn('list.positionInRoot', reading_tap)
         for token in ('composer.boundsInRoot.top', 'awaitNativeWindowDraw(listView)',
                       'messages.performTouchInput { down(point) }',

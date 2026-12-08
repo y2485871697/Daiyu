@@ -11,7 +11,7 @@ internal fun matchesCompactedRunHistory(db: SQLiteDatabase, parent: Message, raw
     val checkpoint = SQLiteRuntimeStore.readCheckpointSnapshot(db, parent.id.value) ?: return false
     if (checkpoint.message.id != parent.id || checkpoint.message.runId != parent.runId ||
         checkpoint.message.conversationId != parent.conversationId || checkpoint.message.status != RunStatus.RUNNING ||
-        checkpoint.context == null || raw.any { it.conversationId != parent.conversationId }) return false
+        raw.any { it.conversationId != parent.conversationId }) return false
     val live = db.rawQuery("SELECT conversation_id,run_id,role,status FROM messages WHERE id=?",
         arrayOf(parent.id.value)).use { c -> c.moveToFirst() &&
         c.getString(0) == parent.conversationId.value && c.getString(1) == parent.runId.value &&

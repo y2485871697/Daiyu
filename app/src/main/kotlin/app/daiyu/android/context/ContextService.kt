@@ -57,13 +57,15 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
             arrayOf(id.value, id.value),
         ).use { it.moveToFirst() }
         if (!hasEvidence) return@run emptyList<app.daiyu.android.timeline.ChatTimelineEntry>()
-        val anchors = displayAnchors ?: app.daiyu.android.timeline.TimelineAnchor.keys(read(db, id))
-        val saved = app.daiyu.android.timeline.ChatTimelineStore.read(db, id.value).filter { it.anchor.listKey in anchors }
-        val known = saved.map { it.id }.toSet()
+        val originals by lazy { readHistory(db, id, null) }
+        val anchors = displayAnchors ?: app.daiyu.android.timeline.TimelineAnchor.keys(originals)
+        val events = app.daiyu.android.timeline.ChatTimelineStore.read(db, id.value)
+        val saved = events.filter { it.anchor.listKey in anchors }
+        val known = events.map { it.id }.toSet()
         val legacy = db.rawQuery("SELECT id,summary,blob_hash,created FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%' ORDER BY created,id", arrayOf(id.value)).use { c ->
             buildList { while (c.moveToNext()) {
                 if (c.getString(0) in known) continue
-                val document = ArchiveCodec.decodeDocument(blobs.forConversation(id.value).read(c.getString(2)))
+                val document = blobs.forConversation(id.value).readArchive(c.getString(2), originals)
                 val logical = MessageHistory.expand(document.messages)
                 val cut = document.logicalPrefixCount ?: logical.size
                 if (cut > 0 && c.getString(1).isNotBlank()) add(app.daiyu.android.timeline.ChatTimelineEntry.Compression(
@@ -107,20 +109,41 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
      * The host must pass its frozen user input and check cancellation again before committing send. */
     fun prepareSend(id: ConversationId, policy: CompressionPolicy = CompressionPolicy(),
         summarizer: ContextSummarizer? = null, pendingMessages: List<Message> = emptyList(),
-        cancelled: () -> Boolean = { false }): PreparedContext {
+        cancelled: () -> Boolean = { false }): PreparedContext =
+        prepareSendInternal(id, policy, summarizer, pendingMessages, cancelled, includeRevision = false).first
+
+    internal fun prepareSendWithRevision(id: ConversationId, policy: CompressionPolicy,
+        summarizer: ContextSummarizer?, pendingMessages: List<Message>,
+        cancelled: () -> Boolean): Pair<PreparedContext, String> {
+        val (prepared, revision) = prepareSendInternal(id, policy, summarizer, pendingMessages, cancelled,
+            includeRevision = true)
+        return prepared to checkNotNull(revision)
+    }
+
+    private fun prepareSendInternal(id: ConversationId, policy: CompressionPolicy,
+        summarizer: ContextSummarizer?, pendingMessages: List<Message>, cancelled: () -> Boolean,
+        includeRevision: Boolean): Pair<PreparedContext, String?> {
         checkCancellation(cancelled)
         val pending = pendingMessages.toList()
         require(pending.all { it.conversationId == id }) { "待发送消息不属于当前会话" }
-        val before = RuntimeDiagnostics.measure(Stage.CONTEXT_READ) { transactions.run { effective(it, id) } }
+        val (before, revision) = RuntimeDiagnostics.measure(Stage.CONTEXT_READ) { transactions.run { db ->
+            val originals = readHistory(db, id, null)
+            val revision = if (includeRevision) RuntimeDiagnostics.measure(Stage.CONTEXT_REVISION) {
+                ContextRevision.digest(originals)
+            } else null
+            effective(db, id, originals, activeOnly = true) to revision
+        } }
         checkCancellation(cancelled)
         // Production pressure is evaluated by Runner against the complete routed envelope.
-        if (!policy.tokenTail && before.messages.isNotEmpty() && summarizer != null &&
-            policy.shouldCompress(estimateTokens(before.messages + pending) + before.videoTokens.values.sum()))
-            compress(id, policy, summarizer, pending, cancelled)
-        val prepared = RuntimeDiagnostics.measure(Stage.CONTEXT_READ) { transactions.run { effective(it, id) } }
+        val changed = !policy.tokenTail && before.messages.isNotEmpty() && summarizer != null &&
+            policy.shouldCompress(estimateTokens(before.messages + pending) + before.videoTokens.values.sum()) &&
+            compress(id, policy, summarizer, pending, cancelled) != null
+        val prepared = if (changed) RuntimeDiagnostics.measure(Stage.CONTEXT_READ) {
+            transactions.run { effective(it, id) }
+        } else before
         requireCapacity(policy, prepared.messages + pending, prepared.videoTokens)
         checkCancellation(cancelled)
-        return prepared
+        return prepared to revision
     }
     private fun requireCapacity(policy: CompressionPolicy, messages: List<Message>,
         videoTokens: Map<String, Long> = emptyMap()) {

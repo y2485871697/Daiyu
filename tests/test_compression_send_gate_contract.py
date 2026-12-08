@@ -37,7 +37,8 @@ class CompressionSendGateContractTest(unittest.TestCase):
         self.assertIn("onSend = send@{ text ->\n            if (!currentChat()) return@send\n            if (compressionSendBlocked()) return@send", activity)
         self.assertIn("onSupplement = supplement@{ text ->\n            if (!currentChat()) return@supplement false\n            if (compressionSendBlocked()) return@supplement", activity)
         draft = activity.split("private fun sendDraft(", 1)[1].split("private fun cancelPendingTextSend", 1)[0]
-        self.assertLess(draft.index("compressionSendBlocked()"), draft.index("controller.database.draft("))
+        self.assertLess(draft.index("compressionSendBlocked()"), draft.index("controller.sendText("))
+        self.assertNotIn("controller.database.draft(", draft)
         supplement = activity.split("private fun submitSupplement(", 1)[1].split("private fun ", 1)[0]
         self.assertLess(supplement.index("compressionSendBlocked(owner.conversationId)"), supplement.index("supplementDraft.begin("))
     def test_runner_final_admission_is_atomic_and_never_cancels_on_rejection(self):

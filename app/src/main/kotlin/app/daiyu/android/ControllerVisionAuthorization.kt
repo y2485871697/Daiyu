@@ -18,15 +18,16 @@ internal class ControllerVisionAuthorization(
 
     /** Only the controller's exact not-yet-accepted user candidate is admitted in local preflight.
      * This capability is never retained by the leaf's post-accept authorization callback. */
-    fun preflight(raw: List<Message>, candidate: Message) {
+    fun preflight(raw: List<Message>, candidate: Message, preparedArchive: Boolean = false) {
         require(candidate.conversationId == assistant.conversationId && candidate.runId == assistant.runId &&
             candidate.id != assistant.id && candidate.role == Message.USER_ROLE &&
             candidate.status == RunStatus.COMPLETED && candidate.error == null &&
             candidate.historySegments.isEmpty() && candidate.protocolItems.isEmpty())
-        authorizeRows(raw, candidate)
+        authorizeRows(raw, candidate, preparedArchive)
     }
 
-    private fun authorizeRows(raw: List<Message>, candidate: Message?): List<AuthorizedVisionObservation> {
+    private fun authorizeRows(raw: List<Message>, candidate: Message?,
+        preparedArchive: Boolean = false): List<AuthorizedVisionObservation> {
         check(current()) { "auxiliary_configuration_revoked" }
         val result = DatabaseTransactions { database.readableDatabase }.run { db ->
             val conversation = assistant.conversationId
@@ -37,6 +38,16 @@ internal class ControllerVisionAuthorization(
             val physical = ids.map { database.storedMessage(db, conversation, it) }
             MessageHistory.validate(physical)
             val compacted = candidate == null && matchesCompactedRunHistory(db, assistant, raw)
+            // A logical archive cut can start inside an assistant owner. Before the run has a
+            // checkpoint, admit only the exact unmodified persisted suffix behind the frozen summary.
+            val archiveTail = if (!preparedArchive || candidate == null || summaries.size != 1) false else {
+                val system = physical.takeWhile { it.role == "system" }
+                val prefix = system + summaries.single()
+                val logical = MessageHistory.expand(physical)
+                val retained = raw.size - prefix.size - 1
+                retained in 0..(logical.size - system.size) && raw.lastOrNull() == candidate &&
+                    raw.take(prefix.size) == prefix && raw.subList(prefix.size, raw.lastIndex) == logical.takeLast(retained)
+            }
             raw.forEach { row ->
                 require(row.conversationId == conversation)
                 val saved = physical.singleOrNull { it.id == row.id }
@@ -50,7 +61,7 @@ internal class ControllerVisionAuthorization(
                 // The model may receive the deterministic terminal-UNKNOWN view, never an
                 // arbitrary rewritten owner. Compare against authoritative physical data first.
                 val historicalProjection = saved != null && row == ModelHistory.project(listOf(saved)).single()
-                check(compacted || row == saved || historicalProjection || summary || projection || candidate != null && saved == null && row == candidate) {
+                check(compacted || archiveTail || row == saved || historicalProjection || summary || projection || candidate != null && saved == null && row == candidate) {
                     "auxiliary_raw_row_not_authorized"
                 }
             }

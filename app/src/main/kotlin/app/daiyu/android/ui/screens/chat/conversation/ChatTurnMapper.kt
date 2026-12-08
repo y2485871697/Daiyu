@@ -201,9 +201,13 @@ object ChatTurnMapper {
                     segments = prior.segments + segment, keys = prior.keys + owner.listKey(segment))
             } else display += DisplayMessage(message, owner, listOf(segment), listOf(owner.listKey(segment)), start)
         }
-        return display.mapNotNull { source ->
+        return display.mapIndexedNotNull { index, source ->
             val message = source.message
-            if (message.role != Message.USER_ROLE && message.role != Message.ASSISTANT_ROLE) return@mapNotNull null
+            val successor = display.getOrNull(index + 1)
+            val closedWorkflow = message.status == RunStatus.RUNNING && successor != null &&
+                ((successor.message.role == Message.USER_ROLE && successor.owner.runId == source.owner.runId &&
+                    successor.owner.conversationId == source.owner.conversationId) || successor.owner == source.owner)
+            if (message.role != Message.USER_ROLE && message.role != Message.ASSISTANT_ROLE) return@mapIndexedNotNull null
             val owner = source.owner
             val segment = source.segments.first()
             val listKey = source.keys.first()
@@ -222,7 +226,8 @@ object ChatTurnMapper {
                     ownerMessageId = databaseOwners[owner] ?: message.id.value,
                     segmentIndex = segment,
                 )
-                Message.ASSISTANT_ROLE -> mapAssistant(message, timestamp(message), errors, states, dedicated, activity, presentations, childTaskNames).copy(
+                Message.ASSISTANT_ROLE -> mapAssistant(message, timestamp(message), errors, states, dedicated, activity, presentations, childTaskNames)
+                    .let { turn -> if (closedWorkflow) turn.copy(workProcess = turn.workProcess?.copy(running = false)) else turn }.copy(
                     listKey = listKey,
                     ownerMessageId = databaseOwners[owner] ?: message.id.value,
                     segmentIndex = segment,

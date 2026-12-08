@@ -159,6 +159,7 @@ data class ChatScreenActions(
     val onVisibleToolCard: (String, String) -> Boolean = { _, _ -> false },
     val replyAdmissionRevision: Long? = null,
     val replyAdmissionKeys: Set<String> = emptySet(),
+    val workflowClosingKeys: Set<String> = emptySet(),
     val onReplyAdmissionReady: (Long) -> Unit = {},
     val hasCompletionToRead: Boolean = true,
     val onTerminalTextAdvance: (String) -> Unit = onVisibleTextAdvance,
@@ -170,7 +171,7 @@ data class ChatScreenActions(
 @Composable
 internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions {
     val latest = rememberUpdatedState(a)
-    return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.regenerationPreparing, a.regenerationTargetKeys, a.messageSpeechEnabled, a.messageActionsCovered, a.editingMessageKey, a.hasCompletionToRead, a.replyAdmissionRevision, a.replyAdmissionKeys, a.onProjectedDraftEdit == null) { ChatScreenActions(
+    return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.regenerationPreparing, a.regenerationTargetKeys, a.messageSpeechEnabled, a.messageActionsCovered, a.editingMessageKey, a.hasCompletionToRead, a.replyAdmissionRevision, a.replyAdmissionKeys, a.workflowClosingKeys, a.onProjectedDraftEdit == null) { ChatScreenActions(
         onOpenSidebar = { latest.value.onOpenSidebar() },
         onMore = { latest.value.onMore() },
         onCompressionSendBlocked = { latest.value.onCompressionSendBlocked() },
@@ -222,6 +223,7 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
         onBackgroundTextAdvance = { key, reasoning -> latest.value.onBackgroundTextAdvance(key, reasoning) },
         replyAdmissionRevision = a.replyAdmissionRevision,
         replyAdmissionKeys = a.replyAdmissionKeys,
+        workflowClosingKeys = a.workflowClosingKeys,
         onReplyAdmissionReady = { revision -> latest.value.onReplyAdmissionReady(revision) },
         hasCompletionToRead = a.hasCompletionToRead,
     ) }
@@ -283,11 +285,12 @@ internal fun DaiyuChatScreen(
     val revisionExit = revision?.takeUnless { it.finished }
     val projectedTurns = remember(state.turns, state.submissionPreview) { submissionTurns(state.turns, state.submissionPreview) }
     val displayedTurns = revisionExit?.original ?: projectedTurns
-    val reply = (if (revision?.regeneration == true) projectedTurns else displayedTurns).lastOrNull() as? ChatTurnUi.Assistant
+    val presentationTurns = if (revision?.regeneration == true) projectedTurns else displayedTurns
+    val reply = presentationReply(presentationTurns)
     val runtimePhase = state.composer.phase
     val presentation = remember(state.conversationKey, reply?.listKey) {
         ReplyPresentationControl(reply?.listKey,
-            runtimePhase != ComposerPhase.IDLE || reply?.status == app.daiyu.android.domain.RunStatus.RUNNING)
+            reply?.status == app.daiyu.android.domain.RunStatus.RUNNING)
     }
     val conversationKey = state.conversationKey
     val previousKey = reply?.listKey
@@ -295,13 +298,12 @@ internal fun DaiyuChatScreen(
     DisposableEffect(presentation) {
         onDispose {
             val (conversation, rows) = submittedSuccessor.value
-            if (conversation == conversationKey && previousKey != null && rows.lastOrNull()?.listKey != previousKey &&
+            if (conversation == conversationKey && previousKey != null && presentationReply(rows)?.listKey != previousKey &&
                 rows.any { it.listKey == previousKey }) presentation.finish()
         }
     }
     SideEffect {
-        if (runtimePhase != ComposerPhase.IDLE || reply?.status == app.daiyu.android.domain.RunStatus.RUNNING)
-            presentation.observeLive()
+        if (reply?.status == app.daiyu.android.domain.RunStatus.RUNNING) presentation.observeLive()
         if (reply?.reasoningStopped == true) presentation.stopAtVisible()
         if (state.composer.preparingSendKey != null) presentation.pause(false)
         when (runtimePhase) {

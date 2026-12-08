@@ -14,6 +14,8 @@ internal class ReplyPresentationControl(
     private var observedLive by mutableStateOf(initiallyLive)
     private var settledTurn by mutableStateOf<ChatTurnUi.Assistant?>(null)
     private var terminalDrawReceipt by mutableStateOf<ChatTurnUi.Assistant?>(null)
+    private var runtimeObserved by mutableStateOf(initiallyLive)
+    private var backgroundControlReceipt by mutableStateOf<ChatTurnUi.Assistant?>(null)
     var pauseRequested by mutableStateOf(false)
         private set
     var finished by mutableStateOf(false)
@@ -39,7 +41,16 @@ internal class ReplyPresentationControl(
         !hasTerminalDrawReceipt(turn) && (settledTurn != turn || hasUnspentInk())
 
     fun matches(turn: ChatTurnUi.Assistant) = turn.listKey == rowKey
-    fun observeLive() { observedLive = true }
+    fun observeLive() { runtimeObserved = true; observedLive = true }
+
+    // Lane readiness can oscillate during layout/remount. Only a terminal receipt (or stopping)
+    // relinquishes the composer control for this reply. A historical lane cannot acquire it.
+    fun needsComposerControls(turn: ChatTurnUi.Assistant) = matches(turn) && runtimeObserved &&
+        !finished && !turn.stopRequested && !turn.reasoningStopped && when (turn.status) {
+            RunStatus.RUNNING -> true
+            RunStatus.COMPLETED -> !hasTerminalDrawReceipt(turn) && backgroundControlReceipt != turn
+            else -> false
+        }
     fun hasTerminalDrawReceipt(turn: ChatTurnUi.Assistant) = terminalDrawReceipt == turn
     // A failed or interrupted reply may still need layout, but that work cannot expose run controls.
     fun pending(turn: ChatTurnUi.Assistant) = (turn.status == RunStatus.RUNNING || turn.status == RunStatus.COMPLETED) &&
@@ -64,6 +75,7 @@ internal class ReplyPresentationControl(
         if (!matches(turn) || turn.status != RunStatus.COMPLETED || lane.inks.values.any { it.hasRemaining }) return
         clearLanePending(lane)
         settledTurn = turn
+        if (pendingLanes.isEmpty() && !hasUnspentInk()) backgroundControlReceipt = turn
         if (!terminalInkPending(turn)) terminalFeedbackArmed = false
     }
 

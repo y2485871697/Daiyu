@@ -943,6 +943,34 @@ class MarkdownRevealTest {
     }
 
 
+    @Test fun completedReplyKeepsComposerControlAcrossTransientLayoutReadiness() {
+        val live = ChatTurnUi.Assistant(id = "reply", status = app.daiyu.android.domain.RunStatus.RUNNING)
+        val terminal = live.copy(finalText = "答案", status = app.daiyu.android.domain.RunStatus.COMPLETED)
+        val control = ReplyPresentationControl(live.listKey, initiallyLive = false)
+        val narration = Any()
+        control.reportPending(narration, true)
+        assertFalse("Layout alone cannot revive historical reply controls", control.needsComposerControls(terminal))
+        control.observeLive()
+        assertTrue(control.needsComposerControls(terminal))
+        control.setSettled(terminal, true)
+        repeat(3) {
+            control.reportPending(narration, false)
+            assertFalse(control.pending(terminal))
+            assertTrue(control.needsComposerControls(terminal))
+            control.reportPending(narration, true)
+            assertTrue(control.pending(terminal))
+            assertTrue(control.needsComposerControls(terminal))
+        }
+        control.confirmTerminalDraw(terminal)
+        control.setSettled(terminal, false)
+        assertFalse("Later layout cannot rearm a drawn reply", control.needsComposerControls(terminal))
+        val revised = terminal.copy(finalText = "不同答案")
+        assertTrue(control.needsComposerControls(revised))
+        assertFalse(control.needsComposerControls(revised.copy(status = app.daiyu.android.domain.RunStatus.FAILED)))
+        control.stopAtVisible()
+        assertFalse(control.needsComposerControls(revised))
+    }
+
     @Test fun exactTerminalDrawSettlesControlsDespiteRetainedOffscreenInk() {
         val live = ChatTurnUi.Assistant(id = "reply", status = app.daiyu.android.domain.RunStatus.RUNNING)
         val terminal = live.copy(finalText = "答案", status = app.daiyu.android.domain.RunStatus.COMPLETED)

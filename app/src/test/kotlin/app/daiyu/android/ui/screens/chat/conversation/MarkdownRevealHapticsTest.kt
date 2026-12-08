@@ -461,6 +461,12 @@ class MarkdownRevealHapticsTest {
         assertTrue("Other presentation lanes remain independent", control.pending(done))
         control.reportPending(narration, false)
         assertFalse(control.pending(done))
+        assertTrue(control.needsComposerControls(done))
+        control.settleBackgroundBody(done, lane)
+        assertFalse(control.needsComposerControls(done))
+        assertFalse("Background completion must not invent a foreground draw", control.hasTerminalDrawReceipt(done))
+        control.reportPending(narration, true)
+        assertFalse(control.needsComposerControls(done))
     }
 
     @Test fun backgroundDoesNotReplayBaselineOrFinishedReasoning() {

@@ -20,6 +20,17 @@ class RunControlsContractTest(unittest.TestCase):
         self.assertIn('if (state.phase == ComposerPhase.IDLE || state.presentationOnly) actions.onSend(state.text)', composer)
         self.assertIn('textAction && state.phase != ComposerPhase.IDLE && !state.presentationOnly -> ChatPreviewIcons.Append', composer)
 
+    def test_composer_does_not_follow_transient_layout_pending(self):
+        screen = (APP / 'ui/screens/chat/conversation/ChatScreen.kt').read_text()
+        control = (APP / 'ui/screens/chat/conversation/ReplyPresentationControl.kt').read_text()
+        self.assertIn('runtimePhase == ComposerPhase.IDLE && reply?.let(presentation::needsComposerControls) == true', screen)
+        self.assertIn('"composer_phase" to composerPhase.name', screen)
+        projection = control.split('fun needsComposerControls', 1)[1].split('fun hasTerminalDrawReceipt', 1)[0]
+        for required in ('matches(turn)', 'runtimeObserved', '!finished', 'backgroundControlReceipt != turn', '!hasTerminalDrawReceipt(turn)'):
+            self.assertIn(required, projection)
+        for transient in ('settledTurn', 'pendingLanes', 'hasUnspentInk'):
+            self.assertNotIn(transient, projection)
+
     def test_control_press_keeps_its_owner_until_physical_release(self):
         composer = (APP / 'ui/screens/chat/conversation/ChatComposer.kt').read_text()
         screen = (APP / 'ui/screens/chat/conversation/ChatScreen.kt').read_text()

@@ -313,12 +313,14 @@ internal fun DaiyuChatScreen(
         }
     }
     val playback = remember(presentation, runtimePhase) { ReplyPlayback(presentation, runtimePhase == ComposerPhase.PAUSED) }
-    val presentationOnly = runtimePhase == ComposerPhase.IDLE && reply?.let(presentation::pending) == true
+    val presentationOnly = runtimePhase == ComposerPhase.IDLE && reply?.let(presentation::needsComposerControls) == true
+    val composerPhase = if (!presentationOnly) runtimePhase else if (playback.paused) ComposerPhase.PAUSED else ComposerPhase.RUNNING
     SideEffect {
         reply?.let(presentation::updateFeedback)
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active && reply != null)
             app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_presentation",
-                "runtime_phase" to runtimePhase.name, "status" to reply.status.name,
+                "runtime_phase" to runtimePhase.name, "composer_phase" to composerPhase.name,
+                "presentation_only" to presentationOnly, "status" to reply.status.name,
                 "active" to presentationActive, "pending" to presentation.pending(reply),
                 "terminal_draw_receipt" to presentation.hasTerminalDrawReceipt(reply),
                 "finished" to presentation.finished, "paused" to playback.paused,
@@ -326,10 +328,7 @@ internal fun DaiyuChatScreen(
                 "terminal_feedback" to presentation.permitsTerminalFeedback(reply))
     }
     val composer = state.composer.copy(
-        phase = when {
-            presentationOnly -> if (playback.paused) ComposerPhase.PAUSED else ComposerPhase.RUNNING
-            else -> runtimePhase
-        },
+        phase = composerPhase,
         presentationOnly = presentationOnly,
         controlOwnerKey = if (presentationOnly) "presentation:${state.conversationKey}:${reply?.actionKey}" else state.composer.controlOwnerKey,
     )

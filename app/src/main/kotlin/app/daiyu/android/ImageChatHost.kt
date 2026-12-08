@@ -8,6 +8,7 @@ import android.os.CancellationSignal
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import app.daiyu.android.domain.Conversation
 import app.daiyu.android.domain.ConversationId
@@ -22,6 +23,8 @@ import app.daiyu.android.ui.screens.chat.conversation.MessageImageLoader
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Activity-owned capabilities. No URI, credential or bitmap is persisted in saved instance state.
  * Cleanup has its own IO lifetime: destroying the Activity must not cancel receipt cleanup halfway.
@@ -517,10 +520,12 @@ internal class PreviewLease(private val controller: ChatController, val conversa
     private val draftThumbnails = android.util.LruCache<ImageAttachment, androidx.compose.ui.graphics.ImageBitmap>(8)
     private data class ImageThumbnail(val bitmap: androidx.compose.ui.graphics.ImageBitmap, val requestedEdge: Int)
     private val messageThumbnails = object : android.util.LruCache<app.daiyu.android.domain.MessageImageReference,
-        ImageThumbnail>(8 * 1024 * 1024) {
+        ImageThumbnail>(24 * 1024 * 1024) {
         override fun sizeOf(key: app.daiyu.android.domain.MessageImageReference,
-            value: ImageThumbnail) = value.bitmap.width * value.bitmap.height * 4
+            value: ImageThumbnail) = value.bitmap.asAndroidBitmap().allocationByteCount
     }
+    // Prefetch and a newly composed row can request the same reference at once.
+    private val messageThumbnailLocks = Array(16) { Mutex() }
 
     private data class VideoThumbnail(val bitmap: androidx.compose.ui.graphics.ImageBitmap, val requestedEdge: Int)
     private val videoThumbnails = object : android.util.LruCache<app.daiyu.android.media.video.MessageVideoReference,
@@ -690,31 +695,36 @@ internal class PreviewLease(private val controller: ChatController, val conversa
         override suspend fun load(owner: app.daiyu.android.domain.MessageImageOwner,
             ref: app.daiyu.android.domain.MessageImageReference, maxEdge: Int): androidx.compose.ui.graphics.ImageBitmap? {
             if (conversation == null || owner.conversationId != conversation || owner != ref.owner) return null
-            // The synchronous handoff is display-only; refinement still revalidates the persisted asset.
-            return try {
-                val resolver = controller.messageImageResolver(ConversationId(conversation))
-                val mediaOwner = app.daiyu.android.media.MessageImageOwner(owner.conversationId, owner.messageId)
-                val reference = app.daiyu.android.media.MessageImageReference(mediaOwner, ref.id, ref.mime,
-                    ref.bytes, ref.sha256, ref.width, ref.height)
-                val retained = synchronized(this@PreviewLease) {
-                    messageThumbnails.get(ref)?.takeIf { it.requestedEdge == maxEdge }
+            val lock = messageThumbnailLocks[ref.hashCode() and (messageThumbnailLocks.size - 1)]
+            return lock.withLock {
+                currentCoroutineContext().ensureActive()
+                if (!open.get()) throw CancellationException("Image page left")
+                // The synchronous handoff is display-only; refinement still revalidates the persisted asset.
+                try {
+                    val resolver = controller.messageImageResolver(ConversationId(conversation))
+                    val mediaOwner = app.daiyu.android.media.MessageImageOwner(owner.conversationId, owner.messageId)
+                    val reference = app.daiyu.android.media.MessageImageReference(mediaOwner, ref.id, ref.mime,
+                        ref.bytes, ref.sha256, ref.width, ref.height)
+                    val retained = synchronized(this@PreviewLease) {
+                        messageThumbnails.get(ref)?.takeIf { it.requestedEdge == maxEdge }
+                    }
+                    if (retained != null) {
+                        // Recheck the source before reusing pixels, just as for a retained video cover.
+                        resolver.read(mediaOwner, reference)
+                        currentCoroutineContext().ensureActive()
+                        if (!open.get()) throw CancellationException("Image page left")
+                        retained.bitmap
+                    } else decode { AndroidMessageImagePreviews(resolver).decodePreview(mediaOwner, reference, maxEdge) }
+                        .also { bitmap -> synchronized(this@PreviewLease) {
+                            if (open.get() && (messageThumbnails.get(ref)?.requestedEdge ?: 0) <= maxEdge)
+                                messageThumbnails.put(ref, ImageThumbnail(bitmap, maxEdge))
+                        } }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    synchronized(this@PreviewLease) { messageThumbnails.remove(ref) }
+                    throw failure
                 }
-                if (retained != null) {
-                    // Recheck the source before reusing pixels, just as for a retained video cover.
-                    resolver.read(mediaOwner, reference)
-                    currentCoroutineContext().ensureActive()
-                    if (!open.get()) throw CancellationException("Image page left")
-                    retained.bitmap
-                } else decode { AndroidMessageImagePreviews(resolver).decodePreview(mediaOwner, reference, maxEdge) }
-                    .also { bitmap -> synchronized(this@PreviewLease) {
-                        if (open.get() && (messageThumbnails.get(ref)?.requestedEdge ?: 0) <= maxEdge)
-                            messageThumbnails.put(ref, ImageThumbnail(bitmap, maxEdge))
-                    } }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                synchronized(this@PreviewLease) { messageThumbnails.remove(ref) }
-                throw failure
             }
         }
     }

@@ -185,13 +185,13 @@ private fun MessageMediaGroup(
 @Composable
 private fun rememberMessageImageResult(image: MessageImageUi, loader: MessageImageLoader?): State<MessageImageLoadResult> {
     val initial = if (loader == null || image.expectedOwner != image.reference.owner)
-        MessageImageLoadResult.Unavailable else loader.cached(image.expectedOwner, image.reference, 1024)
+        MessageImageLoadResult.Unavailable else loader.cached(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)
             ?.let(MessageImageLoadResult::Ready) ?: MessageImageLoadResult.Loading
     // Key the producer itself: replacing an image must never briefly reuse the old ready bitmap
     // (and accidentally enable a click for an asset which has not yet passed validation).
     return key(image, loader) {
         produceState<MessageImageLoadResult>(initialValue = initial, image, loader) {
-            value = withContext(Dispatchers.IO) { loadMessageImage(image, loader, 1024) }
+            value = withContext(Dispatchers.IO) { loadMessageImage(image, loader, CHAT_INLINE_IMAGE_EDGE) }
         }
     }
 }
@@ -242,7 +242,9 @@ private fun MessageImageThumbnail(
             if (interactive && ready) openPreview(messageImagePreviewKey(image))
         }, contentAlignment = Alignment.Center) {
         when (result) {
-            MessageImageLoadResult.Loading -> MessageImageStatus(if (compact) "…" else "图片加载中…", "图片加载中", compact)
+            MessageImageLoadResult.Loading -> {
+                if (compact) MessageImageStatus("…", "图片加载中", true)
+            }
             MessageImageLoadResult.Unavailable -> MessageImageStatus(if (compact) "!" else "图片不可用", "图片不可用", compact,
                 Modifier.testTag("message-image-unavailable:$number"))
             is MessageImageLoadResult.Ready -> Image(result.bitmap, contentDescription = "消息图片 $number",

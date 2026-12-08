@@ -1520,8 +1520,8 @@ internal fun ChatMessageList(
         val prefetch = MessageThumbnailPrefetch<MessageContentUi>(this) { block ->
             withContext(Dispatchers.IO) {
                 when (block) {
-                    is MessageContentUi.Image -> if (loader.cached(block.image.expectedOwner, block.image.reference, 1024) == null) {
-                        loadMessageImage(block.image, loader, 384)
+                    is MessageContentUi.Image -> if (loader.cached(block.image.expectedOwner, block.image.reference, CHAT_INLINE_IMAGE_EDGE) == null) {
+                        loadMessageImage(block.image, loader, CHAT_INLINE_IMAGE_EDGE)
                     } else Unit
                     is MessageContentUi.Video -> if (loader.cachedVideo(block.video.expectedOwner, block.video.reference, 1024) == null) {
                         loadMessageVideo(block.video, loader, 1024)
@@ -1535,7 +1535,7 @@ internal fun ChatMessageList(
             val current = currentTurns
             var first = -1
             var last = -1
-            if (presentationActive && pageActive && scrollResumed && !currentRetainingRows) {
+            if (presentationActive && pageActive && scrollResumed && !initialPositionPending && !currentRetainingRows) {
                 val bottom = layout.viewportEndOffset - currentOcclusionPx
                 for (item in layout.visibleItemsInfo) {
                     if (item.size <= 0 || item.offset >= bottom || item.offset + item.size <= layout.viewportStartOffset ||
@@ -1548,22 +1548,35 @@ internal fun ChatMessageList(
         }
         snapshotFlow {
             val visible = window
-            buildList<MessageContentUi> {
-                if (!visible.isEmpty()) for (distance in 1..4) {
+            val turns = currentTurns
+            fun mediaAt(index: Int) = when (val turn = turns.getOrNull(index)) {
+                is ChatTurnUi.User -> turn.content
+                is ChatTurnUi.Assistant -> turn.content
+                null -> emptyList()
+            }
+            val entering = buildSet<MessageContentUi> {
+                for (index in visible) for (block in mediaAt(index)) if (block is MessageContentUi.Image) add(block)
+            }
+            val nearby = buildList<MessageContentUi> {
+                if (!visible.isEmpty()) for (distance in 1..8) {
                     for (index in listOf(visible.first - distance, visible.last + distance)) {
-                        val turn = currentTurns.getOrNull(index) ?: continue
-                        val blocks = when (turn) {
-                            is ChatTurnUi.User -> turn.content
-                            is ChatTurnUi.Assistant -> turn.content
-                        }
-                        for (block in blocks) {
-                            if ((block is MessageContentUi.Image || block is MessageContentUi.Video) && block !in this) add(block)
-                            if (size == 4) return@buildList
+                        for (block in mediaAt(index)) {
+                            if (block is MessageContentUi.Image || (distance <= 4 && block is MessageContentUi.Video)) add(block)
                         }
                     }
                 }
             }
-        }.collect { prefetch.update(it) }
+            entering to nearby
+        }.collect { (visible, nearby) ->
+            val missing = nearby.asSequence().distinct().filter { block ->
+                when (block) {
+                    is MessageContentUi.Image -> loader.cached(block.image.expectedOwner, block.image.reference, CHAT_INLINE_IMAGE_EDGE) == null
+                    is MessageContentUi.Video -> loader.cachedVideo(block.video.expectedOwner, block.video.reference, 1024) == null
+                    else -> false
+                }
+            }.take(MessageThumbnailPrefetch.MAX_PENDING).toList()
+            prefetch.update(missing, visible)
+        }
     }
     // Only new-user admission consumes this receipt. Tool continuations never wait here.
     val replyDraw = remember { mutableStateOf<ReplyAdmissionFrame?>(null) }

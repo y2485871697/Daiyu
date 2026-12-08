@@ -130,16 +130,19 @@ class MediaSubmissionHandoffContract(unittest.TestCase):
         self.assertIn("32L * 1024 * 1024", cache)
         self.assertIn("videoDigest(it) != digest", cache)
 
-    def test_video_prefetch_matches_list_resolution_and_keeps_window_intersections(self):
+    def test_inline_prefetch_matches_list_resolution_and_keeps_window_intersections(self):
         host = (SRC / 'ImageChatHost.kt').read_text()
         self.assertIn('loader.loadVideo(video.expectedOwner, video.reference, 1024)', host)
         conversation = SRC / 'ui/screens/chat/conversation'
         listing = (conversation / 'ChatMessageList.kt').read_text()
         self.assertIn('loadMessageVideo(block.video, loader, 1024)', listing)
-        self.assertIn('loadMessageImage(block.image, loader, 384)', listing)
-        self.assertIn('prefetch.update(it)', listing)
+        self.assertIn('loadMessageImage(block.image, loader, CHAT_INLINE_IMAGE_EDGE)', listing)
+        content = (conversation / 'MessageContent.kt').read_text()
+        self.assertIn('loadMessageImage(image, loader, CHAT_INLINE_IMAGE_EDGE)', content)
+        self.assertIn('prefetch.update(missing, visible)', listing)
         scheduler = (conversation / 'MessageVideoThumbnailPrefetch.kt').read_text()
-        self.assertIn('items.distinct().take(4).toSet()', scheduler)
+        self.assertIn('item in visible && !job.isCompleted', scheduler)
+        self.assertIn('distinct().take(MAX_PENDING).toSet()', scheduler)
         self.assertIn('jobs.keys.filter { it !in wanted }', scheduler)
         self.assertIn('jobs.getOrPut(item)', scheduler)
 

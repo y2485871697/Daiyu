@@ -27,6 +27,8 @@ fun interface MessageImageLoader {
     fun cached(expectedOwner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int): ImageBitmap? = null
 }
 
+internal const val CHAT_INLINE_IMAGE_EDGE = 1024
+
 internal sealed interface MessageImageLoadResult {
     data object Loading : MessageImageLoadResult
     data object Unavailable : MessageImageLoadResult

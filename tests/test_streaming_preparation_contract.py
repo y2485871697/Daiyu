@@ -41,7 +41,7 @@ class StreamingPreparationContract(unittest.TestCase):
     def test_mapping_retains_expanded_history_and_keeps_receipts_live(self):
         source = (CHAT / "ChatTurnMapper.kt").read_text()
         self.assertLess(source.index("MessageHistory.expand(messages)"), source.index("presentations?.retain(history)"))
-        self.assertIn("presentations?.present(block) ?: ToolCardPresentations.present(", source)
+        self.assertIn("presentations?.present(block) ?: ToolCardPresentations.presentForChat(", source)
         self.assertIn("toolState(message, block)", source)
         self.assertIn("state = receipt ?: when (confirmedError)", source)
         self.assertIn("integrateReasoning = hasWorkflow, presentations = presentations", source)

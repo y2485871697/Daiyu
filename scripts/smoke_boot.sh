@@ -25,10 +25,28 @@ adb_stage() {
   printf '%s end phase=%s exit=%s\n' "$(date -u +%FT%TZ)" "$phase" "$code" | tee -a smoke/stages.txt >&3
   return "$code"
 }
+check_preinstall_crashes() {
+  local phase=$1 log=$2 rc=0
+  local matches="smoke/preinstall-crash-${phase}.txt"
+  grep -E 'FATAL EXCEPTION|Fatal signal [0-9]+|GL errors!' "$log" > "$matches" || rc=$?
+  if test "$rc" = 1; then
+    rm -f "$matches"
+    return 0
+  fi
+  if test "$rc" != 0; then return "$rc"; fi
+  printf '%s startup crash phase=%s; see %s and %s\n' "$(date -u +%FT%TZ)" "$phase" "$log" "$matches" | tee -a smoke/stages.txt >&3
+  cat "$matches" >&3
+  # Android's native crash details may not reach logcat if crash_dump loses the PID.
+  if grep -q 'Fatal signal [0-9]' "$matches"; then
+    adb_stage preinstall-system-tombstone 15 shell dumpsys dropbox --print SYSTEM_TOMBSTONE > smoke/preinstall-system-tombstone.txt 2>&1 || true
+  fi
+  return 1
+}
 APK=$(find delivery -maxdepth 1 -name '*.apk' -print -quit)
 test -n "$APK"
 mkdir -p smoke
 rm -f smoke/stages.txt smoke/readiness-command.txt smoke/platform-tests.txt smoke/instrumentation-result.json smoke/selection.json smoke/instrumentation-shards.json smoke/instrumentation-targets.txt smoke/shard-plan.json smoke/webview.txt smoke/webview-package.txt smoke/logcat-before.txt smoke/properties-before.txt smoke/hwui-renderer.txt smoke/logcat-first-boot.txt smoke/ime-default-restored.txt smoke/readiness.txt smoke/ime-enabled-before.txt smoke/ime-enabled-selected.txt smoke/ime-enabled-after.txt smoke/ime-fixture-{path,enable,set,selected,package,after}.txt smoke/rcs-fixture-{emulator,before,stop,stopped,disable,disabled}.txt smoke/video-fixture-{before,disable,disabled}.txt smoke/gmail-fixture-{query,before,jobs-stop,jobs-drained,stop,stop-drained,jobs,stopped,disable,disabled}.txt smoke/logcat-pre-reboot.txt smoke/launcher-fixture.txt smoke/framework-serial.txt smoke/framework-reconnect.txt
+rm -f smoke/preinstall-crash-{first-boot,pre-reboot,restored}.txt smoke/preinstall-system-tombstone.txt
 rm -rf smoke/settings-ui smoke/visual-diagnostics smoke/instrumentation-progress
 # Explicitly name every source test class: legacy default discovery scans all dependency DEX.
 target_spec=$(python3 - <<'PYCOUNT'
@@ -744,7 +762,7 @@ verify_display_baseline() {
 }
 # Preserve first-boot crashes before isolating the launcher from display changes.
 adb_stage logcat-before 20 logcat -d -b all > smoke/logcat-before.txt
-if grep -Eq 'FATAL EXCEPTION|Fatal signal [0-9]+|GL errors!' smoke/logcat-before.txt; then exit 1; fi
+check_preinstall_crashes first-boot smoke/logcat-before.txt
 if test "$api" = 26; then
   adb_stage home-fixture 25 shell sh > smoke/launcher-fixture.txt <<'HOMEPREP'
 set -e
@@ -876,7 +894,7 @@ if test "$api" = 26; then
   previous_boot_id=$(adb_stage boot-id 15 shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')
   [[ "$previous_boot_id" =~ ^[0-9a-fA-F-]{36}$ ]]
   adb_stage logcat-pre-reboot 20 logcat -d -b all > smoke/logcat-pre-reboot.txt
-  if grep -Eq 'FATAL EXCEPTION|Fatal signal [0-9]+|GL errors!' smoke/logcat-pre-reboot.txt; then exit 1; fi
+  check_preinstall_crashes pre-reboot smoke/logcat-pre-reboot.txt
   adb_stage framework-serial 5 get-serialno | tr -d '\r' > smoke/framework-serial.txt
   framework_serial=$(cat smoke/framework-serial.txt)
   [[ "$framework_serial" =~ ^emulator-[0-9]+$ ]]
@@ -936,7 +954,7 @@ awk -F= -v package="$provider" '
   END { exit !found }
 ' smoke/webview-package.txt
 adb_stage logcat-restored 20 logcat -d -b all > smoke/logcat-before.txt
-if grep -Eq 'FATAL EXCEPTION|Fatal signal [0-9]+|GL errors!' smoke/logcat-before.txt; then exit 1; fi
+check_preinstall_crashes restored smoke/logcat-before.txt
 adb_stage install-app 120 install "$APK" 2>&1 | tee smoke/install.txt
 adb_stage install-tests 120 install delivery/tests/platform-test.apk 2>&1 | tee smoke/test-install.txt
 if test "$expected" -gt 0; then

@@ -105,7 +105,11 @@ class SourceTests(unittest.TestCase):
         self.assertIn('export ADB_COMMAND_TIMEOUT=$((instrumentation_budget + 60))', script)
         self.assertIn('adb_stage instrumentation "$instrumentation_budget" shell am instrument', script)
         stages = [(phase, int(seconds)) for phase, seconds in re.findall(r'adb_stage ([a-z-]+) (\d+) ', script)]
-        stages.append(('instrumentation', max(budgets)))
+        failure_only = [seconds for phase, seconds in stages if phase == 'preinstall-system-tombstone']
+        self.assertEqual(failure_only, [15])
+        # Preinstall crash exits before instrumentation; those two budgets cannot overlap.
+        stages = [(phase, seconds) for phase, seconds in stages if phase != 'preinstall-system-tombstone']
+        stages.append(('instrumentation-or-preinstall-diagnostics', max(max(budgets), *failure_only)))
         self.assertIn('adb_stage launch 30 shell am start -S -W -n app.daiyu.android/.MainActivity', script)
         def limits(indent):
             line = next(line.strip() for line in workflow.splitlines()
@@ -971,6 +975,11 @@ case "$*" in
    *) printf 'remote diagnostics missing\n' >&2; exit 1 ;;
   esac ;;
  'pull '*) [ "$CASE" != pull-fail ] || exit 8; cat "$FAKE_UI" > "$3" ;;
+ 'shell dumpsys dropbox --print SYSTEM_TOMBSTONE')
+  case "$CASE" in
+   reboot-crash) printf 'tombstone detail\n' ;;
+   reboot-crash-dropbox-unavailable) printf 'tombstone unavailable\n' >&2; exit 9 ;;
+  esac ;;
  'logcat '*)
   case "$CASE" in
    pre-crash) printf 'FATAL EXCEPTION\n' ;;
@@ -989,7 +998,7 @@ case "$*" in
    gmail-receiver-race) [ -f smoke/gmail-stopped ] || [ ! -f smoke/gmail-disabled ] || printf 'FATAL EXCEPTION: main\nProcess: com.google.android.gm\njava.lang.IllegalArgumentException: No such service ProviderCreatedJobService\n' ;;
    gmail-disable-crash) [ ! -f smoke/gmail-disabled ] || [ -f smoke/rebooted ] || printf 'FATAL EXCEPTION: after Gmail disable before reboot\n' ;;
    gmail-reboot-crash) [ ! -f smoke/rebooted ] || [ -f smoke/gmail-disabled ] || printf 'FATAL EXCEPTION: main\nProcess: com.google.android.gm\njava.lang.SecurityException: Failed to find PID 3255\n' ;;
-   reboot-crash) [ ! -f smoke/rebooted ] || printf 'Fatal signal 6 (SIGABRT)\n' ;;
+   reboot-crash|reboot-crash-dropbox-unavailable) [ ! -f smoke/rebooted ] || printf 'Fatal signal 6 (SIGABRT)\n' ;;
 
    pre-native-crash) printf 'Fatal signal 6 (SIGABRT)\n' ;;
    late-pre-native-crash) grep -q 'shell cmd package list packages -f android' smoke/adb-calls.txt && printf 'Fatal signal 6 (SIGABRT)\n'; true ;;
@@ -1723,6 +1732,24 @@ esac
                 self.assertFalse(any('am instrument' in value for value in calls))
                 self.assertTrue((self.root / 'smoke/logcat-before.txt').read_text())
                 self.assertFalse(any('logcat -c' in value for value in calls))
+
+    def test_restored_native_crash_preserves_evidence_and_blocks_install_even_without_tombstone(self):
+        for case, detail, diagnostic_exit in (
+            ('reboot-crash', 'tombstone detail', 0),
+            ('reboot-crash-dropbox-unavailable', 'tombstone unavailable', 9),
+        ):
+            with self.subTest(case=case):
+                result = self.smoke(case=case, api=26)
+                smoke = self.root / 'smoke'
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(b'startup crash phase=restored', result.stderr)
+                self.assertIn('Fatal signal 6', (smoke / 'logcat-before.txt').read_text())
+                self.assertIn('Fatal signal 6', (smoke / 'preinstall-crash-restored.txt').read_text())
+                self.assertIn(detail, (smoke / 'preinstall-system-tombstone.txt').read_text())
+                self.assertIn(f'phase=preinstall-system-tombstone exit={diagnostic_exit}',
+                              (smoke / 'stages.txt').read_text())
+                calls = (smoke / 'adb-calls.txt').read_text().splitlines()
+                self.assertFalse(any(call.startswith('install ') or 'logcat -c' in call for call in calls))
 
     def test_unready_webview_cannot_start_tests(self):
         for case in ('webview-command-fail', 'webview-garbage', 'webview-null',

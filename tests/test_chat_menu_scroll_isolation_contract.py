@@ -205,14 +205,18 @@ class ChatMenuScrollIsolationContract(unittest.TestCase):
 
     def test_refresh_and_toggle_keep_authoritative_io_and_pending_gates(self):
         source = (APP / 'MainActivity.kt').read_text()
-        self.assertIn('onMore = { if (currentChat()) refreshAutomaticCompression() }', source)
-        refresh = source.split('private fun refreshAutomaticCompression() {', 1)[1].split('private fun toggleAutomaticCompression()', 1)[0]
+        on_more = source.split('onMore = { if (currentChat()) {', 1)[1].split('} },', 1)[0]
+        self.assertIn('refreshAutomaticCompression()', on_more)
+        self.assertIn('if (manualCompressionSeed == null) loadManualCompression()', on_more)
+        refresh = source.split('private fun refreshAutomaticCompression() {', 1)[1].split('private fun loadManualCompression()', 1)[0]
         self.assertIn('if (automaticCompressionPending) return', refresh)
         self.assertIn('automaticCompressionPending = true', refresh)
         self.assertIn('withContext(Dispatchers.IO)', refresh)
         self.assertIn('ProductionCompressionSettingsStore(applicationContext).snapshot()', refresh)
-        self.assertIn('saved.automatic to seed', refresh)
-        self.assertIn('automaticCompression = value?.first', refresh)
+        self.assertIn('snapshot().automatic', refresh)
+        self.assertIn('automaticCompression = value', refresh)
+        self.assertNotIn('manualCompressionSeed', refresh)
+        self.assertNotIn('ManualCompressionSettingsStore', refresh)
         self.assertIn('automaticCompressionPending = false', refresh)
         toggle = source.split('private fun toggleAutomaticCompression() {', 1)[1].split('private fun openChatModels(', 1)[0]
         for guard in ('val expected = automaticCompression ?: return', 'if (automaticCompressionPending) return',

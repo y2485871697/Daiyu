@@ -41,8 +41,10 @@ internal class ReplyPresentationControl(
     fun matches(turn: ChatTurnUi.Assistant) = turn.listKey == rowKey
     fun observeLive() { observedLive = true }
     fun hasTerminalDrawReceipt(turn: ChatTurnUi.Assistant) = terminalDrawReceipt == turn
-    fun pending(turn: ChatTurnUi.Assistant) = matches(turn) && observedLive && !finished &&
-        !hasTerminalDrawReceipt(turn) && (settledTurn != turn || pendingLanes.isNotEmpty() || hasUnspentInk())
+    // A failed or interrupted reply may still need layout, but that work cannot expose run controls.
+    fun pending(turn: ChatTurnUi.Assistant) = (turn.status == RunStatus.RUNNING || turn.status == RunStatus.COMPLETED) &&
+        matches(turn) && observedLive && !finished && !hasTerminalDrawReceipt(turn) &&
+        (settledTurn != turn || pendingLanes.isNotEmpty() || hasUnspentInk())
     private fun hasUnspentInk() = lanes.values.any { lane -> lane.inks.values.any { it.hasRemaining } }
     fun setSettled(turn: ChatTurnUi.Assistant, settled: Boolean) {
         if (!matches(turn)) return

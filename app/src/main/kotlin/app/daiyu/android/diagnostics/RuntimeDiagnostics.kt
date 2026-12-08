@@ -16,7 +16,7 @@ import kotlin.concurrent.withLock
 
 /** Fixed categories and numeric metadata only; never accepts a payload, URL or exception message. */
 internal object RuntimeDiagnostics {
-    enum class Stage { RUN, MODEL_OPEN, MODEL_REQUEST, MODEL_EVENT, MODEL_ACK, TOOL_EXECUTION,
+    enum class Stage { RUN, RUN_SLICE_FAILURE, MODEL_OPEN, MODEL_REQUEST, MODEL_EVENT, MODEL_ACK, TOOL_EXECUTION,
         CHECKPOINT_FREEZE, CHECKPOINT_ENCODE, CHECKPOINT_TRANSACTION, MESSAGE_WRITE, ARCHIVE_ENCODE,
         SQL_TEXT_READ, SQL_TEXT_PROOF, MESSAGE_DECODE, HISTORY_RECEIPT, APPS_QUERY, APPS_LABELS,
         CONTEXT_PREPARE, CONTEXT_READ, CONTEXT_REVISION, CONTEXT_PREFLIGHT, CONTEXT_PRESSURE,
@@ -521,6 +521,18 @@ internal object RuntimeDiagnostics {
         }
     }
 
+    // The controller catches this before Android's crash logger sees it. Keep the sanitized
+    // origin separately from the busy trace ring, without changing the failure outcome.
+    fun runSliceFailure(failure: Throwable) {
+        if (!enabled) return
+        try {
+            val cause = (failure as? app.daiyu.android.domain.PersistenceException)?.cause ?: failure
+            if (cause is OutOfMemoryError) reserve = null
+            emit(Stage.RUN_SLICE_FAILURE, if (cause is OutOfMemoryError) Code.OOM else Code.FAILURE,
+                0, 0, -1, -1, failure = cause)
+        } catch (_: Throwable) { }
+    }
+
     private fun emit(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
         failure: Throwable? = null, owner: Thread = Thread.currentThread(), critical: Boolean = false, stack: Boolean = false, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, sourceEpoch: Long = generation.get(), attachment: JSONObject? = null, presentation: JSONObject? = null) {
         val epoch = sourceEpoch
@@ -532,7 +544,8 @@ internal object RuntimeDiagnostics {
             executor.execute {
                 try { lock.withLock {
                     if (generation.get() != epoch) return@withLock
-                    if (retainProtocol) appendProtocolFailure(row)
+                    if (retainProtocol) appendRetainedFailure(PROTOCOL_FAILURES, row)
+                    if (stage == Stage.RUN_SLICE_FAILURE) appendRetainedFailure(RUN_SLICE_FAILURES, row)
                     val missing = dropped.getAndSet(0)
                     if (missing > 0) append(JSONObject().put("code", Code.DROPPED.name).put("count", missing).toString())
                     append(row)
@@ -635,13 +648,13 @@ internal object RuntimeDiagnostics {
         } catch (_: Throwable) { } finally { lock.unlock() }
     }
 
-    // The noisy UI ring can rotate in seconds. Keep the last few sanitized protocol failures separately.
-    private fun appendProtocolFailure(row: String) {
+    // The noisy UI ring can rotate in seconds. Keep a bounded tail per failure category.
+    private fun appendRetainedFailure(name: String, row: String) {
         val root = directory ?: return
         check(root.isDirectory || root.mkdirs())
-        val file = File(root, PROTOCOL_FAILURES)
+        val file = File(root, name)
         val rows = if (file.isFile && file.length() <= 128 * 1024) file.readLines().takeLast(7) else emptyList()
-        val tmp = File(root, "$PROTOCOL_FAILURES.tmp")
+        val tmp = File(root, "$name.tmp")
         try {
             tmp.writeText((rows + row).joinToString("\n", postfix = "\n"))
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -718,12 +731,14 @@ internal object RuntimeDiagnostics {
             } }
         }
         if (childOnly) return@withLock JSONArray(rows.toList())
-        val failureFile = File(root, PROTOCOL_FAILURES)
-        val retained = if (failureFile.isFile && failureFile.length() <= 128 * 1024) {
-            failureFile.readLines().takeLast(8).mapNotNull { line ->
-                try { JSONObject(line) } catch (_: org.json.JSONException) { null }
-            }
-        } else emptyList()
+        val retained = retainedFailureFiles.flatMap { name ->
+            val file = File(root, name)
+            if (file.isFile && file.length() <= 128 * 1024) {
+                file.readLines().takeLast(8).mapNotNull { line ->
+                    try { JSONObject(line) } catch (_: org.json.JSONException) { null }
+                }
+            } else emptyList()
+        }
         val present = rows.mapTo(mutableSetOf()) { it.toString() }
         val missing = retained.filter { present.add(it.toString()) }
         if (missing.isEmpty()) JSONArray(rows.toList())
@@ -736,7 +751,7 @@ internal object RuntimeDiagnostics {
         generation.incrementAndGet()
         active.clear()
         directory?.let { root ->
-            for (name in (0..2).map { "trace-$it.jsonl" } + listOf(PROTOCOL_FAILURES, "$PROTOCOL_FAILURES.tmp"))
+            for (name in (0..2).map { "trace-$it.jsonl" } + retainedFailureFiles.flatMap { listOf(it, "$it.tmp") })
                 File(root, name).let { check(!it.exists() || it.delete()) }
         }
         dropped.set(0)
@@ -744,5 +759,7 @@ internal object RuntimeDiagnostics {
     }
 
     private const val PROTOCOL_FAILURES = "tool-unconfirmed.jsonl"
+    private const val RUN_SLICE_FAILURES = "run-slice-failures.jsonl"
+    private val retainedFailureFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES)
     internal const val FILE_BYTES = 512 * 1024
 }

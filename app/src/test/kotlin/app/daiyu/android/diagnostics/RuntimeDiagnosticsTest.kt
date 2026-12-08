@@ -6,6 +6,30 @@ import org.junit.Test
 import java.nio.file.Files
 
 class RuntimeDiagnosticsTest {
+    @Test fun caughtRunSliceFailureSurvivesTraceChurnWithoutExceptionMessages() {
+        RuntimeDiagnostics.install(Files.createTempDirectory("run-slice-failures").toFile())
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true
+        try {
+            val cause = OutOfMemoryError("private payload").apply {
+                stackTrace = arrayOf(StackTraceElement("app.daiyu.android.storage.SQLiteRuntimeStore", "commit", "Source.kt", 158))
+            }
+            RuntimeDiagnostics.runSliceFailure(PersistenceException(cause))
+            RuntimeDiagnostics.awaitWrites()
+            repeat(8) {
+                repeat(48) { RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.UI_DISPATCH, RuntimeDiagnostics.Code.END) }
+                RuntimeDiagnostics.awaitWrites()
+            }
+            val exported = RuntimeDiagnostics.export()
+            val row = (0 until exported.length()).map(exported::getJSONObject)
+                .single { it.optString("stage") == "RUN_SLICE_FAILURE" }
+            assertEquals("OOM", row.getString("code"))
+            assertEquals("commit", row.getJSONArray("frames").getJSONObject(0).getString("method"))
+            assertFalse(row.toString().contains("private payload"))
+            RuntimeDiagnostics.clear()
+            assertEquals(0, RuntimeDiagnostics.export().length())
+        } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
+    }
+
     @Test fun processIdentityKeepsEventsOnJvmAndSurvivesTraceClears() {
         RuntimeDiagnostics.install(Files.createTempDirectory("runtime-process-identity").toFile())
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true

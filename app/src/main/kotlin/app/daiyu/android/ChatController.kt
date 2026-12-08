@@ -1666,7 +1666,7 @@ class ChatController internal constructor(private val application:Application,
     }
     internal fun messageMediaProjection(conversation: ConversationId,
         cancelled: () -> Boolean): ControllerMessageMediaSnapshot = imageRead {
-        ControllerMessageMedia(database, videoAttachments.store, messageImageResolver(conversation)).capture(conversation, cancelled)
+        ControllerMessageMedia(database, videoAttachments.store).capture(conversation, cancelled)
     }
 
     internal fun openMessageVideoOriginal(conversation: ConversationId,
@@ -5170,7 +5170,10 @@ class ChatController internal constructor(private val application:Application,
                         else -> app.daiyu.android.diagnostics.DiagnosticEvent.RUN_FAILED
                     }
                 })
-            }, onFailure = { diagnostics?.recordAsync(app.daiyu.android.diagnostics.DiagnosticEvent.RUN_FAILED) })
+            }, onFailure = { failure ->
+                RuntimeDiagnostics.runSliceFailure(failure)
+                diagnostics?.recordAsync(app.daiyu.android.diagnostics.DiagnosticEvent.RUN_FAILED)
+            })
             handler.post {synchronized(this) {
                 if(resources!==lifetime) return@synchronized
                 lifetime.busy=false
@@ -5187,11 +5190,16 @@ class ChatController internal constructor(private val application:Application,
                             lifetime.waiting=true
                         } else {
                             lifetime.waiting=false
-                            lifetime.result=(active ?: lifetime.initial).copy(error="保存失败，运行已停止；原检查点保留，重新打开后仅恢复历史")
-                            problem=lifetime.result?.error
+                            // End the in-memory presentation, not the unconfirmed durable checkpoint.
+                            val interrupted = (active ?: lifetime.initial).copy(status = RunStatus.INTERRUPTED,
+                                error = "保存失败，运行已停止；原检查点保留，重新打开后仅恢复历史")
+                            lifetime.result = interrupted
+                            if (!closed) active = interrupted
+                            problem = interrupted.error
                             refreshBalancesAfterStreaming(lifetime)
                             fenceRun(lifetime)
                             handler.post {lifetime.runner.stop()}
+                            if (!closed) notifyChanged()
                         }
                     })
                 if(lifetime.result!=null || lifetime.fenced) cleanupRun(lifetime)

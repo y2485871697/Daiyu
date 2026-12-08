@@ -70,6 +70,7 @@ internal fun chatMediaPreviewGallery(turns: List<ChatTurnUi>, lease: PreviewLeas
                 if (image.expectedOwner != image.reference.owner ||
                     image.expectedOwner.conversationId != lease.conversation ||
                     snapshot?.containsImage(image) != true) null
+                // The gallery indexes persisted bindings; opening pixels or originals still uses the verified resolver.
                 else ChatMediaPreviewItem(messageImagePreviewKey(image), image.reference.mime,
                     messageMediaDisplayName("image", image.reference.mime),
                     loadImage = { edge -> lease.loadDisplay(image, edge.coerceIn(1, 4096)) },

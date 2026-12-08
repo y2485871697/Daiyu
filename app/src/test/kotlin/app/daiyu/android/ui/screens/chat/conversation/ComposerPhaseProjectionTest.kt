@@ -60,6 +60,22 @@ class ComposerPhaseProjectionTest {
         assertTrue(state.pending(live))
     }
 
+    @Test fun failedStoppedOrInterruptedReplyCannotBringBackPauseOnScroll() {
+        val live = turn()
+        val state = control(live)
+        val lane = Any()
+        state.setSettled(live, true)
+        for (status in listOf(RunStatus.FAILED, RunStatus.INTERRUPTED, RunStatus.STOPPED)) {
+            val ended = live.copy(status = status, isStreaming = false)
+            state.setSettled(ended, false) // Offscreen or not yet laid out.
+            state.reportPending(lane, true)
+            assertFalse("$status must not expose pause during pending layout", state.pending(ended))
+            state.reportPending(lane, false)
+            state.setSettled(ended, true)
+            assertFalse(state.pending(ended))
+        }
+    }
+
     @Test fun runtimePauseAlsoFreezesThePresentation() {
         val state = control(turn())
         assertTrue(ReplyPlayback(state, runtimePaused = true).paused)

@@ -92,6 +92,28 @@ class MessageMediaOriginalProjectionTest : InstrumentationTestCase() {
         rejects { media.openOriginal(user.conversationId, binding) { false }.close() }
     }
 
+    fun testMissingHistoricalImageDoesNotBlockOtherMediaBindings() {
+        val conversation = user.conversationId
+        val imageOwner = MessageImageOwner(conversation.value, "older-image-user")
+        val image = MessageImageReference(imageOwner, UUID.randomUUID().toString(),
+            "image/png", 20, "b".repeat(64), 2, 2)
+        val imageUser = user.copy(id = MessageId(imageOwner.messageId), runId = RunId("image-run"),
+            blocks = listOf(MessageBlock.Image(image)))
+        // Persist the binding but leave the original missing, as with a damaged or incomplete local asset store.
+        database.send(imageUser, imageUser.copy(id = MessageId("image-assistant"), role = Message.ASSISTANT_ROLE,
+            blocks = emptyList(), status = RunStatus.RUNNING))
+        val snapshot = media.capture(conversation) { false }
+        assertTrue(snapshot.containsImage(app.daiyu.android.ui.screens.chat.conversation.MessageImageUi(imageOwner, image)))
+        val video = snapshot.videos(user).single()
+        val binding = checkNotNull(snapshot.binding(video))
+        media.openOriginal(conversation, binding) { false }.use { assertTrue(bytes.contentEquals(it.readBytes())) }
+        val imageStore = app.daiyu.android.media.MessageImageAssetStore(File(root, "missing-image-store"))
+        val mediaOwner = app.daiyu.android.media.MessageImageOwner(conversation.value, imageOwner.messageId)
+        val mediaRef = app.daiyu.android.media.MessageImageReference(mediaOwner, image.id, image.mime,
+            image.bytes, image.sha256, image.width, image.height)
+        rejects { decodeMessageMediaDisplay(imageStore.resolver, mediaOwner, mediaRef, 1024).recycle() }
+    }
+
     fun testViewerDisplayCanExceedThumbnailLimitWithoutChangingOriginalBytes() {
         val bitmap = android.graphics.Bitmap.createBitmap(3072, 1536, android.graphics.Bitmap.Config.ARGB_8888)
         val buffer = java.io.ByteArrayOutputStream()

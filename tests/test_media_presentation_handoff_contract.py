@@ -77,6 +77,23 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         self.assertIn('lease === target && target.isOpen()', host)
 
 
+    def test_history_indexes_image_bindings_without_opening_originals(self):
+        source = (SRC / 'ControllerMessageMedia.kt').read_text()
+        capture = source.split('    fun capture(', 1)[1].split('    fun openOriginal(', 1)[0]
+        self.assertIn('if (owner == block.reference.owner)', capture)
+        self.assertNotIn('resolver.read(', capture)
+        self.assertNotIn('MessageImageResolver', source)
+        controller = (SRC / 'ChatController.kt').read_text()
+        self.assertIn('ControllerMessageMedia(database, videoAttachments.store).capture(conversation, cancelled)', controller)
+        viewer = (SRC / 'ChatMediaPreviewBridge.kt').read_text()
+        self.assertIn('snapshot?.containsImage(image) != true', viewer)
+        self.assertIn('lease.loadDisplay(image, edge.coerceIn(1, 4096))', viewer)
+        self.assertIn('lease.openImageOriginal(image)', viewer)
+        host = (SRC / 'ImageChatHost.kt').read_text()
+        self.assertIn('decodeMessageMediaDisplay(controller.messageImageResolver(', host)
+        self.assertIn('messageImageResolver(ConversationId(checkNotNull(conversation))).read(owner, reference)', host)
+
+
 class MediaSubmissionHandoffContract(unittest.TestCase):
     def test_display_submission_does_not_grant_send_cancel_or_runtime_authority(self):
         root = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/android'

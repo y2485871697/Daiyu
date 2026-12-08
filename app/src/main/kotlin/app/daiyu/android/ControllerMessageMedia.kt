@@ -42,7 +42,6 @@ internal class ControllerMessageMediaSnapshot internal constructor(
 internal class ControllerMessageMedia(
     private val database: ConversationDatabase,
     private val assets: VideoAssetStore,
-    private val imageResolver: app.daiyu.android.media.MessageImageResolver? = null,
 ) {
     fun capture(conversation: ConversationId, cancelled: () -> Boolean): ControllerMessageMediaSnapshot =
         DatabaseTransactions { database.readableDatabase }.run { db ->
@@ -57,16 +56,10 @@ internal class ControllerMessageMedia(
                 app.daiyu.android.domain.MessageHistory.expand(listOf(row)).forEach { source ->
                     val owner = app.daiyu.android.domain.MessageImageOwner(source.conversationId.value, source.id.value)
                     source.blocks.filterIsInstance<app.daiyu.android.domain.MessageBlock.Image>().forEach { block ->
-                        val image = app.daiyu.android.ui.screens.chat.conversation.MessageImageUi(owner, block.reference)
-                        val resolver = imageResolver
-                        if (resolver != null && image !in images && owner == block.reference.owner) {
-                            val reference = block.reference
-                            val mediaOwner = app.daiyu.android.media.MessageImageOwner(owner.conversationId, owner.messageId)
-                            // Read authority checks the persisted owner, manifest, digest and original bytes.
-                            resolver.read(mediaOwner, app.daiyu.android.media.MessageImageReference(mediaOwner,
-                                reference.id, reference.mime, reference.bytes, reference.sha256, reference.width, reference.height))
-                            check(!cancelled()) { "media_projection_cancelled" }
-                            images += image
+                        // Index the persisted binding only. A reference is not proof of readable pixels:
+                        // the thumbnail/viewer resolver still rechecks row ownership and verifies the original.
+                        if (owner == block.reference.owner) {
+                            images += app.daiyu.android.ui.screens.chat.conversation.MessageImageUi(owner, block.reference)
                         }
                     }
                 }

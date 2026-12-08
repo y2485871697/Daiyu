@@ -321,12 +321,14 @@ class ControllerLifecycleTest:InstrumentationTestCase() {
             assertEquals(RunStatus.COMPLETED,f.db.messages(active.conversationId).last().second.status)
         } finally {session.release.countDown();blocked.close()}
     }
-    fun testUncertainTerminalRemainsRunningUntilNewLeaseAndBlocksNewWork() {
+    fun testUncertainTerminalInterruptsUiButRetainsCheckpointAndBlocksNewWork() {
         val f=fresh();val session=session(f)
         assertNotNull(f.controller.send(null,"accepted"))
         assertTrue(session.entered.await(5,TimeUnit.SECONDS));val active=f.controller.active!!
         f.db.writableDatabase.execSQL("CREATE TRIGGER reject_terminal BEFORE UPDATE ON runtime_checkpoints WHEN NEW.phase='TERMINAL' BEGIN SELECT RAISE(ABORT,'injected'); END")
         session.release.countDown();awaitState(f) {f.controller.active?.error?.startsWith("保存失败")==true}
+        assertEquals(RunStatus.INTERRUPTED, f.controller.active?.status)
+        assertNull(f.controller.runState(checkNotNull(f.controller.active)))
         val persisted=f.db.messages(active.conversationId).last().second
         assertEquals(RunStatus.RUNNING,persisted.status);assertEquals("answer",(persisted.blocks.single() as MessageBlock.Text).text)
         assertNull(f.controller.send(null,"must not send"))

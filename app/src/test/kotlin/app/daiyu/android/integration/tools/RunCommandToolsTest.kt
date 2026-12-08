@@ -554,15 +554,31 @@ class RunCommandToolsTest {
         assertEquals(0, foreign.created)
     }
     @Test fun automaticUnknownNeverReplaysOrPermitsADifferentCommand() {
-        val fixture = Fixture(automaticConsent = true)
-        fixture.execution = "unknown"
-        assertTrue(fixture.dispatch() is DispatchOutcome.Unknown)
-        assertTrue(fixture.dispatch("new-id") is DispatchOutcome.Unknown)
-        assertTrue(fixture.dispatch("different", command = "echo other") is DispatchOutcome.NotExecuted)
-        assertEquals(1, fixture.executions)
-        assertEquals(1, fixture.effects.size)
-        assertEquals(0, fixture.prompts)
-        fixture.leaf.close()
+        val fixture = Fixture(automaticConsent = true).apply {
+            execution = "unknown"
+            exitCode = null // The admission read must also lack a verified exit.
+        }
+        val noReplay = DispatchOutcome.Unknown("unknown_effect_protected")
+        try {
+            assertTrue(fixture.dispatch() is DispatchOutcome.Unknown)
+            assertEquals(noReplay, fixture.dispatch("new-id"))
+            assertEquals(0, fixture.reads)
+            assertEquals(DispatchOutcome.NotExecuted("terminal_previous_outcome_unknown_no_resend"),
+                fixture.dispatch("different", command = "echo other"))
+            assertEquals(1, fixture.reads)
+            assertEquals(1, fixture.executions)
+            assertEquals(1, fixture.effects.size)
+
+            // Verified exit reopens admission for new commands, not the uncertain effect.
+            fixture.exitCode = 0
+            fixture.execution = "executed"
+            assertTrue(fixture.dispatch("after-exit", command = "echo other") is DispatchOutcome.Confirmed)
+            assertEquals(noReplay, fixture.dispatch("original-after-exit"))
+            assertEquals(2, fixture.reads)
+            assertEquals(listOf("echo exact", "echo other"), fixture.executedCommands)
+            assertEquals(2, fixture.effects.size)
+            assertEquals(0, fixture.prompts)
+        } finally { fixture.leaf.close() }
     }
     @Test fun consentExecutesExactBytesOnceAndConfirmedReplayDoesNotPrompt() {
         val fixture = Fixture()

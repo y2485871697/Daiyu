@@ -164,9 +164,13 @@ class WorkProcessProgressTest {
                     null, message.reportedReasoning)))
             val display = ChatTurnMapper.mapDisplay(app.daiyu.android.storage.MessageDisplayWindow(listOf(1L to row)),
                 toolReceipt = { _, _ -> receipt }).single() as ChatTurnUi.Assistant
-            for (work in listOf(process(message, receipt), checkNotNull(display.workProcess))) {
-                val expectedCount = if (state == WorkStepState.PENDING) 1 else 2
-                assertEquals("已完成${expectedCount}步", work.progressSummary)
+            val expectedCount = when (state) {
+                WorkStepState.PENDING, WorkStepState.AWAITING_EXIT -> 1
+                WorkStepState.OK, WorkStepState.FAILED, WorkStepState.UNKNOWN, WorkStepState.NOT_EXECUTED -> 2
+            }
+            val paths = listOf("message" to process(message, receipt), "display" to checkNotNull(display.workProcess))
+            for ((path, work) in paths) {
+                assertEquals("$path path with $state", "已完成${expectedCount}步", work.progressSummary)
                 assertEquals(state, work.segments.flatMap { it.steps }.single().state)
                 assertEquals(receipt.activity, work.segments.flatMap { it.steps }.single().activity)
                 assertNotNull(work.segments.mapNotNull { it.reasoning }.last().activeSinceNanos)

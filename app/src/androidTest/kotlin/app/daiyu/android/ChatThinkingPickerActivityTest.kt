@@ -6,6 +6,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import app.daiyu.android.delegation.ReasoningEffort
 import app.daiyu.android.model.catalog.CatalogLocalEditResult
+import app.daiyu.android.model.catalog.selectionFor
 import app.daiyu.android.storage.ModelSettings
 
 class ChatThinkingPickerActivityTest : WiredActivityTestCase() {

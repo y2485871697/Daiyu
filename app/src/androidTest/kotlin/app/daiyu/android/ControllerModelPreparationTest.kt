@@ -6,6 +6,7 @@ import android.os.Build
 import android.test.InstrumentationTestCase
 import app.daiyu.android.domain.*
 import app.daiyu.android.model.catalog.CatalogLocalEditResult
+import app.daiyu.android.model.catalog.selectionFor
 import app.daiyu.android.storage.*
 import java.io.File
 import java.util.UUID

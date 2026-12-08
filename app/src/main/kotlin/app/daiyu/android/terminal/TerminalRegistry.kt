@@ -1,6 +1,9 @@
 package app.daiyu.android.terminal
 
 import android.content.Context
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -39,6 +42,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
     internal var processPidReader: (Process) -> Long = { processPid(it) }
     internal var processPidFailureReader: (Process) -> String = { TerminalProcessIdentity.pidFailure(it) }
     internal var processStartFailureReader: (Long) -> String = { TerminalProcessIdentity.startFailure(it) }
+    internal var forceStopHostShell: (Int) -> Unit = { pid -> Os.kill(pid, OsConstants.SIGKILL) }
     internal var shellPidReader: (File) -> TerminalProcessIdentity.PidRead = {
         TerminalProcessIdentity.readShellReport(it, android.os.Process.myPid().toLong())
     }
@@ -527,14 +531,31 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             job.handle
         } ?: return JSONObject().put("ok", true).put("execution", if(job.state=="dispatching") "unknown" else "not_executed")
             .put("job_id",id).put("state",job.state).put("stop_requested",true).put("stopped",false)
-        if (!signalOwned(job, handle)) {
-            runCatching { saveJob(job) }
-            return error("process_owner_unverified_not_stopped")
-                .put("execution", "unknown").put("job_id", id)
-                .put("process_identity_failure", job.processIdentityFailure ?: handle.identityFailure ?: "process_identity_unverified")
+        if (!signalOwned(job, handle)) return stopIdentityError(job, handle)
+        var exited = handle.process.waitFor(1500, TimeUnit.MILLISECONDS)
+        if (!exited && job.backend.name == "android" && !job.backend.root && job.backend.guestCwd == null &&
+            handle.process !is RootScopeCommandProcess) {
+            // Android's normal destroy can leave a shell running. Force only this original,
+            // revalidated ordinary Android child; never signal its group, guests, or root launchers.
+            try {
+                if (!signalOwned(job, handle, force = true)) return stopIdentityError(job, handle)
+            } catch (failure: ErrnoException) {
+                if (failure.errno != OsConstants.ESRCH) {
+                    return page(job, 0, 16384).put("stopped", false).put("execution", "unknown")
+                        .put("error", "process_force_signal_failed")
+                }
+                // The kernel no longer sees that PID; only the original handle can confirm exit.
+            }
+            exited = handle.process.waitFor(1500, TimeUnit.MILLISECONDS)
         }
-        val exited=handle.process.waitFor(1500,TimeUnit.MILLISECONDS)
         return page(job,0,16384).put("stopped",exited).put("stop_scope", if(handle.process is RootScopeCommandProcess) "owned_root_scope" else "owned_shell_only; descendants not claimed stopped")
+    }
+
+    private fun stopIdentityError(job: Job, handle: OwnedProcess): JSONObject {
+        runCatching { saveJob(job) }
+        return error("process_owner_unverified_not_stopped")
+            .put("execution", "unknown").put("job_id", job.id)
+            .put("process_identity_failure", job.processIdentityFailure ?: handle.identityFailure ?: "process_identity_unverified")
     }
     /** Bounded wait for the shell's first line; the command itself runs only after it. */
     private fun awaitShellPid(process: Process, report: File): TerminalProcessIdentity.PidRead {
@@ -565,7 +586,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         report.delete()
         return resolved
     }
-    private fun signalOwned(job: Job, original: OwnedProcess): Boolean {
+    private fun signalOwned(job: Job, original: OwnedProcess, force: Boolean = false): Boolean {
         if (!original.process.isAlive) return true
         if (original.process is RootScopeCommandProcess) { original.process.destroy(); return true }
         val handle = lateShellIdentity(job, original)
@@ -600,7 +621,17 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             job.unknown = true
             return false
         }
-        handle.process.destroy()
+        if (force) {
+            if (handle.pid !in 2L..Int.MAX_VALUE.toLong()) {
+                job.processIdentityFailure = "pid_invalid"
+                job.unknown = true
+                return false
+            }
+            // Do not signal by PID if the original Process exited during identity verification.
+            if (handle.process.isAlive) forceStopHostShell(handle.pid.toInt())
+        } else {
+            handle.process.destroy()
+        }
         return true
     }
     private fun applyCancellation(job: Job) {

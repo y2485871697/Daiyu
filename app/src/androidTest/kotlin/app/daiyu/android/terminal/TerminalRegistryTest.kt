@@ -34,10 +34,11 @@ class TerminalRegistryTest:InstrumentationTestCase() {
         override fun isAlive()=alive
         var destroyFailure: java.io.IOException? = null
         var destroyAttempts = 0
+        var ignoreDestroy = false
         override fun destroy() {
             destroyAttempts++
             destroyFailure?.let { throw it }
-            alive=false; waiting?.countDown()
+            if (!ignoreDestroy) { alive=false; waiting?.countDown() }
         }
         override fun pid()=4242L
     }
@@ -88,10 +89,50 @@ class TerminalRegistryTest:InstrumentationTestCase() {
             val stopped=registry.execute("terminal_stop",JSONObject().put("request_id","stop").put("job_id",id))
             assertFalse(stopped.toString(),stopped.has("error"))
             assertTrue(stopped.toString(),stopped.getBoolean("stopped"))
+            assertEquals("exited", stopped.getString("state"))
+            assertFalse(stopped.getBoolean("scope_drain_confirmed"))
             assertTrue(stopped.toString(),stopped.isNull("process_identity_failure"))
             assertFalse(File(root,"terminal-jobs/$id.pid").exists())
         } finally { registry.close(); root.deleteRecursively() }
     }
+    fun testExplicitStopEscalatesOnlyForTheSameVerifiedHostShell() {
+        for (identityChanges in listOf(false, true)) {
+            val root = File(instrumentation.targetContext.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
+            val exited = CountDownLatch(1)
+            val process = FakeProcess(waiting = exited).apply { ignoreDestroy = true }
+            val registry = fakeRegistry(isolatedContext(root), UUID.randomUUID().toString())
+            var forceCount = 0
+            try {
+                registry.startProcess = { process }
+                registry.processStartReader = { if (identityChanges && process.destroyAttempts > 0) "reused" else "original" }
+                registry.forceStopHostShell = { pid ->
+                    assertEquals(4242, pid)
+                    assertEquals(1, process.destroyAttempts)
+                    forceCount++
+                    exited.countDown()
+                }
+                val id = registry.execute("terminal_exec", command(open(registry))).getString("job_id")
+                val stopped = registry.stopOwnedJob(id)
+                if (identityChanges) {
+                    assertEquals("process_owner_unverified_not_stopped", stopped.getString("error"))
+                    assertEquals("process_start_mismatch", stopped.getString("process_identity_failure"))
+                    assertTrue(process.isAlive)
+                    assertEquals(0, forceCount)
+                } else {
+                    assertTrue(stopped.toString(), stopped.getBoolean("stopped"))
+                    assertEquals("exited", stopped.getString("state"))
+                    assertFalse(stopped.getBoolean("scope_drain_confirmed"))
+                    assertEquals(1, forceCount)
+                }
+            } finally {
+                process.ignoreDestroy = false
+                process.destroy()
+                registry.close()
+                root.deleteRecursively()
+            }
+        }
+    }
+
     fun testRealBackendRejectsReplacedWorkingDirectoryBeforeDispatch() {
         val root=File(instrumentation.targetContext.cacheDir,UUID.randomUUID().toString()).apply { mkdirs() }
         val workspace=File(root,"workspace").apply { mkdirs() }

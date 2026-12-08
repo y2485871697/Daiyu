@@ -1996,8 +1996,10 @@ internal fun AssistantTurn(
     val handoff = remember(turn.listKey, visualScope) {
         visualScope?.handoff(turn.listKey, reportedReasoning) ?: ReasoningHandoff(reportedReasoning)
     }
+    // A request boundary is not a display boundary: a thought that is still typing or closing keeps
+    // later tools, narration and the answer out until its own card reports the handoff.
     SideEffect {
-        reportedReasoning.filter { requestComplete || turn.reasoningStopped || it.activeSinceNanos == null && !hasReportedReasoningText(it.text) }
+        reportedReasoning.filter { turn.reasoningStopped || it.activeSinceNanos == null && !hasReportedReasoningText(it.text) }
             .forEach(handoff::complete)
     }
     val reasoningReady = turn.reasoningStopped || handoff.ready(reportedReasoning)

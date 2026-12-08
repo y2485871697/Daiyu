@@ -578,6 +578,28 @@ class ContextServiceTest : InstrumentationTestCase() {
         assertEquals(original, service.displayHistory(owner))
     }
 
+    fun testLargeArchiveBranchAndRevisionValidateExactBytesBeforeWriting() {
+        val owner = seed(turns = 6, repetitions = 150_000)
+        val original = service.displayHistory(owner)
+        service.compress(owner, CompressionPolicy(keepTurns = 2), ContextSummarizer { "保留完整历史的摘要" })!!
+        val hash = compressionRows(owner).single()[4]
+        val file = File(context.filesDir, "neutral-context-blobs/$hash")
+        assertTrue(file.length() > 10_000_000)
+        val through = original[1].id
+        fun fork() = service.branchWithStatic(owner, through, null, null, {}, { false }, { _, mapped -> mapped })
+        val copied = fork().conversationId
+        assertEquals(original.take(2).map { it.blocks }, service.displayHistory(copied).map { it.blocks })
+        val count = db.conversations().size
+        val rows = compressionRows(owner)
+        // Valid JSON with different bytes: neither operation may accept it on structure alone.
+        file.appendText(" ")
+        assertEquals("原文或附件损坏", compressionFailure { fork() }.message)
+        assertEquals("原文或附件损坏", compressionFailure { service.revise(owner, through) }.message)
+        assertEquals(count, db.conversations().size)
+        assertEquals(rows, compressionRows(owner))
+        assertEquals(original, service.displayHistory(owner))
+    }
+
     fun testMissingCorruptAndDigestMismatchedActiveArchiveRefuseSendWithoutReplacement() {
         listOf("missing", "corrupt", "digest").forEach { mode ->
             val owner = seed(); val original = service.displayHistory(owner)

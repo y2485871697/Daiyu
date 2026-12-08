@@ -104,10 +104,10 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
             snapshot.generation?.outputs?.forEach { reserve(it.source.sha256, it.source.bytes) }
             snapshot.attachments.filter { row -> snapshot.prefix.any { it.id.value == row.getString("message_id") } }
                 .forEach { reserve(it.getString("blob_hash"), it.getLong("bytes")) }
-            // Archives are not copied, but validating their immutable source preserves the old gate.
+            // Archives are not copied. Stream and verify all bytes, reusing only equal source rows.
             snapshot.archives.forEach { row ->
                 checkCancelled()
-                val archived = ArchiveCodec.decode(blobs.read(row.getString("blob_hash")))
+                val archived = blobs.readArchive(row.getString("blob_hash"), snapshot.history).messages
                 MessageHistory.expand(archived)
                 require(archived.all { it.conversationId == id } && ContextRevision.digest(archived) == row.getString("revision"))
             }

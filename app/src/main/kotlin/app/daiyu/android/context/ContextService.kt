@@ -744,8 +744,9 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
     }
 
     private fun verifyArchives(db: SQLiteDatabase, id: ConversationId) {
+        val ownerBlobs = blobs.forConversation(id.value)
         db.rawQuery("SELECT blob_hash,revision,prefix_count FROM context_archives WHERE conversation_id=?", arrayOf(id.value)).use { c -> while (c.moveToNext()) {
-            val archived = ArchiveCodec.decode(blobs.forConversation(id.value).read(c.getString(0))).also { MessageHistory.expand(it) }
+            val archived = ownerBlobs.readArchive(c.getString(0), emptyList()).messages.also { MessageHistory.expand(it) }
             require(archived.all { it.conversationId == id } && archived.size == c.getInt(2) &&
                 ContextRevision.digest(archived) == c.getString(1)) { "缺档或原文身份不符；拒绝修订" }
         } }

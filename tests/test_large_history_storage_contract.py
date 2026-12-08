@@ -25,6 +25,20 @@ class LargeHistoryStorageContractTest(unittest.TestCase):
         initial, continuation = (query.replace("$CHUNK_BYTES", str(chunk_bytes)) for query in queries)
         return chunk_bytes, initial, continuation
 
+    def test_branch_and_revision_stream_archives_before_mutating_history(self):
+        context = ROOT / "app/src/main/kotlin/app/daiyu/android/context"
+        revise = (context / "ContextService.kt").read_text().split("private fun verifyArchives", 1)[1].split("private fun ensureIdle", 1)[0]
+        branch = (context / "ProductionConversationBranch.kt").read_text().split("snapshot.archives.forEach", 1)[1].split("snapshot.attachments", 1)[0]
+        self.assertIn('ownerBlobs.readArchive(c.getString(0), emptyList()).messages', revise)
+        self.assertIn('blobs.readArchive(row.getString("blob_hash"), snapshot.history).messages', branch)
+        for path in (revise, branch):
+            self.assertIn("ContextRevision.digest(archived)", path)
+            self.assertIn("it.conversationId == id", path)
+            self.assertNotIn("ArchiveCodec.decode(", path)
+        archive = (context / "ContextStorage.kt").read_text().split("internal fun readArchive", 1)[1].split("private fun file", 1)[0]
+        self.assertIn("DigestInputStream(input, sha)", archive)
+        self.assertIn("== hash", archive)
+
     def test_duplicate_receipt_compares_raw_fields_outside_metadata_cursor(self):
         source = DATABASE.read_text()
         fallback = source.split("if (count==0) {", 1)[1].split("check(identical)", 1)[0]

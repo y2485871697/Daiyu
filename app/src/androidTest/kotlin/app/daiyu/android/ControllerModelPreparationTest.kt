@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.test.InstrumentationTestCase
 import app.daiyu.android.domain.*
+import app.daiyu.android.model.catalog.CatalogLocalEditResult
 import app.daiyu.android.storage.*
 import java.io.File
 import java.util.UUID
@@ -122,11 +123,15 @@ class ControllerModelPreparationTest : InstrumentationTestCase() {
         for (vision in listOf(false, true)) {
             val received = AtomicReference<List<Message>?>()
             val factories = AtomicInteger()
-            val f = fresh(initialSettings = ModelSettings("https://example.invalid", "fixture-model", "fixture-key", false,
-                visionOverride = vision)) {
+            val f = fresh(initialSettings = ModelSettings("https://example.invalid", "fixture-model", "fixture-key", false)) {
                 factories.incrementAndGet()
                 CatalogFixturePort { history -> received.set(history); session("accepted") }
             }
+            // Capability overrides are model catalog fields, not connection preferences.
+            val selection = checkNotNull(f.settings.modelCatalogSnapshot().selectionFor("fixture-model"))
+            val record = selection.record
+            val edited = record.copy(settings = record.settings.copy(visionOverride = vision))
+            assertEquals(CatalogLocalEditResult.APPLIED, f.settings.modelCatalog.replaceSelection(selection, edited) { false })
             val conversation = f.db.create("default")
             val owner = MessageImageOwner(conversation.id.value, "archived-image-user")
             val missing = MessageImageReference(owner, UUID.randomUUID().toString(), "image/png", 3, "a".repeat(64), 1, 1)

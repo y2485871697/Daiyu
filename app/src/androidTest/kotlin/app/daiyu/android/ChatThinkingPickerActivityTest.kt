@@ -5,14 +5,25 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import app.daiyu.android.delegation.ReasoningEffort
+import app.daiyu.android.model.catalog.CatalogLocalEditResult
+import app.daiyu.android.storage.ModelSettings
 
 class ChatThinkingPickerActivityTest : WiredActivityTestCase() {
-    override fun createFixture() = RunControlFixture(instrumentation.targetContext).also {
-        it.settings.save(it.settings.load().copy(model = "gpt-6.1-sol", reasoningOverride = false))
+    override fun createFixture(): RunControlFixture {
+        val model = "gpt-6.1-sol"
+        return RunControlFixture(instrumentation.targetContext,
+            initialSettings = ModelSettings("https://example.invalid", model, "synthetic-key", false)).also {
+            val selection = checkNotNull(it.settings.modelCatalogSnapshot().selectionFor(model))
+            val record = selection.record
+            val edited = record.copy(settings = record.settings.copy(reasoningOverride = false))
+            assertEquals(CatalogLocalEditResult.APPLIED, it.settings.modelCatalog.replaceSelection(selection, edited) { false })
+        }
     }
 
     private fun openPicker() {
-        node("chat-reasoning").performClick()
+        val reasoning = node("chat-reasoning")
+        awaitNodeTouchReady(reasoning)
+        reasoning.performClick()
         awaitUniqueTag("chat-thinking-title")
         awaitDialogEnter(node("chat-thinking-title"))
         awaitNodeWindowFocus(node("chat-thinking-title"))
@@ -40,8 +51,14 @@ class ChatThinkingPickerActivityTest : WiredActivityTestCase() {
 
     fun testLegacyDefaultOpensWithOffSelectedAndCancelDoesNotWrite() {
         setDraft("keep thinking draft")
-        fixture.application.getSharedPreferences("conversation-ui", 0).edit().putString("reasoning:draft", "default").commit()
-        val before = fixture.application.getSharedPreferences("conversation-ui", 0).all.toMap()
+        // Text replacement focuses the composer and can start a native IME relayout.
+        // This test exercises legacy preference cancellation, not clicking during that transition.
+        dismissIme()
+        awaitImeFrame(node("chat-draft"), visible = false)
+        assertDraft("keep thinking draft")
+        val preferences = fixture.application.getSharedPreferences("conversation-ui", 0)
+        assertTrue(preferences.edit().putString("reasoning:draft", "default").commit())
+        val before = preferences.all.toMap()
         openPicker()
         node("chat-thinking-value").assertTextEquals("关闭")
         val range = node("thinking-depth-slider").fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo]

@@ -7,6 +7,7 @@ import app.daiyu.android.ui.haptics.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import app.daiyu.android.ui.haptics.hapticClick
@@ -236,15 +237,17 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
             val refreshFiles: () -> Unit = { load() }
             val semanticImport = hapticClick(importEnabled, importFile)
             val semanticRefresh = hapticClick(controlsEnabled, refreshFiles)
+            // Miuix removes its clickable modifier when disabled; our explicit semantics
+            // must then expose Disabled, not an action that reports success without doing anything.
             IconButton(onClick = importFile, enabled = importEnabled,
                 modifier = Modifier.size(48.dp).testTag("workspace-private-import").semantics {
-                    onClick { semanticImport(); true }
+                    if (importEnabled) onClick { semanticImport(); true } else disabled()
                 }) {
                 DaiyuIcon(DaiyuIcons.Export, "上传文件", size = 22.dp)
             }
             IconButton(onClick = refreshFiles, enabled = controlsEnabled,
                 modifier = Modifier.size(48.dp).testTag("workspace-private-refresh").semantics {
-                    onClick { semanticRefresh(); true }
+                    if (controlsEnabled) onClick { semanticRefresh(); true } else disabled()
                 }) {
                 DaiyuIcon(DaiyuIcons.Refresh, "刷新", size = 22.dp)
             }

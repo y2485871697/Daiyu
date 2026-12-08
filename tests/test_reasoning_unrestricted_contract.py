@@ -28,7 +28,10 @@ class UnrestrictedReasoningContract(unittest.TestCase):
             self.assertIn("ProviderHttpFailure.from(conn, status, cancelled::get, request = ", source)
     def test_previously_restricted_gpt_is_the_real_picker_fixture(self):
         source = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ChatThinkingPickerActivityTest.kt").read_text()
-        self.assertIn('model = "gpt-6.1-sol", reasoningOverride = false', source)
+        self.assertIn('val model = "gpt-6.1-sol"', source)
+        self.assertIn('selectionFor(model)', source)
+        self.assertIn('record.settings.copy(reasoningOverride = false)', source)
+        self.assertIn('modelCatalog.replaceSelection(selection, edited)', source)
         self.assertIn('awaitDialogEnter(node("chat-thinking-title"))', source)
         self.assertIn('awaitNodeWindowFocus(node("chat-thinking-title"))', source)
 if __name__ == "__main__": unittest.main()

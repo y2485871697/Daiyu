@@ -325,7 +325,10 @@ class LinuxSettingsScreenTest : WiredActivityTestCase() {
         awaitNodeWindowFocus(currentImport)
         currentImport.performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
         assertEquals(1, pickerLaunches.get())
-        mainThread { picker.dispatchResult(checkNotNull(picker.launchCode), Activity.RESULT_CANCELED, null) }
+        // With an in-flight picker, the mounted toolbar must not advertise actionable buttons.
+        currentImport.assertIsNotEnabled().assertHasNoClickAction()
+        node("workspace-private-refresh").assertIsNotEnabled().assertHasNoClickAction()
+        mainThread { assertTrue(picker.dispatchResult(checkNotNull(picker.launchCode), Activity.RESULT_CANCELED, null)) }
         node("linux-tab:files").assertIsDisplayed()
         assertFalse(checkNotNull(owner).state.value.revoked)
         assertEquals(0, writes.get()); assertEquals(0, fixture.opens.get())

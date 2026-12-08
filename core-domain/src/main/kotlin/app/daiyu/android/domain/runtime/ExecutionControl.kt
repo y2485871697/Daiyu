@@ -148,7 +148,9 @@ data class ReconnectPolicy(
     val delayMillis: Long = 0,
     val failures: Set<ModelFailure> = setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT),
     /** Retained-session total window; an attempt-count cap does not substitute for it. */
-    val budgetFactory: TransportReconnectBudgetFactory? = null
+    val budgetFactory: TransportReconnectBudgetFactory? = null,
+    /** Allow a retained session to correct an explicitly rejected Responses input, not generic HTTP 400. */
+    val repairRejectedEncryptedReasoning: Boolean = false,
 ) {
     init { require(maxAttempts in 0..20); require(delayMillis in 0..60_000) }
 }

@@ -153,6 +153,7 @@ enum class RequestRejection(val userMessage: String) {
     UNSUPPORTED_VALUE("服务不支持该参数取值"),
     CONTEXT_LIMIT("请求超过模型上下文限制，请压缩上下文或调整输出上限"),
     PAYLOAD_TOO_LARGE("请求内容超过服务大小限制，请缩减附件或输入"),
+    ENCRYPTED_REASONING_REJECTED("服务无法验证历史加密推理项"),
 }
 
 enum class RequestField(val wireName: String) {
@@ -249,6 +250,7 @@ data class ModelRequestDiagnostic(
     val providerDetail: ModelProviderDetail? = null,
     val confirmedOutputLimit: Boolean = false,
     val retryAfterMillis: Long? = null,
+    val rejectedReasoningInputIndex: Int? = null,
 ) {
     init {
         require(httpStatus == null || httpStatus in 300..599)

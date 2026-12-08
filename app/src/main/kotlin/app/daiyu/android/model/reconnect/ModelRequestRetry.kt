@@ -20,13 +20,13 @@ internal class ModelRequestRetry {
         }
         available = false
     }
-    fun failed(failure: Exception, authenticationRetry: Boolean = false) {
+    fun failed(failure: Exception, authenticationRetry: Boolean = false, encryptedReasoningRepair: Boolean = false) {
         // A rejected terminal tool confirmation is not a transport interruption.
         if ((failure as? ModelRequestException)?.hasUnconfirmedTerminalTools == true) {
             completed()
             return
         }
-        available = restore != null && (authenticationRetry || failure is ModelDeliveryRejectedException ||
+        available = restore != null && (authenticationRetry || encryptedReasoningRepair || failure is ModelDeliveryRejectedException ||
             failure is ModelRequestException && failure.failure in setOf(
             ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT, ModelFailure.PROTOCOL))
     }

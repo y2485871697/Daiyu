@@ -92,6 +92,8 @@ class ResponsesModel internal constructor(
     ) : CheckpointedResumableModelSession, RequestRetryModelSession {
         private var decoder = ResponsesStream.State(bufferDeltas = true)
         private var resumeAllowed = false
+        // Session-local only. A rejected opaque item stays in saved history and the protocol transcript.
+        private var excludedReasoning = emptySet<String>()
         private var requestRedactions: List<String> = emptyList()
         private var localSink: ((ModelEvent) -> Unit)? = null
         private var consumerFailure = false
@@ -117,6 +119,7 @@ class ResponsesModel internal constructor(
         }
         @Synchronized
         override fun resume(sink: (ModelEvent) -> Unit) {
+            checkCancelled()
             check(backgroundResume == null) { "Background recovery requires acknowledgements" }
             retry.replay { next(it, sink) }
         }
@@ -294,6 +297,7 @@ class ResponsesModel internal constructor(
             val savedPending = pending
             val savedStarted = started
             val savedTools = tools
+            val hadReasoningRepair = excludedReasoning.isNotEmpty()
             if (!retry.replaying) { refreshAttempted = false; refreshFailed = false; rejectedAuthorization = null }
             retry.capture(outputs) {
                 input = org.json.JSONArray(savedInput)
@@ -309,7 +313,9 @@ class ResponsesModel internal constructor(
                 retry.completed()
             } catch (failure: Exception) {
                 if (consumerFailure || refreshFailed) retry.completed() else retry.failed(failure,
-                    authenticationRetry = failure is ModelRequestException && failure.failure == ModelFailure.AUTHENTICATION && rejectedAuthorization != null)
+                    authenticationRetry = failure is ModelRequestException && failure.failure == ModelFailure.AUTHENTICATION && rejectedAuthorization != null,
+                    encryptedReasoningRepair = !hadReasoningRepair && excludedReasoning.isNotEmpty() &&
+                        (failure as? ModelRequestException)?.diagnostic?.rejection == RequestRejection.ENCRYPTED_REASONING_REJECTED)
                 if (!retry.available && !cursorAvailable) imageFiles.closeAsync()
                 throw failure
             }
@@ -370,7 +376,8 @@ class ResponsesModel internal constructor(
             // on EVERY round, before serialization/connect. Ordinary provider options stay flexible.
             videoPlan?.validateRequest(settings, request, videoWireInput)
             // Resolve on a small copy: never mutate the session's marker history between rounds.
-            val projectedRequest = TerminalToolResultProjection.request(request, settings.protocol)
+            val projectedRequest = ResponsesEncryptedReasoningRecovery.omit(
+                TerminalToolResultProjection.request(request, settings.protocol), excludedReasoning)
             val wireRequest = JSONObject(projectedRequest.toString())
             if (imagePlan != null && OfficialImageFiles.supported(settings) && backgroundResume == null) {
                 ImageRequestPreflight.prepare(projectedRequest, settings, imagePlan, cancelled::get, videoPlan).use { }
@@ -487,7 +494,13 @@ class ResponsesModel internal constructor(
                 checkCancelled()
                 if (status !in 200..299) {
                     retryAuthentication(status, authentication)
-                    throw ProviderHttpFailure.from(conn, status, cancelled::get, request = wireRequest, extraRedactions = requestRedactions)
+                    val failure = ProviderHttpFailure.from(conn, status, cancelled::get, request = wireRequest, extraRedactions = requestRedactions)
+                    // A pre-stream POST rejection is the only eligible entry point. A capped-output
+                    // follow-up is not the retained boundary, and a video POST is bound to exact history.
+                    if (excludedReasoning.isEmpty() && outputLimit == null && videoPlan == null && !summaryRequest) {
+                        excludedReasoning = ResponsesEncryptedReasoningRecovery.rejected(wireRequest, failure)
+                    }
+                    throw failure
                 }
                 if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", ignoreCase = true) != true) {
                     trace.streamStage = ModelStreamStage.HTTP_HEADERS

@@ -17,6 +17,11 @@ internal object ProviderHttpFailure {
     private const val MAX_ERROR_BYTES = 16 * 1024
     private val indexedTools = Regex("tools\\[[0-9]{1,4}](?:\\.type)?")
     private val indexedInclude = Regex("include\\[[0-9]{1,4}]")
+    private val indexedReasoning = Regex("""input\[([0-9]{1,9})](?:\.encrypted_content)?""")
+    private val encryptedReasoningMessage = Regex(
+        """(?:The )?encrypted (?:content|reasoning item)(?: [^\r\n]+?)? could not be verified\.\s+(?:Reason:\s+)?(?:(?:The )?encrypted (?:content|reasoning item)|It) could not be decrypted or parsed\.?""",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun from(connection: HttpURLConnection, status: Int, cancelled: () -> Boolean,
              diagnosticTimeoutMillis: Long = 1500, request: JSONObject? = null, extraRedactions: Collection<String> = emptyList()): ModelRequestException =
@@ -88,7 +93,7 @@ internal object ProviderHttpFailure {
                             else detail.copy(providerCode = providerCode(error))
                         detail = semantic.copy(providerDetail = providerDetail(error,
                             headerId ?: scalar(error, "request_id") ?: scalar(root, "request_id"), secrets,
-                            (root.opt("error") as? String)))
+                            (root.opt("error") as? String), includeMessage = semantic.rejection != RequestRejection.ENCRYPTED_REASONING_REJECTED))
                     }
                 }
             } catch (cancelled: InterruptedException) {
@@ -130,6 +135,18 @@ internal object ProviderHttpFailure {
             else -> RequestRejection.UNSPECIFIED
         }
         val raw = error?.opt("param") as? String
+        // Match the complete HTTP error signature, not an arbitrary 400 or an SSE error. A
+        // provider may echo a shortened ciphertext here; do not export this message as a detail.
+        if (status == 400 && error?.opt("type") == "invalid_request_error" &&
+            (error.isNull("code") || error.opt("code") in setOf("invalid_encrypted_content", "invalid_request_error"))) {
+            val index = raw?.let { indexedReasoning.matchEntire(it)?.groupValues?.get(1)?.toInt() }
+            val message = error.opt("message") as? String
+            if ((error.isNull("param") || raw == "input" || index != null) &&
+                message != null && encryptedReasoningMessage.matches(message.trim())) {
+                return ModelRequestDiagnostic(status, RequestRejection.ENCRYPTED_REASONING_REJECTED,
+                    RequestField.INPUT, providerCode = providerCode(error), rejectedReasoningInputIndex = index)
+            }
+        }
         val field = RequestField.entries.firstOrNull { it.wireName == raw } ?: when {
             raw != null && raw.length <= 32 && indexedTools.matches(raw) -> RequestField.TOOLS
             raw != null && raw.length <= 32 && indexedInclude.matches(raw) -> RequestField.INCLUDE
@@ -173,9 +190,10 @@ internal object ProviderHttpFailure {
         else -> null
     }
 
-    private fun providerDetail(error: JSONObject?, requestId: String?, secrets: Collection<String> = emptyList(), fallbackMessage: String? = null) =
+    private fun providerDetail(error: JSONObject?, requestId: String?, secrets: Collection<String> = emptyList(),
+                               fallbackMessage: String? = null, includeMessage: Boolean = true) =
         ModelProviderDetail.sanitized(code = scalar(error, "code"), type = scalar(error, "type") ?: scalar(error, "status"),
-            message = scalar(error, "message") ?: scalar(error, "msg") ?: scalar(error, "error_description") ?: fallbackMessage,
+            message = if (includeMessage) scalar(error, "message") ?: scalar(error, "msg") ?: scalar(error, "error_description") ?: fallbackMessage else null,
             requestId = requestId, secrets = secrets)
 
     private fun providerCode(error: JSONObject?): ProviderErrorCode? =

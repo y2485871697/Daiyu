@@ -1295,8 +1295,13 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                                 reconnectBudget?.updateReason(reported.failure, reported.diagnostic)
                             val factory = options.reconnect.budgetFactory.takeIf { active is CheckpointedResumableModelSession || active is RequestRetryModelSession }
                             val canResume = try { resumable?.canResume == true } catch (_: Exception) { false }
-                            if ((factory == null && attempt >= options.reconnect.maxAttempts) ||
-                                classified !in options.reconnect.failures || !canResume) throw failure
+                            val notRetryable = if (classified == ModelFailure.REQUEST && reported?.diagnostic?.let {
+                                    it.httpStatus == 400 && it.rejection == RequestRejection.ENCRYPTED_REASONING_REJECTED
+                                } == true) {
+                                !options.reconnect.repairRejectedEncryptedReasoning ||
+                                    (active as? RequestRetryModelSession)?.retriesCurrentRequest != true
+                            } else classified !in options.reconnect.failures
+                            if ((factory == null && attempt >= options.reconnect.maxAttempts) || notRetryable || !canResume) throw failure
                             val pauseContinuation = controlInterruption && factory != null
                             replayRequest = (active as? RequestRetryModelSession)?.retriesCurrentRequest == true
                             segmentHistory.finishReasoning()

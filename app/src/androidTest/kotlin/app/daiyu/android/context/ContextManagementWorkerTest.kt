@@ -406,10 +406,11 @@ class ContextManagementWorkerTest : InstrumentationTestCase() {
         val missing = Lease(ContextManagementOwner(ConversationId("deleted-owner"), 19))
         failure { worker.snapshot(missing) }
     }
-    fun testProductionWorkerDescribesCatalogSelectionWithoutReadingCredentials() {
+    fun testProductionWorkerIgnoresAutomaticSettingsAndDescribesExplicitSelectionWithoutCredentials() {
         val appContext = object : ContextWrapper(context) { override fun getApplicationContext(): Context = this }
         val store = app.daiyu.android.storage.ModelSettingsStore(appContext)
-        val settings = ModelSettings("https://catalog-summary.invalid", "summary", "catalog-summary-key", false)
+        val settings = ModelSettings("https://catalog-summary.invalid", "summary", "catalog-summary-key", false,
+            contextWindowOverride = 32768)
         store.save(settings)
         val repository = app.daiyu.android.storage.ProviderRepository(appContext, primary = store)
         val editor = repository.activeEditor()
@@ -422,11 +423,17 @@ class ContextManagementWorkerTest : InstrumentationTestCase() {
         appContext.getSharedPreferences("model-settings", Context.MODE_PRIVATE).edit()
             .putString("key", "malformed-private-ciphertext").commit()
         val lease = seed()
-        val snapshot = ContextManagementWorker.production(appContext, service).snapshot(lease)
-        assertTrue(snapshot.canCompress)
-        assertEquals(selected, snapshot.summaryTarget!!.binding)
-        assertEquals(settings.requestEndpoint(), snapshot.summaryTarget!!.endpoint)
-        assertEquals(settings.model, snapshot.summaryTarget!!.apiModel)
+        val production = ContextManagementWorker.production(appContext, service)
+        val snapshot = production.snapshot(lease)
+        assertNull(snapshot.savedConfiguration!!.summaryModel)
+        assertNull(snapshot.summaryTarget)
+        assertEquals(32768L, snapshot.savedConfiguration!!.contextWindowTokens)
+        val protocol = app.daiyu.android.model.ProviderProtocol.RESPONSES
+        val manual = production.selectCompression(lease, snapshot, ContextManagementSelection(selected, protocol))
+        assertTrue(manual.canCompress)
+        assertEquals(protocol, manual.selectedProtocol)
+        assertEquals(settings.requestEndpoint(), manual.summaryTarget!!.endpoint)
+        assertEquals(settings.model, manual.summaryTarget!!.apiModel)
         assertEquals(0, requests)
     }
 

@@ -134,6 +134,7 @@ class ContextPreparationCoordinator(
         val binding = settings.summaryModel
         val bound = when {
             !policy.enabled -> null
+            policy.tokenTail && liveSettingsSnapshot != null -> null // Runner resolves only when it actually needs an automatic summary.
             binding != null -> models.resolve(binding, summaryUsage, settings.summaryProtocol)
             else -> checkNotNull(chatModel) { "当前聊天摘要解析器不可用" }.invoke(
                 checkNotNull(chatProvider) { "需要本次冻结的聊天模型" },
@@ -155,10 +156,12 @@ class ContextPreparationCoordinator(
                 }
             }
         }
+        val runtimeModel: ((BoundSummaryUsagePort) -> BoundSummaryModel)? = if (policy.enabled && runtimeSnapshot != null)
+            { usage -> runtimeSnapshot().resolve(usage) } else bound?.rebind
         return FrozenContextPreparation(this, conversationId, settings, policy, pending,
             bound?.let { first -> ModelContextSummarizer(first, cancellation, nextModel = nextSummaryUsage?.let { next ->
                 { checkNotNull(first.rebind) { "摘要模型不支持分块用量绑定" }.invoke(next()) }
-            }) }, cancellation, bound?.rebind, bound?.displayIdentity, runtimeSnapshot)
+            }) }, cancellation, runtimeModel, bound?.displayIdentity, runtimeSnapshot)
     }
 
     fun prepare(frozen: FrozenContextPreparation): PreparedSendContext =

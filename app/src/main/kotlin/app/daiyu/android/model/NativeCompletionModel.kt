@@ -128,7 +128,7 @@ class NativeCompletionModel internal constructor(
             val eventBuffer = StreamEventBuffer({ event ->
                 checkCancelled()
                 try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
-            })
+            }, immediateReasoning = summaryRequest)
             val deliver: (ModelEvent) -> Unit = { event -> voiceSearch?.received(event); eventBuffer.accept(event) }
             var owned: ModelHttpConnection? = null
             val trace = ProviderRequestTrace().also { it.redactRequest(request) }
@@ -140,7 +140,7 @@ class NativeCompletionModel internal constructor(
                 val conn = ModelHttpTransport.open(URL(endpoint), connect, beforeConnect); owned = conn; connectionTrace = conn to trace; connection = conn
                 checkCancelled()
                 conn.requestMethod = "POST"; conn.doOutput = true; conn.instanceFollowRedirects = false
-                conn.connectTimeout = 20_000; conn.readTimeout = 600_000
+                conn.connectTimeout = 20_000; conn.readTimeout = if (summaryRequest) 0 else 600_000
                 conn.setRequestProperty(if (settings.protocol == ProviderProtocol.GEMINI) "x-goog-api-key" else "Authorization",
                     if (settings.protocol == ProviderProtocol.GEMINI) settings.apiKey else "Bearer ${settings.apiKey}")
                 settings.customHeaders.applyTo(conn)

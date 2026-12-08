@@ -145,11 +145,12 @@ internal class ProductionRunContext(
         val cut = DaiyuCompaction.cut(logical, windowTokens, billedTokens, localTokens, overflow = overflow,
             protocol = replayProtocol, videoTokens = videoTokens)
         if (cut <= 0 || cancelled()) return null
+        val requestLock = Any()
         fun usage(): BoundSummaryUsagePort {
-            val request = requests.create()
+            val request = synchronized(requestLock) { requests.create() }
             return BoundSummaryUsagePort(ParentSummaryUsage(parent.conversationId.value,
-                parent.runId.value, parent.id.value, request), beforeClaim = { requests.admit(request) },
-                sink = SummaryUsagePort { _, value -> requests.observe(request, value.snapshot) })
+                parent.runId.value, parent.id.value, request), beforeClaim = { synchronized(requestLock) { requests.admit(request) } },
+                sink = SummaryUsagePort { _, value -> synchronized(requestLock) { requests.observe(request, value.snapshot) } })
         }
         val cancellation = ContextPreparationCancellation()
         this.cancellation = cancellation

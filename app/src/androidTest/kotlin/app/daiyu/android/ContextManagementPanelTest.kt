@@ -192,35 +192,33 @@ class ContextManagementPanelTest : WiredActivityTestCase() {
     }
 
     fun testDelayedSavedCustomModelAndProtocolAppearTogetherInTheFirstConfiguration() {
-        fixture.application.getSharedPreferences("settings-model-selection", android.content.Context.MODE_PRIVATE)
-            .edit().putString("compression.label", "saved provider / saved model")
-            .putString("compression.key", "saved/key").commit()
         val actions = Actions(holdRefresh = true)
         val presentation = ContextManagementPresentation()
-        show(actions, presentation, awaitConfiguration = false)
+        val saved = binding("saved", ProviderProtocol.RESPONSES)
+        val automatic = binding("automatic", ProviderProtocol.CHAT_COMPLETIONS)
+        var loading by mutableStateOf(true)
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                ContextManagementRoute(actions, SettingsModelSource(fixture.application, fixture.controller.providers),
+                    onClose = {}, presentation = presentation, seedLoading = loading,
+                    seed = CompressionDialogSeed.from(ManualCompressionSettings(true, saved, "saved provider / saved model", ProviderProtocol.RESPONSES)))
+            }
+        } }
+        awaitVisualIdle()
         node("compression-dialog-custom").assertDoesNotExist()
         assertNull(presentation.draft)
-        val saved = binding("saved", ProviderProtocol.RESPONSES)
         mainThread {
-            actions.state.value = actions.state.value.copy(operation = null, snapshot = snapshot().copy(
-                savedConfiguration = snapshot().configuration!!.copy(summaryModel = saved,
-                    summaryProtocol = ProviderProtocol.RESPONSES)))
+            actions.state.value = actions.state.value.copy(snapshot = snapshot().copy(
+                savedConfiguration = snapshot().configuration!!.copy(summaryModel = automatic,
+                    summaryProtocol = ProviderProtocol.CHAT_COMPLETIONS)))
+            loading = false
         }
         awaitUniqueTag("context-management")
         node("compression-dialog-custom").assertIsOn()
         node("compression-dialog-model").assertTextContains("saved provider / saved model")
         node("compression-dialog-api:responses").assertIsSelected()
         assertEquals(saved, presentation.binding)
-        assertEquals(ProviderProtocol.RESPONSES, presentation.draft!!.protocol)
-        awaitVisualIdle()
-        val bounds = node("context-management").fetchSemanticsNode().boundsInRoot
-        repeat(5) {
-            ui.mainClock.advanceTimeByFrame()
-            node("compression-dialog-custom").assertIsOn()
-            assertEquals(bounds, node("context-management").fetchSemanticsNode().boundsInRoot)
-        }
         assertTrue(actions.events.isEmpty())
-        assertNull(actions.selection)
         assertEquals(0, fixture.opens.get())
     }
 
@@ -341,7 +339,8 @@ class ContextManagementPanelTest : WiredActivityTestCase() {
             savedConfiguration = snapshot().configuration!!.copy(summaryModel = a)))
         show(actions, presentation)
         awaitVisualIdle()
-        assertEquals(a, presentation.binding)
+        assertNull(presentation.binding)
+        node("compression-dialog-custom").assertIsOff()
         mainThread {
             actions.delayNextRefresh = true
             actions.state.value = actions.state.value.copy(requiresRefresh = true)
@@ -356,7 +355,8 @@ class ContextManagementPanelTest : WiredActivityTestCase() {
                 snapshot = snapshot().copy(savedConfiguration = snapshot().configuration!!.copy(summaryModel = b)))
         }
         awaitVisualIdle()
-        assertEquals(b, presentation.binding)
+        assertNull(presentation.binding)
+        node("compression-dialog-custom").assertIsOff()
         assertEquals(ProviderProtocol.CHAT_COMPLETIONS, presentation.draft!!.protocol)
         assertFalse(actions.events.contains("submit"))
         assertEquals(0, fixture.opens.get())

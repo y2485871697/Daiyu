@@ -18,7 +18,7 @@ class ToolPresentationCacheTest {
 
     @Test fun streamingUpdatesReuseHistoricalLargeToolsButReceiptsStayLive() {
         var builds = 0
-        val cache = ToolPresentationCache({ name, args, result -> builds++; ToolCardPresentations.present(name, args, result) })
+        val cache = ToolPresentationCache({ name, args, result -> builds++; ToolCardPresentations.presentForChat(name, args, result) })
         val a = tool("a", 30_561); val b = tool("b", 11_387)
         var receipt = WorkStepState.OK
         val history = message(a, b)
@@ -36,7 +36,7 @@ class ToolPresentationCacheTest {
 
     @Test fun mountedHistoryLargerThanTheLruBudgetDoesNotReparseOnEveryStreamChunk() {
         var builds = 0
-        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.present(n, a, r) },
+        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.presentForChat(n, a, r) },
             maxEntries = 2, maxSourceChars = 200, maxLargeEntries = 1)
         val blocks = (0 until 12).map { tool("tool-$it", 1_000 + it) }
         var receipt = WorkStepState.OK
@@ -58,7 +58,7 @@ class ToolPresentationCacheTest {
 
     @Test fun windowPruningScopeAndBudgetsReleaseOldPresentations() {
         var builds = 0
-        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.present(n, a, r) }, maxEntries = 2, maxSourceChars = 200)
+        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.presentForChat(n, a, r) }, maxEntries = 2, maxSourceChars = 200)
         val a = tool("a", 10); val b = tool("b", 20); val c = tool("c", 30)
         cache.scope("c")
         cache.present(a); cache.present(b); cache.present(a); assertEquals(2, builds)
@@ -73,7 +73,7 @@ class ToolPresentationCacheTest {
 
     @Test fun aggregateSourceBudgetEvictsEvenBelowTheEntryLimit() {
         var builds = 0
-        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.present(n, a, r) },
+        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.presentForChat(n, a, r) },
             maxEntries = 10, maxSourceChars = 129)
         val a = tool("a", 10); val b = tool("b", 20)
         cache.present(a); cache.present(b); cache.present(b)
@@ -86,7 +86,7 @@ class ToolPresentationCacheTest {
 
     @Test fun retainKeepsCurrentEntriesAndCachedMappingMatchesLiveUncachedMapping() {
         var builds = 0
-        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.present(n, a, r) })
+        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.presentForChat(n, a, r) })
         val a = tool("a", 10); val b = tool("b", 20)
         cache.present(a); cache.present(b)
         cache.retain(listOf(message(a)))
@@ -116,7 +116,7 @@ class ToolPresentationCacheTest {
 
     @Test fun screenshotSizedVisualReceiptIsClassifiedAndProjectedOnlyOnceWhileReceiptsStayLive() {
         var builds = 0
-        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.present(n, a, r) })
+        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.presentForChat(n, a, r) })
         val block = visual()
         repeat(100) { index ->
             val input = message(block, MessageBlock.Text("tail", "stream-$index")).copy(status = RunStatus.RUNNING)
@@ -141,7 +141,7 @@ class ToolPresentationCacheTest {
 
     @Test fun largeIdentityKeysRetainPruneScopeAndEvictWithoutReusingChangedArguments() {
         var builds = 0
-        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.present(n, a, r) })
+        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.presentForChat(n, a, r) })
         val a = visual(262_145); val b = visual(262_146); val c = visual(262_147)
         cache.present(a); cache.present(b); cache.present(a); assertEquals(2, builds)
         cache.present(c); cache.present(a); assertEquals(3, builds)
@@ -157,7 +157,7 @@ class ToolPresentationCacheTest {
 
     @Test fun argumentsNamesAndNullResultsArePartOfTheExactPresentationKey() {
         var builds = 0
-        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.present(n, a, r) })
+        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.presentForChat(n, a, r) })
         val original = tool("a", 1)
         cache.present(original); cache.present(original.copy(result = null))
         cache.present(original.copy(invocation = original.invocation.copy(name = "screen_action")))
@@ -180,7 +180,7 @@ class ToolPresentationCacheTest {
         val buildThreads = mutableListOf<Thread>()
         val cache = ToolPresentationCache({ name, args, result ->
             buildThreads += Thread.currentThread()
-            ToolCardPresentations.present(name, args, result)
+            ToolCardPresentations.presentForChat(name, args, result)
         }, maxEntries = 2, maxSourceChars = 64, maxLargeEntries = 1)
         val blocks = List(12) { tool("duplicate", 30_000 + it) }
         val window = display(*blocks.toTypedArray())

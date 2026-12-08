@@ -89,6 +89,7 @@ import app.daiyu.android.context.ContextService
 import app.daiyu.android.context.ContextManagementOwner
 import app.daiyu.android.context.ContextManagementControllerAdapter
 import app.daiyu.android.ui.screens.chat.context.CompressionDialogSeed
+import app.daiyu.android.context.ManualCompressionSettingsStore
 import app.daiyu.android.ui.screens.chat.context.ContextManagementRoute
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceSettingsStore
@@ -1439,7 +1440,7 @@ class MainActivity : ComponentActivity() {
                 revokeBackupExportPage()
                 if (value == "chat") {
                     refreshConfirmedModelLabel()
-                    if (compressionDialogSeed == null) refreshAutomaticCompression()
+                    refreshAutomaticCompression()
                 }
             }
             if (value != "browser") closeBrowserVisualVisit()
@@ -1468,8 +1469,7 @@ class MainActivity : ComponentActivity() {
                 titleSettingsPageOwner = null
             }
             if (value == "compression-settings" && value != retainedPageState) {
-                compressionDialogSeed = null
-                compressionSeedRevision++
+                automaticCompressionRevision++
             }
             if (value != "compression-settings") {
                 compressionSettingsPageOwner?.revoke()
@@ -2382,8 +2382,10 @@ class MainActivity : ComponentActivity() {
     private var usageVisit by mutableStateOf<UsageVisit?>(null)
     private var automaticCompression by mutableStateOf<Boolean?>(null)
     private var automaticCompressionPending by mutableStateOf(false)
-    private var compressionDialogSeed by mutableStateOf<CompressionDialogSeed?>(null)
-    private var compressionSeedRevision = 0L
+    private var manualCompressionSeed by mutableStateOf<CompressionDialogSeed?>(null)
+    private var manualCompressionLoading by mutableStateOf(false)
+    private var manualCompressionWrite: Job? = null
+    private var automaticCompressionRevision = 0L
     private var confirmedModelLabel by mutableStateOf("模型")
     private var confirmedReasoningModel by mutableStateOf("")
     private var confirmedGptSpeed: ChatGptSpeedSelection? = null
@@ -3235,8 +3237,9 @@ class MainActivity : ComponentActivity() {
                                     contextManagementEntryEpoch == epoch && selected?.id == page.conversation &&
                                     editorGeneration == page.generation && retainedPage == "context-management" &&
                                     !sidebarVisible && voiceForeground && generationResumed()
-                            }, onResume = { resumeContextManagementPage(page, epoch) }, seed = compressionDialogSeed,
-                            seedLoading = automaticCompressionPending)
+                            }, onResume = { resumeContextManagementPage(page, epoch) }, seed = manualCompressionSeed,
+                            seedLoading = manualCompressionLoading, reloadSeed = ::loadManualCompression,
+                            onConfirmed = ::rememberManualCompression)
                     }
                 }
                 if (retainedPage == "browser") {
@@ -3666,6 +3669,7 @@ class MainActivity : ComponentActivity() {
                 val adapter = controller.openContextManagement(owner)
                 if (adapter == null) toast("当前有任务正在准备或运行，请稍后再试")
                 else {
+                    if (manualCompressionSeed == null) loadManualCompression()
                     retainedPage = "context-management"
                     contextManagementPage = ContextManagementPage(conversation.id, renderedEditorGeneration)
                     contextManagementVisit = ContextManagementVisit(owner, adapter)
@@ -3765,7 +3769,10 @@ class MainActivity : ComponentActivity() {
             else HapticTrace.mark(HC.BACKGROUND_HOST_REJECTED)
         },
         onInteractiveModeChange = { enabled -> if (currentChat()) controller.interactiveMode.setEnabled(enabled) },
-        onMore = { if (currentChat()) refreshAutomaticCompression() },
+        onMore = { if (currentChat()) {
+            refreshAutomaticCompression()
+            if (manualCompressionSeed == null) loadManualCompression()
+        } },
         onVoiceLongPress = { admitVoiceModePicker() && currentChat() },
         onVoice = voice@{
             // A retained call picture wins over mode/settings/preflight, even after remote termination.
@@ -8518,25 +8525,43 @@ class MainActivity : ComponentActivity() {
     private fun refreshAutomaticCompression() {
         if (automaticCompressionPending) return
         automaticCompressionPending = true
-        val revision = compressionSeedRevision
+        val revision = automaticCompressionRevision
         lifecycleScope.launch {
             val value = withContext(Dispatchers.IO) {
-                runCatching { app.daiyu.android.context.ProductionCompressionSettingsStore(applicationContext).snapshot() }
-                    .getOrNull()?.let { saved ->
-                        val seed = runCatching {
-                            val source = app.daiyu.android.ui.screens.settings.SettingsModelSource(applicationContext, controller.providers)
-                            CompressionDialogSeed.from(saved.coordinatorSettings(), source)
-                        }.getOrNull()
-                        saved.automatic to seed
-                    }
+                runCatching { app.daiyu.android.context.ProductionCompressionSettingsStore(applicationContext).snapshot().automatic }
+                    .getOrNull()
             }
             automaticCompressionPending = false
-            if (compressionSeedRevision == revision && retainedPage != "compression-settings") {
-                automaticCompression = value?.first
-                compressionDialogSeed = value?.second
+            if (automaticCompressionRevision == revision && retainedPage != "compression-settings") {
+                automaticCompression = value
             } else if (retainedPage == "chat") refreshAutomaticCompression()
         }
     }
+
+    private fun loadManualCompression() {
+        if (manualCompressionLoading) return
+        manualCompressionLoading = true
+        lifecycleScope.launch {
+            manualCompressionWrite?.join()
+            manualCompressionSeed = withContext(Dispatchers.IO) {
+                runCatching { CompressionDialogSeed.from(ManualCompressionSettingsStore(applicationContext).snapshot()) }.getOrNull()
+            }
+            manualCompressionLoading = false
+        }
+    }
+
+    private fun rememberManualCompression(seed: CompressionDialogSeed) {
+        val previous = manualCompressionWrite
+        manualCompressionSeed = seed
+        manualCompressionWrite = lifecycleScope.launch {
+            previous?.join()
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { ManualCompressionSettingsStore(applicationContext).save(seed.settings()) }.isSuccess
+            }
+            if (!saved && activityUsable()) toast("手动压缩偏好未保存；不影响本次压缩")
+        }
+    }
+
     private fun toggleAutomaticCompression() {
         val expected = automaticCompression ?: return toast("自动压缩配置不可用；请先核对摘要配置")
         if (automaticCompressionPending) return

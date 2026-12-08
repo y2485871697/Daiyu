@@ -69,3 +69,11 @@ mutation, adapter preparation, remaining-time scheduling without reset at `next`
 late connections, late successful responses without a timer callback, final acceptance,
 and nanoTime wraparound. Paced Chat Completions and Responses fixtures cover a stream
 that runs past 120 seconds and one that stops progressing despite keepalives.
+
+
+In a multi-shard operation, all shard and merge sessions share one progress deadline.
+Independent admissions can run concurrently, and the merger consumes results in source
+order. An explicit HTTP 429 before streaming can requeue only its rejected attempt,
+with a fresh usage identity, provider cooldown and reduced concurrency. Unknown results
+or stream failures are never replayed. Cancellation drains all workers before publication
+or release of the parent reservation.

@@ -42,6 +42,13 @@ internal object ProviderHttpFailure {
         }
         var detail = ModelRequestDiagnostic(status, if (status == 413)
             RequestRejection.PAYLOAD_TOO_LARGE else RequestRejection.UNSPECIFIED)
+        if (status == 429) detail = detail.copy(retryAfterMillis = runCatching {
+            val value = responseHeader("Retry-After")?.trim()?.takeIf { it.length <= 64 } ?: return@runCatching null
+            value.toLongOrNull()?.coerceIn(0L, 604_800L)?.times(1_000L) ?: run {
+                val at = java.time.ZonedDateTime.parse(value, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                (at.toInstant().toEpochMilli() - System.currentTimeMillis()).coerceIn(0L, 604_800_000L)
+            }
+        }.getOrNull())
         // A failed diagnostic read must not replace a confirmed HTTP rejection with a network error.
         if (status in 400..599) {
             checkCancelled(cancelled)

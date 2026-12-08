@@ -352,7 +352,7 @@ class ProviderSummaryModelTest {
             worker.start()
             try {
                 assertTrue(wire.entered.await(3, TimeUnit.SECONDS))
-                assertEquals(600000, wire.readTimeout) // The independent summary watchdog cancels before the socket read timeout.
+                assertEquals(0, wire.readTimeout) // The independent summary watchdog cancels before the socket read timeout.
                 deadline.expire()
                 worker.join(3000)
                 assertFalse(worker.isAlive)
@@ -410,6 +410,55 @@ class ProviderSummaryModelTest {
         assertTrue(wire.disconnected)
         assertFalse(clock.hasTimer)
         assertArrayEquals(original, ArchiveCodec.encode(source.originals))
+    }
+
+    @Test fun batchUsesAllAvailableLanesSharesProgressAndReturnsSourceOrder() {
+        val clock = java.util.concurrent.atomic.AtomicLong()
+        val deadline = SummaryRequestDeadline(120_000, clock::get)
+        val started = java.util.concurrent.CyclicBarrier(4)
+        val progressed = CountDownLatch(1)
+        SummaryBatch(deadline, ContextPreparationCancellation(), 4).use { batch ->
+            assertEquals(listOf(0, 1, 2, 3), batch.map((0..3).toList()) { index ->
+                batch.request {
+                    started.await(5, TimeUnit.SECONDS)
+                    if (index == 3) {
+                        clock.set(110_000_000_000L)
+                        deadline.recordProgress()
+                        clock.set(200_000_000_000L)
+                        progressed.countDown()
+                    }
+                    check(progressed.await(5, TimeUnit.SECONDS))
+                    deadline.check()
+                    index
+                }
+            })
+            assertEquals(30_000L, deadline.remainingMillis())
+        }
+    }
+
+    @Test fun batchRequeuesHttpThrottleWithFreshAdmissionButDoesNotReplayStreamFailure() {
+        val protocol = ProviderProtocol.CHAT_COMPLETIONS
+        val throttled = Connection("""{"error":{"code":"rate_limit_exceeded"}}""", 429)
+        val healthy = Connection(chatSummary())
+        val streamFailure = Connection(chatChunk(JSONObject().put("content", "partial")) +
+            "data: {\"error\":{\"code\":429,\"type\":\"rate_limit_error\"}}\n\n")
+        fun run(first: Connection, expected: (() -> String) -> Unit): Int {
+            val config = configuration(protocol)
+            val original = resolver(config, first).resolve(binding)!!
+            var replacements = 0
+            val next = { replacements++; resolver(config, healthy).resolve(binding)!! }
+            val cancellation = ContextPreparationCancellation()
+            SummaryBatch(original.startDeadline(), cancellation, 1).use { batch ->
+                val requests = batch.requests(original, next)
+                expected { requests.complete(request(), 200L) }
+            }
+            assertEquals(1, first.posts)
+            return replacements
+        }
+        assertEquals(1, run(throttled) { assertEquals(checkpointText(), it()) })
+        assertEquals(1, healthy.posts)
+        assertEquals(0, run(streamFailure) { assertThrows(ModelRequestException::class.java) { it() } })
+        assertEquals(1, healthy.posts)
     }
 
     @Test fun budgetRejectionHappensBeforeAnyRealSessionIsOpened() {
@@ -959,6 +1008,7 @@ class ProviderSummaryModelTest {
             current = segment.byteInputStream()
             return true
         }
+        override fun available(): Int = current.available()
         override fun read(): Int = if (readyForRead()) current.read() else -1
         override fun read(bytes: ByteArray, offset: Int, length: Int): Int =
             if (length == 0) 0 else if (readyForRead()) current.read(bytes, offset, length) else -1

@@ -16,20 +16,21 @@ internal interface DaiyuSummaryOutputPolicy {
         cancellation: ContextPreparationCancellation, outputLimit: Int, inputTokens: Long): ModelSession
 }
 
-/** Each chunk/merge request has its own idle window; negotiation alone does not renew it.
- * Every transport attempt retains its independent admitted usage identity. */
+/** Every transport attempt has its own admitted usage identity. A multi-shard operation
+ * supplies a shared idle deadline and only requeues confirmed HTTP throttling. */
 internal class DaiyuSummaryRequest(
     private val bound: BoundSummaryModel,
     private val cancellation: ContextPreparationCancellation,
     private val initialDeadline: SummaryRequestDeadline,
     private val nextModel: (() -> BoundSummaryModel)?,
+    private val batch: SummaryBatch? = null,
 ) {
     var attempts = 0
         private set
     private var requests = 0
 
     fun startRequest(): SummaryRequestDeadline =
-        if (requests++ == 0) initialDeadline else bound.startDeadline()
+        if (requests++ == 0 || batch != null) initialDeadline else bound.startDeadline()
 
     fun complete(history: List<Message>, inputTokens: Long, tools: List<ToolDefinition> = emptyList(),
         systemPrompt: String? = null, initialReasoning: Int = 0): String =
@@ -46,33 +47,41 @@ internal class DaiyuSummaryRequest(
         fun checkLive() { cancellation.check(); deadline.check() }
         while (true) {
             checkLive()
-            val model = if (attempts++ == 0) bound else bound.replacement(nextModel)
-            val level = bound.reasoningLevels[reasoning]
-            var session: ModelSession? = null
-            var registration: AutoCloseable? = null
-            try {
-                val opened = RuntimeDiagnostics.measure(Stage.SUMMARY_OPEN, revision = attempts.toLong(), size = reasoning.toLong()) {
-                    model.outputPolicy?.openSummary(history, tools, systemPrompt, deadline, level,
-                        cancellation, outputLimit, inputTokens) ?: if (systemPrompt == null)
-                        model.transport.openWithoutTools(history, deadline, level, cancellation)
-                    else model.transport.openReplay(history, tools, systemPrompt, deadline, level, cancellation)
-                }
-                session = opened
-                registration = cancellation.register { opened.cancel() }
-                val text = linkedMapOf<String, StringBuilder>()
-                RuntimeDiagnostics.measure(Stage.SUMMARY_SESSION, revision = attempts.toLong()) {
-                    opened.next(emptyList()) { event ->
-                        checkLive()
-                        when (event) {
-                            is ModelEvent.TextDelta -> text.getOrPut(event.itemId) { StringBuilder() }.append(event.text)
-                            is ModelEvent.TextFinal -> text[event.itemId] = StringBuilder(event.text)
-                            is ModelEvent.ToolReady -> error("摘要模型请求工具；未执行，原文保留")
-                            else -> Unit
+            fun attempt(): String {
+                val model = if (attempts++ == 0) bound else bound.replacement(nextModel)
+                val level = bound.reasoningLevels[reasoning]
+                var session: ModelSession? = null
+                var registration: AutoCloseable? = null
+                try {
+                    val opened = RuntimeDiagnostics.measure(Stage.SUMMARY_OPEN, revision = attempts.toLong(), size = reasoning.toLong()) {
+                        model.outputPolicy?.openSummary(history, tools, systemPrompt, deadline, level,
+                            cancellation, outputLimit, inputTokens) ?: if (systemPrompt == null)
+                            model.transport.openWithoutTools(history, deadline, level, cancellation)
+                        else model.transport.openReplay(history, tools, systemPrompt, deadline, level, cancellation)
+                    }
+                    session = opened
+                    registration = cancellation.register { opened.cancel() }
+                    val text = linkedMapOf<String, StringBuilder>()
+                    RuntimeDiagnostics.measure(Stage.SUMMARY_SESSION, revision = attempts.toLong()) {
+                        opened.next(emptyList()) { event ->
+                            checkLive()
+                            when (event) {
+                                is ModelEvent.TextDelta -> text.getOrPut(event.itemId) { StringBuilder() }.append(event.text)
+                                is ModelEvent.TextFinal -> text[event.itemId] = StringBuilder(event.text)
+                                is ModelEvent.ToolReady -> error("摘要模型请求工具；未执行，原文保留")
+                                else -> Unit
+                            }
                         }
                     }
+                    checkLive()
+                    return text.values.joinToString("\n").trim().also { require(it.isNotBlank()) { "摘要为空；原文保留" } }
+                } finally {
+                    registration?.close()
+                    session?.let { runCatching { it.cancel() } }
                 }
-                checkLive()
-                return text.values.joinToString("\n").trim().also { require(it.isNotBlank()) { "摘要为空；原文保留" } }
+            }
+            try {
+                return if (batch == null) attempt() else batch.request(::attempt)
             } catch (interrupted: InterruptedException) {
                 Thread.currentThread().interrupt()
                 throw CancellationException("摘要准备已取消").also { it.initCause(interrupted) }
@@ -80,6 +89,7 @@ internal class DaiyuSummaryRequest(
                 checkLive()
                 if (nextModel == null) throw failure
                 when {
+                    batch != null && failure.confirmedSummaryThrottle() -> Unit
                     failure.failure == ModelFailure.INCOMPLETE && failure.diagnostic?.confirmedOutputLimit == true && !increased -> {
                         outputLimit = policy?.retryLimit(outputLimit, inputTokens) ?: throw failure
                         increased = true
@@ -88,9 +98,6 @@ internal class DaiyuSummaryRequest(
                         reasoning < lastReasoning -> reasoning++
                     else -> throw failure
                 }
-            } finally {
-                registration?.close()
-                session?.let { runCatching { it.cancel() } }
             }
         }
     }

@@ -383,7 +383,7 @@ class ResponsesModel internal constructor(
             val eventBuffer = StreamEventBuffer({ event ->
                 checkCancelled()
                 try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
-            })
+            }, immediateReasoning = summaryRequest)
             val deliver: (ModelEvent) -> Unit = { event -> voiceSearch?.received(event); eventBuffer.accept(event) }
             val deliverAcknowledged = acknowledgedSink?.let { target ->
                 { batch: ModelEventBatch ->
@@ -461,7 +461,7 @@ class ResponsesModel internal constructor(
                 }
                 checkCancelled()
                 conn.requestMethod = "POST"; conn.doOutput = true; conn.instanceFollowRedirects = false
-                conn.connectTimeout = 20_000; conn.readTimeout = 600_000
+                conn.connectTimeout = 20_000; conn.readTimeout = if (summaryRequest) 0 else 600_000
                 settings.customHeaders.applyTo(conn)
                 authentication.forEach { (name, value) -> conn.setRequestProperty(name, value) }
                 if (settings.oauth != null) app.daiyu.android.model.oauth.CodexRequestPolicy.routingHint(wireRequest)?.let {

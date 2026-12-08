@@ -1,6 +1,7 @@
 package app.daiyu.android.storage
 
 import android.content.Context
+import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.catalog.*
 import java.io.File
 import java.util.UUID
@@ -143,16 +144,20 @@ internal class ProviderRepository(
             } catch (_: StaleProviderRegistryException) { CatalogCommitResult.STALE }
         }
     /** Persisted summary choices retain model identity, not a one-shot editor revision.
-     * Refresh only the revisions under the existing leases; strict identity checks still run
-     * before the caller captures a request or creates a manual-operation ticket. */
+     * Re-resolve the live directory protocol as well as revisions; the selected slot,
+     * connection and exact record must still match before any request is captured. */
     internal fun <T> withSummaryCatalogTarget(target: ProviderCatalogRunTarget,
         block: (ProviderCatalogRunTarget) -> T,
     ): T = registry.access { state ->
         check(requireProvider(state, target.editor.slotId).enabled) { "提供商未启用" }
         val store = resolveStore(target.editor.slotId)
         store.modelCatalog.readConfiguration { revision ->
+            val protocol = store.localModelCatalogProtocol()
+            check(protocol in setOf(ProviderProtocol.RESPONSES, ProviderProtocol.MESSAGES, ProviderProtocol.CHAT_COMPLETIONS)) {
+                "当前提供商协议不支持摘要，请重新选择压缩模型"
+            }
             val current = target.copy(editor = ProviderEditorSlot(target.editor.slotId, state.revision),
-                catalogRevision = revision)
+                catalogRevision = revision, protocol = protocol)
             withCatalogTarget(current) { _, _, _ -> block(current) }
         }
     }

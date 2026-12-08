@@ -85,7 +85,7 @@ class SummaryCompressionChainContract(unittest.TestCase):
         self.assertNotIn('historySegments', helper)
         summarizer = (APP / "context/ModelContextSummarizer.kt").read_text()
         self.assertIn('SummaryCheckpoint.validate(candidate)', summarizer)
-        self.assertIn('SummaryCheckpoint.validate(request(candidate, repairTask, repairDeadline))', summarizer)
+        self.assertIn('SummaryCheckpoint.validate(request(candidate, repairTask, repairDeadline, worker))', summarizer)
         regressions = (ROOT / 'app/src/test/kotlin/app/daiyu/android/context/SummaryCheckpointTest.kt').read_text()
         self.assertIn('exactWireToolBodiesReferenceCompleteCanonicalEvidenceWithoutLosingMetadata', regressions)
         self.assertIn('wireEvidenceKeepsDifferentUnpairedOrAmbiguousBodiesInFull', regressions)

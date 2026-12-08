@@ -28,10 +28,10 @@ class SummaryProtocolPreferenceContract(unittest.TestCase):
         self.assertIn("provider.resolve(binding, usage, protocol)", prep)
         self.assertIn("settings.summaryModel, settings.summaryProtocol", prep)
 
-    def test_manual_dialog_takes_the_saved_default_but_keeps_its_explicit_selection(self):
+    def test_manual_dialog_takes_only_the_independently_saved_default(self):
         text = (ROOT / "ui/screens/chat/context/ContextManagementPanel.kt").read_text()
-        self.assertIn("val saved = state?.snapshot?.savedConfiguration", text)
-        self.assertIn("val protocol = saved.summaryProtocol", text)
+        self.assertIn("fun from(saved: ManualCompressionSettings)", text)
+        self.assertIn("saved.protocol", text)
         self.assertIn("ContextManagementSelection(if (draft.customModel) binding else null, draft.protocol)", text)
         self.assertNotIn("ProductionCompressionSettingsStore", text)
 

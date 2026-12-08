@@ -74,13 +74,20 @@ class ProductionContextPreparationTest : InstrumentationTestCase() {
         }
     }
 
-    fun testEnabledProfileMissingIsExplicitlyUnavailableAndDoesNotReadMainModel() {
+    fun testUnavailableAutomaticProfileDoesNotBlockOrdinaryPreparationOrFallback() {
         ProductionCompressionSettingsStore(base).save(ProductionCompressionSettings(true, 32000, summaryModel = binding))
         val reads = mutableListOf<String>()
         val coordinator = ProductionContextPreparation.create(guarded { name ->
             check(name != "model-settings") { "forbidden main-model fallback" }; reads += name
         }, service)
-        try { coordinator.freeze(ConversationId("fixture"), emptyList()); fail("missing profile") }
+        val frozen = coordinator.freeze(ConversationId("fixture"), emptyList())
+        assertTrue(frozen.policy.enabled)
+        assertNull(frozen.summarizer)
+        assertNotNull(frozen.runtimeModel)
+        assertEquals(emptyList<Message>(), coordinator.prepare(frozen).messages)
+        assertFalse(reads.contains(SummaryProfileStore.METADATA_NAMESPACE))
+        val unused = BoundSummaryUsagePort("fixture", beforeClaim = { error("must not open") }, record = {})
+        try { checkNotNull(frozen.runtimeModel).invoke(unused); fail("missing profile") }
         catch (failure: SummaryProfileUnavailableException) {
             assertEquals(SummaryProfileUnavailableReason.MISSING, failure.reason)
         }

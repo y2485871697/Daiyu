@@ -34,7 +34,7 @@ class ChildAutoCompressionContractTest(unittest.TestCase):
         self.assertIn('application, childInitial, childProvider, childLabel, systemPrompt = assistantContext.systemPrompt)', source)
         self.assertIn('childUsage = checkNotNull(runtimeStore).childUsage, contextRuntime = childContext', source)
         run = (APP / 'context/ProductionRunContext.kt').read_text()
-        self.assertIn('beforeClaim = { requests.admit(request) }', run)
+        self.assertIn('beforeClaim = { synchronized(requestLock) { requests.admit(request) } }', run)
         self.assertIn('HarnessContextSummarizer(model, cancellation, definitions, systemPrompt,', run)
         self.assertIn('nextModel = model.rebind?.let { rebind -> { rebind(usage()) } }', run)
         self.assertIn('createContext = { childProvider, initial ->', source)

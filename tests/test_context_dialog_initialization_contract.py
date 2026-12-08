@@ -13,8 +13,7 @@ class ContextDialogInitializationContractTest(unittest.TestCase):
     def test_preloaded_draft_can_submit_without_a_current_snapshot(self):
         source = SOURCE.read_text()
         self.assertIn('val configurationReady = state != null && state.operation == null && !state.requiresRefresh', source)
-        self.assertIn('if (configurationReady && saved != null) CompressionDialogSeed.from(saved, source) else null', source)
-        self.assertIn('val startingDraft = initial ?: seed?.takeIf { allowSeed }', source)
+        self.assertIn('val startingDraft = seed?.takeIf { allowSeed && !seedLoading }', source)
         self.assertIn('val draft = presentation.draft ?: startingDraft?.draft', source)
         self.assertIn('presentation.retain(startingDraft.draft, startingDraft.binding)', source)
         self.assertIn('startingDraft?.binding else presentation.binding', source)
@@ -27,14 +26,14 @@ class ContextDialogInitializationContractTest(unittest.TestCase):
 
     def test_prefetch_reuses_existing_local_read_and_never_replaces_visit_snapshot(self):
         activity = (SOURCE.parents[4] / 'MainActivity.kt').read_text()
-        loader = activity.split('private fun refreshAutomaticCompression()', 1)[1].split('private fun toggleAutomaticCompression()', 1)[0]
+        loader = activity.split('private fun loadManualCompression()', 1)[1].split('private fun rememberManualCompression(seed: CompressionDialogSeed)', 1)[0]
         self.assertIn('withContext(Dispatchers.IO)', loader)
-        self.assertIn('CompressionDialogSeed.from(saved.coordinatorSettings(), source)', loader)
-        self.assertIn('compressionSeedRevision == revision', loader)
-        self.assertIn('seed = compressionDialogSeed', activity)
-        self.assertIn('onMore = { if (currentChat()) refreshAutomaticCompression() }', activity)
+        self.assertIn('CompressionDialogSeed.from(ManualCompressionSettingsStore(applicationContext).snapshot())', loader)
+        self.assertNotIn('ProductionCompressionSettingsStore', loader)
+        self.assertIn('seed = manualCompressionSeed', activity)
+        self.assertIn('if (manualCompressionSeed == null) loadManualCompression()', activity)
         self.assertNotIn('LaunchedEffect(adapter) { adapter?.refresh() }', SOURCE.read_text())
-        self.assertIn('else adapter.refresh()', SOURCE.read_text())
+        self.assertIn('reloadSeed?.invoke()', SOURCE.read_text())
 
     def test_pending_cold_path_has_no_sheet_but_failure_can_be_retried(self):
         source = SOURCE.read_text()

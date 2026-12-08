@@ -11,7 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import app.daiyu.android.context.CatalogSummaryBindings
-import app.daiyu.android.context.CompressionSettings
+import app.daiyu.android.context.ManualCompressionSettings
 import app.daiyu.android.context.ContextManagementControllerAdapter
 import app.daiyu.android.context.ContextManagementOperation
 import app.daiyu.android.context.SummaryModelBinding
@@ -40,17 +40,16 @@ internal class ContextManagementPresentation {
     }
 }
 
-/** Saved display values; the confirmed operation reads its own fresh snapshot. */
+/** The sheet remembers only its own confirmed choices. A stored ticket is not execution consent. */
 internal data class CompressionDialogSeed(val draft: CompressionDialogDraft, val binding: SummaryModelBinding?) {
+    fun settings() = ManualCompressionSettings(draft.customModel, binding, draft.modelLabel, draft.protocol)
+
     companion object {
-        fun from(saved: CompressionSettings, source: SettingsModelSource): CompressionDialogSeed {
-            val binding = saved.summaryModel
-            val protocol = saved.summaryProtocol
-                ?: runCatching { binding?.let(CatalogSummaryBindings::decode)?.protocol }.getOrNull()
-                ?: source.protocol("compression") ?: ProviderProtocol.CHAT_COMPLETIONS
-            return CompressionDialogSeed(CompressionDialogDraft(customModel = binding != null,
-                modelLabel = source.label("compression"), modelKey = source.key("compression"),
-                protocol = if (protocol == ProviderProtocol.RESPONSES) protocol else ProviderProtocol.CHAT_COMPLETIONS), binding)
+        fun from(saved: ManualCompressionSettings): CompressionDialogSeed {
+            val binding = saved.binding
+            val target = binding?.let(CatalogSummaryBindings::decode)
+            return CompressionDialogSeed(CompressionDialogDraft(saved.customModel, saved.modelLabel,
+                target?.let { "${it.editor.slotId}/${it.localIdentity}" }, saved.protocol), binding)
         }
     }
 }
@@ -66,6 +65,8 @@ internal fun ContextManagementRoute(
     onResume: () -> Unit = {},
     seed: CompressionDialogSeed? = null,
     seedLoading: Boolean = false,
+    reloadSeed: (() -> Unit)? = null,
+    onConfirmed: (CompressionDialogSeed) -> Unit = {},
 ) {
     val state = adapter?.state?.collectAsState()?.value
     LaunchedEffect(adapter, state?.compressionAccepted) {
@@ -73,14 +74,12 @@ internal fun ContextManagementRoute(
     }
     DisposableEffect(adapter) { onDispose { adapter?.close() } }
     val dismiss = { if (isCurrent()) { adapter?.close(); onClose() } }
-    val saved = state?.snapshot?.savedConfiguration
     val configurationReady = state != null && state.operation == null && !state.requiresRefresh
-    val initial = remember(adapter, saved, configurationReady) {
-        if (configurationReady && saved != null) CompressionDialogSeed.from(saved, source) else null
-    }
     var allowSeed by remember(adapter) { mutableStateOf(true) }
-    val pendingInitialRead = adapter != null && ((allowSeed && seedLoading) || state?.operation == ContextManagementOperation.REFRESH)
-    val startingDraft = initial ?: seed?.takeIf { allowSeed }
+    val pendingInitialRead = adapter != null && (seedLoading || state?.operation == ContextManagementOperation.REFRESH)
+    val startingDraft = seed?.takeIf { allowSeed && !seedLoading }
+        ?: if (reloadSeed == null && configurationReady && state?.snapshot?.savedConfiguration != null)
+            CompressionDialogSeed.from(ManualCompressionSettings()) else null
     val draft = presentation.draft ?: startingDraft?.draft
     val binding = if (presentation.draft == null) startingDraft?.binding else presentation.binding
     SideEffect {
@@ -126,8 +125,8 @@ internal fun ContextManagementRoute(
                 }
                 if (state?.requiresRefresh == true || adapter.state.value.compressionAccepted) return@confirm
                 val selection = ContextManagementSelection(if (draft.customModel) binding else null, draft.protocol)
-                if (!adapter.submitCompression(selection))
-                    presentation.notice = adapter.state.value.notice ?: "当前有任务占用，未开始压缩；请稍后重试"
+                if (adapter.submitCompression(selection)) onConfirmed(CompressionDialogSeed(draft, binding))
+                else presentation.notice = adapter.state.value.notice ?: "当前有任务占用，未开始压缩；请稍后重试"
             }, enabled = canEdit,
             notice = presentation.notice ?: state?.notice ?: when {
                 adapter == null -> "会话已暂停，请重新读取配置"
@@ -137,9 +136,10 @@ internal fun ContextManagementRoute(
                 draft == null,
             onRefresh = {
                 if (isCurrent()) {
-                    allowSeed = false
+                    allowSeed = reloadSeed != null
                     presentation.reset()
-                    if (adapter == null) onResume() else adapter.refresh()
+                    reloadSeed?.invoke()
+                    if (adapter == null) onResume() else if (state?.requiresRefresh == true || reloadSeed == null) adapter.refresh()
                 }
             }, operation = state?.operation)
     }

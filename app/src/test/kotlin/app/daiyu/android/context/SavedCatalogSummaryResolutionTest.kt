@@ -127,11 +127,18 @@ class SavedCatalogSummaryResolutionTest {
         rejects<IllegalStateException> { catalogSummaryConfiguration(context, binding) }
     }
 
-    @Test fun protocolChangeStillRequiresReselection() {
+    @Test fun savedSelectionRefreshesProviderProtocolButNeverRevivesOldExecutionTicket() {
+        val descriptor = catalogSummaryDescriptor(context, binding)
         store.modelCatalog.configurationChange {
-            check(preferences.edit().putString("protocol", "chat_completions").commit())
+            check(preferences.edit().remove("oauth-reference").putString("protocol", "chat_completions").commit())
         }
-        rejects<IllegalStateException> { catalogSummaryConfiguration(context, binding) }
+        val current = repository.withSummaryCatalogTarget(target) { it }
+        assertEquals(ProviderProtocol.CHAT_COMPLETIONS, current.protocol)
+        assertEquals(target.localIdentity, current.localIdentity)
+        assertEquals(target.catalogIdentity, current.catalogIdentity)
+        assertEquals(target.apiModel, current.apiModel)
+        assertEquals(target, CatalogSummaryBindings.decode(binding))
+        rejects<SummaryProfileChangedException> { catalogSummaryConfiguration(context, descriptor) }
     }
 
     @Test fun catalogDescriptorCapturesCurrentRevisionsAndRejectsChangesAfterConsent() {

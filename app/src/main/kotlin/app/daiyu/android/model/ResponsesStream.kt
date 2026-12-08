@@ -27,7 +27,7 @@ internal object ResponsesStream {
         summaryRequest: Boolean = false): List<String> {
         var deliveryFailure: Exception? = null
         try {
-            return State(bufferDeltas = true, summaryRequest = summaryRequest).read(reader, cancelled, { event ->
+            return State(bufferDeltas = !summaryRequest, summaryRequest = summaryRequest).read(reader, cancelled, { event ->
                 try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
             })
         } catch (failure: org.json.JSONException) {

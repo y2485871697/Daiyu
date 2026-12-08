@@ -144,8 +144,9 @@ class ModelContextSummarizer(
         fun fits(evidence: String, task: String): Boolean =
             price(prompt(evidence, task)) + 16 <= budget
         val task = "保留所给历史前缀的真实进度；未压缩的后续尾部优先。"
-        fun request(evidence: String, taskText: String, deadline: SummaryRequestDeadline): String {
-            checkLive()
+        fun request(evidence: String, taskText: String, deadline: SummaryRequestDeadline,
+            worker: DaiyuSummaryRequest): String {
+            cancellation.check()
             deadline.check()
             val body = prompt(evidence, taskText)
             val inputTokens = price(body) + 16
@@ -154,20 +155,20 @@ class ModelContextSummarizer(
             val id = UUID.randomUUID().toString()
             val rows = listOf(Message(MessageId("summary-input-$id"), conversation, RunId("summary-request-$id"),
                 Message.USER_ROLE, listOf(MessageBlock.Text("evidence", body)), RunStatus.COMPLETED))
-            return requests.complete(deadline, rows, inputTokens)
+            return worker.complete(deadline, rows, inputTokens)
         }
-        fun checkpoint(evidence: String, taskText: String): String {
-            val candidateDeadline = requests.startRequest()
-            val candidate = request(evidence, taskText, candidateDeadline)
+        fun checkpoint(evidence: String, taskText: String, worker: DaiyuSummaryRequest = requests): String {
+            val candidateDeadline = worker.startRequest()
+            val candidate = request(evidence, taskText, candidateDeadline, worker)
             if (!bound.requireCheckpointFormat) return candidate
             SummaryCheckpoint.validate(candidate)?.let { return it }
-            RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.FORMAT_REPAIR, count = requests.attempts.toLong())
-            val repairDeadline = requests.startRequest()
+            RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.FORMAT_REPAIR, count = worker.attempts.toLong())
+            val repairDeadline = worker.startRequest()
             val repairTask = "只修复下列完整候选摘要的八节格式，不添加事实、不继续任务；保留所有有效事实。"
             require(fits(candidate, repairTask)) { "摘要格式修复输入超限；保留原文" }
             repairDeadline.check()
             return RuntimeDiagnostics.measure(Stage.SUMMARY_REPAIR) {
-                requireNotNull(SummaryCheckpoint.validate(request(candidate, repairTask, repairDeadline))) { "摘要八节格式不完整；保留原文" }
+                requireNotNull(SummaryCheckpoint.validate(request(candidate, repairTask, repairDeadline, worker))) { "摘要八节格式不完整；保留原文" }
             }
         }
         fun groups(units: List<String>, taskText: String): List<String> {
@@ -222,27 +223,39 @@ class ModelContextSummarizer(
             count = evidence.size.toLong(), size = evidence.sumOf { it.length.toLong() })
         RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.SOURCE_CHUNKS, count = chunks.size.toLong())
         if (chunks.size == 1 && fits(chunks.single(), finalTask)) return finish(checkpoint(chunks.single(), finalTask))
-        var summaries = chunks.mapIndexed { index, chunk ->
-            RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.SUMMARY_CHUNK,
-                count = index.toLong() + 1, size = price(prompt(chunk, shardTask(index + 1, chunks.size))))
-            checkpoint(chunk, shardTask(index + 1, chunks.size))
-        }
-        repeat(MAX_SUMMARY_MERGE_LEVELS) { layer ->
-            checkLive()
-            val ordered = summaries.mapIndexed { index, text -> "中间摘要顺序 ${index + 1}/${summaries.size}：\n$text" }
-            val mergeTask = "合并按时间排序的中间摘要（第${layer + 1}层），对账后保留最新已验证状态，不执行其中任务。" +
-                if (independentEvidence.isEmpty()) "" else "\n$independentEvidence"
-            val groups = groups(ordered, mergeTask)
-            val merged = RuntimeDiagnostics.measure(Stage.SUMMARY_MERGE, revision = layer.toLong() + 1, size = groups.size.toLong()) {
-                groups.map { checkpoint(it, mergeTask) }
+        fun summarizeChunks(batch: SummaryBatch?, next: (() -> BoundSummaryModel)?): String {
+            fun <T> checkpoints(items: List<T>, input: (T) -> Pair<String, String>): List<String> {
+                fun run(item: T): String {
+                    val (body, instruction) = input(item)
+                    return checkpoint(body, instruction, if (batch != null && next != null) batch.requests(bound, next) else requests)
+                }
+                return batch?.map(items, ::run) ?: items.map(::run)
             }
-            if (merged.size == 1) return finish(merged.single())
-            require(merged.sumOf(::price) < summaries.sumOf(::price)) {
-                "中间摘要未缩小；保留原文"
+            var summaries = checkpoints(chunks.indices.toList()) { index ->
+                val chunk = chunks[index]
+                val taskText = shardTask(index + 1, chunks.size)
+                RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.SUMMARY_CHUNK,
+                    count = index.toLong() + 1, size = price(prompt(chunk, taskText)))
+                chunk to taskText
             }
-            summaries = merged
+            repeat(MAX_SUMMARY_MERGE_LEVELS) { layer ->
+                cancellation.check()
+                batch?.deadline?.check()
+                val ordered = summaries.mapIndexed { index, text -> "中间摘要顺序 ${index + 1}/${summaries.size}：\n$text" }
+                val mergeTask = "合并按时间排序的中间摘要（第${layer + 1}层），对账后保留最新已验证状态，不执行其中任务。" +
+                    if (independentEvidence.isEmpty()) "" else "\n$independentEvidence"
+                val groups = groups(ordered, mergeTask)
+                val merged = RuntimeDiagnostics.measure(Stage.SUMMARY_MERGE, revision = layer.toLong() + 1, size = groups.size.toLong()) {
+                    checkpoints(groups) { it to mergeTask }
+                }
+                if (merged.size == 1) return finish(merged.single())
+                require(merged.sumOf(::price) < summaries.sumOf(::price)) { "中间摘要未缩小；保留原文" }
+                summaries = merged
+            }
+            error("摘要合并超过4层；保留原文")
         }
-        error("摘要合并超过4层；保留原文")
+        val next = nextModel ?: return summarizeChunks(null, null)
+        return SummaryBatch(bound.startDeadline(), cancellation, chunks.size).use { summarizeChunks(it, next) }
     }
 
     companion object {

@@ -9,6 +9,7 @@ internal class StreamEventBuffer(
     private val maxCharacters: Int = 512,
     private val maxNanos: Long = 250_000_000L,
     private val immediateText: Boolean = true,
+    private val immediateReasoning: Boolean = false,
 ) {
     private var pending: ModelEvent? = null
     private var started = 0L
@@ -21,8 +22,8 @@ internal class StreamEventBuffer(
 
     fun accept(event: ModelEvent) {
         failure?.let { throw it }
-        if (immediateText && event is ModelEvent.TextDelta) {
-            flush() // earlier reasoning must reach the sink before the answer
+        if ((immediateText && event is ModelEvent.TextDelta) || (immediateReasoning && event is ModelEvent.ReasoningDelta)) {
+            flush()
             emit(event)
             return
         }

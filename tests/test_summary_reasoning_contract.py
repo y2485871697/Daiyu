@@ -16,7 +16,7 @@ class SummaryReasoningContract(unittest.TestCase):
     def test_retry_uses_new_admission_and_same_deadline(self):
         for name in ('ModelContextSummarizer', 'HarnessContextSummarizer'):
             code = (APP / f"context/{name}.kt").read_text()
-            self.assertEqual(1, code.count("bound.startDeadline()"))
+            self.assertEqual(2 if name == "ModelContextSummarizer" else 1, code.count("bound.startDeadline()"))
             self.assertIn("DaiyuSummaryRequest(bound, cancellation, deadline, nextModel)", code)
         code = (APP / "context/DaiyuSummaryRequest.kt").read_text()
         self.assertIn("fun startRequest(): SummaryRequestDeadline", code)

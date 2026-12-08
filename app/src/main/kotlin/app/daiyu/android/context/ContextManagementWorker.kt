@@ -211,7 +211,7 @@ internal class ContextManagementWorker(
             require(bound.binding == target.binding) { "摘要目标不匹配；请刷新后重新确认" }
             fun nextSummaryModel(): BoundSummaryModel {
                 checkLease(lease)
-                val next = service.manualSummaryUsage(lease).also { operations += it }
+                val next = service.manualSummaryUsage(lease).also { synchronized(operations) { operations += it } }
                 return checkNotNull(bound.rebind) { "摘要模型不支持独立请求用量绑定" }.invoke(next.port)
             }
             val summarizer: ContextSummarizer = if (policy.tokenTail)
@@ -276,14 +276,10 @@ internal class ContextManagementWorker(
             val app = context.applicationContext ?: context
             return ContextManagementWorker(service, settings = {
                 requireWorker()
-                ProductionCompressionSettingsStore(app).snapshot().coordinatorSettings().let { saved ->
-                    if (saved.contextWindowTokens != null) saved else {
-                        val repository = ProviderRepository(app)
-                        val binding = conversationModel?.invoke() ?: repository.selectedConversationModel()
-                        val window = binding?.let { repository.conversationContextUsage(it).windowTokens }
-                        saved.copy(contextWindowTokens = window)
-                    }
-                }
+                val repository = ProviderRepository(app)
+                val binding = conversationModel?.invoke() ?: repository.selectedConversationModel()
+                val window = binding?.let { repository.conversationContextUsage(it).windowTokens }
+                CompressionSettings(contextWindowTokens = window, tokenTail = true)
             }, policies = ProductionCompressionPolicyResolver,
                 replayProtocol = {
                     val repository = ProviderRepository(app)

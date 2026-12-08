@@ -38,9 +38,11 @@ internal class SQLitePreparationRuntime(
             }
             return row
         }
-        val port = BoundSummaryUsagePort(parent, beforeClaim = {
-            access {
-                check(!admitted && !revoked && !cancellation.isCancelled) { "summary_preparation_not_fresh" }
+        // Called under access by whichever parallel attempt claims first. The reserved root
+        // request is still owned exclusively by its own port, even if a shard admits earlier.
+        fun ensureAdmitted() {
+            check(!revoked && !cancellation.isCancelled) { "summary_preparation_not_fresh" }
+            if (!admitted) {
                 transactions.run { db ->
                     db.rawQuery("SELECT id FROM conversations WHERE id=?", arrayOf(conversation.value)).use {
                         check(it.moveToFirst()) { "summary_preparation_conversation_missing" }
@@ -62,7 +64,8 @@ internal class SQLitePreparationRuntime(
                 }
                 admitted = true; revision = 1L
             }
-        }) { supplied, usage ->
+        }
+        val port = BoundSummaryUsagePort(parent, beforeClaim = { access { ensureAdmitted() } }) { supplied, usage ->
             access {
                 check(supplied == parent && usage.request == request && usage.source == UsageRequestSource.SUMMARY)
                 val committedRevision = transactions.run { db ->
@@ -88,6 +91,7 @@ internal class SQLitePreparationRuntime(
             val nextParent = ParentSummaryUsage(conversation.value, run.value, message.value, next)
             return BoundSummaryUsagePort(nextParent, beforeClaim = {
                 access {
+                    ensureAdmitted()
                     transactions.run { db ->
                         val row = live(db)
                         check(db.rawQuery("SELECT COUNT(*) FROM $CHUNKS WHERE message_id=?", arrayOf(message.value)).use {

@@ -7,6 +7,21 @@ import java.util.UUID
 
 @Suppress("DEPRECATION")
 class CompressionSettingsStoreTest : InstrumentationTestCase() {
+    fun testManualAndAutomaticCompressionPreferencesStayIndependent() {
+        val context = app.daiyu.android.testContext(instrumentation.targetContext, "compression-separate-${java.util.UUID.randomUUID()}-")
+        val automatic = ProductionCompressionSettingsStore(context)
+        val manual = ManualCompressionSettingsStore(context)
+        val a = ProductionCompressionSettings(automatic = true,
+            summaryProtocol = app.daiyu.android.model.ProviderProtocol.CHAT_COMPLETIONS)
+        automatic.save(a)
+        val protocol = app.daiyu.android.model.ProviderProtocol.RESPONSES
+        val m = ManualCompressionSettings(protocol = protocol)
+        manual.save(m)
+        assertEquals(a, automatic.snapshot())
+        automatic.save(a.copy(automatic = false))
+        assertEquals(m, ManualCompressionSettingsStore(context).snapshot())
+    }
+
     private lateinit var prefs: SharedPreferences
     override fun setUp() {
         super.setUp()

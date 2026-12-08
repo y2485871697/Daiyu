@@ -248,6 +248,7 @@ data class ModelRequestDiagnostic(
     val transport: ModelTransportDiagnostic? = null,
     val providerDetail: ModelProviderDetail? = null,
     val confirmedOutputLimit: Boolean = false,
+    val retryAfterMillis: Long? = null,
 ) {
     init {
         require(httpStatus == null || httpStatus in 300..599)

@@ -37,18 +37,19 @@ class ChatMediaPreviewVideoPrefetchTest {
     }
 
     @Test fun workAlreadyStartedOutsideViewportIsNotCancelledWhenItsRowEnters() = runTest {
-        val starts = mutableListOf<String>()
-        val cancelled = mutableListOf<String>()
-        val prefetch = MessageThumbnailPrefetch<String>(backgroundScope) { item ->
+        val entering = video(); val left = video(); val ahead = video()
+        val starts = mutableListOf<MessageVideoUi>()
+        val cancelled = mutableListOf<MessageVideoUi>()
+        val prefetch = MessageThumbnailPrefetch<MessageVideoUi>(backgroundScope) { item ->
             starts += item
             try { awaitCancellation() } finally { cancelled += item }
         }
-        prefetch.update(listOf("entering", "left")); runCurrent()
-        prefetch.update(listOf("ahead"), visible = setOf("entering")); runCurrent()
-        assertEquals(listOf("entering", "left", "ahead"), starts)
-        assertEquals(listOf("left"), cancelled)
+        prefetch.update(listOf(entering, left)); runCurrent()
+        prefetch.update(listOf(ahead), visible = setOf(entering)); runCurrent()
+        assertEquals(listOf(entering, left, ahead), starts)
+        assertEquals(listOf(left), cancelled)
         prefetch.update(emptyList()); runCurrent()
-        assertEquals(setOf("left", "entering", "ahead"), cancelled.toSet())
+        assertEquals(setOf(left, entering, ahead), cancelled.toSet())
     }
 
     @Test fun exactReferenceWindowIsDeduplicatedAndLimitedToFour() = runTest {

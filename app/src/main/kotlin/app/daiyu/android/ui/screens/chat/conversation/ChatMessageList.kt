@@ -1555,13 +1555,13 @@ internal fun ChatMessageList(
                 null -> emptyList()
             }
             val entering = buildSet<MessageContentUi> {
-                for (index in visible) for (block in mediaAt(index)) if (block is MessageContentUi.Image) add(block)
+                for (index in visible) for (block in mediaAt(index)) if (block.isInlineMedia()) add(block)
             }
             val nearby = buildList<MessageContentUi> {
                 if (!visible.isEmpty()) for (distance in 1..8) {
                     for (index in listOf(visible.first - distance, visible.last + distance)) {
                         for (block in mediaAt(index)) {
-                            if (block is MessageContentUi.Image || (distance <= 4 && block is MessageContentUi.Video)) add(block)
+                            if (block.isInlineMedia()) add(block)
                         }
                     }
                 }

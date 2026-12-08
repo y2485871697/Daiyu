@@ -139,12 +139,31 @@ class MediaSubmissionHandoffContract(unittest.TestCase):
         self.assertIn('loadMessageImage(block.image, loader, CHAT_INLINE_IMAGE_EDGE)', listing)
         content = (conversation / 'MessageContent.kt').read_text()
         self.assertIn('loadMessageImage(image, loader, CHAT_INLINE_IMAGE_EDGE)', content)
+        self.assertIn('loadMessageVideo(video, loader, 1024)', content)
+        self.assertEqual(listing.count('if (block.isInlineMedia()) add(block)'), 2)
+        self.assertIn('this is MessageContentUi.Image || this is MessageContentUi.Video', content)
         self.assertIn('prefetch.update(missing, visible)', listing)
         scheduler = (conversation / 'MessageVideoThumbnailPrefetch.kt').read_text()
         self.assertIn('item in visible && !job.isCompleted', scheduler)
         self.assertIn('distinct().take(MAX_PENDING).toSet()', scheduler)
         self.assertIn('jobs.keys.filter { it !in wanted }', scheduler)
         self.assertIn('jobs.getOrPut(item)', scheduler)
+
+    def test_inline_video_shares_warm_pixels_and_keeps_explicit_cover_failure(self):
+        host = (SRC / 'ImageChatHost.kt').read_text()
+        cache = host.split('private val videoThumbnails =', 1)[1].split('private val videoThumbnailLocks', 1)[0]
+        self.assertIn('VideoThumbnail>(16 * 1024 * 1024)', cache)
+        self.assertIn('value.bitmap.asAndroidBitmap().allocationByteCount', cache)
+        load = host.split('override suspend fun loadVideo(', 1)[1].split('override fun cached(owner:', 1)[0]
+        self.assertLess(load.index('lock.withLock'), load.index('videoThumbnails.get(ref)'))
+        self.assertLess(load.index('controller.validateMessageVideo('), load.index('retained.bitmap'))
+        self.assertIn('videoThumbnails.remove(ref)', load)
+        content = (SRC / 'ui/screens/chat/conversation/MessageContent.kt').read_text()
+        video = content.split('internal fun MessageVideo(', 1)[1].split('internal fun rememberWorkflowItem', 1)[0]
+        self.assertNotIn('视频加载中', video)
+        self.assertIn('result === MessageImageLoadResult.Unavailable', video)
+        self.assertIn('视频封面不可用', video)
+        self.assertIn('openPreview(messageVideoPreviewKey(video))', video)
 
 if __name__ == '__main__':
     unittest.main()

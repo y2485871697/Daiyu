@@ -14,6 +14,8 @@ import androidx.compose.ui.unit.dp
 import app.daiyu.android.WiredActivityTestCase
 import app.daiyu.android.domain.*
 import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.media.video.MessageVideoOwner
+import app.daiyu.android.media.video.MessageVideoReference
 import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.screens.chat.conversation.*
 import java.util.concurrent.CopyOnWriteArrayList
@@ -26,6 +28,10 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
     private val reference = MessageImageReference(owner, "00000000-0000-0000-0000-000000000001",
         "image/png", 10, "b".repeat(64), 2, 2)
     private val image = MessageImageUi(owner, reference)
+    private val videoOwner = MessageVideoOwner(owner.conversationId, owner.messageId)
+    private val videoReference = MessageVideoReference(videoOwner, "00000000-0000-0000-0000-000000000002",
+        "video/mp4", 24, "a".repeat(64), 1_000, 32, 24)
+    private val video = MessageVideoUi(videoOwner, videoReference)
 
     private fun show(content: @Composable () -> Unit) {
         mainThread {
@@ -142,15 +148,65 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
         } finally { ready.cancel() }
     }
 
-    fun testScrollingIntoPrefetchedImageUsesCachedPixelsBeforeRowReadFinishes() {
+    fun testColdHistoryVideoShowsCoverWhenReadyWithoutLoadingText() = checkColdHistoryVideo(available = true)
+
+    fun testColdHistoryVideoStillReportsAnUnavailableCover() = checkColdHistoryVideo(available = false)
+
+    private fun checkColdHistoryVideo(available: Boolean) {
+        val entered = AtomicInteger()
+        val ready = CompletableDeferred<ImageBitmap?>()
+        val loader = object : MessageImageLoader {
+            override suspend fun load(expectedOwner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int): ImageBitmap? =
+                error("Unexpected image request")
+
+            override suspend fun loadVideo(expectedOwner: MessageVideoOwner, reference: MessageVideoReference, maxEdge: Int): ImageBitmap? {
+                entered.incrementAndGet()
+                return ready.await()
+            }
+        }
+        try {
+            show { MessageContent(listOf(MessageContentUi.Video(video)), ChatScreenActions(), loader, markdown = false) }
+            ui.waitUntil(5_000) { entered.get() == 1 }
+            ui.onNodeWithTag("message-video:1", useUnmergedTree = true).assertExists().assertHasClickAction()
+            ui.onNodeWithText("视频加载中", substring = true, useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithText("视频封面不可用", useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithTag("message-video-thumbnail:1", useUnmergedTree = true).assertDoesNotExist()
+            ready.complete(if (available) ImageBitmap(32, 24) else null)
+            val terminal = if (available) ui.onAllNodesWithTag("message-video-play:1", useUnmergedTree = true)
+                else ui.onAllNodesWithText("视频封面不可用", useUnmergedTree = true)
+            ui.waitUntil(5_000) { terminal.fetchSemanticsNodes().size == 1 }
+            val cover = ui.onNodeWithTag("message-video-thumbnail:1", useUnmergedTree = true)
+            if (available) cover.assertIsDisplayed() else cover.assertDoesNotExist()
+        } finally { ready.cancel() }
+    }
+
+    fun testScrollingIntoPrefetchedImageUsesCachedPixelsBeforeRowReadFinishes() = checkScrollingIntoPrefetchedMedia(false)
+
+    fun testScrollingIntoPrefetchedVideoUsesCachedCoverBeforeRowReadFinishes() = checkScrollingIntoPrefetchedMedia(true)
+
+    private fun checkScrollingIntoPrefetchedMedia(isVideo: Boolean) {
         val bitmap = ImageBitmap(2, 2)
         val warmPixels = AtomicReference<ImageBitmap?>()
         val firstEdge = AtomicInteger()
         val rowRead = CompletableDeferred<ImageBitmap>()
         val loader = object : MessageImageLoader {
             override fun cached(expectedOwner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int) =
-                warmPixels.get()
+                warmPixels.get().takeIf { !isVideo && expectedOwner == owner && reference == image.reference }
+
+            override fun cachedVideo(expectedOwner: MessageVideoOwner, reference: MessageVideoReference, maxEdge: Int) =
+                warmPixels.get().takeIf { isVideo && expectedOwner == videoOwner && reference == videoReference }
+
             override suspend fun load(expectedOwner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int): ImageBitmap {
+                check(!isVideo && expectedOwner == owner && reference == image.reference)
+                return read(maxEdge)
+            }
+
+            override suspend fun loadVideo(expectedOwner: MessageVideoOwner, reference: MessageVideoReference, maxEdge: Int): ImageBitmap {
+                check(isVideo && expectedOwner == videoOwner && reference == videoReference)
+                return read(maxEdge)
+            }
+
+            private suspend fun read(maxEdge: Int): ImageBitmap {
                 if (firstEdge.compareAndSet(0, maxEdge)) {
                     warmPixels.set(bitmap)
                     return bitmap
@@ -158,9 +214,10 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
                 return rowRead.await()
             }
         }
-        val imageIndex = 14
+        val mediaIndex = 14
+        val media = if (isVideo) MessageContentUi.Video(video) else MessageContentUi.Image(image)
         val rows = List(32) { index ->
-            if (index == imageIndex) ChatTurnUi.User(owner.messageId, "", content = listOf(MessageContentUi.Image(image)))
+            if (index == mediaIndex) ChatTurnUi.User(owner.messageId, "", content = listOf(media))
             else ChatTurnUi.User("row-$index", "history row $index")
         }
         try {
@@ -177,16 +234,18 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             ui.onNodeWithText("history row 20").assertIsDisplayed()
             ui.waitUntil(5_000) { warmPixels.get() === bitmap }
             assertEquals(1024, firstEdge.get())
-            val imageNode = ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true)
-            imageNode.assertIsNotDisplayed()
+            val mediaNode = if (isVideo) ui.onNodeWithTag("message-video-thumbnail:1", useUnmergedTree = true)
+                else ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true)
+            mediaNode.assertIsNotDisplayed()
             val list = ui.onNodeWithTag("chat-messages", useUnmergedTree = true)
-            list.performScrollToIndex(imageIndex)
-            imageNode.assertIsDisplayed()
+            list.performScrollToIndex(mediaIndex)
+            mediaNode.assertIsDisplayed()
             list.performScrollToIndex(4)
-            imageNode.assertIsNotDisplayed()
-            list.performScrollToIndex(imageIndex)
-            imageNode.assertIsDisplayed()
-            ui.onNodeWithText("图片加载中", substring = true, useUnmergedTree = true).assertDoesNotExist()
+            mediaNode.assertIsNotDisplayed()
+            list.performScrollToIndex(mediaIndex)
+            mediaNode.assertIsDisplayed()
+            val label = if (isVideo) "视频加载中" else "图片加载中"
+            ui.onNodeWithText(label, substring = true, useUnmergedTree = true).assertDoesNotExist()
         } finally { rowRead.complete(bitmap) }
     }
 }

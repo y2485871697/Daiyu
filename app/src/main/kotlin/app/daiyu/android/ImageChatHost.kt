@@ -529,10 +529,11 @@ internal class PreviewLease(private val controller: ChatController, val conversa
 
     private data class VideoThumbnail(val bitmap: androidx.compose.ui.graphics.ImageBitmap, val requestedEdge: Int)
     private val videoThumbnails = object : android.util.LruCache<app.daiyu.android.media.video.MessageVideoReference,
-        VideoThumbnail>(8 * 1024 * 1024) {
+        VideoThumbnail>(16 * 1024 * 1024) {
         override fun sizeOf(key: app.daiyu.android.media.video.MessageVideoReference,
-            value: VideoThumbnail) = value.bitmap.width * value.bitmap.height * 4
+            value: VideoThumbnail) = value.bitmap.asAndroidBitmap().allocationByteCount
     }
+    private val videoThumbnailLocks = Array(16) { Mutex() }
 
     @Synchronized fun acceptedThumbnails(receipt: ImageSendResult.Accepted):
         Map<app.daiyu.android.domain.MessageImageReference, androidx.compose.ui.graphics.ImageBitmap> {
@@ -656,30 +657,35 @@ internal class PreviewLease(private val controller: ChatController, val conversa
         override suspend fun loadVideo(owner: app.daiyu.android.media.video.MessageVideoOwner,
             ref: app.daiyu.android.media.video.MessageVideoReference, maxEdge: Int): androidx.compose.ui.graphics.ImageBitmap? {
             if (conversation == null || owner.conversationId != conversation || owner != ref.owner) return null
-            val context = currentCoroutineContext()
-            return try {
-                val retained = synchronized(this@PreviewLease) {
-                    videoThumbnails.get(ref)?.takeIf { it.requestedEdge >= maxEdge }
-                }
-                if (retained != null) {
-                    controller.validateMessageVideo(ConversationId(conversation),
-                        app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi(owner, ref)) {
-                        !open.get() || !context.isActive
+            val lock = videoThumbnailLocks[ref.hashCode() and (videoThumbnailLocks.size - 1)]
+            return lock.withLock {
+                val context = currentCoroutineContext()
+                context.ensureActive()
+                if (!open.get()) throw CancellationException("Media page left")
+                try {
+                    val retained = synchronized(this@PreviewLease) {
+                        videoThumbnails.get(ref)?.takeIf { it.requestedEdge >= maxEdge }
                     }
-                    context.ensureActive()
-                    if (!open.get()) throw CancellationException("Media page left")
-                    retained.bitmap
-                } else decode { controller.messageVideoThumbnail(ConversationId(conversation),
-                    app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi(owner, ref), maxEdge) {
-                    !open.get() || !context.isActive
-                } }.also { bitmap -> synchronized(this@PreviewLease) {
-                    if (open.get() && (videoThumbnails.get(ref)?.requestedEdge ?: 0) <= maxEdge)
-                        videoThumbnails.put(ref, VideoThumbnail(bitmap, maxEdge))
-                } }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) {
-                synchronized(this@PreviewLease) { videoThumbnails.remove(ref) }
-                throw failure
+                    if (retained != null) {
+                        controller.validateMessageVideo(ConversationId(conversation),
+                            app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi(owner, ref)) {
+                            !open.get() || !context.isActive
+                        }
+                        context.ensureActive()
+                        if (!open.get()) throw CancellationException("Media page left")
+                        retained.bitmap
+                    } else decode { controller.messageVideoThumbnail(ConversationId(conversation),
+                        app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi(owner, ref), maxEdge) {
+                        !open.get() || !context.isActive
+                    } }.also { bitmap -> synchronized(this@PreviewLease) {
+                        if (open.get() && (videoThumbnails.get(ref)?.requestedEdge ?: 0) <= maxEdge)
+                            videoThumbnails.put(ref, VideoThumbnail(bitmap, maxEdge))
+                    } }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) {
+                    synchronized(this@PreviewLease) { videoThumbnails.remove(ref) }
+                    throw failure
+                }
             }
         }
 

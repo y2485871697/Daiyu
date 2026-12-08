@@ -117,7 +117,7 @@ internal fun MessageContent(
     }
 }
 
-private fun MessageContentUi.isInlineMedia() = this is MessageContentUi.Image || this is MessageContentUi.Video
+internal fun MessageContentUi.isInlineMedia() = this is MessageContentUi.Image || this is MessageContentUi.Video
 
 @Composable
 private fun SpacedMessageEntry(
@@ -278,8 +278,9 @@ internal fun MessageVideo(video: MessageVideoUi, number: Int, modifier: Modifier
         if (ready) Icon(Icons.Filled.PlayArrow, contentDescription = "消息视频 $number，播放视频",
             modifier = Modifier.size(44.dp).background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
                 .padding(7.dp).testTag("message-video-play:$number"), tint = Color.White)
-        else MessageImageStatus(if (ownerMatches && result is MessageImageLoadResult.Loading) "视频加载中…" else "视频封面不可用",
-            if (ownerMatches && result is MessageImageLoadResult.Loading) "视频加载中" else "视频封面不可用", false)
+        else if (!ownerMatches || result === MessageImageLoadResult.Unavailable) {
+            MessageImageStatus("视频封面不可用", "视频封面不可用", false)
+        }
     }
 }
 

@@ -67,6 +67,7 @@ class ToolDispatcher(
             val arguments = try { definition.schema.parse(invocation.arguments) }
                 catch (_: RuntimeException) { return rejected("invalid_arguments") }
             val plan = try { tool.prepare(arguments) }
+                catch (rejectedInput: ToolInputRejected) { return rejected(rejectedInput.reason.code) }
                 catch (_: Exception) { return rejected("preparation_failed") }
             if (plan.requiresContext && owner == null) return rejected("tool_execution_context_required")
             if ((definition.effect == ToolEffect.USER_BARRIER) != plan.isUserBarrier)

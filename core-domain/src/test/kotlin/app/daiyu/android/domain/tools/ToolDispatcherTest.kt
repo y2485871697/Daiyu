@@ -216,6 +216,22 @@ class ToolDispatcherTest {
         assertEquals(1, executions)
     }
 
+    @Test fun typedInputRejectionStopsWholeBatchBeforeLedgerWithoutExposingInput() {
+        val ledger = object : ToolLedgerStore {
+            override fun <T> transaction(block: (MutableList<LedgerEntry>) -> T): T = error("ledger must not be used")
+        }
+        var executions = 0
+        val reject = object : RegisteredTool {
+            override val definition = ToolDefinition("reject_input", 1, "test", "notes.read", ToolEffect.READ_ONLY, ToolSchema())
+            override fun prepare(arguments: ToolArguments): PreparedTool = throw ToolInputRejected(ToolInputRejection.CONTENT_POLICY)
+        }
+        val result = dispatcher(ledger, write { executions++; ExecutionReceipt.Confirmed("test") }, reject)
+            .dispatch(task(), listOf(call(), call("rejected", "reject_input", "{}")))
+        assertEquals(listOf(DispatchOutcome.NotExecuted("content_policy_rejected"),
+            DispatchOutcome.NotExecuted("content_policy_rejected")), result.map { it.outcome })
+        assertEquals(0, executions)
+    }
+
     @Test fun wholeBatchPrevalidationHasNoPartialExecution() {
         var executions = 0
         val store = InMemoryToolLedgerStore()

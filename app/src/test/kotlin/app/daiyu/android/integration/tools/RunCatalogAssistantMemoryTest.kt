@@ -114,12 +114,28 @@ class RunCatalogAssistantMemoryTest {
         assertEquals("saved text", assets.memory("a").content)
     }
 
+    @Test fun recurringPreferenceWithLocalTaskReferenceAppendsAsAuthored() = withWriter { tools, _, assets ->
+        val text = "代鱼项目维护：每次完成本次任务的源码修改并做可用的验证后，自动提交相关改动并推送到仓库 origin/main，无需用户另行提醒；不夹带无关改动，不强推。"
+        val outcome = tools.execute(message, listOf(memoryWrite("recurring", text))) { false }.single().outcome
+        assertFalse((outcome as DispatchOutcome.Confirmed).isError)
+        assertEquals("saved text\n\n- $text\n", assets.memory("a").content)
+    }
+
     @Test fun invalidMemoryProposalMakesNoAssetChanges() = withWriter { tools, _, assets ->
+        for ((index, text) in listOf("my password: example", "本次任务完成后提交",
+            "每次完成本次任务后保存验证码", "每次完成本次任务后自动提交；今晚提醒我", "今天临时打开调试开关").withIndex()) {
+            val reads = assets.reads.size
+            assertEquals(DispatchOutcome.NotExecuted("content_policy_rejected"), tools.execute(message,
+                listOf(memoryWrite("blocked-$index", text))) { false }.single().outcome)
+            assertEquals(reads, assets.reads.size)
+        }
         val reads = assets.reads.size
-        assertEquals(DispatchOutcome.NotExecuted("preparation_failed"), tools.execute(message,
-            listOf(memoryWrite("blocked", "my password: example"))) { false }.single().outcome)
+        assertEquals(DispatchOutcome.NotExecuted("invalid_content"), tools.execute(message,
+            listOf(memoryWrite("multiline", "two\nlines"))) { false }.single().outcome)
         assertEquals(reads, assets.reads.size)
         assertEquals("saved text", assets.memory("a").content)
+        assertTrue(tools.execute(message, listOf(memoryWrite("accepted", "Prefers metric units"))) { false }
+            .single().outcome is DispatchOutcome.Confirmed)
     }
 
     @Test fun exceptionAfterCommitIsUnknownAndCannotAppendAgain() = withWriter { tools, _, assets ->

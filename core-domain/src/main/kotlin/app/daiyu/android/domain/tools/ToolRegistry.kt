@@ -49,6 +49,13 @@ sealed interface ExecutionReceipt {
     data class Unknown(val code: String = "execution_unconfirmed") : ExecutionReceipt
 }
 
+/** Fixed, content-free reasons for invalid input detected during pure tool preparation. */
+enum class ToolInputRejection(val code: String) {
+    INVALID_CONTENT("invalid_content"), CONTENT_POLICY("content_policy_rejected")
+}
+
+class ToolInputRejected(val reason: ToolInputRejection) : IllegalArgumentException(reason.code)
+
 /** prepare is validation only: no I/O, prompting, permission requests or side effects. */
 interface RegisteredTool {
     val definition: ToolDefinition

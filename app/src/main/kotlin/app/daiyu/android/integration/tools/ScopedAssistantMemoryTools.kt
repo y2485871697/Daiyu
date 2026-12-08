@@ -91,6 +91,8 @@ internal object ScopedAssistantMemoryTools {
                 try {
                     val saved = port.append(text, kind) { isActive() && !execution.cancelled() }
                     ExecutionReceipt.Confirmed(JSONObject().put("ok", true).put("revision", saved.revision).toString())
+                } catch (input: ToolInputRejected) {
+                    ExecutionReceipt.NotExecuted(input.reason.code)
                 } catch (rejected: AssistantMemoryWriteRejected) {
                     ExecutionReceipt.NotExecuted(rejected.code)
                 } catch (_: AssistantMemoryRevisionConflict) {

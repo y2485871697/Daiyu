@@ -672,7 +672,7 @@ case "$*" in *reconnect) exit 17 ;; *) exit 124 ;; esac
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
         self.executable('sleep', '#!/bin/sh\nexit 0\n')
-        self.executable('timeout', '#!/bin/sh\nshift 2\nexec "$@"\n')
+        self.executable('timeout', '#!/bin/sh\nif [ "$1" = --foreground ]; then shift; fi\nshift 2\nexec "$@"\n')
         # Build UI bytes once; fake adb must not launch Python at every readiness/retry step.
         ui = ET.Element('hierarchy')
         package = 'other.app' if case == 'foreign-ui' else 'app.daiyu.android'

@@ -76,6 +76,22 @@ class TerminalRegistryTest:InstrumentationTestCase() {
         } finally { registry.close(); root.deleteRecursively() }
     }
 
+    fun testRealBackendStopsAsyncShellThroughItsReportedPid() {
+        val root=File(instrumentation.targetContext.cacheDir,UUID.randomUUID().toString()).apply { mkdirs() }
+        val registry=TerminalRegistry(isolatedContext(root))
+        registry.configure(UUID.randomUUID().toString(),TerminalConfiguration(workingDirectory=root))
+        try {
+            val session=open(registry)
+            val started=registry.execute("terminal_exec",command(session,"sleep","async").put("command","sleep 30"))
+            assertTrue(started.toString(),started.getBoolean("ok"))
+            val id=started.getString("job_id")
+            val stopped=registry.execute("terminal_stop",JSONObject().put("request_id","stop").put("job_id",id))
+            assertFalse(stopped.toString(),stopped.has("error"))
+            assertTrue(stopped.toString(),stopped.getBoolean("stopped"))
+            assertTrue(stopped.toString(),stopped.isNull("process_identity_failure"))
+            assertFalse(File(root,"terminal-jobs/$id.pid").exists())
+        } finally { registry.close(); root.deleteRecursively() }
+    }
     fun testRealBackendRejectsReplacedWorkingDirectoryBeforeDispatch() {
         val root=File(instrumentation.targetContext.cacheDir,UUID.randomUUID().toString()).apply { mkdirs() }
         val workspace=File(root,"workspace").apply { mkdirs() }
@@ -506,10 +522,11 @@ class TerminalRegistryTest:InstrumentationTestCase() {
             val id=registry.execute("terminal_exec",command(open(registry))).getString("job_id")
             val result=registry.execute("terminal_stop",JSONObject().put("request_id","stop").put("job_id",id))
             assertEquals("process_owner_unverified_not_stopped",result.getString("error"))
-            assertEquals("pid_api_missing", result.getString("process_identity_failure"))
+            // The fake never runs the script, so the shell PID fallback has no report either.
+            assertEquals("shell_pid_unreported", result.getString("process_identity_failure"))
             assertEquals("unknown",result.getString("execution")); assertTrue(process.isAlive)
             val retained = registry.execute("terminal_poll", JSONObject().put("job_id", id))
-            assertEquals("pid_api_missing", retained.getString("process_identity_failure"))
+            assertEquals("shell_pid_unreported", retained.getString("process_identity_failure"))
             registry.close(); assertTrue(process.isAlive)
         } finally { process.destroy(); registry.close(); root.deleteRecursively() }
     }

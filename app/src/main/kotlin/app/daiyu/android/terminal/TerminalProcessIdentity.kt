@@ -8,6 +8,37 @@ import java.lang.reflect.InvocationTargetException
 /** Fixed, non-sensitive diagnostics for process-identity reads. This never authorizes a signal. */
 internal object TerminalProcessIdentity {
     internal data class StartRead(val value: String?, val failure: String?)
+    internal data class PidRead(val pid: Long, val failure: String?)
+
+    /**
+     * Android's java.lang.Process has no public pid() on the API levels this app supports, so the
+     * launched shell writes its own `$$` before the command runs. The value is trusted only when
+     * that process is still a direct child of this app, which is exactly the Process we launched.
+     */
+    fun readShellReport(report: File, parentPid: Long, stat: (Long) -> String = { File("/proc/$it/stat").readText() }): PidRead {
+        val text = try {
+            if (!report.exists() || report.length() == 0L) return PidRead(-1L, "shell_pid_unreported")
+            if (report.length() > 32L) return PidRead(-1L, "shell_pid_malformed")
+            report.readText()
+        } catch (failure: Exception) {
+            return PidRead(-1L, "shell_pid_report_unreadable")
+        }
+        // printf writes the line at once; an unterminated value is still being written.
+        if (!text.endsWith("\n")) return PidRead(-1L, "shell_pid_unreported")
+        val pid = text.trim().toLongOrNull()?.takeIf { it > 0L } ?: return PidRead(-1L, "shell_pid_malformed")
+        val parent = try { parentPidFromStat(stat(pid)) }
+        catch (failure: FileNotFoundException) { return PidRead(-1L, "shell_pid_exited") }
+        catch (failure: Exception) { return PidRead(-1L, startFailureCode(failure)) }
+        catch (failure: LinkageError) { return PidRead(-1L, startFailureCode(failure)) }
+            ?: return PidRead(-1L, "process_start_stat_malformed")
+        return if (parent == parentPid) PidRead(pid, null) else PidRead(-1L, "shell_pid_not_direct_child")
+    }
+
+    internal fun parentPidFromStat(stat: String): Long? {
+        val commandEnd = stat.lastIndexOf(')')
+        if (commandEnd < 0 || commandEnd + 1 >= stat.length) return null
+        return stat.substring(commandEnd + 1).trim().split(Regex("\\s+")).getOrNull(1)?.toLongOrNull()
+    }
 
     fun pidFailure(process: Process): String = try {
         val value = Process::class.java.getMethod("pid").invoke(process) as? Long

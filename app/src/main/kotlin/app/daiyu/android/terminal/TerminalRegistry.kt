@@ -39,6 +39,9 @@ class TerminalRegistry(context: Context) : AutoCloseable {
     internal var processPidReader: (Process) -> Long = { processPid(it) }
     internal var processPidFailureReader: (Process) -> String = { TerminalProcessIdentity.pidFailure(it) }
     internal var processStartFailureReader: (Long) -> String = { TerminalProcessIdentity.startFailure(it) }
+    internal var shellPidReader: (File) -> TerminalProcessIdentity.PidRead = {
+        TerminalProcessIdentity.readShellReport(it, android.os.Process.myPid().toLong())
+    }
     internal var daemonExecutable: () -> String? = {
         listOf("/system/bin/setsid", "/system/xbin/setsid").firstOrNull { File(it).canExecute() }
     }
@@ -309,7 +312,15 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             }
             if (closed || !synchronized(sessions) { session in sessions }) job.cancelRequested=true
             val prefix=b.guestCwd?.let { "cd -- '"+it.replace("'","'\\''")+"' || exit 125\n" }.orEmpty()
-            val bytes=(prefix+COMMAND_PAGER_SETUP+command+"\n").toByteArray(Charsets.UTF_8)
+            // Host shells report their own PID through a private, pre-created file; guest paths and
+            // owned root scopes never use it.
+            val pidReport=if (b.rootScope == null && b.guestCwd == null) File(directory,"$id.pid") else null
+            val pidReportLine=pidReport?.let {
+                it.createNewFile(); android.system.Os.chmod(it.path,384)
+                job.pidReport=it
+                "{ printf '%s\\n' \"\$\$\" > '"+it.path.replace("'","'\\''")+"'; } 2>/dev/null\n"
+            }.orEmpty()
+            val bytes=(pidReportLine+prefix+COMMAND_PAGER_SETUP+command+"\n").toByteArray(Charsets.UTF_8)
             require(bytes.size<=MAX_SCRIPT_BYTES)
             java.io.FileOutputStream(job.script).use { it.write(bytes); it.fd.sync() }
             android.system.Os.chmod(job.script.path,384) // 0600, private bounded stdin, no blocking pipe write.
@@ -339,7 +350,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                 return dispatchedError(job, "pty_startup_unknown_not_replayed")
             }
             catch(_:Exception) { job.state="start_failed"; saveJob(job); return error("process_start_failed").put("job_id",id) }
-            val handle = captureOwnedProcess(process)
+            val handle = captureOwnedProcess(process, job.pidReport)
             synchronized(job) {
                 job.handle = handle
                 job.processIdentityFailure = handle.identityFailure
@@ -369,7 +380,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             return error("job_preparation_failed_not_dispatched").put("job_id",id)
         } finally {
             applyCancellation(job)
-            if (job.handle == null) job.script.delete()
+            if (job.handle == null) { job.script.delete(); job.pidReport?.delete() }
             synchronized(jobs) {
                 job.dispatchFinished = true
                 releaseFinishedResources(job)
@@ -395,7 +406,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             } catch(_:Exception) { job.unknown=true }
             finally {
                 if (process is RootScopeCommandProcess && process.outputTruncated) job.truncated = true
-                job.script.delete(); job.outputComplete=true
+                job.script.delete(); job.pidReport?.delete(); job.outputComplete=true
             }
             try {
                 // Drain ownership without demanding an exit code: a root scope may close without X.
@@ -456,11 +467,11 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                 .put("offset",offset).put("next_offset",offset+bytes.size).put("has_more",offset+bytes.size<size).put("total_bytes",size)
         }
     }
-    private fun captureOwnedProcess(process: Process): OwnedProcess {
+    private fun captureOwnedProcess(process: Process, pidReport: File? = null): OwnedProcess {
         // This transport owns a native cgroup. The launcher PID is not the guest's identity.
         if (process is RootScopeCommandProcess) return OwnedProcess(process, -1L, null, null)
         var pidFailure: String? = null
-        val pid = try { processPidReader(process) }
+        var pid = try { processPidReader(process) }
         catch (failure: Exception) {
             pidFailure = TerminalProcessIdentity.pidFailureCode(failure)
             -1L
@@ -472,6 +483,12 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             pidFailure = try { processPidFailureReader(process) }
             catch (failure: Exception) { TerminalProcessIdentity.pidFailureCode(failure) }
             catch (failure: LinkageError) { TerminalProcessIdentity.pidFailureCode(failure) }
+        }
+        if (pid <= 0L && pidReport != null) {
+            val reported = awaitShellPid(process, pidReport)
+            pid = reported.pid
+            pidFailure = reported.failure
+            if (pid > 0L) pidReport.delete()
         }
         var startFailure: String? = null
         val start = if (pid > 0L) {
@@ -519,9 +536,39 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         val exited=handle.process.waitFor(1500,TimeUnit.MILLISECONDS)
         return page(job,0,16384).put("stopped",exited).put("stop_scope", if(handle.process is RootScopeCommandProcess) "owned_root_scope" else "owned_shell_only; descendants not claimed stopped")
     }
-    private fun signalOwned(job: Job, handle: OwnedProcess): Boolean {
-        if (!handle.process.isAlive) return true
-        if (handle.process is RootScopeCommandProcess) { handle.process.destroy(); return true }
+    /** Bounded wait for the shell's first line; the command itself runs only after it. */
+    private fun awaitShellPid(process: Process, report: File): TerminalProcessIdentity.PidRead {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SHELL_PID_REPORT_WAIT_MS)
+        while (true) {
+            val read = try { shellPidReader(report) }
+            catch (failure: Exception) { TerminalProcessIdentity.PidRead(-1L, "shell_pid_report_unreadable") }
+            if (read.pid > 0L || read.failure != "shell_pid_unreported" || !process.isAlive ||
+                System.nanoTime() >= deadline) return read
+            try { Thread.sleep(5) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); return read }
+        }
+    }
+    /** A shell slower than the capture window can still be identified once, before any signal. */
+    private fun lateShellIdentity(job: Job, handle: OwnedProcess): OwnedProcess {
+        if (handle.pid > 0L) return handle
+        val report = job.pidReport ?: return handle
+        val read = try { shellPidReader(report) }
+        catch (failure: Exception) { TerminalProcessIdentity.PidRead(-1L, "shell_pid_report_unreadable") }
+        if (read.pid <= 0L) {
+            job.processIdentityFailure = read.failure ?: handle.identityFailure
+            return handle
+        }
+        val start = try { processStartReader(read.pid)?.takeIf(String::isNotBlank) }
+        catch (_: Exception) { null } catch (_: LinkageError) { null }
+        val resolved = OwnedProcess(handle.process, read.pid, start, if (start == null) "process_start_missing" else null)
+        synchronized(job) { if (job.handle === handle) job.handle = resolved }
+        job.processIdentityFailure = resolved.identityFailure
+        report.delete()
+        return resolved
+    }
+    private fun signalOwned(job: Job, original: OwnedProcess): Boolean {
+        if (!original.process.isAlive) return true
+        if (original.process is RootScopeCommandProcess) { original.process.destroy(); return true }
+        val handle = lateShellIdentity(job, original)
         if (handle.pid <= 0L) {
             job.processIdentityFailure = handle.identityFailure ?: "pid_invalid"
             job.unknown = true
@@ -739,6 +786,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
     companion object {
         val names=setOf("terminal_open","terminal_exec","terminal_poll","terminal_stop","terminal_close","terminal_list")
         private const val MAX_SCRIPT_BYTES=131072
+        private const val SHELL_PID_REPORT_WAIT_MS=500L
         private const val MAX_LOG_BYTES=262144
         private const val MAX_TMP_PNG_BYTES = 128 * 1024
         private const val MAX_TMP_PNG_WIRE_BYTES = 4 * ((MAX_TMP_PNG_BYTES + 2) / 3) + 6
@@ -810,6 +858,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         @Volatile var cancelRequested=false
         @Volatile var handle:OwnedProcess?=null
         @Volatile var processIdentityFailure: String? = null
+        @Volatile var pidReport: File? = null
         @Volatile var startupCleanup:PtyStartupCleanup?=null
         @Volatile var state="pending"
         @Volatile var unknown=false

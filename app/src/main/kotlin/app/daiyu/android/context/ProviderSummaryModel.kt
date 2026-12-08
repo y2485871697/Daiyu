@@ -86,7 +86,7 @@ class ProviderSummaryModelResolver internal constructor(
     }
 }
 
-/** Required total request deadline, not a socket read timeout. The clock is monotonic; expiry
+/** Summary output inactivity watchdog, independent of the socket timeout. The clock is monotonic; expiry
  * aborts the actual provider session. Disconnect is best effort, not a hard thread-kill guarantee.
  * Even if the abort cannot unblock platform I/O immediately, late success is never accepted. */
 internal fun interface SummaryDeadlineScheduler {
@@ -272,24 +272,55 @@ private class TerminalSession(
         var timer: AutoCloseable? = null
         val trace = RuntimeDiagnostics.begin(Stage.SUMMARY_REQUEST)
         var failure: Throwable? = null
-        try {
-            checkLive()
-            timer = deadlines.schedule(deadline.remainingMillis()) {
+        // Only one timer is queued. Its callback rechecks the window under the same lock as progress.
+        fun armWatchdog(delayMillis: Long) {
+            timer = deadlines.schedule(delayMillis) {
                 val abort = synchronized(lock) {
-                    if (active) { expired.set(true); true } else false
+                    if (!active || cancelled.get()) false
+                    else {
+                        val remaining = deadline.remainingMillisOrZero()
+                        if (remaining > 0) {
+                            armWatchdog(remaining)
+                            false
+                        } else {
+                            expired.set(true)
+                            true
+                        }
+                    }
                 }
                 if (abort) {
                     trace.mark(Code.DEADLINE_EXPIRED)
                     runCatching { delegate.cancel() }
                 }
             }
+        }
+        try {
+            synchronized(lock) { checkLive(); armWatchdog(deadline.remainingMillis()) }
             checkLive()
             var terminal: List<String>? = null
             var firstEvent = true
             var firstText = true
             var firstReasoning = true
+            val textLengths = mutableMapOf<String, Int>()
+            val reasoningLengths = mutableMapOf<String, Int>()
+            fun advances(lengths: MutableMap<String, Int>, id: String, count: Int, cumulative: Boolean): Boolean {
+                val previous = lengths[id] ?: 0
+                val length = if (cumulative) count else previous + count
+                if (length <= previous) return false
+                lengths[id] = length
+                return true
+            }
             delegate.next(emptyList()) { event ->
                 checkLive()
+                // Responses may emit growing snapshots as TextFinal, not just deltas.
+                val madeProgress = when (event) {
+                    is ModelEvent.TextDelta -> advances(textLengths, event.itemId, event.text.length, cumulative = false)
+                    is ModelEvent.TextFinal -> advances(textLengths, event.itemId, event.text.length, cumulative = true)
+                    is ModelEvent.ReasoningDelta -> advances(reasoningLengths, event.itemId, event.text.length, event.cumulative)
+                    is ModelEvent.ReasoningFinal -> advances(reasoningLengths, event.itemId, event.text.length, cumulative = true)
+                    else -> false
+                }
+                if (madeProgress) synchronized(lock) { checkLive(); deadline.recordProgress() }
                 if (firstEvent) { firstEvent = false; trace.mark(Code.FIRST_EVENT) }
                 if (firstText && (event is ModelEvent.TextDelta || event is ModelEvent.TextFinal)) {
                     firstText = false; trace.mark(Code.FIRST_TEXT)

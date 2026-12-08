@@ -8,19 +8,30 @@ import app.daiyu.android.domain.*
 import app.daiyu.android.domain.context.estimateTokens
 import java.util.UUID
 
-/** One monotonic absolute deadline shared by preparation, transport and result acceptance.
- * Signed subtraction also handles nanoTime wraparound; the duration must fit in a Long. */
+/** Monotonic idle window shared by preparation, streaming and result acceptance. */
 class SummaryRequestDeadline(timeoutMillis: Long, private val nanoTime: () -> Long = System::nanoTime) {
-    private val expiresAtNanos: Long
+    private val timeoutNanos: Long
+    private var expiresAtNanos: Long
     init {
         require(timeoutMillis in 1..Long.MAX_VALUE / 1_000_000)
-        expiresAtNanos = nanoTime() + timeoutMillis * 1_000_000
+        timeoutNanos = timeoutMillis * 1_000_000
+        expiresAtNanos = nanoTime() + timeoutNanos
     }
 
-    fun check() { remainingNanos() }
-    fun remainingMillis(): Long = (remainingNanos() - 1) / 1_000_000 + 1
-    private fun remainingNanos(): Long = (expiresAtNanos - nanoTime()).also {
-        if (it <= 0) throw ModelRequestException(ModelFailure.TIMEOUT)
+    fun check() { remainingMillis() }
+    fun remainingMillis(): Long = remainingMillisOrZero().also {
+        if (it == 0L) throw ModelRequestException(ModelFailure.TIMEOUT)
+    }
+
+    @Synchronized internal fun remainingMillisOrZero(): Long {
+        val remaining = expiresAtNanos - nanoTime() // works across nanoTime wraparound
+        return if (remaining <= 0) 0 else (remaining - 1) / 1_000_000 + 1
+    }
+
+    @Synchronized internal fun recordProgress() {
+        val now = nanoTime()
+        if (expiresAtNanos - now <= 0) throw ModelRequestException(ModelFailure.TIMEOUT)
+        expiresAtNanos = now + timeoutNanos
     }
 }
 
@@ -65,7 +76,7 @@ data class BoundSummaryModel(
     val transport: SummaryModelTransport,
     val contextWindowTokens: Long,
     val inputBudgetTokens: Long,
-    /** Fresh for each chunk/merge request; never reset by open/next or its negotiation retries. */
+    /** Fresh for each chunk/merge request; only provider output progress renews it. */
     val startDeadline: () -> SummaryRequestDeadline,
     internal val displayIdentity: app.daiyu.android.timeline.SummaryModelIdentity? = null,
     internal val requireCheckpointFormat: Boolean = false,

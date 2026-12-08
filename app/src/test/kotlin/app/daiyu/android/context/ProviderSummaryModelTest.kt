@@ -42,11 +42,8 @@ class ProviderSummaryModelTest {
         resolver(config, connection, deadline).resolve(binding)!!, cancellation).summarize(input())
 
     private fun chatSummary(reason: String = "stop", done: Boolean = true): String {
-        fun chunk(delta: JSONObject, finish: Any) = "data: " + JSONObject().put("id", "chat-summary")
-            .put("choices", JSONArray().put(JSONObject().put("index", 0).put("delta", delta)
-                .put("finish_reason", finish))) + "\n\n"
-        return chunk(JSONObject().put("role", "assistant").put("content", checkpointText()), JSONObject.NULL) +
-            chunk(JSONObject(), reason) + if (done) "data: [DONE]\n\n" else ""
+        return chatChunk(JSONObject().put("role", "assistant").put("content", checkpointText())) +
+            chatChunk(JSONObject(), reason) + if (done) "data: [DONE]\n\n" else ""
     }
 
     @Test fun chatCompletionsSummaryUsesNativeSystemAndBoundedToolFreeSingleRequest() {
@@ -343,7 +340,7 @@ class ProviderSummaryModelTest {
         }
     }
 
-    @Test fun totalDeadlineAbortsRealSessionIndependentlyOfSocketTimeoutAndIsNotCancellation() {
+    @Test fun idleDeadlineAbortsRealSessionIndependentlyOfSocketTimeoutAndIsNotCancellation() {
         for (protocol in protocols) {
             val wire = Connection("", block = true)
             val deadline = ManualDeadline()
@@ -355,7 +352,7 @@ class ProviderSummaryModelTest {
             worker.start()
             try {
                 assertTrue(wire.entered.await(3, TimeUnit.SECONDS))
-                assertEquals(600000, wire.readTimeout) // Original-model inactivity timeout; the independent summary deadline still cancels it.
+                assertEquals(600000, wire.readTimeout) // The independent summary watchdog cancels before the socket read timeout.
                 deadline.expire()
                 worker.join(3000)
                 assertFalse(worker.isAlive)
@@ -364,6 +361,55 @@ class ProviderSummaryModelTest {
                 assertTrue(deadline.closed)
             } finally { wire.disconnect(); worker.join(3000) }
         }
+    }
+
+    @Test fun growingChatAndResponsesStreamsFinishBeyondTwoMinutesWithoutReposting() {
+        for (protocol in listOf(ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.RESPONSES)) {
+            val clock = ManualDeadline()
+            val text = checkpointText()
+            val first = text.take(text.length / 2)
+            val last = text.drop(first.length)
+            val chunks = if (protocol == ProviderProtocol.CHAT_COMPLETIONS) listOf(
+                chatChunk(JSONObject().put("reasoning_content", "thinking")),
+                chatChunk(JSONObject().put("content", first)), chatChunk(JSONObject().put("content", last)),
+                chatChunk(JSONObject(), "stop") + "data: [DONE]\n\n",
+            ) else listOf(
+                reasoningFrame("thinking"), outputFrame(first), outputFrame(last),
+                frames(event("response.completed", "response" to JSONObject().put("status", "completed")
+                    .put("output", JSONArray().put(event("message", "id" to "final", "role" to "assistant",
+                        "content" to JSONArray().put(event("output_text", "text" to text))))))),
+            )
+            val wire = Connection("", responseStream = pacedStream(clock, chunks.map { 95_000L to it }))
+            assertEquals(checkpointText(), summarize(configuration(protocol).copy(deadlineMillis = 120_000), wire, deadline = clock))
+            assertEquals(380_000_000_000L, clock.nowNanos)
+            assertTrue(clock.scheduled > 1)
+            assertEquals(1, wire.posts)
+            assertTrue(clock.closed)
+            assertFalse(clock.hasTimer)
+        }
+    }
+
+    @Test fun keepalivesAndRepeatedOrEmptyOutputDoNotExtendWindowAfterProgress() {
+        val clock = ManualDeadline()
+        val unchanged = frames(event("response.reasoning_summary_text.done", "item_id" to "reasoning",
+            "summary_index" to 0, "text" to "thinking"))
+        val wire = Connection("", responseStream = pacedStream(clock, listOf(
+            90_000L to reasoningFrame("thinking"),
+            80_000L to (": ping\n\n" + unchanged + outputFrame("")),
+            39_999L to ": ping\n\n",
+            1L to success(ProviderProtocol.RESPONSES),
+        )))
+        val source = input()
+        val original = ArchiveCodec.encode(source.originals)
+        val bound = resolver(configuration(ProviderProtocol.RESPONSES).copy(deadlineMillis = 120_000), wire, clock).resolve(binding)!!
+        assertEquals(ModelFailure.TIMEOUT, assertThrows(ModelRequestException::class.java) {
+            ModelContextSummarizer(bound, ContextPreparationCancellation()).summarize(source)
+        }.failure)
+        assertEquals(210_000_000_000L, clock.nowNanos)
+        assertEquals(1, wire.posts)
+        assertTrue(wire.disconnected)
+        assertFalse(clock.hasTimer)
+        assertArrayEquals(original, ArchiveCodec.encode(source.originals))
     }
 
     @Test fun budgetRejectionHappensBeforeAnyRealSessionIsOpened() {
@@ -852,7 +898,7 @@ class ProviderSummaryModelTest {
         assertEquals(1, opens); assertEquals(1, wire.posts)
     }
 
-    @Test fun reasoningEscalationSharesTheOriginalAbsoluteDeadline() {
+    @Test fun reasoningEscalationDoesNotRenewTheIdleWindow() {
         val config = configuration(ProviderProtocol.RESPONSES)
         val wire = Connection(rejection(), 400)
         var opens = 0
@@ -874,20 +920,57 @@ class ProviderSummaryModelTest {
         fun advanceMillis(millis: Long) { nowNanos += millis * 1_000_000 }
         @Volatile var delay: Long? = null
         @Volatile var closed = false
-        private var action: (() -> Unit)? = null
+        private data class Timer(val atNanos: Long, val action: () -> Unit)
+        @Volatile private var timer: Timer? = null
+        val hasTimer get() = timer != null
+        var scheduled = 0
+            private set
         override fun schedule(delayMillis: Long, expire: () -> Unit): AutoCloseable {
-            delay = delayMillis; action = expire
-            return AutoCloseable { closed = true }
+            delay = delayMillis
+            val scheduledTimer = Timer(nowNanos + delayMillis * 1_000_000, expire)
+            timer = scheduledTimer
+            scheduled++
+            return AutoCloseable {
+                if (timer === scheduledTimer) timer = null
+                closed = true
+            }
         }
-        fun expire() = checkNotNull(action).invoke()
+        fun expire() {
+            val current = checkNotNull(timer)
+            nowNanos = current.atNanos
+            timer = null
+            current.action()
+        }
+        fun advanceWithTimers(millis: Long) {
+            val target = nowNanos + millis * 1_000_000
+            while (timer?.let { it.atNanos <= target } == true) expire()
+            nowNanos = target
+        }
+    }
+
+    private fun pacedStream(clock: ManualDeadline, chunks: List<Pair<Long, String>>): InputStream = object : InputStream() {
+        private val segments = chunks.iterator()
+        private var current = "".byteInputStream()
+        private fun readyForRead(): Boolean {
+            if (current.available() > 0) return true
+            if (!segments.hasNext()) return false
+            val (delay, segment) = segments.next()
+            clock.advanceWithTimers(delay)
+            current = segment.byteInputStream()
+            return true
+        }
+        override fun read(): Int = if (readyForRead()) current.read() else -1
+        override fun read(bytes: ByteArray, offset: Int, length: Int): Int =
+            if (length == 0) 0 else if (readyForRead()) current.read(bytes, offset, length) else -1
     }
 
     private class Connection(body: String, private val status: Int = 200,
         private val mime: String = "text/event-stream", private val block: Boolean = false,
-        private val readFailure: IOException? = null, private val onRead: () -> Unit = {}) :
+        private val readFailure: IOException? = null, private val onRead: () -> Unit = {},
+        responseStream: InputStream? = null) :
         HttpsURLConnection(URL("https://example.invalid/fixture")) {
         private val sent = ByteArrayOutputStream()
-        private val response = body.byteInputStream()
+        private val response = responseStream ?: body.byteInputStream()
         val entered = CountDownLatch(1)
         private val released = CountDownLatch(1)
         @Volatile var disconnected = false
@@ -919,6 +1002,13 @@ class ProviderSummaryModelTest {
         fields.forEach { value.put(it.first, it.second) }
     }
     private fun frames(vararg events: JSONObject) = events.joinToString("") { "event: ${it.getString("type")}\ndata: $it\n\n" }
+    private fun chatChunk(delta: JSONObject, finish: Any = JSONObject.NULL) = "data: " + JSONObject()
+        .put("id", "chat-summary").put("choices", JSONArray().put(JSONObject().put("index", 0)
+            .put("delta", delta).put("finish_reason", finish))) + "\n\n"
+    private fun reasoningFrame(delta: String) = frames(event("response.reasoning_summary_text.delta",
+        "item_id" to "reasoning", "summary_index" to 0, "delta" to delta))
+    private fun outputFrame(delta: String) = frames(event("response.output_text.delta", "item_id" to "final",
+        "content_index" to 0, "delta" to delta))
     private fun partialResponse() = frames(event("response.output_text.delta", "item_id" to "speculative",
         "content_index" to 0, "delta" to "不是最终摘要"))
     private fun success(protocol: ProviderProtocol): String = if (protocol == ProviderProtocol.MESSAGES) messages("end_turn") else {

@@ -16,7 +16,7 @@ internal interface DaiyuSummaryOutputPolicy {
         cancellation: ContextPreparationCancellation, outputLimit: Int, inputTokens: Long): ModelSession
 }
 
-/** Each chunk/merge request gets its own deadline; negotiation within it never resets that deadline.
+/** Each chunk/merge request has its own idle window; negotiation alone does not renew it.
  * Every transport attempt retains its independent admitted usage identity. */
 internal class DaiyuSummaryRequest(
     private val bound: BoundSummaryModel,

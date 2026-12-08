@@ -27,7 +27,7 @@ class MarkdownColdStartContract(unittest.TestCase):
 
     def test_first_pending_completed_turn_has_no_premature_actions(self):
         source = (BASE / 'ChatMessageList.kt').read_text().split('internal fun AssistantTurn(', 1)[1]
-        self.assertIn('val contentReady = projection?.sources == sources', source)
+        self.assertIn('val contentReady = hasNoBodyText || (projection?.sources == sources', source)
         self.assertIn('val generationComplete = (turn.status != RunStatus.RUNNING || requestComplete) && ordered.pending.isEmpty() && contentReady', source)
         self.assertIn('else -> actionResponseVisible && generationComplete && revealSettled', source)
         self.assertIn('SideEffect { onContentReady(contentReady) }', source)

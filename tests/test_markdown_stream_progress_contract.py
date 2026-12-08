@@ -29,7 +29,7 @@ class MarkdownStreamProgressContract(unittest.TestCase):
 
     def test_render_and_typing_use_the_completed_snapshot_but_readiness_stays_exact(self):
         chat = (BASE / 'ChatMessageList.kt').read_text()
-        for token in ['val contentReady = projection?.sources == sources',
+        for token in ['val contentReady = hasNoBodyText || (projection?.sources == sources',
                       '(turn.status != RunStatus.RUNNING || requestComplete) && ordered.pending.isEmpty() && contentReady',
                       'AssistantTextContent(turn, ordered, bodyVisible, { answerReleased = true }, actions, bodySources, projection, reveal, generationComplete']:
             self.assertIn(token, chat)

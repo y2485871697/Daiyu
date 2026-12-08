@@ -89,7 +89,9 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
         boundary = listing.split('val ordered = remember(sourceWorkflow, requestComplete)', 1)[1].split('val bodySources', 1)[0]
         self.assertIn('sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)', boundary)
         self.assertNotIn('running = false', boundary)
-        for token in ('(!requestComplete || workflowSettled.value)',
+        for token in ('val hasNoBodyText = bodySources.isEmpty()',
+                      'val textSettled = if (hasNoBodyText) true',
+                      '(!requestComplete || workflowSettled.value)',
                       'running = work.running && !requestComplete',
                       'onWorkflowSettled(workflowTextSettled && (!requireWorkflowClose || fullyClosed))',
                       'narration.reveal.settled && narration.reveal.bodyInkComplete()'):

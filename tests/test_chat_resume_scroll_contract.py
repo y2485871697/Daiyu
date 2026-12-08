@@ -202,7 +202,7 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('projectionReady(tail)', resume)
         self.assertNotIn('revealSettled(', resume)
         self.assertNotIn('displayedTurns', normalized_chat)
-        self.assertIn('val contentReady = projection?.sources == sources', self.chat)
+        self.assertIn('val contentReady = hasNoBodyText || (projection?.sources == sources', self.chat)
         self.assertIn('SideEffect { onContentReady(contentReady) }', self.chat)
         self.assertIn('SideEffect { onContentDisplayed(hasDisplayBody || contentReady) }', self.chat)
 

@@ -497,7 +497,7 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
     def test_empty_projection_cannot_replace_the_first_pending_body(self):
         text = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         self.assertIn('val hasDisplayBody = projection?.sources?.any { it.isNotBlank() } == true', text)
-        self.assertIn('val contentReady = projection?.sources == sources &&', text)
+        self.assertIn('val contentReady = hasNoBodyText || (projection?.sources == sources &&', text)
         self.assertIn('onContentDisplayed(hasDisplayBody || contentReady)', text)
         self.assertIn('val generationComplete = (turn.status != RunStatus.RUNNING || requestComplete) && ordered.pending.isEmpty() && contentReady', text)
         test = (TESTS / 'ui/screens/chat/conversation/MessageMarkdownTest.kt').read_text()

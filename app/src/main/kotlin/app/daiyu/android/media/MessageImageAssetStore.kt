@@ -2,7 +2,6 @@ package app.daiyu.android.media
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -325,17 +324,20 @@ class MessageImageAssetStore(
 
     private fun readBounded(file: File, maxBytes: Int): ByteArray {
         if (!Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS)) fail(ImageAttachmentFailure.MISSING)
-        if (file.length() > maxBytes) fail(ImageAttachmentFailure.CORRUPT)
         return file.inputStream().use { input ->
-            val result = ByteArrayOutputStream()
-            val buffer = ByteArray(8192)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                if (result.size().toLong() + count > maxBytes) fail(ImageAttachmentFailure.CORRUPT)
-                result.write(buffer, 0, count)
+            // Size the result from the same open descriptor. Avoid a growing buffer and
+            // a second whole-image copy; reject any short read or unexpected trailing byte.
+            val size = input.channel.size()
+            if (size !in 0L..maxBytes.toLong()) fail(ImageAttachmentFailure.CORRUPT)
+            val result = ByteArray(size.toInt())
+            var offset = 0
+            while (offset < result.size) {
+                val count = input.read(result, offset, result.size - offset)
+                if (count <= 0) fail(ImageAttachmentFailure.CORRUPT)
+                offset += count
             }
-            result.toByteArray()
+            if (input.read() != -1) fail(ImageAttachmentFailure.CORRUPT)
+            result
         }
     }
 

@@ -110,6 +110,20 @@ class MarkdownCodeBlockContract(unittest.TestCase):
         self.assertIn("MarkdownBlocks(block.blocks, openLink, visibility, generationComplete, paintOffset)", self.markdown)
         self.assertIn("MarkdownBlocks(item.blocks, openLink, visibility, generationComplete, paintOffset)", self.markdown)
 
+    def test_code_scroll_diagnostics_share_the_draw_gate_owner(self):
+        for phase in ('mounted', 'disposed', 'follow_start', 'follow_requested', 'follow_applied',
+                      'follow_end', 'finish_wait_layout', 'finish_bottom', 'return_start', 'return_done', 'return_cancelled'):
+            self.assertIn(f'traceScroll("{phase}")', self.code)
+        self.assertIn('"reply_code_scroll", "owner" to diagnosticOwner', self.code)
+        self.assertIn('markdownCodeViewportClearance(block, visibleCharacters, diagnosticOwner)', self.code)
+        self.assertIn('"reply_code_draw_gate", "owner" to frame.diagnosticOwner', self.reveal)
+        self.assertIn('MarkdownCodeViewportFrame(diagnosticOwner)', self.reveal)
+        self.assertIn('"reveal_owner" to revealOwner', self.code)
+        self.assertIn('"reveal_owner" to (publication?.diagnosticOwner ?: 0L)', self.reveal)
+        typing = (BASE / 'MarkdownTyping.kt').read_text()
+        self.assertIn('"reply_reveal_draw_wait", "owner" to diagnosticOwner', typing)
+        self.assertIn('baseline, diagnosticOwner)', typing)
+
     def test_expansion_reuses_shared_output_dialog_without_a_close_cross(self):
         for token in ["LocalToolOutputContext provides null", "ToolDisclosureUi(block.language, block.exportText ?: block.text, code = true)",
                       "onDismiss = { expanded = false }"]:

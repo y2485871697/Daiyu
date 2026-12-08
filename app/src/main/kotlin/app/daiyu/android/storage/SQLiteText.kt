@@ -34,12 +34,34 @@ internal object SQLiteText {
                 length to if (length == 0L) ByteArray(0) else it.getBlob(1)
             }
         } ?: return null
-        return decodeChunks(initial.first, initial.second, { cancellationSignal?.throwIfCanceled() }) { consumed ->
+        fun decode() = decodeChunks(initial.first, initial.second, { cancellationSignal?.throwIfCanceled() }) { consumed ->
             db.rawQuery("SELECT substr(CAST($column AS BLOB),?,$CHUNK_BYTES) FROM $table WHERE $key=?",
                 arrayOf((consumed + 1).toString(), id), cancellationSignal).use {
                 check(it.moveToFirst()); it.getBlob(0)
             }
         }
+        // Only large fields need a dedicated before/after heap sample. Fixed numeric source
+        // categories and byte lengths only: no row identity, SQL content or decoded text.
+        if (initial.first < CHUNK_BYTES) return decode()
+        return RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,
+            revision = diagnosticField(table, column), size = initial.first) { decode() }
+    }
+
+    // Stable diagnostic codes (revision_or_count), not schema identifiers from user input.
+    internal fun diagnosticField(table: String, column: String): Long = when (table) {
+        "messages" -> when (column) {
+            "blocks" -> 1L
+            "protocol" -> 2L
+            "history_segments" -> 3L
+            "error" -> 4L
+            else -> 0L
+        }
+        "runtime_checkpoints" -> 5L
+        "message_display" -> 6L
+        "message_video_inputs" -> 7L
+        "composer" -> 8L
+        "conversations" -> 9L
+        else -> 0L
     }
 
     internal fun decodeChunks(length: Long, first: ByteArray, checkCancelled: () -> Unit,

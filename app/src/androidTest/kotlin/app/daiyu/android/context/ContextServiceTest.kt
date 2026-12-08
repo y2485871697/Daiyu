@@ -558,6 +558,13 @@ class ContextServiceTest : InstrumentationTestCase() {
         val changed = original.toMutableList().apply { this[0] = this[0].copy(error = "different snapshot") }
         val file = File(context.filesDir, "neutral-context-blobs/$hash")
         assertTrue(file.length() > 10_000_000)
+        val page = service.archivePage(archive, 2, 3, expectedOwner = owner)
+        assertEquals(prefix.subList(2, 5), page.messages)
+        assertEquals(5, page.nextOffset)
+        assertEquals(prefix.size, page.total)
+        val pastEnd = service.archivePage(archive, Int.MAX_VALUE, 1, expectedOwner = owner)
+        assertTrue(pastEnd.messages.isEmpty())
+        assertNull(pastEnd.nextOffset)
         val document = PrivateBlobs(context).readArchive(hash, changed)
         assertEquals(prefix, document.messages)
         assertNotSame(changed[0], document.messages[0])
@@ -566,6 +573,7 @@ class ContextServiceTest : InstrumentationTestCase() {
         compressionFailure { ArchiveCodec.readDocument(malformed.inputStream(), emptyList()) }
         // Still valid JSON, but the exact stored bytes no longer match the content address.
         file.appendText(" ")
+        compressionFailure { service.archivePage(archive, Int.MAX_VALUE, 1, expectedOwner = owner) }
         compressionFailure { service.prepareSend(owner) }
         assertEquals(original, service.displayHistory(owner))
     }

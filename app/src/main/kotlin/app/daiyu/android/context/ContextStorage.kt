@@ -16,6 +16,7 @@ import java.io.InputStream
 import java.io.InputStreamReader
 import java.nio.charset.CodingErrorAction
 import java.security.DigestInputStream
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import java.security.MessageDigest
 
 /** All services use the SAME helper connection; the owner may inject its transaction callback. */
@@ -52,13 +53,29 @@ class PrivateBlobs(context: Context, private val voiceOwner: String? = null) {
     fun put(bytes: ByteArray): String {
         require(bytes.size.toLong() <= MAX_BLOB)
         val hash = digest(bytes); val target = file(hash)
-        if (target.exists()) { check(read(hash).contentEquals(bytes)); return hash }
+        if (target.exists()) { check(matches(target, bytes)); return hash }
         val temporary = File.createTempFile("stage-", ".tmp", root)
         try {
             java.io.FileOutputStream(temporary).use { it.write(bytes); it.fd.sync() }
             check(temporary.renameTo(target)) { "归档写入失败" }
-            check(read(hash).contentEquals(bytes)); return hash
+            check(matches(target, bytes)); return hash
         } finally { temporary.delete() }
+    }
+    // The target name already comes from the supplied bytes' digest. Compare the exact
+    // file contents without allocating another blob-sized array (up to 64 MiB).
+    private fun matches(target: File, expected: ByteArray): Boolean {
+        if (!target.isFile || target.length() != expected.size.toLong()) return false
+        return target.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            var offset = 0
+            while (offset < expected.size) {
+                val count = input.read(buffer, 0, minOf(buffer.size, expected.size - offset))
+                if (count <= 0) return@use false
+                for (index in 0 until count) if (buffer[index] != expected[offset + index]) return@use false
+                offset += count
+            }
+            input.read() == -1
+        }
     }
     fun read(hash: String): ByteArray {
         val source = file(hash); require(source.isFile && source.length() <= MAX_BLOB) { "原文或附件缺档" }
@@ -66,11 +83,14 @@ class PrivateBlobs(context: Context, private val voiceOwner: String? = null) {
     }
     internal fun readArchive(hash: String, current: List<Message>): ArchiveCodec.Document {
         val source = file(hash)
-        require(source.isFile && source.length() <= MAX_BLOB) { "原文或附件缺档" }
-        val sha = MessageDigest.getInstance("SHA-256")
-        val document = source.inputStream().use { input -> ArchiveCodec.readDocument(DigestInputStream(input, sha), current) }
-        require(sha.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == hash) { "原文或附件损坏" }
-        return document
+        val size = source.length()
+        require(source.isFile && size <= MAX_BLOB) { "原文或附件缺档" }
+        return RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.ARCHIVE_READ, size = size) {
+            val sha = MessageDigest.getInstance("SHA-256")
+            val document = source.inputStream().use { input -> ArchiveCodec.readDocument(DigestInputStream(input, sha), current) }
+            require(sha.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == hash) { "原文或附件损坏" }
+            document
+        }
     }
 
     private fun file(hash: String): File {
@@ -122,7 +142,7 @@ object ArchiveCodec {
     }
 
     private fun archiveBytes(value: JSONArray): ByteArray =
-        app.daiyu.android.storage.CheckpointJsonWriter().writeJsonUtf8(value, MAX_ARCHIVE_BYTES.toInt())
+        app.daiyu.android.storage.CheckpointJsonWriter(retainUtf8Fragments = false).writeJsonUtf8(value, MAX_ARCHIVE_BYTES.toInt())
 
     internal fun decodeCheckpointArray(value: JSONArray): List<Message> {
         // Legacy checkpoints enforced canonical size separately for each message array.
@@ -195,7 +215,7 @@ object ArchiveCodec {
             .put("logical_prefix_count", logicalPrefixCount)
             .put("messages", checkpointArray(messages))
         if (videoSidecars.isNotEmpty()) root.put("video_sidecars", JSONObject(videoSidecars))
-        return app.daiyu.android.storage.CheckpointJsonWriter().writeJsonUtf8(root, MAX_ARCHIVE_BYTES.toInt()).also {
+        return app.daiyu.android.storage.CheckpointJsonWriter(retainUtf8Fragments = false).writeJsonUtf8(root, MAX_ARCHIVE_BYTES.toInt()).also {
                 require(it.size.toLong() <= MAX_ARCHIVE_BYTES) { "归档超过大小上限" }
             }
     }

@@ -111,17 +111,19 @@ internal class MarkdownCodeClip(private val layout: TextLayoutResult) {
     }
 }
 
-private class MarkdownCodeViewportFrame {
+private class MarkdownCodeViewportFrame(val diagnosticOwner: Long) {
     var coordinates: LayoutCoordinates? = null
     var availableHeight by mutableStateOf(0f)
     var paintedToken: Any? = null
+    var lastDrawAllowed: Boolean? = null
 }
 
 @Composable
-internal fun Modifier.markdownCodeViewportClearance(block: MarkdownBlock.Code, visibleCharacters: Int): Modifier {
+internal fun Modifier.markdownCodeViewportClearance(block: MarkdownBlock.Code, visibleCharacters: Int,
+    diagnosticOwner: Long): Modifier {
     val clearance = LocalStreamingTextClearance.current ?: return this
     val publication = LocalMarkdownPaintPublication.current
-    val frame = remember(clearance) { MarkdownCodeViewportFrame() }
+    val frame = remember(clearance, diagnosticOwner) { MarkdownCodeViewportFrame(diagnosticOwner) }
     val token = remember(block.text, block.windowEnd, visibleCharacters) { Any() }
     fun admitted(): Boolean = frame.coordinates?.takeIf { it.isAttached }?.let {
         clearance.fits(it, it.size.height)
@@ -135,10 +137,24 @@ internal fun Modifier.markdownCodeViewportClearance(block: MarkdownBlock.Code, v
     SideEffect { publication?.setPending(frame, pending()) }
     DisposableEffect(publication, frame) { onDispose { publication?.setPending(frame, false) } }
     return onPlaced(::positioned).onGloballyPositioned(::positioned).drawWithContent {
-        if (size.height <= frame.availableHeight + .01f && clearance.fits(frame.coordinates, kotlin.math.ceil(size.height).toInt())) {
+        val allowed = size.height <= frame.availableHeight + .01f &&
+            clearance.fits(frame.coordinates, kotlin.math.ceil(size.height).toInt())
+        if (allowed) {
             drawContent()
             frame.paintedToken = token
         }
-        publication?.setPending(frame, pending())
+        val waiting = pending()
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        if (trace.active && frame.lastDrawAllowed != allowed) {
+            frame.lastDrawAllowed = allowed
+            trace.record("reply_code_draw_gate", "owner" to frame.diagnosticOwner,
+                "reveal_owner" to (publication?.diagnosticOwner ?: 0L),
+                "allowed" to allowed, "height" to size.height,
+                "placed_available_height" to frame.availableHeight,
+                "current_available_height" to clearance.availableHeight(frame.coordinates),
+                "visible_chars" to visibleCharacters, "source_chars" to block.text.length,
+                "pending" to waiting, "held" to clearance.held)
+        } else if (!trace.active) frame.lastDrawAllowed = null
+        publication?.setPending(frame, waiting)
     }
 }

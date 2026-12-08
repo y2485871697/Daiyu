@@ -498,7 +498,7 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         val document = transactions.run { db ->
             db.rawQuery("SELECT blob_hash,revision,conversation_id FROM context_archives WHERE id=? AND (id NOT LIKE 'tool-prune-%' OR summary='ready')", arrayOf(archiveId)).use { c ->
                 require(c.moveToFirst()) { "档案不存在" }
-                val document = ArchiveCodec.decodeDocument(blobs.forConversation(c.getString(2)).read(c.getString(0)))
+                val document = blobs.forConversation(c.getString(2)).readArchive(c.getString(0), emptyList())
                 val messages = document.messages.also { MessageHistory.expand(it) }
                 require(messages.all { it.conversationId.value == c.getString(2) } && ContextRevision.digest(messages) == c.getString(1))
                 if (expectedOwner != null) require(messages.all { it.conversationId == expectedOwner }) { "档案消息归属不一致" }
@@ -506,8 +506,10 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
             }
         }
         val messages = document.messages
-        val page = messages.drop(offset).take(limit); val end = offset.toLong() + page.size
-        return ArchivePage(page, if (end < messages.size) end.toInt() else null, messages.size,
+        val start = offset.coerceAtMost(messages.size)
+        val limitExclusive = (start.toLong() + limit).coerceAtMost(messages.size.toLong()).toInt()
+        val page = messages.subList(start, limitExclusive).toList(); val end = start + page.size
+        return ArchivePage(page, if (end < messages.size) end else null, messages.size,
             document.videoSidecars.filterKeys { key -> page.any { it.id.value == key } })
     }
     /** Production branch: authorization is repeated in T1 and after the last T2 write. */
@@ -706,7 +708,7 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
             val cut: Int?, val fit: ArchiveFit?)
         val plans = db.rawQuery("SELECT id,prefix_count,revision,blob_hash FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%'",
             arrayOf(id.value)).use { c -> buildList { while (c.moveToNext()) {
-                val document = ArchiveCodec.decodeDocument(blobs.forConversation(id.value).read(c.getString(3)))
+                val document = blobs.forConversation(id.value).readArchive(c.getString(3), retained)
                 add(Retention(c.getString(0), c.getInt(1), c.getString(2), document.logicalPrefixCount,
                     fitArchive(id, retained, c.getInt(1), c.getString(2), document)))
             } } }

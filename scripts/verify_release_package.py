@@ -25,6 +25,8 @@ def verify_manifests(app_xml, test_xml, diagnostic=False):
     if len(applications) != 1 or applications[0].get(ANDROID + 'name') != APP_ID + '.ChatApplication':
         raise ValueError('release_application_mismatch')
     application = applications[0]
+    if application.get(ANDROID + 'largeHeap') != 'true':
+        raise ValueError('release_large_heap_required')
     if application.get(ANDROID + 'debuggable', 'false') != 'false' or application.get(ANDROID + 'testOnly', 'false') != 'false':
         raise ValueError('release_debug_or_test_only_forbidden')
     profileable_nodes = application.findall('profileable')

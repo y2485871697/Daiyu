@@ -21,7 +21,9 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,27 +109,64 @@ internal fun MarkdownCodeBlock(block: MarkdownBlock.Code, visibleCharacters: Int
     LaunchedEffect(copied) {
         if (copied) { delay(1_400); copied = false }
     }
+    val maxBodyHeight = (LocalConfiguration.current.screenHeightDp.dp * .25f).coerceIn(128.dp, 220.dp)
     val vertical = rememberScrollState()
     val horizontal = rememberScrollState()
     val overflowsVertically = vertical.viewportSize > 0 && vertical.maxValue > 0
     val verticalScrollEnabled = unlocked && overflowsVertically
     val producing = markdownCodeProducing(block, visibleCharacters, generationComplete)
     var sawOutput by remember { mutableStateOf(false) }
+    val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+    val diagnosticOwner = remember { trace.newId() }
+    val revealOwner = LocalMarkdownPaintPublication.current?.diagnosticOwner ?: 0L
+    val currentCap by rememberUpdatedState(maxBodyHeight.value)
+    val currentCode by rememberUpdatedState(Triple(visibleCharacters, block.text.length, block.closed))
+    val currentComplete by rememberUpdatedState(generationComplete)
+    fun traceScroll(phase: String) {
+        if (trace.active) trace.record("reply_code_scroll", "owner" to diagnosticOwner,
+            "reveal_owner" to revealOwner, "max_body_dp" to currentCap,
+            "phase" to phase, "visible_chars" to currentCode.first, "source_chars" to currentCode.second,
+            "closed" to currentCode.third, "generation_complete" to currentComplete,
+            "vertical" to vertical.value, "max_vertical" to vertical.maxValue,
+            "viewport_height" to vertical.viewportSize, "horizontal" to horizontal.value)
+    }
+    DisposableEffect(diagnosticOwner) {
+        traceScroll("mounted")
+        onDispose { traceScroll("disposed") }
+    }
     LaunchedEffect(producing) {
         if (producing) {
             sawOutput = true
-            snapshotFlow { vertical.maxValue }.collectLatest { bottom -> vertical.scrollTo(bottom) }
+            traceScroll("follow_start")
+            try {
+                snapshotFlow { vertical.maxValue }.collectLatest { bottom ->
+                    traceScroll("follow_requested")
+                    vertical.scrollTo(bottom)
+                    traceScroll("follow_applied")
+                }
+            } finally {
+                traceScroll("follow_end")
+            }
         } else if (sawOutput) {
             sawOutput = false
-            // The final chunk can add lines and close the fence in the same composition.
-            // Let that layout publish its scroll range before showing the last line and returning.
-            withFrameNanos { }
-            withFrameNanos { }
-            vertical.scrollTo(vertical.maxValue)
-            withFrameNanos { }
-            coroutineScope {
-                launch { vertical.animateScrollTo(0, tween(300)) }
-                launch { horizontal.animateScrollTo(0, tween(300)) }
+            try {
+                traceScroll("finish_wait_layout")
+                // The final chunk can add lines and close the fence in the same composition.
+                // Let that layout publish its scroll range before showing the last line and returning.
+                withFrameNanos { }
+                withFrameNanos { }
+                vertical.scrollTo(vertical.maxValue)
+                traceScroll("finish_bottom")
+                withFrameNanos { }
+                traceScroll("return_start")
+                coroutineScope {
+                    launch { vertical.animateScrollTo(0, tween(300)) }
+                    launch { horizontal.animateScrollTo(0, tween(300)) }
+                }
+                traceScroll("return_done")
+            } catch (cancelled: CancellationException) {
+                traceScroll("return_cancelled")
+                throw cancelled
             }
         }
     }
@@ -138,7 +177,6 @@ internal fun MarkdownCodeBlock(block: MarkdownBlock.Code, visibleCharacters: Int
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity = available
         }
     }
-    val maxBodyHeight = (LocalConfiguration.current.screenHeightDp.dp * .25f).coerceIn(128.dp, 220.dp)
     DisableSelection {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)
@@ -191,7 +229,7 @@ internal fun MarkdownCodeBlock(block: MarkdownBlock.Code, visibleCharacters: Int
                 Box(Modifier.fillMaxWidth().height(1.dp).background(colors.line))
                 Box(Modifier.fillMaxWidth().heightIn(max = maxBodyHeight).clip(RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp))
                     .testTag("markdown-code-viewport")
-                    .markdownCodeViewportClearance(block, visibleCharacters)
+                    .markdownCodeViewportClearance(block, visibleCharacters, diagnosticOwner)
                     .then(if (verticalScrollEnabled) Modifier.nestedScroll(containedScroll) else Modifier)
                     .verticalScroll(vertical, enabled = verticalScrollEnabled).horizontalScroll(horizontal)
                     .padding(horizontal = 12.dp, vertical = 4.dp)) {

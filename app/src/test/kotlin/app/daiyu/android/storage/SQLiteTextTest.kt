@@ -11,6 +11,19 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], manifest = Config.NONE)
 class SQLiteTextTest {
+    @Test fun largeFieldDiagnosticCategoriesAreStableAndDoNotContainRowIdentity() {
+        assertEquals(1L, SQLiteText.diagnosticField("messages", "blocks"))
+        assertEquals(2L, SQLiteText.diagnosticField("messages", "protocol"))
+        assertEquals(3L, SQLiteText.diagnosticField("messages", "history_segments"))
+        assertEquals(4L, SQLiteText.diagnosticField("messages", "error"))
+        assertEquals(5L, SQLiteText.diagnosticField("runtime_checkpoints", "payload"))
+        assertEquals(6L, SQLiteText.diagnosticField("message_display", "payload"))
+        assertEquals(7L, SQLiteText.diagnosticField("message_video_inputs", "payload"))
+        assertEquals(8L, SQLiteText.diagnosticField("composer", "draft"))
+        assertEquals(9L, SQLiteText.diagnosticField("conversations", "draft"))
+        assertEquals(0L, SQLiteText.diagnosticField("unknown", "private"))
+    }
+
     @Test fun draftCompareAndSetReadsRemainBoundedAndAllowlisted() {
         SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE composer (id TEXT PRIMARY KEY, draft TEXT)")

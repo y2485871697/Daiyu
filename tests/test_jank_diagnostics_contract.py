@@ -89,6 +89,17 @@ class JankDiagnosticsContract(unittest.TestCase):
         q = (APP/'storage/SQLiteText.kt').read_text()
         self.assertIn('RuntimeDiagnostics.slow(RuntimeDiagnostics.Stage.SQL_TEXT_READ, started, 4)', q)
 
+    def test_large_sql_text_trace_records_only_fixed_source_and_byte_count(self):
+        q = (APP/'storage/SQLiteText.kt').read_text()
+        self.assertIn('if (initial.first < CHUNK_BYTES) return decode()', q)
+        self.assertIn('RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,', q)
+        self.assertIn('revision = diagnosticField(table, column), size = initial.first) { decode() }', q)
+        codes = q.split('internal fun diagnosticField', 1)[1].split('internal fun decodeChunks', 1)[0]
+        for code in range(1, 10):
+            self.assertEqual(1, codes.count(f'-> {code}L'))
+        self.assertNotIn('id:', codes)
+        self.assertNotIn('getBlob', codes)
+
     def test_interaction_observer_reads_only_discrete_phases(self):
         s=(APP/'diagnostics/WindowFramePerformance.kt').read_text().split('internal fun ObserveDiagnosticInteraction',1)[1]
         self.assertIn('snapshotFlow { current.value() }',s)

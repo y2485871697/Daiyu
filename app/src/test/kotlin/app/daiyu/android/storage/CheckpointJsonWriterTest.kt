@@ -163,6 +163,15 @@ open class CheckpointJsonWriterTest {
         }
     }
 
+    @Test fun oneShotArchiveEncodingDoesNotRetainUtf8FragmentCopies() {
+        val root = JSONObject().put("large", "中文🙂".repeat(400_000))
+        val expected = root.toString().toByteArray(Charsets.UTF_8)
+        val writer = CheckpointJsonWriter(retainUtf8Fragments = false)
+        assertArrayEquals(expected, writer.writeUtf8(root, expected.size))
+        assertEquals(0L, writer.retainedUtf8Bytes)
+        assertTrue(writer.utf8FragmentBytes <= CheckpointJsonWriter.UTF8_CHUNK_CHARS)
+    }
+
     @Test fun utf8BudgetIsExactAndFailureDoesNotPublishAPartialBuffer() {
         val root = JSONObject().put("unicode", "中🙂\u0000/".repeat(1024))
         val expected = root.toString().toByteArray(Charsets.UTF_8)

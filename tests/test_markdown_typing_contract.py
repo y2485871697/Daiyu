@@ -106,10 +106,14 @@ class MarkdownTypingContract(unittest.TestCase):
             self.assertIn(wake, setup)
         waiting, callback = loop.split('withFrameNanos { frameNanos ->', 1)
         callback = callback.split('\n                        }', 1)[0]
-        self.assertEqual(' '.join(waiting.split()),
-                         'while (markdownTypingCanAdvance(currentCanAdvance, currentPlayback) && '
-                         '(if (textClearance?.held == true) streamSnapshot else currentAwaitPaintAdmission && !publication.ready)) { '
-                         'publication.awaitWakeup() }')
+        # Timing diagnostics may surround the suspend point, but must not change its gate.
+        compact_waiting = ' '.join(waiting.split())
+        gate = ('while (markdownTypingCanAdvance(currentCanAdvance, currentPlayback) && '
+                '(if (textClearance?.held == true) streamSnapshot else currentAwaitPaintAdmission && !publication.ready)) {')
+        self.assertEqual(1, compact_waiting.count(gate))
+        self.assertEqual(1, compact_waiting.count('publication.awaitWakeup()'))
+        wait_body = compact_waiting.split(gate, 1)[1].split('waitFinished = true', 1)[0]
+        self.assertRegex(wait_body, r'^ (?:if \(waitStarted == 0L && trace\.active\) \{ [^{}]+ \} )?publication\.awaitWakeup\(\) \} $')
         for forbidden in ('motion.advance(', 'motion.pause(', 'motion.hold(', 'value =', 'withFrameNanos'):
             self.assertNotIn(forbidden, waiting)
         compact = ' '.join(callback.split())

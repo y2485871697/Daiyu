@@ -115,7 +115,7 @@ internal class MarkdownRevealBudgets(
 
 internal class MarkdownPaintPublication(val inks: MutableMap<String, MarkdownInk> = mutableMapOf(),
     val answerPaint: MutableMap<String, AnswerPaint> = mutableMapOf(),
-    val initialSources: List<MarkdownTypingSource> = emptyList()) {
+    val initialSources: List<MarkdownTypingSource> = emptyList(), val diagnosticOwner: Long = 0L) {
     val bodyInkIds = mutableSetOf<String>()
     private val activeInk = mutableStateMapOf<Any, Unit>()
     fun inkPending(owner: Any, busy: Boolean) { if (busy) activeInk[owner] = Unit else activeInk.remove(owner) }
@@ -301,7 +301,7 @@ internal fun rememberMarkdownReveal(
     val currentPlayback by rememberUpdatedState(playback)
     val clearance = LocalStreamingTextClearance.current
     val textClearance by rememberUpdatedState(clearance)
-    val publication = remember(identity, resetEpoch, motion) { MarkdownPaintPublication(retainedLane?.inks ?: mutableMapOf(), retainedLane?.answerPaint ?: mutableMapOf(), baseline) }
+    val publication = remember(identity, resetEpoch, motion) { MarkdownPaintPublication(retainedLane?.inks ?: mutableMapOf(), retainedLane?.answerPaint ?: mutableMapOf(), baseline, diagnosticOwner) }
     val frame = produceState(motion.frame(target), target, canAdvance, advanceLimit, finishImmediately, streamSnapshot) {
         withContext(Dispatchers.Main.immediate) {
             val current = target ?: return@withContext
@@ -324,9 +324,32 @@ internal fun rememberMarkdownReveal(
                 }
                 try {
                     while (shown < end) {
-                        while (markdownTypingCanAdvance(currentCanAdvance, currentPlayback) &&
-                            (if (textClearance?.held == true) streamSnapshot else currentAwaitPaintAdmission && !publication.ready)) {
-                            publication.awaitWakeup()
+                        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+                        var waitStarted = 0L
+                        var heldAtStart = false
+                        var readyAtStart = false
+                        var waitFinished = false
+                        try {
+                            while (markdownTypingCanAdvance(currentCanAdvance, currentPlayback) &&
+                                (if (textClearance?.held == true) streamSnapshot else currentAwaitPaintAdmission && !publication.ready)) {
+                                if (waitStarted == 0L && trace.active) {
+                                    waitStarted = System.nanoTime()
+                                    heldAtStart = textClearance?.held == true
+                                    readyAtStart = publication.ready
+                                }
+                                publication.awaitWakeup()
+                            }
+                            waitFinished = true
+                        } finally {
+                            if (waitStarted != 0L && trace.active) {
+                                val elapsedMs = (System.nanoTime() - waitStarted) / 1_000_000L
+                                if (elapsedMs >= 250L) trace.record("reply_reveal_draw_wait", "owner" to diagnosticOwner,
+                                    "elapsed_ms" to elapsedMs, "visible_chars" to shown, "target_chars" to end,
+                                    "outcome" to if (!waitFinished) "cancelled" else if (
+                                        markdownTypingCanAdvance(currentCanAdvance, currentPlayback)) "released" else "playback_blocked",
+                                    "held_at_start" to heldAtStart, "ready_at_start" to readyAtStart,
+                                    "held" to (textClearance?.held == true), "publication_ready" to publication.ready)
+                            }
                         }
                         withFrameNanos { frameNanos ->
                             val before = shown

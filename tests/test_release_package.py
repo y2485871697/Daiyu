@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import verify_release_package as package
 
-APP = '''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.daiyu.android" android:versionName="0.1.0" android:versionCode="1"><application android:name="app.daiyu.android.ChatApplication"><provider android:authorities="app.daiyu.android.shizuku"/></application></manifest>'''
+APP = '''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.daiyu.android" android:versionName="0.1.0" android:versionCode="1"><application android:name="app.daiyu.android.ChatApplication" android:largeHeap="true"><provider android:authorities="app.daiyu.android.shizuku"/></application></manifest>'''
 TEST = '''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.daiyu.android.test"><instrumentation android:name="androidx.test.runner.AndroidJUnitRunner" android:targetPackage="app.daiyu.android"/></manifest>'''
 SIGNATURE = ('Number of signers: 1\nVerified using v2 scheme (APK Signature Scheme v2): true\n'
              'Signer #1 certificate SHA-256 digest: ' + package.EXPECTED_CERT + '\n')
@@ -47,6 +47,11 @@ class ReleasePackageTests(unittest.TestCase):
         ):
             with self.subTest(new=new), self.assertRaises(ValueError):
                 package.verify_manifests(APP, TEST.replace(old, new))
+
+    def test_large_heap_is_required_in_the_packaged_app(self):
+        for invalid in (APP.replace(' android:largeHeap="true"', ''), APP.replace('largeHeap="true"', 'largeHeap="false"')):
+            with self.assertRaisesRegex(ValueError, 'release_large_heap_required'):
+                package.verify_manifests(invalid, TEST)
 
     def test_pair_actual_manifests_signatures_and_hashes_before_record(self):
         with tempfile.TemporaryDirectory() as temp:

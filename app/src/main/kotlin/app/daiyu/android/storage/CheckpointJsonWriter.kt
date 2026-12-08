@@ -10,6 +10,7 @@ internal class CheckpointJsonWriter(
     private val maxEntries: Int = 64,
     private val maxRetainedChars: Int = 4 * 1024 * 1024,
     private val minCacheChars: Int = 1024,
+    private val retainUtf8Fragments: Boolean = true,
 ) {
     init {
         require(maxEntries >= 0 && maxRetainedChars >= 0 && minCacheChars >= 1)
@@ -103,9 +104,18 @@ internal class CheckpointJsonWriter(
                 token("\"")
                 return
             }
-            val chunks = if (source.length >= minCacheChars && maxEntries > 0 &&
-                source.length <= maxRetainedChars && stringByteCount(source) <= MAX_UTF8_CACHE_BYTES)
-                ArrayList<ByteArray>() else null
+            val cacheBytes = if (retainUtf8Fragments && source.length >= minCacheChars && maxEntries > 0 &&
+                source.length <= maxRetainedChars) stringByteCount(source) - 2 else -1
+            val chunks = if (cacheBytes in 0..(MAX_UTF8_CACHE_BYTES - 2)) {
+                // Evict before allocating fragment copies, not after the peak has already occurred.
+                while (utf8Strings.isNotEmpty() && (utf8Strings.size >= maxEntries ||
+                    retainedUtf8Bytes + cacheBytes > MAX_UTF8_CACHE_BYTES)) {
+                    val entries = utf8Strings.entries.iterator()
+                    retainedUtf8Bytes -= entries.next().value.bytes
+                    entries.remove()
+                }
+                ArrayList<ByteArray>()
+            } else null
             if (source.length >= minCacheChars) utf8StringQuoteCalls++
             var bytesTotal = 0
             scanStringUtf8(source) { bytes, start, length ->
@@ -114,12 +124,7 @@ internal class CheckpointJsonWriter(
                 bytesTotal += length
             }
             if (chunks != null) {
-                while (utf8Strings.isNotEmpty() && (utf8Strings.size >= maxEntries ||
-                    retainedUtf8Bytes + bytesTotal > MAX_UTF8_CACHE_BYTES)) {
-                    val entries = utf8Strings.entries.iterator()
-                    retainedUtf8Bytes -= entries.next().value.bytes
-                    entries.remove()
-                }
+                check(bytesTotal == cacheBytes)
                 utf8Strings[source] = Utf8String(chunks, bytesTotal)
                 retainedUtf8Bytes += bytesTotal
             }

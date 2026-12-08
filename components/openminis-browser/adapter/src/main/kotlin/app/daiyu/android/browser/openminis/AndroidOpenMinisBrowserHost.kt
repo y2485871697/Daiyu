@@ -495,8 +495,8 @@ private class AndroidBlankResource(
                     check(!destroyed && live() && navigation.phase != NavigationCallbacks.Phase.QUARANTINED)
                     kotlinx.coroutines.delay(16)
                 }
-                mark("wait-visual")
-                awaitVisualState()
+                // A control command needs the matched page load, not a render callback from a detached view.
+                // Screenshot capture separately waits for its own visual-state receipt.
                 mark("history")
                 val url = view.url.orEmpty()
                 if (runCatching { history.allowUpstreamRecord(lease, url, view.title.orEmpty()) }.getOrDefault(false))

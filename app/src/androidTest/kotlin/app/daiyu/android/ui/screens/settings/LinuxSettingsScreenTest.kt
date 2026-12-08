@@ -308,8 +308,10 @@ class LinuxSettingsScreenTest : WiredActivityTestCase() {
             }
             mainThread { oldImport(); oldRefresh() }
             assertEquals(0, pickerLaunches.get())
-            awaitNodeTouchReady(node("workspace-private-import"))
-            node("workspace-private-import").assertIsEnabled().performTouchInput { click() }
+            val currentImport = node("workspace-private-import").assertIsEnabled().assertIsDisplayed()
+            awaitNodeWindowFocus(currentImport)
+            // Exercise the same toolbar action as the retained callbacks above; verify the real Intent below.
+            currentImport.performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
             ui.waitUntil(5_000) { pickerLaunches.get() == 1 }
             assertEquals(1, pickerLaunches.get())
             node("linux-tab:files").assertIsDisplayed()

@@ -480,12 +480,16 @@ class BrowserProductionCompositionTest : InstrumentationTestCase() {
                 assertNull(originalView.parent)
                 assertFalse("model configuration must run offscreen", originalView.isAttachedToWindow)
             }
+            val beforeModelReload = requests.get()
             when (action) {
                 "set_user_agent" -> confirmed(host, "action" to action, "user_agent" to "desktop_chrome")
                 "set_viewport" -> confirmed(host, "action" to action, "viewport_width" to 800, "viewport_height" to 600)
                 "reset_viewport" -> confirmed(host, "action" to "set_viewport", "reset" to true)
             }
             main {
+                assertTrue("$action must reload with a fresh main-frame response", requests.get() > beforeModelReload)
+                assertEquals(url, originalView.url)
+                assertEquals("Browser fixture ${requests.get()}", originalView.title)
                 val modelViewport = when (action) {
                     "set_user_agent" -> 640 to 480
                     "set_viewport" -> 800 to 600

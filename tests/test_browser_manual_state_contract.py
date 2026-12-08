@@ -127,6 +127,14 @@ class BrowserManualStateContractTest(unittest.TestCase):
         self.assertNotIn('onComplete(', pump)
         self.assertIn('finally {\n            ready.cancel()\n            bitmap?.recycle()', gate)
 
+    def test_control_waits_for_matched_navigation_but_only_screenshot_needs_visual_receipt(self):
+        host = (HOST / 'AndroidOpenMinisBrowserHost.kt').read_text()
+        command = host.split('override suspend fun executeCommand(', 1)[1].split('override suspend fun execute(input:', 1)[0]
+        self.assertIn('navigation.manualSequence == sequence || navigation.phase != NavigationCallbacks.Phase.IDLE', command)
+        self.assertLess(command.index('while (navigation.manualSequence'), command.index('appliedVisibleConfiguration = null'))
+        self.assertNotIn('awaitVisualState()', command)
+        self.assertIn('if (input.action == BrowserAction.SCREENSHOT) awaitVisualState()', host)
+
     def test_configuration_cache_regression_keeps_model_operation_detached(self):
         source = (ANDROID / 'browser/BrowserProductionCompositionTest.kt').read_text()
         test = source.split('fun testModelConfigurationInvalidatesVisibleConfigurationCache()', 1)[1].split('override fun tearDown', 1)[0]
@@ -134,6 +142,8 @@ class BrowserManualStateContractTest(unittest.TestCase):
         self.assertIn('assertFalse("model configuration must run offscreen", originalView.isAttachedToWindow)', test)
         self.assertLess(test.index('originalView.isAttachedToWindow'), test.index('when (action)'))
         self.assertIn('"set_viewport" -> confirmed(host, "action" to action, "viewport_width" to 800, "viewport_height" to 600)', test)
+        self.assertIn('requests.get() > beforeModelReload', test)
+        self.assertIn('assertEquals("Browser fixture ${requests.get()}", originalView.title)', test)
         self.assertIn('assertSame(originalView, parent.getChildAt(0))', test)
         self.assertIn('"$action must invalidate visible configuration deduplication", second.isLoading', test)
         self.assertIn('assertEquals(appliedRequests, requests.get())', test)

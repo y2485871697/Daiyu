@@ -12,7 +12,7 @@ class ToolPresentationCache internal constructor(
     private val maxSourceChars: Int = 262_144,
     private val maxLargeEntries: Int = 2,
 ) {
-    constructor() : this(ToolCardPresentations::present)
+    constructor() : this(ToolCardPresentations::presentForChat)
 
     private class Key(val name: String, val arguments: String, val result: String?, val large: Boolean) {
         val sourceChars: Long get() = name.length.toLong() + arguments.length + (result?.length ?: 0)

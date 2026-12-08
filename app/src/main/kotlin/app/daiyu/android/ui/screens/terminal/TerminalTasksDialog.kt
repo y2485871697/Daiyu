@@ -32,7 +32,7 @@ internal fun terminalSheetActionMinHeight(): Dp = with(LocalDensity.current) {
 }
 
 internal data class TerminalTaskRow(val title: String, val summary: String, val onRead: () -> Unit,
-    val onStop: (() -> Unit)? = null, val id: String = title)
+    val onStop: (() -> Unit)? = null, val id: String = title, val hasExited: Boolean = false)
 
 @Composable
 internal fun TerminalTasksDialog(busy: Boolean, rows: List<TerminalTaskRow>, output: String,
@@ -69,7 +69,7 @@ internal fun TerminalTasksDialog(busy: Boolean, rows: List<TerminalTaskRow>, out
                                     if (row.id !in logs) row.onRead()
                                 }
                             }, Modifier.heightIn(min = actionMinHeight).testTag("terminal-task-read:$index"), enabled = !busy || row.id in expanded, compact = true)
-                            row.onStop?.let { AssistantPreviewButton("停止", it,
+                            row.onStop?.takeUnless { row.hasExited }?.let { AssistantPreviewButton("停止", it,
                                 Modifier.heightIn(min = actionMinHeight).testTag("terminal-task-stop:$index"), danger = true, enabled = !busy, compact = true) }
                         }
                         if (row.id in expanded) {

@@ -13,6 +13,7 @@ import app.daiyu.android.ui.screens.terminal.TerminalTasksDialog
 
 class TerminalTasksDialogTest : WiredActivityTestCase() {
     private var busy by mutableStateOf(false)
+    private var hasExited by mutableStateOf(false)
     private var reads = 0
     private var stops = 0
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
@@ -20,7 +21,8 @@ class TerminalTasksDialogTest : WiredActivityTestCase() {
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                 TerminalTasksDialog(busy, listOf(
-                    TerminalTaskRow("long-command-".repeat(20), "后台任务", { reads++ }, { stops++ }),
+                    TerminalTaskRow("long-command-".repeat(20), if (hasExited) "已退出" else "运行中",
+                        { reads++ }, { stops++ }, hasExited = hasExited),
                     TerminalTaskRow("历史任务", "只读记录 · 运行状态未知", { reads++ })
                 ), output = "", error = null, onDismiss = {})
             }
@@ -47,6 +49,9 @@ class TerminalTasksDialogTest : WiredActivityTestCase() {
         node("terminal-task-stop:0").assertIsNotEnabled()
         node("terminal-tasks-refresh").assertDoesNotExist()
         node("terminal-tasks-next").assertDoesNotExist()
-        ui.runOnIdle { assertEquals(1, reads); assertEquals(1, stops) }
+        ui.runOnIdle { assertEquals(1, reads); assertEquals(1, stops); busy = false; hasExited = true }
+        ui.onNodeWithText("已退出").assertExists()
+        node("terminal-task-read:0").assertIsEnabled()
+        node("terminal-task-stop:0").assertDoesNotExist()
     }
 }

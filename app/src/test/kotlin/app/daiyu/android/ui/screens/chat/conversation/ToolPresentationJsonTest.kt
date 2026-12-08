@@ -64,6 +64,21 @@ class ToolPresentationJsonTest {
         }
     }
 
+    @Test fun chatProjectionOmitsTechnicalCopiesButKeepsScrubbedTerminalOutputAndStatus() {
+        val arguments = "{\"command\":\"printf hello\"}"
+        val receipt = JSONObject().put("ok", true).put("job_id", "job-fixture")
+            .put("state", "exited").put("exit_code", 0)
+            .put("stdout", "visible output PRIVATE_FIXTURE\n" + "line\n".repeat(40_000))
+            .put("token", "PRIVATE_FIXTURE").toString()
+        val full = ToolCardPresentations.present("terminal_job_read", arguments, receipt)
+        val chat = ToolCardPresentations.presentForChat("terminal_job_read", arguments, receipt)
+        assertTrue(full.details.rich.technical.any { it.title == "原始回执" })
+        assertEquals(full.copy(details = full.details.copy(rich = full.details.rich.copy(technical = emptyList()))), chat)
+        val stdout = chat.details.rich.documents.single { it.title == "标准输出" }.text
+        assertTrue(stdout.startsWith("visible output [已隐藏]"))
+        assertTrue(stdout.endsWith("内容已截断"))
+    }
+
     @Test fun richScreenshotBranchNeverRequestsTheEncodedResult() {
         val result = "{\"data_base64\":\"ENCODED_IMAGE\"}"
         var resultParses = 0

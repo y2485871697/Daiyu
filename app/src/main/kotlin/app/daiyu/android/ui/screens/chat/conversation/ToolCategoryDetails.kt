@@ -39,6 +39,7 @@ internal object ToolCategoryDetails {
     fun project(category: String, arguments: String, result: String?, toolName: String = "", terminalTarget: TerminalToolTarget? = null, screenScreenshot: Boolean? = null,
         argumentJson: ToolPresentationJson = ToolPresentationJson(arguments),
         resultJson: ToolPresentationJson = ToolPresentationJson(result),
+        includeTechnical: Boolean = true,
     ): ToolCategoryDetailsUi {
         val args = argumentJson.read(65_536)
         val envelope = resultJson.read(65_536)
@@ -125,6 +126,6 @@ internal object ToolCategoryDetails {
             else -> "工具记录" to "未识别的工具使用只读安全回退；不根据返回文本猜测执行成功。"
         }
         if (result == null) fields += ToolFieldUi("返回内容", "尚未收到")
-        return ToolCategoryDetailsUi(heading, fields.distinct(), items, notice, ToolRichDetails.project(category, toolName, arguments, result, screenScreenshot, argumentJson, resultJson))
+        return ToolCategoryDetailsUi(heading, fields.distinct(), items, notice, ToolRichDetails.project(category, toolName, arguments, result, screenScreenshot, argumentJson, resultJson, includeTechnical = includeTechnical))
     }
 }

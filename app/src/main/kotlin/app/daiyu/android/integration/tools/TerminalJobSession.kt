@@ -1,12 +1,32 @@
 package app.daiyu.android.integration.tools
 
 import android.content.Context
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.RunExecutionOwner
 import app.daiyu.android.domain.tools.*
 import app.daiyu.android.terminal.*
 import org.json.JSONObject
 import java.security.MessageDigest
+
+/** Project the stop receipt only; never infer that a stop succeeded from task state or drain alone. */
+internal fun terminalStopReceiptCode(receipt: JSONObject): Code = when (receipt.opt("error")) {
+    "terminal_job_handle_unavailable", "owner_process_handle_unavailable_not_stopped" -> Code.TERMINAL_STOP_HANDLE_UNAVAILABLE
+    "job_not_owned_by_conversation_or_run" -> Code.TERMINAL_STOP_OWNER_REJECTED
+    "process_owner_unverified_not_stopped" -> Code.TERMINAL_STOP_IDENTITY_UNVERIFIED
+    "process_force_signal_failed" -> Code.TERMINAL_STOP_SIGNAL_FAILED
+    else -> when {
+        receipt.opt("ok") != true -> Code.UNKNOWN
+        receipt.opt("stopped") == true -> when (receipt.opt("stop_scope")) {
+            "already_exited" -> Code.TERMINAL_STOP_ALREADY_EXITED
+            "owned_root_scope" -> Code.TERMINAL_STOP_ROOT_SCOPE_EXITED
+            "owned_shell_only; descendants not claimed stopped" -> Code.TERMINAL_STOP_SHELL_EXITED
+            else -> Code.UNKNOWN
+        }
+        receipt.opt("stop_requested") == true -> Code.TERMINAL_STOP_REQUEST_PENDING
+        else -> Code.UNKNOWN
+    }
+}
 
 /** Separate from PTY. A finite, host-authored fixed-command job, never model-authored shell JSON. */
 internal class TerminalJobPlan(

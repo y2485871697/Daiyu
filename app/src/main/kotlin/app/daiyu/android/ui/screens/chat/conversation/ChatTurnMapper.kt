@@ -369,7 +369,7 @@ object ChatTurnMapper {
 
     private fun workStep(message: RenderMessage, block: MessageBlock.Tool, confirmedError: Boolean?, receipt: WorkStepState?, dedicatedKey: String?, projection: ToolReceiptUi?, presentations: ToolPresentationCache?, occurrence: Int = toolOccurrence(message, block),
         childTaskNames: Map<ChildRunOwner, String> = emptyMap()): WorkStepUi {
-        val cached = presentations?.present(block) ?: ToolCardPresentations.present(block.invocation.name, block.invocation.arguments, block.result)
+        val cached = presentations?.present(block) ?: ToolCardPresentations.presentForChat(block.invocation.name, block.invocation.arguments, block.result)
         val display = childTaskNamedPresentation(cached, message.conversationId.value, block.invocation.name,
             block.invocation.arguments, block.result, childTaskNames)
         return WorkStepUi(

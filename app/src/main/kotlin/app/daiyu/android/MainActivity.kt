@@ -4777,11 +4777,14 @@ class MainActivity : ComponentActivity() {
         key(visit) {
             app.daiyu.android.ui.screens.terminal.TerminalTasksDialog(
                 busy = visit.busy,
-                rows = visit.sessions.map { session -> app.daiyu.android.ui.screens.terminal.TerminalTaskRow(
-                    session.plan.command, terminalTaskSummary(session, visit.taskStatus[session.plan.runId.value]),
-                    id = session.plan.runId.value,
-                    onRead = { if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalJobAction(visit, session, false) },
-                    onStop = if (session.jobId == null) null else ({ if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalJobAction(visit, session, true) }))
+                rows = visit.sessions.map { session ->
+                    val state = visit.taskStatus[session.plan.runId.value]
+                    app.daiyu.android.ui.screens.terminal.TerminalTaskRow(
+                        session.plan.command, terminalTaskSummary(session, state),
+                        id = session.plan.runId.value,
+                        onRead = { if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalJobAction(visit, session, false) },
+                        onStop = if (session.jobId == null) null else ({ if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalJobAction(visit, session, true) }),
+                        hasExited = state == "exited" || state == "stopped")
                 } + visit.history.map { record -> app.daiyu.android.ui.screens.terminal.TerminalTaskRow(
                     record.command ?: record.jobId, app.daiyu.android.ui.screens.terminal.terminalTaskHistorySummary(record.exitCode), id = record.jobId,
                     onRead = { if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalHistoryPage(visit, record, 0) }) },

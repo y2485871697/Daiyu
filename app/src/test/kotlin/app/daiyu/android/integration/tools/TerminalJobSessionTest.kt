@@ -1,5 +1,6 @@
 package app.daiyu.android.integration.tools
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
 import app.daiyu.android.domain.tools.*
@@ -41,6 +42,17 @@ class TerminalJobSessionTest {
         override fun close() { closes.incrementAndGet() }
         override fun awaitOrdinaryTermination(timeoutMillis: Long): Boolean { waits.incrementAndGet(); return exited }
     }
+    @Test fun stopDiagnosticKeepsExitEvidenceDistinctFromCancellation() {
+        fun code(json: String) = terminalStopReceiptCode(JSONObject(json))
+        assertEquals(Code.UNKNOWN, code("""{"ok":true,"state":"exited","execution":"unknown","exit_code":null,"scope_drain_confirmed":true}"""))
+        assertEquals(Code.TERMINAL_STOP_ALREADY_EXITED, code("""{"ok":true,"stopped":true,"stop_scope":"already_exited"}"""))
+        assertEquals(Code.TERMINAL_STOP_SHELL_EXITED, code("""{"ok":true,"stopped":true,"stop_scope":"owned_shell_only; descendants not claimed stopped"}"""))
+        assertEquals(Code.TERMINAL_STOP_ROOT_SCOPE_EXITED, code("""{"ok":true,"stopped":true,"stop_scope":"owned_root_scope"}"""))
+        assertEquals(Code.TERMINAL_STOP_REQUEST_PENDING, code("""{"ok":true,"stop_requested":true,"stopped":false}"""))
+        assertEquals(Code.TERMINAL_STOP_HANDLE_UNAVAILABLE, code("""{"ok":false,"error":"terminal_job_handle_unavailable"}"""))
+        assertEquals(Code.TERMINAL_STOP_IDENTITY_UNVERIFIED, code("""{"ok":false,"error":"process_owner_unverified_not_stopped"}"""))
+    }
+
     @Test fun daemonWorkspaceOutlivesCatalogUntilPhysicalExit() {
         val released = AtomicInteger()
         val finished = java.util.concurrent.atomic.AtomicBoolean(false)

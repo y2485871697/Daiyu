@@ -3598,9 +3598,26 @@ class ChatController internal constructor(private val application:Application,
     internal fun stopTerminalJobOnWorker(conversation: ConversationId, original: TerminalJobSession,
         admit: () -> Boolean = { false }): org.json.JSONObject {
         check(Looper.myLooper() != Looper.getMainLooper())
-        check(admit()) // Pure one-shot page admission; never invoke caller code under Controller monitor.
-        check(synchronized(this) { !closed && original in retainedTerminalJobs && original.plan.conversationId == conversation })
-        return original.stopOnWorker()
+        val trace = RuntimeDiagnostics.begin(RuntimeDiagnostics.Stage.TERMINAL_JOB_STOP)
+        var failure: Throwable? = null
+        try {
+            // Pure one-shot page admission; never invoke caller code under Controller monitor.
+            check(admit().also { if (!it) trace.mark(RuntimeDiagnostics.Code.TERMINAL_STOP_ADMISSION_REJECTED) })
+            val owns = synchronized(this) { !closed && original in retainedTerminalJobs && original.plan.conversationId == conversation }
+            if (!owns) trace.mark(RuntimeDiagnostics.Code.TERMINAL_STOP_OWNER_REJECTED)
+            check(owns)
+            trace.mark(RuntimeDiagnostics.Code.CANCEL_REQUESTED)
+            return original.stopOnWorker().also { result ->
+                trace.mark(terminalStopReceiptCode(result))
+                if (result.opt("scope_drain_confirmed") == true) trace.mark(RuntimeDiagnostics.Code.TERMINAL_STOP_DRAIN_CONFIRMED)
+                if (result.opt("execution") == "unknown") trace.mark(RuntimeDiagnostics.Code.TERMINAL_STOP_EXECUTION_UNKNOWN)
+            }
+        } catch (caught: Throwable) {
+            failure = caught
+            throw caught
+        } finally {
+            trace.end(failure)
+        }
     }
 
     internal fun prepareTerminalJobSend(conversation: Conversation?, draft: TerminalDraftSnapshot,

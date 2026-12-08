@@ -47,5 +47,5 @@ internal fun childTaskNamedPresentation(presentation: ToolCardPresentations.Pres
     childTaskReceiptTargets(conversationId, toolName, arguments, output).forEach { (row, owner) ->
         names[owner]?.takeIf { it.isNotBlank() }?.let { name -> row.put("agent_name", name); changed = true }
     }
-    return if (changed) ToolCardPresentations.present(toolName, arguments, output.toString()) else presentation
+    return if (changed) ToolCardPresentations.presentForChat(toolName, arguments, output.toString()) else presentation
 }

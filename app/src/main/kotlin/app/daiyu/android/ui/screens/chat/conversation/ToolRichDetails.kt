@@ -56,6 +56,7 @@ internal object ToolRichDetails {
     fun project(category: String, toolName: String, arguments: String, result: String?, screenScreenshot: Boolean? = null,
         argumentJson: ToolPresentationJson = ToolPresentationJson(arguments),
         resultJson: ToolPresentationJson = ToolPresentationJson(result),
+        includeTechnical: Boolean = true,
     ): ToolRichDetailsUi {
         val args = argumentJson.read(MAX_INPUT)
         val launchingDelegation = category == "delegation" && toolName in setOf("run_child_models", "start_child_tasks")
@@ -385,7 +386,7 @@ internal object ToolRichDetails {
             "not_executed" -> "任务未执行"
             else -> if (launchingDelegation) "未能分配任务" else "本次调用未完成"
         }
-        val technical = if (cookies || encodedScreenshot || category == "user_question") emptyList() else buildList {
+        val technical = if (!includeTechnical || cookies || encodedScreenshot || category == "user_question") emptyList() else buildList {
             if (arguments.isNotBlank()) add(ToolDisclosureUi("调用参数", if (args == null) scrub(arguments, hidden) else scrub(sanitizedJson(args, 0).toString(2), hidden), true))
             if (!result.isNullOrBlank()) add(ToolDisclosureUi("原始回执", if (privacyRestricted) failure else if (output == null) scrub(result, hidden) else scrub(sanitizedJson(envelope ?: output, 0).toString(2), hidden), true))
         }

@@ -88,7 +88,12 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                  'assertDraft("")',
                  '} finally {\n            ui.mainClock.autoAdvance = previousAutoAdvance',
                  'android.util.Log.i("ImageHostReadiness", terminalState)')
-        positions = [method.index(token) for token in order]
+        positions = []
+        start_at = 0
+        for token in order:
+            position = method.index(token, start_at)
+            positions.append(position)
+            start_at = position + len(token)
         self.assertEqual(sorted(positions), positions)
         for oracle in ('host().cancelPreparation(session, oldAttempt)',
                        'assertTrue(controller.database.conversations().isEmpty())',

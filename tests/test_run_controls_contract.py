@@ -48,7 +48,8 @@ class RunControlsContractTest(unittest.TestCase):
         self.assertIn('if (reply?.reasoningStopped == true) presentation.stopAtVisible()', screen)
         self.assertNotIn('text -> presentation.finish(); actions.onSend(text)', screen)
         self.assertNotIn('if (queued) presentation.finish()', screen)
-        self.assertIn('rows.lastOrNull()?.listKey != previousKey', screen)
+        self.assertIn('presentationReply(rows)?.listKey != previousKey', screen)
+        self.assertIn('rows.any { it.listKey == previousKey }) presentation.finish()', screen)
         controller = (APP / 'ChatController.kt').read_text()
         pause = controller.split('internal fun pause(owner:', 1)[1].split('internal fun resume(owner:', 1)[0]
         self.assertEqual(2, pause.count('if (owned.state().pauseRequested) resources?.let(::capturePausedChildren)'))

@@ -302,7 +302,9 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('nestedStates[turn.listKey]?.receipt?.ready == turn', self.chat)
         self.assertIn('nestedStates[turn.listKey]?.receipt?.revealed == turn', self.chat)
         self.assertIn('viewportState?.receipt?.ready = turn.takeIf { ready }', self.chat)
-        self.assertIn('viewportState?.receipt?.revealed = turn.takeIf { settled }', self.chat)
+        self.assertIn('viewportState?.receipt?.let { receipt ->', self.chat)
+        self.assertIn('receipt.revealed = turn.takeIf { settled }', self.chat)
+        self.assertIn('receipt.admissionRevision = actions.replyAdmissionRevision.takeIf { settled }', self.chat)
         self.assertIn('onDispose { onContentReady(false); onRevealSettled(false);', self.chat)
 
     def test_read_grant_observes_raw_callback_but_executes_latest_stable_handler(self):

@@ -2091,6 +2091,12 @@ internal fun AssistantTurn(
         else if (stoppedAtVisible) generationComplete && reveal.settledAtVisibleFrontier()
         else reveal.settled && (!(turn.status == RunStatus.COMPLETED || requestComplete) || generationComplete && reveal.bodyInkComplete())
     val revealSettled = textSettled && reasoningReady && (bodyVisible || ordered.body.isEmpty()) && (!requestComplete || workflowSettled.value)
+    if (requestComplete && app.daiyu.android.diagnostics.ChatGeometryTrace.active) SideEffect {
+        app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_admission_turn",
+            "text_settled" to textSettled, "reasoning_ready" to reasoningReady,
+            "body_visible" to bodyVisible, "body_empty" to ordered.body.isEmpty(),
+            "workflow_settled" to workflowSettled.value, "reveal_settled" to revealSettled)
+    }
     // Without a retained lane, only a completely presented body can become a silent remount.
     if (bodyControl == null && visualScope != null && bodyVisible && bodySources.isNotEmpty() &&
         revealSettled && reveal.bodyInkComplete()) {

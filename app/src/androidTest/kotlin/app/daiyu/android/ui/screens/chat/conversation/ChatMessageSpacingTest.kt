@@ -230,7 +230,7 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
             show(1f, running = true, replyActions = ChatScreenActions(onVisibleTextAdvance = {
                 pulses.add(android.os.SystemClock.uptimeMillis())
             }))
-            if (pulses.isNotEmpty()) fail("Mounting the existing paragraph is silent; ticks=$pulses " +
+            if (pulses.isNotEmpty()) fail("Mounting the existing paragraph is silent; count=${pulses.size} lastTicks=${pulses.takeLast(12)} " +
                 "pipeline=${synchronized(mountTrace) { mountTrace.joinToString() }}\n${paintDump("tail")}")
         } finally { observation.close() }
         fun append(suffix: String) = mainThread {

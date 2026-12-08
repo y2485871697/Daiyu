@@ -14,10 +14,16 @@ internal class WorkflowNarration(val projection: MarkdownProjection?, val reveal
 
 /** Kept outside lazy items: an already admitted tool never disappears after remount. */
 internal class WorkflowVisualAdmissions(initialOwners: Set<String>, sentReplyKey: String? = null) {
-    private val scopes = initialOwners.associateWith { WorkflowVisualScope(it != sentReplyKey) }.toMutableMap()
+    private val historicalOwners = initialOwners.filterTo(mutableSetOf()) { it != sentReplyKey }
+    private val scopes = initialOwners.associateWith { WorkflowVisualScope(it in historicalOwners) }.toMutableMap()
     fun scope(owner: String, baseline: Boolean, live: Boolean = true) =
         scopes.getOrPut(owner) { WorkflowVisualScope(baseline || !live) }
-    fun attach(owner: String, scope: WorkflowVisualScope) { scopes[owner] = scope }
+    fun attach(owner: String, scope: WorkflowVisualScope) {
+        // The retained workflow scope owns live entries, but must not make an
+        // already-mounted conversation's initial body look like newly received text.
+        if (owner in historicalOwners) scope.seedHistoricalBody(owner)
+        scopes[owner] = scope
+    }
     fun retain(owners: Set<String>) { scopes.keys.retainAll(owners) }
 }
 
@@ -65,8 +71,13 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
     fun rememberReleasedBody(key: String) { detachedAnswers[key] = true }
     fun bodyWasReleased(key: String) = detachedAnswers[key] == true
     private val presentedBodies = mutableMapOf<String, List<MarkdownTypingSource>>()
+    private val historicalBodies = mutableMapOf<String, Boolean>()
+    fun seedHistoricalBody(key: String) {
+        // Once read (also by the background lane), the live/historical choice is fixed.
+        historicalBodies.putIfAbsent(key, true)
+    }
     fun bodyBaseline(key: String, sources: List<MarkdownTypingSource>): List<MarkdownTypingSource> =
-        if (baseline) sources.toList() else presentedBodies[key].orEmpty()
+        if (historicalBodies.getOrPut(key) { baseline }) sources.toList() else presentedBodies[key].orEmpty()
     fun bodyPresented(key: String, sources: List<MarkdownTypingSource>) { presentedBodies[key] = sources }
     private val owners = mutableMapOf<String, WorkflowVisualAdmission>()
     private val motions = mutableMapOf<String, WorkflowNodeMotions>()

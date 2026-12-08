@@ -33,6 +33,26 @@ class WorkflowToolPaintAdmissionTest {
         assertFalse(scope.awaitsToolPaint("first-tool"))
     }
 
+    @Test fun retainedScopeUsesInitialHistoricalBodyWithoutSeedingItsToolPaint() {
+        val sources = listOf(MarkdownTypingSource("body", "existing text"))
+        val owners = WorkflowVisualAdmissions(setOf("reply"))
+        val retained = WorkflowVisualScope(baseline = false)
+        owners.attach("reply", retained)
+        assertSame(retained, owners.scope("reply", baseline = false))
+        assertEquals(sources, retained.bodyBaseline("reply", sources))
+        assertTrue(retained.awaitsToolPaint("live-tool"))
+    }
+
+    @Test fun acceptedAndAlreadyLiveLanesNeverAcquireAHistoryBaselineOnAttach() {
+        val sources = listOf(MarkdownTypingSource("body", "received text"))
+        val retained = WorkflowVisualScope(baseline = false)
+        WorkflowVisualAdmissions(setOf("reply"), sentReplyKey = "reply").attach("reply", retained)
+        assertTrue(retained.bodyBaseline("reply", sources).isEmpty())
+        // A window rebuild sees the same reply as an initial row, but its lane is already live.
+        WorkflowVisualAdmissions(setOf("reply")).attach("reply", retained)
+        assertTrue(retained.bodyBaseline("reply", sources).isEmpty())
+    }
+
     @Test fun ownerReplacementCannotReuseAnotherOwnersPaintReceipt() {
         val owners = WorkflowVisualAdmissions(emptySet())
         owners.scope("old", baseline = false).toolPainted("shared-id")

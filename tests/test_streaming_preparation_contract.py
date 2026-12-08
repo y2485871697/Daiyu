@@ -43,7 +43,7 @@ class StreamingPreparationContract(unittest.TestCase):
         self.assertLess(source.index("MessageHistory.expand(messages)"), source.index("presentations?.retain(history)"))
         self.assertIn("presentations?.present(block) ?: ToolCardPresentations.presentForChat(", source)
         self.assertIn("toolState(message, block)", source)
-        self.assertIn("state = receipt ?: when (confirmedError)", source)
+        self.assertIn("state = if (display.terminalWaiting) WorkStepState.AWAITING_EXIT else receipt ?: when (confirmedError)", source)
         self.assertIn("integrateReasoning = hasWorkflow, presentations = presentations", source)
 
     def test_pure_presentation_cache_has_exact_keys_and_bounded_retention(self):

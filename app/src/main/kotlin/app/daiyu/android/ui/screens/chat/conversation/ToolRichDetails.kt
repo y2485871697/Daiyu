@@ -30,6 +30,7 @@ data class ToolRichDetailsUi(
 internal object ToolRichDetails {
     private const val MAX_INPUT = 131_072
     private const val MAX_TEXT = 16_384
+    private const val MAX_TERMINAL_INPUT = 1_048_576
     private const val MAX_TECHNICAL_JSON = 32_768
     private const val TRUNCATED_JSON = "…结构化回执过长，完整原文未展开；可查看上方已提取字段"
     private val secretKey = Regex("(?i)(password|passwd|pwd|secret|token|authorization|cookie|credential|api.?key|private.?key|access.?key|verification.?code|auth|sensitive|data_base64|验证码)")
@@ -40,13 +41,16 @@ internal object ToolRichDetails {
     private val url = Regex("https?://[^\\s<>\\\"']+")
     private val knownToken = Regex("\\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{12,}|eyJ[A-Za-z0-9_-]{12,}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)\\b")
 
-    fun scrub(value: String, hidden: Set<String> = emptySet(), limit: Int = MAX_TEXT): String {
-        var text = value.take(MAX_INPUT).replace(privateBlock, "[私钥已隐藏]")
+    fun scrub(value: String, hidden: Set<String> = emptySet(), limit: Int = MAX_TEXT): String =
+        scrubBounded(value, hidden, limit, MAX_INPUT)
+
+    private fun scrubBounded(value: String, hidden: Set<String>, limit: Int, inputLimit: Int): String {
+        var text = value.take(inputLimit).replace(privateBlock, "[私钥已隐藏]")
         hidden.filter { it.isNotEmpty() }.sortedByDescending { it.length }.forEach { secret ->
-            if (text.length > MAX_INPUT) return "[敏感内容已隐藏]"
+            if (text.length > inputLimit) return "[敏感内容已隐藏]"
             text = text.replace(secret, "[已隐藏]")
         }
-        if (text.length > MAX_INPUT) return "[敏感内容已隐藏]"
+        if (text.length > inputLimit) return "[敏感内容已隐藏]"
         text = text.replace(bearer, "[认证值已隐藏]").replace(knownToken, "[令牌已隐藏]")
             .replace(assignment) { it.groupValues[1] + "[已隐藏]" }.replace(flags) { it.groupValues[1] + "[已隐藏]" }
             .replace(url) { match -> safeUrl(match.value) }
@@ -69,7 +73,8 @@ internal object ToolRichDetails {
         val encodedScreenshot = screenScreenshot ?: (toolName == "screen" &&
             (args?.optString("operation") == "screenshot" || (args?.optString("operation") == "observe" &&
                 !args.has("observation_id") && app.daiyu.android.media.NativeScreenImage.isVisualFallback(result))))
-        val envelope = if (encodedScreenshot) null else resultJson.read(if (category in setOf("terminal", "background_job")) 1_048_576 else MAX_INPUT)
+        val terminal = category == "terminal" || category == "background_job"
+        val envelope = if (encodedScreenshot) null else resultJson.read(if (terminal) MAX_TERMINAL_INPUT else MAX_INPUT)
         val output = if (category in setOf("apps", "files", "personal_search", "device_read", "system_action", "terminal", "background_job"))
             envelope?.optJSONObject("data") ?: envelope else envelope
         val cookies = category == "browser" && (args?.optString("action") in setOf("get_cookies", "set_cookies"))
@@ -88,6 +93,13 @@ internal object ToolRichDetails {
             }
         }
         secrets(args); secrets(envelope)
+        val terminalSecrets by lazy { hidden.mapTo(linkedSetOf(), ::plainToolTerminalText) }
+        fun terminalText(value: String): String {
+            // Keep the decoded page for disclosure/copy, not just the three-line card preview.
+            val plain = plainToolTerminalText(value.take(MAX_TERMINAL_INPUT))
+            val text = scrubBounded(plain, terminalSecrets, MAX_TERMINAL_INPUT, MAX_TERMINAL_INPUT)
+            return if (value.length > MAX_TERMINAL_INPUT) "$text\n…内容已截断" else text
+        }
         if (category == "gui") (args?.opt("text") as? String)?.takeIf { it.isNotBlank() }?.let { hidden += it }
         fun clean(value: Any?, max: Int = 512): String? = when (value) {
             null, JSONObject.NULL -> null
@@ -111,11 +123,11 @@ internal object ToolRichDetails {
         }
         fun document(source: JSONObject?, key: String, title: String, code: Boolean = false) {
             val value = source?.opt(key) as? String ?: return
-            val terminalOutput = category in setOf("terminal", "background_job") && source !== args &&
+            val terminalOutput = terminal && source !== args &&
                 title in setOf("标准输出", "标准错误", "已收到输出", "任务日志", "守护日志")
             if (value.isNotBlank() || terminalOutput) {
                 if (source !== args) outputDocument = true
-                val text = scrub(value, hidden)
+                val text = if (terminalOutput) terminalText(value) else scrub(value, hidden)
                 if (source !== args) {
                     if (title in setOf("操作回执", "错误回执") && text in returnedTexts) return
                     returnedTexts += text
@@ -335,13 +347,18 @@ internal object ToolRichDetails {
             if (envelope !== output) documents(envelope, "message" to "操作回执", "error" to "错误回执")
             if (category !in setOf("delegation", "child_control")) document(output, "result", "操作回执")
         }
-        val unreadableTerminalReceipt = category in setOf("terminal", "background_job") && output == null &&
+        val unreadableTerminalReceipt = terminal && output == null &&
             result?.trimStart()?.firstOrNull() in setOf('{', '[')
         if (!cookies && category != "user_question" && !unreadableTerminalReceipt && category !in setOf("delegation", "child_control")) {
             if (!outputDocument && entries.isEmpty() && result != null && result.isNotBlank() &&
                 (output == null || category !in ToolCardPresentations.categories || category == "generic")) {
-                val cleaned = if (output == null) scrub(result, hidden) else scrub(sanitizedJson(envelope ?: output, 0).toString(2), hidden)
-                docs += ToolDisclosureUi(if (category in setOf("terminal", "background_job")) "终端输出" else "已记录返回", cleaned, category in setOf("terminal", "background_job", "files", "workspace", "mcp", "generic"))
+                val cleaned = when {
+                    terminal -> terminalText(result)
+                    output == null -> scrub(result, hidden)
+                    else -> scrub(sanitizedJson(envelope ?: output, 0).toString(2), hidden)
+                }
+                docs += ToolDisclosureUi(if (terminal) "终端输出" else "已记录返回", cleaned,
+                    terminal || category in setOf("files", "workspace", "mcp", "generic"))
             }
         }
         val receiptStates = listOfNotNull(envelope, envelope?.optJSONObject("data")).distinct()

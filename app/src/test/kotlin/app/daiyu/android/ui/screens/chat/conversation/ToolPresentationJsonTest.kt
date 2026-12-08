@@ -75,8 +75,8 @@ class ToolPresentationJsonTest {
         assertTrue(full.details.rich.technical.any { it.title == "原始回执" })
         assertEquals(full.copy(details = full.details.copy(rich = full.details.rich.copy(technical = emptyList()))), chat)
         val stdout = chat.details.rich.documents.single { it.title == "标准输出" }.text
-        assertTrue(stdout.startsWith("visible output [已隐藏]"))
-        assertTrue(stdout.endsWith("内容已截断"))
+        assertEquals("visible output [已隐藏]\n" + "line\n".repeat(40_000), stdout)
+        assertTrue(toolOutputPreview(stdout, tail = true).truncated)
     }
 
     @Test fun richScreenshotBranchNeverRequestsTheEncodedResult() {

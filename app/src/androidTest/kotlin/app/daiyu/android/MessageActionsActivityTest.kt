@@ -84,6 +84,33 @@ class MessageActionsActivityTest : WiredActivityTestCase() {
     }
 
 
+    fun testNormalCopyProjectsTerminalOutputWithoutChangingStoredOrOtherBlocks() {
+        val conversation = fixture.database.create("default")
+        val user = Message(MessageId("terminal-copy-user"), conversation.id, RunId("terminal-copy-run"),
+            Message.USER_ROLE, listOf(MessageBlock.Text("prompt", "run command")), RunStatus.COMPLETED)
+        val raw = "\u001b[31mfirst\u001b[m\r\n" + "row\r\n".repeat(4_500) + "\u001b[32mlast\u001b[m\r\n"
+        val receipt = org.json.JSONObject().put("ok", true).put("stdout", raw)
+            .put("stdout_base64", java.util.Base64.getEncoder().encodeToString(raw.toByteArray())).toString()
+        val otherReceipt = """{"stdout":"not terminal","other":"keep the receipt"}"""
+        val assistant = user.copy(id = MessageId("terminal-copy-assistant"), role = Message.ASSISTANT_ROLE,
+            blocks = listOf(
+                MessageBlock.Tool(ToolInvocation(ToolCallId("terminal-copy"), "terminal_exec", "{}"), receipt),
+                MessageBlock.Tool(ToolInvocation(ToolCallId("ordinary-copy"), "read_text_file", "{}"), otherReceipt),
+                MessageBlock.Text("reply", "answer"),
+            ), status = RunStatus.COMPLETED)
+        fixture.database.send(user, assistant.copy(blocks = emptyList(), status = RunStatus.RUNNING))
+        fixture.database.save(assistant)
+        mainThread { activity.select(conversation) }; readySnapshot()
+        mainThread {
+            retainedControls(activity).onCopy(assistant.id.value)
+            val clipboard = checkNotNull(activity.getSystemService(android.content.ClipboardManager::class.java))
+            assertEquals("first\n" + "row\n".repeat(4_500) + "last\n\nread_text_file: $otherReceipt\nanswer",
+                clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        }
+        val stored = fixture.database.messages(conversation.id).map { it.second }.single { it.id == assistant.id }
+        assertEquals(receipt, stored.blocks.filterIsInstance<MessageBlock.Tool>().first().result)
+    }
+
     fun testPendingPreviewCopiesOnlyItsExactTextBeforeHistoryIsAvailable() {
         val key = "pending-user-copy"
         val text = "just sent 中文 👋"

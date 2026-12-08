@@ -9394,7 +9394,7 @@ internal fun copyableImageHostText(message: Message): String? {
     if (message.blocks.none { it is MessageBlock.Tool || it is MessageBlock.Text && it.text.isNotBlank() }) return null
     return message.blocks.map(LegacySearchDisplay::display).joinToString("\n") { block -> when (block) {
         is MessageBlock.Text -> block.text
-        is MessageBlock.Tool -> "${block.invocation.name}: ${block.result ?: "未完成"}"
+        is MessageBlock.Tool -> copyableTerminalToolText(block) ?: "${block.invocation.name}: ${block.result ?: "未完成"}"
         is MessageBlock.Image -> "[图片]"
     } }
 }

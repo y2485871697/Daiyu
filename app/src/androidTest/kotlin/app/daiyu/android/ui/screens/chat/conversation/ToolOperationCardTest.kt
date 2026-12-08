@@ -630,12 +630,13 @@ class ToolOperationCardTest : WiredActivityTestCase() {
 
     fun testLongOutputDisclosureAndHostSlotNeverReplayTools() {
         var executions = 0
-        val body = "long output " + "x".repeat(600)
+        val raw = "\u001b[31mlong output\u001b[m\r\n" + "x".repeat(600) + "\r\n\u001b[32mlast line\u001b[m\r\n"
+        val body = "long output\n" + "x".repeat(600) + "\nlast line\n"
         for (mixed in listOf(false, true)) {
             val source = source(mixed, "long-output-$mixed")
             val message = source.copy(blocks = source.blocks.map { block ->
                 if (block is MessageBlock.Tool) {
-                    block.copy(result = org.json.JSONObject(requireNotNull(block.result)).put("stdout", body).toString())
+                    block.copy(result = org.json.JSONObject(requireNotNull(block.result)).put("stdout", raw).toString())
                 } else block
             })
             val turn = ChatTurnMapper.map(listOf(message), toolState = { _, _ -> WorkStepState.OK }).single() as ChatTurnUi.Assistant
@@ -656,12 +657,13 @@ class ToolOperationCardTest : WiredActivityTestCase() {
             ui.onNodeWithText(body).assertDoesNotExist()
             val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
             ui.onNodeWithTag("tool-output-preview:终端输出", useUnmergedTree = true)
+                .assertTextEquals("…" + "x".repeat(230) + "\nlast line")
                 .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
             assertTrue(layouts.single().lineCount <= 3)
             ui.onNodeWithTag("tool-document:终端输出").performClick()
             ui.onNodeWithText(body).assertExists()
             ui.onNode(hasText("终端输出") and hasAnyAncestor(hasTestTag("tool-output-dialog"))).assertExists()
-            ui.onNodeWithTag("tool-output-meta").assertTextEquals("1 行 · 成功")
+            ui.onNodeWithTag("tool-output-meta").assertTextEquals("4 行 · 成功")
             ui.onNodeWithTag("tool-output-dialog", useUnmergedTree = true).assert(
                 SemanticsMatcher.keyNotDefined(androidx.compose.ui.semantics.SemanticsActions.OnClick))
             ui.onNodeWithTag("tool-output-close", useUnmergedTree = true).assertDoesNotExist()

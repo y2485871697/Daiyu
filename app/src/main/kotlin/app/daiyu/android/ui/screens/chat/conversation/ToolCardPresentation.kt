@@ -27,6 +27,9 @@ internal object ToolCardPresentations {
         group("context", "conversation_reference_read" to "读取会话引用", "context_archive_page" to "读取历史档案", "context_usage" to "查询上下文")
         group("user_question", "ask_user" to "向用户提问")
     }
+    internal fun terminalCategory(name: String): String? =
+        tools[name]?.first?.takeIf { it == "terminal" || it == "background_job" }
+
     private val browserActions = mapOf("list_tabs" to "查看标签页", "get_readable" to "读取正文", "get_text" to "读取正文", "find_elements" to "查找元素", "get_page_info" to "读取页面信息", "get_backbone" to "读取页面结构", "screenshot" to "网页截图", "new_tab" to "新建标签页", "close_tab" to "关闭标签页", "navigate" to "打开页面", "click" to "网页点击", "type" to "网页输入", "hover" to "悬停网页元素", "scroll" to "网页滚动", "execute_js" to "执行网页脚本", "fetch" to "获取网页资源", "get_cookies" to "读取 Cookie", "set_cookies" to "设置 Cookie", "scroll_and_collect" to "滚动收集网页内容", "set_user_agent" to "设置浏览器标识", "set_viewport" to "设置网页视口", "wait_for_selector" to "等待网页元素", "wait_for_dom_stable" to "等待页面稳定", "reload" to "刷新网页", "go_back" to "网页后退", "go_forward" to "网页前进")
     private val guiActions = mapOf("observe" to "查看屏幕", "screenshot" to "手机截图", "tap" to "点击", "long_press" to "长按", "scroll_forward" to "滚动", "scroll_backward" to "滚动", "input" to "输入", "back" to "系统按键", "home" to "系统按键", "recents" to "系统按键", "notifications" to "系统按键")
 

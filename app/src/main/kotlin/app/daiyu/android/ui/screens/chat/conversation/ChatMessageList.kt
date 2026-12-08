@@ -2269,6 +2269,7 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
                     "source_chars" to text.text.length, "parsed_chars" to displayed.length,
                     "visible_chars" to current.limit(text.itemId), "ink_cursor_chars" to ink?.position,
                     "ink_baseline_chars" to ink?.baselineEnd, "has_painted_glyph" to ink?.hasPaintedGlyph,
+                    "first_glyph_cursor_chars" to ink?.firstGlyphCursor, "first_glyph_route" to ink?.firstGlyphRoute,
                     "source_drawn" to current.wasDrawn(text.itemId, text.text, text.markdownWindow))
             }
             if (reportNarrationDraw && !current.wasDrawn(text.itemId, text.text, text.markdownWindow) &&

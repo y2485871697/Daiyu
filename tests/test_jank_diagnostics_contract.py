@@ -223,6 +223,28 @@ class JankDiagnosticsContract(unittest.TestCase):
 
 
 class DisclosureEvidenceContract(unittest.TestCase):
+    def test_foreground_ink_wait_trace_distinguishes_frame_gap_and_unadvanced_cursor(self):
+        ink = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/MarkdownInk.kt').read_text()
+        trace = ink.split('fun traceForegroundWait', 1)[1].split('fun canStep', 1)[0]
+        for field in ('last_drawn_chars', 'admitted_chars', 'can_step', 'clearance_held', 'publication_ready'):
+            self.assertIn(f'"{field}"', trace)
+        self.assertNotIn('text: String', trace)
+        for phase in ('frame_gap', 'stationary', 'resumed'):
+            self.assertIn(f'"{phase}"', ink)
+        self.assertIn('now - stationarySince >= 750_000_000L', ink)
+        self.assertIn('!stationaryReported && cursorBefore == ink.position', ink)
+
+    def test_reply_first_glyph_trace_reports_cursor_and_fixed_route(self):
+        base = ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
+        ink = (base / 'MarkdownInk.kt').read_text()
+        chat = (base / 'ChatMessageList.kt').read_text()
+        for route in ('foreground', 'offscreen', 'background', 'initial'):
+            self.assertIn(f'"{route}"', ink)
+        self.assertIn('if (normalized > position) lastAdvanceRoute = route', ink)
+        self.assertIn('whole > 0 && firstGlyphCursor == null', ink)
+        self.assertIn('"first_glyph_cursor_chars" to ink?.firstGlyphCursor', chat)
+        self.assertIn('"first_glyph_route" to ink?.firstGlyphRoute', chat)
+
     def test_reveal_and_geometry_share_bounded_metadata_without_text_payloads(self):
         root = Path(__file__).resolve().parents[1]
         base = root / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'

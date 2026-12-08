@@ -50,6 +50,10 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     fun paintPositionForWrap(offset: Int): Double = paintedEnds[offset] ?: 0.0
     fun paintedLength(offset: Int): Int = (paintedEnds[offset] ?: 0.0).toInt()
     private var tickFrontier = start
+    // Keep provenance on the retained cursor so a remount can report how it reached its first glyph.
+    private var lastAdvanceRoute: String? = null
+    var firstGlyphCursor: Double? = null; private set
+    var firstGlyphRoute: String? = null; private set
     var hasPaintedGlyph by mutableStateOf(false)
         private set
     fun resumePainted(next: MarkdownTypingSource): MarkdownInk? {
@@ -73,6 +77,10 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     var onGlyphDrawn: ((Int) -> Unit)? = null
     fun reportDraw(offset: Int, whole: Int, boundaries: MarkdownTextBoundaries) {
         val end = offset + whole
+        if (whole > 0 && firstGlyphCursor == null) {
+            firstGlyphCursor = position
+            firstGlyphRoute = lastAdvanceRoute ?: "initial"
+        }
         if (end > 0 && !hasPaintedGlyph) hasPaintedGlyph = true
         if (end <= tickFrontier) return
         var start = (tickFrontier - offset).coerceAtLeast(0)
@@ -86,6 +94,17 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         if (count > 0) { HapticTrace.mark(HC.INK_DRAW, count); notify(count) }
     }
     private var lastDrawnProgress by mutableDoubleStateOf(-1.0)
+
+    fun traceForegroundWait(owner: Long, phase: String, elapsedNanos: Long, admitted: Int,
+        textLength: Int, canStep: Boolean, held: Boolean, paintReady: Boolean) {
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        if (!trace.active) return
+        trace.record("reply_ink_wait", "owner" to owner, "phase" to phase,
+            "elapsed_ms" to elapsedNanos / 1_000_000L, "cursor_chars" to position,
+            "last_drawn_chars" to lastDrawnProgress, "admitted_chars" to admitted,
+            "text_chars" to textLength, "can_step" to canStep,
+            "clearance_held" to held, "publication_ready" to paintReady)
+    }
 
     fun canStep(text: String, limit: Int): Boolean = position >= limit ||
         lastDrawnProgress == position || text.getOrNull(position.toInt()) == '\uFFFC'
@@ -109,18 +128,21 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
 
     fun advance(text: String, boundaries: MarkdownTextBoundaries, limit: Int, seconds: Double) {
         if (detached || !canStep(text, limit)) return
-        step(text, boundaries, limit, seconds)
+        step(text, boundaries, limit, seconds, "foreground")
     }
 
     val glyphPaint by lazy(LazyThreadSafetyMode.NONE) { Paint() }
     var detached by mutableStateOf(false)
     // This is the same cursor the next on-screen layout will read, not a motor queue.
     fun advanceDetached(text: String, boundaries: MarkdownTextBoundaries, seconds: Double): Boolean =
-        advanceDetachedGraphemes(text, boundaries, seconds) > 0
+        advanceDetachedByRoute(text, boundaries, seconds, "offscreen") > 0
 
-    fun advanceDetachedGraphemes(text: String, boundaries: MarkdownTextBoundaries, seconds: Double): Int {
+    fun advanceDetachedGraphemes(text: String, boundaries: MarkdownTextBoundaries, seconds: Double): Int =
+        advanceDetachedByRoute(text, boundaries, seconds, "background")
+
+    private fun advanceDetachedByRoute(text: String, boundaries: MarkdownTextBoundaries, seconds: Double, route: String): Int {
         if (!detached || position >= text.length) return 0
-        step(text, boundaries, text.length, seconds)
+        step(text, boundaries, text.length, seconds, route)
         val end = boundaries.floor(position.toInt())
         if (end <= tickFrontier) return 0
         var start = boundaries.floor(tickFrontier)
@@ -134,7 +156,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         return count
     }
 
-    private fun step(text: String, boundaries: MarkdownTextBoundaries, limit: Int, seconds: Double) {
+    private fun step(text: String, boundaries: MarkdownTextBoundaries, limit: Int, seconds: Double, route: String) {
         val admittedEnd = boundaries.floor(limit.coerceIn(0, text.length))
         val leafIndex = leafEnds.binarySearch(position.toInt()).let { if (it >= 0) it + 1 else -it - 1 }
         val end = if (detached) admittedEnd else minOf(admittedEnd, leafEnds.getOrNull(leafIndex) ?: admittedEnd)
@@ -156,7 +178,9 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         val cursor = if (start == end) end.toDouble() else start + (next - start) * budget
         val integer = kotlin.math.round(cursor)
         // A few accumulated ULPs must not admit an extra, effectively invisible glyph.
-        position = if (kotlin.math.abs(cursor - integer) <= Math.ulp(cursor) * 4) integer else cursor
+        val normalized = if (kotlin.math.abs(cursor - integer) <= Math.ulp(cursor) * 4) integer else cursor
+        if (normalized > position) lastAdvanceRoute = route
+        position = normalized
     }
 }
 
@@ -203,11 +227,35 @@ internal fun rememberPartInk(reveal: MarkdownReveal, id: String, bodyPaintFeedba
     LaunchedEffect(ink, admission, busy, paused) {
         if (busy && !paused) {
             var before = withFrameNanos { it }
+            var stationarySince = before
+            var stationaryReported = false
+            val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
             while (ink.position < admission.value.toDouble() && !ink.detached) {
                 withFrameNanos { now ->
                     // advance rejects unpainted ink; blocked frames must not accrue time debt.
-                    if (currentPlayback?.let { it.paused || it.control.stopped } != true)
-                        ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9)
+                    val allowed = currentPlayback?.let { it.paused || it.control.stopped } != true
+                    val cursorBefore = ink.position
+                    if (allowed) ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9)
+                    if (trace.active) {
+                        val phase = when {
+                            now - before >= 750_000_000L -> "frame_gap"
+                            stationaryReported && cursorBefore != ink.position -> "resumed"
+                            allowed && !stationaryReported && cursorBefore == ink.position &&
+                                now - stationarySince >= 750_000_000L -> "stationary"
+                            else -> null
+                        }
+                        if (phase != null) {
+                            ink.traceForegroundWait(reveal.diagnosticOwner, phase,
+                                now - if (phase == "frame_gap") before else stationarySince,
+                                admission.value, currentText.length, ink.canStep(currentText, admission.value),
+                                clearance?.held == true, reveal.publication.ready)
+                            if (phase == "stationary") stationaryReported = true
+                        }
+                    }
+                    if (!allowed || cursorBefore != ink.position || !trace.active) {
+                        stationarySince = now
+                        stationaryReported = false
+                    }
                     before = now
                 }
             }

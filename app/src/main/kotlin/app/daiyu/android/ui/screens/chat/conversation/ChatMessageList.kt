@@ -2029,7 +2029,10 @@ internal fun AssistantTurn(
     }
     val reasoningReady = turn.reasoningStopped || handoff.ready(reportedReasoning)
     val projection = rememberMarkdownProjection(sources, streaming = turn.status == RunStatus.RUNNING && !requestComplete, windows = bodySources.map { it.window })
-    val contentReady = projection?.sources == sources && projection?.windows.orEmpty() == bodySources.map { it.window }.takeIf { it.any { window -> window != null } }.orEmpty()
+    // A workflow-only row has no Markdown body to parse or paint before admission.
+    val hasNoBodyText = bodySources.isEmpty()
+    val contentReady = hasNoBodyText || (projection?.sources == sources &&
+        projection?.windows.orEmpty() == bodySources.map { it.window }.takeIf { it.any { window -> window != null } }.orEmpty())
     val generationComplete = (turn.status != RunStatus.RUNNING || requestComplete) && ordered.pending.isEmpty() && contentReady
     var answerReleased by rememberSaveable(turn.listKey, ordered.work != null) {
         mutableStateOf(ordered.work == null && reasoningReady && ordered.body.isNotEmpty())
@@ -2066,7 +2069,8 @@ internal fun AssistantTurn(
     }
     val bodyControl = LocalReplyPlayback.current?.control
     val stoppedAtVisible = bodyControl?.let { it.matches(turn) && it.stopped } == true
-    val textSettled = if (stoppedAtVisible) generationComplete && reveal.settledAtVisibleFrontier()
+    val textSettled = if (hasNoBodyText) true
+        else if (stoppedAtVisible) generationComplete && reveal.settledAtVisibleFrontier()
         else reveal.settled && (!(turn.status == RunStatus.COMPLETED || requestComplete) || generationComplete && reveal.bodyInkComplete())
     val revealSettled = textSettled && reasoningReady && (bodyVisible || ordered.body.isEmpty()) && (!requestComplete || workflowSettled.value)
     // Without a retained lane, only a completely presented body can become a silent remount.

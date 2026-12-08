@@ -21,7 +21,13 @@ adb_stage() {
   local phase=$1 limit=$2 code=0
   shift 2
   printf '%s begin phase=%s budget=%ss\n' "$(date -u +%FT%TZ)" "$phase" "$limit" | tee -a smoke/stages.txt >&3
-  ADB_OUTER_TIMEOUT=1 timeout --kill-after=5 "$limit" adb "$@" || code=$?
+  if test "$phase" = instrumentation; then
+    ADB_OUTER_TIMEOUT=1 python3 "$SCRIPT_DIR/acceptance/instrumentation_progress.py" \
+      --directory smoke/instrumentation-progress --expected-tests "$expected" --stall-seconds 600 \
+      -- timeout --foreground --kill-after=5 "$limit" adb "$@" 2>&3 || code=$?
+  else
+    ADB_OUTER_TIMEOUT=1 timeout --kill-after=5 "$limit" adb "$@" || code=$?
+  fi
   printf '%s end phase=%s exit=%s\n' "$(date -u +%FT%TZ)" "$phase" "$code" | tee -a smoke/stages.txt >&3
   return "$code"
 }
@@ -976,8 +982,7 @@ if test "$expected" -gt 0; then
   if test "$instrumentation_mode" = candidate; then
     instrumentation_options=(-e timeout_msec 180000)
   fi
-  adb_stage instrumentation "$instrumentation_budget" shell am instrument -w -r "${instrumentation_options[@]}" -e class "$test_classes" app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner 2>&1 |
-    python3 "$SCRIPT_DIR/acceptance/instrumentation_progress.py" --directory smoke/instrumentation-progress --expected-tests "$expected" 2>&3 |
+  adb_stage instrumentation "$instrumentation_budget" shell am instrument -w -r "${instrumentation_options[@]}" -e class "$test_classes" app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner |
     tee smoke/platform-tests.txt
   result_options=()
   if test -n "${SMOKE_TEST_METHOD:-}"; then

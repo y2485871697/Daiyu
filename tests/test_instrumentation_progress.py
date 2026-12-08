@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
 import threading
 import unittest
 from unittest.mock import patch
@@ -221,10 +223,42 @@ class InstrumentationProgressTest(unittest.TestCase):
                 progress.observe(source, output, Path(temporary), 2)
             self.assertEqual(output.getvalue(), raw)
 
+    def test_live_repeated_completed_method_cannot_extend_watchdog_even_after_all_tests(self):
+        # The same method is repeated with a different claimed ordinal each time.
+        payload = [frame(0, i) for i in range(1, 60)]
+        code = ("import os,time\nfor data in " + repr(payload) +
+                ":\n    os.write(1, data + b'emulator noise\\n')\n    time.sleep(.05)\n")
+        script = Path(progress.__file__)
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / 'adb').write_text('#!/bin/sh\nexit 0\n')
+            (directory / 'adb').chmod(0o755)
+            result = subprocess.run([sys.executable, str(script), '--directory', str(directory),
+                                     '--expected-tests', '1', '--stall-seconds', '1', '--',
+                                     sys.executable, '-c', code], capture_output=True, timeout=8,
+                                    env=dict(os.environ, PATH=f"{directory}{os.pathsep}{os.environ['PATH']}"))
+            self.assertEqual(result.returncode, 124, result.stderr.decode())
+            self.assertIn(b'emulator noise', result.stdout)
+            snapshot = json.loads(next(directory.glob('*-stall-timeout.json')).read_text())
+            self.assertEqual(snapshot['unique_completed'], 1)
+            self.assertFalse(snapshot['acceptance'])
+            self.assertFalse(list(directory.glob('*-final.json')))
+
+    def test_child_exit_code_and_original_bytes_are_not_translated_to_success(self):
+        raw = frame(0) + b'other output\xff'
+        with tempfile.TemporaryDirectory() as temporary:
+            result = subprocess.run([sys.executable, progress.__file__, '--directory', temporary,
+                                     '--expected-tests', '1', '--stall-seconds', '1', '--',
+                                     sys.executable, '-c', f'import os,sys; os.write(1,{raw!r}); sys.exit(7)'],
+                                    capture_output=True, timeout=8)
+        self.assertEqual(result.returncode, 7, result.stderr.decode())
+        self.assertEqual(result.stdout, raw)
+
     def test_shell_uses_separate_evidence_and_preserves_pipefail_and_budgets(self):
         source = (Path(__file__).resolve().parents[1] / 'scripts/smoke_boot.sh').read_text()
         self.assertIn('set -euo pipefail', source)
-        self.assertIn('--directory smoke/instrumentation-progress --expected-tests "$expected" 2>&3 |', source)
+        self.assertIn('--directory smoke/instrumentation-progress --expected-tests "$expected" --stall-seconds 600', source)
+        self.assertIn('-- timeout --foreground --kill-after=5 "$limit" adb "$@" 2>&3', source)
         self.assertIn('tee smoke/platform-tests.txt', source)
         self.assertIn('smoke/visual-diagnostics smoke/instrumentation-progress', source)
         self.assertIn('release) instrumentation_budget=9600', source)

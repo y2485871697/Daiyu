@@ -221,7 +221,9 @@ class WorkTimelineConnectorContractTest(unittest.TestCase):
     def test_disabled_motion_consumes_connector_without_replaying_on_enable(self):
         motion = (CHAT / 'WorkflowNodeMotion.kt').read_text()
         lines = motion[motion.index('internal fun rememberWorkflowLineMotions'):motion.index('internal class WorkflowToolAppearance')]
-        for token in ('LaunchedEffect(progress, enabled)', 'if (!enabled) progress.snapTo(1f)',
+        for token in ('LaunchedEffect(progress, enabled, alreadyReached)',
+                      'owner.reachedInBackground(edge.from) && owner.reachedInBackground(edge.to)',
+                      'if (!enabled || alreadyReached) progress.snapTo(1f)',
                       'else if (animate && progress.value < 1f)',
                       'snapshotFlow { upstream.value?.fraction() ?: 1f }.first { it >= 1f }',
                       'val animate = remember(owner, edge) { owner.connect(edge) }',

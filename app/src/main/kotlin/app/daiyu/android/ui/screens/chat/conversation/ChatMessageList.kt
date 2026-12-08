@@ -1516,6 +1516,7 @@ internal fun ChatMessageList(
             })
     }
     LaunchedEffect(listState, imageLoader, pageActive, scrollResumed) {
+        if (!pageActive || !scrollResumed) return@LaunchedEffect
         val loader = imageLoader ?: return@LaunchedEffect
         val prefetch = MessageThumbnailPrefetch<MessageContentUi>(this) { block ->
             withContext(Dispatchers.IO) {

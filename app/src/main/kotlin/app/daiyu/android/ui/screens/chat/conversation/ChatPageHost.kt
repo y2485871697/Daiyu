@@ -94,11 +94,13 @@ internal fun ChatPageHost(
     val wanted = front?.takeIf { it.owner == owner } ?: candidate
     val currentWanted by rememberUpdatedState(wanted)
     SideEffect { wanted.content = content }
-    val allowed = wanted.ready && wanted.pendingThumbnails.isEmpty() && (ChatPageHostProbe.observer?.allowReady?.invoke(owner) ?: true)
+    // The first visit has no settled page to hold. Publish chat before optional thumbnails.
+    val allowed = wanted.ready && (front == null || wanted.pendingThumbnails.isEmpty()) &&
+        (ChatPageHostProbe.observer?.allowReady?.invoke(owner) ?: true)
     LaunchedEffect(wanted, allowed, wanted.placed, active) {
         if (!active || !allowed || !wanted.placed || wanted === committed) return@LaunchedEffect
         withFrameNanos { }
-        if (currentWanted === wanted && wanted.ready && wanted.pendingThumbnails.isEmpty() && wanted.placed &&
+        if (currentWanted === wanted && wanted.ready && (committed == null || wanted.pendingThumbnails.isEmpty()) && wanted.placed &&
             (ChatPageHostProbe.observer?.allowReady?.invoke(owner) ?: true)) committed = wanted
     }
     val visits = if (front != null && front !== wanted) listOf(front, wanted) else listOf(wanted)

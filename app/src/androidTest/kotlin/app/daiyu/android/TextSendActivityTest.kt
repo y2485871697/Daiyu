@@ -587,6 +587,7 @@ class TextSendActivityTest private constructor(
         awaitPreparing()
         val oldActivity = activity
         activity = recreateActivity(oldActivity)
+        rejectPreparation.set(true)
         // The replacement adopts the same retained ticket, not a fresh editable draft.
         node("chat-draft").assertIsNotEnabled()
         node("chat-send").assertDoesNotExist()
@@ -622,6 +623,45 @@ class TextSendActivityTest private constructor(
         assertEquals(2, fixture.database.conversations().size)
     }
 
+    fun testBackgroundDestroyedChatKeepsOrdinarySendDuringPreparation() {
+        val text = "send once while the chat Activity is absent"
+        val response = "response from the original request"
+        val session = fixture.session(text = response, holdSeconds = 120)
+        setDraft(text)
+        node("chat-send").performClick()
+        awaitPreparing()
+        val old = activity
+        val ticket = checkNotNull(fixture.controller.textSendState()).ticket
+        val controller = fixture.controller
+
+        mainThread { assertTrue(old.moveTaskToBack(true)) }
+        awaitControl("original Activity in background") {
+            old.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED
+        }
+        // Invoke real framework destruction without killing the process, as with Activity reclamation.
+        controlMain { old.finish() }
+        awaitControl("background Activity destroyed") { old.isDestroyed }
+        assertSame(ticket, checkNotNull(controller.textSendState()).ticket)
+        assertEquals(text, fixture.database.draft())
+
+        releasePreparation.countDown()
+        assertTrue("model opens while the old Activity is gone", session.entered.await(10, TimeUnit.SECONDS))
+        val receipt = checkNotNull(controller.textSendState())
+        assertSame(ticket, receipt.ticket)
+        val saved = (receipt.result as ChatController.TextSendResult.Accepted).conversation
+        assertUserText(saved.id, text)
+        assertEquals("", fixture.database.draft())
+
+        activity = startMain()
+        awaitTextSendResult(activity)
+        assertSame(controller, (activity.application as ChatApplication).controller)
+        assertEquals(saved.id.value, controller.preferences.getString("selected", null))
+        assertDraft("")
+        finish(session)
+        ui.waitUntil(10_000) { ui.onAllNodesWithText(response, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        assertUserText(saved.id, text)
+    }
+
     fun testUiSendCommittedReceiptSurvivesRecreationBeforeDelivery() =
         destroyAfterUiSendCommit(recreate = true)
 
@@ -654,7 +694,7 @@ class TextSendActivityTest private constructor(
             private set
         override fun onActivityDestroyed(activity: Activity) {
             if (activity === target) {
-                // Application callback runs from super.onDestroy, AFTER Main's cancellation.
+                // Application callback runs from super.onDestroy, after Main detaches its UI.
                 state = controller.textSendState()
                 destroyed.countDown()
             }
@@ -718,7 +758,7 @@ class TextSendActivityTest private constructor(
             node("chat-draft").assertIsNotEnabled()
 
             // Framework onDestroy runs while the SAME committed ticket is still UI-pending;
-            // its cancelTextSend must not downgrade or lose Accepted.
+            // detaching the old UI must not downgrade or lose Accepted.
             if (recreate) activity = recreateActivity(oldActivity)
             else {
                 mainThread { oldActivity.finish() }
@@ -734,7 +774,7 @@ class TextSendActivityTest private constructor(
             assertTrue("observe real framework destruction", destruction.destroyed.await(5, TimeUnit.SECONDS))
             val atDestruction = checkNotNull(destruction.state)
             assertSame("onDestroy must keep the UI-created ticket", submission.ticket, atDestruction.ticket)
-            assertSame("onDestroy cancellation must preserve Accepted", receipt, atDestruction.result)
+            assertSame("onDestroy must preserve Accepted", receipt, atDestruction.result)
             awaitTextSendResult(activity) // synchronous replacement refresh adopts the real receipt
             assertDraft(""); assertSelection(0, 0)
             node("chat-draft").assertIsEnabled()

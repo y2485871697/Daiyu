@@ -360,7 +360,8 @@ class ChatController internal constructor(private val application:Application,
     internal data class TextSendOwner(val conversationId: ConversationId?, val editorGeneration: Long,
         val draftRevision: Long)
     internal data class TextSendState(val ticket: TextSendTicket, val owner: TextSendOwner,
-        val text: String, val result: TextSendResult? = null, val waitingForPresentation: Boolean = false)
+        val text: String, val result: TextSendResult? = null, val waitingForPresentation: Boolean = false,
+        val survivesActivityDestroy: Boolean = false)
     internal val replyAdmission = app.daiyu.android.domain.runtime.ReplyAdmissionGate()
     private var pendingTextState: TextSendState? = null
     @Synchronized internal fun textSendState(): TextSendState? = pendingTextState
@@ -2770,7 +2771,9 @@ class ChatController internal constructor(private val application:Application,
         val token = synchronized(this) {
             if(isMainContextCompressing(conversation?.id) || pendingTextState != null || !idleAvailable() || text.isBlank() || editorGeneration < 0 || draftRevision < 0) return false
             reservePreparation(conversation?.id, ticket).also {
-                pendingTextState = TextSendState(ticket, owner, text, waitingForPresentation = conversation?.id?.let(replyAdmission::pending) == true)
+                pendingTextState = TextSendState(ticket, owner, text,
+                    waitingForPresentation = conversation?.id?.let(replyAdmission::pending) == true,
+                    survivesActivityDestroy = !voiceConversation)
                 it.videoEditor = ControllerVideoEditor(conversation?.id?.value, editorGeneration, draftRevision, text, true)
             }
         }
@@ -2801,6 +2804,12 @@ class ChatController internal constructor(private val application:Application,
             finishPreparation(token); return false
         }
         return true
+    }
+    internal fun detachTextSendUi(ticket: TextSendTicket) {
+        val survives = synchronized(this) {
+            pendingTextState?.let { it.ticket === ticket && it.survivesActivityDestroy } == true
+        }
+        if (!survives) cancelTextSend(ticket)
     }
     /** Cancellation is scoped to the original editor submission, never a later preparation. */
     internal fun cancelTextSend(ticket: TextSendTicket): Boolean {

@@ -131,6 +131,35 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
         } finally { gate.complete(Unit) }
     }
 
+    fun testFirstChatPageCommitsWithoutWaitingForHistoricalThumbnail() {
+        val entered = AtomicInteger()
+        val ready = CompletableDeferred<ImageBitmap>()
+        val loader = MessageImageLoader { _, _, _ -> entered.incrementAndGet(); ready.await() }
+        try {
+            mainThread {
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        ChatPageHost(owner.conversationId) { presented, report ->
+                            androidx.compose.runtime.SideEffect { report(true) }
+                            Column {
+                                if (presented) androidx.compose.foundation.text.BasicText("real chat page committed")
+                                MessageContent(listOf(MessageContentUi.Image(image)), ChatScreenActions(), loader, markdown = false)
+                            }
+                        }
+                    }
+                }
+            }
+            ui.waitUntil(5_000) { entered.get() == 1 }
+            ui.onNodeWithText("real chat page committed").assertIsDisplayed()
+            ui.onNodeWithContentDescription("消息图片 1").assertDoesNotExist()
+            ready.complete(ImageBitmap(2, 2))
+            ui.waitUntil(5_000) {
+                ui.onAllNodesWithContentDescription("消息图片 1", useUnmergedTree = true).fetchSemanticsNodes().size == 1
+            }
+            ui.onNodeWithText("real chat page committed").assertIsDisplayed()
+        } finally { ready.cancel() }
+    }
+
     fun testColdHistoryImageDoesNotShowLoadingTextAndStillRendersWhenReady() {
         val entered = AtomicInteger()
         val ready = CompletableDeferred<ImageBitmap>()

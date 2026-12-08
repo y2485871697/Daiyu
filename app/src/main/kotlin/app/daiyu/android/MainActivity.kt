@@ -6741,7 +6741,7 @@ class MainActivity : ComponentActivity() {
         cancelGuiEditor()
         fenceVideoRoute()
         controller.detachVideoUi(videoUi)
-        pendingTextSend?.let { controller.cancelTextSend(it.ticket) }
+        pendingTextSend?.let { controller.detachTextSendUi(it.ticket) }
         linuxSettingsVisit = null
         linuxSettingsPageOwner?.close()
         linuxSettingsPageOwner = null
@@ -7533,11 +7533,19 @@ class MainActivity : ComponentActivity() {
         acceptedTextPreview = null
         pendingTextSend = pending
         var unknown = false
-        val queued = try {
-            controller.sendText(selected, owner.editorGeneration, owner.draftRevision, text, pending.ticket, voiceConversation = universal != null) { result ->
-                // The original voice association survives editor loss, Unknown and Activity teardown.
-                completeTextSend(pending, result, universal)
+        val complete: (ChatController.TextSendResult) -> Unit = if (universal == null) {
+            val host = java.lang.ref.WeakReference(this)
+            val deliver: (ChatController.TextSendResult) -> Unit = { result ->
+                host.get()?.completeTextSendUi(pending, result)
             }
+            deliver
+        } else {
+            // Voice still owes its original host an exact receipt, even after teardown.
+            { result -> completeTextSend(pending, result, universal) }
+        }
+        val queued = try {
+            controller.sendText(selected, owner.editorGeneration, owner.draftRevision, text, pending.ticket,
+                voiceConversation = universal != null, complete = complete)
         } catch (_: Exception) {
             controller.cancelTextSend(pending.ticket)
             unknown = true

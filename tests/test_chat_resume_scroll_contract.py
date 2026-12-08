@@ -25,7 +25,7 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('if (frame.recorded) 1024L else 0L', page)
         self.assertIn('val lifecycleState by lifecycle.currentStateFlow.collectAsState()', page)
         self.assertIn('if (!active || !allowed || !wanted.placed || wanted === committed) return@LaunchedEffect', page)
-        self.assertIn('val allowed = wanted.ready && wanted.pendingThumbnails.isEmpty()', page)
+        self.assertIn('val allowed = wanted.ready && (front == null || wanted.pendingThumbnails.isEmpty())', page)
         self.assertIn('if (frame.recorded) {\n                                drawLayer(layer)', page)
         self.assertIn('ChatPresentationSnapshot(flags, layout.totalItemsCount, layout.viewportSize.width, layout.viewportSize.height, missing)', self.chat)
         self.assertIn('presentationTrace.record(ChatPresentationPhase.LIST, it)', self.chat)

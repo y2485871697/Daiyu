@@ -6,6 +6,7 @@ import org.junit.Test
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class SummaryRequestDeadlineScopeTest {
@@ -33,6 +34,7 @@ class SummaryRequestDeadlineScopeTest {
                     deadlines.size
                 }
                 object : ModelSession {
+                    private val cancelled = AtomicBoolean()
                     override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
                         assertTrue(outputs.isEmpty())
                         if (silent) {
@@ -48,7 +50,9 @@ class SummaryRequestDeadlineScopeTest {
                             sink(ModelEvent.TextFinal("answer", reply(index)))
                         }
                     }
-                    override fun cancel() { cancellations.incrementAndGet() }
+                    override fun cancel() {
+                        if (cancelled.compareAndSet(false, true)) cancellations.incrementAndGet()
+                    }
                 }
             }, 4000, 2500, { starts.incrementAndGet(); SummaryRequestDeadline(120_000) { now } }, requireCheckpointFormat = true)
         }

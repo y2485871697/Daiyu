@@ -1000,12 +1000,22 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         val expanded = androidx.compose.ui.semantics.SemanticsProperties.StateDescription
         header.assert(SemanticsMatcher.expectValue(expanded, "已展开"))
         ui.onNodeWithTag("tool-step:queued-old", useUnmergedTree = true).assertExists()
+        val trace = java.util.ArrayDeque<String>()
+        val observation = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            val event = row.optString("event")
+            if (event.startsWith("reply_admission_") || event == "workflow_disclosure_state") synchronized(trace) {
+                if (trace.size == 32) trace.removeFirst()
+                trace.addLast(row.toString())
+            }
+        }
         ui.mainClock.autoAdvance = false
         try {
             ui.runOnUiThread { revision = 7L }
             assertTrue(receipts.isEmpty())
             advanceUntilObserved("old workflow closes and the native draw releases the exact revision") { receipts.isNotEmpty() }
-        } finally { ui.mainClock.autoAdvance = true }
+        } catch (failure: AssertionError) {
+            throw AssertionError("Queued workflow admission frames:\n${synchronized(trace) { trace.joinToString("\n") }}", failure)
+        } finally { observation.close(); ui.mainClock.autoAdvance = true }
         assertEquals(listOf(7L), receipts.toList())
         header.assert(SemanticsMatcher.expectValue(expanded, "已折叠"))
         ui.onNodeWithTag("tool-step:queued-old", useUnmergedTree = true).assertDoesNotExist()

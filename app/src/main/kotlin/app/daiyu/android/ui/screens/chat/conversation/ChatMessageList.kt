@@ -1590,13 +1590,28 @@ internal fun ChatMessageList(
         val revision = actions.replyAdmissionRevision ?: return null
         val keys = actions.replyAdmissionKeys
         if (keys.isEmpty() || !presentationActive || !scrollResumed || !pageActive ||
-            initialPositionPending || currentRetainingRows) return null
+            initialPositionPending || currentRetainingRows) {
+            if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+                app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_admission_viewport",
+                    "revision" to revision, "keys" to keys.size, "presentation" to presentationActive,
+                    "resumed" to scrollResumed, "page_active" to pageActive, "position_pending" to initialPositionPending,
+                    "retaining" to currentRetainingRows)
+            return null
+        }
         val layout = listState.layoutInfo
         if (layout.visibleItemsInfo.isEmpty()) return null
         val bottom = layout.viewportEndOffset - currentOcclusionPx
         val visible = layout.visibleItemsInfo.filter { it.size > 0 && it.offset < bottom &&
             it.offset + it.size > layout.viewportStartOffset }.map { it.key }.toSet()
         val targets = keys.map { currentAssistants[it] ?: return null }
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
+            val visibleTargets = targets.filter { it.listKey in visible }
+            app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_admission_row",
+                "revision" to revision, "targets" to targets.size, "visible" to visibleTargets.size,
+                "projection_ready" to visibleTargets.count { projectionReady(it) },
+                "reveal_settled" to visibleTargets.count { revealSettled(it) },
+                "exact_revision" to visibleTargets.count { nestedStates[it.listKey]?.receipt?.admissionRevision == revision })
+        }
         if (targets.any { it.listKey in visible &&
             (!projectionReady(it) || !revealSettled(it) ||
                 nestedStates[it.listKey]?.receipt?.admissionRevision != revision) }) return null
@@ -1736,6 +1751,9 @@ internal fun ChatMessageList(
                         drawContent()
                         val receipt = replyDraw.value
                         if (receipt != null && admissionFrame() == receipt) chatView.post {
+                            if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+                                app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_admission_draw",
+                                    "revision" to receipt.revision, "current_frame" to (replyDraw.value === receipt))
                             // Posting from this actual draw waits until the final frame's draw
                             // has returned. A newer source/revision cannot consume the receipt.
                             if (replyDraw.value === receipt && admissionFrame() == receipt) {

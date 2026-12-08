@@ -221,10 +221,18 @@ class ChatMessageSpacingTest : WiredActivityTestCase() {
 
     fun testPaintedCharactersEmitBoundedTicksWithoutReplayingHistory() {
         val pulses = java.util.concurrent.CopyOnWriteArrayList<Long>()
-        show(1f, running = true, replyActions = ChatScreenActions(onVisibleTextAdvance = {
-            pulses.add(android.os.SystemClock.uptimeMillis())
-        }))
-        assertTrue("Mounting the existing paragraph is silent", pulses.isEmpty())
+        val mountTrace = java.util.ArrayDeque<String>()
+        val observation = app.daiyu.android.diagnostics.HapticTrace.observe { code, count -> synchronized(mountTrace) {
+            if (mountTrace.size == 36) mountTrace.removeFirst()
+            mountTrace.addLast("$code:$count")
+        } }
+        try {
+            show(1f, running = true, replyActions = ChatScreenActions(onVisibleTextAdvance = {
+                pulses.add(android.os.SystemClock.uptimeMillis())
+            }))
+            if (pulses.isNotEmpty()) fail("Mounting the existing paragraph is silent; ticks=$pulses " +
+                "pipeline=${synchronized(mountTrace) { mountTrace.joinToString() }}\n${paintDump("tail")}")
+        } finally { observation.close() }
         fun append(suffix: String) = mainThread {
             val tail = screen.turns.last() as ChatTurnUi.Assistant
             screen = screen.copy(turns = screen.turns.dropLast(1) + tail.copy(finalText = tail.finalText + suffix))

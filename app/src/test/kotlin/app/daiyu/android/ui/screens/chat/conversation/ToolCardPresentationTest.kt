@@ -200,7 +200,7 @@ class ToolCardPresentationTest {
         }
     }
 
-    @Test fun ordinaryCommandToolsUseTerminalPresentationWithoutChangingReceiptOrIdentity() {
+    @Test fun ordinaryCommandToolsKeepIdentityAndSeparateReadEvidenceFromCommandExit() {
         val cases = listOf("terminal_exec" to "执行命令", "terminal_read" to "读取命令输出")
         cases.forEach { (name, title) ->
             val args = if (name == "terminal_exec")
@@ -224,11 +224,24 @@ class ToolCardPresentationTest {
                 assertEquals("运行与输出", step.categoryDetails!!.heading)
                 assertTrue(step.sections.any { it.title == "输出摘要" && it.text.contains("退出码：0") })
                 assertFalse(step.toString().contains("PRIVATE_VALUE"))
+                if (name == "terminal_read") assertEquals(ToolActivityUi.OUTPUT_READ, step.displayActivity)
+                else assertEquals(ToolActivityUi.from(state), step.displayActivity)
                 step.state
             }
-            assertEquals(WorkStepState.entries.toList(), mappedStates)
+            assertEquals(if (name == "terminal_read") WorkStepState.entries.map { WorkStepState.OK }
+                else WorkStepState.entries.toList(), mappedStates)
             val withoutReceipt = ChatTurnMapper.map(listOf(message)).single() as ChatTurnUi.Assistant
-            assertEquals(WorkStepState.UNKNOWN, withoutReceipt.workProcess!!.segments.flatMap { it.steps }.single().state)
+            assertEquals(if (name == "terminal_read") WorkStepState.OK else WorkStepState.UNKNOWN,
+                withoutReceipt.workProcess!!.segments.flatMap { it.steps }.single().state)
+            val withoutReadProof = message.copy(blocks = listOf(MessageBlock.Tool(invocation,
+                """{"ok":false,"execution":"unknown","state":"unknown"}""")))
+            WorkStepState.entries.forEach { state ->
+                val unconfirmed = ChatTurnMapper.map(listOf(withoutReadProof), toolState = { _, _ -> state })
+                    .single() as ChatTurnUi.Assistant
+                val step = unconfirmed.workProcess!!.segments.flatMap { it.steps }.single()
+                assertEquals(state, step.state)
+                assertEquals(ToolActivityUi.from(state), step.displayActivity)
+            }
             assertEquals(invocation, message.blocks.filterIsInstance<MessageBlock.Tool>().single().invocation)
         }
         for (unknown in listOf("future_terminal_exec", "functions.terminal_exec", "terminal.exec")) {

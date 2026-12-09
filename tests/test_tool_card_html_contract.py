@@ -40,9 +40,10 @@ class ToolCardHtmlContractTest(unittest.TestCase):
         self.assertIn('-> "file"', image_line)
         regression = (ROOT / "app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/ToolCardPresentationTest.kt").read_text()
         self.assertIn("readImageUsesImagePresentationWithoutChangingReceiptOrIdentity", regression)
-        self.assertIn("ordinaryCommandToolsUseTerminalPresentationWithoutChangingReceiptOrIdentity", regression)
+        self.assertIn("ordinaryCommandToolsKeepIdentityAndSeparateReadEvidenceFromCommandExit", regression)
         self.assertIn("WorkStepState.entries", regression)
-        self.assertIn("WorkStepState.UNKNOWN, withoutReceipt", regression)
+        self.assertIn('if (name == "terminal_read") WorkStepState.OK else WorkStepState.UNKNOWN', regression)
+        self.assertIn("withoutReadProof", regression)
 
     def test_terminal_execution_target_is_receipt_driven_and_kept_in_step_headers(self):
         target = (CHAT / "TerminalToolTarget.kt").read_text()

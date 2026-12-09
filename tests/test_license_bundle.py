@@ -286,7 +286,7 @@ class RepositoryLicenseInventoryTest(unittest.TestCase):
                      "InterceptedDialogQueue.kt", "BrowserUseManager.kt"):
             self.assertIn('"' + name + '"', gradle)
             self.assertIn('`' + name + '`', readme)
-        self.assertIn("does compile", readme)
+        self.assertIn("compiles six upstream files", readme)
         self.assertNotIn("not yet wired into the app build", readme)
 
 

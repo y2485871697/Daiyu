@@ -256,7 +256,7 @@ class ScenarioCliTests(unittest.TestCase):
         self.assertNotIn('"passed"', json.dumps(output))
 
     def test_supplied_spec_integrity_and_no_ledger_substitution(self):
-        path = ROOT / "docs" / "refactor-input" / "acceptance.json"
+        path = ROOT / "docs" / "acceptance" / "specs" / "acceptance.json"
         # Required integration input, not a silent skip to a reduced mock spec.
         spec, digest = evidence.load_json(path)
         plan = scenarios.make_plan(spec, digest, SHA, digest)

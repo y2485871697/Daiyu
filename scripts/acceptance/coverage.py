@@ -9,7 +9,7 @@ from evidence import (DIGEST, KINDS, ROLES, SCHEMA_VERSION, InvalidEvidence,
                       SafeParser, full_sha, load_json, require, spec_floors,
                       spec_items)
 
-# Explicit per-AC routing reviewed against docs/并行分工.md and acceptance.json.
+# Evidence routes for the cases in docs/acceptance/specs/acceptance.json.
 # Feature identifiers are identity guards, NOT task/owner numbers. In particular
 # F20 belongs to task 12, F31 has two owners, and F01 splits between 15 and 16.
 # Values: (expected feature_id, routing owner). 1 integrates, 19 reviews sources,

@@ -63,7 +63,7 @@ def verify(env, record, source_run, jobs, changed, *, checkout_sha=None):
         'scripts/verify_boundaries.py', 'scripts/daily_release.py',
     }
     if variant in ('compile', 'diagnostic'):
-        validation_files.update({'docs/重构清单.md', '更新说明.md',
+        validation_files.update({'docs/开发指南.md', '更新说明.md',
                                  '.github/workflows/reconnect-checks.yml',
                                  '.github/workflows/popup-layout-checks.yml'})
     validation_dirs = ('scripts/acceptance/', 'tests/', 'docs/acceptance/')
@@ -143,7 +143,7 @@ def verify_candidate(env, root, source_run, jobs, changed, source_workflow, curr
     allowed_files = {'scripts/smoke_boot.sh', 'scripts/verify_smoke_source.py',
                      'scripts/adb_bounded.sh', 'scripts/install_bounded_adb.sh',
                      'scripts/prepare_smoke_emulator.sh', 'scripts/verify_boundaries.py', '.github/workflows/build.yml',
-                     'docs/重构清单.md', '更新说明.md'}
+                     'docs/开发指南.md', '更新说明.md'}
     allowed_dirs = ('scripts/acceptance/', 'tests/', 'docs/acceptance/')
     if any(not isinstance(path, str) or '\\' in path
            or any(part in ('', '.', '..') for part in path.split('/'))

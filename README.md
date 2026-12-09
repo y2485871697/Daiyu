@@ -21,19 +21,9 @@
 
 系统权限按功能单独申请。无障碍、悬浮窗和 Root 增强不默认打开。
 
-## 构建
+## 开发
 
-Android 8.0 起。应用字节码目标是 Java 17，编译使用项目配置的 JDK。
-
-```sh
-./gradlew :app:assembleDebug
-```
-
-模块是 `:app` 和 `:core-domain`。调试包由仓库的 GitHub Actions 工作流「代鱼构建」手动触发，产物为开发用 debug APK，不是正式签名发布。
-
-## 项目文档
-
-见 [文档索引](docs/README.md)，包含开发指南、验收入口、许可和历史文档。
+应用支持 Android 8.0（API 26）及以上。构建、测试和第三方许可见[项目文档](docs/README.md)。
 
 ## 参与
 

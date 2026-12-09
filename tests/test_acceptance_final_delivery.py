@@ -54,9 +54,9 @@ class FinalDeliveryTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.repo = self.root / "repo"
-        canonical = self.repo / "docs/refactor-input/acceptance.json"
+        canonical = self.repo / "docs/acceptance/specs/acceptance.json"
         canonical.parent.mkdir(parents=True)
-        canonical.write_bytes((ROOT / "docs/refactor-input/acceptance.json").read_bytes())
+        canonical.write_bytes((ROOT / "docs/acceptance/specs/acceptance.json").read_bytes())
         self.spec, self.spec_digest = evidence.load_json(canonical)
         self.expected = {"sha": SHA, "run_id": 42, "attempt": 1}
         self.run = {"id": 42, "run_attempt": 1, "head_sha": SHA,

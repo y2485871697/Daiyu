@@ -248,7 +248,7 @@ def verify(manifest_path, manifest_sha256, repo_root, evidence_root,
                              "logcat_sha256": report["logcat"]["sha256"]})
     # The single canonical 81-case specification is always used. No count or
     # alternate specification CLI escape hatch, no plan/coverage conversion.
-    spec, spec_digest = load_json(Path(repo_root) / "docs/refactor-input/acceptance.json")
+    spec, spec_digest = load_json(Path(repo_root) / "docs/acceptance/specs/acceptance.json")
     evidence.spec_items(spec, 81)
     business = None
     if doc["business"] is not None:

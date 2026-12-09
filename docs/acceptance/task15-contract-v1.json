@@ -5,7 +5,7 @@
   "status": "specification_only",
   "tests_executed": false,
   "execution_note": "Specification structure only; validator/unit-test success is not product acceptance. No product tests have been executed.",
-  "sources": ["docs/并行分工.md", "docs/重构清单.md", "docs/refactor-input/acceptance.json"],
+  "sources": ["docs/acceptance/specs/acceptance.json", "docs/acceptance/specs/features.json"],
   "cases": [
     {
       "id": "T15-P01-01", "feature_id": "P01", "scenario_id": "assistant_crud_bindings",

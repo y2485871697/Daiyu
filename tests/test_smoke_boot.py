@@ -350,7 +350,7 @@ class SourceTests(unittest.TestCase):
         record = dict(source_sha='a' * 40, run_id='123', attempt='1', application_id='app.daiyu.android', variant='debug', debuggable=True)
         run = dict(id=123, run_attempt=1, head_sha='a' * 40, head_branch='main', workflow_id=397560064, status='completed', conclusion='success')
         jobs = [dict(name='单测、检查与开发包', conclusion='success')]
-        source.verify(env, record, run, jobs, ['scripts/smoke_boot.sh', 'docs/acceptance/final-delivery-entry.md',
+        source.verify(env, record, run, jobs, ['scripts/smoke_boot.sh', 'docs/acceptance/README.md',
                                               'scripts/acceptance/cloud_report.py', 'scripts/acceptance/record_tool_tests.py',
                                               '.github/workflows/chat-workflow-checks.yml', 'tests/test_smoke_boot.py'])
         source.verify(env, record, dict(run, conclusion='failure'), jobs, [])
@@ -368,7 +368,7 @@ class SourceTests(unittest.TestCase):
                         ['scripts/prepare_signing.py'], ['scripts/verify_signing.py'],
                         ['scripts/prepare-speech-runtime.py'], ['scripts/new-build-input.py'],
                         ['scripts/cooperation/checks_only.init.gradle'], ['.github/workflows/build.yml'],
-                        ['docs/重构清单.md'], ['scripts/acceptance/../prepare-speech-runtime.py'],
+                        ['docs/开发指南.md'], ['scripts/acceptance/../prepare-speech-runtime.py'],
                         ['tests/../app/build.gradle.kts']):
             with self.assertRaises(ValueError):
                 source.verify(env, record, run, jobs, changed)

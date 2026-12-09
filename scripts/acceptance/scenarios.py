@@ -23,7 +23,6 @@ class Scenario(NamedTuple):
 
 
 # These are reviewed contract identifiers, not input titles or runnable commands.
-# Procedure, limits and evidence obligations live in business-scenarios.md.
 CATALOG = (
     Scenario("BIZ-001", ("AC-002",), ("real_device",),
              ("physical_device_not_arranged",)),

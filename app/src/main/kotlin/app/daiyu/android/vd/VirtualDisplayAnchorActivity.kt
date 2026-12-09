@@ -25,7 +25,7 @@ class VirtualDisplayAnchorActivity : Activity() {
 
     companion object {
         const val LAUNCH_SCHEME = "daiyu-vd-anchor"
-        // Manifest contract, not the app's ordinary task affinity; see docs/integration/vd-owner-stage1.md.
+        // Use the virtual display task affinity declared in the manifest.
         const val TASK_AFFINITY = "app.daiyu.android.vd.anchor"
     }
 }

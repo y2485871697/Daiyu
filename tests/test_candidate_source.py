@@ -64,7 +64,7 @@ class CandidateSourceTests(unittest.TestCase):
     def verify(self, **overrides):
         values = dict(env=self.env, root=self.root, source_run=self.run, jobs=self.jobs,
                       changed=['.github/workflows/build.yml', 'scripts/verify_smoke_source.py',
-                               'tests/test_candidate_source.py', 'docs/重构清单.md', '更新说明.md'],
+                               'tests/test_candidate_source.py', 'docs/开发指南.md', '更新说明.md'],
                       source_workflow=self.previous, current_workflow=self.current)
         values.update(overrides)
         return source.verify_candidate(**values)

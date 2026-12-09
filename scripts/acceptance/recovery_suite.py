@@ -542,8 +542,8 @@ def main(argv=None):
     convert.add_argument("--raw", required=True)
     for mode in ("mapping", "verify"):
         p = sub.add_parser(mode)
-        p.add_argument("--spec", default="docs/refactor-input/acceptance.json")
-        p.add_argument("--features", default="docs/refactor-input/features.json")
+        p.add_argument("--spec", default="docs/acceptance/specs/acceptance.json")
+        p.add_argument("--features", default="docs/acceptance/specs/features.json")
         p.add_argument("--spec-sha256", required=True)
         p.add_argument("--features-sha256", required=True)
         if mode == "verify":

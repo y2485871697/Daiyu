@@ -137,7 +137,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(report["satisfied"])
 
     def test_supplied_81_case_spec_when_available(self):
-        path = MODULE_PATH.parents[2] / "docs" / "refactor-input" / "acceptance.json"
+        path = MODULE_PATH.parents[2] / "docs" / "acceptance" / "specs" / "acceptance.json"
         if not path.exists():
             self.skipTest("parent-supplied spec not present; fixture schema tested separately")
         spec, digest = evidence.load_json(path)

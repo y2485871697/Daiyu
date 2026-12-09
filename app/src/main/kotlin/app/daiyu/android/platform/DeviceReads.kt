@@ -12,7 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.ZonedDateTime
 
-/** 适配 DeviceReads 的时间、网络和音频状态读取，来源见 docs/R06-platform-production.md。
+/** 读取时间、网络和音频状态。
  * 电池与设备状态由 AndroidReadOnlyTools 提供，DeviceActions 写操作另行处理。
  */
 internal object DeviceReads {

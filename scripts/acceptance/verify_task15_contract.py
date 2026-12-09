@@ -16,8 +16,8 @@ MAX_BYTES = 1024 * 1024
 CONTRACT_ID = "task15-contract-v1"
 EXECUTION_NOTE = ("Specification structure only; validator/unit-test success is not "
                   "product acceptance. No product tests have been executed.")
-SOURCES = ["docs/并行分工.md", "docs/重构清单.md",
-           "docs/refactor-input/acceptance.json"]
+SOURCES = ["docs/acceptance/specs/acceptance.json",
+           "docs/acceptance/specs/features.json"]
 # Append within a feature, never renumber/reuse an existing v1 ID.
 SCENARIOS = {
     "P01": ("assistant_crud_bindings", "conversation_owner_ab",

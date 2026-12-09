@@ -287,7 +287,7 @@ class CoverageCliTests(unittest.TestCase):
                 mock.assert_not_called()
 
     def test_repository_spec_all_81_and_shared_floor(self):
-        path = ROOT / "docs" / "refactor-input" / "acceptance.json"
+        path = ROOT / "docs" / "acceptance" / "specs" / "acceptance.json"
         spec, digest = evidence.load_json(path)
         code, report = self.invoke(path=path, digest=digest)
         self.assertEqual(code, 0)

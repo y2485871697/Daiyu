@@ -329,7 +329,7 @@ class TestRefreshContract(unittest.TestCase):
         validate_changes(['app/src/androidTest/kotlin/app/daiyu/android/ConversationPaneSwitchActivityTest.kt',
                           'app/src/test/kotlin/ExampleTest.kt', 'tests/example.py',
                           'core-domain/src/test/kotlin/app/daiyu/android/domain/delegation/RetainedChildTasksPauseTest.kt',
-                          'docs/重构清单.md', '.github/workflows/test-refresh-regression.yml'])
+                          'docs/开发指南.md', '.github/workflows/test-refresh-regression.yml'])
 
     def test_generation_checks_metadata_is_an_exact_validation_path(self):
         path = '.github/workflows/generation-port-checks.yml'

@@ -121,7 +121,7 @@ def spec_items(spec, expected_count=81):
     return ids
 
 
-# Minimum categories taken from docs/refactor-input/acceptance.json methods.
+# Minimum categories taken from docs/acceptance/specs/acceptance.json methods.
 # Unknown/changed methods fail closed; a policy may add but never remove a floor.
 METHOD_KINDS = {
     "自动化故障注入/合成数据": ("platform_automation",),

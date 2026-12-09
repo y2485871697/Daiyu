@@ -51,8 +51,8 @@ class RecoverySuiteTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.spec, self.spec_sha = evidence.load_json(ROOT / "docs/refactor-input/acceptance.json")
-        self.features, self.feature_sha = evidence.load_json(ROOT / "docs/refactor-input/features.json")
+        self.spec, self.spec_sha = evidence.load_json(ROOT / "docs/acceptance/specs/acceptance.json")
+        self.features, self.feature_sha = evidence.load_json(ROOT / "docs/acceptance/specs/features.json")
         self.run = {"id": RUN, "run_attempt": ATTEMPT, "head_sha": SHA,
                     "repository": {"full_name": suite.REPOSITORY}, "workflow_id": suite.WORKFLOW_ID,
                     "head_branch": "main", "event": "workflow_dispatch", "status": "completed", "conclusion": "success"}
@@ -414,8 +414,8 @@ class RecoverySuiteTests(unittest.TestCase):
             self.collect()
         with contextlib.redirect_stdout(io.StringIO()) as output:
             code = suite.main(["mapping", "--spec-sha256", "0"*64, "--features-sha256", self.feature_sha,
-                               "--spec", str(ROOT / "docs/refactor-input/acceptance.json"),
-                               "--features", str(ROOT / "docs/refactor-input/features.json")])
+                               "--spec", str(ROOT / "docs/acceptance/specs/acceptance.json"),
+                               "--features", str(ROOT / "docs/acceptance/specs/features.json")])
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(output.getvalue())["error"], "input_pin_mismatch")
 
@@ -609,8 +609,8 @@ class RecoverySuiteTests(unittest.TestCase):
             self.collect()
 
     def test_cli_mapping_verify_convert_and_all_pins(self):
-        spec_args = ["--spec", str(ROOT / "docs/refactor-input/acceptance.json"),
-                     "--features", str(ROOT / "docs/refactor-input/features.json"),
+        spec_args = ["--spec", str(ROOT / "docs/acceptance/specs/acceptance.json"),
+                     "--features", str(ROOT / "docs/acceptance/specs/features.json"),
                      "--spec-sha256", self.spec_sha, "--features-sha256", self.feature_sha]
         def invoke(args):
             with contextlib.redirect_stdout(io.StringIO()) as output:

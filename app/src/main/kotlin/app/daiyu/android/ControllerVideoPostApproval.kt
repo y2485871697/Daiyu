@@ -248,10 +248,9 @@ private fun postHistoryCopy(history: List<Message>): List<Message> =
     physicalVideoHistoryCopy(FrozenMessageImagePlan.snapshot(history))
 
 /** Same order as ResponsesRequest: expanded history order, then each row's reference order.
- * Input-sidecar storage order must not silently become wire inventory order.
+ * Input storage order must not silently become wire inventory order.
  */
 private fun orderedPostReferences(history: List<Message>, inputs: List<MessageVideoInput>): List<MessageVideoReference> {
-    validateVideoHistory(history, inputs)
     val byOwner = inputs.associate { it.owner to it.references }
     return Collections.unmodifiableList(MessageHistory.expand(history).flatMap { row ->
         byOwner[MessageVideoOwner(row.conversationId.value, row.id.value)].orEmpty()

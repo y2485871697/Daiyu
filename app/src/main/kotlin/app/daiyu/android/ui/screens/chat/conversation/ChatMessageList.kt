@@ -1705,7 +1705,10 @@ internal fun ChatMessageList(
                         item.offset + item.size > layout.viewportStartOffset &&
                         item.offset + item.size <= layout.viewportEndOffset - currentOcclusionPx - currentFollowClearancePx + 1
                 }
-        }.collect { positioned -> entrance.updatePlacement(listState, positioned) }
+        }.collect { positioned ->
+            entrance.updatePlacement(listState, positioned)
+            entrance.request.trace("placement", "ready" to positioned)
+        }
     }
 
     val viewportHeightPx = remember { mutableIntStateOf(0) }
@@ -1950,6 +1953,9 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
             Column(Modifier.widthIn(max = bubbleWidth)
                 .then(if (entering == null) Modifier else Modifier.graphicsLayer {
                     val progress = entering.progress.value
+                    if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+                        entering.request.trace("bubble_layer", "progress_bucket" to (progress * 10).toInt(),
+                            "preview_row" to turn.pending)
                     alpha = (progress * 2f).coerceIn(0f, 1f)
                     transformOrigin = TransformOrigin(1f, 0f)
                     scaleX = userMessageEntranceScale(progress)

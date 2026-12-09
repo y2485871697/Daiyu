@@ -19,12 +19,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalDensity
+import app.daiyu.android.diagnostics.ChatGeometryTrace
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** One UI-owned send, shared by its preparation preview and durable user row. */
 class UserMessageEntrance(val key: String, internal val waitForIme: Boolean = false,
     internal val waitForMedia: Boolean = false) {
+    internal val diagnosticId by lazy(LazyThreadSafetyMode.NONE) { ChatGeometryTrace.newId() }
+    internal fun trace(phase: String, vararg fields: Pair<String, Any?>) {
+        if (ChatGeometryTrace.active) ChatGeometryTrace.record("user_message_entrance",
+            "entrance" to diagnosticId, "phase" to phase, *fields)
+    }
     internal var mediaReady by mutableStateOf(!waitForMedia)
     internal var revisionReady by mutableStateOf(true)
     internal var mediaUnavailable by mutableStateOf(false)
@@ -69,7 +75,11 @@ internal fun rememberUserMessageEntrance(
     val progress = remember(request) { Animatable(if (request.claimed) 1f else 0f) }
     val motion = remember(request, progress) { UserMessageEntranceMotion(request, progress) }
     var wasActive by remember(request) { mutableStateOf(false) }
-    DisposableEffect(request) { onDispose { if (wasActive) request.claim() } }
+    DisposableEffect(request) {
+        onDispose {
+            if (wasActive && request.claim()) request.trace("disposed_before_start")
+        }
+    }
     val density = LocalDensity.current
     val ime = WindowInsets.ime
     val imeSource = WindowInsets.imeAnimationSource
@@ -78,6 +88,7 @@ internal fun rememberUserMessageEntrance(
     LaunchedEffect(motion, active, awaitPlacement) {
         if (!active) {
             if (wasActive || request.claimed) {
+                request.trace("inactive_snap", "claimed" to request.claimed, "progress" to progress.value)
                 request.claim()
                 progress.snapTo(1f)
             }
@@ -97,7 +108,14 @@ internal fun rememberUserMessageEntrance(
         }
         // IME travel may invalidate the placement that originally admitted this send.
         snapshotFlow { request.revisionReady && request.mediaReady && (!awaitPlacement || motion.positioned) }.first { it }
-        if (request.claim()) progress.animateTo(1f, tween(300, easing = LinearEasing))
+        if (request.claim()) {
+            request.trace("animation_started")
+            try {
+                progress.animateTo(1f, tween(300, easing = LinearEasing))
+            } finally {
+                request.trace("animation_ended", "progress" to progress.value)
+            }
+        }
     }
     return motion
 }

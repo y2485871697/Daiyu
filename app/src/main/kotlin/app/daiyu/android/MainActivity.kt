@@ -8390,6 +8390,14 @@ class MainActivity : ComponentActivity() {
                     executionPhase = state?.phase,
                 ).let(::withComposerAdmission))
             if (previousProjection != null) {
+                userMessageEntrance?.let { entry ->
+                    val send = controller.textSendState()
+                    entry.trace("projection",
+                        "waiting_for_presentation" to (send != null && send.ticket.previewKey == entry.key && send.waitingForPresentation),
+                        "preview_row" to (submissionPreview?.key == entry.key),
+                        "durable_row" to chatState.turns.any { it is ChatTurnUi.User && it.matchesKey(entry.messageId) },
+                        "claimed" to entry.claimed)
+                }
                 val tail = chatState.turns.lastOrNull() as? ChatTurnUi.Assistant
                 val oldTail = previousProjection.turns.lastOrNull() as? ChatTurnUi.Assistant
                 val sameConversation = previousProjection.conversationKey == chatState.conversationKey

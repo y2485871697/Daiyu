@@ -183,7 +183,7 @@ class MessageTimeDatabaseTest : InstrumentationTestCase() {
         assertEquals(legacy, target.exportBackup())
     }
 
-    fun testRealV14MessageTableMigrationKeepsNonEmptyVideoWitnessesAndCommandsUntouched() {
+    fun testRealV14MessageTableMigrationInlinesLegacyVideoAndKeepsCommandsUntouched() {
         val (context, db) = fixture(); val turn = pair(db, null)
         val owner = MessageVideoOwner(turn.first.conversationId.value, turn.first.id.value)
         val bytes = byteArrayOf(1, 3, 5, 7)
@@ -205,13 +205,21 @@ class MessageTimeDatabaseTest : InstrumentationTestCase() {
             raw.execSQL("DROP TABLE messages")
             raw.execSQL("ALTER TABLE messages_v14 RENAME TO messages")
             raw.execSQL("CREATE INDEX messages_tail ON messages(conversation_id,seq)")
+            raw.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(ArchiveCodec.blocks(turn.first.blocks).toString(), turn.first.id.value))
+            raw.execSQL("CREATE TABLE message_video_inputs(message_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+            raw.execSQL("INSERT INTO message_video_inputs VALUES(?,?)",
+                arrayOf(turn.first.id.value, MessageVideoInputCodec.encode(turn.first, inputs)))
+            raw.execSQL("CREATE TABLE message_video_witnesses(message_id TEXT PRIMARY KEY)")
+            raw.execSQL("INSERT INTO message_video_witnesses VALUES(?)", arrayOf(turn.first.id.value))
             raw.version = 14
-            listOf("message_video_inputs", "message_video_witnesses", "child_tasks", "child_task_commands").associateWith { snapshot(raw, it) }
+            listOf("child_tasks", "child_task_commands").associateWith { snapshot(raw, it) }
         }
-        assertFalse(before.getValue("message_video_inputs").isEmpty())
         assertEquals(36, db.readableDatabase.version)
         assertEquals(originalRows, rows(db, turn))
         assertTrue(rows(db, turn).all { it.createdAt == null })
+        db.readableDatabase.rawQuery("SELECT 1 FROM sqlite_master WHERE name IN ('message_video_inputs','message_video_witnesses')", null).use {
+            assertFalse(it.moveToFirst())
+        }
         before.forEach { (table, values) -> assertEquals(values, snapshot(db.readableDatabase, table)) }
         db.close()
         assertEquals(originalRows, rows(db, turn))

@@ -4603,16 +4603,6 @@
       "api": "26",
       "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
     },
-    "app.daiyu.android.ControllerVideoWitnessDatabaseTest": {
-      "tests": 9,
-      "milliseconds": 2398,
-      "source_path": "app/src/androidTest/kotlin/app/daiyu/android/ControllerVideoWitnessDatabaseTest.kt",
-      "source_sha256": "31cb2f61e652736dcdc878862c4c1047a5d6bb881b4334d979179b87e5de0b15",
-      "run_id": 46184355149,
-      "attempt": 1,
-      "api": "26",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
-    },
     "app.daiyu.android.ConversationBatchDeleteActivityTest": {
       "tests": 4,
       "milliseconds": 50614,

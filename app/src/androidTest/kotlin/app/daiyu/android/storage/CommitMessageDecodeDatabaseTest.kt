@@ -76,21 +76,27 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
         assertEquals(checkpoint(), runtime.readCommittedCheckpoint(checkpoint()))
     }
 
-    fun testCacheHitRevalidatesVideoWitnessAndSideTable() {
+    fun testChangedInlineVideoBlockIsDecodedAndInvalidMetadataIsNotCached() {
         val db = database.writableDatabase
-        for (change in listOf(
-            "DELETE FROM message_video_witnesses WHERE message_id='assistant'",
-            "INSERT INTO message_video_inputs(message_id,payload) VALUES('assistant','{}')")) {
-            db.beginTransaction()
-            try {
-                CommitMessageDecodeReuse().use { reuse ->
-                    database.runtimeMessage(db, assistant, reuse)
-                    db.execSQL(change)
-                    rejected { database.runtimeMessage(db, assistant, reuse) }
-                    assertEquals(1, reuse.decodeCount)
-                }
-            } finally { db.endTransaction() } // deliberately rollback each injected fault
-        }
+        val owner = app.daiyu.android.media.video.MessageVideoOwner(user.conversationId.value, user.id.value)
+        val block = MessageVideoBlockCodec.fromAsset(app.daiyu.android.media.video.MessageVideoReference(
+            owner, UUID.randomUUID().toString(), "video/mp4", 3, "a".repeat(64), 1000, 32, 24))
+        db.beginTransaction()
+        try {
+            CommitMessageDecodeReuse().use { reuse ->
+                database.storedMessage(db, user.conversationId, user.id.value, reuse)
+                val blocks = app.daiyu.android.context.ArchiveCodec.blocks(user.blocks + block).toString()
+                db.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(blocks, user.id.value))
+                val changed = database.storedMessage(db, user.conversationId, user.id.value, reuse)
+                assertEquals(user.blocks + block, changed.blocks)
+                assertSame(changed, database.storedMessage(db, user.conversationId, user.id.value, reuse))
+                assertEquals(2, reuse.decodeCount)
+                db.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(
+                    app.daiyu.android.context.ArchiveCodec.blocks(user.blocks + block.copy(url = "invalid")).toString(), user.id.value))
+                rejected { database.storedMessage(db, user.conversationId, user.id.value, reuse) }
+                assertEquals(3, reuse.decodeCount)
+            }
+        } finally { db.endTransaction() }
         assertEquals(listOf(user, assistant), rows())
     }
 
@@ -149,9 +155,9 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
             }
             assertEquals(1L, reuse.historyReceipts.validationCalls)
             assertTrue(reuse.historyReceipts.hits >= 8)
-            // A pure receipt hit cannot authorize changed external video or SQL evidence.
+            // A receipt hit cannot authorize changed SQL evidence.
             for (change in listOf(
-                "UPDATE message_video_witnesses SET manifest_sha256='0000000000000000000000000000000000000000000000000000000000000000' WHERE message_id='assistant'",
+                "UPDATE messages SET blocks='[{}]' WHERE id='assistant'",
                 "UPDATE messages SET history_segments=replace(history_segments,'mime_type','mime_typf') WHERE id='assistant'")) {
                 db.beginTransaction()
                 try {

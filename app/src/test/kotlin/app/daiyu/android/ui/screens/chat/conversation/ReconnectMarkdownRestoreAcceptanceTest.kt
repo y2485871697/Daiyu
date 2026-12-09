@@ -69,23 +69,24 @@ class ReconnectMarkdownRestoreAcceptanceTest {
         assertEquals(cut.toLong(), event.position!!.offset)
     }
 
-    @Test fun frozenSegmentsUseTheOriginalSourcePhaseAndInvalidateWhenItFinishes() = runBlocking {
+    @Test fun frozenSegmentsUseRegularMarkdownAndOnlyTheLiveTailStreams() = runBlocking {
         val source = "**left right"
         val event = event(source.indexOf("right"))
         val cache = MarkdownProjectionCache()
-        var previous: MarkdownProjection? = null
-        var oldWindow: app.daiyu.android.MarkdownSourceWindow? = null
         for (status in listOf(RunStatus.RUNNING, RunStatus.COMPLETED)) {
-            val frozen = parts(message(source, status), listOf(event)).parts.first().turn
-            assertEquals(RunStatus.COMPLETED, frozen.status)
-            val item = frozen.content.filterIsInstance<MessageContentUi.Text>().single()
+            val row = message(source, status)
+            val mapped = ChatTurnMapper.map(listOf(row), reconnects = listOf(event))
+            val turn = ChatTurnMapper.withStreamingOwner(mapped, row).single() as ChatTurnUi.Assistant
+            val (frozen, tail) = reconnectParts(turn, listOf(event)).parts
+            assertEquals(RunStatus.COMPLETED, frozen.turn.status)
+            val item = frozen.turn.content.filterIsInstance<MessageContentUi.Text>().single()
             val window = item.markdownWindow!!
-            assertEquals(status == RunStatus.RUNNING, window.streaming)
-            val projection = projectMarkdown(listOf(item.text), defaultMarkdownParser, cache, previous, listOf(window))
-            assertEquals(if (status == RunStatus.RUNNING) "left " else "**left ", projection.displayTextAt(0))
-            oldWindow?.let { assertFalse(markdownWindowsAppend(listOf(it), listOf(window))) }
-            oldWindow = window
-            previous = projection
+            assertFalse(window.streaming)
+            val projection = projectMarkdown(listOf(item.text), defaultMarkdownParser, cache, windows = listOf(window))
+            assertEquals("**left ", projection.displayTextAt(0))
+            assertNull(streamingBodyPart(frozen.turn, frozen.workflow, requestComplete = false))
+            assertEquals(if (status == RunStatus.RUNNING) "body" else null,
+                streamingBodyPart(tail.turn, tail.workflow, requestComplete = false))
         }
     }
 

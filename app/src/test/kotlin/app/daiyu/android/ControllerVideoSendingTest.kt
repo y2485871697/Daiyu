@@ -30,7 +30,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 
-/** 用 SQLite、视频附表和私有文件检查发送流程，检查器和传输使用替身。 */
+/** 用 SQLite、内嵌视频块和私有文件检查发送流程，检查器和传输使用替身。 */
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
 class ControllerVideoSendingTest {
@@ -222,8 +222,7 @@ class ControllerVideoSendingTest {
         val ready = ready(request)
         val owner = MessageVideoOwner(conversation.id.value, seed.id.value)
         val reference = assets.prepare(owner, request.videos.first())
-        db.writableDatabase.execSQL("UPDATE messages SET blocks=json_insert(blocks,'$[#]',json(?)) WHERE id=?",
-            arrayOf(MessageVideoBlockCodec.encodeBlock(MessageVideoBlockCodec.fromAsset(reference)).toString(), seed.id.value))
+        replaceStoredBlocks(seed.conversationId, seed.id) { it + MessageVideoBlockCodec.fromAsset(reference) }
         assertEquals(VideoDraftOutcome.REJECTED, commit(ready).outcome)
         assertEquals("REJECTED", phase())
         db.readableDatabase.rawQuery("SELECT count(*) FROM messages WHERE conversation_id=?",
@@ -338,11 +337,21 @@ class ControllerVideoSendingTest {
         assertNull(plan.videos)
     }
 
+    private fun replaceStoredBlocks(conversation: ConversationId, id: MessageId,
+        transform: (List<MessageBlock>) -> List<MessageBlock>) {
+        val sql = db.writableDatabase
+        val stored = db.storedMessage(sql, conversation, id.value)
+        sql.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(
+            app.daiyu.android.context.ArchiveCodec.blocks(transform(stored.blocks)).toString(), id.value))
+    }
+
     @Test fun acceptedRecoveryRequiresAuthoritativeVideoBlockNotJournalOrOriginalExistence() {
         val request = request(); db.draft(request.text)
         val ready = ready(request)
         assertEquals(VideoDraftOutcome.ACCEPTED, commit(ready).outcome)
-        db.writableDatabase.execSQL("UPDATE messages SET blocks=json_remove(blocks,'$[#-1]') WHERE id=?", arrayOf(ready.attempt.userId.value))
+        replaceStoredBlocks(ready.attempt.conversationId, ready.attempt.userId) { blocks ->
+            blocks.filterNot { it is MessageBlock.Video }
+        }
         assertEquals("ACCEPTED", phase())
         assertEquals(VideoDraftOutcome.UNKNOWN, journal.recover(request, db).outcome)
         assertEquals(VideoDraftOutcome.UNKNOWN, ControllerVideoAttempt(request, journal).reserve(db)?.outcome)
@@ -604,7 +613,9 @@ class ControllerVideoSendingTest {
         val noGrant = adapter.wrap(provider, null, follow.conversationId, active.id, baseline, null, { false }) { _, _, _, _ -> error("no transport") }
         rejected { noGrant.open(rows) }
         runtimeCancelled = false
-        db.writableDatabase.execSQL("UPDATE messages SET blocks=json_remove(blocks,'$[#-1]') WHERE id=?", arrayOf(ready.attempt.userId.value))
+        replaceStoredBlocks(ready.attempt.conversationId, ready.attempt.userId) { blocks ->
+            blocks.filterNot { it is MessageBlock.Video }
+        }
         rejected { port.open(rows) } // missing metadata cannot become a text-only request mid-run
         assertEquals(4, connections.size)
     }

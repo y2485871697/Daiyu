@@ -220,22 +220,20 @@ class ControllerVideoFilesTest {
         assertEquals(physical, nativeTextView.modelHistory())
     }
 
-    @Test fun queuedVideoIsProjectedOnlyAfterItsExactMessageAreCommitted() {
-        val draft = request()
-        val (attempt, original) = prepared(draft)
-        val marker = MessageBlock.Text("queued-video-attachments", "queued original")
-        val value = PreparedControllerVideoSend(original.user.copy(blocks = original.user.blocks + marker),
-            original.assistant, original.inputs)
+    @Test fun databaseBackedFileProjectionReadsTheCommittedInlineVideo() {
+        val draft = request(); database.draft(draft.text)
+        val (attempt, value) = prepared(draft)
         val adapter = ControllerVideoFiles(database, assets, images)
         val snapshot = ControllerVideoHistory(database).capture(attempt.conversationId)
         val plan = adapter.preflight(snapshot, provider, value.user, value, workspace) { false }
         var opened = 0
-        val source = listOf(value.user)
-        val port = adapter.wrapLive(object : ModelPort {
+        val savedUser = value.user.withVideoInputs(value.inputs)
+        val source = listOf(savedUser)
+        val port = adapter.wrap(object : ModelPort {
             override fun open(history: List<Message>): ModelSession = error("tool definitions required")
             override fun open(history: List<Message>, definitions: List<ToolDefinition>): ModelSession {
                 opened++
-                assertEquals(source.single().blocks, history.single().blocks.dropLast(1))
+                assertEquals(savedUser.blocks, history.single().blocks.dropLast(1))
                 val manifest = (history.single().blocks.last() as MessageBlock.Text).text
                 assertTrue(manifest.contains("Linux 路径:"))
                 assertTrue(manifest.contains("Android 路径:"))
@@ -246,22 +244,19 @@ class ControllerVideoFilesTest {
                     override fun cancel() {}
                 }
             }
-        }, provider, attempt.conversationId, workspace) { false }
+        }, provider, attempt.conversationId, value.assistant.id, plan, workspace) { false }
         assertNotNull(runCatching { port.open(source) }.exceptionOrNull())
         assertEquals(0, opened)
-        database.send(value.user, value.assistant, newConversation = true)
-        assertNotNull(runCatching { port.open(source) }.exceptionOrNull())
-        assertEquals(0, opened)
-        val savedUser = value.user.withVideoInputs(value.inputs)
-        database.writableDatabase.execSQL("UPDATE messages SET blocks=? WHERE id=?",
-            arrayOf(app.daiyu.android.context.ArchiveCodec.blocks(savedUser.blocks).toString(), savedUser.id.value))
+        assertEquals(VideoDraftOutcome.ACCEPTED, attempt.commit(database, snapshot, value, plan,
+            "default", draft.text, { false }).outcome)
         port.open(source).cancel()
         assertEquals(1, opened)
-        assertNotNull(runCatching { port.open(listOf(value.user.copy(createdAt = checkNotNull(value.user.createdAt) + 1))) }.exceptionOrNull())
+        val stale = savedUser.copy(blocks = savedUser.blocks.filterNot { it is MessageBlock.Video })
+        assertNotNull(runCatching { port.open(listOf(stale)) }.exceptionOrNull())
         assertEquals(1, opened)
         assertEquals(savedUser, database.messages(attempt.conversationId).first().second)
         assertEquals(value.inputs.map { it.owner to it.references },
-            database.videoInputs(listOf(savedUser)).map { it.owner to it.references })
+            database.videoInputs(source).map { it.owner to it.references })
     }
 
     @Test fun queuedSegmentsFreezeTheirPhysicalOwnerAndKeepExactExpandedOrder() {
@@ -347,9 +342,12 @@ class ControllerVideoFilesTest {
         assertArrayEquals(bytes, File(plan.files.single().hostPath).readBytes())
         assertEquals(2, physical.rows.size)
         assertEquals(physical.rows, ControllerVideoHistory(database).capture(attempt.conversationId).rows)
-        assertThrows(IllegalArgumentException::class.java) {
-            adapter.preflightRevision(physical.retaining(context), provider, candidate, physical.inputs, workspace) { false }
-        }
+        val edited = candidate.withVideoInputs(physical.inputs)
+        val historyWithEdit = physical.retaining(listOf(edited))
+        val replay = adapter.preflightRevision(historyWithEdit, provider, null, emptyList(), workspace) { false }
+        assertEquals(listOf(edited), replay.history)
+        assertEquals(plan.files, replay.files)
+        assertEquals(1, replay.modelHistory().single().blocks.filterIsInstance<MessageBlock.Video>().size)
     }
 
 }

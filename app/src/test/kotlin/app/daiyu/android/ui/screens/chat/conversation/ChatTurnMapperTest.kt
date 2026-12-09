@@ -51,7 +51,7 @@ class ChatTurnMapperTest {
         assertEquals("accepted suffix", afterParts.flatMap { it.turn.content }
             .filterIsInstance<MessageContentUi.Text>().joinToString("") { it.text })
         assertTrue(beforeParts.flatMap { it.turn.content }.filterIsInstance<MessageContentUi.Text>()
-            .all { it.markdownWindow!!.streaming })
+            .none { it.markdownWindow!!.streaming })
         assertTrue(afterParts.flatMap { it.turn.content }.filterIsInstance<MessageContentUi.Text>()
             .none { it.markdownWindow!!.streaming })
         assertEquals(1, timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Stopped>().size)

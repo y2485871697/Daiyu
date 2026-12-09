@@ -80,7 +80,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
             }
             sql { it.execSQL("UPDATE messages SET blocks='[ ]' WHERE id='assistant'") }
             sql { database.runtimeMessage(it, assistant, reuse) }
-            assertEquals(3, reuse.decodeCount)
+            assertEquals(4, reuse.decodeCount) // Includes the rejected decode; it is never cached.
         } finally { reuse.close() }
     }
 

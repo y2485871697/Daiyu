@@ -796,11 +796,16 @@ class ScreenToolImageInputTest {
                     emptyList(), { false }, reader, pending)
                 assertEquals(0, imageCount(foreign.request))
                 assertEquals(2, reads)
+                val historyBytes = List(12) { 2 * 1024 * 1024 }
+                val withHistory = ScreenToolImageInput.prepare(body(protocol, source), source, settings(protocol), true,
+                    historyBytes, { false }, reader, pending)
+                assertEquals(2, imageCount(withHistory.request))
+                assertEquals(4, reads)
                 assertThrows(ImageAttachmentException::class.java) {
                     ScreenToolImageInput.prepare(body(protocol, source), source, settings(protocol), true,
-                        List(8) { 1 }, { false }, reader, pending)
+                        listOf(Int.MAX_VALUE), { false }, reader, pending)
                 }
-                assertEquals(2, reads)
+                assertEquals(4, reads)
             }
             store.finishRun("c", "r")
         } finally { root.deleteRecursively() }

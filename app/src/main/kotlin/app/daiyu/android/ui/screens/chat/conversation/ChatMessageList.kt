@@ -1951,20 +1951,6 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
         it.request.messageId == turn.id || it.request.messageId == turn.listKey ||
             it.request.key == turn.id || it.request.key == turn.listKey
     }
-    val mediaCanAppear = entering?.request?.let { !it.waitForMedia || it.mediaReady && !turn.pending } != false
-    // A pre-commit row can report progress, but must not measure an invisible media grid.
-    // The normal bubble and its actions mount only when the exact durable row is admitted.
-    if (!mediaCanAppear) {
-        Box(Modifier.fillMaxWidth().then(if (turn.pending) Modifier.testTag("chat-send-preview") else Modifier),
-            contentAlignment = Alignment.TopEnd) {
-            Box(Modifier.testTag("message-media-sending:${turn.listKey}")
-                .clip(RoundedCornerShape(12.dp)).background(conversationColors().bubble)
-                .padding(horizontal = 12.dp, vertical = 6.dp)) {
-                Text("附件发送中…", color = conversationColors().bubbleText, style = MiuixTheme.textStyles.footnote1)
-            }
-        }
-        return
-    }
     val actionsAvailable by remember(entering) {
         derivedStateOf { entering == null || entering.progress.value > .25f }
     }
@@ -1988,10 +1974,7 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
                 .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 5.dp, bottomStart = 16.dp))
                 .background(conversationColors().bubble)
                 .padding(horizontal = 12.dp, vertical = 9.dp)) {
-                if (entering?.request?.mediaUnavailable == true) {
-                    UserMessageText("附件暂不可用")
-                    if (turn.text.isNotBlank()) UserMessageText(turn.text)
-                } else if (turn.pending && turn.editMedia != null) {
+                if (turn.pending && turn.editMedia != null) {
                     PendingEditMedia(turn.text, turn.editMedia, actions, imageLoader)
                 } else if (turn.content.isNotEmpty()) {
                     MessageContent(turn.content, actions, imageLoader, markdown = false, fillWidth = false,

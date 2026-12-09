@@ -154,44 +154,23 @@ class UserMessageMediaEntranceTest : WiredActivityTestCase() {
     fun testMappedVideoStartsEntranceAndPaintsItsPlayOverlay() = verify(video = true, portrait = false, pending = false)
     fun testImageOnlyPendingSettlesToTheRealMappedMediaRow() = verify(video = false, portrait = false, pending = true)
     fun testPortraitVideoOnlyPendingSettlesWithoutAFullVisibilityDeadlock() = verify(video = true, portrait = true, pending = true)
-    fun testMediaPresentationCannotBeginBeforeItsFirstFrameIsAdmitted() {
+    fun testVideoRequestAddsNoRowUntilTheSavedMediaArrives() {
         val durable = mapped(video = true, portrait = false)
         show()
-        val ticket = UserMessageEntrance(durable.id, waitForMedia = true)
-        change {
-            request = ticket
-            rows = rows + durable
-            navigation = ChatScrollRequest(2)
-        }
+        val ticket = UserMessageEntrance("media-ticket")
+        change { request = ticket; navigation = ChatScrollRequest(2) }
         repeat(6) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
-        val sameMotion = checkNotNull(motion)
-        assertEquals("placement alone cannot start a cold media entrance", 0f, sameMotion.progress.value, .001f)
-        ui.onNodeWithText("附件发送中…", useUnmergedTree = true).assertIsDisplayed()
-        ui.onNodeWithTag("message-video:1", useUnmergedTree = true).assertDoesNotExist()
-        change { ticket.mediaReady = true }
-        repeat(22) {
-            ui.mainClock.advanceTimeByFrame()
-            ui.waitForIdle()
-            if (sameMotion.progress.value >= .5f) assertMediaPaint(video = true, playVisible = true)
-        }
-        assertSame(sameMotion, motion)
-        assertEquals(1f, sameMotion.progress.value, .001f)
+        assertEquals(0f, checkNotNull(motion).progress.value, .001f)
+        ui.onNodeWithTag("chat-send-preview").assertDoesNotExist()
+        ui.onNodeWithTag("message-user-bubble:${durable.listKey}").assertDoesNotExist()
         ui.onNodeWithText("附件发送中…", useUnmergedTree = true).assertDoesNotExist()
-    }
-
-    fun testFailedMediaProjectionShowsAnExplicitUnavailableMessage() {
-        val durable = mapped(video = true, portrait = false)
-        show()
-        val ticket = UserMessageEntrance(durable.id, waitForMedia = true)
         change {
-            request = ticket
-            rows = rows + durable.copy(content = emptyList())
-            navigation = ChatScrollRequest(2)
+            ticket.messageId = durable.id
+            rows = rows + durable
+            navigation = ChatScrollRequest(3)
         }
-        change { ticket.mediaUnavailable = true; ticket.mediaReady = true }
         finishEntrance()
-        ui.onNodeWithText("附件暂不可用").assertIsDisplayed()
-        ui.onNodeWithTag("message-video-play:1").assertDoesNotExist()
+        assertMediaPaint(video = true, playVisible = true)
+        ui.onNodeWithTag("chat-send-preview").assertDoesNotExist()
     }
-
 }

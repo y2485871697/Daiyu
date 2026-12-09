@@ -24,16 +24,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** One UI-owned send, shared by its preparation preview and durable user row. */
-class UserMessageEntrance(val key: String, internal val waitForIme: Boolean = false,
-    internal val waitForMedia: Boolean = false) {
+class UserMessageEntrance(val key: String, internal val waitForIme: Boolean = false) {
     internal val diagnosticId by lazy(LazyThreadSafetyMode.NONE) { ChatGeometryTrace.newId() }
     internal fun trace(phase: String, vararg fields: Pair<String, Any?>) {
         if (ChatGeometryTrace.active) ChatGeometryTrace.record("user_message_entrance",
             "entrance" to diagnosticId, "phase" to phase, *fields)
     }
-    internal var mediaReady by mutableStateOf(!waitForMedia)
     internal var revisionReady by mutableStateOf(true)
-    internal var mediaUnavailable by mutableStateOf(false)
     var messageId by mutableStateOf(key)
         internal set
     internal var claimed = false
@@ -96,7 +93,7 @@ internal fun rememberUserMessageEntrance(
         }
         wasActive = true
         if (request.claimed) return@LaunchedEffect
-        snapshotFlow { request.revisionReady && request.mediaReady && (!awaitPlacement || motion.positioned) }.first { it }
+        snapshotFlow { request.revisionReady && (!awaitPlacement || motion.positioned) }.first { it }
         if (request.waitForIme) {
             // Let the system finish most of its travel; a refused hide must not hide the message.
             withTimeoutOrNull(240) {
@@ -107,7 +104,7 @@ internal fun rememberUserMessageEntrance(
             }
         }
         // IME travel may invalidate the placement that originally admitted this send.
-        snapshotFlow { request.revisionReady && request.mediaReady && (!awaitPlacement || motion.positioned) }.first { it }
+        snapshotFlow { request.revisionReady && (!awaitPlacement || motion.positioned) }.first { it }
         if (request.claim()) {
             request.trace("animation_started")
             try {

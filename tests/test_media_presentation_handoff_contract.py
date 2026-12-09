@@ -11,7 +11,7 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         send = source.split('    private fun sendImageDraft(', 1)[1].split('    private fun settleImageReceipt', 1)[0]
         self.assertIn('owner.attempt !== attemptBefore', send)
         self.assertIn('userMessageEntrance?.messageId != frozen.identity.userId.value', send)
-        self.assertIn('UserMessageEntrance(frozen.identity.userId.value, waitForIme = true, waitForMedia = true)', send)
+        self.assertIn('UserMessageEntrance(frozen.identity.userId.value, waitForIme = true)', send)
         history = source.split('    private fun loadAcceptedHistory(', 1)[1].split('    private fun readAcceptedWindow', 1)[0]
         self.assertIn('userMessageEntrance?.messageId != user.id.value', history)
         self.assertIn('shown.none { it.second.id == user.id }', history)
@@ -27,45 +27,38 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         self.assertIn('onPreparedUser = { userId ->', activity)
         self.assertIn('userEntranceVideoRequest === request && videoUi.editor() == original', activity)
 
-    def test_media_submission_shows_only_a_prepared_durable_bubble(self):
+    def test_media_submission_never_publishes_a_precommit_bubble_or_waits_for_gallery(self):
         activity = (SRC / 'MainActivity.kt').read_text()
-        self.assertNotIn('attachmentLabel = "视频附件', activity)
-        self.assertIn('UserMessageEntrance(previewKey, waitForIme = true, waitForMedia = true)', activity)
+        self.assertIn('UserMessageEntrance(previewKey, waitForIme = true)', activity)
         self.assertIn('val hideVideoSubmission = videoReceiptRequest?.let', activity)
         self.assertIn('mediaSubmissionKey = imageHost.submissionVisualKey ?: videoReceiptRequest', activity)
+        self.assertNotIn('val imagePreview', activity)
+        self.assertNotIn('admitPreparedMessageMedia', activity)
         listing = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
-        self.assertIn('!it.waitForMedia || it.mediaReady && !turn.pending', listing)
-        user_turn = listing.split('internal fun UserTurn(', 1)[1].split('internal fun assistantActionSlotAppended', 1)[0]
-        gated, durable = user_turn.split('val actionsAvailable', 1)
-        self.assertIn('if (!mediaCanAppear)', gated)
-        self.assertIn('附件发送中…', gated)
-        self.assertIn('return', gated)
-        self.assertNotIn('PendingEditMedia(', gated)
-        self.assertNotIn('MessageContent(', gated)
-        self.assertIn('alpha = (progress * 2f).coerceIn(0f, 1f)', durable)
+        self.assertNotIn('附件发送中…', listing)
+        self.assertNotIn('mediaCanAppear', listing)
+        self.assertIn('MessageContent(turn.content, actions, imageLoader', listing)
+        entrance = (SRC / 'ui/screens/chat/conversation/UserMessageEntrance.kt').read_text()
+        self.assertNotIn('mediaReady', entrance)
 
-    def test_queued_image_uses_the_pick_thumbnail_or_waits_without_a_blank_bubble(self):
+    def test_selected_images_are_warm_and_transferred_before_the_receipt_callback(self):
         host = (SRC / 'ImageChatHost.kt').read_text()
         picked = host.split('    fun picked(', 1)[1].split('    fun remove(', 1)[0]
         self.assertLess(picked.index('previewLease.draftLoader(image, 384)'), picked.index('importSucceeded(key, image)'))
-        activity = (SRC / 'MainActivity.kt').read_text()
-        preview = activity.split('val imagePreview = imageSubmission?.let', 1)[1].split('val hideVideoSubmission', 1)[0]
-        for token in ('imageHost.cachedDraftThumbnail(image)', 'thumbnails.size != images.size) null',
-                      'preparedAddedImages = thumbnails'):
-            self.assertIn(token, preview)
-        content = (SRC / 'ui/screens/chat/conversation/MessageContent.kt').read_text().split('internal fun PendingEditMedia', 1)[1]
-        self.assertLess(content.index('MessageImageLoadResult.Ready(prepared)'), content.index('produceState<MessageImageLoadResult>'))
+        finish = host.split('    private fun finish(', 1)[1].split('    private fun cancelTransient', 1)[0]
+        self.assertLess(finish.index('controller.confirmImageReceipt(frozen, result)'), finish.index('lease.installAcceptedThumbnails(thumbnails)'))
+        self.assertLess(finish.index('lease.installAcceptedThumbnails(thumbnails)'), finish.index('settled(result, attempt.text)'))
 
     def test_video_cover_transfers_only_through_exact_accepted_message_binding(self):
         draft = (SRC / 'VideoChatHost.kt').read_text()
         self.assertIn('selected.revision != request.revision || videos(selected) != request.videos', draft)
         activity = (SRC / 'MainActivity.kt').read_text()
         self.assertIn('submittedVideoCovers?.takeIf { it.first === request }', activity)
-        self.assertLess(activity.index('val owner = app.daiyu.android.media.video.MessageVideoOwner(conversation.id.value, entry.messageId)'),
-                        activity.index('imageHost.prepareMessageThumbnails(it, messageId, covers?.second.orEmpty())'))
+        publish = activity.split('terminalTargets = state?.terminalTargets.orEmpty()).also', 1)[1].split('submissionPreview = submissionPreview', 1)[0]
+        self.assertIn('it.id == id && !it.pending', publish)
+        self.assertIn('imageHost.installQueuedThumbnails(row, ImageChatHost.QueuedThumbnails(emptyMap(), covers))', publish)
         host = (SRC / 'ImageChatHost.kt').read_text()
-        self.assertIn('videoCovers[video.reference]?.let { target.installAcceptedVideoCover(video.reference, it) }', host)
-        self.assertIn('video.expectedOwner.messageId == messageId && video.expectedOwner == video.reference.owner', host)
+        self.assertIn('thumbnails.videos[video.reference]?.let { lease.installAcceptedVideoCover(video.reference, it) }', host)
         loader = host.split('override suspend fun loadVideo', 1)[1].split('override fun cached(owner:', 1)[0]
         self.assertIn('it.acceptedDraftCover && maxEdge == 1024', loader)
         self.assertLess(loader.index('controller.validateMessageVideo('), loader.index('retained.bitmap'))
@@ -120,21 +113,16 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         self.assertIn('PreviewResult.Loading, item.attachment, maxEdge, attempt', source)
         self.assertIn('actions.onRemove(item.key)', source)
 
-    def test_media_decode_refreshes_exit_raster_and_admits_the_final_page_lease(self):
+    def test_media_decode_refreshes_exit_raster_and_gallery_remains_separate(self):
         for name in ('ImageAttachments.kt', 'VideoAttachments.kt'):
             source = (SRC / 'ui/screens/chat/attachments' / name).read_text()
             self.assertIn('ObserveComposerAttachmentVisual(result)', source)
         activity = (SRC / 'MainActivity.kt').read_text()
-        self.assertLess(activity.index('imageHost.prepareMessageThumbnails(it,'),
-                        activity.index('if (snapshot != null) messageMediaSnapshot = snapshot'))
-        self.assertIn('imageHost.historyLoader !== loader', activity)
-        entrance = (SRC / 'ui/screens/chat/conversation/UserMessageEntrance.kt').read_text()
-        self.assertIn('request.mediaReady && (!awaitPlacement || motion.positioned)', entrance)
-        host = (SRC / 'ImageChatHost.kt').read_text()
-        self.assertIn('videos.filter { it.expectedOwner.messageId == messageId }', host)
-        self.assertIn('if (messageId == null) videos.takeLast(4)', host)
-        self.assertIn('lease === target && target.isOpen()', host)
-
+        prepare = activity.split('private fun prepareMessageMedia()', 1)[1].split('private var toolPresentations', 1)[0]
+        self.assertIn('imageHost.historyLoader !== loader', prepare)
+        self.assertIn('if (snapshot != null) messageMediaSnapshot = snapshot', prepare)
+        self.assertNotIn('userMessageEntrance', prepare)
+        self.assertNotIn('prepareMessageThumbnails', prepare)
 
     def test_history_indexes_image_bindings_without_opening_originals(self):
         source = (SRC / 'ControllerMessageMedia.kt').read_text()
@@ -192,8 +180,6 @@ class MediaSubmissionHandoffContract(unittest.TestCase):
         self.assertIn("videoDigest(it) != digest", cache)
 
     def test_inline_prefetch_matches_list_resolution_and_keeps_window_intersections(self):
-        host = (SRC / 'ImageChatHost.kt').read_text()
-        self.assertIn('loader.loadVideo(video.expectedOwner, video.reference, 1024)', host)
         conversation = SRC / 'ui/screens/chat/conversation'
         listing = (conversation / 'ChatMessageList.kt').read_text()
         self.assertIn('loadMessageVideo(block.video, loader, 1024)', listing)

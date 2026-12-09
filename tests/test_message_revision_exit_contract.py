@@ -19,7 +19,7 @@ class MessageRevisionExitContract(unittest.TestCase):
         self.assertIn('revisionExit?.original ?: projectedTurns', screen)
         self.assertIn('request?.revisionReady = revisionExit == null', screen)
         entrance = (CHAT / 'UserMessageEntrance.kt').read_text()
-        self.assertEqual(2, entrance.count('request.revisionReady && request.mediaReady'))
+        self.assertEqual(2, entrance.count('request.revisionReady && (!awaitPlacement || motion.positioned)'))
         rows = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertIn('turn.listKey in revisionExit.suffix', rows)
         self.assertIn('alpha = revisionExit.alpha.value', rows)

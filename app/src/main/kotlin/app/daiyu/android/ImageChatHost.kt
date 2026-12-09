@@ -126,7 +126,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         val videos = row.content.filterIsInstance<app.daiyu.android.ui.screens.chat.conversation.MessageContentUi.Video>()
             .map { it.video }.filter { it.expectedOwner.messageId == row.id && it.expectedOwner == it.reference.owner }
         videos.forEach { video -> thumbnails.videos[video.reference]?.let { lease.installAcceptedVideoCover(video.reference, it) } }
-        return thumbnails.videos.isEmpty() || videos.isNotEmpty()
+        return thumbnails.videos.keys.all { ref -> videos.any { it.reference == ref } }
     }
 
     val submissionVisualKey: String? get() = session.submissionVisualKey.takeIf {
@@ -190,36 +190,6 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         // A drawer retains visible thumbnails, not full-screen decoding or original streams.
         mediaPreviews?.close()
         mediaPreviews = if (visible && !closed) PreviewLease(controller, conversation) else null
-    }
-
-    /** Prepare the final page lease before a newly accepted media row becomes visible. */
-    internal suspend fun prepareMessageThumbnails(snapshot: ControllerMessageMediaSnapshot, messageId: String?,
-        videoCovers: Map<app.daiyu.android.media.video.MessageVideoReference, androidx.compose.ui.graphics.ImageBitmap> = emptyMap(),
-    ): MessageImageLoader? {
-        val target = lease
-        if (!target.isOpen() || target.conversation != snapshot.conversation.value) return null
-        val loader = target.historyLoader
-        snapshot.displayImages().filter { it.expectedOwner.messageId == messageId }.forEach { image ->
-            if (loader.cached(image.expectedOwner, image.reference, 1024) == null) {
-                try { withContext(Dispatchers.IO) { loader.load(image.expectedOwner, image.reference, 256) } }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { /* The row displays the explicit unavailable state. */ }
-            }
-        }
-        val videos = snapshot.displayVideos()
-        val visibleVideos = videos.filter { it.expectedOwner.messageId == messageId } +
-            if (messageId == null) videos.takeLast(4) else emptyList()
-        visibleVideos.distinct().forEach { video ->
-            // Only the durable snapshot can grant access to this message-owned cover.
-            if (video.expectedOwner.messageId == messageId && video.expectedOwner == video.reference.owner)
-                videoCovers[video.reference]?.let { target.installAcceptedVideoCover(video.reference, it) }
-            if (loader.cachedVideo(video.expectedOwner, video.reference, 1024) == null) {
-                try { withContext(Dispatchers.IO) { loader.loadVideo(video.expectedOwner, video.reference, 1024) } }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { /* A failed cover must not look like a ready empty video. */ }
-            }
-        }
-        return loader.takeIf { lease === target && target.isOpen() }
     }
 
     fun syncConversation(conversation: String?) {

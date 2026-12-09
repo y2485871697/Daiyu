@@ -1007,7 +1007,7 @@ class MainActivity : ComponentActivity() {
         submittedVideoCovers = request to videoHost.draftCoversFor(request)
         acceptedVideoCovers = null
         val previewKey = "video:${request.owner}:${request.revision}"
-        userMessageEntrance = UserMessageEntrance(previewKey, waitForIme = true, waitForMedia = true)
+        userMessageEntrance = UserMessageEntrance(previewKey, waitForIme = true)
         publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))
         val queued = controller.sendVideos(selected, request, original, onPreparedUser = { userId ->
             if (activityUsable() && userEntranceVideoRequest === request && videoUi.editor() == original) {
@@ -6125,7 +6125,7 @@ class MainActivity : ComponentActivity() {
         })
         owner.frozen?.takeIf { owner.attempt != null && owner.attempt !== attemptBefore }?.let { frozen ->
             if (userMessageEntrance?.messageId != frozen.identity.userId.value) {
-                userMessageEntrance = UserMessageEntrance(frozen.identity.userId.value, waitForIme = true, waitForMedia = true)
+                userMessageEntrance = UserMessageEntrance(frozen.identity.userId.value, waitForIme = true)
                 publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))
             }
         }
@@ -6137,16 +6137,13 @@ class MainActivity : ComponentActivity() {
         if (!activityUsable() || !selectionReady || imageHost.session.owner != receipt.owner ||
             imageHost.session.attachments.state.value.draft.revision != receipt.revision || draftRevision != receipt.revision ||
             (selected != null && selected?.id != receipt.conversation.id) || draft != text) return
-        val activePreview = chatState.submissionPreview?.takeIf { it.settledUserId == receipt.userId.value }
-        if (activePreview != null) acceptedTextPreview = receipt.conversation.id to activePreview.copy(
-            settledAssistantId = receipt.assistantId.value)
         selected = receipt.conversation; editorGeneration++; draftRevision++
         draft = ""; selectionStart = 0; selectionEnd = 0
         controller.preferences.edit().putString("selected", receipt.conversation.id.value).apply()
         controlOwner = controller.active?.takeIf { it.conversationId == receipt.conversation.id && it.status == RunStatus.RUNNING }
         messageMediaCommitRevision++
         if (userMessageEntrance?.messageId != receipt.userId.value && shown.none { it.second.id == receipt.userId }) {
-            userMessageEntrance = UserMessageEntrance(receipt.userId.value, waitForMedia = true)
+            userMessageEntrance = UserMessageEntrance(receipt.userId.value)
         }
         publishChat()
         loadAcceptedHistory(receipt.conversation, animateUserMessage = true)
@@ -8037,17 +8034,11 @@ class MainActivity : ComponentActivity() {
                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                   catch (_: Exception) { null } // Damaged/missing witnesses never become grants.
                 if (!activityUsable() || currentMessageMediaKey() != key || messageMediaRequested != key) return@launch
-                val messageId = userMessageEntrance?.takeIf { entry -> entry.waitForMedia }?.messageId
-                val covers = acceptedVideoCovers?.takeIf { it.first == messageId }
-                val preparedLoader = snapshot?.let { imageHost.prepareMessageThumbnails(it, messageId, covers?.second.orEmpty()) }
-                if (!activityUsable() || currentMessageMediaKey() != key || messageMediaRequested != key ||
-                    imageHost.historyLoader !== loader || snapshot != null && preparedLoader !== loader) return@launch
+                if (imageHost.historyLoader !== loader) return@launch
                 messageMediaKey = key
                 messageMediaPreparedLoader = loader
-                // Preserve only the already authorized same-dataset presentation on read failure.
+                // This index authorizes the full-screen gallery. It does not gate saved bubbles.
                 if (snapshot != null) messageMediaSnapshot = snapshot
-                if (covers != null && acceptedVideoCovers === covers && snapshot?.containsOwner(covers.first) == true)
-                    acceptedVideoCovers = null
                 publishChat()
             } finally {
                 if (messageMediaRequested == key && messageMediaRequestedLoader === loader) {
@@ -8056,15 +8047,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    private fun admitPreparedMessageMedia() {
-        val entry = userMessageEntrance?.takeIf { it.waitForMedia && !it.mediaReady } ?: return
-        val loader = imageHost.historyLoader ?: return
-        if (displayWindow != null || messageMediaKey != currentMessageMediaKey() || messageMediaPreparedLoader !== loader ||
-            shown.none { it.second.id.value == entry.messageId }) return
-        entry.mediaUnavailable = messageMediaSnapshot?.containsOwner(entry.messageId) != true
-        entry.mediaReady = true
     }
 
     private var toolPresentations = app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache()
@@ -8233,29 +8215,14 @@ class MainActivity : ComponentActivity() {
             regeneration?.assistantId?.let { id ->
                 regeneration.replyIdentity?.let { identity -> replyIdentities = replyIdentities + (id to identity) }
             }
-            val imageSubmission = imageHost.submissionVisualKey?.let { assistant ->
-                imageHost.session.frozen?.takeIf {
-                    it.revision == draftRevision && it.text == draft && imageHost.session.attempt != null
-                }?.let { frozen ->
-                    assistant to frozen
-                }
-            }
-            val imagePreview = imageSubmission?.let { (assistant, frozen) ->
-                val images = frozen.parts.filterIsInstance<ImageSendPart.Image>().map { it.attachment }
-                val thumbnails = images.mapNotNull { image -> imageHost.cachedDraftThumbnail(image)?.let { image to it } }.toMap()
-                // A queued image message has no independent text/blank-cover phase. If a
-                // restored draft has no warm thumbnail, wait for the prepared durable row.
-                if (images.isEmpty() || thumbnails.size != images.size) null
-                else app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview(frozen.identity.userId.value,
-                    draft, settledAssistantId = assistant, settledUserId = frozen.identity.userId.value,
-                    editMedia = ChatEditPreviewMedia(emptyList(), images, imageHost.draftLoader, preparedAddedImages = thumbnails))
-            }
-            // Keep the handoff private: the first timeline bubble is the durable row with its media.
+            // Media sends do not publish a timeline preview. The saved message is the first bubble.
+            val imageSubmitting = imageHost.submissionVisualKey != null && imageHost.session.frozen?.let {
+                it.revision == draftRevision && it.text == draft && imageHost.session.attempt != null
+            } == true
             val hideVideoSubmission = videoReceiptRequest?.let { request ->
                 videoSending && videoReceiptEditor == videoUi.editor() && request.conversation == selected?.id?.value
             } == true
-            val olderReplyPending = selected?.id?.let(controller.replyAdmission::pending) == true
-            val hideSubmittedDraft = hideTextSubmission || regeneration?.editedText != null || imageSubmission != null || hideVideoSubmission
+            val hideSubmittedDraft = hideTextSubmission || regeneration?.editedText != null || imageSubmitting || hideVideoSubmission
             regeneration?.takeIf { it.editedText != null }?.let { preview ->
                 val key = "pending-regeneration:${preview.key}"
                 if (submittedEditMedia?.first != preview.key) {
@@ -8273,11 +8240,10 @@ class MainActivity : ComponentActivity() {
                     text = preview.editedText, replaceFromKey = key, settledAssistantId = preview.assistantId,
                     settledUserId = preview.userId.takeIf { preview.editedText != null },
                     editMedia = submittedEditMedia?.takeIf { it.first == preview.key }?.second)
-            } ?: imagePreview?.takeUnless { olderReplyPending } ?: sendPreview
+            } ?: sendPreview
             toolPresentations.scope(selected?.id?.value)
             val receiptsReady = prepareToolReceipts()
             prepareMessageMedia()
-            admitPreparedMessageMedia()
             if (receiptsReady) questionCards = buildMap {
                 fun collect(conversation: ConversationId, run: RunId, message: MessageId, role: String,
                     blocks: List<MessageBlock>) {
@@ -8385,6 +8351,13 @@ class MainActivity : ComponentActivity() {
                     controlOwner, phase = state?.phase ?: ExecutionPhase.IDLE, pauseRequested = state?.pauseRequested == true,
                     stopRequested = controlOwner?.let(controller::runStopping) == true,
                     terminalTargets = state?.terminalTargets.orEmpty()).also { projected ->
+                    // Transfer the selected cover before the first publication of the matching saved row.
+                    acceptedVideoCovers?.let { (id, covers) ->
+                        projected.filterIsInstance<ChatTurnUi.User>().firstOrNull { it.id == id && !it.pending }?.let { row ->
+                            imageHost.installQueuedThumbnails(row, ImageChatHost.QueuedThumbnails(emptyMap(), covers))
+                            acceptedVideoCovers = null
+                        }
+                    }
                     if (queuedSupplementEntrances.isNotEmpty() || queuedSupplementThumbnails.isNotEmpty()) {
                         var admitted: ChatTurnUi.User? = null
                         for (row in projected) if (row is ChatTurnUi.User && !row.pending) {

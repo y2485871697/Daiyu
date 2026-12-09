@@ -7,6 +7,7 @@ import app.daiyu.android.model.ProviderSnapshot
 import app.daiyu.android.model.videos.MessageVideoInput
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.storage.ConversationDatabase
+import app.daiyu.android.storage.withVideoInputs
 import app.daiyu.android.workspace.*
 import org.json.JSONTokener
 import org.junit.After

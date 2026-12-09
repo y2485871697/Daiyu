@@ -214,8 +214,21 @@ internal class WindowFramePerformance private constructor(
     private var geometryRows = ArrayList<org.json.JSONObject>(48)
     private var geometryEpoch = -1L
     private val geometryFlush = Runnable { flushGeometry() }
+    private val geometryScheduler = Handler(Looper.getMainLooper())
+    // Do not reattach metrics or enable other probes in the background. Reply ownership
+    // events still belong to this Activity and the current opt-in capture epoch.
+    internal fun backgroundReplyTraceSink(): ((org.json.JSONObject) -> Unit)? =
+        if (resumed || closed) null else log.captureEpoch()?.let { epoch ->
+            { row -> queueGeometry(epoch, row.put("capture_phase", "activity_background")) }
+        }
+
+    private fun recordReplyLifecycle(phase: String) {
+        log.captureEpoch()?.let { epoch -> queueGeometry(epoch,
+            org.json.JSONObject().put("kind", "chat_geometry").put("event", "background_reply_lifecycle")
+                .put("phase", phase).put("at_ns", System.nanoTime()).put("time_ms", System.currentTimeMillis())) }
+    }
     private fun flushGeometry() {
-        activity.window.decorView.removeCallbacks(geometryFlush)
+        geometryScheduler.removeCallbacks(geometryFlush)
         if (geometryRows.isEmpty()) return
         val batch = geometryRows
         geometryRows = ArrayList(48)
@@ -225,7 +238,7 @@ internal class WindowFramePerformance private constructor(
     private fun queueGeometry(epoch: Long, row: org.json.JSONObject) {
         if (geometryEpoch != epoch) flushGeometry()
         geometryEpoch = epoch
-        if (geometryRows.isEmpty()) activity.window.decorView.postDelayed(geometryFlush, 32L)
+        if (geometryRows.isEmpty()) geometryScheduler.postDelayed(geometryFlush, 32L)
         geometryRows.add(row)
         if (geometryRows.size >= 64) flushGeometry()
     }
@@ -311,13 +324,13 @@ internal class WindowFramePerformance private constructor(
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_RESUME -> {
-                        host.resumed = true; host.reconcile()
+                        host.resumed = true; host.reconcile(); host.recordReplyLifecycle("resume")
                         if (host.diagnostic) JankDiagnostics.ready()
                     }
                     Lifecycle.Event.ON_PAUSE -> {
                         BackPerformance.safely { BackPerformance.recorder.endHost(host, BackPerformanceRecorder.End.PAUSED) }
                         BackPerformance.safely { PopupPerformance.capture.endHost(host, BackPerformanceRecorder.End.PAUSED) }
-                        host.resumed = false; host.reconcile()
+                        host.recordReplyLifecycle("pause"); host.resumed = false; host.reconcile()
                     }
                     Lifecycle.Event.ON_DESTROY -> {
                         BackPerformance.safely { BackPerformance.recorder.endHost(host, BackPerformanceRecorder.End.DESTROYED) }

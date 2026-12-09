@@ -8,6 +8,20 @@ CHAT = APP / 'ui/screens/chat/conversation'
 
 
 class BackgroundReplyCursorContract(unittest.TestCase):
+    def test_background_reply_handoff_keeps_diagnostics_without_attaching_frame_metrics(self):
+        root = CHAT.parents[3]
+        frames = (root / 'diagnostics' / 'WindowFramePerformance.kt').read_text()
+        trace = (root / 'diagnostics' / 'ChatGeometryTrace.kt').read_text()
+        body = (CHAT / 'BackgroundReplyBody.kt').read_text()
+        sink = frames.split('internal fun backgroundReplyTraceSink()', 1)[1].split('private fun recordReplyLifecycle', 1)[0]
+        self.assertIn('if (resumed || closed) null else log.captureEpoch()', sink)
+        self.assertIn('capture_phase', sink)
+        self.assertNotIn('attach(', sink)
+        self.assertIn('geometryScheduler.postDelayed(geometryFlush', frames)
+        self.assertIn('background_reply_lifecycle', frames)
+        self.assertIn('fallback ?: sink', trace)
+        self.assertIn('ChatGeometryTrace.replyHandoff(fallback', body)
+
     def test_background_cursor_is_latest_exact_owner_and_cancellable_without_window_frames(self):
         body = (CHAT / 'BackgroundReplyBody.kt').read_text()
         for token in ['snapshotFlow', 'collectLatest', 'currentRead(key) != turn', 'currentRead(key) == turn',

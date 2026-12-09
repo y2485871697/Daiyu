@@ -6,8 +6,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.platform.LocalContext
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.diagnostics.HapticTrace
+import app.daiyu.android.diagnostics.WindowFramePerformance
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 import app.daiyu.android.domain.RunStatus
 import kotlinx.coroutines.delay
@@ -23,6 +25,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
     viewportDetached: () -> Boolean = { false },
     livePart: (ChatTurnUi.Assistant) -> ReconnectPart? = { null }) {
     val parser = LocalMarkdownParser.current
+    val traceHost = WindowFramePerformance.forContext(LocalContext.current)
     val currentBackground by rememberUpdatedState(background)
     val currentRead by rememberUpdatedState(read)
     val currentAdvance by rememberUpdatedState(onAdvance)
@@ -30,7 +33,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
     val currentViewportDetached by rememberUpdatedState(viewportDetached)
     val currentRequestComplete by rememberUpdatedState(requestComplete)
     val currentPlayback by rememberUpdatedState(playback)
-    LaunchedEffect(key, playback.control, visualScope, parser, epoch) {
+    LaunchedEffect(key, playback.control, visualScope, parser, epoch, traceHost) {
         fun uptime() = System.nanoTime() / 1_000_000L
         var reasoningTick = false
         var scheduled: kotlinx.coroutines.Job? = null
@@ -51,7 +54,8 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 if (input == null) {
                     if (currentBackground()) {
                         HapticTrace.mark(HC.BACKGROUND_READ_REJECTED)
-                        if (ChatGeometryTrace.active) ChatGeometryTrace.record("background_reply_handoff",
+                        val fallback = traceHost?.backgroundReplyTraceSink()
+                        if (ChatGeometryTrace.active || fallback != null) ChatGeometryTrace.replyHandoff(fallback,
                             "reply" to playback.control.diagnosticId, "phase" to "no_active_projection",
                             "paused" to currentPlayback.paused, "finished" to playback.control.finished,
                             "stopped" to playback.control.stopped)
@@ -62,7 +66,14 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     return@collectLatest
                 }
                 val (turn, part, requestComplete, detachedAtAcquire) = input
-                if (!playback.control.pending(turn)) { HapticTrace.mark(HC.BACKGROUND_NO_PENDING); return@collectLatest }
+                if (!playback.control.pending(turn)) {
+                    HapticTrace.mark(HC.BACKGROUND_NO_PENDING)
+                    val fallback = traceHost?.backgroundReplyTraceSink()
+                    if (ChatGeometryTrace.active || fallback != null) ChatGeometryTrace.replyHandoff(fallback,
+                        "reply" to playback.control.diagnosticId, "phase" to "no_pending",
+                        "viewport_detached" to detachedAtAcquire, "running" to (turn.status == RunStatus.RUNNING))
+                    return@collectLatest
+                }
                 val displayKey = part?.turn?.listKey ?: key
                 val content = (part?.workflow ?: turn.workflowContent()).withResolvedTerminalCards().admitAnswerTail(requestComplete)
                 val activity = content.work?.controlActivity
@@ -147,8 +158,9 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 val leadingInk = next.take(leadingCount)
                 val answerInk = next.drop(leadingCount + reasoning.size)
                 fun traceHandoff(phase: String) {
-                    if (!ChatGeometryTrace.active) return
-                    ChatGeometryTrace.record("background_reply_handoff", "reply" to playback.control.diagnosticId,
+                    val fallback = traceHost?.backgroundReplyTraceSink()
+                    if (!ChatGeometryTrace.active && fallback == null) return
+                    ChatGeometryTrace.replyHandoff(fallback, "reply" to playback.control.diagnosticId,
                         "phase" to phase, "background" to currentBackground(), "epoch" to epoch,
                         "viewport_detached" to detachedAtAcquire,
                         "reconnect_part" to (part != null), "running" to stream,

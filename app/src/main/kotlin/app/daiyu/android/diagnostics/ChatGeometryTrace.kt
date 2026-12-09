@@ -35,8 +35,13 @@ internal object ChatGeometryTrace {
     fun record(event: String, vararg values: Pair<String, Any?>) = publish(event, true, values)
     fun sample(event: String, vararg values: Pair<String, Any?>) = publish(event, false, values)
 
-    private fun publish(event: String, deduplicate: Boolean, values: Array<out Pair<String, Any?>>) {
-        var target = sink
+    // Explicit fallback for the retained reply lane only. Ordinary geometry stays window-bound.
+    fun replyHandoff(fallback: ((JSONObject) -> Unit)?, vararg values: Pair<String, Any?>) =
+        publish("background_reply_handoff", true, values, fallback)
+
+    private fun publish(event: String, deduplicate: Boolean, values: Array<out Pair<String, Any?>>,
+        fallback: ((JSONObject) -> Unit)? = null) {
+        var target = fallback ?: sink
         val listeners = observers.iterator()
         if (target != null && (event == "disclosure_draw" || event == "tail_clip_draw" ||
                 event == "reply_text_draw" || event == "reply_reveal_source" || event == "reply_body_state" ||

@@ -35,7 +35,14 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         self.assertIn('mediaSubmissionKey = imageHost.submissionVisualKey ?: videoReceiptRequest', activity)
         listing = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         self.assertIn('!it.waitForMedia || it.mediaReady && !turn.pending', listing)
-        self.assertIn('alpha = if (mediaCanAppear) (progress * 2f).coerceIn(0f, 1f) else 0f', listing)
+        user_turn = listing.split('internal fun UserTurn(', 1)[1].split('internal fun assistantActionSlotAppended', 1)[0]
+        gated, durable = user_turn.split('val actionsAvailable', 1)
+        self.assertIn('if (!mediaCanAppear)', gated)
+        self.assertIn('附件发送中…', gated)
+        self.assertIn('return', gated)
+        self.assertNotIn('PendingEditMedia(', gated)
+        self.assertNotIn('MessageContent(', gated)
+        self.assertIn('alpha = (progress * 2f).coerceIn(0f, 1f)', durable)
 
     def test_queued_image_uses_the_pick_thumbnail_or_waits_without_a_blank_bubble(self):
         host = (SRC / 'ImageChatHost.kt').read_text()

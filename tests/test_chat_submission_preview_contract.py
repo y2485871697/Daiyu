@@ -156,7 +156,7 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertEqual(2, motion.count('snapshotFlow { request.revisionReady && request.mediaReady && (!awaitPlacement || motion.positioned) }.first { it }'))
         self.assertIn('withTimeoutOrNull(240)', motion)
         self.assertIn('item.offset < layout.viewportEndOffset - currentOcclusionPx', rows)
-        self.assertIn('alpha = if (mediaCanAppear) userMessageActionEntranceAlpha(entering.progress.value) else 0f', rows)
+        self.assertIn('alpha = userMessageActionEntranceAlpha(entering.progress.value)', rows)
         self.assertIn('interactionEnabled = actionsAvailable', rows)
 
     def test_send_first_paint_waits_for_current_tail_geometry_and_reserves_the_reply_gap(self):

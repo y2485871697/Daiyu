@@ -166,6 +166,8 @@ class UserMessageMediaEntranceTest : WiredActivityTestCase() {
         repeat(6) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
         val sameMotion = checkNotNull(motion)
         assertEquals("placement alone cannot start a cold media entrance", 0f, sameMotion.progress.value, .001f)
+        ui.onNodeWithText("附件发送中…", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithTag("message-video:1", useUnmergedTree = true).assertDoesNotExist()
         change { ticket.mediaReady = true }
         repeat(22) {
             ui.mainClock.advanceTimeByFrame()
@@ -174,6 +176,7 @@ class UserMessageMediaEntranceTest : WiredActivityTestCase() {
         }
         assertSame(sameMotion, motion)
         assertEquals(1f, sameMotion.progress.value, .001f)
+        ui.onNodeWithText("附件发送中…", useUnmergedTree = true).assertDoesNotExist()
     }
 
     fun testFailedMediaProjectionShowsAnExplicitUnavailableMessage() {

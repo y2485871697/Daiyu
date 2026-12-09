@@ -1952,8 +1952,21 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
             it.request.key == turn.id || it.request.key == turn.listKey
     }
     val mediaCanAppear = entering?.request?.let { !it.waitForMedia || it.mediaReady && !turn.pending } != false
-    val actionsAvailable by remember(entering, mediaCanAppear) {
-        derivedStateOf { mediaCanAppear && (entering == null || entering.progress.value > .25f) }
+    // A pre-commit row can report progress, but must not measure an invisible media grid.
+    // The normal bubble and its actions mount only when the exact durable row is admitted.
+    if (!mediaCanAppear) {
+        Box(Modifier.fillMaxWidth().then(if (turn.pending) Modifier.testTag("chat-send-preview") else Modifier),
+            contentAlignment = Alignment.TopEnd) {
+            Box(Modifier.testTag("message-media-sending:${turn.listKey}")
+                .clip(RoundedCornerShape(12.dp)).background(conversationColors().bubble)
+                .padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Text("附件发送中…", color = conversationColors().bubbleText, style = MiuixTheme.textStyles.footnote1)
+            }
+        }
+        return
+    }
+    val actionsAvailable by remember(entering) {
+        derivedStateOf { entering == null || entering.progress.value > .25f }
     }
     Column(Modifier.fillMaxWidth().then(if (turn.pending) Modifier.testTag("chat-send-preview") else Modifier),
         horizontalAlignment = Alignment.End) {
@@ -1966,7 +1979,7 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
                     if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
                         entering.request.trace("bubble_layer", "progress_bucket" to (progress * 10).toInt(),
                             "preview_row" to turn.pending)
-                    alpha = if (mediaCanAppear) (progress * 2f).coerceIn(0f, 1f) else 0f
+                    alpha = (progress * 2f).coerceIn(0f, 1f)
                     transformOrigin = TransformOrigin(1f, 0f)
                     scaleX = userMessageEntranceScale(progress)
                     scaleY = scaleX
@@ -1995,7 +2008,7 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
             actions = actions,
             modifier = Modifier.testTag("message-user-actions:${turn.listKey}")
                 .then(if (entering == null) Modifier else Modifier.graphicsLayer {
-                    alpha = if (mediaCanAppear) userMessageActionEntranceAlpha(entering.progress.value) else 0f
+                    alpha = userMessageActionEntranceAlpha(entering.progress.value)
                 }).then(if (actionsAvailable) Modifier else Modifier.clearAndSetSemantics {
                     testTag = "message-user-actions:${turn.listKey}"
                 }),

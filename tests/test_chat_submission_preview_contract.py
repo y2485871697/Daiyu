@@ -49,7 +49,11 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
 
     def test_pending_user_is_not_an_action_target(self):
         source = (CHAT / 'ChatMessageList.kt').read_text().split('internal fun UserTurn(', 1)[1].split('internal fun AssistantTurn(', 1)[0]
-        self.assertIn('if (!turn.pending && !actions.messageActionsCovered) showMenu = true', source)
+        self.assertNotIn('onLongClick', source)
+        self.assertNotIn('UserTurnMenu', source)
+        self.assertNotIn('internal fun UserTurnMenu(', (CHAT / 'ChatMenus.kt').read_text())
+        body = (CHAT / 'ChatMessageList.kt').read_text().split('private fun UserMessageBody(', 1)[1].split('@Composable', 1)[0]
+        self.assertIn('SelectionContainer {', body)
         self.assertIn('if (actions.editingMessageKey != turn.listKey) MessageActionBar(', source)
         self.assertIn('messageActionsEnabled = !turn.pending', source)
         self.assertIn('branchEnabled = !turn.pending', source)

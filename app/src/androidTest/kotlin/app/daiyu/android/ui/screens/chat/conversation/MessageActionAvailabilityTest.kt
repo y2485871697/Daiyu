@@ -160,27 +160,18 @@ class MessageActionAvailabilityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testAlreadyExpandedUserMenuDisablesEditsAndDeletionWithoutHidingThem() {
-        var expanded by mutableStateOf(true)
-        mainThread {
-            enabled = true
-            activity.setContent {
-                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                    UserTurnMenu(expanded, { expanded = false }, "user", actions())
-                }
-            }
+    fun testLongPressUserTextDoesNotOpenASecondMessageMenu() {
+        mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+            UserTurn(ChatTurnUi.User("user", "Long press to select this text"), actions())
+        } } }
+        ui.onNodeWithText("Long press to select this text").performTouchInput {
+            down(center)
+            advanceEventTime(700)
+            up()
         }
-        ui.onNodeWithText("编辑").assertIsEnabled()
-        mainThread { enabled = false }
-        for (label in listOf("编辑", "删除")) {
-            ui.onNodeWithText(label).assertIsDisplayed().assertIsNotEnabled().performTouchInput { click() }
-        }
-        assertTrue(expanded); assertTrue(clicked.isEmpty())
-        ui.onNodeWithText("复制").assertIsEnabled().performClick()
-        assertEquals(listOf("copy"), clicked)
-        mainThread { expanded = true }
-        ui.onNodeWithText("分支").assertIsEnabled().performClick()
-        assertEquals(listOf("copy", "branch"), clicked)
+        ui.onNodeWithText("分支").assertDoesNotExist()
+        ui.onNodeWithContentDescription("分支").assertIsDisplayed()
+        assertTrue(clicked.isEmpty())
     }
     fun testStoppedToolOnlyReplyHasNoCopyOrSpeechAndCompletedTextWaitsForGeneration() {
         var reply by mutableStateOf(ChatTurnUi.Assistant("tool-only", status = RunStatus.STOPPED,

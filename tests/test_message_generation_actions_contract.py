@@ -15,11 +15,6 @@ class MessageGenerationActionsContract(unittest.TestCase):
         self.assertIn("actions.onRegenerate(id) }, enabled = canRegenerate", bar)
         self.assertIn("if (actionsEnabled) 1f else .38f", bar)
         self.assertIn("branchEnabled && actions.messageBranchEnabled", bar)
-        menu = (SRC / "ui/screens/chat/conversation/ChatMenus.kt").read_text().split("internal fun UserTurnMenu", 1)[1].split("internal fun ChatVoiceModeMenu", 1)[0]
-        self.assertIn('"复制" -> true', menu)
-        self.assertIn('"分支" -> actions.messageBranchEnabled', menu)
-        self.assertIn("else -> actions.messageActionsEnabled", menu)
-        self.assertIn(".clickable(enabled = enabled)", menu)
 
     def test_host_projects_real_admission_and_blocks_old_mutation_gestures(self):
         activity = (SRC / "MainActivity.kt").read_text()
@@ -88,7 +83,7 @@ class MessageGenerationActionsContract(unittest.TestCase):
         ui = (tests / "ui/screens/chat/conversation/MessageActionAvailabilityTest.kt").read_text()
         self.assertIn("assertIsNotEnabled().performTouchInput", ui)
         self.assertIn("enabled = true", ui)
-        self.assertIn("UserTurnMenu", ui)
+        self.assertIn("testLongPressUserTextDoesNotOpenASecondMessageMenu", ui)
 
     def test_exact_five_class_smoke_scope_preserves_full_fallback(self):
         spec = importlib.util.spec_from_file_location("message_action_recorder", ROOT / "scripts/acceptance/record_tool_tests.py")

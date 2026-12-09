@@ -44,7 +44,7 @@ class VoiceLongPressMenuContractTest(unittest.TestCase):
 
     def test_voice_rows_match_attachment_density_not_small_popup(self):
         sheet = voice_sheet()
-        attachment = (CHAT / 'ChatMenus.kt').read_text().split('internal fun ChatAttachmentSheet(', 1)[1].split('internal fun UserTurnMenu(', 1)[0]
+        attachment = (CHAT / 'ChatMenus.kt').read_text().split('internal fun ChatAttachmentSheet(', 1)[1].split('internal fun ChatVoiceModeMenu(', 1)[0]
         for fragment in ('.heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))',
                          '.padding(horizontal = 12.dp, vertical = 14.dp)', 'Arrangement.spacedBy(16.dp)',
                          'Modifier.size(24.dp)', 'fontSize = 16.sp, lineHeight = 24.sp'):

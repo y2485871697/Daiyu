@@ -239,6 +239,35 @@ class TerminalToolTargetTest {
         }
     }
 
+    @Test fun pendingReadSucceededIndependentlyOfCommandExit() {
+        for ((wait, label) in listOf("running" to "取样时仍在运行", "finalizing_output" to "进程已退出，输出仍在收尾")) {
+            val read = ToolInvocation(ToolCallId("pending-read"), "terminal_read", """{"offset":42}""")
+            val snapshot = JSONObject().put("outcome", "PENDING").put("execution", "in_progress")
+                .put("snapshot_only", true).put("completed", false).put("replay_allowed", false)
+                .put("wait_state", wait).put("backend", "android").put("uid", 10444)
+            for (ok in listOf(true, false)) {
+                val owner = runtimeOwner(MessageBlock.Tool(read, snapshot.put("ok", ok).toString())).copy(status = RunStatus.COMPLETED)
+                val turn = ChatTurnMapper.map(listOf(owner), toolState = { _, _ -> WorkStepState.FAILED }).single() as ChatTurnUi.Assistant
+                val step = turn.workflowContent().withResolvedTerminalCards().work!!.segments.flatMap { it.steps }.single()
+                assertEquals(if (ok) WorkStepState.OK else WorkStepState.FAILED, step.state)
+                assertEquals(if (ok) ToolActivityUi.OUTPUT_READ else ToolActivityUi.FAILED, step.displayActivity)
+                assertFalse(step.activity.inFlight)
+                if (ok) assertEquals("原命令：$label", step.detail)
+            }
+        }
+    }
+
+    @Test fun readingANonzeroExitStillSucceeded() {
+        val read = ToolInvocation(ToolCallId("final-read"), "terminal_read", "{}")
+        val result = """{"ok":true,"execution":"executed","state":"exited","exit_code":2,"backend":"android","uid":10444}"""
+        val owner = runtimeOwner(MessageBlock.Tool(read, result)).copy(status = RunStatus.COMPLETED)
+        val turn = ChatTurnMapper.map(listOf(owner), toolState = { _, _ -> WorkStepState.FAILED }).single() as ChatTurnUi.Assistant
+        val step = turn.workflowContent().withResolvedTerminalCards().work!!.segments.flatMap { it.steps }.single()
+        assertEquals(WorkStepState.OK, step.state)
+        assertEquals(ToolActivityUi.OUTPUT_READ, step.displayActivity)
+        assertTrue(step.sections.any { "退出码：2" in it.text })
+    }
+
     @Test fun dispatchedUnknownWithoutTargetSurvivesCompletionAndRestoreWithoutInventingIdentity() {
         val call = ToolInvocation(ToolCallId("uncertain-call"), "terminal_exec", """{"environment":"linux","command":"private"}""")
         for (status in listOf(RunStatus.RUNNING, RunStatus.COMPLETED, RunStatus.STOPPED, RunStatus.INTERRUPTED)) {

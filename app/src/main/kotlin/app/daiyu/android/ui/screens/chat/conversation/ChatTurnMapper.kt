@@ -379,7 +379,8 @@ object ChatTurnMapper {
             block.invocation.arguments, block.result, childTaskNames)
         return WorkStepUi(
             id = block.invocation.id.value, name = display.title, detail = display.summary,
-            state = if (display.terminalWaiting) WorkStepState.AWAITING_EXIT else receipt ?: when (confirmedError) {
+            state = if (display.terminalReadSucceeded) WorkStepState.OK
+            else if (display.terminalWaiting) WorkStepState.AWAITING_EXIT else receipt ?: when (confirmedError) {
                 true -> WorkStepState.FAILED
                 false -> WorkStepState.OK
                 null -> if (message.status == RunStatus.RUNNING && block.result == null) WorkStepState.PENDING else WorkStepState.UNKNOWN
@@ -394,7 +395,9 @@ object ChatTurnMapper {
             operationGlyph = display.operationGlyph,
             awaitingDispatch = !(projection?.dispatched ?: (receipt != WorkStepState.NOT_EXECUTED &&
                 (block.result != null || confirmedError != null || receipt == WorkStepState.OK || receipt == WorkStepState.FAILED))),
-            activity = if (display.terminalWaiting) ToolActivityUi.AWAITING_EXIT else projection?.activity ?: ToolActivityUi.from(receipt ?: when (confirmedError) {
+            // The read succeeded, not necessarily the sampled command. Keep its historical state in the details.
+            activity = if (display.terminalReadSucceeded) ToolActivityUi.OUTPUT_READ
+            else if (display.terminalWaiting) ToolActivityUi.AWAITING_EXIT else projection?.activity ?: ToolActivityUi.from(receipt ?: when (confirmedError) {
                 true -> WorkStepState.FAILED
                 false -> WorkStepState.OK
                 null -> if (message.status == RunStatus.RUNNING && block.result == null) WorkStepState.PENDING else WorkStepState.UNKNOWN

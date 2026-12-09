@@ -52,6 +52,8 @@ class TerminalCompletionAttachmentRemovalContract(unittest.TestCase):
         self.assertIn('terminal_previous_outcome_unknown_no_resend', source)
         mapper = (MAIN / "ui/screens/chat/conversation/ChatTurnMapper.kt").read_text()
         self.assertIn('if (display.terminalWaiting) WorkStepState.AWAITING_EXIT', mapper)
+        self.assertIn('if (display.terminalReadSucceeded) WorkStepState.OK', mapper)
+        self.assertIn('if (display.terminalReadSucceeded) ToolActivityUi.OUTPUT_READ', mapper)
         command_tests = (UNIT / "integration/tools/RunCommandToolsTest.kt").read_text()
         for name in ('pendingAfterProcessExitDoesNotPublishAFinalExitCode',
                      'mismatchedPendingPollIsUnknownNotPendingAndDoesNotReplay',

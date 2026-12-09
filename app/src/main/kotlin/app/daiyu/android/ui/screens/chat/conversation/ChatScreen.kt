@@ -150,6 +150,7 @@ data class ChatScreenActions(
     val onDeleteTurn: (String) -> Unit = {},
     val onRetryStep: (String) -> Unit = {},
     val onMenuAction: (ChatMenuAction) -> Unit = {},
+    val onApproachHistoryStart: () -> Unit = {},
     val onInteractiveModeChange: (Boolean) -> Unit = {},
     /** Measured visible completed turn keys after a frame, not merely selected/loaded history. */
     val onVisibleCompleted: (Set<String>) -> Unit = {},
@@ -213,6 +214,7 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
         onDeleteTurn = { p0 -> latest.value.onDeleteTurn(p0) },
         onRetryStep = { p0 -> latest.value.onRetryStep(p0) },
         onMenuAction = { p0 -> latest.value.onMenuAction(p0) },
+        onApproachHistoryStart = { latest.value.onApproachHistoryStart() },
         onInteractiveModeChange = { p0 -> latest.value.onInteractiveModeChange(p0) },
         onVisibleCompleted = { p0 -> latest.value.onVisibleCompleted(p0) },
         onOpenWorkspace = { latest.value.onOpenWorkspace() },

@@ -301,6 +301,7 @@ private class TerminalSession(
             var firstEvent = true
             var firstText = true
             var firstReasoning = true
+            var lastProgressTraceNs: Long? = null
             val textLengths = mutableMapOf<String, Int>()
             val reasoningLengths = mutableMapOf<String, Int>()
             fun advances(lengths: MutableMap<String, Int>, id: String, count: Int, cumulative: Boolean): Boolean {
@@ -320,7 +321,14 @@ private class TerminalSession(
                     is ModelEvent.ReasoningFinal -> advances(reasoningLengths, event.itemId, event.text.length, cumulative = true)
                     else -> false
                 }
-                if (madeProgress) synchronized(lock) { checkLive(); deadline.recordProgress() }
+                if (madeProgress) {
+                    synchronized(lock) { checkLive(); deadline.recordProgress() }
+                    val now = deadlines.nanoTime()
+                    if (lastProgressTraceNs?.let { now - it >= 15_000_000_000L } != false) {
+                        lastProgressTraceNs = now
+                        trace.mark(Code.SUMMARY_OUTPUT_PROGRESS)
+                    }
+                }
                 if (firstEvent) { firstEvent = false; trace.mark(Code.FIRST_EVENT) }
                 if (firstText && (event is ModelEvent.TextDelta || event is ModelEvent.TextFinal)) {
                     firstText = false; trace.mark(Code.FIRST_TEXT)

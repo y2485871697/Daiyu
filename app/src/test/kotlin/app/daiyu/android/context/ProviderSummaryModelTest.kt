@@ -461,6 +461,24 @@ class ProviderSummaryModelTest {
         assertEquals(1, healthy.posts)
     }
 
+    @Test fun singleRequestUsesTheSameThrottleQueueWithFreshAdmission() {
+        val config = configuration(ProviderProtocol.CHAT_COMPLETIONS)
+        for (replay in listOf(false, true)) {
+            val throttled = Connection("""{"error":{"code":"rate_limit_exceeded"}}""", 429)
+            val healthy = Connection(chatSummary())
+            val bound = resolver(config, throttled).resolve(binding)!!
+            val cancellation = ContextPreparationCancellation()
+            var replacements = 0
+            val next = { replacements++; resolver(config, healthy).resolve(binding)!! }
+            val summarizer: ContextSummarizer = if (replay) HarnessContextSummarizer(bound, cancellation, nextModel = next)
+                else ModelContextSummarizer(bound, cancellation, nextModel = next)
+            assertEquals(checkpointText(), summarizer.summarize(input()))
+            assertEquals(1, replacements)
+            assertEquals(1, throttled.posts)
+            assertEquals(1, healthy.posts)
+        }
+    }
+
     @Test fun budgetRejectionHappensBeforeAnyRealSessionIsOpened() {
         val config = configuration(ProviderProtocol.RESPONSES).copy(contextWindowTokens = 897, inputBudgetTokens = 1)
         var connections = 0

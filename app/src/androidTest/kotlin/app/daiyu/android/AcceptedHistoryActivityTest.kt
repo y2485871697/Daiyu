@@ -6,6 +6,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import androidx.compose.runtime.State
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import app.daiyu.android.domain.*
 import app.daiyu.android.ui.screens.chat.conversation.ChatMenuAction
 import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
@@ -150,8 +154,9 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
             mainThread {
                 repeat(12) { call("refresh") }
                 retainedControls(activity).onMenuAction(ChatMenuAction.LOAD_EARLIER)
-                expanded = shown().map { it.second.id }
             }
+            awaitShown { it.size == 100 }
+            mainThread { expanded = shown().map { it.second.id } }
             val tail = fixture.database.messages(conversation.id).last().second
             fixture.database.save(tail.copy(status = RunStatus.COMPLETED,
                 blocks = listOf(MessageBlock.Text("body", "refresh final"))))
@@ -321,6 +326,7 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
             content = contentRevision()
             retainedControls(activity).onMenuAction(ChatMenuAction.LOAD_EARLIER)
         }
+        awaitShown { it.size > snapshot.size }
         var expanded = emptyList<MessageId>()
         mainThread { expanded = shown().map { it.second.id } }
         assertTrue(expanded.size > snapshot.size)
@@ -333,6 +339,19 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
         }
         awaitShown { rows -> rows.map { it.second.id } == expanded && rows.last().second.status == RunStatus.COMPLETED &&
             rows.last().second.blocks.filterIsInstance<MessageBlock.Text>().single().text == "new final answer" }
+    }
+
+    fun testScrollingNearTheOldestRowSilentlyPrependsThePreviousPage() {
+        val conversation = seedHistory("automatic-history", 70)
+        mainThread { activity.select(conversation) }
+        awaitShown { it.size == 50 }
+        val list = ui.onNodeWithTag("chat-messages")
+        list.performScrollToIndex(6)
+        list.performTouchInput { swipeDown() }
+        awaitShown { it.size == 100 }
+        var first = Long.MAX_VALUE
+        mainThread { first = shown().first().first }
+        assertEquals(40, fixture.database.messages(conversation.id, first, 200).size)
     }
 
     fun testLateHistoryForAnotherEditorCannotReplaceCurrentConversation() {

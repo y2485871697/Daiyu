@@ -222,7 +222,10 @@ internal class ContextManagementWorker(
             require(settings() == saved) { "压缩设置已改变；请刷新后重新确认" }
             val archive = service.compress(expected.conversationId, policy, summarizer,
                 pendingMessages = emptyList(), cancelled = { lease.cancellation.isCancelled },
-                onStarted = lease::compressionStarted, retainTail = false, replayProtocol = replayProtocol(),
+                // Explicit manual compression uses the same protected token tail as the runner.
+                // Legacy preconfigured callers retain their original idle-archive semantics.
+                onStarted = lease::compressionStarted, retainTail = expected.selectedProtocol != null,
+                replayProtocol = replayProtocol(),
                 activityId = lease.compressionActivityId)
             // No post-publication history check or second request. Usage close remains in finally;
             // a close failure is an accounting error, never permission to repeat paid work.
@@ -266,7 +269,7 @@ internal class ContextManagementWorker(
             check(Looper.myLooper() != Looper.getMainLooper()) { "上下文读取与摘要准备必须在父工作线程执行" }
         }
 
-        /** Shares the production v2 settings, policy and retained provider candidate resolver.
+        /** Uses independent manual settings with the production policy and provider candidate resolver.
          * Parent must obtain its lazy shared service and construct this on its worker AFTER admission:
          * first ContextService/archive-store initialization may mkdir; never evaluate it on the UI.
          * All reads are local; only explicit compress may open summary I/O. */

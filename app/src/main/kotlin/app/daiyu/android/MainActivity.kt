@@ -4064,6 +4064,7 @@ class MainActivity : ComponentActivity() {
         },
         onModelClick = { guard { if (currentChat()) openChatModels() } }, onReasoningClick = { if (currentChat()) thinkingPicker = true },
         onAssistantClick = { if (currentChat()) openAssistantPicker() }, onCopy = { id -> copyMessage(id) },
+        onApproachHistoryStart = { if (currentChat()) loadEarlier(automatic = true) },
         onMenuAction = { action -> guard {
             if (inlineMessageEditor != null) {
                 if (currentChat()) when (action) {
@@ -4110,7 +4111,7 @@ class MainActivity : ComponentActivity() {
             }
             ChatMenuAction.SUB_AGENT -> if (currentChat()) childStatusVisit = Any() to selected?.id?.value
             ChatMenuAction.COLLABORATION -> { collaborationOwner = selected?.id?.value; collaborationVisible = true }
-            ChatMenuAction.LOAD_EARLIER -> loadEarlier()
+            ChatMenuAction.LOAD_EARLIER -> if (currentChat()) loadEarlier(automatic = false)
             ChatMenuAction.LOCATE_USER -> chooseUserMessage()
             ChatMenuAction.BOTTOM -> jumpToBottom()
             ChatMenuAction.SEARCH -> if (currentChat()) openSearch("history-search")
@@ -8497,13 +8498,51 @@ class MainActivity : ComponentActivity() {
         prompt = ChoicePrompt("定位用户消息", messages.map { it.blocks.filterIsInstance<MessageBlock.Text>().joinToString(" ") { block -> block.text }.take(100) },
             { index -> guard { jumpToMessage(messages[index].id) } })
     }
-    private fun loadEarlier() {
-        if (displayWindow != null) return
+    private data class EarlierHistoryCursor(val conversation: ConversationId, val editor: Long,
+        val dataRevision: Long, val before: Long)
+    private var earlierHistoryRead: kotlinx.coroutines.Job? = null
+    private var earlierHistoryExhausted: EarlierHistoryCursor? = null
+
+    private fun loadEarlier(automatic: Boolean) {
         val id = selected?.id ?: return
-        val earlier = controller.database.messages(id, shown.firstOrNull()?.first ?: Long.MAX_VALUE)
-        if (earlier.isEmpty()) { toast("没有更早消息"); return }
-        requestScroll(follow = false)
-        shown.addAll(0, earlier); prepareMessageActionSnapshot(); publishChat()
+        if (!historyWindowReady || !controller.ready || controller.dataBusy || earlierHistoryRead?.isActive == true) return
+        val display = displayWindow
+        val before = display?.rows?.firstOrNull()?.first ?: shown.firstOrNull()?.first ?: return
+        val cursor = EarlierHistoryCursor(id, editorGeneration, controller.dataRevision, before)
+        if (earlierHistoryExhausted == cursor) return
+        earlierHistoryRead = lifecycleScope.launch {
+            try {
+                val (earlier, projected) = withContext(Dispatchers.IO) {
+                    if (display == null) controller.database.messages(id, before) to null
+                    else emptyList<Pair<Long, Message>>() to controller.database.displayMessages(id, before)
+                }
+                if (!activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible ||
+                    selected?.id != id || editorGeneration != cursor.editor || controller.dataRevision != cursor.dataRevision ||
+                    displayWindow !== display || (display?.rows?.firstOrNull()?.first ?: shown.firstOrNull()?.first) != before) return@launch
+                val added = projected?.rows?.size ?: earlier.size
+                if (added == 0) {
+                    earlierHistoryExhausted = cursor
+                    return@launch
+                }
+                // A prepend leaves the stable lazy row key and offset in place. No auto-scroll on prefetch.
+                if (display != null && projected != null) {
+                    displayWindow = display.copy(rows = projected.rows + display.rows,
+                        deferredRows = (display.deferredRows - added).coerceAtLeast(0),
+                        videosByOwner = projected.videosByOwner + display.videosByOwner)
+                } else {
+                    shown.addAll(0, earlier)
+                    prepareMessageActionSnapshot()
+                }
+                if (!automatic) requestScroll(follow = false)
+                publishChat()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_ERROR)
+            } finally {
+                earlierHistoryRead = null
+            }
+        }
     }
     private fun copyMessage(id: String) {
         submissionTurns(chatState.turns, chatState.submissionPreview).filterIsInstance<ChatTurnUi.User>()

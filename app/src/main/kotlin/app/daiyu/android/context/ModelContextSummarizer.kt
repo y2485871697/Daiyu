@@ -224,7 +224,12 @@ class ModelContextSummarizer(
         RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.SUMMARY_SOURCE_CHARS,
             count = evidence.size.toLong(), size = evidence.sumOf { it.length.toLong() })
         RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.SOURCE_CHUNKS, count = chunks.size.toLong())
-        if (chunks.size == 1 && fits(chunks.single(), finalTask)) return finish(checkpoint(chunks.single(), finalTask))
+        if (chunks.size == 1 && fits(chunks.single(), finalTask)) {
+            val next = nextModel ?: return finish(checkpoint(chunks.single(), finalTask))
+            return SummaryBatch(deadline, cancellation, 1).use { batch ->
+                finish(checkpoint(chunks.single(), finalTask, batch.requests(bound, next)))
+            }
+        }
         fun summarizeChunks(batch: SummaryBatch?, next: (() -> BoundSummaryModel)?): String {
             fun <T> checkpoints(items: List<T>, input: (T) -> Pair<String, String>): List<String> {
                 fun run(item: T): String {

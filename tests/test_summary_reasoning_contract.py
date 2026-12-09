@@ -17,7 +17,8 @@ class SummaryReasoningContract(unittest.TestCase):
         for name in ('ModelContextSummarizer', 'HarnessContextSummarizer'):
             code = (APP / f"context/{name}.kt").read_text()
             self.assertEqual(2 if name == "ModelContextSummarizer" else 1, code.count("bound.startDeadline()"))
-            self.assertIn("DaiyuSummaryRequest(bound, cancellation, deadline, nextModel)", code)
+            self.assertIn("SummaryBatch(deadline, cancellation, 1)", code)
+            self.assertIn("batch.requests(bound, next)", code)
         code = (APP / "context/DaiyuSummaryRequest.kt").read_text()
         self.assertIn("fun startRequest(): SummaryRequestDeadline", code)
         self.assertIn("requests++ == 0", code)

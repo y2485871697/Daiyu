@@ -1,5 +1,8 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
 import app.daiyu.android.domain.ModelFailure
 import app.daiyu.android.domain.ModelRequestException
 import app.daiyu.android.domain.ProviderErrorCode
@@ -26,6 +29,7 @@ internal class SummaryBatch(
     private var cooledAt = System.nanoTime()
     private var generation = 0L
     private val first = AtomicBoolean(true)
+    private val trace = RuntimeDiagnostics.begin(Stage.SUMMARY_BATCH, size = width.toLong())
 
     fun requests(bound: BoundSummaryModel, next: () -> BoundSummaryModel): DaiyuSummaryRequest {
         val model = if (first.compareAndSet(true, false)) bound else bound.replacement(next)
@@ -44,6 +48,7 @@ internal class SummaryBatch(
                 gate.wait(minOf(remaining, 100L, if (cooling <= 0) 100L else cooling / 1_000_000 + 1))
             }
             active++
+            trace.mark(Code.SUMMARY_LANE_ADMITTED, count = active.toLong(), size = capacity.toLong())
             generation
         } finally {
             queue.remove(ticket)
@@ -70,6 +75,7 @@ internal class SummaryBatch(
                         capacity = maxOf(1, minOf(capacity / 2, active))
                         lastLimited = (lastLimited + 1).coerceAtMost(5)
                     }
+                    trace.mark(Code.SUMMARY_LANE_REQUEUED, count = active.toLong(), size = capacity.toLong())
                     val backoff = 1_000L shl (lastLimited - 1).coerceAtLeast(0)
                     val delay = maxOf(backoff, limited.diagnostic?.retryAfterMillis ?: 0L)
                     val now = System.nanoTime()
@@ -118,7 +124,7 @@ internal class SummaryBatch(
         }
     }
 
-    override fun close() { link.close() }
+    override fun close() { link.close(); trace.end() }
 }
 
 internal fun ModelRequestException.confirmedSummaryThrottle(): Boolean {

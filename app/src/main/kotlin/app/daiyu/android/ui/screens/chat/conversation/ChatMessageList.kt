@@ -1322,6 +1322,19 @@ internal fun ChatMessageList(
                 }
             }
     }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            if (initialPositionPending || !currentHistoryReady || currentRetainingRows ||
+                !pageActive || !pageInputOwned || !presentationActive || !scrollResumed || followBottom ||
+                listState.firstVisibleItemIndex >= 18) return@snapshotFlow null
+            // Check the measured key too: a prepend can change the turns before LazyColumn
+            // re-anchors its index. Do not start a second read from that transient old index.
+            val visibleKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key ?: return@snapshotFlow null
+            val window = currentTurns
+            if (window.asSequence().take(18).any { it.listKey == visibleKey }) window.firstOrNull()?.listKey
+            else null
+        }.collect { oldest -> if (oldest != null) actions.onApproachHistoryStart() }
+    }
     // Keep a single motion across target-height updates instead of snapping each new line.
     LaunchedEffect(listState, resumeFollowEpoch) {
         clearanceLayout.followViewport = null

@@ -3,6 +3,9 @@ package app.daiyu.android.context
 import android.content.Context
 import android.content.SharedPreferences
 import android.test.InstrumentationTestCase
+import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.storage.ProviderCatalogRunTarget
+import app.daiyu.android.storage.ProviderEditorSlot
 import java.util.UUID
 
 @Suppress("DEPRECATION")
@@ -11,15 +14,24 @@ class CompressionSettingsStoreTest : InstrumentationTestCase() {
         val context = app.daiyu.android.testContext(instrumentation.targetContext, "compression-separate-${java.util.UUID.randomUUID()}-")
         val automatic = ProductionCompressionSettingsStore(context)
         val manual = ManualCompressionSettingsStore(context)
+        fun binding(label: String, protocol: ProviderProtocol): SummaryModelBinding {
+            val id = UUID.nameUUIDFromBytes(label.toByteArray()).toString()
+            return CatalogSummaryBindings.encode(ProviderCatalogRunTarget(
+                ProviderEditorSlot(id, 1), id, 1, id, label, protocol))
+        }
         val a = ProductionCompressionSettings(automatic = true,
-            summaryProtocol = app.daiyu.android.model.ProviderProtocol.CHAT_COMPLETIONS)
+            summaryModel = binding("auto-a", ProviderProtocol.CHAT_COMPLETIONS))
         automatic.save(a)
-        val protocol = app.daiyu.android.model.ProviderProtocol.RESPONSES
-        val m = ManualCompressionSettings(protocol = protocol)
+        val protocol = ProviderProtocol.RESPONSES
+        val m = ManualCompressionSettings(true, binding("manual", protocol), "manual", protocol)
         manual.save(m)
         assertEquals(a, automatic.snapshot())
-        automatic.save(a.copy(automatic = false))
+        val updatedAuto = a.copy(automatic = false, summaryProtocol = protocol,
+            summaryModel = binding("auto-b", protocol))
+        automatic.save(updatedAuto)
         assertEquals(m, ManualCompressionSettingsStore(context).snapshot())
+        manual.save(m.copy(customModel = false, protocol = ProviderProtocol.CHAT_COMPLETIONS))
+        assertEquals(updatedAuto, ProductionCompressionSettingsStore(context).snapshot())
     }
 
     private lateinit var prefs: SharedPreferences

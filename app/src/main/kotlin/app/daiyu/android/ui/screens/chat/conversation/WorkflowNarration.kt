@@ -141,17 +141,21 @@ internal fun WorkflowNarrationContent(
 ) {
     run {
         val playback = LocalReplyPlayback.current
+        val cursorDetached = LocalReplyCursorDetached.current
         val displayPaused = paused || exiting || playback?.paused == true
         val texts = remember(sources) { sources.map { it.text } }
         val projection = rememberMarkdownProjection(texts, streaming = running, windows = sources.map { it.window })
         val displayExpanded = expanded || exiting
         val baselineOnly = !displayExpanded || stopped || playback?.control?.finished == true
-        SideEffect { if (baselineOnly && admission != null) playback?.control?.skipLane(admission) }
+        SideEffect { if (!cursorDetached && baselineOnly && admission != null) playback?.control?.skipLane(admission) }
         val blocked = workflowBlockedTextSources(steps, reasoningReady) +
             if (baselineOnly) emptySet() else admission?.blockedText(steps).orEmpty()
         // Reopening is a silent baseline; reasoning handoff never resets this owner.
         val reveal = key(displayExpanded, stopped) {
-            val baseline = remember(admission, revealResetEpoch) { admission?.initialBaseline(sources, baselineOnly) }
+            val baseline = remember(admission, revealResetEpoch, cursorDetached) {
+                if (cursorDetached && !baselineOnly) admission?.liveBaseline(sources)
+                else admission?.initialBaseline(sources, baselineOnly)
+            }
             rememberMarkdownReveal(sources, projection, streaming = running && !displayPaused,
                 terminal = !running && projection?.sources == texts, resetEpoch = revealResetEpoch, onVisibleAdvance = onVisibleAdvance,
                 enabled = expanded && !stopped && !paused, allowBaselinePrefix = false, blockedSources = blocked, live = running,
@@ -164,7 +168,7 @@ internal fun WorkflowNarrationContent(
             steps.indexOfFirst { it is MessageContentUi.Text && it.text.isNotBlank() &&
                 !reveal.wasDrawn(it.itemId, it.text, it.markdownWindow) }
         SideEffect {
-            if (!paused && !exiting && playback?.paused != true) admission?.admit(if (waitFor < 0) keys else keys.take(waitFor + 1))
+            if (!cursorDetached && !paused && !exiting && playback?.paused != true) admission?.admit(if (waitFor < 0) keys else keys.take(waitFor + 1))
         }
         if (waitFor >= 0 && waitFor < steps.lastIndex) {
             val text = steps[waitFor] as MessageContentUi.Text

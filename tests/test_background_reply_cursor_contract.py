@@ -51,6 +51,20 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         self.assertIn('presentationRetention = controller.replyPresentationRetention', main)
         self.assertIn('controller.detachTextSendUi(it.ticket)', main)
 
+    def test_detached_history_view_uses_the_full_retained_workflow_clock(self):
+        chat = (CHAT / 'ChatMessageList.kt').read_text()
+        call = chat.split('BackgroundReplyBody(tailAssistant.listKey', 1)[1].split('requestComplete =', 1)[0]
+        for token in ('detachedBody.value || !scrollResumed', 'actions.readBackgroundReply(key)',
+                      'currentAssistants[key]?.takeIf', 'viewportDetached = { detachedBody.value }',
+                      'actions.onVisibleTextAdvance(key)', 'actions.onBackgroundTextAdvance(key, reasoning)'):
+            self.assertIn(token, call)
+        self.assertNotIn('DetachedReplyBody(', chat)
+        self.assertIn('LocalReplyCursorDetached provides', chat)
+        typing = (CHAT / 'MarkdownTyping.kt').read_text()
+        self.assertIn('if (cursorDetached) return@withContext', typing)
+        self.assertIn('if (cursorDetached) motion.target', typing)
+        self.assertIn('"viewport_detached" to detachedAtAcquire', (CHAT / 'BackgroundReplyBody.kt').read_text())
+
     def test_pacing_suppresses_network_debt_but_keeps_existing_motor_policy(self):
         engine = (ROOT / 'core-domain/src/main/kotlin/app/daiyu/android/domain/haptics/HapticEngine.kt').read_text()
         for token in ['if (host.pacedOutput == enabled) return',

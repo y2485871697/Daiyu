@@ -737,21 +737,27 @@ internal fun ChatMessageList(
                 "paused" to replyPlayback?.paused, "finished" to replyPlayback?.control?.finished,
                 "bounded" to nestedTail.bounded)
     }
-    if (detachedBody.value && tailAssistant != null && replyPlayback != null && replyPlayback.control.matches(tailAssistant) &&
-        (tailAssistant.status == RunStatus.RUNNING || tailAssistant.status == RunStatus.COMPLETED && replyPlayback.control.pending(tailAssistant))) {
-        val part = reconnectPartsByKey[tailAssistant.listKey]?.parts?.lastOrNull()
-        DetachedReplyBody(part?.turn ?: tailAssistant, part?.workflow, workflowAdmissions.scope(tailAssistant.listKey, false),
-            replyPlayback, revealResetEpoch, tailAssistant.listKey in actions.replyAdmissionKeys, { detachedBody.value }) {
-            HapticTrace.mark(HC.DETACHED_ADVANCE)
-            if (tailAssistant.status == RunStatus.RUNNING) actions.onVisibleTextAdvance(tailAssistant.listKey)
-            else if (replyPlayback.control.permitsTerminalFeedback(tailAssistant)) actions.onTerminalTextAdvance(tailAssistant.listKey)
-            else HapticTrace.mark(HC.TERMINAL_GATE)
-        }
-    }
     if (tailAssistant != null && replyPlayback != null && replyPlayback.control.matches(tailAssistant)) {
+        // A lazy row can disappear while the Activity is still resumed. The same retained
+        // lane must advance the entire workflow, not just visible answer/reasoning glyphs.
         BackgroundReplyBody(tailAssistant.listKey, replyPlayback, workflowAdmissions.scope(tailAssistant.listKey, false),
-            revealResetEpoch, { !scrollResumed && pageInputOwned && !currentRetainingRows },
-            actions.readBackgroundReply, actions.onBackgroundTextAdvance,
+            revealResetEpoch, { detachedBody.value || !scrollResumed && pageInputOwned && !currentRetainingRows },
+            read = { key ->
+                if (!scrollResumed) actions.readBackgroundReply(key)
+                else if (detachedBody.value) currentAssistants[key]?.takeIf { !it.stopRequested &&
+                    it.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) }
+                else null
+            },
+            onAdvance = { key, reasoning ->
+                if (!scrollResumed) actions.onBackgroundTextAdvance(key, reasoning)
+                else if (detachedBody.value) {
+                    HapticTrace.mark(HC.DETACHED_ADVANCE)
+                    if (tailAssistant.status == RunStatus.RUNNING) actions.onVisibleTextAdvance(key)
+                    else if (replyPlayback.control.permitsTerminalFeedback(tailAssistant)) actions.onTerminalTextAdvance(key)
+                    else HapticTrace.mark(HC.TERMINAL_GATE)
+                }
+            },
+            viewportDetached = { detachedBody.value },
             requestComplete = tailAssistant.listKey in actions.replyAdmissionKeys,
             livePart = { current ->
                 if (reconnects.isEmpty()) null
@@ -1804,6 +1810,7 @@ internal fun ChatMessageList(
                             val playback = visualScope.replyPlayback(replyPlayback?.takeIf { it.control.matches(turn) })
                             androidx.compose.runtime.CompositionLocalProvider(
                             LocalReplyPlayback provides playback,
+                            LocalReplyCursorDetached provides (turn.listKey == tailAssistant?.listKey && detachedBody.value),
                             LocalChatBottomFollowIntent provides followIntentState,
                             LocalChatPresentationActive provides (presentationActive && pageActive && scrollResumed),
                             LocalWorkflowVisualScope provides visualScope,
@@ -1834,7 +1841,7 @@ internal fun ChatMessageList(
                                     val layout = listState.layoutInfo
                                     val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
                                     if (presentationActive && pageActive && !currentRetainingRows && !initialPositionPending && scrollResumed && turn.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) &&
-                                        layout.visibleItemsInfo.any { it.key == turn.listKey && it.size > 0 &&
+                                        !(turn.listKey == tailAssistant?.listKey && detachedBody.value) && layout.visibleItemsInfo.any { it.key == turn.listKey && it.size > 0 &&
                                             it.offset < visibleBottom && it.offset + it.size > layout.viewportStartOffset }) {
                                         if (turn.status == RunStatus.RUNNING) {
                                             HapticTrace.mark(HC.ROW_FORWARD)
@@ -1856,7 +1863,8 @@ internal fun ChatMessageList(
                                 },
                                 onTerminalDrawn = { drawn ->
                                     if (drawn && presentationActive && pageActive && scrollResumed && !initialPositionPending &&
-                                        !currentRetainingRows && currentAssistants[turn.listKey] == turn) {
+                                        !currentRetainingRows && currentAssistants[turn.listKey] == turn &&
+                                        !(turn.listKey == tailAssistant?.listKey && detachedBody.value)) {
                                         playback?.control?.confirmTerminalDraw(turn)
                                     }
                                 })
@@ -1942,8 +1950,9 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
         it.request.messageId == turn.id || it.request.messageId == turn.listKey ||
             it.request.key == turn.id || it.request.key == turn.listKey
     }
-    val actionsAvailable by remember(entering) {
-        derivedStateOf { entering == null || entering.progress.value > .25f }
+    val mediaCanAppear = entering?.request?.let { !it.waitForMedia || it.mediaReady && !turn.pending } != false
+    val actionsAvailable by remember(entering, mediaCanAppear) {
+        derivedStateOf { mediaCanAppear && (entering == null || entering.progress.value > .25f) }
     }
     Column(Modifier.fillMaxWidth().then(if (turn.pending) Modifier.testTag("chat-send-preview") else Modifier),
         horizontalAlignment = Alignment.End) {
@@ -1956,7 +1965,7 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
                     if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
                         entering.request.trace("bubble_layer", "progress_bucket" to (progress * 10).toInt(),
                             "preview_row" to turn.pending)
-                    alpha = (progress * 2f).coerceIn(0f, 1f)
+                    alpha = if (mediaCanAppear) (progress * 2f).coerceIn(0f, 1f) else 0f
                     transformOrigin = TransformOrigin(1f, 0f)
                     scaleX = userMessageEntranceScale(progress)
                     scaleY = scaleX
@@ -1988,7 +1997,7 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
             actions = actions,
             modifier = Modifier.testTag("message-user-actions:${turn.listKey}")
                 .then(if (entering == null) Modifier else Modifier.graphicsLayer {
-                    alpha = userMessageActionEntranceAlpha(entering.progress.value)
+                    alpha = if (mediaCanAppear) userMessageActionEntranceAlpha(entering.progress.value) else 0f
                 }).then(if (actionsAvailable) Modifier else Modifier.clearAndSetSemantics {
                     testTag = "message-user-actions:${turn.listKey}"
                 }),

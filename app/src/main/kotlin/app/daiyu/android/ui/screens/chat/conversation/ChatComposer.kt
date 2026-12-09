@@ -158,16 +158,16 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     val hasText = state.text.isNotBlank() || state.editingMessageCanSubmit || state.imageSendAvailable || state.videoSendAvailable
     val preparingSend = state.preparingSendKey != null
     val mediaSubmitting = state.mediaSubmissionKey != null
-    val submitting = preparingSend || mediaSubmitting || regenerating
+    val submitting = preparingSend || regenerating
     val textAction = hasText && !submitting
-    val compressionBlocked = !submitting && state.mainContextCompressing && (textAction || state.phase == ComposerPhase.IDLE)
+    val compressionBlocked = !mediaSubmitting && !submitting && state.mainContextCompressing && (textAction || state.phase == ComposerPhase.IDLE)
     val primaryEnabled = !mediaSubmitting && !state.regenerationPausing && (regenerating || preparingSend || if (textAction) state.textActionEnabled() else state.enabled && state.phase != ComposerPhase.IDLE)
-    val primaryVisualEnabled = submitting || if (textAction) state.copy(enabled = visualEnabled).textActionEnabled()
-        else visualEnabled && state.phase != ComposerPhase.IDLE
+    val primaryVisualEnabled = !mediaSubmitting && (submitting || if (textAction) state.copy(enabled = visualEnabled).textActionEnabled()
+        else visualEnabled && state.phase != ComposerPhase.IDLE)
     val primaryIcon = when {
         regenerating -> ChatPreviewIcons.Pause
         preparingSend -> ChatPreviewIcons.Pause
-        mediaSubmitting -> ChatPreviewIcons.Pause
+        mediaSubmitting -> ChatPreviewIcons.Send
         state.phase == ComposerPhase.PAUSED && !hasText -> ChatPreviewIcons.Play
         textAction && state.phase != ComposerPhase.IDLE && !state.presentationOnly -> ChatPreviewIcons.Append
         textAction -> ChatPreviewIcons.Send
@@ -176,7 +176,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     }
     val primaryLabel = when {
         regenerating -> if (state.regenerationPausing) "正在暂停" else "暂停"
-        mediaSubmitting -> "正在发送"
+        mediaSubmitting -> "发送"
         preparingSend && state.waitingForPresentation -> "取消排队发送"
         preparingSend -> "取消发送"
         state.phase == ComposerPhase.PAUSED && !hasText -> "继续"
@@ -370,12 +370,12 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                     else actions.onSupplement(state.text)
                                 }
                             }, Modifier.size(32.dp).testTag(when {
-                                mediaSubmitting -> "media-send-pending"
+                                mediaSubmitting -> "chat-send"
                                 regenerating -> "regeneration-pause"
                                 preparingSend -> "text-send-cancel"
                                 textAction || state.phase == ComposerPhase.IDLE -> "chat-send"
                                 else -> "chat-control"
-                            }).then(if (submitting) Modifier else Modifier.controlGesture(actions, pageActive && primaryEnabled, pressedControlActions)),
+                            }).then(if (submitting || mediaSubmitting) Modifier else Modifier.controlGesture(actions, pageActive && primaryEnabled, pressedControlActions)),
                                 containerColor = if (compressionBlocked) MiuixTheme.colorScheme.onSurface.copy(alpha = .12f)
                                     else (if (submitting || textAction || state.phase != ComposerPhase.IDLE) appearance.appendContainer else appearance.sendContainer)
                                         .copy(alpha = if (primaryVisualEnabled || (!dark && state.phase == ComposerPhase.IDLE)) 1f else .4f),

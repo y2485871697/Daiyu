@@ -44,7 +44,7 @@ class TypewriterHapticsContract(unittest.TestCase):
         self.assertIn("var observedDisplayLive by rememberSaveable(revealGate, revealResetEpoch)", card)
         self.assertIn("previous?.resumePainted(shown)", detached)
         listing = (CHAT / "ChatMessageList.kt").read_text()
-        self.assertIn("replyPlayback.control.permitsTerminalFeedback(tailAssistant)) actions.onTerminalTextAdvance", listing)
+        self.assertIn("replyPlayback.control.permitsTerminalFeedback(tailAssistant)) actions.onTerminalTextAdvance(key)", listing)
         self.assertNotIn("!detachedBody.value && replyPlayback?.control?.permitsTerminalFeedback", listing)
 
     def test_production_host_freezes_owner_and_silences_completed_history(self):

@@ -82,7 +82,7 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertIn('val pressedActions = press.actions', composer)
         self.assertIn('pressedActions.onControlRelease()', composer)
         self.assertIn('view.post { if (pressed.value === press) pressed.value = null }', composer)
-        self.assertIn('if (submitting) Modifier else Modifier.controlGesture', composer)
+        self.assertIn('if (submitting || mediaSubmitting) Modifier else Modifier.controlGesture', composer)
         self.assertIn('preparingSend -> "取消发送"', composer)
         self.assertIn('!submitting && state.mainContextCompressing', composer)
 
@@ -152,7 +152,7 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertEqual(2, motion.count('snapshotFlow { request.revisionReady && request.mediaReady && (!awaitPlacement || motion.positioned) }.first { it }'))
         self.assertIn('withTimeoutOrNull(240)', motion)
         self.assertIn('item.offset < layout.viewportEndOffset - currentOcclusionPx', rows)
-        self.assertIn('alpha = userMessageActionEntranceAlpha(entering.progress.value)', rows)
+        self.assertIn('alpha = if (mediaCanAppear) userMessageActionEntranceAlpha(entering.progress.value) else 0f', rows)
         self.assertIn('interactionEnabled = actionsAvailable', rows)
 
     def test_send_first_paint_waits_for_current_tail_geometry_and_reserves_the_reply_gap(self):

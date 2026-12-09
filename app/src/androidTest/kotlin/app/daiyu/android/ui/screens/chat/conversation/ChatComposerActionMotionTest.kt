@@ -282,7 +282,7 @@ class ChatComposerActionMotionTest private constructor(private val scale: Compos
             assertEquals(5, releases)
         }
     }
-    fun testMediaSubmissionStaysVisuallyActiveWithoutCancelOrRunAuthority() {
+    fun testMediaSubmissionKeepsNormalSendWithoutCancelOrRunAuthority() {
         var state by mutableStateOf(ComposerUi(text = "图片消息", enabled = false,
             phase = ComposerPhase.IDLE, mediaSubmissionKey = "exact-image-attempt"))
         var sends = 0; var cancellations = 0; var controls = 0
@@ -293,10 +293,10 @@ class ChatComposerActionMotionTest private constructor(private val scale: Compos
                 Box(Modifier.width(320.dp)) { ChatComposer(state, actions) }
             }
         } }
-        node("media-send-pending").assertContentDescriptionEquals("正在发送").assertIsNotEnabled()
+        node("chat-send").assertContentDescriptionEquals("发送").assertIsNotEnabled()
             .performTouchInput { click() }
         ui.runOnIdle { state = state.copy(text = "", editorGeneration = 1) }
-        node("media-send-pending").assertIsNotEnabled()
+        node("chat-send").assertContentDescriptionEquals("发送").assertIsNotEnabled()
         ui.runOnIdle { state = state.copy(mediaSubmissionKey = null, enabled = true,
             phase = ComposerPhase.RUNNING, controlOwnerKey = "accepted-owner") }
         node("chat-control").assertContentDescriptionEquals("暂停").assertIsEnabled().performClick()

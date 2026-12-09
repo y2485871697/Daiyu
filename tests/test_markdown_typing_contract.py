@@ -10,7 +10,7 @@ BASE = APP / "ui/screens/chat/conversation"
 class MarkdownTypingContract(unittest.TestCase):
     def test_producer_uses_immediate_main_without_replacing_its_frame_clock_or_job(self):
         producer = self.typing.split(
-            'val frame = produceState(motion.frame(target), target, canAdvance, advanceLimit, finishImmediately, streamSnapshot) {',
+            'val frame = produceState(motion.frame(target), target, canAdvance, advanceLimit, finishImmediately, streamSnapshot, cursorDetached) {',
             1)[1].split('    val typingPending', 1)[0]
         self.assertIn('import kotlinx.coroutines.Dispatchers\n', self.typing)
         self.assertIn('import kotlinx.coroutines.withContext\n', self.typing)
@@ -374,7 +374,7 @@ class MarkdownTypingContract(unittest.TestCase):
 
 
     def test_raw_receipts_drive_rate_before_parser_admission(self):
-        self.assertIn("remember(motion, sources, typingPaused)", self.typing)
+        self.assertIn("remember(motion, sources, typingPaused, cursorDetached)", self.typing)
         self.assertIn("val presentationActive = LocalChatPresentationActive.current", self.typing)
         self.assertIn("val typingPaused = playback?.paused == true || !presentationActive", self.typing)
         self.assertIn("val canAdvance = enabled && sourcesCompatible && !typingPaused", self.typing)

@@ -1053,6 +1053,41 @@ class MarkdownAdmissionCompositionTest {
         } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
     }
 
+    @Test fun offscreenNarrationReleasesTheNextToolWithoutAVisibleRow() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        val first = WorkStepUi("first", "lookup", "done", WorkStepState.OK)
+        val last = WorkStepUi("last", "lookup", "done", WorkStepState.OK)
+        val steps = listOf(MessageContentUi.Tool(first), MessageContentUi.Text("narration", "正在处理"), MessageContentUi.Tool(last))
+        val workflow = AssistantWorkflowContent(
+            WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(first, last))), "进行中", running = true),
+            steps, emptyList())
+        val turn = ChatTurnUi.Assistant("offscreen", status = RunStatus.RUNNING, content = steps)
+        val playback = ReplyPlayback(ReplyPresentationControl(turn.listKey, true), false)
+        val scope = WorkflowVisualScope(false)
+        val admission = scope.owner(turn.listKey, steps, running = true)
+        val lastKey = steps.last().workflowKey(steps.lastIndex)
+        try {
+            assertFalse(admission.contains(lastKey))
+            composition.setContent {
+                BackgroundReplyBody(turn.listKey, playback, scope, 0L, { true }, { turn }, { _, _ -> },
+                    requestComplete = false, viewportDetached = { true }, livePart = { ReconnectPart(turn, emptyList(), workflow) })
+            }
+            var frameTime = 1_000_000_000L
+            withTimeout(5_000) {
+                while (!admission.contains(lastKey)) {
+                    Snapshot.sendApplyNotifications()
+                    if (clock.hasAwaiters) { frameTime += 16_000_000L; clock.sendFrame(frameTime) }
+                    delay(16)
+                }
+            }
+            assertFalse(scope.awaitsToolPaint(last.renderKey))
+            assertFalse(playback.control.hasTerminalDrawReceipt(turn))
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
+
     @Test fun backgroundAdvancesWithoutAWindowFrameAndPauseAndReturnRevokeIt() = runBlocking {
         val clock = BroadcastFrameClock()
         val recomposer = Recomposer(coroutineContext + clock)

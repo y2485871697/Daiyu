@@ -233,12 +233,15 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             java.util.concurrent.atomic.AtomicInteger>()
         val states = java.util.ArrayDeque<String>()
         val detached = java.util.concurrent.atomic.AtomicBoolean()
+        val viewportCursor = java.util.concurrent.atomic.AtomicInteger(-1)
         val hapticObservation = app.daiyu.android.diagnostics.HapticTrace.observe { code, _ ->
             haptics.getOrPut(code) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
         }
         val geometryObservation = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
             if (row.optString("event") == "reply_detached_state") detached.set(row.optBoolean("detached"))
-            if (row.optString("event") in setOf("reply_detached_state", "reply_reveal_source", "reply_body_state")) {
+            if (row.optString("event") == "background_reply_handoff" && row.optBoolean("viewport_detached") &&
+                row.optString("phase") == "release") viewportCursor.set(row.optInt("body_cursor", -1))
+            if (row.optString("event") in setOf("reply_detached_state", "reply_reveal_source", "reply_body_state", "background_reply_handoff")) {
                 if (states.size == 32) states.removeFirst()
                 states.addLast(row.toString())
             }
@@ -265,6 +268,10 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             assertEquals(1, fixture.opens.get())
             assertNotNull(fixture.controller.active)
             node("chat-turn:older-user-6").assertIsDisplayed()
+            val replyId = checkNotNull(fixture.controller.active).id.value
+            node("chat-messages").scrollToDescendant(hasTestTag("chat-turn:$replyId"))
+            ui.waitUntil(5_000) { viewportCursor.get() > 0 }
+            assertEquals("Returning to the live row must not reopen the model", 1, fixture.opens.get())
         } finally {
             geometryObservation.close()
             hapticObservation.close()

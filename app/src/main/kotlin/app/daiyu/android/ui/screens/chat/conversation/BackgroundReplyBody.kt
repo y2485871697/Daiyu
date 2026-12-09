@@ -13,18 +13,20 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
-/** Spends the retained ink cursor without a window frame; returning reads that same cursor. */
+/** Spends the retained ink cursor without a visible row or window frame. */
 @Composable
 internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualScope: WorkflowVisualScope,
     epoch: Long, background: () -> Boolean, read: (String) -> ChatTurnUi.Assistant?,
     onAdvance: (String, Boolean) -> Unit,
     requestComplete: Boolean,
+    viewportDetached: () -> Boolean = { false },
     livePart: (ChatTurnUi.Assistant) -> ReconnectPart? = { null }) {
     val parser = LocalMarkdownParser.current
     val currentBackground by rememberUpdatedState(background)
     val currentRead by rememberUpdatedState(read)
     val currentAdvance by rememberUpdatedState(onAdvance)
     val currentLivePart by rememberUpdatedState(livePart)
+    val currentViewportDetached by rememberUpdatedState(viewportDetached)
     val currentRequestComplete by rememberUpdatedState(requestComplete)
     val currentPlayback by rememberUpdatedState(playback)
     LaunchedEffect(key, playback.control, visualScope, parser, epoch) {
@@ -127,10 +129,12 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 var admittedThrough = 0
                 val leadingInk = next.take(leadingCount)
                 val answerInk = next.drop(leadingCount + reasoning.size)
+                val detachedAtAcquire = currentViewportDetached()
                 fun traceHandoff(phase: String) {
                     if (!ChatGeometryTrace.active) return
                     ChatGeometryTrace.record("background_reply_handoff", "reply" to playback.control.diagnosticId,
                         "phase" to phase, "background" to currentBackground(), "epoch" to epoch,
+                        "viewport_detached" to detachedAtAcquire,
                         "reconnect_part" to (part != null), "running" to stream,
                         "reasoning_items" to reasoningInk.size,
                         "reasoning_chars" to reasoningInk.values.sumOf { it.text.length },

@@ -242,7 +242,8 @@ internal fun rememberMarkdownReveal(
     val identity = MarkdownParserIdentity(parser)
     val playback = LocalReplyPlayback.current
     val presentationActive = LocalChatPresentationActive.current
-    val typingPaused = playback?.paused == true || !presentationActive
+    val cursorDetached = LocalReplyCursorDetached.current && presentationLane != null && playback != null
+    val typingPaused = playback?.paused == true || !presentationActive || cursorDetached
     val retainedLane = remember(playback?.control, presentationLane, identity, resetEpoch) {
         presentationLane?.let { slot -> playback?.control?.lane(slot, identity, resetEpoch) { initialBaseline ?: sources } }
     }
@@ -265,15 +266,16 @@ internal fun rememberMarkdownReveal(
     }
     val motion = remember(identity, resetEpoch, retainedLane) { retainedLane?.motion ?: MarkdownTypingState(baseline) }
     val receiptClock = LocalMarkdownReceiptClock.current
-    val receivedMotion = remember(motion, sources, typingPaused) {
-        motion.receive(sources, receiptClock(), paused = typingPaused)
+    val receivedMotion = remember(motion, sources, typingPaused, cursorDetached) {
+        if (!cursorDetached) motion.receive(sources, receiptClock(), paused = typingPaused)
         motion
     }
     val exactProjection = projection?.sources == sources.map { it.text } &&
         projection?.windows.orEmpty() == sources.map { it.window }.takeIf { it.any { window -> window != null } }.orEmpty()
     val targetTerminal = terminal && exactProjection
-    val target = remember(motion, parts, baselineLength, streaming, targetTerminal, live, paceTerminal) {
-        receivedMotion.update(parts, baselineLength, streaming, targetTerminal, live, paceTerminal)
+    val target = remember(motion, parts, baselineLength, streaming, targetTerminal, live, paceTerminal, cursorDetached) {
+        if (cursorDetached) motion.target
+        else receivedMotion.update(parts, baselineLength, streaming, targetTerminal, live, paceTerminal)
     }
     val advanceLimit = remember(target, blockedSources) {
         target?.parts?.takeWhile { it.source.id !in blockedSources }?.sumOf { it.length.toLong() }
@@ -310,8 +312,9 @@ internal fun rememberMarkdownReveal(
     val clearance = LocalStreamingTextClearance.current
     val textClearance by rememberUpdatedState(clearance)
     val publication = remember(identity, resetEpoch, motion) { MarkdownPaintPublication(retainedLane?.inks ?: mutableMapOf(), retainedLane?.answerPaint ?: mutableMapOf(), baseline, diagnosticOwner) }
-    val frame = produceState(motion.frame(target), target, canAdvance, advanceLimit, finishImmediately, streamSnapshot) {
+    val frame = produceState(motion.frame(target), target, canAdvance, advanceLimit, finishImmediately, streamSnapshot, cursorDetached) {
         withContext(Dispatchers.Main.immediate) {
+            if (cursorDetached) return@withContext
             val current = target ?: return@withContext
             publication.start(current)
             var shown = motion.visible(current)
@@ -400,10 +403,11 @@ internal fun rememberMarkdownReveal(
             (if (progress.target === target) progress.visible else target.start) < target.total
         }
     } }
-    SideEffect { playback?.control?.reportPending(motion, presentationPending) }
+    SideEffect { if (!cursorDetached) playback?.control?.reportPending(motion, presentationPending) }
+    val currentCursorDetached by rememberUpdatedState(cursorDetached)
     DisposableEffect(playback?.control, motion, retainedLane) {
         onDispose {
-            motion.target?.let { if (retainedLane == null) motion.pause(it) else motion.detach(it) }
+            if (!currentCursorDetached) motion.target?.let { if (retainedLane == null) motion.pause(it) else motion.detach(it) }
             playback?.control?.reportPending(motion, false)
         }
     }

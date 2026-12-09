@@ -128,6 +128,8 @@ internal data class ReplyPlayback(val control: ReplyPresentationControl, val run
 }
 
 internal val LocalReplyPlayback = staticCompositionLocalOf<ReplyPlayback?> { null }
+// Viewport ownership is not a user pause; labels and transport keep their real state.
+internal val LocalReplyCursorDetached = staticCompositionLocalOf { false }
 
 internal fun reasoningDisplayLabel(thinking: Boolean, paused: Boolean): String = when {
     thinking && paused -> "已暂停"

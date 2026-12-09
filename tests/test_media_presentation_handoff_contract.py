@@ -11,7 +11,7 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         send = source.split('    private fun sendImageDraft(', 1)[1].split('    private fun settleImageReceipt', 1)[0]
         self.assertIn('owner.attempt !== attemptBefore', send)
         self.assertIn('userMessageEntrance?.messageId != frozen.identity.userId.value', send)
-        self.assertIn('UserMessageEntrance(frozen.identity.userId.value, waitForIme = true)', send)
+        self.assertIn('UserMessageEntrance(frozen.identity.userId.value, waitForIme = true, waitForMedia = true)', send)
         history = source.split('    private fun loadAcceptedHistory(', 1)[1].split('    private fun readAcceptedWindow', 1)[0]
         self.assertIn('userMessageEntrance?.messageId != user.id.value', history)
         self.assertIn('shown.none { it.second.id == user.id }', history)
@@ -26,6 +26,16 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         activity = (SRC / 'MainActivity.kt').read_text()
         self.assertIn('onPreparedUser = { userId ->', activity)
         self.assertIn('userEntranceVideoRequest === request && videoUi.editor() == original', activity)
+
+    def test_media_submission_shows_only_a_prepared_durable_bubble(self):
+        activity = (SRC / 'MainActivity.kt').read_text()
+        self.assertNotIn('attachmentLabel = "视频附件', activity)
+        self.assertIn('UserMessageEntrance(previewKey, waitForIme = true, waitForMedia = true)', activity)
+        self.assertIn('val hideVideoSubmission = videoReceiptRequest?.let', activity)
+        self.assertIn('mediaSubmissionKey = imageHost.submissionVisualKey ?: videoReceiptRequest', activity)
+        listing = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        self.assertIn('!it.waitForMedia || it.mediaReady && !turn.pending', listing)
+        self.assertIn('alpha = if (mediaCanAppear) (progress * 2f).coerceIn(0f, 1f) else 0f', listing)
 
     def test_exit_retains_only_drawn_pixels_and_uses_the_height_clock(self):
         source = (SRC / 'ui/screens/chat/conversation/ComposerAttachmentExit.kt').read_text()
@@ -103,7 +113,9 @@ class MediaSubmissionHandoffContract(unittest.TestCase):
         main = (root / 'MainActivity.kt').read_text()
         self.assertIn('val mediaSubmitting = state.mediaSubmissionKey != null', composer)
         self.assertIn('val primaryEnabled = !mediaSubmitting &&', composer)
-        self.assertIn('mediaSubmitting -> "正在发送"', composer)
+        self.assertIn('mediaSubmitting -> "发送"', composer)
+        self.assertNotIn('mediaSubmitting -> "正在发送"', composer)
+        self.assertNotIn('media-send-pending', composer)
         self.assertIn('if (mediaSubmitting) return@ChatIconButton', composer)
         self.assertIn('mediaSubmissionKey == null', model)
         self.assertIn('target.submissionVisualKey = frozen.identity.assistantId.value', host)

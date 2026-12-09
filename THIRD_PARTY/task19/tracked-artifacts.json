@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "baseline_sha": "ae6e834a554ee85291e00b008e53d227d2ce0a1c",
-  "scope": "Baseline tracked source-tree artifacts and existing license/notice files only; not resolved transitive dependencies, APK contents, or planned migration binaries.",
+  "scope": "Fixed baseline artifacts and license texts. Current distribution notices are checked by scripts/verify_license_bundle.py.",
   "records": [
     {
       "path": "LICENSE",
@@ -19,12 +19,6 @@
       "path": "THIRD_PARTY/rikkahub/LICENSE",
       "bytes": 34523,
       "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
-      "kind": "license_or_notice"
-    },
-    {
-      "path": "THIRD_PARTY/rikkahub/NOTICE.md",
-      "bytes": 1357,
-      "sha256": "daad4386d288edb084c54340284a42810da451f9bc19bb0049a0fb9d52a86a08",
       "kind": "license_or_notice"
     },
     {

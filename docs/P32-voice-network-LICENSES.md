@@ -1,11 +1,6 @@
-# P32 voice/network dependency notices
+# Voice network dependency notices
 
-This adapter links unmodified published libraries; no upstream implementation sources are copied
-into the application. Keep these notices and the complete license texts with distributions.
-The final resolved dependency graph and actual APK inclusion remain parent-integration checks;
-this document alone is not a verification result. The complete repository original is copied
-without abridgment to `assets/licenses/P32-voice-network-LICENSES.md`; byte inventory and the
-read-only APK check entry are documented in `THIRD_PARTY/license-bundle/source-index.md`.
+Daiyu uses the published libraries below. Copyright notices and complete license texts are included here and in `assets/licenses/P32-voice-network-LICENSES.md`.
 
 ## Java-WebSocket 1.6.0 — MIT
 
@@ -77,8 +72,7 @@ Sources:
 * https://github.com/square/okio/blob/parent-3.6.0/README.md
 * https://github.com/square/okio/blob/parent-3.6.0/LICENSE.txt
 
-The Kotlin standard library is an existing application dependency, also Apache-2.0;
-this change does not pin or replace the application's Kotlin runtime.
+The Kotlin standard library is licensed under Apache-2.0.
 
 ```text
                                  Apache License

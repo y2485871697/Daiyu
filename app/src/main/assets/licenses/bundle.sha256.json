@@ -14,13 +14,13 @@
     },
     {
       "path": "app/src/main/assets/licenses/NOTICE-proot.txt",
-      "bytes": 3360,
-      "sha256": "3a65e3c74a395dc7ac92c43d212f8dff048ec75ad06441313a789ba24555a40e"
+      "bytes": 1318,
+      "sha256": "faf0c71334b770f4b4631e8fd63295ae46bd5cd2205fac9fa5f15ed02b7edba7"
     },
     {
       "path": "app/src/main/assets/licenses/P32-voice-network-LICENSES.md",
-      "bytes": 14910,
-      "sha256": "8cf7db5a6f1fb3e3362b15b99d2c55e5754a1f2919b3cb2d9470ceeee6422acd"
+      "bytes": 14410,
+      "sha256": "ec39fb1f995d96bd82eae0532d2f201f7bbf8945329e64c4a8c178c4f5cd449c"
     },
     {
       "path": "app/src/main/assets/licenses/community-icons/LICENSE.md",
@@ -49,8 +49,8 @@
     },
     {
       "path": "app/src/main/assets/licenses/linux-installer/NOTICE.md",
-      "bytes": 3100,
-      "sha256": "d26ad65c3559f6d60ba0166ddd3ac6bfa20c1c3586bc006c52844020df0d6ed9"
+      "bytes": 1213,
+      "sha256": "4ce6377f49c2e22e46751524562c067289c24681cef540dce9d845b0d330ba1a"
     },
     {
       "path": "app/src/main/assets/licenses/maven/commons-codec-1.19.0/LICENSE.txt",
@@ -104,8 +104,8 @@
     },
     {
       "path": "app/src/main/assets/licenses/openminis/NOTICE.md",
-      "bytes": 3909,
-      "sha256": "71bf93d6096826e74b10e3d50e1e88620e64ac4d4d06f9b869af4de064de0248"
+      "bytes": 1294,
+      "sha256": "ba822e3256804bd0a688015aaa2c7567592634c6600c26eb114741dde8ddeed9"
     },
     {
       "path": "app/src/main/assets/licenses/proot-5.1.107.92.txt",
@@ -114,8 +114,8 @@
     },
     {
       "path": "app/src/main/assets/licenses/rikkahub/NOTICE.md",
-      "bytes": 5167,
-      "sha256": "b584f0f4751178f22c14d9564ca8e8eeb09b5d6ea4ed452bb6f59e877602ec90"
+      "bytes": 2370,
+      "sha256": "327953ef8cce766e67c2c372c3888a0b553949b8fcc683cff5336515eee0c4e6"
     },
     {
       "path": "app/src/main/assets/licenses/rikkahub/model-icons/LICENSE-LobeHub",
@@ -124,8 +124,8 @@
     },
     {
       "path": "app/src/main/assets/licenses/rikkahub/model-icons/NOTICE.md",
-      "bytes": 1841,
-      "sha256": "c55e48ec9640284253caab6660f6cba8af74f15f40fc0b6cc238ac774f2ce7de"
+      "bytes": 874,
+      "sha256": "ce208817b7134ae0e4abc103ccd2aa98aafb935956d708ba2fcb3a808c87aaed"
     },
     {
       "path": "app/src/main/assets/licenses/sherpa-ncnn/KISSFFT-COPYING",
@@ -159,13 +159,13 @@
     },
     {
       "path": "app/src/main/assets/licenses/sherpa-ncnn/NOTICE.md",
-      "bytes": 4184,
-      "sha256": "c3f4107377634d31d0c6685dc503b64ad3088ff826f6f7abaeac197624d51344"
+      "bytes": 1780,
+      "sha256": "a45d5498cf25dd0ec657cdd46d4a0b6a640e78255bd4d5a24fb6b542ceda64fc"
     },
     {
       "path": "app/src/main/assets/licenses/source-index.md",
-      "bytes": 16636,
-      "sha256": "edad91f5cff62650ad2be82893528bb498c0d4e366f413f50ea8fefebcb83b9e"
+      "bytes": 6096,
+      "sha256": "5a2d66f82dd51c8cb9140e34f19a0733f2fc287050512924ea450bcc0c8fbe84"
     },
     {
       "path": "app/src/main/assets/licenses/sponsor-assets/sources.json",
@@ -184,8 +184,8 @@
     },
     {
       "path": "app/src/main/assets/licenses/virtual-display-owner/NOTICE.md",
-      "bytes": 1296,
-      "sha256": "ebeac6815b902eb229b89139c8bee9030d84922fcdf2bb3093b2267eff038614"
+      "bytes": 593,
+      "sha256": "b75eee958f25b400ab7efeae0e34144709ddee5b85c14ae5d4b1a828468fc8a1"
     },
     {
       "path": "app/src/main/assets/licenses/whale-maid/LICENSE",

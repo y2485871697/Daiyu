@@ -40,6 +40,7 @@ COPIES = (
     ("docs/third-party/virtual-display-owner/LICENSE", "virtual-display-owner/LICENSE"),
     ("docs/third-party/virtual-display-owner/NOTICE.md", "virtual-display-owner/NOTICE.md"),
     ("THIRD_PARTY/linux-installer/NOTICE.md", "linux-installer/NOTICE.md"),
+    ("THIRD_PARTY/proot/NOTICE.md", "NOTICE-proot.txt"),
     ("THIRD_PARTY/task19/OpenMinis-NOTICE.md", "openminis/NOTICE.md"),
     ("docs/P32-voice-network-LICENSES.md", "P32-voice-network-LICENSES.md"),
     (ASSETS + "whale-maid/LICENSE", "whale-maid/LICENSE"),
@@ -58,7 +59,7 @@ COPIES += tuple(("THIRD_PARTY/license-bundle/maven/" + artifact + "/" + name,
                                  "commons-io-2.20.0", "commons-lang3-3.18.0")
                 for name in ("LICENSE.txt", "NOTICE.txt"))
 EXISTING = (
-    "GPL-3.0.txt", "NOTICE-proot.txt", "proot-5.1.107.92.txt",
+    "GPL-3.0.txt", "proot-5.1.107.92.txt",
     "talloc-2.4.3.txt", "libandroid-shmem-0.7.txt",
 )
 WHALE_FILES = tuple(ASSETS + "whale-maid/" + name + ".png" for name in (

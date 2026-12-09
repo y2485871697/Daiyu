@@ -1,63 +1,16 @@
-# Offline speech / sherpa-ncnn
+# 离线识别：sherpa-ncnn
 
-## Origin and changes
+Kotlin JNI 绑定来自 [sherpa-ncnn v2.1.15](https://github.com/k2-fsa/sherpa-ncnn/tree/v2.1.15) 的 `android/SherpaNcnn/app/src/main/java/com/k2fsa/sherpa/ncnn/SherpaNcnn.kt`。代鱼保留 JNI 接口，适配句柄管理、录音和草稿编辑。实现位于 `app.daiyu.android.voice.offline`。
 
-- Restored from frozen P32 release `f001fb82eb9941e5673970c656f5c4d5370fbf7f` inputs
-  supplied under `build/agent-input/offline/SOURCE.json`. Frozen inputs were not edited.
-  Production adapters use `app.daiyu.android.voice.offline`, share
-  `ActivityVoiceAudio.gate`, atomically publish a complete verified model directory,
-  fence microphone startup/cancellation and late editor callbacks, and commit only a
-  final captured-selection draft. This is an adaptation, not a new original model.
-- Kotlin JNI binding: k2-fsa/sherpa-ncnn tag `v2.1.15`, upstream path
-  `android/SherpaNcnn/app/src/main/java/com/k2fsa/sherpa/ncnn/SherpaNcnn.kt`.
-  Apache-2.0; full text in `LICENSE`. Original JNI package/config member names remain.
-  The maintainer-owned JNI adaptation adds deterministic close/null native handle checks;
-  this restoration trims formatting/comments without changing the JNI ABI.
-- Native runtime: official release
-  https://github.com/k2-fsa/sherpa-ncnn/releases/download/v2.1.15/sherpa-ncnn-v2.1.15-android.tar.bz2
-  SHA-256 `7fbdb6f8bb1f8ec092467ed61d9ec85c01f060d125ccf632ef9d7ec5816d4a65`.
-  `scripts/prepare-speech-runtime.py` verifies the whole tar before publishing only
-  `libncnn.so` and `libsherpa-ncnn-jni.so` for arm64-v8a, armeabi-v7a, x86_64, x86.
-  No model weights enter Git/APK. CPU decoding (`useGPU=false`, one native thread).
-- Parent-agent official-source audit identifies sherpa source
-  `c794e1439fce79932e989220aa1c2848ecbdcdcf`, ncnn
-  `c4193aadbbb56582aa87b1850dd3d98fb8fd936d` (BSD-3-Clause and bundled notices in
-  `LICENSE-ncnn`), kaldi-native-fbank `v1.21.5` (Apache-2.0 in
-  `LICENSE-kaldi-native-fbank`), and linked KISS FFT
-  `febd4caeed32e33ad8b2e0bb5ea77542c40f18ec` (BSD-3-Clause).
-  Complete fixed-source KISS FFT notices are included as `KISSFFT-COPYING` and
-  `KISSFFT-LICENSE`, correcting the historical omission. All files in this directory
-  are also delivered inside the APK at `assets/licenses/sherpa-ncnn/`.
+| 组件 | 版本或提交 | 随附许可 |
+| --- | --- | --- |
+| sherpa-ncnn | `c794e1439fce79932e989220aa1c2848ecbdcdcf` | Apache-2.0，[LICENSE](LICENSE) |
+| ncnn | `c4193aadbbb56582aa87b1850dd3d98fb8fd936d` | BSD-3-Clause，[LICENSE-ncnn](LICENSE-ncnn) |
+| kaldi-native-fbank | `v1.21.5` | Apache-2.0，[LICENSE-kaldi-native-fbank](LICENSE-kaldi-native-fbank) |
+| KISS FFT | `febd4caeed32e33ad8b2e0bb5ea77542c40f18ec` | BSD-3-Clause，[COPYING](KISSFFT-COPYING) 与 [LICENSE](KISSFFT-LICENSE) |
 
-## Model and current license evidence
+[Android 发行归档](https://github.com/k2-fsa/sherpa-ncnn/releases/download/v2.1.15/sherpa-ncnn-v2.1.15-android.tar.bz2)的 SHA-256 为 `7fbdb6f8bb1f8ec092467ed61d9ec85c01f060d125ccf632ef9d7ec5816d4a65`。`scripts/prepare-speech-runtime.py` 校验归档，并为 arm64-v8a、armeabi-v7a、x86_64、x86 提取 `libncnn.so` 和 `libsherpa-ncnn-jni.so`。
 
-- Official repository:
-  https://huggingface.co/csukuangfj/sherpa-ncnn-streaming-zipformer-bilingual-zh-en-2023-02-13
-- Frozen revision: `05945efc40afe4b572542f01104ca5c413a9f6e1`.
-  Seven upstream file lengths/SHA-256 values are unchanged in `SpeechModelManifest.kt`.
-- Official fixed-revision model card:
-  https://huggingface.co/csukuangfj/sherpa-ncnn-streaming-zipformer-bilingual-zh-en-2023-02-13/raw/05945efc40afe4b572542f01104ca5c413a9f6e1/README.md
-  declares metadata `license: apache-2.0`. Parent audit recorded README SHA-256
-  `d4be344e4c6481e17ea43302ba0bdb999eea93cd0dd4356be83ddcbcdf1cc3ca`
-  and license-addition commit `9d685d73e5066a5410204f1947684449cc2e3270`.
-  The fixed official model source, not the engine license alone, is the model-license
-  evidence. The old frozen NOTICE's "not declared" statement is historical/stale and
-  is deliberately not presented as the current licensing position.
-- Model weights are downloaded only after explicit confirmation from immutable HTTPS
-  URLs. Full hashes/lengths are checked before publication; storage is app-private
-  no-backup. Download completion does not enable recording.
+## 中英文识别模型
 
-## Runtime behavior and limits
-
-- Explicit independent enable and microphone tap/permission; permission grant never
-  auto-starts. Recognition itself makes no network requests, stores no audio files,
-  logs no transcripts, and uses sherpa-ncnn endpoint detection, not system
-  SpeechRecognizer or Silero/Operit code.
-- Mono 16,000-Hz signed PCM16 is converted to normalized float samples. No-text
-  deadline 8 seconds, capture limit 60 seconds; endpoint trailing silence 1.2 seconds.
-- Preview is separate presentation; final text replaces only the captured draft
-  selection. User edits/selection changes/send, another editor/conversation, drawer,
-  navigation and Activity pause/stop/destruction fence/cancel the attempt. Nothing
-  auto-sends a chat message. Audio teardown failures poison the shared gate.
-- Packaging/linker tests are not a claim of device transcription quality. See
-  `docs/offline-speech.md` for unexecuted checks and release integration requirements.
+[Streaming Zipformer 模型卡](https://huggingface.co/csukuangfj/sherpa-ncnn-streaming-zipformer-bilingual-zh-en-2023-02-13/blob/05945efc40afe4b572542f01104ca5c413a9f6e1/README.md)标注 Apache-2.0，固定版本 `05945efc40afe4b572542f01104ca5c413a9f6e1`。模型卡 SHA-256 为 `d4be344e4c6481e17ea43302ba0bdb999eea93cd0dd4356be83ddcbcdf1cc3ca`，许可证标注见提交 `9d685d73e5066a5410204f1947684449cc2e3270`。应用按需下载权重，`SpeechModelManifest.kt` 记录七个文件的大小和摘要。识别在设备上完成，最终文本填入草稿。

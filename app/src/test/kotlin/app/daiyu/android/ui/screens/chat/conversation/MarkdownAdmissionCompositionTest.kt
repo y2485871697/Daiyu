@@ -107,7 +107,8 @@ class MarkdownAdmissionCompositionTest {
         val composition = Composition(NoNodes(), recomposer)
         val first = "离屏正文😀".repeat(80)
         val source = MarkdownTypingSource("final", first)
-        val turn = mutableStateOf(ChatTurnUi.Assistant("detached-live", status = RunStatus.RUNNING, finalText = first))
+        val turn = mutableStateOf(ChatTurnUi.Assistant("detached-live", status = RunStatus.RUNNING,
+            finalText = first, isStreaming = true))
         val control = ReplyPresentationControl(turn.value.listKey, true)
         val playback = ReplyPlayback(control, false)
         val scope = WorkflowVisualScope(false)

@@ -95,6 +95,10 @@ class PetPresentationTest : WiredActivityTestCase() {
         val completed = java.util.concurrent.CountDownLatch(1)
         val frameSignals = java.util.concurrent.Semaphore(0)
         val lastFrameState = java.util.concurrent.atomic.AtomicReference("no native frame")
+        var nativeFrames = 0
+        var drawSamples = 0
+        var transitions = 0
+        val recentPlacements = java.util.ArrayDeque<String>()
         var previous: Frame? = null
         var frameNanos = Long.MIN_VALUE
         var sampledNanos = Long.MIN_VALUE
@@ -107,7 +111,15 @@ class PetPresentationTest : WiredActivityTestCase() {
                 val screen = IntArray(2); frame.getLocationOnScreen(screen)
                 val local = IntArray(2); frame.getLocationInWindow(local)
                 val params = frame.layoutParams as android.view.WindowManager.LayoutParams
-                lastFrameState.set("alpha=${frame.alpha} attached=${frame.isAttachedToWindow} " +
+                nativeFrames++
+                val placement = "${params.x},${params.y}->${screen[0] - local[0]},${screen[1] - local[1]} alpha=${frame.alpha}"
+                if (placement != recentPlacements.peekLast()) {
+                    transitions++
+                    if (recentPlacements.size == 8) recentPlacements.removeFirst()
+                    recentPlacements.addLast(placement)
+                }
+                lastFrameState.set("frames=$nativeFrames draws=$drawSamples transitions=$transitions recent=$recentPlacements " +
+                    "alpha=${frame.alpha} attached=${frame.isAttachedToWindow} " +
                     "layout=${frame.isLayoutRequested} size=${frame.width}x${frame.height} " +
                     "requested=${params.x},${params.y} actual=${screen[0] - local[0]},${screen[1] - local[1]} " +
                     "sprite=${bounds()} speechReady=${overlaySpeechReady(expectedSpeech)} previous=$previous")
@@ -119,6 +131,7 @@ class PetPresentationTest : WiredActivityTestCase() {
         val listener = android.view.ViewTreeObserver.OnDrawListener {
             if (active && frameNanos != Long.MIN_VALUE && sampledNanos != frameNanos) {
                 sampledNanos = frameNanos
+                drawSamples++
                 try {
                     val panel = frame.getChildAt(0)
                     val ready = frame.alpha == 1f && frame.isAttachedToWindow && !frame.isLayoutRequested &&

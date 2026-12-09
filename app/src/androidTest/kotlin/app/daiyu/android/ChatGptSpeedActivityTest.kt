@@ -74,9 +74,26 @@ class ChatGptSpeedActivityTest : WiredActivityTestCase() {
             GptSpeedMode.FAST -> "快速速度"
             GptSpeedMode.ULTRA_FAST -> "极速速度"
         }
-        ui.waitUntil(5_000) {
-            ui.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label),
-                useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        try {
+            ui.waitUntil(5_000) {
+                ui.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label),
+                    useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (timeout: ComposeTimeoutException) {
+            val diagnostic = runCatching {
+                val persisted = fixture.controller.conversationModelEditing(null).second.settings.requestOptions.speedMode
+                val composer = ui.runOnUiThread { (invokeHost(activity, "getChatState") as ChatScreenState).composer }
+                val tags = listOf("chat-reasoning", "chat-thinking-speed")
+                val nodes = tags.associateWith { tag -> ui.onAllNodesWithTag(tag, useUnmergedTree = true)
+                    .fetchSemanticsNodes().map { node ->
+                        val config = node.config
+                        val labelKey = SemanticsProperties.StateDescription
+                        "${if (config.contains(labelKey)) config[labelKey] else null}@${node.boundsInRoot}," +
+                            "longClick=${config.contains(androidx.compose.ui.semantics.SemanticsActions.OnLongClick)}"
+                    } }
+                "persisted=$persisted rendered=${composer.gptSpeedMode} enabled=${composer.gptSpeedEnabled} controls=$nodes"
+            }.getOrElse { "diagnostic unavailable: ${it.javaClass.simpleName}" }
+            throw AssertionError("Speed ${mode.name} was not displayed: $diagnostic", timeout)
         }
         assertEquals(mode, fixture.controller.conversationModelEditing(null).second.settings.requestOptions.speedMode)
     }

@@ -306,11 +306,21 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
         val session = fixture.session("后台连续输出。".repeat(160), holdSeconds = 120)
         val automatic = ui.mainClock.autoAdvance
         try {
-            setDraft("后台按同一正文进度输出")
+            val draft = "后台按同一正文进度输出"
+            setDraft(draft)
             val send = node("chat-send")
             awaitNodeWindowFocus(send)
             send.performClick()
-            ui.waitUntil(10_000) { session.entered.count == 0L }
+            try {
+                ui.waitUntil(10_000) { session.entered.count == 0L }
+            } catch (timeout: ComposeTimeoutException) {
+                val pending = fixture.controller.textSendState()
+                val persistedDraftMatches = runCatching { fixture.database.draft() == draft }.getOrNull()
+                throw AssertionError("Background haptics fixture did not enter the model after send: " +
+                    "ready=${fixture.controller.ready}, preparing=${pending != null}, " +
+                    "receipt=${pending?.result?.javaClass?.simpleName}, active=${fixture.controller.active != null}, " +
+                    "modelOpens=${fixture.opens.get()}, persistedDraftMatches=$persistedDraftMatches", timeout)
+            }
             val emit = checkNotNull(session.sink.get())
             emit(ModelEvent.TextDelta("body", "前台起始。".repeat(30)))
             ui.waitUntil(10_000) { times.size >= 2 }

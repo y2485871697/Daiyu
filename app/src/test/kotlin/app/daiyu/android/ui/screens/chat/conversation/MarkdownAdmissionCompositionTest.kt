@@ -8,6 +8,7 @@ import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.platform.LocalContext
 import app.daiyu.android.MarkdownParser
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.timeline.ChatTimelineEntry
@@ -25,6 +26,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -1073,8 +1075,10 @@ class MarkdownAdmissionCompositionTest {
         try {
             assertFalse(admission.contains(lastKey))
             composition.setContent {
-                BackgroundReplyBody(turn.listKey, playback, scope, 0L, { true }, { turn }, { _, _ -> },
-                    requestComplete = false, viewportDetached = { true }, livePart = { ReconnectPart(turn, emptyList(), workflow) })
+                CompositionLocalProvider(LocalContext provides RuntimeEnvironment.getApplication()) {
+                    BackgroundReplyBody(turn.listKey, playback, scope, 0L, { true }, { turn }, { _, _ -> },
+                        requestComplete = false, viewportDetached = { true }, livePart = { ReconnectPart(turn, emptyList(), workflow) })
+                }
             }
             var frameTime = 1_000_000_000L
             withTimeout(5_000) {
@@ -1105,8 +1109,10 @@ class MarkdownAdmissionCompositionTest {
         val lane = control.lane("body:background", MarkdownParserIdentity(defaultMarkdownParser), 0L) { emptyList() }
         try {
             composition.setContent {
-                BackgroundReplyBody("background", playback, scope, 0L, { background.value },
-                    { current.value }, { _, reasoning -> assertFalse(reasoning); advances++ }, requestComplete = false)
+                CompositionLocalProvider(LocalContext provides RuntimeEnvironment.getApplication()) {
+                    BackgroundReplyBody("background", playback, scope, 0L, { background.value },
+                        { current.value }, { _, reasoning -> assertFalse(reasoning); advances++ }, requestComplete = false)
+                }
             }
             withTimeout(5_000) {
                 while (lane.inks.isEmpty()) {

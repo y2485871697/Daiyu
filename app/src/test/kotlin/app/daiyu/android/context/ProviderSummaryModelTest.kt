@@ -838,7 +838,8 @@ class ProviderSummaryModelTest {
     }
 
     @Test fun unrelatedHttpErrorsUnsupportedParametersAndSummaryFieldsNeverEscalate() {
-        val cases = listOf(401 to rejection(), 403 to rejection(), 429 to rejection(), 500 to rejection(),
+        // Confirmed transient HTTP 429s are handled by the throttle queue; quota errors must not replay.
+        val cases = listOf(401 to rejection(), 403 to rejection(), 429 to rejection(code = "insufficient_quota"), 500 to rejection(),
             400 to rejection("temperature"), 400 to rejection("reasoning.summary"),
             400 to rejection(code = "unsupported_parameter"),
             400 to rejection("thinking.budget_tokens"),

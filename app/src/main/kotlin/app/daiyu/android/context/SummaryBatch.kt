@@ -19,6 +19,9 @@ internal class SummaryBatch(
     private val parent: ContextPreparationCancellation,
     private val width: Int,
 ) : AutoCloseable {
+    // A single lane still needs the throttle queue, but an independent format repair
+    // starts its own idle budget. Parallel shards and merge layers always share one.
+    val sharesDeadline: Boolean get() = width > 1
     val cancellation = ContextPreparationCancellation()
     private val link = parent.register(cancellation::cancel)
     private val gate = Object()
@@ -36,13 +39,13 @@ internal class SummaryBatch(
         return DaiyuSummaryRequest(model, cancellation, deadline, next, this)
     }
 
-    private fun acquire(): Long = synchronized(gate) {
+    private fun acquire(requestDeadline: SummaryRequestDeadline): Long = synchronized(gate) {
         val ticket = Any()
         queue.addLast(ticket)
         try {
             while (true) {
                 cancellation.check()
-                val remaining = deadline.remainingMillis()
+                val remaining = requestDeadline.remainingMillis()
                 val cooling = cooledAt - System.nanoTime()
                 if (queue.peekFirst() === ticket && active < capacity && cooling <= 0) break
                 gate.wait(minOf(remaining, 100L, if (cooling <= 0) 100L else cooling / 1_000_000 + 1))
@@ -56,8 +59,9 @@ internal class SummaryBatch(
         }
     }
 
-    fun <T> request(block: () -> T): T {
-        val admittedAt = acquire()
+    fun <T> request(requestDeadline: SummaryRequestDeadline, block: () -> T): T {
+        check(!sharesDeadline || requestDeadline === deadline)
+        val admittedAt = acquire(requestDeadline)
         var retry: ModelRequestException? = null
         var success = false
         try {

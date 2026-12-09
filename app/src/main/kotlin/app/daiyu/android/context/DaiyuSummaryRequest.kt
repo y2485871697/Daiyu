@@ -30,7 +30,7 @@ internal class DaiyuSummaryRequest(
     private var requests = 0
 
     fun startRequest(): SummaryRequestDeadline =
-        if (requests++ == 0 || batch != null) initialDeadline else bound.startDeadline()
+        if (requests++ == 0 || batch?.sharesDeadline == true) initialDeadline else bound.startDeadline()
 
     fun complete(history: List<Message>, inputTokens: Long, tools: List<ToolDefinition> = emptyList(),
         systemPrompt: String? = null, initialReasoning: Int = 0): String =
@@ -81,7 +81,7 @@ internal class DaiyuSummaryRequest(
                 }
             }
             try {
-                return if (batch == null) attempt() else batch.request(::attempt)
+                return if (batch == null) attempt() else batch.request(deadline, ::attempt)
             } catch (interrupted: InterruptedException) {
                 Thread.currentThread().interrupt()
                 throw CancellationException("摘要准备已取消").also { it.initCause(interrupted) }

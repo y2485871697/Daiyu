@@ -7,25 +7,35 @@ import app.daiyu.android.domain.RunStatus
 import org.json.JSONObject
 
 /** Read-only compatibility for the old stream-ID/final-ID pair within one source segment. */
-internal fun normalizeCompletedReasoning(message: Message): Message {
+internal fun normalizeCompletedReasoning(message: Message, readProtocol: (String) -> JSONObject = ::JSONObject): Message {
     if (message.role != Message.ASSISTANT_ROLE || message.status != RunStatus.COMPLETED || message.reportedReasoning.size < 2 ||
-        message.reportedReasoning.any { it.activeSinceNanos != null }) return message
-    val protocol = try { message.protocolItems.map(::JSONObject) } catch (_: Exception) { return message }
-    if (protocol.isEmpty() || message.reportedReasoning.map { it.itemId }.distinct().size != message.reportedReasoning.size) return message
-    val ids = protocol.mapNotNull { it.optString("id").takeIf(String::isNotBlank) }
-    if (ids.distinct().size != ids.size) return message
+        message.protocolItems.isEmpty() || message.reportedReasoning.any { it.activeSinceNanos != null }) return message
+    if (message.reportedReasoning.map { it.itemId }.distinct().size != message.reportedReasoning.size) return message
+    // Most completed replies have independent reasoning entries. Only an exact candidate
+    // for the old stream-ID/final-ID pair justifies decoding the stored provider protocol.
+    val candidates = message.reportedReasoning.groupBy { it.text }.mapNotNull { (text, group) ->
+        if (text.isBlank() || group.size != 2) return@mapNotNull null
+        val timed = group.singleOrNull { it.elapsedMillis != null } ?: return@mapNotNull null
+        val final = group.singleOrNull { it.elapsedMillis == null } ?: return@mapNotNull null
+        val before = timed.blockOffset ?: return@mapNotNull null
+        val after = final.blockOffset ?: return@mapNotNull null
+        if (before !in 0..message.blocks.size || after !in before..message.blocks.size) return@mapNotNull null
+        if (before != after && (after != before + 1 || after != message.blocks.size ||
+                message.blocks[before] !is MessageBlock.Text)) return@mapNotNull null
+        timed to final
+    }
+    if (candidates.isEmpty()) return message
+    val protocol = try { message.protocolItems.map(readProtocol) } catch (_: Exception) { return message }
+    val ids = protocol.map { it.optString("id") }
+    val nonBlankIds = ids.filter(String::isNotBlank)
+    if (nonBlankIds.distinct().size != nonBlankIds.size) return message
     fun matches(value: ReportedReasoning, id: String) = id.isNotBlank() &&
         (value.itemId == id || value.itemId.endsWith(":" + id))
-    fun protocolIndex(value: ReportedReasoning): Int? = protocol.indices.filter {
-        matches(value, protocol[it].optString("id"))
-    }.singleOrNull()
+    fun protocolIndex(value: ReportedReasoning): Int? = ids.indices.filter { matches(value, ids[it]) }.singleOrNull()
     val replacements = mutableMapOf<String, ReportedReasoning>()
     val removed = mutableSetOf<String>()
-    for ((text, group) in message.reportedReasoning.groupBy { it.text }) {
-        if (text.isBlank() || group.size != 2 || group.map { it.itemId }.distinct().size != 2) continue
-        val timed = group.singleOrNull { it.elapsedMillis != null } ?: continue
-        val final = group.singleOrNull { it.elapsedMillis == null } ?: continue
-        if (protocol.any { matches(timed, it.optString("id")) }) continue
+    for ((timed, final) in candidates) {
+        if (ids.any { matches(timed, it) }) continue
         val position = protocolIndex(final) ?: continue
         val item = protocol[position]
         if (item.optString("type") != "reasoning") continue
@@ -33,14 +43,12 @@ internal fun normalizeCompletedReasoning(message: Message): Message {
         val summaryText = (0 until summary.length()).mapNotNull { index ->
             summary.optJSONObject(index)?.takeIf { it.optString("type") == "summary_text" }?.optString("text")
         }.joinToString("")
-        if (summaryText != text) continue
-        val before = timed.blockOffset ?: continue
-        val after = final.blockOffset ?: continue
-        if (before !in 0..message.blocks.size || after !in before..message.blocks.size) continue
+        if (summaryText != timed.text) continue
+        val before = checkNotNull(timed.blockOffset)
+        val after = checkNotNull(final.blockOffset)
         if (before != after) {
             // Only the adjacent terminal answer may have arrived before the closing snapshot.
-            if (after != before + 1 || after != message.blocks.size) continue
-            val answer = message.blocks.getOrNull(before) as? MessageBlock.Text ?: continue
+            val answer = message.blocks[before] as MessageBlock.Text
             val answerPosition = protocol.indices.filter {
                 protocol[it].optString("type") == "message" && protocol[it].optString("id") == answer.itemId
             }.singleOrNull() ?: continue

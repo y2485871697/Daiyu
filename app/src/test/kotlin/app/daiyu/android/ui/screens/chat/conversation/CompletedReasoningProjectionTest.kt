@@ -16,6 +16,26 @@ class CompletedReasoningProjectionTest {
             ReportedReasoning("stream", "thinking", elapsedMillis = 3383, blockOffset = 1),
             ReportedReasoning("final", "thinking", blockOffset = 2)))
 
+    @Test fun decodesProtocolOnlyWhenARealLegacyPairCouldExist() {
+        val source = message()
+        val unrelated = source.copy(reportedReasoning = source.reportedReasoning.mapIndexed { index, item ->
+            item.copy(text = "independent $index")
+        })
+        val bothTimed = source.copy(reportedReasoning = source.reportedReasoning.map { it.copy(elapsedMillis = 3) })
+        val crossesTool = source.copy(reportedReasoning = source.reportedReasoning.mapIndexed { index, item ->
+            item.copy(blockOffset = index * 2)
+        })
+        listOf(unrelated, bothTimed, crossesTool).forEach { original ->
+            var reads = 0
+            assertSame(original, normalizeCompletedReasoning(original) { reads++; JSONObject(it) })
+            assertEquals(0, reads)
+        }
+        var reads = 0
+        val fixed = normalizeCompletedReasoning(source) { reads++; JSONObject(it) }
+        assertEquals(source.protocolItems.size, reads)
+        assertEquals(1, fixed.reportedReasoning.size)
+    }
+
     @Test fun oldTerminalPairRestoresAnswerOutsideWorkflowWithoutChangingStoredMessage() {
         val original = message()
         val normalized = normalizeCompletedReasoning(original)

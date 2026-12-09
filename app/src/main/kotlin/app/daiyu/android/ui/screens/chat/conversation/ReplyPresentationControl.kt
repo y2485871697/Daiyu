@@ -25,6 +25,7 @@ internal class ReplyPresentationControl(
     private val lanes = mutableMapOf<LaneKey, ReplyTypingLane>()
     // One active reply owns its visual state even if its window is rebuilt.
     val workflowScope = WorkflowVisualScope(baseline = false)
+    val diagnosticId by lazy(LazyThreadSafetyMode.NONE) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
     private val pendingLanes = mutableStateMapOf<Any, Unit>()
 
     // Only seeing this very reply run arms its terminal draw callbacks. History can

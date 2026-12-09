@@ -288,7 +288,15 @@ internal fun rememberMarkdownReveal(
     SideEffect {
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
             app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_reveal_source",
-                "owner" to diagnosticOwner, "source_count" to sources.size,
+                "owner" to diagnosticOwner, "reply" to playback?.control?.diagnosticId, "epoch" to resetEpoch,
+                "lane" to when (val slot = presentationLane) {
+                    is List<*> -> if (slot.firstOrNull() == "reasoning") "reasoning" else "other"
+                    is WorkflowVisualAdmission -> "narration"
+                    is String -> if (slot.startsWith("body:")) "body" else "other"
+                    else -> "other"
+                },
+                "retained_cursor" to retainedLane?.inks?.values?.sumOf { it.position.toInt() },
+                "source_count" to sources.size,
                 "source_chars" to sources.sumOf { it.text.length }, "baseline_chars" to baseline.sumOf { it.text.length },
                 "baseline_origin" to when { retainedLane != null -> "retained"; initialBaseline != null -> "provided"; else -> "snapshot" },
                 "advance_limit" to advanceLimit, "enabled" to enabled, "terminal" to targetTerminal,

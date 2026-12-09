@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.diagnostics.HapticTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 import app.daiyu.android.domain.RunStatus
@@ -43,7 +44,13 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
             snapshotFlow { if (currentBackground() && !currentPlayback.paused && !playback.control.finished &&
                 !playback.control.stopped) currentRead(key)?.let { Triple(it, currentLivePart(it), currentRequestComplete) } else null }.collectLatest { input ->
                 if (input == null) {
-                    if (currentBackground()) HapticTrace.mark(HC.BACKGROUND_READ_REJECTED)
+                    if (currentBackground()) {
+                        HapticTrace.mark(HC.BACKGROUND_READ_REJECTED)
+                        if (ChatGeometryTrace.active) ChatGeometryTrace.record("background_reply_handoff",
+                            "reply" to playback.control.diagnosticId, "phase" to "no_active_projection",
+                            "paused" to currentPlayback.paused, "finished" to playback.control.finished,
+                            "stopped" to playback.control.stopped)
+                    }
                     ticks.close()
                     ticks = ticker()
                     before = 0L
@@ -120,6 +127,21 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 var admittedThrough = 0
                 val leadingInk = next.take(leadingCount)
                 val answerInk = next.drop(leadingCount + reasoning.size)
+                fun traceHandoff(phase: String) {
+                    if (!ChatGeometryTrace.active) return
+                    ChatGeometryTrace.record("background_reply_handoff", "reply" to playback.control.diagnosticId,
+                        "phase" to phase, "background" to currentBackground(), "epoch" to epoch,
+                        "reconnect_part" to (part != null), "running" to stream,
+                        "reasoning_items" to reasoningInk.size,
+                        "reasoning_chars" to reasoningInk.values.sumOf { it.text.length },
+                        "reasoning_cursor" to reasoningInk.values.sumOf { it.ink.position.toInt() },
+                        "body_cursor" to (leadingInk.sumOf { it.ink.position.toInt() } + answerInk.sumOf { it.ink.position.toInt() }),
+                        "narration_cursor" to if (motion != null && narrationTarget != null) motion.visible(narrationTarget) else 0,
+                        "workflow_steps" to content.steps.size, "workflow_cursor" to workflowIndex,
+                        "background_admitted" to admittedThrough, "answer_released" to released,
+                        "workflow_closed" to visualScope.backgroundClosed(displayKey, content.steps))
+                }
+                traceHandoff("acquire")
                 next.forEach { it.ink.detached = true }
                 if (before == 0L) before = System.nanoTime()
                 try {
@@ -198,6 +220,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         delay(16)
                     }
                 } finally {
+                    traceHandoff("release")
                     next.forEach { it.ink.detached = false }
                     if (narrationTarget != null) motion?.pause(narrationTarget)
                 }

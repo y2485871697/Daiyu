@@ -101,6 +101,7 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
             "running" to work.running, "finished" to finished, "expanded" to expanded,
             "fully_closed" to fullyClosed, "content_mounted" to contentMounted,
             "handoff_ready" to disclosureHandoffReady, "reasoning_ready" to reasoningReady,
+            "background_closed" to backgroundClosed,
             "text_settled" to workflowTextSettled, "paused" to paused)
     }
     val manuallyClosed = currentOverride == false && fullyClosed

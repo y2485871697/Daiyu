@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit
 class OrdinaryDialogLifecycleActivityTest : WiredActivityTestCase(object : androidx.compose.ui.MotionDurationScale {
     override val scaleFactor = 1f
 }) {
+    override val requiresWindowDraw get() = name == "testOpeningChatModelsDuringLongHistoryFlingKeepsBackgroundScroll"
     private val confirmedGptSpeedField = MainActivity::class.java.getDeclaredField("confirmedGptSpeed").apply { isAccessible = true }
     private fun confirmedGptSpeed(): ChatGptSpeedSelection? = confirmedGptSpeedField.get(activity) as ChatGptSpeedSelection?
     private fun chatModelPicker(): app.daiyu.android.ui.screens.chat.conversation.ChatModelPickerState? =
@@ -163,69 +164,87 @@ class OrdinaryDialogLifecycleActivityTest : WiredActivityTestCase(object : andro
         awaitUniqueTag("chat-turn:dialog-fling-answer-69")
         dismissIme(); ui.waitForIdle()
         val originalListId = node("chat-messages").fetchSemanticsNode().id
-        fun scrollValue(): Float {
-            val current = node("chat-messages").fetchSemanticsNode()
-            assertEquals("Opening a picker must not remount chat", originalListId, current.id)
-            val range = current.config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange]
-            var value = Float.NaN
-            ui.runOnUiThread { value = range.value() }
-            assertTrue(value.isFinite())
-            return value
+        data class ReadingPosition(val index: Int, val offset: Int, val tailVisible: Boolean) {
+            fun follows(other: ReadingPosition): Boolean = index > other.index ||
+                index == other.index && offset > other.offset
         }
-        fun frame(): Float { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle(); return scrollValue() }
-        val tail = scrollValue()
-        assertTrue(tail > 0f)
-        node("chat-messages").performTouchInput { click(center) }
-        node("chat-messages").performScrollToIndex(8)
-        val reading = frame()
-        assertTrue("History fixture must enter an interior reading position: reading=$reading tail=$tail", reading > 0f && reading < tail)
-        val listBounds = node("chat-messages").fetchSemanticsNode().boundsInRoot
-        val composerBounds = node("chat-composer-surface").fetchSemanticsNode().boundsInRoot
-        val readingHeight = minOf(listBounds.bottom, composerBounds.top) - listBounds.top
-        assertTrue("Gesture must stay above composer: list=$listBounds composer=$composerBounds", readingHeight > 0f)
+        val latest = java.util.concurrent.atomic.AtomicReference<ReadingPosition>()
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") == "chat_list_draw" && row.optInt("first_index", -1) >= 0) {
+                latest.set(ReadingPosition(row.getInt("first_index"), -row.getInt("first_offset_px"),
+                    row.getInt("last_visible_index") == row.getInt("total_layout_items") - 1))
+            }
+        }
         val oldAutoAdvance = ui.mainClock.autoAdvance
-        ui.mainClock.autoAdvance = false
+        fun drawPosition(): ReadingPosition {
+            awaitNativeWindowDraw(activity.window.decorView)
+            assertEquals("Opening a picker must not remount chat", originalListId,
+                node("chat-messages").fetchSemanticsNode().id)
+            return checkNotNull(latest.get())
+        }
+        fun frame(): ReadingPosition {
+            ui.mainClock.advanceTimeByFrame()
+            ui.waitForIdle()
+            return drawPosition()
+        }
         try {
+            node("chat-messages").performTouchInput { click(center) }
+            // Stay outside the automatic history-prepend trigger and leave room for the fling.
+            val readingIndex = 20
+            node("chat-messages").performScrollToIndex(readingIndex)
+            ui.mainClock.autoAdvance = false
+            val reading = frame()
+            assertTrue("Must start inside loaded history: $reading", reading.index in 18..readingIndex && !reading.tailVisible)
+            val listBounds = node("chat-messages").fetchSemanticsNode().boundsInRoot
+            val composerBounds = node("chat-composer-surface").fetchSemanticsNode().boundsInRoot
+            val readingHeight = minOf(listBounds.bottom, composerBounds.top) - listBounds.top
+            assertTrue("Gesture must stay above composer: list=$listBounds composer=$composerBounds", readingHeight > 0f)
             node("chat-messages").performTouchInput {
                 swipeWithVelocity(Offset(center.x, readingHeight * .8f), Offset(center.x, readingHeight * .2f), endVelocity = 2000f, durationMillis = 96L)
             }
             val first = frame(); val second = frame()
-            assertTrue("Fixture must still move after UP: reading=$reading first=$first second=$second tail=$tail", second > first)
-            assertTrue(second < tail)
+            assertTrue("Fixture must still move after UP: reading=$reading first=$first second=$second", second.follows(first))
+            assertFalse(second.tailVisible)
             ui.runOnUiThread { invokeHost(activity, "openChatModels", false) }
             var afterOpen = second
             repeat(4) {
-                afterOpen = frame()
-                assertTrue("Picker entry must not reset history", afterOpen >= second - .001f)
-                assertTrue("Picker entry must not jump to tail", afterOpen < tail)
+                val position = frame()
+                assertFalse("Picker entry must not reset history: $afterOpen -> $position", afterOpen.follows(position))
+                assertFalse("Picker entry must not jump to tail: $position", position.tailVisible)
+                afterOpen = position
             }
-            assertTrue("Background continues moving across picker entry", afterOpen > second)
+            assertTrue("Background continues moving across picker entry", afterOpen.follows(second))
             repeat(24) {
-                val value = frame()
-                assertTrue(value >= second - .001f); assertTrue(value < tail)
+                val position = frame()
+                assertFalse("The open picker must not reset history", afterOpen.follows(position))
+                assertFalse("The open picker must not jump to tail", position.tailVisible)
+                afterOpen = position
             }
             node("chat-model-picker").assertIsDisplayed()
             node("chat-model-search").assertIsDisplayed()
-        } finally { ui.mainClock.autoAdvance = oldAutoAdvance }
-        ui.waitForIdle()
-        awaitNodeWindowFocus(node("chat-model-search"))
-        dismissIme()
-        val beforeClose = scrollValue()
-        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        awaitHostWindowFocus(activity)
-        ui.waitUntil(5_000) {
-            ui.mainClock.advanceTimeByFrame()
-            ui.onAllNodesWithTag("chat-model-picker").fetchSemanticsNodes().isEmpty()
+            ui.mainClock.autoAdvance = true
+            ui.waitForIdle()
+            awaitNodeWindowFocus(node("chat-model-search"))
+            dismissIme()
+            ui.mainClock.autoAdvance = false
+            val beforeClose = frame()
+            ui.mainClock.autoAdvance = true
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            awaitHostWindowFocus(activity)
+            ui.waitUntil(5_000) { ui.onAllNodesWithTag("chat-model-picker").fetchSemanticsNodes().isEmpty() }
+            node("chat-model-picker").assertDoesNotExist()
+            ui.mainClock.autoAdvance = false
+            assertEquals(beforeClose, frame())
+            node("chat-messages").performTouchInput {
+                swipe(Offset(center.x, readingHeight * .8f), Offset(center.x, readingHeight * .2f), durationMillis = 240L)
+            }
+            val afterNextScroll = frame()
+            assertTrue("Chat scrolls after picker closes: before=$beforeClose after=$afterNextScroll", afterNextScroll.follows(beforeClose))
+            assertEquals(0, fixture.opens.get())
+        } finally {
+            ui.mainClock.autoAdvance = oldAutoAdvance
+            trace.close()
         }
-        node("chat-model-picker").assertDoesNotExist()
-        assertEquals(beforeClose, scrollValue(), .001f)
-        val beforeNextScroll = scrollValue()
-        node("chat-messages").performTouchInput {
-            swipe(Offset(center.x, readingHeight * .8f), Offset(center.x, readingHeight * .2f), durationMillis = 240L)
-        }
-        val afterNextScroll = frame()
-        assertTrue("Chat scrolls after picker closes: before=$beforeNextScroll after=$afterNextScroll", afterNextScroll > beforeNextScroll)
-        assertEquals(0, fixture.opens.get())
     }
 
     fun testConfirmedContextRevisionStillChangesForRealConfigurationChanges() {

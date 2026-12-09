@@ -152,7 +152,7 @@ internal fun DaiyuChoiceSheet(
             AssistantPreviewButton("取消", { finishDismiss(onDismiss) }, Modifier.fillMaxWidth())
         }) {
             val finishSelection = rememberBottomSheetAction()
-            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).testTag("prompt-choice-list")) {
                 itemsIndexed(options) { index, option ->
                     val select = { finishSelection { onSelect(index) } }
                     val retained = if (engineeringUi) Modifier.semantics { this[RetainedChoiceSelect] = select } else Modifier
@@ -196,7 +196,7 @@ internal fun DaiyuChoiceSheet(
             ) {
                 Text(title, style = MiuixTheme.textStyles.headline1, color = colors.onSurface,
                     modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).testTag("prompt-choice-list")) {
                     itemsIndexed(options) { index, option ->
                         val select = { finishSelection { onSelect(index) } }
                         val retained = if (engineeringUi) Modifier.semantics { this[RetainedChoiceSelect] = select } else Modifier

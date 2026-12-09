@@ -148,16 +148,26 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
     private fun host(): ImageChatHost = MainActivity::class.java.getDeclaredMethod("getImageHost")
         .apply { isAccessible = true }.invoke(activity) as ImageChatHost
 
-    private fun assertSubmittedDraftStillOwned(text: String) {
-        val userId = ui.runOnUiThread {
+    private fun assertSubmittedDraftStillOwned(text: String): MessageId {
+        val frozen = ui.runOnUiThread {
+            val session = host().session
             assertEquals(text, invokeHost(activity, "getDraft"))
-            val frozen = checkNotNull(host().session.frozen)
-            assertEquals(text, frozen.text)
-            frozen.identity.userId.value
+            checkNotNull(session.frozen).also {
+                assertEquals(text, it.text)
+                assertEquals(session.owner, it.owner)
+                assertNotNull(session.attempt)
+            }
         }
         assertDraft("")
-        ui.onNode(hasAnyAncestor(hasTestTag("chat-turn:$userId")) and hasText(text),
-            useUnmergedTree = true).assertExists()
+        node("chat-send").assertIsNotEnabled()
+        val saved = controller.database.messages(ConversationId(frozen.owner.conversationId))
+            .single { it.second.id == frozen.identity.userId }.second
+        assertEquals(frozen.identity.runId, saved.runId)
+        assertEquals(text, saved.blocks.filterIsInstance<MessageBlock.Text>().single().text)
+        assertEquals(frozen.parts.filterIsInstance<ImageSendPart.Image>().map { it.attachment.id },
+            saved.blocks.filterIsInstance<MessageBlock.Image>().map { it.reference.id })
+        node("chat-send-preview").assertDoesNotExist()
+        return frozen.identity.userId
     }
 
     private fun pick(count: Int) {
@@ -277,17 +287,22 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         node("chat-send").performClick()
         assertTrue(entered.await(10, TimeUnit.SECONDS))
         val oldAttempt = checkNotNull(session.attempt)
-        node("chat-send-preview").assertExists()
-        ui.onNodeWithContentDescription("待发送图片 1", useUnmergedTree = true).assertIsDisplayed()
-        ui.onNodeWithContentDescription("图片加载中", useUnmergedTree = true).assertDoesNotExist()
-        assertDraft("")
-        assertEquals(1, session.attachments.state.value.ready.size)
-        node("image-host-cancel").assertDoesNotExist()
-        node("image_attachments_submitting").assertDoesNotExist()
-        node("chat-status").assertDoesNotExist()
-        ui.onNodeWithText("等待发送接受回执，图片仍保留在草稿中").assertDoesNotExist()
-        try { mainThread { assertEquals(true, host().cancelPreparation(session, oldAttempt)) } }
-        finally { release.countDown() }
+        try {
+            val frozen = ui.runOnUiThread { checkNotNull(session.frozen) }
+            val attachment = session.attachments.state.value.ready.single().attachment
+            assertEquals(session.owner, frozen.owner)
+            assertEquals("取消前的草稿", frozen.text)
+            assertEquals(listOf(ImageSendPart.Text(frozen.text), ImageSendPart.Image(attachment)), frozen.parts)
+            assertTrue(controller.database.conversations().isEmpty())
+            node("chat-turn:${frozen.identity.userId.value}").assertDoesNotExist()
+            node("chat-send-preview").assertDoesNotExist()
+            node("chat-send").assertIsNotEnabled()
+            assertDraft("")
+            node("image-host-cancel").assertDoesNotExist()
+            node("image_attachments_submitting").assertDoesNotExist()
+            node("chat-status").assertDoesNotExist()
+            mainThread { assertEquals(true, host().cancelPreparation(session, oldAttempt)) }
+        } finally { release.countDown() }
         ui.waitUntil(10_000) { !host().sending }
         assertDraft("取消前的草稿")
         assertTrue(controller.database.conversations().isEmpty())
@@ -1027,7 +1042,9 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             ui.waitUntil(10_000) { controller.database.messages(conversationId).size == 2 }
             assertEquals("", controller.database.draft())
             assertTrue(host().sending)
-            assertSubmittedDraftStillOwned("新会话的非空正文")
+            assertNull(controller.preferences.getString("selected", null))
+            val savedUser = assertSubmittedDraftStillOwned("新会话的非空正文")
+            node("chat-turn:${savedUser.value}").assertDoesNotExist()
             activity = recreateActivity(activity)
             assertTrue(host().sending)
             assertEquals(acceptedOwner, host().session.owner)
@@ -1090,7 +1107,10 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             mainThread { assertEquals(false, host().cancelPreparation(host().session, checkNotNull(host().session.attempt))) }
             assertTrue(host().sending) // No fabricated Rejected/Cancelled receipt after the gate.
             assertFalse(checkNotNull(host().session.attempt).cancelled)
-            assertSubmittedDraftStillOwned("仅发送一次")
+            val savedUser = assertSubmittedDraftStillOwned("仅发送一次")
+            val savedText = ui.onNode(hasAnyAncestor(hasTestTag("chat-turn:${savedUser.value}")) and
+                hasText("仅发送一次"), useUnmergedTree = true)
+            ui.waitUntil(5_000) { savedText.isDisplayed() }
             val other = controller.database.create()
             val pendingAttempt = checkNotNull(host().session.attempt)
             val pendingOwner = host().session.owner

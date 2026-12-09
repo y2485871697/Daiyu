@@ -160,6 +160,10 @@ class ActivityTest : WiredActivityTestCase() {
                 assertTrue("the requested historical user is loaded", choice >= 0)
                 retainedControls(activity).onMenuAction(ChatMenuAction.LOCATE_USER)
             }
+            awaitUniqueTag("prompt-choice-list")
+            awaitNodeWindowFocus(node("prompt-choice-list"))
+            node("prompt-choice-list").performScrollToIndex(choice)
+            awaitNodeTouchReady(node("prompt-choice:$choice"))
             node("prompt-choice:$choice").performClick()
             val located = ui.onNodeWithTag("chat-turn:su-21")
             ui.waitUntil(5_000) { located.isDisplayed() }

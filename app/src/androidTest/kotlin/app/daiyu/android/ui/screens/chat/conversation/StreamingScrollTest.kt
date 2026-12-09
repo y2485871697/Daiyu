@@ -245,7 +245,8 @@ class StreamingScrollTest : WiredActivityTestCase() {
         val prefix = (0..17).joinToString("\n\n") { "Stable **paragraph $it** with selectable text." } +
             "\n\nH1 | H2\n--- | ---\ncell-one | cell-two\n\n"
         val baseline = prefix + "TAIL baseline"
-        val appended = baseline + " word".repeat(6000)
+        val appendedMarker = " Delta"
+        val appended = baseline + appendedMarker + " word".repeat(6000)
         val walks = AtomicInteger()
         val parses = AtomicInteger()
         val advances = AtomicInteger()
@@ -300,8 +301,14 @@ class StreamingScrollTest : WiredActivityTestCase() {
         ui.mainClock.autoAdvance = false
         try {
             ui.runOnUiThread { text = appended }
-            ui.mainClock.advanceTimeBy(64)
-            ui.waitForIdle()
+            // The async worker may install the appended tree later than a fixed virtual delay.
+            // Count rewalks only after the new tree is visible, while most of its text still has to reveal.
+            ui.waitUntil(10_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.waitForIdle()
+                ui.onAllNodes(hasText("TAIL baseline$appendedMarker", substring = true), useUnmergedTree = true)
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+            }
             val beforeWalks = walks.get()
             val beforeParses = parses.get()
             val beforeAdvances = advances.get()

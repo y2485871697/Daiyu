@@ -419,7 +419,7 @@ class ProviderSummaryModelTest {
         val progressed = CountDownLatch(1)
         SummaryBatch(deadline, ContextPreparationCancellation(), 4).use { batch ->
             assertEquals(listOf(0, 1, 2, 3), batch.map((0..3).toList()) { index ->
-                batch.request {
+                batch.request(deadline) {
                     started.await(5, TimeUnit.SECONDS)
                     if (index == 3) {
                         clock.set(110_000_000_000L)

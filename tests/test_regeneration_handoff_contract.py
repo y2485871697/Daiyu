@@ -68,7 +68,8 @@ class RegenerationHandoffContract(unittest.TestCase):
         self.assertIn('replyIdentity = acceptedReplyIdentity', controller)
         composer = (CHAT / 'ChatComposer.kt').read_text()
         for token in ('val visualEnabled = state.enabled || state.gptSpeedSaving || regenerating',
-                      'val submitting = preparingSend || mediaSubmitting || regenerating',
+                      'val submitting = preparingSend || regenerating',
+                      'val primaryEnabled = !mediaSubmitting && !state.regenerationPausing',
                       'regenerating -> ChatPreviewIcons.Pause', '"regeneration-pause"',
                       'iconCrossfade = !mediaSubmitting && !regenerating'):
             self.assertIn(token, composer)

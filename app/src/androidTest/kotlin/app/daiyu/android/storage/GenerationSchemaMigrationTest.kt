@@ -411,7 +411,7 @@ class GenerationSchemaMigrationTest : InstrumentationTestCase() {
         helper.close()
         val reopened = f.helper()
         assertEquals(36, reopened.readableDatabase.version)
-        assertVideoSidecarSchema(reopened.readableDatabase)
+        assertNoVideoSideTables(reopened.readableDatabase)
         assertEquals(found, f.outputStore(reopened).find(f.attempt, 0))
         reopened.readableDatabase.rawQuery("SELECT outcome FROM generation_attempts", null).use {
             assertTrue(it.moveToFirst()); assertTrue(outcomeBytes.contentEquals(it.getBlob(0)))

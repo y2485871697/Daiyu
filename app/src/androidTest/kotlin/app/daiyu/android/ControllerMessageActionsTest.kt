@@ -1052,8 +1052,9 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         val sourceRef = MessageVideoReference(sourceOwner, UUID.randomUUID().toString(), "video/mp4", bytes.size.toLong(),
             MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }, 1000, 32, 24)
         assets.restore(sourceOwner, listOf(sourceRef), listOf(bytes))
-        val input = listOf(MessageVideoInput(sourceOwner, listOf(sourceRef)))
-        val rows = listOf(user, answer.withVideoInputs(input)) + if (standalone) listOf(supplement.withVideoInputs(input)) else emptyList()
+        val sourceInputs = listOf(MessageVideoInput(sourceOwner, listOf(sourceRef)))
+        val rows = listOf(user, answer.withVideoInputs(sourceInputs)) +
+            if (standalone) listOf(supplement.withVideoInputs(sourceInputs)) else emptyList()
         MessageHistory.expand(rows)
         DatabaseTransactions { f.db.writableDatabase }.run { db ->
             rows.forEach { row ->

@@ -127,7 +127,7 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
             owner = "legacy").copy(revision = 1)
         val db = database.writableDatabase
         db.execSQL("INSERT INTO runtime_checkpoints(message_id,conversation_id,run_id,owner,revision,phase,process_owner,payload) VALUES(?,?,?,?,?,?,?,?)",
-            arrayOf(assistant.id.value, id.value, assistant.runId.value, checkpoint.owner, 1, checkpoint.phase.name,
+            arrayOf<Any>(assistant.id.value, id.value, assistant.runId.value, checkpoint.owner, 1, checkpoint.phase.name,
                 "old-process", RunCheckpointCodec.encode(checkpoint)))
         db.execSQL("CREATE TABLE message_video_inputs(message_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         db.execSQL("CREATE TABLE message_video_witnesses(message_id TEXT PRIMARY KEY)")

@@ -34,13 +34,17 @@ internal object DaiyuSummaryEvidence {
     fun prepare(originals: List<Message>, cancellation: ContextPreparationCancellation,
         archive: ((Message, ContextPreparationCancellation) -> String)?): Prepared {
         var replayable = true
-        val declared = originals.flatMapTo(mutableSetOf()) { row ->
+        val evidence = originals.map { row ->
+            cancellation.check()
+            if (TokenTailCompression.hasAbandonedToolCall(row)) ModelHistory.project(listOf(row)).single() else row
+        }
+        val declared = evidence.flatMapTo(mutableSetOf()) { row ->
             row.blocks.filterIsInstance<MessageBlock.Tool>().map { it.invocation.id.value } +
                 row.protocolItems.mapNotNull { raw -> JSONObject(raw).takeIf { it.optString("type") == "function_call" }
                     ?.optString("call_id")?.takeIf(String::isNotBlank) }
         }
         val pending = mutableSetOf<String>()
-        val messages = originals.map { row ->
+        val messages = evidence.map { row ->
             cancellation.check()
             if (row.role !in setOf("system", Message.USER_ROLE, "assistant") ||
                 row.blocks.any { it is MessageBlock.Image }) replayable = false

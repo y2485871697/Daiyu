@@ -91,6 +91,40 @@ class DaiyuSummaryRequestTest {
         assertFalse(DaiyuCompaction.reduced(history, listOf(largerSummary, old), 1, 32_000, ProviderProtocol.RESPONSES))
     }
 
+    @Test fun abandonedToolDoesNotPinRepeatedCompactionToTheExistingCheckpoint() {
+        val previous = row.copy(id = MessageId("summary-previous"), blocks = listOf(MessageBlock.Text(
+            "summary", SummaryCheckpoint.frame("previous checkpoint"))))
+        val invocation = ToolInvocation(ToolCallId("unconfirmed"), "terminal_exec", "{}")
+        val unresolved = row.copy(id = MessageId("abandoned"), role = Message.ASSISTANT_ROLE,
+            blocks = listOf(MessageBlock.Tool(invocation, null)), protocolItems = listOf(
+                """{"type":"function_call","call_id":"unconfirmed","name":"terminal_exec","arguments":"{}"}"""))
+        val oversized = row.copy(id = MessageId("oversized"), role = Message.ASSISTANT_ROLE,
+            blocks = listOf(MessageBlock.Text("body", "old output ".repeat(40_000))))
+        val newest = row.copy(id = MessageId("new"), role = Message.ASSISTANT_ROLE,
+            protocolItems = listOf("""{"type":"reasoning","encrypted_content":"newest"}"""))
+        for (status in listOf(RunStatus.INTERRUPTED, RunStatus.STOPPED, RunStatus.FAILED)) {
+            val abandoned = unresolved.copy(status = status)
+            val history = listOf(previous, abandoned, oversized, newest)
+            val cut = DaiyuCompaction.cut(history, 272_000, protocol = ProviderProtocol.RESPONSES)
+            assertEquals(3, cut)
+            assertEquals(listOf(newest), history.drop(cut))
+            val prepared = DaiyuSummaryEvidence.prepare(history.take(cut), ContextPreparationCancellation(), null)
+            val evidence = prepared.messages[1]
+            assertEquals(invocation, (evidence.blocks.single() as MessageBlock.Tool).invocation)
+            assertEquals(ModelHistory.UNKNOWN_TOOL_RESULT, (evidence.blocks.single() as MessageBlock.Tool).result)
+            assertTrue(evidence.protocolItems.isEmpty())
+            assertNull((abandoned.blocks.single() as MessageBlock.Tool).result)
+            assertEquals(unresolved.protocolItems, abandoned.protocolItems)
+            val replacement = previous.copy(blocks = listOf(MessageBlock.Text("summary", SummaryCheckpoint.frame("merged"))))
+            assertTrue(DaiyuCompaction.history(listOf(replacement) + history.drop(cut)) < DaiyuCompaction.history(history) / 10)
+        }
+        for (status in listOf(RunStatus.RUNNING, RunStatus.COMPLETED)) {
+            val blocked = listOf(previous, unresolved.copy(status = status), oversized, newest)
+            assertEquals(1, TokenTailCompression.availableCuts(blocked).last())
+            assertEquals(0, DaiyuCompaction.cut(blocked, 272_000, protocol = ProviderProtocol.RESPONSES))
+        }
+    }
+
     @Test fun toolPruningPreservesUnicodeAndDoesNotMutateOriginal() {
         val raw = "😀".repeat(9_000)
         val source = row.copy(role = "assistant", blocks = listOf(MessageBlock.Tool(

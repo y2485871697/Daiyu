@@ -136,6 +136,41 @@ class ContextServiceTest : InstrumentationTestCase() {
         assertEquals(cut, ArchiveCodec.decodeDocument(PrivateBlobs(context).read(hash)).logicalPrefixCount)
     }
 
+    fun testManualTokenTailArchivesPastAnInterruptedToolAndReusesTheArchive() {
+        val owner = seed(2)
+        val policy = CompressionPolicy(contextTokens = 272_000, reserveTokens = 0, tokenTail = true)
+        assertNotNull(service.compress(owner, policy, ContextSummarizer { "initial checkpoint" }, retainTail = false))
+        fun append(name: String, status: RunStatus, blocks: List<MessageBlock>) {
+            val user = Message(MessageId("user-$name"), owner, RunId("run-$name"), Message.USER_ROLE,
+                listOf(MessageBlock.Text("user", name)), RunStatus.COMPLETED)
+            val reply = user.copy(id = MessageId("reply-$name"), role = Message.ASSISTANT_ROLE,
+                blocks = emptyList(), status = RunStatus.RUNNING)
+            db.send(user, reply)
+            val stored = service.displayHistory(owner).last()
+            db.save(stored.copy(status = status, blocks = blocks))
+        }
+        val abandoned = MessageBlock.Tool(ToolInvocation(ToolCallId("unconfirmed"), "terminal_exec", "{}"), null)
+        append("interrupted", RunStatus.INTERRUPTED, listOf(abandoned))
+        append("completed", RunStatus.COMPLETED, listOf(MessageBlock.Text("result", "older evidence ".repeat(2000))))
+        val original = service.displayHistory(owner)
+        val before = service.prepareSend(owner, policy)
+        val archive = checkNotNull(service.compress(owner, policy, ContextSummarizer { input ->
+            val evidence = DaiyuSummaryEvidence.prepare(input.originals, ContextPreparationCancellation(), null)
+            assertTrue(evidence.messages.flatMap { it.blocks }.filterIsInstance<MessageBlock.Tool>()
+                .any { it.invocation == abandoned.invocation && it.result == ModelHistory.UNKNOWN_TOOL_RESULT })
+            "updated checkpoint"
+        }, retainTail = false))
+        val reopened = ContextService(context, db)
+        val after = reopened.prepareSend(owner, policy)
+        assertEquals(archive, after.archiveId)
+        assertEquals(1, after.messages.size)
+        assertTrue(after.estimatedTokens < before.estimatedTokens)
+        assertEquals(original, reopened.displayHistory(owner))
+        assertEquals(original, reopened.archivePage(archive).messages)
+        assertNull(reopened.compress(owner, policy, ContextSummarizer { error("must not rewrite the same checkpoint") },
+            retainTail = false))
+    }
+
     fun testCompatibilityBranchCopiesModelOnceAndFailedModelWriteRollsBack() {
         val owner = seed(2)
         val binding = app.daiyu.android.storage.ConversationModelBinding("provider", "stable-local-id")

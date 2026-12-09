@@ -78,7 +78,7 @@ internal fun ChatTimelineDivider(entry: ChatTimelineEntry, nowMs: () -> Long = S
     }
     val label = when (entry) {
         is ChatTimelineEntry.Compression -> if (entry.failure != null) "${entry.agentLabel} · 压缩失败"
-            else "${entry.agentLabel} · 已压缩 ${entry.messages} 条消息"
+            else "${entry.agentLabel} · 摘要覆盖 ${entry.messages} 条历史消息"
         is ChatTimelineEntry.Reconnect -> reconnectLabel(entry.status, elapsed)
         is ChatTimelineEntry.ContextLimit -> "上下文超限"
         is ChatTimelineEntry.Stopped -> "已停止"

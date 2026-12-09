@@ -112,13 +112,21 @@ internal object TokenTailCompression {
     @Suppress("UNUSED_PARAMETER")
     fun localBudget(budget: Long, billed: Long?, local: Long?): Long = budget
 
+    // A terminal abandoned turn has no batch left to wait for. Its unresolved calls are
+    // represented as UNKNOWN in summary evidence, without changing the archived original.
+    fun hasAbandonedToolCall(message: Message): Boolean = message.role == Message.ASSISTANT_ROLE &&
+        (message.status == RunStatus.STOPPED || message.status == RunStatus.FAILED || message.status == RunStatus.INTERRUPTED) &&
+        message.blocks.any { it is MessageBlock.Tool && it.result == null }
+
     fun isSafeCut(history: List<Message>, cut: Int): Boolean = cut in availableCuts(history)
 
     fun availableCuts(history: List<Message>): List<Int> {
         val cuts = mutableListOf(0)
         var blocked = false
         history.forEachIndexed { index, message ->
-            if (message.blocks.any { it is MessageBlock.Tool && it.result == null }) blocked = true
+            if (!hasAbandonedToolCall(message) && message.blocks.any { it is MessageBlock.Tool && it.result == null }) {
+                blocked = true
+            }
             if (!blocked) cuts.add(index + 1)
         }
         return cuts

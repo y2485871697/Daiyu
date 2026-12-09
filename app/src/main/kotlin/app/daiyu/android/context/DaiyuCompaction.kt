@@ -88,10 +88,16 @@ internal object DaiyuCompaction {
         videoTokens: Map<String, Long> = emptyMap()): Int {
         val system = history.takeWhile { it.role == "system" }.size
         if (history.size <= system || window == null || window <= 0) return 0
+        val checkpoint = history[system].let { first ->
+            first.role == Message.USER_ROLE && first.id.value.startsWith("summary-") &&
+                (first.blocks.singleOrNull() as? MessageBlock.Text)?.let { it.itemId == "summary" &&
+                    SummaryCheckpoint.unframe(it.text) != null } == true
+        }
+        val minCut = system + if (checkpoint) 1 else 0
         val available = TokenTailCompression.availableCuts(history)
         // Idle compression can consume all finished exchanges, but not an orphaned user suffix.
         val cuts = available.filter { cut ->
-            if (cut <= system) false
+            if (cut <= minCut) false
             else if (!idle) cut < history.size
             else history[cut - 1].let { it.role == Message.ASSISTANT_ROLE && it.status != RunStatus.RUNNING }
         }

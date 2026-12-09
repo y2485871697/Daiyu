@@ -354,11 +354,12 @@ internal class MarkdownTypingState(private val baseline: List<MarkdownTypingSour
         receiptNanos = 0L
     }
 
-    fun finish(expected: MarkdownTypingTarget): Int {
+    fun finish(expected: MarkdownTypingTarget, limit: Int = expected.total): Int {
         if (target !== expected) return expected.start
-        position = expected.total.toDouble()
+        val end = maxOf(visible(expected), expected.boundary(limit))
+        position = end.toDouble()
         pause(expected)
-        return expected.total
+        return end
     }
 
     fun advance(expected: MarkdownTypingTarget, frameNanos: Long, limit: Int = expected.total, onAdvance: () -> Unit = {}): Int {

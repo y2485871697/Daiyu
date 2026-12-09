@@ -414,7 +414,10 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
         val expected = state(to)
         val calls = assets.restoreCalls
         val physicalId = source.turns.first().physical.id.value
-        val savedPayload = app.daiyu.android.storage.MessageHistoryCodec.encode(source.turns.first().physical.historySegments).toString()
+        val savedPayload = to.db.readableDatabase.rawQuery("SELECT history_segments FROM messages WHERE id=?",
+            arrayOf(physicalId)).use { c -> check(c.moveToFirst()); c.getString(0) }
+        val revisionTable = "retained_display_revision"
+        val initialRevision = expected.getValue(revisionTable).single()[1]!!.substringAfter(':').toLong()
         fun rejectedWithoutRepair() {
             val damaged = state(to)
             reject { importer.importPackage(text) }
@@ -435,7 +438,10 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
         assets.originals[key] = ref to ByteArray(original.size) // same length, wrong digest
         rejectedWithoutRepair()
         assets.originals[key] = saved
-        assertEquals(expected, state(to))
+        // Only the three explicit fixture UPDATEs advance the display revision.
+        val restored = state(to)
+        assertEquals(expected - revisionTable, restored - revisionTable)
+        assertEquals(listOf(listOf("1:1", "1:${initialRevision + 3}")), restored.getValue(revisionTable))
         assertTrue(importer.importPackage(text).alreadyImported)
         assertEquals(calls, assets.restoreCalls)
     }

@@ -13,6 +13,7 @@ import app.daiyu.android.model.sessiongateway.SessionGatewayContext
 import app.daiyu.android.model.videos.*
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.ModelSettings
+import app.daiyu.android.storage.withVideoInputs
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -65,7 +66,7 @@ class ControllerVideoPostApprovalWrapTest : InstrumentationTestCase() {
             val images = ControllerMessageImages(database, MessageImageAssetStore(File(directory, "images")))
             val videos = ControllerMessageVideos(database, store, images)
             val baseline = videos.preflight(videos.history.capture(conversation), provider, capability, cancelled = { false })
-            val modelRows = listOf(user) // wrap omits the initial empty active assistant.
+            val modelRows = listOf(user.withVideoInputs(inputs)) // The initial empty active assistant is omitted.
             val suppliedImages = images.freeze(modelRows, provider)
             val runIdentity = Any()
             fun authority() = ControllerVideoPostAuthority(runIdentity, 1, 2, settings, modelRows, inputs)

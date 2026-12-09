@@ -198,7 +198,7 @@ internal fun rememberPartInk(reveal: MarkdownReveal, id: String, bodyPaintFeedba
     val admission = reveal.visibility(id)
     val stopped = LocalReplyPlayback.current?.control?.stopped == true
     val ink = remember(reveal, id, stopped) { reveal.inkFor(id, stopped) }
-    val paused = ink.detached || LocalReplyPlayback.current?.let { it.paused || it.control.stopped } == true || !LocalChatPresentationActive.current
+    val paused = ink.detached || LocalReplyCursorDetached.current || LocalReplyPlayback.current?.let { it.paused || it.control.stopped } == true || !LocalChatPresentationActive.current
     val busy by remember(ink, admission) { derivedStateOf { ink.position < admission.value.toDouble() } }
     val control = LocalReplyPlayback.current?.control
     val playback = LocalReplyPlayback.current

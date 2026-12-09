@@ -10,8 +10,8 @@ BASE = APP / "ui/screens/chat/conversation"
 class MarkdownTypingContract(unittest.TestCase):
     def test_producer_uses_immediate_main_without_replacing_its_frame_clock_or_job(self):
         producer = self.typing.split(
-            'val frame = produceState(motion.frame(target), target, canAdvance, advanceLimit, finishImmediately, streamSnapshot, cursorDetached) {',
-            1)[1].split('    val typingPending', 1)[0]
+            'val frame = produceState(motion.frame(target), target,',
+            1)[1].split('    val typingPending', 1)[0].split(') {\n', 1)[1]
         self.assertIn('import kotlinx.coroutines.Dispatchers\n', self.typing)
         self.assertIn('import kotlinx.coroutines.withContext\n', self.typing)
         self.assertTrue(producer.lstrip().startswith('withContext(Dispatchers.Main.immediate) {'))

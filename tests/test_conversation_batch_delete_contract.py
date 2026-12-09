@@ -54,9 +54,14 @@ class ConversationBatchDeleteContractTest(unittest.TestCase):
         self.assertEqual(1, batch.count("transaction { db ->"))
         self.assertIn("require(ids.isNotEmpty())", batch)
         self.assertIn("check(deleteConversation(db, id) == 1)", batch)
-        self.assertIn('check(!it.moveToFirst()) { "会话删除未确认" }', batch)
-        self.assertIn('check(!it.moveToFirst()) { "消息删除未确认" }', batch)
-        self.assertLess(batch.index("deleteConversation(db, id)"), batch.index("SELECT 1 FROM messages"))
+        single = database.split("fun delete(id: ConversationId)", 1)[1].split("fun deleteConversations(", 1)[0]
+        self.assertEqual(1, single.count("transaction { db ->"))
+        for entry in (single, batch):
+            call = entry.split("private fun assertConversationDeleted", 1)[0]
+            self.assertLess(call.index("deleteConversation(db, id)"), call.index("assertConversationDeleted(db, id)"))
+        receipt = batch.split("private fun assertConversationDeleted(", 1)[1]
+        self.assertIn('check(!it.moveToFirst()) { "会话删除未确认" }', receipt)
+        self.assertIn('check(!it.moveToFirst()) { "消息删除未确认" }', receipt)
         helper = database.split("private fun deleteConversation(", 1)[1].split("internal fun storedMessage(", 1)[0]
         for retained in ("UsageStatisticsStore.retire",
                          "SQLiteGenerationOutputStore.TABLE", "neutral_assets", "context_archives",

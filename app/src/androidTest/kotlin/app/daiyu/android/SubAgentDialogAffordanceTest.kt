@@ -267,7 +267,10 @@ class SubAgentDialogAffordanceTest : WiredActivityTestCase() {
         select(4, "高")
         closeThinking(initialTitle)
         assertEquals(initialPreferences, preferences.all.toMap())
-        ui.onNodeWithText("确认").assertIsEnabled().performClick()
+        val confirm = ui.onNodeWithText("确认")
+        awaitNodeWindowFocus(confirm)
+        awaitVisualIdle()
+        confirm.assertIsDisplayed().assertIsEnabled().performClick()
         awaitControl("confirmed child reasoning") { repository.snapshot(owner).profiles.singleOrNull()?.reasoning == ReasoningEffort.HIGH }
         awaitDraftClosed()
         assertTrue(repository.snapshot(owner).profiles.single().toJson().getBoolean("enabled"))

@@ -108,18 +108,37 @@ internal val LocalMarkdownParser = staticCompositionLocalOf<(String) -> List<Mar
 /** Parse completed parts normally, including when the live part has identical text. */
 @Composable
 internal fun rememberReplyBodyProjection(sources: List<MarkdownTypingSource>, streamingTail: Boolean): MarkdownProjection? {
+    // A custom parser has no separate streaming mode. Do not move its in-flight work to another slot.
+    if (LocalMarkdownParser.current !== defaultMarkdownParser) {
+        return rememberMarkdownProjection(sources.map { it.text }, windows = sources.map { it.window })
+    }
     val settled = if (streamingTail) sources.dropLast(1) else sources
     val tail = sources.lastOrNull()?.takeIf { streamingTail }
     val prefix = rememberMarkdownProjection(settled.map { it.text }, windows = settled.map { it.window })
     val active = rememberMarkdownProjection(listOfNotNull(tail?.text), streaming = tail != null,
         windows = listOfNotNull(tail?.window))
-    return remember(prefix, active, tail, settled.size) {
+    val candidate = remember(prefix, active, tail, settled.size) {
         when {
             settled.isEmpty() && tail != null -> active
             prefix == null || prefix.sources.size != settled.size || tail == null || active?.sources?.size != 1 -> prefix
             else -> prefix.followedBy(active)
         }
     }
+    val published = remember { mutableStateOf<Pair<List<MarkdownTypingSource>, MarkdownProjection>?>(null) }
+    val previous = published.value?.takeIf { markdownTypingAppends(it.first, sources) }?.second
+    // When the tail becomes settled, keep its last projection until the new parser catches up.
+    val projected = if (candidate != null && (previous == null || isMarkdownAppend(previous.sources, candidate.sources)))
+        candidate else previous
+    SideEffect {
+        if (projected == null) published.value = null
+        else if (published.value?.second !== projected) {
+            val projectedSources = projected.sources.mapIndexed { index, text ->
+                sources[index].copy(text = text, window = projected.windows.getOrNull(index))
+            }
+            published.value = projectedSources to projected
+        }
+    }
+    return projected
 }
 
 @Composable

@@ -16,7 +16,7 @@ class BackgroundReplyCursorContract(unittest.TestCase):
                       'backgroundInkPart(lane, shown', 'pending.kind.pulses(turn.status)', 'ReplyCharacterTicks',
                       'settleBackgroundBody(turn, bodyLane)', 'currentLivePart(it)']:
             self.assertIn(token, body)
-        for token in ['withFrameNanos', 'Vibrator', 'Thread.sleep', 'while (isActive)', 'engine.backgroundOutput']:
+        for token in ['Vibrator', 'Thread.sleep', 'while (isActive)', 'engine.backgroundOutput']:
             self.assertNotIn(token, body)
         screen = (CHAT / 'ChatScreen.kt').read_text()
         for token in ['readBackgroundReply = suppliedActions.readBackgroundReply',
@@ -60,9 +60,11 @@ class BackgroundReplyCursorContract(unittest.TestCase):
             self.assertIn(token, call)
         self.assertNotIn('DetachedReplyBody(', chat)
         self.assertIn('LocalReplyCursorDetached provides', chat)
+        self.assertIn('if (detachedAtAcquire) withFrameNanos { it }', (CHAT / 'BackgroundReplyBody.kt').read_text())
+        self.assertIn('else { delay(16); System.nanoTime() }', (CHAT / 'BackgroundReplyBody.kt').read_text())
         typing = (CHAT / 'MarkdownTyping.kt').read_text()
-        self.assertIn('if (cursorDetached) return@withContext', typing)
-        self.assertIn('if (cursorDetached) motion.target', typing)
+        self.assertIn('motion.finish(current, minOf(current.total, advanceLimit))', typing)
+        self.assertIn('if (cursorDetached && !streamSnapshot) motion.target', typing)
         self.assertIn('"viewport_detached" to detachedAtAcquire', (CHAT / 'BackgroundReplyBody.kt').read_text())
 
     def test_pacing_suppresses_network_debt_but_keeps_existing_motor_policy(self):

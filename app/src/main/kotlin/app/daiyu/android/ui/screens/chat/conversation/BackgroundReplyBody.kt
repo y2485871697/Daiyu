@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.diagnostics.HapticTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
@@ -41,10 +42,12 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 currentAdvance(key, reasoningTick)
         }
         var ticks = ticker()
-        var before = 0L
+        var viewportTickAt: Long? = null
         try {
             snapshotFlow { if (currentBackground() && !currentPlayback.paused && !playback.control.finished &&
-                !playback.control.stopped) currentRead(key)?.let { Triple(it, currentLivePart(it), currentRequestComplete) } else null }.collectLatest { input ->
+                !playback.control.stopped) currentRead(key)?.let {
+                    BackgroundReplyInput(it, currentLivePart(it), currentRequestComplete, currentViewportDetached())
+                } else null }.collectLatest { input ->
                 if (input == null) {
                     if (currentBackground()) {
                         HapticTrace.mark(HC.BACKGROUND_READ_REJECTED)
@@ -55,10 +58,10 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     }
                     ticks.close()
                     ticks = ticker()
-                    before = 0L
+                    viewportTickAt = null
                     return@collectLatest
                 }
-                val (turn, part, requestComplete) = input
+                val (turn, part, requestComplete, detachedAtAcquire) = input
                 if (!playback.control.pending(turn)) { HapticTrace.mark(HC.BACKGROUND_NO_PENDING); return@collectLatest }
                 val displayKey = part?.turn?.listKey ?: key
                 val content = (part?.workflow ?: turn.workflowContent()).withResolvedTerminalCards().admitAnswerTail(requestComplete)
@@ -86,8 +89,22 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     }
                 }
                 if (sources.isEmpty()) HapticTrace.mark(HC.BACKGROUND_WAIT)
-                val projected = projectMarkdown(sources.map { it.source.text }, effectiveParser,
-                    windows = sources.map { it.source.window })
+                // Use the same parser for a body part on either side of the viewport handoff.
+                val streamingPart = streamingBodyPart(part?.turn ?: turn, content, requestComplete)
+                val parserByIndex = sources.indices.groupBy { index ->
+                    val item = sources[index]
+                    when {
+                        item.kind == DetachedLane.BODY && item.source.id == streamingPart -> effectiveParser
+                        item.kind != DetachedLane.BODY -> effectiveParser
+                        else -> parser
+                    }
+                }
+                val display = Array(sources.size) { "" }
+                parserByIndex.forEach { (mode, indices) ->
+                    val inputs = indices.map { sources[it].source }
+                    val projected = projectMarkdown(inputs.map { it.text }, mode, windows = inputs.map { it.window })
+                    indices.forEachIndexed { offset, index -> display[index] = projected.displayTextAt(offset) }
+                }
                 if (!currentBackground() || currentPlayback.paused || currentRead(key) != turn) return@collectLatest
                 val bodySources = sources.filter { it.kind == DetachedLane.BODY }.map { it.source }
                 val identity = MarkdownParserIdentity(parser)
@@ -97,8 +114,8 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 val next = sources.mapIndexed { index, source ->
                     val lane = if (source.kind == DetachedLane.BODY) bodyLane
                         else playback.control.lane(listOf("reasoning", displayKey, source.source.id), identity, epoch) { emptyList() }
-                    val shown = source.source.copy(window = projected.windows.getOrNull(index))
-                    backgroundInkPart(lane, shown, projected.displayTextAt(index), source.kind)
+                    val shown = source.source
+                    backgroundInkPart(lane, shown, display[index], source.kind)
                 }
                 val leadingCount = content.leading.count { it is MessageContentUi.Text }
                 val reasoningInk = reasoning.mapIndexed { index, step -> step.reported.itemId to next[leadingCount + index] }.toMap()
@@ -129,7 +146,6 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 var admittedThrough = 0
                 val leadingInk = next.take(leadingCount)
                 val answerInk = next.drop(leadingCount + reasoning.size)
-                val detachedAtAcquire = currentViewportDetached()
                 fun traceHandoff(phase: String) {
                     if (!ChatGeometryTrace.active) return
                     ChatGeometryTrace.record("background_reply_handoff", "reply" to playback.control.diagnosticId,
@@ -147,11 +163,15 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 }
                 traceHandoff("acquire")
                 next.forEach { it.ink.detached = true }
-                if (before == 0L) before = System.nanoTime()
+                var before: Long? = null
+                suspend fun nextFrame(): Long = if (detachedAtAcquire) withFrameNanos { it }
+                    else { delay(16); System.nanoTime() }
                 try {
                     while (currentBackground() && !currentPlayback.paused && !playback.control.finished &&
                         !playback.control.stopped && currentRead(key) == turn) {
-                        val now = System.nanoTime()
+                        val now = nextFrame()
+                        if (!currentBackground() || currentPlayback.paused || playback.control.finished ||
+                            playback.control.stopped || currentRead(key) != turn) break
                         // Do not promote the answer while any earlier workflow step still owns playback.
                         var pending = leadingInk.firstOrNull { it.hasRemaining() }
                         var waitForSource = false
@@ -194,7 +214,6 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         if (pending == null && waitForWorkflow) {
                             before = now
                             if (waitForSource) break
-                            delay(16)
                             continue
                         }
                         if (pending == null) {
@@ -202,11 +221,10 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                             if (part == null && content.work == null && content.pending.isEmpty() && bodySources.isNotEmpty() &&
                                 (content.leading + content.body).all { it is MessageContentUi.Text })
                                 playback.control.settleBackgroundBody(turn, bodyLane)
-                            before = 0L
                             break
                         }
                         // A replaced network snapshot preserves sub-frame phase, not parse or scheduling debt.
-                        val seconds = (now - before).coerceIn(0L, 16_000_000L) / 1e9
+                        val seconds = (now - (before ?: now)).coerceIn(0L, 16_000_000L) / 1e9
                         val credits = pending.ink.advanceDetachedGraphemes(pending.text, pending.boundaries, seconds)
                         if (credits > 0) {
                             if (pending.kind == DetachedLane.BODY) HapticTrace.mark(HC.BACKGROUND_CURSOR, pending.ink.position.toInt())
@@ -217,11 +235,16 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                                     ticks = ticker()
                                     reasoningTick = reasoningPulse
                                 }
-                                ticks.offer(credits)
+                                if (detachedAtAcquire) {
+                                    val previousTick = viewportTickAt
+                                    if (previousTick == null || now - previousTick >= ReplyCharacterTicks.PERIOD * 1_000_000L) {
+                                        viewportTickAt = now
+                                        currentAdvance(key, reasoningPulse)
+                                    }
+                                } else ticks.offer(credits)
                             }
                         }
                         before = now
-                        delay(16)
                     }
                 } finally {
                     traceHandoff("release")
@@ -232,6 +255,9 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
         } finally { ticks.close() }
     }
 }
+
+private data class BackgroundReplyInput(val turn: ChatTurnUi.Assistant, val part: ReconnectPart?,
+    val requestComplete: Boolean, val viewportDetached: Boolean)
 
 private class BackgroundInkSource(val source: MarkdownTypingSource, val kind: DetachedLane)
 

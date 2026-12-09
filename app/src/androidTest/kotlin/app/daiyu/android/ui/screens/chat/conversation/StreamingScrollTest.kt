@@ -41,7 +41,8 @@ class StreamingScrollTest : WiredActivityTestCase() {
         var body by mutableStateOf("")
         var navigation by mutableStateOf(ChatScrollRequest(1))
         val tail = ChatTurnUi.Assistant("live", status = RunStatus.RUNNING, isStreaming = true)
-        val playback = ReplyPlayback(ReplyPresentationControl(tail.listKey, true), false)
+        val control = ReplyPresentationControl(tail.listKey, true)
+        val playback = ReplyPlayback(control, false)
         val viewportReady = java.util.concurrent.atomic.AtomicBoolean(false)
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
@@ -82,6 +83,14 @@ class StreamingScrollTest : WiredActivityTestCase() {
         val text = "detached reply ".repeat(8).trimEnd()
         ui.runOnUiThread { body = text }
         ui.waitUntil(10_000) { ticks.get() >= beforeDetached + 3 }
+        // Wait for the last offscreen glyph, not just the first three feedback pulses.
+        val parser = MarkdownParserIdentity(defaultMarkdownParser)
+        ui.waitUntil(10_000) {
+            ui.runOnUiThread {
+                control.lane("body:${tail.listKey}", parser, 0L) { emptyList() }
+                    .inks["final"]?.position?.let { it >= text.length } == true
+            }
+        }
         ui.waitForIdle()
         val completed = ticks.get()
         mainThread { navigation = ChatScrollRequest(5, listKey = tail.listKey, followBottom = false) }
@@ -185,8 +194,11 @@ class StreamingScrollTest : WiredActivityTestCase() {
                         val tail = ChatTurnUi.Assistant("network-tail", status = RunStatus.RUNNING, isStreaming = true,
                             finalText = if (thought) "" else text,
                             reportedReasoning = if (thought) listOf(ReportedReasoning("thought", text, 0L, 1L)) else emptyList())
+                        val playback = androidx.compose.runtime.remember(tail.listKey) {
+                            ReplyPlayback(ReplyPresentationControl(tail.listKey, true), false)
+                        }
                         ChatMessageList(listOf(tail), ChatScreenActions(onVisibleTextAdvance = { advances.incrementAndGet() }),
-                            scrollRequest = ChatScrollRequest(1))
+                            scrollRequest = ChatScrollRequest(1), replyPlayback = playback)
                     }
                 }
             }
@@ -259,8 +271,12 @@ class StreamingScrollTest : WiredActivityTestCase() {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                 CompositionLocalProvider(LocalMarkdownParser provides parser) {
                     Box(Modifier.size(320.dp, 360.dp)) {
-                        ChatMessageList(listOf(tail()), ChatScreenActions(onVisibleTextAdvance = { advances.incrementAndGet() }),
-                            scrollRequest = ChatScrollRequest(1))
+                        val reply = tail()
+                        val playback = androidx.compose.runtime.remember(reply.listKey) {
+                            ReplyPlayback(ReplyPresentationControl(reply.listKey, true), false)
+                        }
+                        ChatMessageList(listOf(reply), ChatScreenActions(onVisibleTextAdvance = { advances.incrementAndGet() }),
+                            scrollRequest = ChatScrollRequest(1), replyPlayback = playback)
                     }
                 }
             }

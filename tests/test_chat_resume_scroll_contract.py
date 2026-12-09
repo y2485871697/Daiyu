@@ -190,7 +190,7 @@ class ChatResumeScrollContract(unittest.TestCase):
             ' '.join(self.typing.split()),
         )
         self.assertIn('remember(motion, parts, baselineLength, streaming, targetTerminal, live, paceTerminal, cursorDetached)', self.typing)
-        self.assertIn('if (cursorDetached) motion.target', self.typing)
+        self.assertIn('if (cursorDetached && !streamSnapshot) motion.target', self.typing)
         self.assertIn('receivedMotion.update(parts, baselineLength, streaming, targetTerminal, live, paceTerminal)', self.typing)
         self.assertNotIn('key(revealResetEpoch)', self.chat)
         resume_prefix = (

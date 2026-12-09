@@ -274,7 +274,7 @@ internal fun rememberMarkdownReveal(
         projection?.windows.orEmpty() == sources.map { it.window }.takeIf { it.any { window -> window != null } }.orEmpty()
     val targetTerminal = terminal && exactProjection
     val target = remember(motion, parts, baselineLength, streaming, targetTerminal, live, paceTerminal, cursorDetached) {
-        if (cursorDetached) motion.target
+        if (cursorDetached && !streamSnapshot) motion.target
         else receivedMotion.update(parts, baselineLength, streaming, targetTerminal, live, paceTerminal)
     }
     val advanceLimit = remember(target, blockedSources) {
@@ -284,6 +284,7 @@ internal fun rememberMarkdownReveal(
     val sourcesCompatible = remember(target, sources) {
         target?.let { markdownTypingAppends(it.parts.map { part -> part.source }, sources) } == true
     }
+    val stoppedPlayback = playback?.control?.stopped == true
     val finishImmediately = playback?.control?.let { it.finished && !it.stopped } == true
     val canAdvance = enabled && sourcesCompatible && !typingPaused && playback?.control?.stopped != true
     val diagnosticOwner = remember(motion) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
@@ -312,10 +313,15 @@ internal fun rememberMarkdownReveal(
     val clearance = LocalStreamingTextClearance.current
     val textClearance by rememberUpdatedState(clearance)
     val publication = remember(identity, resetEpoch, motion) { MarkdownPaintPublication(retainedLane?.inks ?: mutableMapOf(), retainedLane?.answerPaint ?: mutableMapOf(), baseline, diagnosticOwner) }
-    val frame = produceState(motion.frame(target), target, canAdvance, advanceLimit, finishImmediately, streamSnapshot, cursorDetached) {
+    val frame = produceState(motion.frame(target), target, canAdvance, advanceLimit, finishImmediately, streamSnapshot, cursorDetached, enabled, sourcesCompatible, stoppedPlayback) {
         withContext(Dispatchers.Main.immediate) {
-            if (cursorDetached) return@withContext
             val current = target ?: return@withContext
+            if (cursorDetached) {
+                // This is layout admission only; the detached lane still owns the painted cursor.
+                if (streamSnapshot && enabled && sourcesCompatible && !stoppedPlayback) value = MarkdownTypingFrame(current,
+                    motion.finish(current, minOf(current.total, advanceLimit)))
+                return@withContext
+            }
             publication.start(current)
             var shown = motion.visible(current)
             value = MarkdownTypingFrame(current, shown)

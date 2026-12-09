@@ -82,7 +82,7 @@ class ToolActivityUiTest {
         val turn = ChatTurnMapper.map(listOf(message.copy(blocks = listOf(read), status = RunStatus.COMPLETED)))
             .single() as ChatTurnUi.Assistant
         val readStep = turn.workProcess!!.segments.flatMap { it.steps }.single()
-        assertEquals("读取成功", readStep.displayActivity.label)
+        assertEquals("成功", readStep.displayActivity.label)
         assertFalse(readStep.displayActivity.inFlight)
         seen += readStep.displayActivity
         assertEquals(ToolActivityUi.entries.toSet(), seen)

@@ -63,6 +63,22 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         self.assertIn('it.acceptedDraftCover && maxEdge == 1024', loader)
         self.assertLess(loader.index('controller.validateMessageVideo('), loader.index('retained.bitmap'))
 
+    def test_queued_media_installs_only_exact_durable_thumbnails_before_entrance(self):
+        activity = (SRC / 'MainActivity.kt').read_text()
+        submit = activity.split('private fun submitSupplement(', 1)[1].split('private fun currentControlOwner', 1)[0]
+        self.assertLess(submit.index('prepareQueuedThumbnails('), submit.index('controller.queueSupplement('))
+        publish = activity.split('terminalTargets = state?.terminalTargets.orEmpty()).also', 1)[1]
+        self.assertLess(publish.index('imageHost.installQueuedThumbnails(row, thumbnails)'),
+                        publish.index('userMessageEntrance = UserMessageEntrance(it.id)'))
+        self.assertLess(publish.index('userMessageEntrance = UserMessageEntrance(it.id)'),
+                        publish.index('userMessageEntrance = userMessageEntrance'))
+        self.assertIn('row is ChatTurnUi.User && !row.pending', publish)
+        host = (SRC / 'ImageChatHost.kt').read_text()
+        install = host.split('internal fun installQueuedThumbnails(', 1)[1].split('val submissionVisualKey', 1)[0]
+        self.assertEqual(2, install.count('it.expectedOwner.messageId == row.id && it.expectedOwner == it.reference.owner'))
+        self.assertIn('images.any { it.reference == ref }', install)
+        self.assertIn('thumbnails.videos[video.reference]', install)
+
     def test_exit_retains_only_drawn_pixels_and_uses_the_height_clock(self):
         source = (SRC / 'ui/screens/chat/conversation/ComposerAttachmentExit.kt').read_text()
         self.assertIn('frame.bitmap = ImageBitmap(width, height)', source)

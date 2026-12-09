@@ -163,7 +163,7 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
         } finally { ready.cancel() }
     }
 
-    fun testColdHistoryImageDoesNotShowLoadingTextAndStillRendersWhenReady() {
+    fun testColdHistoryImageShowsLoadingUntilReady() {
         val entered = AtomicInteger()
         val ready = CompletableDeferred<ImageBitmap>()
         val loader = MessageImageLoader { _, _, _ -> entered.incrementAndGet(); ready.await() }
@@ -171,16 +171,17 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             show { MessageContent(listOf(MessageContentUi.Image(image)), ChatScreenActions(), loader, markdown = false) }
             ui.waitUntil(5_000) { entered.get() == 1 }
             ui.onNodeWithTag("message-image:1", useUnmergedTree = true).assertExists()
-            ui.onNodeWithText("图片加载中", substring = true, useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithText("图片加载中…", useUnmergedTree = true).assertIsDisplayed()
             ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true).assertDoesNotExist()
             ready.complete(ImageBitmap(2, 2))
             ui.waitUntil(5_000) {
                 ui.onAllNodesWithContentDescription("消息图片 1", useUnmergedTree = true).fetchSemanticsNodes().size == 1
             }
+            ui.onNodeWithText("图片加载中…", useUnmergedTree = true).assertDoesNotExist()
         } finally { ready.cancel() }
     }
 
-    fun testColdHistoryVideoShowsCoverWhenReadyWithoutLoadingText() = checkColdHistoryVideo(available = true)
+    fun testColdHistoryVideoShowsLoadingUntilCoverIsReady() = checkColdHistoryVideo(available = true)
 
     fun testColdHistoryVideoStillReportsAnUnavailableCover() = checkColdHistoryVideo(available = false)
 
@@ -200,7 +201,7 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             show { MessageContent(listOf(MessageContentUi.Video(video)), ChatScreenActions(), loader, markdown = false) }
             ui.waitUntil(5_000) { entered.get() == 1 }
             ui.onNodeWithTag("message-video:1", useUnmergedTree = true).assertExists().assertHasClickAction()
-            ui.onNodeWithText("视频加载中", substring = true, useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithText("视频封面加载中…", useUnmergedTree = true).assertIsDisplayed()
             ui.onNodeWithText("视频封面不可用", useUnmergedTree = true).assertDoesNotExist()
             ui.onNodeWithTag("message-video-thumbnail:1", useUnmergedTree = true).assertDoesNotExist()
             ready.complete(if (available) ImageBitmap(32, 24) else null)
@@ -209,6 +210,7 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             ui.waitUntil(5_000) { terminal.fetchSemanticsNodes().size == 1 }
             val cover = ui.onNodeWithTag("message-video-thumbnail:1", useUnmergedTree = true)
             if (available) cover.assertIsDisplayed() else cover.assertDoesNotExist()
+            ui.onNodeWithText("视频封面加载中…", useUnmergedTree = true).assertDoesNotExist()
         } finally { ready.cancel() }
     }
 
@@ -302,7 +304,7 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             assertPrefetchedThumbnailDisplayed("return entry")
             assertTrue("The authorized thumbnail cache was never consulted successfully", cacheHits.get() > 0)
             assertFalse(rowRead.isCompleted)
-            val label = if (isVideo) "视频加载中" else "图片加载中"
+            val label = if (isVideo) "视频封面加载中" else "图片加载中"
             ui.onNodeWithText(label, substring = true, useUnmergedTree = true).assertDoesNotExist()
         } finally { rowRead.complete(bitmap) }
     }

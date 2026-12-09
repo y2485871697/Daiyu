@@ -1578,13 +1578,18 @@ internal fun ChatMessageList(
             }
             entering to nearby
         }.collect { (visible, nearby) ->
-            val missing = nearby.asSequence().distinct().filter { block ->
-                when (block) {
-                    is MessageContentUi.Image -> loader.cached(block.image.expectedOwner, block.image.reference, CHAT_INLINE_IMAGE_EDGE) == null
-                    is MessageContentUi.Video -> loader.cachedVideo(block.video.expectedOwner, block.video.reference, 1024) == null
-                    else -> false
-                }
-            }.take(MessageThumbnailPrefetch.MAX_PENDING).toList()
+            fun lacksThumbnail(block: MessageContentUi): Boolean = when (block) {
+                is MessageContentUi.Image -> loader.cached(block.image.expectedOwner, block.image.reference, CHAT_INLINE_IMAGE_EDGE) == null
+                is MessageContentUi.Video -> loader.cachedVideo(block.video.expectedOwner, block.video.reference, 1024) == null
+                else -> false
+            }
+            val missing = nearby.asSequence().distinct().filter(::lacksThumbnail)
+                .take(MessageThumbnailPrefetch.MAX_PENDING).toList()
+            if (app.daiyu.android.diagnostics.ChatGeometryTrace.active && (visible.isNotEmpty() || nearby.isNotEmpty())) {
+                app.daiyu.android.diagnostics.ChatGeometryTrace.sample("inline_media_window",
+                    "visible_media" to visible.size, "visible_cache_miss" to visible.count(::lacksThumbnail),
+                    "lookahead_requested" to missing.size, "scrolling" to listState.isScrollInProgress)
+            }
             prefetch.update(missing, visible)
         }
     }

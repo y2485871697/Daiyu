@@ -1707,7 +1707,8 @@ class MainActivity : ComponentActivity() {
     private var acceptedTextPreview: Pair<ConversationId, app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview>? = null
     private var userMessageEntrance: UserMessageEntrance? = null
     private var userEntranceVideoRequest: VideoDraftRequest? = null
-    private var userEntranceSupplementId: MessageId? = null
+    private val queuedSupplementEntrances = mutableSetOf<String>()
+    private val queuedSupplementThumbnails = linkedMapOf<String, ImageChatHost.QueuedThumbnails>()
     private class TerminalEditor(val conversation: Conversation?, val draft: TerminalDraftSnapshot) {
         var command by mutableStateOf("")
         var linux by mutableStateOf<app.daiyu.android.terminal.LinuxGenerationRef?>(null)
@@ -4022,7 +4023,10 @@ class MainActivity : ComponentActivity() {
         onCancelQueuedSupplement = { id ->
             if (currentChat()) guard {
                 selected?.id?.let { conversation ->
-                    if (!controller.cancelQueuedSupplement(conversation, MessageId(id))) toast("该消息已进入请求边界或结果未确认，未取消")
+                    if (controller.cancelQueuedSupplement(conversation, MessageId(id))) {
+                        queuedSupplementEntrances.remove(id)
+                        queuedSupplementThumbnails.remove(id)
+                    } else toast("该消息已进入请求边界或结果未确认，未取消")
                     publishChat()
                 }
             }
@@ -7451,7 +7455,8 @@ class MainActivity : ComponentActivity() {
         acceptedTextPreview = null
         userMessageEntrance = null
         userEntranceVideoRequest = null
-        userEntranceSupplementId = null
+        queuedSupplementEntrances.clear()
+        queuedSupplementThumbnails.clear()
         gptSpeedSaveOwner?.revoke(); gptSpeedSaveOwner = null
         revokeCommandApproval()
         check(!selectionReady || (pendingTextSend == null && controller.textSendState() == null)) { "请等待本次发送结果" }
@@ -7697,16 +7702,12 @@ class MainActivity : ComponentActivity() {
         if (ticket.editor == current && (sidebarVisible || controller.dataBusy || !controller.ready ||
                 controller.textSendState() != null || pendingTextSend != null || imageHost.sending || shizukuWritesBlocked)) return
         if (result is SupplementAdmission.Accepted && ticket.editor == current) {
-            if (userEntranceSupplementId == result.messageId) {
-                userMessageEntrance = UserMessageEntrance(result.messageId.value)
-            }
             updateDraft("")
             if (draft.isNotEmpty()) return
         }
         val clear = supplementDraft.finish(ticket, result, current)
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SUPPLEMENT_ADMISSION, RuntimeDiagnostics.Code.SUPPLEMENT_EDITOR_SETTLED,
             count = if (clear) 1L else 0L)
-        if (userEntranceSupplementId == result.messageId) userEntranceSupplementId = null
         restoredSupplementEditor = null; supplementMountEditor = null
         if (clear) {
             selectionStart = 0; selectionEnd = 0; editorGeneration++
@@ -7745,7 +7746,19 @@ class MainActivity : ComponentActivity() {
         val retainedVideos = videoHost
         val retainedDraft = supplementDraft
         val frozenVideoTicket = videoTicket
+        queuedSupplementEntrances.add(ticket.messageId.value)
+        if (images.isNotEmpty() || frozenVideoTicket != null) {
+            val covers = frozenVideoTicket?.let(retainedVideos::draftCoversFor).orEmpty()
+            val thumbnails = retainedImages.prepareQueuedThumbnails(owner.conversationId.value, ticket.messageId.value, images, covers)
+            queuedSupplementThumbnails[ticket.messageId.value] = thumbnails
+            // Retain only a bounded set of in-flight draft pixels; the durable assets are unaffected.
+            if (queuedSupplementThumbnails.size > 8) queuedSupplementThumbnails.remove(queuedSupplementThumbnails.keys.first())
+        }
         fun settle(queued: Boolean) {
+            if (!queued) {
+                queuedSupplementEntrances.remove(ticket.messageId.value)
+                queuedSupplementThumbnails.remove(ticket.messageId.value)
+            }
             try {
                 imageTicket?.let { retainedImages.finishSupplement(it, queued) }
                 frozenVideoTicket?.let { retainedVideos.settleSupplement(it, queued) }
@@ -8364,7 +8377,19 @@ class MainActivity : ComponentActivity() {
                     childTaskNames = visibleChildNames),
                     controlOwner, phase = state?.phase ?: ExecutionPhase.IDLE, pauseRequested = state?.pauseRequested == true,
                     stopRequested = controlOwner?.let(controller::runStopping) == true,
-                    terminalTargets = state?.terminalTargets.orEmpty()),
+                    terminalTargets = state?.terminalTargets.orEmpty()).also { projected ->
+                    if (queuedSupplementEntrances.isNotEmpty() || queuedSupplementThumbnails.isNotEmpty()) {
+                        var admitted: ChatTurnUi.User? = null
+                        for (row in projected) if (row is ChatTurnUi.User && !row.pending) {
+                            queuedSupplementThumbnails[row.id]?.let { thumbnails ->
+                                if (imageHost.installQueuedThumbnails(row, thumbnails)) queuedSupplementThumbnails.remove(row.id)
+                            }
+                            if (queuedSupplementEntrances.remove(row.id)) admitted = row
+                        }
+                        // Queueing does not animate. The exact durable row claims the entrance in its first publication.
+                        admitted?.let { userMessageEntrance = UserMessageEntrance(it.id) }
+                    }
+                },
                 submissionPreview = submissionPreview,
                 userMessageEntrance = userMessageEntrance,
                 statusText = controller.problem ?: when {

@@ -144,13 +144,32 @@ object ChatTurnMapper {
         errors: (RenderMessage, MessageBlock.Tool) -> Boolean?,
         states: (RenderMessage, MessageBlock.Tool) -> WorkStepState?,
         dedicated: (RenderMessage, MessageBlock.Tool) -> String?,
-        activity: (RenderMessage, MessageBlock.Tool) -> ToolReceiptUi?,
+        receiptActivity: (RenderMessage, MessageBlock.Tool) -> ToolReceiptUi?,
         timestamp: (RenderMessage) -> String, boundariesAfter: Set<String>,
         assistantIdentity: (RenderMessage, String) -> app.daiyu.android.assistants.AssistantReplyIdentity?,
         presentations: ToolPresentationCache?, messageVideos: (RenderMessage) -> List<MessageVideoUi>,
         reconnects: List<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>,
         childTaskNames: Map<ChildRunOwner, String> = emptyMap(),
     ): List<ChatTurnUi> {
+        // A later read receipt may settle a stored waiting snapshot for presentation only.
+        val pendingJobs = mutableMapOf<app.daiyu.android.terminal.TerminalJobHistoryReader.Record, MessageBlock.Tool>()
+        val commandExits = IdentityHashMap<MessageBlock.Tool, Int>()
+        for (source in history) for (block in source.blocks) {
+            if (block !is MessageBlock.Tool || block.result == null ||
+                block.invocation.name != "terminal_exec" && block.invocation.name != "terminal_read") continue
+            val card = presentations?.present(block) ?: ToolCardPresentations.presentForChat(block.invocation.name,
+                block.invocation.arguments, block.result)
+            val job = card.terminalJob?.takeIf { it.owner == source.conversationId.value } ?: continue
+            val key = job.copy(exitCode = null)
+            if (card.terminalWaiting) pendingJobs[key] = block
+            else if (card.terminalReadSucceeded) job.exitCode?.let { code ->
+                pendingJobs.remove(key)?.let { commandExits[it] = code }
+            }
+        }
+        fun activity(message: RenderMessage, block: MessageBlock.Tool): ToolReceiptUi? {
+            val code = commandExits[block] ?: return receiptActivity(message, block)
+            return ToolReceiptUi(if (code == 0) WorkStepState.OK else WorkStepState.FAILED, terminalExitCode = code)
+        }
         val nextSegment = mutableMapOf<TurnOwner, Int>()
         val nextOffset = mutableMapOf<TurnOwner, Long>()
         val display = mutableListOf<DisplayMessage>()
@@ -212,21 +231,32 @@ object ChatTurnMapper {
             val segment = source.segments.first()
             val listKey = source.keys.first()
             when (message.role) {
-                Message.USER_ROLE -> ChatTurnUi.User(
-                    id = message.id.value,
-                    text = message.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n\n") { it.text },
-                    timestamp = timestamp(message),
-                    content = mixedContent(message, errors, states, dedicated, activity, presentations = presentations, childTaskNames = childTaskNames,
-                        videos = messageVideos(message).filter { video ->
-                            video.expectedOwner.conversationId == message.conversationId.value &&
-                                video.expectedOwner.messageId == message.id.value &&
-                                video.reference.owner == video.expectedOwner
-                        }),
-                    listKey = listKey,
-                    ownerMessageId = databaseOwners[owner] ?: message.id.value,
-                    segmentIndex = segment,
-                )
-                Message.ASSISTANT_ROLE -> mapAssistant(message, timestamp(message), errors, states, dedicated, activity, presentations, childTaskNames)
+                Message.USER_ROLE -> {
+                    val queuedVideo = message.blocks.any { it is MessageBlock.Text && it.itemId == "queued-video-attachments" }
+                    // Keep the marker in the stored/provider message; neither the bubble nor copy text may show it.
+                    val visible = if (!queuedVideo) message else message.copy(blocks = message.blocks.filterNot {
+                        it is MessageBlock.Text && (it.itemId == "queued-video-attachments" ||
+                            it.itemId == "user" && it.text == "[用户视频附件]")
+                    })
+                    val videos = messageVideos(message).filter { video ->
+                        video.expectedOwner.conversationId == message.conversationId.value &&
+                            video.expectedOwner.messageId == message.id.value &&
+                            video.reference.owner == video.expectedOwner
+                    }
+                    ChatTurnUi.User(
+                        id = message.id.value,
+                        text = visible.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n\n") { it.text },
+                        timestamp = timestamp(message),
+                        content = mixedContent(visible, errors, states, dedicated, ::activity, presentations = presentations,
+                            childTaskNames = childTaskNames, videos = videos),
+                        listKey = listKey,
+                        ownerMessageId = databaseOwners[owner] ?: message.id.value,
+                        segmentIndex = segment,
+                        attachmentLabel = "视频附件".takeIf { queuedVideo && videos.isEmpty() &&
+                            visible.blocks.none { it is MessageBlock.Video } },
+                    )
+                }
+                Message.ASSISTANT_ROLE -> mapAssistant(message, timestamp(message), errors, states, dedicated, ::activity, presentations, childTaskNames)
                     .let { turn -> if (closedWorkflow) turn.copy(workProcess = turn.workProcess?.copy(running = false)) else turn }.copy(
                     listKey = listKey,
                     ownerMessageId = databaseOwners[owner] ?: message.id.value,
@@ -240,7 +270,7 @@ object ChatTurnMapper {
                         it.anchor.conversationId == owner.conversationId && it.anchor.runId == owner.runId &&
                         it.anchor.messageId == owner.messageId }) ReconnectSourceUi(
                         app.daiyu.android.timeline.TimelineAnchor(owner.conversationId, owner.runId, owner.messageId, segment),
-                        source.start, mixedContent(message.copy(blocks = message.coordinateBlocks), errors, states, dedicated, activity,
+                        source.start, mixedContent(message.copy(blocks = message.coordinateBlocks), errors, states, dedicated, ::activity,
                             integrateReasoning = true, presentations = presentations, childTaskNames = childTaskNames, forceOrdered = true)) else null,
                 )
                 else -> null
@@ -380,16 +410,20 @@ object ChatTurnMapper {
         val cached = presentations?.present(block) ?: ToolCardPresentations.presentForChat(block.invocation.name, block.invocation.arguments, block.result)
         val display = childTaskNamedPresentation(cached, message.conversationId.value, block.invocation.name,
             block.invocation.arguments, block.result, childTaskNames)
+        val finalExit = projection?.terminalExitCode?.takeIf { display.terminalWaiting }
+        val finalDetail = finalExit?.let { "已确认最终退出 · 退出码：$it" }
         return WorkStepUi(
-            id = block.invocation.id.value, name = display.title, detail = display.summary,
-            state = if (display.terminalReadSucceeded) WorkStepState.OK
+            id = block.invocation.id.value, name = display.title, detail = finalDetail ?: display.summary,
+            state = if (finalExit != null) checkNotNull(projection).state
+            else if (display.terminalReadSucceeded) WorkStepState.OK
             else if (display.terminalWaiting) WorkStepState.AWAITING_EXIT else receipt ?: when (confirmedError) {
                 true -> WorkStepState.FAILED
                 false -> WorkStepState.OK
                 null -> if (message.status == RunStatus.RUNNING && block.result == null) WorkStepState.PENDING else WorkStepState.UNKNOWN
             },
             owner = WorkStepOwnerUi(message.conversationId.value, message.runId.value, message.id.value),
-            toolName = block.invocation.name, category = display.category, sections = display.sections,
+            toolName = block.invocation.name, category = display.category, sections = display.sections +
+                listOfNotNull(finalDetail?.let { ToolDetailSectionUi("最终退出回执", it) }),
             executionTargetLabel = display.targetLabel,
             renderKey = toolRenderKey(message, block, occurrence),
             dedicatedKey = dedicatedKey, categoryDetails = display.details,
@@ -399,7 +433,8 @@ object ChatTurnMapper {
             awaitingDispatch = !(projection?.dispatched ?: (receipt != WorkStepState.NOT_EXECUTED &&
                 (block.result != null || confirmedError != null || receipt == WorkStepState.OK || receipt == WorkStepState.FAILED))),
             // The read succeeded, not necessarily the sampled command. Keep its historical state in the details.
-            activity = if (display.terminalReadSucceeded) ToolActivityUi.OUTPUT_READ
+            activity = if (finalExit != null) checkNotNull(projection).activity
+            else if (display.terminalReadSucceeded) ToolActivityUi.OUTPUT_READ
             else if (display.terminalWaiting) ToolActivityUi.AWAITING_EXIT else projection?.activity ?: ToolActivityUi.from(receipt ?: when (confirmedError) {
                 true -> WorkStepState.FAILED
                 false -> WorkStepState.OK

@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -30,8 +31,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.ui.haptics.clickable
 import app.daiyu.android.ui.media.LocalOpenChatMediaPreview
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
@@ -171,7 +174,8 @@ private fun MessageMediaGroup(
         onDispose { pending?.remove(token) }
     }
     val aspects = results.map { it.decodedAspectRatio() }
-    MessageMediaGrid(aspects, items.mapIndexed { offset, block -> block.workflowKey(range.first + offset) }, modifier) { offset ->
+    MessageMediaGrid(aspects, items.mapIndexed { offset, block -> block.workflowKey(range.first + offset) },
+        modifier.traceInlineMediaDraw(results)) { offset ->
         when (val block = items[offset]) {
             is MessageContentUi.Image -> MessageImageThumbnail(block.image, imageNumbers[range.first + offset],
                 results[offset] ?: MessageImageLoadResult.Unavailable, compact = false, interactive = interactive)
@@ -179,6 +183,51 @@ private fun MessageMediaGroup(
                 result = results[offset] ?: MessageImageLoadResult.Unavailable, interactive = interactive)
             else -> Unit
         }
+    }
+}
+
+/** A draw receipt is not a viewport receipt: lazy-layout lookahead may draw offscreen. */
+@Composable
+private fun Modifier.traceInlineMediaDraw(results: List<MessageImageLoadResult?>): Modifier {
+    if (!ChatGeometryTrace.active) return this
+    val trace = remember { InlineMediaDrawTrace(ChatGeometryTrace.newId()) }
+    val states = results.map { it?.traceState() }
+    return drawWithContent {
+        drawContent()
+        if (ChatGeometryTrace.active && trace.last != states) {
+            trace.last = states
+            ChatGeometryTrace.sample("inline_media_draw", "group" to trace.id,
+                "loading" to states.count { it == "loading" }, "ready" to states.count { it == "ready" },
+                "unavailable" to states.count { it == "unavailable" })
+        }
+    }
+}
+
+private class InlineMediaDrawTrace(val id: Long) {
+    var last: List<String?>? = null
+}
+
+private fun MessageImageLoadResult.traceState(): String = when (this) {
+    MessageImageLoadResult.Loading -> "loading"
+    MessageImageLoadResult.Unavailable -> "unavailable"
+    is MessageImageLoadResult.Ready -> "ready"
+}
+
+// Run and emit from the main-thread producer. Timing includes the IO dispatch and resolver work.
+private suspend inline fun traceInlineMediaLoad(kind: String, initial: MessageImageLoadResult,
+    load: () -> MessageImageLoadResult,
+): MessageImageLoadResult {
+    if (!ChatGeometryTrace.active) return load()
+    val started = System.nanoTime()
+    var outcome = "failed"
+    try {
+        return load().also { outcome = it.traceState() }
+    } catch (cancelled: CancellationException) {
+        outcome = "cancelled"
+        throw cancelled
+    } finally {
+        ChatGeometryTrace.sample("inline_media_load", "media" to kind, "initial" to initial.traceState(),
+            "outcome" to outcome, "elapsed_us" to (System.nanoTime() - started) / 1_000)
     }
 }
 
@@ -191,7 +240,9 @@ private fun rememberMessageImageResult(image: MessageImageUi, loader: MessageIma
     // (and accidentally enable a click for an asset which has not yet passed validation).
     return key(image, loader) {
         produceState<MessageImageLoadResult>(initialValue = initial, image, loader) {
-            value = withContext(Dispatchers.IO) { loadMessageImage(image, loader, CHAT_INLINE_IMAGE_EDGE) }
+            value = traceInlineMediaLoad("image", initial) {
+                withContext(Dispatchers.IO) { loadMessageImage(image, loader, CHAT_INLINE_IMAGE_EDGE) }
+            }
         }
     }
 }
@@ -203,7 +254,9 @@ private fun rememberMessageVideoResult(video: MessageVideoUi, loader: MessageIma
             ?.let(MessageImageLoadResult::Ready) ?: MessageImageLoadResult.Loading
     return key(video, loader) {
         produceState<MessageImageLoadResult>(initialValue = initial, video, loader) {
-            value = withContext(Dispatchers.IO) { loadMessageVideo(video, loader, 1024) }
+            value = traceInlineMediaLoad("video", initial) {
+                withContext(Dispatchers.IO) { loadMessageVideo(video, loader, 1024) }
+            }
         }
     }
 }
@@ -242,9 +295,7 @@ private fun MessageImageThumbnail(
             if (interactive && ready) openPreview(messageImagePreviewKey(image))
         }, contentAlignment = Alignment.Center) {
         when (result) {
-            MessageImageLoadResult.Loading -> {
-                if (compact) MessageImageStatus("…", "图片加载中", true)
-            }
+            MessageImageLoadResult.Loading -> MessageImageStatus(if (compact) "…" else "图片加载中…", "图片加载中", compact)
             MessageImageLoadResult.Unavailable -> MessageImageStatus(if (compact) "!" else "图片不可用", "图片不可用", compact,
                 Modifier.testTag("message-image-unavailable:$number"))
             is MessageImageLoadResult.Ready -> Image(result.bitmap, contentDescription = "消息图片 $number",
@@ -280,6 +331,8 @@ internal fun MessageVideo(video: MessageVideoUi, number: Int, modifier: Modifier
                 .padding(7.dp).testTag("message-video-play:$number"), tint = Color.White)
         else if (!ownerMatches || result === MessageImageLoadResult.Unavailable) {
             MessageImageStatus("视频封面不可用", "视频封面不可用", false)
+        } else {
+            MessageImageStatus("视频封面加载中…", "视频封面加载中", false)
         }
     }
 }

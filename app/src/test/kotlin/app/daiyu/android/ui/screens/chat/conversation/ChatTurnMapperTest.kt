@@ -23,6 +23,77 @@ class ChatTurnMapperTest {
     )
     private fun mapped(message: Message) = ChatTurnMapper.map(listOf(message)).single() as ChatTurnUi.Assistant
 
+    @Test fun queuedVideoTransportTextNeverRendersInLiveOrStoredHistory() {
+        val conversation = ConversationId("conversation")
+        val run = RunId("run")
+        val id = MessageId("queued-user")
+        val owner = app.daiyu.android.media.video.MessageVideoOwner(conversation.value, id.value)
+        val video = app.daiyu.android.media.video.MessageVideoReference(owner, "cbbb8e12-6671-4b28-9c03-eca1507e26d3", "video/mp4", 12L,
+            "a".repeat(64), 1000L, 80, 60)
+        val marker = text("queued-video-attachments", "internal MIME and digest")
+        val blocks = listOf(text("user", "我的正文"), marker)
+        val user = Message(id, conversation, run, Message.USER_ROLE, blocks, RunStatus.COMPLETED)
+        val row = app.daiyu.android.storage.MessageDisplayRow(id, conversation, run, Message.USER_ROLE, blocks,
+            RunStatus.COMPLETED, null, null, emptyList())
+        val window = app.daiyu.android.storage.MessageDisplayWindow(listOf(1L to row),
+            videosByOwner = mapOf((run to id) to listOf(video)))
+        val live = ChatTurnMapper.map(listOf(user), messageVideos = { listOf(MessageVideoUi(owner, video)) })
+        val persisted = ChatTurnMapper.mapDisplay(window)
+        for (turn in (live + persisted).filterIsInstance<ChatTurnUi.User>()) {
+            assertEquals("我的正文", turn.text)
+            assertEquals(listOf("我的正文"), turn.content.filterIsInstance<MessageContentUi.Text>().map { it.text })
+            assertEquals(listOf(MessageContentUi.Video(MessageVideoUi(owner, video))),
+                turn.content.filterIsInstance<MessageContentUi.Video>())
+            assertNull(turn.attachmentLabel)
+        }
+        assertEquals(2, (live + persisted).filterIsInstance<ChatTurnUi.User>().size)
+        assertEquals(marker, user.blocks.last())
+        val absent = ChatTurnMapper.mapDisplay(window.copy(videosByOwner = emptyMap())).single() as ChatTurnUi.User
+        assertEquals("我的正文", absent.text)
+        assertEquals("视频附件", absent.attachmentLabel)
+        val attachmentOnly = ChatTurnMapper.mapDisplay(window.copy(rows = listOf(1L to row.copy(
+            blocks = listOf(text("user", "[用户视频附件]"), marker))))).single() as ChatTurnUi.User
+        assertEquals("", attachmentOnly.text)
+        assertEquals(listOf(MessageContentUi.Video(MessageVideoUi(owner, video))), attachmentOnly.content)
+        val inlineVideo = app.daiyu.android.storage.MessageVideoBlockCodec.fromAsset(video)
+        val inline = ChatTurnMapper.mapDisplay(window.copy(rows = listOf(1L to row.copy(blocks = blocks + inlineVideo)),
+            videosByOwner = emptyMap())).single() as ChatTurnUi.User
+        assertEquals(listOf(MessageContentUi.Video(MessageVideoUi(owner, video))),
+            inline.content.filterIsInstance<MessageContentUi.Video>())
+        assertEquals("我的正文", inline.text)
+        assertNull(inline.attachmentLabel)
+    }
+
+    @Test fun terminalReadOnlySettlesEarlierCommandWithMatchingFinalEvidence() {
+        val job = "cbbb8e12-6671-4b28-9c03-eca1507e26d3"
+        fun locator() = org.json.JSONObject().put("ok", true).put("job_id", job)
+            .put("owner", "conversation").put("scope", "scope").put("session_id", "session")
+            .put("backend", "linux:debian").put("mode", "sync").put("root", true)
+        fun terminal(name: String, result: org.json.JSONObject) = MessageBlock.Tool(
+            ToolInvocation(ToolCallId(name), name, org.json.JSONObject().put("job_id", job).toString()), result.toString())
+        val waiting = terminal("terminal_exec", locator().put("outcome", "PENDING").put("execution", "in_progress")
+            .put("snapshot_only", true).put("completed", false).put("replay_allowed", false).put("wait_state", "running"))
+        fun final(code: Int) = locator().put("execution", "executed").put("state", "exited")
+            .put("output_complete", true).put("scope_drain_confirmed", true).put("exit_code", code)
+        fun steps(vararg messages: Message) = ChatTurnMapper.map(messages.toList()).filterIsInstance<ChatTurnUi.Assistant>()
+            .flatMap { it.workProcess!!.segments.flatMap { segment -> segment.steps } }
+        val original = message(waiting)
+        for ((code, expected) in listOf(0 to ToolActivityUi.SUCCESS, 17 to ToolActivityUi.FAILED)) {
+            val later = message(terminal("terminal_read", final(code))).copy(id = MessageId("reader"), runId = RunId("later"))
+            val result = steps(original, later)
+            assertEquals(listOf(expected, ToolActivityUi.OUTPUT_READ), result.map { it.activity })
+            assertTrue(result.first().sections.any { it.title == "最终退出回执" && it.text.endsWith("退出码：$code") })
+        }
+        val unconfirmed = listOf(final(0).put("scope", "other"), final(0).put("output_complete", false),
+            final(0).put("scope_drain_confirmed", false), final(0).put("session_id", "other"))
+        for (receipt in unconfirmed) {
+            assertEquals(ToolActivityUi.AWAITING_EXIT,
+                steps(message(waiting, terminal("terminal_read", receipt))).first().activity)
+        }
+        assertEquals(ToolActivityUi.AWAITING_EXIT,
+            steps(message(terminal("terminal_read", final(0)), waiting)).last().activity)
+    }
+
     @Test fun positionedStoppedDisplayRowsKeepTheSameSourceWindowsAndPartKeys() {
         val text = text("body", "accepted suffix")
         val row = app.daiyu.android.storage.MessageDisplayRow(MessageId("assistant"), ConversationId("conversation"),

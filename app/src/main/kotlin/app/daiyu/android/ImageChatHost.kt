@@ -96,6 +96,39 @@ internal class ImageChatHost private constructor(controller: ChatController) {
     var draftLoader by mutableStateOf<ImageAttachmentPreviewLoader>(lease.draftLoader); private set
     fun cachedDraftThumbnail(image: ImageAttachment) = lease.cachedDraftThumbnail(image)
 
+    // Only the exact durable row can transfer draft pixels into the message cache.
+    internal class QueuedThumbnails(
+        val images: Map<app.daiyu.android.domain.MessageImageReference, androidx.compose.ui.graphics.ImageBitmap>,
+        val videos: Map<app.daiyu.android.media.video.MessageVideoReference, androidx.compose.ui.graphics.ImageBitmap>,
+    )
+
+    internal fun prepareQueuedThumbnails(conversation: String, messageId: String, images: List<ImageAttachment>,
+        videoCovers: Map<app.daiyu.android.media.video.VideoAttachment, androidx.compose.ui.graphics.ImageBitmap>,
+    ): QueuedThumbnails {
+        val imageOwner = app.daiyu.android.domain.MessageImageOwner(conversation, messageId)
+        val videoOwner = app.daiyu.android.media.video.MessageVideoOwner(conversation, messageId)
+        return QueuedThumbnails(images.mapNotNull { image ->
+            if (image.owner.conversationId != conversation) null else lease.cachedDraftThumbnail(image)?.let { bitmap ->
+                app.daiyu.android.domain.MessageImageReference(imageOwner, image.id, image.mime, image.bytes,
+                    image.sha256, image.width, image.height) to bitmap
+            }
+        }.toMap(), videoCovers.filterKeys { it.owner.conversationId == conversation }.mapKeys { (video, _) ->
+            app.daiyu.android.media.video.MessageVideoReference(videoOwner, video.id, video.mime, video.bytes,
+                video.sha256, video.durationMs, video.width, video.height)
+        })
+    }
+
+    internal fun installQueuedThumbnails(row: app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi.User,
+        thumbnails: QueuedThumbnails): Boolean {
+        val images = row.content.filterIsInstance<app.daiyu.android.ui.screens.chat.conversation.MessageContentUi.Image>()
+            .map { it.image }.filter { it.expectedOwner.messageId == row.id && it.expectedOwner == it.reference.owner }
+        lease.installAcceptedThumbnails(thumbnails.images.filterKeys { ref -> images.any { it.reference == ref } })
+        val videos = row.content.filterIsInstance<app.daiyu.android.ui.screens.chat.conversation.MessageContentUi.Video>()
+            .map { it.video }.filter { it.expectedOwner.messageId == row.id && it.expectedOwner == it.reference.owner }
+        videos.forEach { video -> thumbnails.videos[video.reference]?.let { lease.installAcceptedVideoCover(video.reference, it) } }
+        return thumbnails.videos.isEmpty() || videos.isNotEmpty()
+    }
+
     val submissionVisualKey: String? get() = session.submissionVisualKey.takeIf {
         visible && !closed && !session.abandoned && !session.editorReplaced
     }

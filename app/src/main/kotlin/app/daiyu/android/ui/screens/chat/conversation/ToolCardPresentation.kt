@@ -1,11 +1,14 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.terminal.TerminalJobCompletionEvidence
+import app.daiyu.android.terminal.TerminalJobHistoryReader
 import org.json.JSONObject
 
 /** 按工具名和操作类型生成卡片分类、标题及摘要。 */
 internal object ToolCardPresentations {
     val categories = setOf("memory", "skills", "delegation", "child_control", "workspace", "terminal", "background_job", "files", "image_read", "browser", "gui", "apps", "device_read", "personal_search", "system_action", "generation", "speech", "mcp", "context", "user_question", "generic")
-    data class Presentation(val category: String, val title: String, val summary: String, val sections: List<ToolDetailSectionUi>, val details: ToolCategoryDetailsUi, val targetLabel: String? = null, val hasScreenScreenshot: Boolean = false, val hasBrowserScreenshot: Boolean = false, val operationGlyph: String = "generic", val terminalWaiting: Boolean = false, val terminalReadSucceeded: Boolean = false)
+    data class Presentation(val category: String, val title: String, val summary: String, val sections: List<ToolDetailSectionUi>, val details: ToolCategoryDetailsUi, val targetLabel: String? = null, val hasScreenScreenshot: Boolean = false, val hasBrowserScreenshot: Boolean = false, val operationGlyph: String = "generic", val terminalWaiting: Boolean = false, val terminalReadSucceeded: Boolean = false,
+        val terminalJob: TerminalJobHistoryReader.Record? = null)
     private val tools = buildMap {
         fun group(category: String, vararg entries: Pair<String, String>) { entries.forEach { (name, title) -> put(name, category to title) } }
         group("memory", "assistant_memory_search" to "检索记忆", "assistant_memory_read" to "读取记忆", "assistant_memory_write" to "写入记忆")
@@ -145,8 +148,33 @@ internal object ToolCardPresentations {
         return Presentation(kind.first, title, summary, sections, details, target?.label, screenScreenshot,
             hasBrowserScreenshot = toolName in setOf("browser_read", "browser_write") && argumentJson.read(Int.MAX_VALUE)?.optString("action") == "screenshot",
             operationGlyph = toolOperationGlyph(toolName, argumentJson), terminalWaiting = toolName == "terminal_exec" && wait != null,
-            terminalReadSucceeded = readSucceeded)
+            terminalReadSucceeded = readSucceeded,
+            terminalJob = terminalResult?.let { value ->
+                when {
+                    toolName == "terminal_exec" && wait != null -> terminalCardJob(value)
+                    readSucceeded && wait == null -> terminalCardJob(value)?.takeIf { job ->
+                        argumentJson.read(65_536)?.opt("job_id") == job.jobId
+                    }?.let { job ->
+                        val exit = TerminalJobCompletionEvidence.observed(value, job)
+                        job.copy(exitCode = exit).takeIf { exit != null }
+                    }
+                    else -> null
+                }
+            })
     }
+
+    private fun terminalCardJob(value: JSONObject): TerminalJobHistoryReader.Record? {
+        val job = (value.opt("job_id") as? String)?.takeIf { it.matches(terminalJobId) } ?: return null
+        val owner = (value.opt("owner") as? String)?.takeIf(String::isNotBlank) ?: return null
+        val scope = (value.opt("scope") as? String)?.takeIf(String::isNotBlank) ?: return null
+        val session = (value.opt("session_id") as? String)?.takeIf(String::isNotBlank) ?: return null
+        val backend = (value.opt("backend") as? String)?.takeIf { it in setOf("android", "linux:debian", "linux:alpine") } ?: return null
+        if (value.opt("mode") != "sync") return null
+        val root = value.opt("root") as? Boolean ?: return null
+        return TerminalJobHistoryReader.Record(job, owner, scope, session, "sync", backend, scopeDrainRequired = root)
+    }
+
+    private val terminalJobId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
     private fun arrayCount(value: JSONObject?, key: String, label: String): String =
         value?.optJSONArray(key)?.let { "$label：${it.length()}" }.orEmpty()
 

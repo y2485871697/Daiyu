@@ -30,7 +30,10 @@ internal object ScopedContextTools {
                 else -> error("unsupported_context_tool")
             }
             check(source.getString("sideEffect") == "none")
-            val definition = ToolDefinition(name, 1, source.getString("description") + hint,
+            val pagination = if (name == "context_usage") "" else
+                "；回执按字节分页，续读传 next_offset 到 offset；若有 next_fragment_offset，同时传入 fragment_offset。" +
+                    "message_fragment.text 是同一条消息的原始 JSON 片段，按 fragment_offset 依次拼接，不能当成独立消息。"
+            val definition = ToolDefinition(name, 1, source.getString("description") + hint + pagination,
                 "context.read.$name", ToolEffect.READ_ONLY,
                 schema(source.getJSONObject("parameters"), when (name) {
                     "context_usage" -> "branch_id"

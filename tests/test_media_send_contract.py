@@ -74,12 +74,16 @@ class MediaSendContract(unittest.TestCase):
             "if (messageMediaSnapshot?.conversation != key.conversation || "
             "messageMediaKey?.data != key.data)\n"
             "            messageMediaSnapshot = null", prepare)
-        admission = prepare.split("val preparedLoader =", 1)[1].split("messageMediaKey = key", 1)[0]
-        for guard in ("currentMessageMediaKey() != key", "messageMediaRequested != key",
-                      "imageHost.historyLoader !== loader", "snapshot != null && preparedLoader !== loader"):
+        admission = prepare.split("val snapshot = try", 1)[1].split("if (snapshot != null) messageMediaSnapshot = snapshot", 1)[0]
+        for guard in ("!activityUsable()", "currentMessageMediaKey() != key", "messageMediaRequested != key",
+                      "if (imageHost.historyLoader !== loader) return@launch"):
             self.assertIn(guard, admission)
         self.assertIn("return@launch", admission)
+        self.assertLess(admission.index("imageHost.historyLoader !== loader"), admission.index("messageMediaKey = key"))
+        self.assertIn("messageMediaPreparedLoader = loader", admission)
+        self.assertIn("messageMediaRequestedLoader === loader", prepare)
         self.assertIn("if (snapshot != null) messageMediaSnapshot = snapshot", prepare)
+        self.assertIn("It does not gate saved bubbles.", prepare)
 
     def test_cloud_checks_include_video_host_and_exact_media_device_scope(self):
         workflow = (ROOT / ".github/workflows/media-inline-checks.yml").read_text()

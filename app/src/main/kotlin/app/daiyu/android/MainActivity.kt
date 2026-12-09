@@ -8462,7 +8462,13 @@ class MainActivity : ComponentActivity() {
                 val tail = chatState.turns.lastOrNull() as? ChatTurnUi.Assistant
                 val oldTail = previousProjection.turns.lastOrNull() as? ChatTurnUi.Assistant
                 val sameConversation = previousProjection.conversationKey == chatState.conversationKey
-                if (!sameConversation || previousProjection.turns.size != chatState.turns.size ||
+                val oldWorkflow = oldTail?.workProcess
+                val workflow = tail?.workProcess
+                val oldWorkflowSteps = oldWorkflow?.segments?.sumOf { it.steps.size } ?: 0
+                val workflowSteps = workflow?.segments?.sumOf { it.steps.size } ?: 0
+                val workflowChanged = (oldWorkflow != null) != (workflow != null) ||
+                    oldWorkflowSteps != workflowSteps || oldWorkflow?.running != workflow?.running
+                if (!sameConversation || workflowChanged || previousProjection.turns.size != chatState.turns.size ||
                     previousProjection.historyReady != chatState.historyReady || oldTail?.listKey != tail?.listKey ||
                     oldTail?.status != tail?.status || oldTail?.isStreaming != tail?.isStreaming ||
                     oldTail?.content?.size != tail?.content?.size || previousProjection.submissionPreview != chatState.submissionPreview) {
@@ -8473,6 +8479,9 @@ class MainActivity : ComponentActivity() {
                         "turn_count" to chatState.turns.size, "old_tail_status" to oldTail?.status?.name,
                         "tail_status" to tail?.status?.name, "same_tail" to (oldTail?.listKey == tail?.listKey),
                         "old_tail_content_count" to oldTail?.content?.size, "tail_content_count" to tail?.content?.size,
+                        "old_tail_workflow" to (oldWorkflow != null), "tail_workflow" to (workflow != null),
+                        "old_tail_workflow_steps" to oldWorkflowSteps, "tail_workflow_steps" to workflowSteps,
+                        "old_tail_workflow_running" to oldWorkflow?.running, "tail_workflow_running" to workflow?.running,
                         "tail_streaming" to tail?.isStreaming, "preview" to (submissionPreview != null))
                 }
             }

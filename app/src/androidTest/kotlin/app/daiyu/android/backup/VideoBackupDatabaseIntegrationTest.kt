@@ -17,7 +17,8 @@ import app.daiyu.android.media.video.MessageVideoReference
 import app.daiyu.android.model.videos.MessageVideoInput
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.MessageImageReferenceCodec
-import app.daiyu.android.storage.SQLiteMessageVideoStore
+import app.daiyu.android.storage.inlineVideoInputs
+import app.daiyu.android.storage.withVideoInputs
 import app.daiyu.android.testContext
 import org.json.JSONObject
 import java.io.File
@@ -87,8 +88,7 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
     // snapshot and not a test implementation of physical-sidecar restore.
     private fun service(f: Fixture, assets: VideoAssets, images: BackupImageAssets? = null) =
         NeutralBackupService(f.context, f.db, images, BackupVideoIntegration(assets,
-            exportText = { sql, scope -> f.db.exportBackupForVideoAssets(sql, scope, assets) },
-            restoreSidecars = { sql, sidecars -> f.db.restoreVideoBackupSidecars(sql, sidecars) }))
+            exportText = { sql, scope -> f.db.exportBackupForVideoAssets(sql, scope, assets) }))
 
     private fun textTurn(f: Fixture, owner: ConversationId, id: String, block: MessageBlock = MessageBlock.Text("t", "question")) {
         val user = Message(MessageId(id), owner, RunId("run-$id"), Message.USER_ROLE, listOf(block), RunStatus.COMPLETED)
@@ -116,22 +116,15 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
                 MessageHistorySegment(answerId, Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("t", "first answer"))),
                 MessageHistorySegment(historyId, Message.USER_ROLE, listOf(MessageBlock.Text("t", "video supplement"))),
                 MessageHistorySegment(answerId, Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("t", "last answer")))))
-        f.db.send(user, physical.copy(status = RunStatus.RUNNING), videoInputs = inputs)
-        f.db.save(physical)
         val historyOwner = MessageVideoOwner(conversation.value, historyId.value)
         val historyInput = MessageVideoInput(historyOwner, listOf(reference(historyOwner)))
-        // As in ContextVideoBoundaryTest: a segment-only user's sidecar belongs to its physical
-        // assistant row. The production backup restore must resolve this row, not call send().
-        DatabaseTransactions { f.db.writableDatabase }.run { sql ->
-            // Build a pre-v13 segment-only fixture, then use the production metadata writer.
-            // Runtime code never discards or replaces an existing durable witness.
-            sql.execSQL("DELETE FROM message_video_witnesses WHERE message_id=?", arrayOf(physical.id.value))
-            SQLiteMessageVideoStore.insert(sql, physical, listOf(historyInput))
-        }
+        val inline = physical.withVideoInputs(listOf(historyInput))
+        f.db.send(user, inline.copy(status = RunStatus.RUNNING), videoInputs = inputs)
+        f.db.save(inline)
         (inputs + historyInput).forEach { input ->
             assets.restore(input.owner, input.references, input.references.map { original })
         }
-        return VideoTurn(conversation, user, physical, inputs, historyInput)
+        return VideoTurn(conversation, user.withVideoInputs(inputs), inline, inputs, historyInput)
     }
 
     private fun source(): Source {
@@ -153,10 +146,12 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
     }
     private fun payload(text: String) = JSONObject(JSONObject(text).getString("payload"))
     private fun textPayload(text: String) = payload(payload(text).getString("text_backup"))
-    private fun sidecars(f: Fixture): Map<String, String> = f.db.readableDatabase.rawQuery(
-        "SELECT message_id,payload FROM message_video_inputs ORDER BY message_id", null).use { c ->
-        buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) }
-    }
+    private fun videoBlocks(f: Fixture): Map<String, List<Any>> = f.db.conversations().flatMap { conversation ->
+        f.db.messages(conversation.id).map { it.second }
+    }.mapNotNull { message ->
+        val refs = message.inlineVideoInputs().flatMap { it.references }
+        if (refs.isEmpty()) null else message.id.value to refs
+    }.toMap()
     private fun count(f: Fixture, table: String) = f.db.readableDatabase.rawQuery("SELECT count(*) FROM $table", null).use {
         it.moveToFirst(); it.getInt(0)
     }
@@ -238,7 +233,7 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
         assertEquals(before, state(from))
         assertEquals(if (singleConversation) 1 else 3, textPayload(text).getJSONArray("conversations").length())
         assertEquals(if (singleConversation) 2 else 6, textPayload(text).getJSONArray("messages").length())
-        assertEquals(selected.size * 2, payload(text).getJSONObject("message_videos").getJSONArray("sidecars").length())
+        assertFalse(payload(text).has("message_videos"))
         assertEquals(selected.size * 3 + 1, exporter.preflight(text).attachments) // plus generic attachment
         assertEquals(2, payload(text).getJSONArray("blobs").length()) // deduplicated video + attachment
         assertEquals(singleConversation, payload(text).getJSONObject("config").length() == 0)
@@ -246,8 +241,8 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
         val assets = VideoAssets()
         var importer = service(to, assets)
         assertFalse(importer.importPackage(text).alreadyImported)
-        val expectedSidecars = sidecars(from).filterKeys { id -> selected.any { id == it.user.id.value || id == it.physical.id.value } }
-        assertEquals(expectedSidecars, sidecars(to))
+        val expectedVideoBlocks = videoBlocks(from).filterKeys { id -> selected.any { id == it.user.id.value || id == it.physical.id.value } }
+        assertEquals(expectedVideoBlocks, videoBlocks(to))
         selected.forEach { turn ->
             val rows = to.db.messages(turn.conversation).map { it.second }
             assertEquals(listOf(turn.user, turn.physical), rows)
@@ -255,9 +250,9 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
             assertTrue(MessageHistory.expand(rows).any { it.id.value == turn.historyInput.owner.messageId })
             // MessageVideoInput has identity equality: compare owners and ordered references.
             assertEquals(turn.inputs.map { it.owner to it.references },
-                SQLiteMessageVideoStore.read(to.db.readableDatabase, rows.first()).map { it.owner to it.references })
+                rows.first().inlineVideoInputs().map { it.owner to it.references })
             assertEquals(listOf(turn.historyInput.owner to turn.historyInput.references),
-                SQLiteMessageVideoStore.read(to.db.readableDatabase, rows.last()).map { it.owner to it.references })
+                rows.last().inlineVideoInputs().map { it.owner to it.references })
             (turn.inputs + turn.historyInput).flatMap { it.references }.forEach { ref ->
                 assertTrue(original.contentEquals(assets.read(ref.owner, ref)))
             }
@@ -280,7 +275,7 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
         assertEquals(text, if (singleConversation) importer.exportConversation(selected.single().conversation) else importer.exportPackage())
     }
 
-    fun testFullExportImportRoundTripUsesPhysicalHistorySidecars() = roundTrip(false)
+    fun testFullExportImportRoundTripUsesPhysicalVideoBlocks() = roundTrip(false)
     fun testSingleConversationExportImportRoundTripExcludesOtherConversations() = roundTrip(true)
 
     private fun rollbackAtOriginalPublication(lateMarkerFailure: Boolean) {
@@ -303,7 +298,7 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
             // Original publication precedes SQL: target tables/config/sidecars are still old.
             assertEquals(before, state(to))
             assertEquals(2, count(to, "messages"))
-            assertEquals(0, count(to, "message_video_inputs"))
+            assertTrue(videoBlocks(to).isEmpty())
             assertEquals(0, count(to, "neutral_assets"))
             assertFalse(importer.importedConfiguration().has("model"))
             assertEquals(0, count(to, "neutral_imports"))
@@ -330,7 +325,7 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
         assets.failRestore = false
         assets.beforeRestore = null
         assertFalse(service(to, assets).importPackage(text).alreadyImported)
-        assertEquals(sidecars(source.fixture), sidecars(to))
+        assertEquals(videoBlocks(source.fixture), videoBlocks(to))
         assertEquals(1, count(to, "neutral_imports"))
     }
 
@@ -406,7 +401,7 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
         }
     }
 
-    fun testDuplicateMarkerDoesNotHideMissingOrCorruptSidecarOrOriginal() {
+    fun testDuplicateMarkerDoesNotHideMissingOrCorruptVideoBlockOrOriginal() {
         val source = source()
         val text = service(source.fixture, source.assets).exportPackage()
         val to = fresh()
@@ -419,7 +414,7 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
         val expected = state(to)
         val calls = assets.restoreCalls
         val physicalId = source.turns.first().physical.id.value
-        val savedPayload = sidecars(to).getValue(physicalId)
+        val savedPayload = app.daiyu.android.storage.MessageHistoryCodec.encode(source.turns.first().physical.historySegments).toString()
         fun rejectedWithoutRepair() {
             val damaged = state(to)
             reject { importer.importPackage(text) }
@@ -427,14 +422,12 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
             assertEquals(1, count(to, "neutral_imports"))
             assertEquals(calls, assets.restoreCalls)
         }
-        assertEquals(1, to.db.writableDatabase.update("message_video_inputs", ContentValues().apply { put("payload", "{}") },
-            "message_id=?", arrayOf(physicalId)))
+        fun history(value: String) = to.db.writableDatabase.execSQL("UPDATE messages SET history_segments=? WHERE id=?", arrayOf(value, physicalId))
+        history("[{}]")
         rejectedWithoutRepair()
-        assertEquals(1, to.db.writableDatabase.delete("message_video_inputs", "message_id=?", arrayOf(physicalId)))
+        history("[]")
         rejectedWithoutRepair()
-        to.db.writableDatabase.insertOrThrow("message_video_inputs", null, ContentValues().apply {
-            put("message_id", physicalId); put("payload", savedPayload)
-        })
+        history(savedPayload)
         val ref = source.turns.first().historyInput.references.single()
         val key = ref.owner to ref.id
         val saved = assets.originals.remove(key)!!
@@ -512,7 +505,7 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
             assertEquals(before, state(to))
             to.db.writableDatabase.execSQL("DROP TRIGGER ignore_restore_insert")
             assertFalse(service(to, assets).importPackage(text).alreadyImported)
-            assertEquals(sidecars(source.fixture), sidecars(to))
+            assertEquals(videoBlocks(source.fixture), videoBlocks(to))
             assertEquals(1, count(to, "neutral_imports"))
         }
     }
@@ -526,21 +519,18 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
     fun testIgnoredBranchArchiveAndUsageRestoreInsertsRollBackAllSql() =
         ignoredRestoreInserts(listOf("context_branches", "context_archives", "context_usage"))
 
-    fun testIgnoredVideoSidecarRestoreInsertRollsBackAllSql() =
-        ignoredRestoreInserts(listOf("message_video_inputs"))
-
     fun testIgnoredFinalImportMarkerInsertRollsBackAfterOriginalPublication() =
         ignoredRestoreInserts(listOf("neutral_imports"))
 
-    fun testFinalMarkerTriggerCannotHideDeletedOrCorruptPhysicalHistorySidecar() {
+    fun testFinalMarkerTriggerCannotHideDeletedOrCorruptPhysicalHistoryVideoBlock() {
         val source = source()
         val text = service(source.fixture, source.assets).exportPackage()
         val physicalId = source.turns.first().physical.id.value
         // IDs are fixed local fixtures, not external strings. Mutate specifically the sidecar
         // bound to an assistant's physical row rather than the ordinary user sidecar.
         val edits = listOf(
-            "DELETE FROM message_video_inputs WHERE message_id='$physicalId'",
-            "UPDATE message_video_inputs SET payload='{}' WHERE message_id='$physicalId'",
+            "DELETE FROM messages WHERE id='$physicalId'",
+            "UPDATE messages SET history_segments='[{}]' WHERE id='$physicalId'",
             "UPDATE messages SET history_segments='[]' WHERE id='$physicalId'")
         edits.forEach { edit ->
             val to = fresh()
@@ -560,7 +550,7 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
             assertEquals(before, state(to))
             to.db.writableDatabase.execSQL("DROP TRIGGER alter_sidecar_after_marker")
             assertFalse(service(to, assets).importPackage(text).alreadyImported)
-            assertEquals(sidecars(source.fixture), sidecars(to))
+            assertEquals(videoBlocks(source.fixture), videoBlocks(to))
             assertEquals(1, count(to, "neutral_imports"))
         }
     }
@@ -606,7 +596,7 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
         assertFalse(importer.importPackage(legacy).alreadyImported)
         assertEquals(from.db.exportBackup(), to.db.exportBackup())
         assertEquals(legacy, importer.exportPackage())
-        assertEquals(0, count(to, "message_video_inputs"))
+        assertTrue(videoBlocks(to).isEmpty())
         assertEquals(0, videoAssets.restoreCalls)
         assertTrue(videoAssets.originals.isEmpty())
         if (withImage) assertTrue(bytes.contentEquals(restoredImages.read(ref.owner, ref)))

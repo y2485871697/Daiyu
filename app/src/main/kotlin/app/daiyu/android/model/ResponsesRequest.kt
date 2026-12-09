@@ -18,6 +18,7 @@ internal object ResponsesRequest {
                 message.blocks.forEachIndexed { blockIndex, block ->
                     when (block) {
                         is MessageBlock.Text -> content.put(JSONObject().put("type", "input_text").put("text", block.text))
+                        is MessageBlock.Video -> Unit // The native video plan emits provider parts.
                         is MessageBlock.Image -> {
                             require(message.protocolItems.isEmpty()) { "Images cannot also replay protocolItems" }
                             content.put(requireNotNull(images) { "Images require a frozen plan" }.block(messageIndex, blockIndex))
@@ -65,7 +66,7 @@ internal object ResponsesRequest {
                                 .put("name", block.invocation.name).put("arguments", block.invocation.arguments))
                             input.put(JSONObject().put("type", "function_call_output").put("call_id", block.invocation.id.value).put("output", block.result))
                         }
-                        is MessageBlock.Image -> error("Images require user history")
+                        is MessageBlock.Video, is MessageBlock.Image -> error("Images require user history")
                     }
                 }
                 if (interrupted) {

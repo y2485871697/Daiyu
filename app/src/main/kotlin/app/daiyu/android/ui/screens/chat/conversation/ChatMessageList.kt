@@ -2054,7 +2054,8 @@ internal fun AssistantTurn(
             .forEach(handoff::complete)
     }
     val reasoningReady = turn.reasoningStopped || handoff.ready(reportedReasoning)
-    val projection = rememberMarkdownProjection(sources, streaming = turn.status == RunStatus.RUNNING && !requestComplete, windows = bodySources.map { it.window })
+    val streamingPart = streamingBodyPart(turn, ordered, requestComplete)
+    val projection = rememberReplyBodyProjection(bodySources, streamingPart != null)
     // A workflow-only row has no Markdown body to parse or paint before admission.
     val hasNoBodyText = bodySources.isEmpty()
     val contentReady = hasNoBodyText || (projection?.sources == sources &&
@@ -2183,7 +2184,7 @@ internal fun AssistantTurn(
             revealResetEpoch, onVisibleAdvance, handoff, imageLoader, dedicatedTool, toolContent,
             firstReplyPart = showIdentity, replyEntranceActive = replyEntranceActive,
             requestComplete = requestComplete, requireWorkflowClose = requireWorkflowClose,
-            onWorkflowSettled = { workflowSettled.value = it })
+            onWorkflowSettled = { workflowSettled.value = it }, streamingPart = streamingPart)
         if (!turn.error.isNullOrBlank()) {
             ChatFailureDivider(turn.listKey, turn.error)
         }
@@ -2202,7 +2203,7 @@ internal fun AssistantTurn(
 @Composable
 private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantWorkflowContent, bodyVisible: Boolean, onAnswerReleased: () -> Unit, actions: ChatScreenActions, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownReveal, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, imageLoader: MessageImageLoader?, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
     toolContent: @Composable (WorkStepUi) -> Unit, firstReplyPart: Boolean, replyEntranceActive: Boolean,
-    requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit) {
+    requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit, streamingPart: String?) {
     val work = ordered.work
     val workReasoning = remember(ordered.steps) { ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported } }
     val reasoningReady = turn.reasoningStopped || handoff.ready(workReasoning)
@@ -2213,7 +2214,7 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
     val observedLive = remember(turn.listKey) { turn.status == RunStatus.RUNNING }
     val leadingText = remember(ordered.leading) { ordered.leading.filterIsInstance<MessageContentUi.Text>() }
     val textBody = rememberAssistantTextBody(emptySet(), bodySources, projection, reveal, generationComplete,
-        streamAnswer = true, reportNarrationDraw = leadingText.isNotEmpty())
+        streamAnswer = true, reportNarrationDraw = leadingText.isNotEmpty(), streamingPart = streamingPart)
     val scope = LocalWorkflowVisualScope.current
     val workflowVisible = scope == null || scope.leadingAlreadyReleased(turn.listKey) || turn.reasoningStopped ||
         LocalReplyPlayback.current?.control?.finished == true ||
@@ -2291,11 +2292,12 @@ private fun UserMessageBody(text: String, modifier: Modifier = Modifier) {
 @Composable
 internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: List<MarkdownTypingSource>, projection: MarkdownProjection?,
     reveal: MarkdownReveal, generationComplete: Boolean, streamAnswer: Boolean = false,
-    reportNarrationDraw: Boolean = false): @Composable (MessageContentUi.Text, Modifier) -> Unit {
+    reportNarrationDraw: Boolean = false, streamingPart: String? = null): @Composable (MessageContentUi.Text, Modifier) -> Unit {
     val currentSources = rememberUpdatedState(sources)
     val currentProjection = rememberUpdatedState(projection)
     val currentReveal = rememberUpdatedState(reveal)
     val currentComplete = rememberUpdatedState(generationComplete)
+    val currentStreamingPart = rememberUpdatedState(streamingPart)
     return remember(plainNarration, streamAnswer, reportNarrationDraw) { { text, modifier ->
         val index = currentSources.value.indexOfFirst { it.id == text.itemId }
         val accepted = currentProjection.value
@@ -2331,7 +2333,8 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
         } else {
             val body: @Composable () -> Unit = {
                 RevealedMessageMarkdown(displayed, accepted?.blocksAt(index), currentReveal.value, text.itemId, drawReceipt,
-                    generationComplete = currentComplete.value && displayed == text.text, deferBlockReveal = true,
+                    generationComplete = (if (streamAnswer) text.itemId != currentStreamingPart.value else currentComplete.value) &&
+                        displayed == text.text, deferBlockReveal = true,
                     sourceWindow = accepted?.windows?.getOrNull(index) ?: text.markdownWindow, bodyPaintFeedback = streamAnswer)
             }
             // Put the inset outside the selectable text node so its layout origin is the ink origin.

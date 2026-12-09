@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import app.daiyu.android.storage.inlineVideoInputs
 import android.content.SharedPreferences
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.context.DatabaseTransactions
@@ -9,15 +10,14 @@ import app.daiyu.android.model.ProviderSnapshot
 import app.daiyu.android.model.videos.MessageVideoInput
 import app.daiyu.android.model.videos.OpenRouterVideoCapability
 import app.daiyu.android.storage.ConversationDatabase
-import app.daiyu.android.storage.MessageVideoInputCodec
-import app.daiyu.android.storage.SQLiteMessageVideoStore
+import app.daiyu.android.storage.withVideoInputs
 import app.daiyu.android.storage.SQLiteText
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
 
-/** Prepared files + pending sidecar, NOT acceptance. Originals are never removed by this helper. */
+/** Prepared files and message blocks, NOT acceptance. Originals are never removed by this helper. */
 internal class PreparedControllerVideoSend internal constructor(
     val user: Message,
     val assistant: Message,
@@ -104,11 +104,11 @@ internal class ControllerVideoJournal(private val preferences: SharedPreferences
             val conversation = DatabaseTransactions { database.readableDatabase }.run { db ->
                 val user = database.storedMessage(db, conversationId, userId.value)
                 val assistant = database.storedMessage(db, conversationId, assistantId.value)
-                val body = (user.blocks.singleOrNull() as? MessageBlock.Text)?.text
+                val body = user.blocks.filterIsInstance<MessageBlock.Text>().singleOrNull()?.text
                     ?: error("video_original_body_missing")
                 check(expectedText == null || expectedText == body)
                 check(user == Message(userId, conversationId, runId, Message.USER_ROLE,
-                    listOf(MessageBlock.Text("user", body)), RunStatus.COMPLETED, createdAt = user.createdAt))
+                    listOf(MessageBlock.Text("user", body)), RunStatus.COMPLETED, createdAt = user.createdAt).withVideoInputs(user.inlineVideoInputs()))
                 check(saved.getString("fingerprint") == videoFingerprint(body, draft.videos))
                 check(assistant.id == assistantId && assistant.conversationId == conversationId &&
                     assistant.role == Message.ASSISTANT_ROLE && assistant.runId == runId)
@@ -116,10 +116,7 @@ internal class ControllerVideoJournal(private val preferences: SharedPreferences
                 val expected = listOf(MessageVideoInput(owner, draft.videos.map {
                     MessageVideoReference(owner, it.id, it.mime, it.bytes, it.sha256, it.durationMs, it.width, it.height)
                 }))
-                val actual = SQLiteMessageVideoStore.read(db, user)
-                ControllerVideoManifestWitness.verify(db, user, actual)
-                ControllerVideoManifestWitness.verify(db, assistant, SQLiteMessageVideoStore.read(db, assistant))
-                check(MessageVideoInputCodec.encode(user, actual) == MessageVideoInputCodec.encode(user, expected))
+                check(user.inlineVideoInputs().map { it.owner to it.references } == expected.map { it.owner to it.references })
                 db.rawQuery("SELECT title,draft,updated,folder,pinned,assistant_id,workspace_binding FROM conversations WHERE id=?",
                     arrayOf(conversationId.value)).use { c ->
                     check(c.moveToFirst())
@@ -139,7 +136,7 @@ internal class ControllerVideoJournal(private val preferences: SharedPreferences
  *  2. Capture ControllerVideoHistory, prepare originals, preflight retained model rows + pending.
  *  3. Build the existing Runner/tools with ControllerMessageVideos.wrap; give it a run-lifetime
  *     cancellation predicate, never preparationCancelled(token) after finishPreparation.
- *  4. commit() performs final physical+sidecar CAS and exact draft CAS in the SAME transaction as
+ *  4. commit() performs final message-history CAS and exact draft CAS in the SAME transaction as
  *     database.send(..., videoInputs = prepared.inputs). beforeSend is for parent binding/policy
  *     gates only, not I/O/dispatch/model calls. Install the existing Runner only after ACCEPTED.
  *  5. Pass this receipt to VideoChatHost; only its owner/revision reconciliation deletes drafts.
@@ -220,12 +217,12 @@ internal class ControllerVideoAttempt(
         val refs = request.videos.map { assets.prepare(owner, it, cancelled) }
         val inputs = listOf(MessageVideoInput(owner, refs))
         val user = expectedUser()
-        check(MessageVideoInputCodec.encode(user, inputs) == MessageVideoInputCodec.encode(user, expectedInputs()))
+        check(inputs.single().references == expectedInputs().single().references)
         return PreparedControllerVideoSend(user, expectedAssistant(), inputs)
     }
 
     private fun expectedUser() = Message(userId, conversationId, runId, Message.USER_ROLE,
-        listOf(MessageBlock.Text("user", request.text)), RunStatus.COMPLETED, createdAt = createdAt)
+        listOf(MessageBlock.Text("user", request.text)), RunStatus.COMPLETED, createdAt = createdAt).withVideoInputs(expectedInputs())
     private fun expectedAssistant() = Message(assistantId, conversationId, runId, Message.ASSISTANT_ROLE,
         emptyList(), RunStatus.RUNNING, createdAt = createdAt)
     private fun expectedInputs(): List<MessageVideoInput> {
@@ -249,13 +246,12 @@ internal class ControllerVideoAttempt(
         check(!database.writableDatabase.inTransaction()) { "video_outer_transaction_forbidden" }
         return try {
             check(prepared.user == expectedUser() && prepared.assistant == expectedAssistant())
-            check(modelSnapshot === snapshot || modelSnapshot.same(snapshot.retaining(modelSnapshot.rows))) { "video_model_sidecar_changed" }
+            check(modelSnapshot === snapshot || modelSnapshot.same(snapshot.retaining(modelSnapshot.rows))) { "video_model_history_changed" }
             check(plan.history == modelSnapshot.rows + prepared.user && (plan.videos != null || plan.files.isNotEmpty()) &&
                 plan.inputs.map { it.owner to it.references } == (modelSnapshot.inputs + prepared.inputs).map { it.owner to it.references }) {
                 "video_preflight_required"
             }
-            check(MessageVideoInputCodec.encode(prepared.user, prepared.inputs) ==
-                MessageVideoInputCodec.encode(expectedUser(), expectedInputs()))
+            check(prepared.inputs.single().references == expectedInputs().single().references)
             check(snapshot.conversation == conversationId && snapshot.exists == (request.conversation != null))
             val saved = DatabaseTransactions { database.writableDatabase }.run { db ->
                 if (cancelled()) throw InterruptedException("video_send_cancelled")
@@ -271,10 +267,6 @@ internal class ControllerVideoAttempt(
                 val conversation = database.send(prepared.user, prepared.assistant, request.conversation == null,
                     expectedAssistantId, videoInputs = prepared.inputs, replyIdentity = replyIdentity,
                     expectedWorkspaceBinding = expectedWorkspaceBinding)
-                // Same OUTERMOST transaction. Parent must also wire all ordinary sends/imports;
-                // insert-or-verify permits parent DB wiring without replacing existing evidence.
-                ControllerVideoManifestWitness.insert(db, prepared.user, prepared.inputs)
-                ControllerVideoManifestWitness.insert(db, prepared.assistant, emptyList())
                 conversation
             }
             acceptedConversation = saved

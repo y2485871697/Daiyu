@@ -38,7 +38,6 @@ class ControllerVideoFilesTest {
         val context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("conversations.db")
         database = ConversationDatabase(context)
-        ControllerVideoManifestWitness.installSchema(database.writableDatabase)
         journal = ControllerVideoJournal(context.getSharedPreferences("video-files-${UUID.randomUUID()}", 0))
         root = Files.createTempDirectory("video-tool-files").toFile().canonicalFile
         assets = VideoAssetStore(File(root, "originals"), VideoAttachmentLimits(),
@@ -220,7 +219,7 @@ class ControllerVideoFilesTest {
         assertEquals(physical, nativeTextView.modelHistory())
     }
 
-    @Test fun queuedVideoIsProjectedOnlyAfterItsExactMessageAndSidecarAreCommitted() {
+    @Test fun queuedVideoIsProjectedOnlyAfterItsExactMessageAreCommitted() {
         val draft = request()
         val (attempt, original) = prepared(draft)
         val marker = MessageBlock.Text("queued-video-attachments", "queued original")
@@ -252,17 +251,16 @@ class ControllerVideoFilesTest {
         database.send(value.user, value.assistant, newConversation = true)
         assertNotNull(runCatching { port.open(source) }.exceptionOrNull())
         assertEquals(0, opened)
-        app.daiyu.android.context.DatabaseTransactions { database.writableDatabase }.run { db ->
-            app.daiyu.android.storage.SQLiteMessageVideoStore.reviseKnown(db, value.user, value.user,
-                emptyList(), value.inputs)
-        }
+        val savedUser = value.user.withVideoInputs(value.inputs)
+        database.writableDatabase.execSQL("UPDATE messages SET blocks=? WHERE id=?",
+            arrayOf(app.daiyu.android.context.ArchiveCodec.blocks(savedUser.blocks).toString(), savedUser.id.value))
         port.open(source).cancel()
         assertEquals(1, opened)
         assertNotNull(runCatching { port.open(listOf(value.user.copy(createdAt = checkNotNull(value.user.createdAt) + 1))) }.exceptionOrNull())
         assertEquals(1, opened)
-        assertEquals(value.user, database.messages(attempt.conversationId).first().second)
+        assertEquals(savedUser, database.messages(attempt.conversationId).first().second)
         assertEquals(value.inputs.map { it.owner to it.references },
-            database.videoInputs(listOf(value.user)).map { it.owner to it.references })
+            database.videoInputs(listOf(savedUser)).map { it.owner to it.references })
     }
 
     @Test fun queuedSegmentsFreezeTheirPhysicalOwnerAndKeepExactExpandedOrder() {

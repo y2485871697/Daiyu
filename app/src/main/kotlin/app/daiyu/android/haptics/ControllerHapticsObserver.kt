@@ -66,6 +66,7 @@ class ControllerHapticsObserver(
         val blocks = message.blocks.associateBy { block -> when (block) {
                 is MessageBlock.Text -> "text:${block.itemId}"
                 is MessageBlock.Tool -> "tool:${block.invocation.id.value}"
+                is MessageBlock.Video -> "video:${block.hashCode()}"
                 is MessageBlock.Image -> "image:${block.hashCode()}"
             } }
         blocks.values.forEach { block -> when (block) {
@@ -81,7 +82,7 @@ class ControllerHapticsObserver(
             is MessageBlock.Tool -> if (tools.add(block.invocation.id.value) && !seed) {
                 activeRun.toolAppeared(block.invocation.id.value)
             }
-            is MessageBlock.Image -> Unit
+            is MessageBlock.Video, is MessageBlock.Image -> Unit
         } }
     }
 

@@ -8,6 +8,8 @@ sealed interface MessageBlock {
     data class Tool(val invocation: ToolInvocation, val result: String? = null) : MessageBlock
     /** Stable asset reference only; original bytes remain in the message asset store. */
     data class Image(val reference: MessageImageReference) : MessageBlock
+    data class Video(val url: String, val mime: String, val bytes: Long, val sha256: String,
+        val durationMs: Long, val width: Int, val height: Int) : MessageBlock
 }
 
 /** Public text actually reported by a provider (summary or native thinking), not hidden reasoning.
@@ -168,6 +170,7 @@ object MessageHistory {
         val calls = mutableSetOf<ToolCallId>()
         segment.blocks.forEach { block -> when (block) {
             is MessageBlock.Text -> identity(block.itemId)
+            is MessageBlock.Video -> require(segment.role == Message.USER_ROLE)
             is MessageBlock.Image -> Unit // Metadata and owner checked above.
             is MessageBlock.Tool -> {
                 require(segment.role == Message.ASSISTANT_ROLE)

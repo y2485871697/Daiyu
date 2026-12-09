@@ -168,7 +168,7 @@ object ChatTurnMapper {
             nextOffset[owner] = start + original.coordinateBlocks.sumOf { block -> when (block) {
                 is MessageBlock.Text -> block.text.length.toLong()
                 is MessageBlock.Tool -> 1L
-                is MessageBlock.Image -> 1L
+                is MessageBlock.Video, is MessageBlock.Image -> 1L
             } } + original.reportedReasoning.sumOf { it.text.length.toLong() }
             val previous = display.lastOrNull()
             // Protocol snapshots and their raw-free live tail are one visual workflow, not
@@ -328,7 +328,7 @@ object ChatTurnMapper {
         videos: List<MessageVideoUi> = emptyList(),
         forceOrdered: Boolean = false,
         childTaskNames: Map<ChildRunOwner, String> = emptyMap()): List<MessageContentUi> {
-        if (!forceOrdered && videos.isEmpty() && message.blocks.none { it is MessageBlock.Image ||
+        if (!forceOrdered && videos.isEmpty() && message.blocks.none { it is MessageBlock.Image || it is MessageBlock.Video ||
                 it is MessageBlock.Tool && dedicatedTool(message, it) != null }) return emptyList()
         val owner = MessageImageOwner(message.conversationId.value, message.id.value)
         val reasoning = if (forceOrdered) message.reportedReasoning.groupBy { it.blockOffset ?: 0 }
@@ -339,6 +339,9 @@ object ChatTurnMapper {
                 val block = message.blocks.getOrNull(index) ?: continue
                 add(when (block) {
                     is MessageBlock.Text -> MessageContentUi.Text(block.itemId, block.text, app.daiyu.android.model.LegacySearchDisplay.window(block))
+                    is MessageBlock.Video -> app.daiyu.android.storage.MessageVideoBlockCodec.toAsset(block).let {
+                        MessageContentUi.Video(MessageVideoUi(it.owner, it))
+                    }
                     is MessageBlock.Image -> MessageContentUi.Image(MessageImageUi(owner, block.reference))
                     is MessageBlock.Tool -> MessageContentUi.Tool(
                         workStep(message, block, confirmedToolError(message, block), toolState(message, block), dedicatedTool(message, block), activity(message, block), presentations,
@@ -347,7 +350,7 @@ object ChatTurnMapper {
                 })
             }
             // Sidecar order is defined after the source row's text/image blocks.
-            videos.forEach { add(MessageContentUi.Video(it)) }
+            if (message.blocks.none { it is MessageBlock.Video }) videos.forEach { add(MessageContentUi.Video(it)) }
         }
     }
 
@@ -433,7 +436,7 @@ object ChatTurnMapper {
                 reasoning[index].orEmpty().forEach { segments += WorkSegmentUi(reasoning = it) }
                 val block = message.blocks.getOrNull(index) ?: continue
                 when (block) {
-                    is MessageBlock.Image -> Unit // Kept, in order, by mixedContent; never converted to narration.
+                    is MessageBlock.Video, is MessageBlock.Image -> Unit // Kept, in order, by mixedContent; never converted to narration.
                     is MessageBlock.Text -> if (index >= firstStep && (lastText < 0 || index < lastText)) {
                         segments += WorkSegmentUi(narration = block.text, narrationId = block.itemId)
                     }

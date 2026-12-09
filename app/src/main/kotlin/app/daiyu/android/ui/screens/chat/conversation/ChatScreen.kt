@@ -286,7 +286,12 @@ internal fun DaiyuChatScreen(
     val revisionExit = revision?.takeUnless { it.finished }
     val projectedTurns = remember(state.turns, state.submissionPreview) { submissionTurns(state.turns, state.submissionPreview) }
     val displayedTurns = revisionExit?.original ?: projectedTurns
-    val presentationTurns = if (revision?.regeneration == true) projectedTurns else displayedTurns
+    val presentationTurns = when {
+        revision?.regeneration == true -> projectedTurns
+        // A preview can hide the previous reply, but only the committed replacement retires it.
+        state.submissionPreview?.isEdit == true -> state.turns
+        else -> displayedTurns
+    }
     val reply = presentationReply(presentationTurns)
     val runtimePhase = state.composer.phase
     val presentation = remember(state.conversationKey, reply?.listKey, presentationRetention) {

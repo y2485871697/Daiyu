@@ -58,7 +58,7 @@ class ConversationBatchDeleteContractTest(unittest.TestCase):
         self.assertIn('check(!it.moveToFirst()) { "消息删除未确认" }', batch)
         self.assertLess(batch.index("deleteConversation(db, id)"), batch.index("SELECT 1 FROM messages"))
         helper = database.split("private fun deleteConversation(", 1)[1].split("internal fun storedMessage(", 1)[0]
-        for retained in ("UsageStatisticsStore.retire", "SQLiteMessageVideoStore.deleteConversation",
+        for retained in ("UsageStatisticsStore.retire",
                          "SQLiteGenerationOutputStore.TABLE", "neutral_assets", "context_archives",
                          'db.delete("messages"', "ConversationModelSelections.delete"):
             self.assertIn(retained, helper)

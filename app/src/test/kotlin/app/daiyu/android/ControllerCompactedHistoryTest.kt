@@ -1,5 +1,7 @@
 package app.daiyu.android
 
+import app.daiyu.android.storage.withVideoInputs
+import app.daiyu.android.storage.inlineVideoInputs
 import app.daiyu.android.domain.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -20,7 +22,8 @@ class ControllerCompactedHistoryTest {
         val input = app.daiyu.android.model.videos.MessageVideoInput(inputOwner, listOf(
             app.daiyu.android.media.video.MessageVideoReference(inputOwner, "12345678-1234-1234-1234-123456789abc",
                 "video/mp4", 42, "ab".repeat(32), 1000, 32, 24)))
-        validateVideoHistory(packed, listOf(input))
-        assertEquals(logical, MessageHistory.expand(retainedVideoModelRows(packed)))
+        val expanded = MessageHistory.expand(retainedVideoModelRows(packed.map { it.withVideoInputs(listOf(input)) }))
+        assertEquals(logical.map { it.withVideoInputs(listOf(input)) }, expanded)
+        assertEquals(input.references, expanded.flatMap { it.inlineVideoInputs() }.flatMap { it.references })
     }
 }

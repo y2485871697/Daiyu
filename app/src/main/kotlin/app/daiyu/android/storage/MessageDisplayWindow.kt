@@ -52,7 +52,7 @@ internal data class MessageDisplayRow(
             is MessageBlock.Text -> require(block.itemId.isNotBlank() && block.itemId.length <= 200)
             is MessageBlock.Tool -> require(role == Message.ASSISTANT_ROLE && block.invocation.id.value.isNotBlank() &&
                 block.invocation.id.value.length <= 200 && block.invocation.name.isNotBlank() && block.invocation.name.length <= 200)
-            is MessageBlock.Image -> Unit
+            is MessageBlock.Video, is MessageBlock.Image -> Unit
         } }
         MessageImages.validateBlocks(blocks, MessageImageOwner(conversationId.value, id.value))
         if (segments.isNotEmpty()) {

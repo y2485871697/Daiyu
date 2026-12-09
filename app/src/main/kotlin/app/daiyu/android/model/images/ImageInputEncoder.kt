@@ -109,13 +109,9 @@ class ImageInputEncoder(
 
     /** Shared by history preflight and post-read encoding; uses this encoder's exact limits. */
     internal fun checkMetadataLimits(imageBytes: List<Int>) {
-        if (imageBytes.size > limits.maxImages) fail(ImageAttachmentFailure.TOO_MANY)
-        var totalBytes = 0L
         imageBytes.forEach { bytes ->
             if (bytes <= 0) fail(ImageAttachmentFailure.CORRUPT)
             if (bytes > limits.maxImageBytes) fail(ImageAttachmentFailure.TOO_LARGE)
-            totalBytes += bytes.toLong()
-            if (totalBytes > limits.maxDraftBytes) fail(ImageAttachmentFailure.TOO_LARGE)
         }
     }
 

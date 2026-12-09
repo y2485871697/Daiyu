@@ -27,12 +27,25 @@ internal class MarkdownProjection(
     val windowBlocks: Map<MarkdownSourceWindow, List<MarkdownBlock>> = emptyMap(),
     val windowDisplayText: Map<MarkdownSourceWindow, String> = windowBlocks.mapValues { markdownBlocksDisplayText(it.value) },
 ) {
+    private var streamingTail: MarkdownProjection? = null
+
+    fun followedBy(tail: MarkdownProjection): MarkdownProjection {
+        require(tail.sources.size == 1)
+        val combinedWindows = sources.indices.map { windows.getOrNull(it) } + listOf(tail.windows.singleOrNull())
+        return MarkdownProjection(sources + tail.sources, blocks, parser, displayText,
+            combinedWindows.takeIf { it.any { window -> window != null } }.orEmpty(),
+            windowBlocks, windowDisplayText).also { it.streamingTail = tail }
+    }
+
     fun blocksAt(index: Int): List<MarkdownBlock>? {
+        if (index == sources.lastIndex) streamingTail?.let { return it.blocksAt(0) }
         val window = windows.getOrNull(index)
         return if (window == null) sources.getOrNull(index)?.let(blocks::get) else windowBlocks[window]
     }
-    fun displayTextAt(index: Int): String = windows.getOrNull(index)?.let(windowDisplayText::get)
-        ?: displayText.getValue(sources[index])
+    fun displayTextAt(index: Int): String {
+        if (index == sources.lastIndex) streamingTail?.let { return it.displayTextAt(0) }
+        return windows.getOrNull(index)?.let(windowDisplayText::get) ?: displayText.getValue(sources[index])
+    }
 }
 
 internal data class MarkdownBodySnapshot(val text: String, val blocks: List<MarkdownBlock>,

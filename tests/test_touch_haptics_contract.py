@@ -95,10 +95,12 @@ class TouchHapticsContractTest(unittest.TestCase):
         cases = {
             "ui/components/DaiyuDialogs.kt": "clickFeedback = false,\n                        onClick = {}",
             "browser/ported/ui/browser/BrowserSheet.kt": "clickFeedback = false, onClick = {}",
-            "ui/screens/chat/conversation/ChatMessageList.kt": "clickFeedback = false, onClick = {}, onLongClick",
         }
         for file, fragment in cases.items():
             self.assertIn(fragment, (SRC / file).read_text())
+        user = (SRC / "ui/screens/chat/conversation/ChatMessageList.kt").read_text().split('testTag("message-user-bubble:', 1)[1].split("if (entering?.request?.mediaUnavailable", 1)[0]
+        self.assertNotIn("onLongClick", user)
+        self.assertNotIn("clickable", user)
         for file in (SRC / "ui/screens/chat/conversation").glob("Tool*Dialog.kt"):
             self.assertNotIn(".conversationClickable {}", file.read_text())
 

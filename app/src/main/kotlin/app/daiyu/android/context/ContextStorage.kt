@@ -1,5 +1,7 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.storage.withVideoInputs
+import app.daiyu.android.storage.MessageVideoBlockCodec
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.util.JsonReader
@@ -196,6 +198,7 @@ object ArchiveCodec {
         require(values.size <= MAX_BLOCKS) { "消息块数量超限" }
         return JSONArray().apply { values.forEach { b -> put(when (b) {
             is MessageBlock.Text -> JSONObject().put("type", "text").put("item", b.itemId).put("text", b.text)
+            is MessageBlock.Video -> MessageVideoBlockCodec.encodeBlock(b)
             is MessageBlock.Image -> MessageImageReferenceCodec.encodeBlock(b)
             is MessageBlock.Tool -> JSONObject().put("type", "tool").put("id", b.invocation.id.value)
                 .put("name", b.invocation.name).put("arguments", b.invocation.arguments).put("result", b.result ?: JSONObject.NULL)
@@ -203,7 +206,16 @@ object ArchiveCodec {
     }
 
     data class Document(val messages: List<Message>, val logicalPrefixCount: Int? = null,
-        val videoSidecars: Map<String, String> = emptyMap())
+        val videoSidecars: Map<String, String> = emptyMap()) {
+        fun inlineMessages(): List<Message> {
+            if (videoSidecars.isEmpty()) return messages
+            val byId = messages.associateBy { it.id.value }
+            val inputs = videoSidecars.flatMap { (id, data) ->
+                app.daiyu.android.storage.MessageVideoInputCodec.decode(byId.getValue(id), data)
+            }.distinctBy { it.owner }
+            return messages.map { it.withVideoInputs(inputs) }
+        }
+    }
 
     /** Physical evidence stays intact; only the envelope records an intra-owner logical cut. */
     fun encodeDocument(messages: List<Message>, logicalPrefixCount: Int,
@@ -387,6 +399,7 @@ object ArchiveCodec {
             val b = blocks.getJSONObject(j)
             val type = stringField(b, "type")
             when (type) {
+                "video" -> MessageVideoBlockCodec.decodeBlock(b)
                 "image" -> MessageImageReferenceCodec.decodeBlock(b)
                 "text" -> {
                     require(b.keys().asSequence().toSet() == setOf("type", "item", "text")) { "文本块字段非法" }
@@ -421,7 +434,7 @@ object ArchiveCodec {
         message.blocks.forEach { block ->
             when (block) {
                 is MessageBlock.Text -> { checkIdentity(block.itemId, "item"); checkSize(block.text, "text") }
-                is MessageBlock.Image -> Unit // Strict reference metadata is validated by core-domain.
+                is MessageBlock.Video, is MessageBlock.Image -> Unit // Strict reference metadata is validated by core-domain.
                 is MessageBlock.Tool -> {
                     require(message.role == "assistant") { "用户消息不能包含工具调用" }
                     checkIdentity(block.invocation.id.value, "tool id"); checkIdentity(block.invocation.name, "tool name")

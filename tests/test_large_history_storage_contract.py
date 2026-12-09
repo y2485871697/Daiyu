@@ -57,11 +57,11 @@ class LargeHistoryStorageContractTest(unittest.TestCase):
         self.assertIn('val draft=if(conversationId==null) composerDraft(db) else ""', export)
         for guard in ("conversationCount<=1000 && messageCount<=50000", "rawBytes<=16*1024*1024",
                       "encodedBytes<=16*1024*1024", "parseBackup(result)", "MessageHistoryCodec.validate(projection)",
-                      "SQLiteMessageVideoStore.readVerified(db, projection)", "JSONArray(rawSegments)"):
+                      "MessageImages.validate(projection)", "JSONArray(rawSegments)"):
             self.assertIn(guard, export)
 
     def test_import_large_existing_composer_keeps_original_conflict_gate(self):
-        source = DATABASE.read_text().split("private fun importBackup(text: String, deferVideoWitness:", 1)[1]
+        source = DATABASE.read_text().split("private fun importBackup(text: String, restoreUsageRetirements:", 1)[1]
         self.assertIn("val existing=composerDraft(db)", source)
         self.assertIn("draft.isEmpty() || existing.isEmpty() || draft==existing", source)
         self.assertIn("verifyBackupRows(db, imported, restored", source)

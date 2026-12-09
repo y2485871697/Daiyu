@@ -43,6 +43,7 @@ internal object TokenTailCompression {
             val payload = message.blocks.sumOf { block -> when (block) {
                 is MessageBlock.Text -> if (codex) { messageBytes += CodexTokenEstimate.bytes(block.text); 0L }
                     else 4L + textTokens(block.text)
+                is MessageBlock.Video -> 0L // Counted in videoTokens.
                 is MessageBlock.Image -> if (codex) { messageBytes += CodexTokenEstimate.RESIZED_IMAGE_BYTES; 0L } else imageReferenceTokens(block.reference)
                 is MessageBlock.Tool -> {
                     val call = if (codex) CodexTokenEstimate.tokens(CodexTokenEstimate.bytes(block.invocation.name) +

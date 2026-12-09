@@ -132,8 +132,7 @@ class MediaSendContract(unittest.TestCase):
             self.assertLess(source.index('matchesCompactedRunHistory(db, parent, source)'), source.index('check(authorized)'))
             self.assertLess(source.index('check(authorized)'), source.index('else retainedVideoModelRows(source)'))
             self.assertIn('if (full) physicalVideoHistoryCopy(ModelHistory.project(expected)', source)
-            self.assertIn('snapshot.inputs.filter { it.owner in retainedUsers }', source)
-            self.assertIn("video_baseline_sidecar_changed", source)
+            self.assertIn('MessageHistory.expand(rows).flatMap { it.inlineVideoInputs() }', source)
             self.assertIn("supplied.validate(provider.asModelSettings(), provider.protocol, provider.imageInputSupported, source)", source)
         authorization = (SRC / "ControllerCompactedHistory.kt").read_text()
         for required in ('SQLiteRuntimeStore.readCheckpointSnapshot(db, parent.id.value)',
@@ -144,10 +143,10 @@ class MediaSendContract(unittest.TestCase):
                          'hasTrustedSummary && normalized(raw) == normalized(checkpoint.history)',
                          'check(MessageHistory.expand(result) == logical)'):
             self.assertIn(required, authorization)
-        regression = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ControllerVideoWitnessDatabaseTest.kt').read_text()
+        regression = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/storage/MessageVideoDatabaseTest.kt').read_text()
         for required in ('testCompactedHistoryRequiresExactLiveCheckpointAndTrustedSummaryWithoutWriting',
                          'history.reversed()', 'history.dropLast(1)', 'forged evidence',
-                         'different-run', 'assertEquals(before, snapshot(sql))', 'invalidSummaries.forEach'):
+                         'different-run', 'assertEquals(before, snapshot())', 'invalidSummaries.forEach'):
             self.assertIn(required, regression)
         files = (ROOT / "app/src/test/kotlin/app/daiyu/android/ControllerVideoFilesTest.kt").read_text()
         self.assertIn("queuedSegmentsFreezeTheirPhysicalOwnerAndKeepExactExpandedOrder", files)

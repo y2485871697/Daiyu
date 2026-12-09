@@ -107,10 +107,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         val history = authorize(db, target)
         val selected = displayed(history, target)
         require(selected.role == Message.USER_ROLE) { "只能回填原用户文本" }
-        val owner = history.single { it.id == target.ownerId && it.runId == target.runId }
-        val videos = SQLiteMessageVideoStore.readVerified(db, owner).filter {
-            it.owner.conversationId == target.conversationId.value && it.owner.messageId == target.messageId.value
-        }.flatMap { it.references }
+        val videos = selected.blocks.videoAssets()
         UserEdit(selected.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }, videos)
     }
 
@@ -142,8 +139,9 @@ internal class MessageActionStore(private val database: ConversationDatabase,
 
     fun prepareRegeneration(target: MessageActionTarget, replacementText: String? = null,
         addedImages: List<app.daiyu.android.media.ImageAttachment> = emptyList(),
-        retainedImages: List<MessageImageReference>? = null): MessageRevision = transactions.run { db ->
-        require(replacementText != null || addedImages.isEmpty() && retainedImages == null) { "只能为编辑消息选择附件" }
+        retainedImages: List<MessageImageReference>? = null,
+        retainedVideos: List<app.daiyu.android.media.video.MessageVideoReference>? = null): MessageRevision = transactions.run { db ->
+        require(replacementText != null || addedImages.isEmpty() && retainedImages == null && retainedVideos == null) { "只能为编辑消息选择附件" }
         val history = authorize(db, target)
         val logical = MessageHistory.expand(history)
         val index = MessageHistoryCut.index(history, target)
@@ -170,10 +168,16 @@ internal class MessageActionStore(private val database: ConversationDatabase,
                 originals[position]
             }.toSet()
         }
-        val selectedBlocks = selected.blocks.filter { it !is MessageBlock.Image || retained == null || it in retained }
-        val videoInputs = history.flatMap { SQLiteMessageVideoStore.readVerified(db, it) }
-        val selectedVideos = videoInputs.filter { it.owner.conversationId == selected.conversationId.value &&
-            it.owner.messageId == selected.id.value }
+        val originalVideos = selected.blocks.videoAssets()
+        require(retainedVideos == null || originalVideos.filter { it in retainedVideos } == retainedVideos) {
+            "原视频选择已变化"
+        }
+        val selectedBlocks = selected.blocks.filter { block -> when (block) {
+            is MessageBlock.Image -> retained == null || block in retained
+            is MessageBlock.Video -> retainedVideos == null || MessageVideoBlockCodec.toAsset(block) in retainedVideos
+            else -> true
+        } }
+        val selectedVideos = selectedBlocks.videoAssets()
         require(text.isNotBlank() || selectedBlocks.any { it is MessageBlock.Image } || addedImages.isNotEmpty() || selectedVideos.isNotEmpty()) { "消息内容不能为空" }
         val blocks = if (replacementText == null) selectedBlocks else buildList {
             if (text.isNotBlank()) add(MessageBlock.Text("edited-user", text))
@@ -186,17 +190,8 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         val edited = selected.copy(blocks = blocks, protocolItems = emptyList(),
             historySegments = emptyList(), status = RunStatus.COMPLETED, error = null)
         val user = if (addedImages.isEmpty()) edited else appendEditImages(edited, addedImages)
-        val retainedVideos = if (user.id == selected.id || selectedVideos.isEmpty()) selectedVideos else {
-            val assets = requireNotNull(videos) { "原视频存储不可用" }
-            val owner = app.daiyu.android.media.video.MessageVideoOwner(user.conversationId.value, user.id.value)
-            val references = selectedVideos.flatMap { it.references }
-            val rebound = references.map { it.copy(owner = owner) }
-            val contents = references.map { assets.read(it.owner, it) }
-            check(!cancelled())
-            assets.restore(owner, rebound, contents)
-            listOf(app.daiyu.android.model.videos.MessageVideoInput(owner, rebound))
-        }
-        MessageRevision(target, history, prefix, if (replacementText == null) selected else user, retainedVideos,
+        val candidate = if (replacementText == null) selected else user
+        MessageRevision(target, history, prefix, candidate, candidate.inlineVideoInputs(),
             regenerationRetained = if (replacementText == null) MessageHistoryCut.prefix(history, index) else null)
     }
 
@@ -229,7 +224,15 @@ internal class MessageActionStore(private val database: ConversationDatabase,
             MessageBlock.Image(MessageImageReference(domainOwner, image.id, image.mime, image.bytes,
                 image.sha256, image.width, image.height))
         }
-        return user.copy(id = id, blocks = newBlocks).also(MessageImages::validate)
+        val edited = user.copy(id = id, blocks = newBlocks)
+        val rebound = user.inlineVideoInputs().map { input ->
+            val assets = requireNotNull(videos) { "视频原件复制能力未接入" }
+            val newOwner = input.owner.copy(messageId = id.value)
+            val refs = input.references.map { it.copy(owner = newOwner) }
+            assets.restore(newOwner, refs, input.references.map { assets.read(input.owner, it) })
+            app.daiyu.android.model.videos.MessageVideoInput(newOwner, refs)
+        }
+        return edited.rebindVideoBlocks(rebound).also(MessageImages::validate)
     }
 
     /** Called inside the existing send transaction after provider preflight and original-history CAS. */
@@ -252,7 +255,6 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         preservedUser: MessageId? = null) {
         val byId = retained.associateBy { it.id }
         val removed = history.filter { it.id !in byId }
-        val inputs = history.associate { it.id to SQLiteMessageVideoStore.readVerified(db, it) }
         app.daiyu.android.backup.MessageGenerationCut.retain(db, id, history, retained)
         UsageStatisticsStore.retireMessages(db, removed.filter { it.id != preservedUser })
         removed.forEach { row ->
@@ -263,18 +265,12 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         retained.forEach { row ->
             val before = history.single { it.id == row.id }
             if (row != before) {
-                val videos = inputs.getValue(row.id).filter { input ->
-                    MessageHistory.expand(listOf(row)).any { it.role == Message.USER_ROLE && it.id.value == input.owner.messageId }
-                }
                 check(db.update("messages", ContextService.messageValues(row), "id=? AND conversation_id=?",
                     arrayOf(row.id.value, id.value)) == 1)
-                SQLiteMessageVideoStore.reviseKnown(db, before, row, inputs.getValue(row.id), videos)
             }
         }
         context.retainActionArchives(db, id, retained)
         check(ContextService.read(db, id) == retained) { "修订后历史回执不一致" }
-        retained.forEach { SQLiteMessageVideoStore.readVerified(db, it) }
-        SQLiteMessageVideoStore.assertNoOrphans(db)
         app.daiyu.android.backup.MessageGenerationCut.verify(db, id, retained)
         check(db.update("conversations", android.content.ContentValues().apply { put("updated", System.currentTimeMillis()) },
             "id=?", arrayOf(id.value)) == 1)

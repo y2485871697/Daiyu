@@ -15,7 +15,7 @@ class UsageStatisticsPortContractTest(unittest.TestCase):
         create = source.split('override fun onCreate', 1)[1].split('override fun onUpgrade', 1)[0]
         self.assertIn('UsageStatisticsStore.install(db)', create)
         upgrade=source.split('override fun onUpgrade',1)[1]
-        self.assertLess(upgrade.index('UsageStatisticsStore.install(db)'),upgrade.index('if (oldVersion >= 13) return'))
+        self.assertLess(upgrade.index('UsageStatisticsStore.install(db)'),upgrade.rindex('migrateVideoBlocks(db)'))
         self.assertLess(upgrade.index('ConversationUsageStore.backfill(db)'),upgrade.index('UsageStatisticsStore.install(db)'))
         self.assertEqual(2, source.count('UsageStatisticsStore.created(db, value.id.value, value.updatedAt)'))
     def test_upgrade_preserves_installed_authoritative_receipts_even_when_empty(self):

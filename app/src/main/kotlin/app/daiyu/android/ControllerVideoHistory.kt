@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import app.daiyu.android.storage.inlineVideoInputs
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.domain.*
@@ -12,48 +13,24 @@ import app.daiyu.android.model.reconnect.guardModelSession
 import app.daiyu.android.model.videos.*
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.media.video.MessageVideoOwner
-import app.daiyu.android.storage.MessageVideoInputCodec
-import app.daiyu.android.storage.SQLiteMessageVideoStore
+import app.daiyu.android.storage.withVideoInputs
 import java.util.Collections
 
-/** Physical rows, not display/context projections. Canonical sidecars participate in the CAS even
- * when no videos existed at capture time. No distinctBy/associateBy may hide duplicate ownership.
- */
 internal class ControllerVideoHistorySnapshot internal constructor(
     val conversation: ConversationId,
     val exists: Boolean,
     rows: List<Message>,
-    sidecars: List<List<MessageVideoInput>>,
 ) {
-    val rows: List<Message> = physicalVideoHistoryCopy(rows)
-    private val sidecars = sidecars.map { inputs -> inputs.map { MessageVideoInput(it.owner, it.references) } }
-    private val canonical = this.rows.zip(sidecars).map { (row, inputs) ->
-        MessageVideoInputCodec.encode(row, inputs)
-    }
-    val inputs: List<MessageVideoInput> = Collections.unmodifiableList(sidecars.flatten().map {
-        MessageVideoInput(it.owner, it.references)
-    })
-    init {
-        require(rows.size == sidecars.size)
-        require(rows.all { it.conversationId == conversation })
-        validateVideoHistory(this.rows, inputs)
-    }
-    internal fun retaining(retained: List<Message>): ControllerVideoHistorySnapshot =
-        ControllerVideoHistorySnapshot(conversation, exists, retained, retained.map { row ->
-            val owners = MessageHistory.expand(listOf(row)).filter { it.role == Message.USER_ROLE }
-                .map { MessageVideoOwner(it.conversationId.value, it.id.value) }.toSet()
-            inputs.filter { it.owner in owners }
-        })
+    val rows = physicalVideoHistoryCopy(rows)
+    val inputs by lazy { MessageHistory.expand(this.rows).flatMap { it.inlineVideoInputs() } }
 
-    internal fun appended(user: Message?, assistant: Message, inputs: List<MessageVideoInput>) =
-        ControllerVideoHistorySnapshot(conversation, true, rows + listOfNotNull(user, assistant),
-            sidecars + if (user == null) listOf(emptyList()) else listOf(inputs, emptyList()))
+    fun retaining(retained: List<Message>) = ControllerVideoHistorySnapshot(conversation, exists, retained)
 
-    internal fun matchesSidecar(index: Int, row: Message, inputs: List<MessageVideoInput>): Boolean =
-        canonical[index] == MessageVideoInputCodec.encode(row, inputs)
+    fun appended(user: Message?, assistant: Message, inputs: List<MessageVideoInput>) =
+        ControllerVideoHistorySnapshot(conversation, true, rows + listOfNotNull(user?.withVideoInputs(inputs), assistant))
 
-    internal fun same(other: ControllerVideoHistorySnapshot): Boolean =
-        conversation == other.conversation && exists == other.exists && rows == other.rows && canonical == other.canonical
+    fun same(other: ControllerVideoHistorySnapshot) =
+        conversation == other.conversation && exists == other.exists && rows == other.rows
 }
 
 internal fun physicalVideoHistoryCopy(rows: List<Message>): List<Message> = Collections.unmodifiableList(rows.map { row ->
@@ -65,24 +42,6 @@ internal fun physicalVideoHistoryCopy(rows: List<Message>): List<Message> = Coll
         }))
 })
 
-internal fun validateVideoHistory(rows: List<Message>, inputs: List<MessageVideoInput>) {
-    require(rows.map { it.conversationId to it.id }.toSet().size == rows.size) { "video_duplicate_physical_row" }
-    MessageHistory.validate(rows)
-    val expanded = MessageHistory.expand(rows)
-    val users = expanded.filter { it.role == Message.USER_ROLE }
-    require(users.map { it.conversationId to it.id }.toSet().size == users.size) { "video_duplicate_expanded_user" }
-    require(inputs.map { it.owner }.toSet().size == inputs.size) { "video_duplicate_sidecar_owner" }
-    inputs.forEach { input ->
-        val matches = expanded.filter {
-            it.conversationId.value == input.owner.conversationId && it.id.value == input.owner.messageId
-        }
-        require(matches.size == 1 && matches.single().role == Message.USER_ROLE &&
-            matches.single().protocolItems.isEmpty()) { "video_sidecar_owner_missing_or_ambiguous" }
-        require(input.references.isNotEmpty() && input.references.all { it.owner == input.owner })
-        require(input.references.map { it.id }.toSet().size == input.references.size)
-    }
-}
-
 /** Read synchronously on the parent's existing worker. Use assertCurrent IN the acceptance
  * transaction, immediately before database.send, not in a preceding read-only transaction.
  */
@@ -92,20 +51,12 @@ internal class ControllerVideoHistory(private val database: ConversationDatabase
 
     internal fun capture(db: SQLiteDatabase, conversation: ConversationId): ControllerVideoHistorySnapshot {
         check(db.inTransaction())
-        SQLiteMessageVideoStore.assertNoOrphans(db)
         val exists = db.rawQuery("SELECT 1 FROM conversations WHERE id=?", arrayOf(conversation.value)).use { it.moveToFirst() }
         val ids = db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(conversation.value)).use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0)) }
         }
         val rows = ids.map { database.storedMessage(db, conversation, it) }
-        val sidecars = rows.map { row ->
-            SQLiteMessageVideoStore.read(db, row).also { inputs ->
-                // This independent durable expectation predates this run's first capture.
-                // Missing metadata/witness is never repaired into a text-only history here.
-                ControllerVideoManifestWitness.verify(db, row, inputs)
-            }
-        }
-        return ControllerVideoHistorySnapshot(conversation, exists, rows, sidecars)
+        return ControllerVideoHistorySnapshot(conversation, exists, rows)
     }
 
     fun assertCurrent(db: SQLiteDatabase, expected: ControllerVideoHistorySnapshot) {
@@ -121,16 +72,15 @@ internal class ControllerVideoHistory(private val database: ConversationDatabase
     // decoded history alongside the frozen snapshot. Only one fresh row is live at a time.
     private fun matches(db: SQLiteDatabase, expected: ControllerVideoHistorySnapshot): Boolean {
         check(db.inTransaction())
-        SQLiteMessageVideoStore.assertNoOrphans(db)
         val id = expected.conversation
         val args = arrayOf(id.value)
         val exists = db.rawQuery("SELECT 1 FROM conversations WHERE id=?", args).use { it.moveToFirst() }
         if (exists != expected.exists) return false
         return db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq", args).use { cursor ->
-            for ((index, row) in expected.rows.withIndex()) {
+            for (row in expected.rows) {
                 if (!cursor.moveToNext() || cursor.getString(0) != row.id.value) return false
                 val actual = database.storedMessage(db, id, row.id.value)
-                if (actual != row || !expected.matchesSidecar(index, actual, SQLiteMessageVideoStore.read(db, actual))) return false
+                if (actual != row) return false
             }
             !cursor.moveToNext()
         }
@@ -177,7 +127,7 @@ internal class ControllerMessageVideos(
         require(pending == null || pending.user.conversationId == snapshot.conversation)
         val rows = snapshot.rows + listOfNotNull(pending?.user)
         val inputs = snapshot.inputs + pending?.inputs.orEmpty()
-        validateVideoHistory(rows, inputs)
+
         return freeze(rows, inputs, provider, capability, pending?.user, cancelled)
     }
 
@@ -190,7 +140,7 @@ internal class ControllerMessageVideos(
             pendingUser.status == RunStatus.COMPLETED && pendingUser.historySegments.isEmpty() &&
             pendingUser.protocolItems.isEmpty() && pendingUser.blocks.all { it is MessageBlock.Text })
         val rows = snapshot.rows + pendingUser
-        validateVideoHistory(rows, snapshot.inputs)
+
         return freeze(rows, snapshot.inputs, provider, capability, pendingUser, cancelled)
     }
 
@@ -199,7 +149,7 @@ internal class ControllerMessageVideos(
         cancelled: () -> Boolean): ControllerVideoModelPlan {
         val rows = snapshot.rows + user
         val videos = snapshot.inputs + inputs
-        validateVideoHistory(rows, videos)
+
         return freeze(rows, videos, provider, capability, user, cancelled)
     }
 
@@ -244,15 +194,7 @@ internal class ControllerMessageVideos(
             val snapshot = history.capture(conversation)
             check(snapshot.exists) { "video_conversation_missing" }
             require(baseline.history.all { it.conversationId == conversation })
-            validateVideoHistory(baseline.history, baseline.inputs)
-            // Keep the pre-accept manifest as a read-only witness. Re-reading SQLite alone
-            // must not silently erase a video if its sidecar disappears during this run.
-            val baselineUsers = MessageHistory.expand(baseline.history).filter { it.role == Message.USER_ROLE }
-                .map { MessageVideoOwner(it.conversationId.value, it.id.value) }.toSet()
-            fun signature(inputs: List<MessageVideoInput>) = inputs.associate { it.owner to it.references }
-            check(signature(baseline.inputs) == signature(snapshot.inputs.filter { it.owner in baselineUsers })) {
-                "video_baseline_sidecar_changed"
-            }
+
             fun normalized(values: List<Message>): List<Message> = MessageHistory.expand(ModelHistory.project(values)).map { row ->
                 if (row.id == activeAssistant && row.role == Message.ASSISTANT_ROLE)
                     row.copy(status = RunStatus.COMPLETED, error = null) else row
@@ -270,10 +212,8 @@ internal class ControllerMessageVideos(
                 if (row.id == activeAssistant && row.role == Message.ASSISTANT_ROLE)
                     row.copy(status = RunStatus.COMPLETED, error = null) else row
             }) else retainedVideoModelRows(source)
-            val retainedUsers = MessageHistory.expand(rows).filter { it.role == Message.USER_ROLE }
-                .map { MessageVideoOwner(it.conversationId.value, it.id.value) }.toSet()
-            val inputs = snapshot.inputs.filter { it.owner in retainedUsers }
-            validateVideoHistory(rows, inputs)
+            val inputs = MessageHistory.expand(rows).flatMap { it.inlineVideoInputs() }
+
             val plan = freeze(rows, inputs, provider, capability, null, runtimeCancelled)
             // An explicit image overload must not discard or silently accept an unrelated plan.
             if (supplied != null) {

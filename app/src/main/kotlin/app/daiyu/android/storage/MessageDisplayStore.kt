@@ -228,6 +228,7 @@ internal object MessageDisplayStore {
                 require(block.keys().asSequence().toSet() == setOf("type", "item", "text"))
                 MessageBlock.Text(text("item"), text("text"))
             }
+            "video" -> MessageVideoBlockCodec.decodeBlock(block)
             "image" -> MessageImageReferenceCodec.decodeBlock(block)
             "tool" -> {
                 require(block.keys().asSequence().toSet() == setOf("type", "id", "name", "arguments", "result"))

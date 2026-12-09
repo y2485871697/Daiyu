@@ -203,6 +203,7 @@ internal object MessagesRequest {
                 message.blocks.forEachIndexed { blockIndex, block ->
                     when (block) {
                         is MessageBlock.Text -> content.put(JSONObject().put("type", "text").put("text", block.text))
+                        is MessageBlock.Video -> Unit // Local videos are projected as tool-readable URLs.
                         is MessageBlock.Image -> content.put(requireNotNull(images) {
                             "Images require a frozen plan"
                         }.block(messageIndex, blockIndex))

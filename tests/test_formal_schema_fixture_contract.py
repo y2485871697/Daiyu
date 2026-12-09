@@ -9,14 +9,14 @@ TESTS = ROOT / 'app/src/androidTest/kotlin/app/daiyu/android'
 class FormalSchemaFixtureContractTests(unittest.TestCase):
     def test_legacy_upgrades_retain_fixed_target_and_full_data_oracles(self):
         date = (TESTS / 'storage/ConversationDateGroupingTest.kt').read_text().split('fun testSchema32UpgradeThenContinuationRenameAndPinKeepTheOriginalDay()', 1)[1].split('fun testExplicitAndImplicit', 1)[0]
-        for token in ('db.writableDatabase.version = 32', 'assertEquals(35, db.readableDatabase.version)',
+        for token in ('db.writableDatabase.version = 32', 'assertEquals(36, db.readableDatabase.version)',
                       'assertEquals(old, accepted.sidebarDateMillis)',
                       'assertEquals(old, row.dateGroupMillis); assertFalse(row.isToday)',
                       'assertEquals(ConversationDrawerSection.Pinned',
                       'assertEquals(old, db.conversations().single().sidebarDateMillis)'):
             self.assertIn(token, date)
         runtime = (TESTS / 'storage/SQLiteRuntimeStoreDatabaseTest.kt').read_text().split('fun testVersionFiveUpgradePreservesSeqHistoryAndDraft()', 1)[1].split('fun testMalformedCheckpoint', 1)[0]
-        for token in ('db.writableDatabase.version=5', 'assertEquals(35, db.readableDatabase.version)',
+        for token in ('db.writableDatabase.version=5', 'assertEquals(36, db.readableDatabase.version)',
                       'assertEquals(before.map {it.first},restored.map {it.first})',
                       'assertEquals(text.blocks,restored.last().second.blocks)',
                       'assertEquals(text.historySegments,restored.last().second.historySegments)',
@@ -25,8 +25,8 @@ class FormalSchemaFixtureContractTests(unittest.TestCase):
             self.assertIn(token, runtime)
         generation = (TESTS / 'storage/GenerationSchemaMigrationTest.kt').read_text().split('fun testEveryVersionOneThroughTenUpgradesThroughRealHelperAndReopens()', 1)[1].split('fun testStrictV11', 1)[0]
         for token in ('for (version in (1..10).toList() + 29)',
-                      'assertEquals("source v$version", 35, db.version)',
-                      'assertEquals(35, reopenedDb.version)', 'assertEquals(before.keys + added, migrated.keys)',
+                      'assertEquals("source v$version", 36, db.version)',
+                      'assertEquals(36, reopenedDb.version)', 'assertEquals(before.keys + added, migrated.keys)',
                       'assertEquals(0, count(db, "generation_attempts"))',
                       'assertEquals(0, count(db, "generation_outputs"))',
                       'assertEquals("retained draft", helper.conversations().single().draft)',
@@ -37,8 +37,8 @@ class FormalSchemaFixtureContractTests(unittest.TestCase):
         source = (TESTS / 'storage/ChildCommandSchemaMigrationTest.kt').read_text()
         method = source.split('fun testVersionThirtyAddsNullableAccessWithoutChangingLegacyHistory()', 1)[1].split('fun testVersionTwentyAddsOnlyNullableDisplaySnapshots()', 1)[0]
         self.assertEqual(2, method.count('oldColumns + listOf("tool_access_json", "original_role", "assigned_profile_id"), columns(sql)'))
-        for token in ('raw.version = 30', 'assertEquals(35, sql.version)',
-                      'assertEquals(oldMessages, messages(sql)); assertEquals(oldWitnesses, witnesses(sql))',
+        for token in ('raw.version = 30', 'assertEquals(36, sql.version)',
+                      'assertEquals(oldMessages, messages(sql))',
                       'assertEquals("TEXT", c.getString(2)); assertEquals(0, c.getInt(3)); assertTrue(c.isNull(4))',
                       'assertTrue(it.moveToFirst()); assertTrue(it.isNull(0))',
                       'assertEquals(app.daiyu.android.domain.delegation.ChildToolAccess.NONE, task.access)',

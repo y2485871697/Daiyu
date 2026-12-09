@@ -12,6 +12,7 @@ import app.daiyu.android.model.ProviderSnapshot
 import app.daiyu.android.model.images.FrozenMessageImagePlan
 import app.daiyu.android.model.videos.MessageVideoInput
 import app.daiyu.android.storage.ConversationDatabase
+import app.daiyu.android.storage.inlineVideoInputs
 import app.daiyu.android.workspace.ConversationWorkspaceRun
 import java.io.File
 import java.nio.file.Files
@@ -29,7 +30,7 @@ internal data class ControllerVideoFile(
 )
 
 /** Materialize only verified message-owned originals inside the run's selected workspace.
- * Copies are tool inputs, never an alternative authority for the private original/sidecar.
+ * Copies are tool inputs, never an alternative authority for the private original.
  */
 internal class ControllerVideoFileExporter(private val assets: VideoAssetStore,
     private val hostRoot: File, private val guestRoot: String) {
@@ -147,7 +148,7 @@ internal fun videoFileModelHistory(rows: List<Message>, files: List<ControllerVi
 }
 
 /** Ordinary model/tool route: local file metadata is projected only at the model boundary.
- * Physical history and video sidecars still participate in the existing acceptance CAS.
+ * Video blocks follow the same history as the other message content.
  */
 internal class ControllerVideoFiles(private val database: ConversationDatabase,
     private val assets: VideoAssetStore, private val images: ControllerMessageImages) {
@@ -158,7 +159,7 @@ internal class ControllerVideoFiles(private val database: ConversationDatabase,
         private fun openPlan(source: List<Message>, definitions: List<ToolDefinition>): ModelSession {
             require(source.all { it.conversationId == conversation })
             val plan = images.freeze(source, provider)
-            val projected = projectLiveVideos(source, source, conversation, workspace, cancelled)
+            val projected = projectLiveVideos(source, source, workspace, cancelled)
             val imagePlan = if (projected === source) plan else plan.withAppendedUserText(projected)
             check(!cancelled())
             return if (imagePlan.hasImages) delegate.open(projected, definitions, imagePlan)
@@ -172,26 +173,11 @@ internal class ControllerVideoFiles(private val database: ConversationDatabase,
         override fun open(history: List<Message>, definitions: List<ToolDefinition>): ModelSession = openPlan(history, definitions)
     }
 
-    fun projectLiveVideos(raw: List<Message>, projected: List<Message>, conversation: ConversationId,
+    fun projectLiveVideos(raw: List<Message>, projected: List<Message>,
         workspace: ConversationWorkspaceRun, cancelled: () -> Boolean): List<Message> {
         val users = MessageHistory.expand(raw).filter { it.role == Message.USER_ROLE }
-        val queued = users.filter { row -> row.blocks.any { it is MessageBlock.Text && it.itemId == "queued-video-attachments" } }
-        if (queued.isEmpty()) return projected
-        val snapshot = history.capture(conversation)
-        val persisted = MessageHistory.expand(snapshot.rows)
-        val inputs = snapshot.inputs.filter { input -> users.any { user ->
-            user.id.value == input.owner.messageId && user.conversationId.value == input.owner.conversationId
-        } }
-        queued.forEach { user ->
-            check(persisted.singleOrNull { it.id == user.id } == user) { "video_supplement_owner_changed" }
-            check(inputs.any { it.owner.messageId == user.id.value && it.references.isNotEmpty() }) {
-                "video_supplement_sidecar_missing"
-            }
-        }
-        inputs.forEach { input ->
-            val user = users.single { it.id.value == input.owner.messageId }
-            check(persisted.single { it.id == user.id } == user) { "video_supplement_owner_changed" }
-        }
+        val inputs = users.flatMap { it.inlineVideoInputs() }
+        if (inputs.isEmpty()) return projected
         val files = ControllerVideoFileExporter(assets, workspace.resolved.hostDirectory,
             workspace.resolved.guestDirectory ?: "/workspace").export(inputs, cancelled)
         check(!cancelled())
@@ -214,7 +200,7 @@ internal class ControllerVideoFiles(private val database: ConversationDatabase,
     private fun freeze(rows: List<Message>, inputs: List<MessageVideoInput>, provider: ProviderSnapshot,
         candidate: Message?, workspace: ConversationWorkspaceRun, cancelled: () -> Boolean): ControllerVideoModelPlan {
         check(!cancelled()) { "video_file_cancelled" }
-        validateVideoHistory(rows, inputs)
+
         val frozen = physicalVideoHistoryCopy(rows)
         val imagePlan = images.freeze(frozen, provider, candidate, cancelled)
         val files = ControllerVideoFileExporter(assets, workspace.resolved.hostDirectory,
@@ -229,12 +215,6 @@ internal class ControllerVideoFiles(private val database: ConversationDatabase,
             supplied: ModelImagePlan? = null): ModelSession {
             val snapshot = history.capture(conversation)
             check(snapshot.exists) { "video_conversation_missing" }
-            val users = MessageHistory.expand(baseline.history).filter { it.role == Message.USER_ROLE }
-                .map { MessageVideoOwner(it.conversationId.value, it.id.value) }.toSet()
-            fun signature(inputs: List<MessageVideoInput>) = inputs.associate { it.owner to it.references }
-            check(signature(baseline.inputs) == signature(snapshot.inputs.filter { it.owner in users })) {
-                "video_baseline_sidecar_changed"
-            }
             fun normalized(rows: List<Message>) = MessageHistory.expand(ModelHistory.project(rows)).map {
                 if (it.id == activeAssistant && it.role == Message.ASSISTANT_ROLE)
                     it.copy(status = RunStatus.COMPLETED, error = null) else it
@@ -252,9 +232,7 @@ internal class ControllerVideoFiles(private val database: ConversationDatabase,
                 if (row.id == activeAssistant && row.role == Message.ASSISTANT_ROLE)
                     row.copy(status = RunStatus.COMPLETED, error = null) else row
             }) else retainedVideoModelRows(source)
-            val retainedUsers = MessageHistory.expand(rows).filter { it.role == Message.USER_ROLE }
-                .map { MessageVideoOwner(it.conversationId.value, it.id.value) }.toSet()
-            val inputs = snapshot.inputs.filter { it.owner in retainedUsers }
+            val inputs = MessageHistory.expand(rows).flatMap { it.inlineVideoInputs() }
             val plan = freeze(rows, inputs, provider, null, workspace, cancelled)
             if (supplied != null) {
                 require(supplied is FrozenMessageImagePlan)

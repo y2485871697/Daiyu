@@ -28,6 +28,10 @@ object ContextRevision {
                     field(reference.id); field(reference.mime); field(reference.bytes.toString())
                     field(reference.sha256); field(reference.width.toString()); field(reference.height.toString())
                 }
+                is MessageBlock.Video -> {
+                    field("video-v1"); field(b.url); field(b.mime); field(b.bytes.toString()); field(b.sha256)
+                    field(b.durationMs.toString()); field(b.width.toString()); field(b.height.toString())
+                }
                 is MessageBlock.Tool -> { field("tool"); field(b.invocation.id.value); field(b.invocation.name)
                     field(b.invocation.arguments); field(if (b.result == null) "null" else "result"); field(b.result.orEmpty()) }
             } }
@@ -107,6 +111,7 @@ fun estimateTokens(messages: List<Message>): Long = MessageHistory.expand(ModelH
         is MessageBlock.Text -> utf8ByteCount(b.text)
         // A byte-count heuristic only, not provider image usage; never count just the tiny reference.
         is MessageBlock.Image -> b.reference.bytes.toLong()
+        is MessageBlock.Video -> 0L // Accounted for by the video context budget.
         is MessageBlock.Tool -> utf8ByteCount(b.invocation.arguments) +
             (b.result?.let(::utf8ByteCount) ?: 0L) + utf8ByteCount(b.invocation.name) + 24L
     } } + m.protocolItems.sumOf(::utf8ByteCount)

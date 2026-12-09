@@ -1,5 +1,7 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.storage.inlineVideoInputs
+import app.daiyu.android.storage.rebindVideoBlocks
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -169,17 +171,18 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         val archived = document.messages
         require(archived.size == count && archived.all { it.conversationId == id } &&
             ContextRevision.digest(archived) == revision) { "原文档案不一致" }
+        val comparableArchive = document.inlineMessages()
         val cut = document.logicalPrefixCount
         if (cut == null) {
-            if (count !in 0..current.size || ContextRevision.digest(current.take(count)) != revision ||
+            if (count !in 0..current.size || current.take(count) != comparableArchive ||
                 !isCompleteContextPrefix(current, count)) return null
             return ArchiveFit(count, current.drop(count))
         }
         val entries = MessageHistory.expandWithSources(current)
         val logical = entries.map { it.message }
         if (cut !in 1..logical.size || !TokenTailCompression.isSafeCut(logical, cut) ||
-            MessageHistory.expand(archived).take(cut) != logical.take(cut)) return null
-        val unchanged = count in 0..current.size && ContextRevision.digest(current.take(count)) == revision &&
+            MessageHistory.expand(comparableArchive).take(cut) != logical.take(cut)) return null
+        val unchanged = count in 0..current.size && current.take(count) == comparableArchive &&
             isHistoryClosedPrefix(current, count)
         val physicalCount = if (unchanged) count else {
             val minimum = entries.take(cut).maxOf { it.sourcePhysicalIndex } + 1
@@ -198,31 +201,14 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
             }
         }
 
-    private fun videoTokens(db: SQLiteDatabase, messages: List<Message>,
+    private fun videoTokens(messages: List<Message>,
         retained: List<Message> = messages): Map<String, Long> {
         val owners = MessageHistory.expand(retained).filter { it.role == Message.USER_ROLE }.map { it.id.value }.toSet()
-        return DaiyuCompaction.videoTokens(messages.flatMap { row ->
-            app.daiyu.android.storage.SQLiteMessageVideoStore.read(db, row)
-        }.filter { it.owner.messageId in owners })
+        return DaiyuCompaction.videoTokens(MessageHistory.expand(messages).flatMap { it.inlineVideoInputs() }.filter { it.owner.messageId in owners })
     }
 
     internal fun videoInputs(id: ConversationId): List<app.daiyu.android.model.videos.MessageVideoInput> =
-        transactions.run { db -> read(db, id).flatMap { row ->
-            app.daiyu.android.storage.SQLiteMessageVideoStore.read(db, row)
-        } }
-
-    private fun summaryProjection(input: List<Message>, prefix: List<Message>,
-        sidecars: Map<String, String>): List<Message> {
-        val owners = sidecars.flatMap { (id, encoded) ->
-            val row = prefix.single { it.id.value == id }
-            app.daiyu.android.storage.MessageVideoInputCodec.decode(row, encoded).map { it.owner.messageId }
-        }.toSet()
-        return MessageHistory.expand(input).map { row ->
-            if (row.role == Message.USER_ROLE && row.id.value in owners)
-                row.copy(blocks = row.blocks + MessageBlock.Text("summary-video-media",
-                    "[embedded video; original retained, content not interpreted]")) else row
-        }
-    }
+        transactions.run { db -> MessageHistory.expand(read(db, id)).flatMap { it.inlineVideoInputs() } }
 
     private fun effective(db: SQLiteDatabase, id: ConversationId, supplied: List<Message>? = null,
         activeOnly: Boolean = supplied == null, estimate: Boolean = true,
@@ -230,23 +216,15 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         keepUser: MessageId? = null): PreparedContext {
         val original = supplied ?: read(db, id)
         fun videos(retained: List<Message>): Map<String, Long> {
-            if (suppliedVideos == null) return videoTokens(db, original, retained)
+            if (suppliedVideos == null) return videoTokens(original, retained)
             val owners = MessageHistory.expand(retained).filter { it.role == Message.USER_ROLE }.map { it.id.value }.toSet()
             return DaiyuCompaction.videoTokens(suppliedVideos.filter { it.owner.messageId in owners })
         }
-        fun sidecars(rows: List<Message>): Map<String, String> = if (suppliedVideos == null) videoSidecars(db, rows)
-            else rows.mapNotNull { row ->
-                val owners = MessageHistory.expand(listOf(row)).map { it.id.value }.toSet()
-                val inputs = suppliedVideos.filter { it.owner.messageId in owners }
-                if (inputs.isEmpty()) null else row.id.value to
-                    app.daiyu.android.storage.MessageVideoInputCodec.encode(row, inputs)
-            }.toMap()
         db.rawQuery("SELECT id,prefix_count,revision,summary,blob_hash FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%'" +
             (if (activeOnly) " AND active=1" else "") + " ORDER BY created DESC,id DESC", arrayOf(id.value)).use { c ->
             while (c.moveToNext()) {
                 val document = blobs.forConversation(id.value).readArchive(c.getString(4), original)
                 val fit = fitArchive(id, original, c.getInt(1), c.getString(2), document) ?: continue
-                if (sidecars(original.take(fit.physicalCount)) != document.videoSidecars) continue
                 if (keepUser != null && MessageHistory.expand(fit.tail).none { it.id == keepUser && it.role == Message.USER_ROLE }) continue
                 val system = original.takeWhile { it.role == "system" }
                 if (fit.tail.any { it.role == "system" }) continue
@@ -275,15 +253,13 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         checkCancellation(cancelled)
         val pending = pendingMessages.toList()
         require(pending.all { it.conversationId == id }) { "待发送消息不属于当前会话" }
-        val (snapshot, snapshotVideos, currentSurface) = RuntimeDiagnostics.measure(Stage.SUMMARY_SNAPSHOT) { transactions.run { db ->
+        val (snapshot, currentSurface) = RuntimeDiagnostics.measure(Stage.SUMMARY_SNAPSHOT) { transactions.run { db ->
             ensureIdle(db, id)
             val messages = read(db, id)
-            Triple(messages, videoSidecars(db, messages), if (policy.tokenTail) effective(db, id, messages, activeOnly = true).messages else messages)
+            Pair(messages, if (policy.tokenTail) effective(db, id, messages, activeOnly = true).messages else messages)
         } }
         data class Selection(val count: Int, val input: List<Message>, val tail: List<Message>, val logicalCut: Int?)
-        val videoWeights = DaiyuCompaction.videoTokens(snapshotVideos.map { (id, encoded) ->
-            app.daiyu.android.storage.MessageVideoInputCodec.decode(snapshot.single { it.id.value == id }, encoded)
-        }.flatten())
+        val videoWeights = DaiyuCompaction.videoTokens(MessageHistory.expand(snapshot).flatMap { it.inlineVideoInputs() })
         val selected = RuntimeDiagnostics.measure(Stage.SUMMARY_SELECT) {
             val expanded = if (policy.tokenTail) MessageHistory.expandWithSources(snapshot) else emptyList()
             val originalLogical = expanded.map { it.message }
@@ -316,7 +292,6 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         }
         val (count, summaryInput, tail, logicalCut) = selected
         val prefix = snapshot.take(count); val revision = ContextRevision.digest(prefix)
-        val prefixVideos = snapshotVideos.filterKeys { key -> prefix.any { it.id.value == key } }
         // Run model outside the write transaction. Exception/empty/nonshrinking leaves originals untouched.
         checkCancellation(cancelled)
         val logicalHistory = MessageHistory.expand(snapshot)
@@ -334,7 +309,7 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
             val target = if (policy.tokenTail) compactionCheckpointTarget(originalTokens) else null
             val archive = activity.id
             val summary = SummaryCheckpoint.body(summarizer.summarize(
-                CompressionInput(summaryProjection(summaryInput, prefix, prefixVideos), revision, checkpointTargetTokens = target)), archive)
+                CompressionInput(MessageHistory.expand(summaryInput), revision, checkpointTargetTokens = target)), archive)
             checkCancellation(cancelled)
             val replacement = summaryMessage(id, archive, summary)
             val candidateTokens = if (policy.tokenTail) DaiyuCompaction.history(listOf(replacement), includeScreen = false)
@@ -354,16 +329,13 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
             val hash = RuntimeDiagnostics.measure(
                 Stage.SUMMARY_ARCHIVE,
                 revision = count.toLong(), size = summaryInput.size.toLong()) {
-                blobs.forConversation(id.value).put(if (logicalCut == null && prefixVideos.isEmpty()) ArchiveCodec.encode(prefix)
-                    else ArchiveCodec.encodeDocument(prefix, logicalCut ?: MessageHistory.expand(prefix).size, prefixVideos))
+                blobs.forConversation(id.value).put(if (logicalCut == null) ArchiveCodec.encode(prefix)
+                    else ArchiveCodec.encodeDocument(prefix, logicalCut))
             }
             RuntimeDiagnostics.measure(Stage.SUMMARY_COMMIT) {
             transactions.run { db ->
                 checkCancellation(cancelled)
                 ensureIdle(db, id); require(ContextRevision.digest(read(db, id)) == ContextRevision.digest(snapshot)) { "历史已改变；摘要未应用" }
-                require(videoSidecars(db, prefix) == prefixVideos) {
-                    "视频历史已改变；摘要未应用"
-                }
                 db.execSQL("UPDATE context_archives SET active=0 WHERE conversation_id=?", arrayOf(id.value))
                 val inserted = db.insertOrThrow("context_archives", null, ContentValues().apply {
                     put("id", archive); put("conversation_id", id.value); put("prefix_count", count); put("revision", revision)
@@ -441,7 +413,7 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         val prefix = original.take(count)
         val archive = summary.id.value.removePrefix("summary-")
         val revision = ContextRevision.digest(prefix)
-        val hash = blobs.forConversation(summary.conversationId.value).put(ArchiveCodec.encodeDocument(prefix, cut, videoSidecars(db, prefix)))
+        val hash = blobs.forConversation(summary.conversationId.value).put(ArchiveCodec.encodeDocument(prefix, cut))
         db.execSQL("UPDATE context_archives SET active=0 WHERE conversation_id=?", arrayOf(summary.conversationId.value))
         check(db.insertOrThrow("context_archives", null, ContentValues().apply {
             put("id", archive); put("conversation_id", summary.conversationId.value); put("prefix_count", count)
@@ -505,7 +477,7 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
                 document
             }
         }
-        val messages = document.messages
+        val messages = document.inlineMessages()
         val start = offset.coerceAtMost(messages.size)
         val limitExclusive = (start.toLong() + limit).coerceAtMost(messages.size.toLong()).toInt()
         val page = messages.subList(start, limitExclusive).toList(); val end = start + page.size
@@ -543,8 +515,7 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
             "此操作尚不能重新绑定原视频，未修改会话"
         }
         val original = read(db, id)
-        // Verify independent witnesses, including known-empty rows; missing is never read-repaired.
-        val originalVideos = original.map { app.daiyu.android.storage.SQLiteMessageVideoStore.readVerified(db, it) }
+        val originalVideos = original.map { it.inlineVideoInputs() }
         val index = original.indexOfFirst { it.id == through }
         require(index >= 0 && original[index].status == RunStatus.COMPLETED) { "只能从已完成消息分支" }
         require(isHistoryClosedPrefix(original, index + 1)) { "截点分离历史所有者与补充消息；请选择闭合截点" }
@@ -590,15 +561,14 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         }
         val hasImages = prefix.any { m -> (m.blocks + m.historySegments.flatMap { it.blocks }).any { it is MessageBlock.Image } }
         require(!hasImages || copyAssets != null) { "图片分支需要原件复制适配；原会话保留" }
-        val copied = copyAssets?.invoke(prefix, remapped) ?: remapped
-        require(copied.size == remapped.size && copied.zip(remapped).all { (a, b) ->
+        val copiedImages = copyAssets?.invoke(prefix, remapped) ?: remapped
+        require(copiedImages.size == remapped.size && copiedImages.zip(remapped).all { (a, b) ->
             a.id == b.id && a.conversationId == b.conversationId && a.runId == b.runId && a.role == b.role &&
                 a.historySegments.map { it.messageId to it.role } == b.historySegments.map { it.messageId to it.role }
         }) { "分支身份映射不一致" }
-        MessageHistory.expand(copied) // validate the complete remap before any message write
+        MessageHistory.expand(copiedImages)
         val copiedVideos = prefix.indices.map { position ->
             val source = prefix[position]
-            val mapped = copied[position]
             originalVideos[position].map { input ->
                 require(input.owner.conversationId == source.conversationId.value)
                 val newId = checkNotNull(ids[Triple(source.conversationId, source.runId, MessageId(input.owner.messageId))])
@@ -608,14 +578,13 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
                 val contents = input.references.map { assets.read(input.owner, it) }
                 assets.restore(owner, references, contents)
                 app.daiyu.android.model.videos.MessageVideoInput(owner, references)
-            }.also { app.daiyu.android.storage.MessageVideoInputCodec.encode(mapped, it) }
+            }
         }
+        val copied = copiedImages.zip(copiedVideos).map { (row, inputs) -> row.rebindVideoBlocks(inputs) }
         prefix.zip(copied).forEachIndexed { position, (m, mapped) ->
             val messageId = mapped.id
             check(db.insertOrThrow("messages", null, messageValues(mapped)) != -1L)
             replyIdentities[position]?.let { app.daiyu.android.storage.AssistantReplyIdentities.insert(db, mapped, it) }
-            // Insert the real remapped sidecar AND its witness once. Never overwrite an empty witness.
-            app.daiyu.android.storage.SQLiteMessageVideoStore.insert(db, mapped, copiedVideos[position])
             db.rawQuery("SELECT mime,bytes,blob_hash FROM neutral_assets WHERE message_id=?", arrayOf(m.id.value)).use { assets ->
                 while (assets.moveToNext()) {
                     blobs.read(assets.getString(2)) // Missing attachments abort the copy rather than silently losing them.
@@ -639,29 +608,14 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         check(read(db, copy) == copied) { "分支消息持久回执不一致" }
         copied.forEachIndexed { position, message ->
             check(app.daiyu.android.storage.AssistantReplyIdentities.read(db, message) == replyIdentities[position]) { "分支回复身份持久回执不一致" }
-            check(app.daiyu.android.storage.MessageVideoInputCodec.encode(message,
-                app.daiyu.android.storage.SQLiteMessageVideoStore.readVerified(db, message)) ==
-                app.daiyu.android.storage.MessageVideoInputCodec.encode(message, copiedVideos[position])) {
-                "分支视频持久回执不一致"
-            }
         }
         check(read(db, id) == original) { "分支改变了原会话；已回滚" }
         check(prefix.map { app.daiyu.android.storage.AssistantReplyIdentities.read(db, it) } == replyIdentities) { "分支改变了原回复身份；已回滚" }
-        original.forEachIndexed { position, message ->
-            check(app.daiyu.android.storage.MessageVideoInputCodec.encode(message,
-                app.daiyu.android.storage.SQLiteMessageVideoStore.readVerified(db, message)) ==
-                app.daiyu.android.storage.MessageVideoInputCodec.encode(message, originalVideos[position])) {
-                "分支改变了原视频元数据；已回滚"
-            }
-        }
         copy
     }
     /** Physical truncation makes paged UI and next model context agree. Optional user correction invalidates every summary. */
     fun revise(id: ConversationId, through: MessageId, replacementUserText: String? = null) = transactions.run { db ->
         ensureIdle(db, id); verifyArchives(db, id)
-        check(!app.daiyu.android.storage.SQLiteMessageVideoStore.hasVideos(db, id.value)) {
-            "此操作尚不能重新绑定原视频，未修改会话"
-        }
         val original = read(db, id); val selected = original.firstOrNull { it.id == through } ?: error("消息不存在")
         require(selected.status == RunStatus.COMPLETED)
         if (replacementUserText != null) require(selected.role == "user" && replacementUserText.isNotBlank())
@@ -682,7 +636,7 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         db.delete("messages", "conversation_id=? AND seq>?", arrayOf(id.value, seq.toString()))
         if (replacementUserText != null) {
             db.delete("neutral_assets", "message_id=?", arrayOf(through.value))
-            db.update("messages", messageValues(selected.copy(blocks = listOf(MessageBlock.Text(UUID.randomUUID().toString(), replacementUserText)), protocolItems = emptyList())), "id=?", arrayOf(through.value))
+            db.update("messages", messageValues(selected.copy(blocks = listOf(MessageBlock.Text(UUID.randomUUID().toString(), replacementUserText)) + selected.blocks.filterNot { it is MessageBlock.Text }, protocolItems = emptyList())), "id=?", arrayOf(through.value))
         }
         db.execSQL("UPDATE context_archives SET active=0 WHERE conversation_id=?", arrayOf(id.value))
         db.execSQL("UPDATE conversations SET updated=? WHERE id=?", arrayOf<Any>(System.currentTimeMillis(), id.value))
@@ -692,9 +646,7 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         pending: List<Message>, pendingVideos: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList(),
         keepUser: MessageId? = null): PreparedContext = transactions.run { db ->
         validateActionArchives(db, id)
-        val owners = MessageHistory.expand(retained).filter { it.role == Message.USER_ROLE }.map { it.id.value }.toSet()
-        val inputs = read(db, id).flatMap { app.daiyu.android.storage.SQLiteMessageVideoStore.readVerified(db, it) }
-            .filter { it.owner.messageId in owners }
+        val inputs = MessageHistory.expand(retained).flatMap { it.inlineVideoInputs() }
         effective(db, id, retained, suppliedVideos = inputs, keepUser = keepUser).also {
             requireCapacity(policy, it.messages + pending, it.videoTokens + DaiyuCompaction.videoTokens(pendingVideos))
         }
@@ -722,7 +674,7 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
                 val prefix = retained.take(fit.physicalCount)
                 val revision = ContextRevision.digest(prefix)
                 if (fit.physicalCount != plan.oldCount || revision != plan.oldRevision) {
-                    val hash = blobs.forConversation(id.value).put(ArchiveCodec.encodeDocument(prefix, plan.cut, videoSidecars(db, prefix)))
+                    val hash = blobs.forConversation(id.value).put(ArchiveCodec.encodeDocument(prefix, plan.cut))
                     check(db.update("context_archives", ContentValues().apply {
                         put("prefix_count", fit.physicalCount); put("revision", revision); put("blob_hash", hash)
                     }, "id=? AND conversation_id=?", arrayOf(plan.archive, id.value)) == 1)
@@ -785,12 +737,6 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
             add(UsageRecord(c.getString(0), c.getString(1), c.getString(2), n(3), n(4), n(5), n(6))) } }
     }
     companion object {
-        private fun videoSidecars(db: SQLiteDatabase, messages: List<Message>): Map<String, String> =
-            messages.mapNotNull { row ->
-                val inputs = app.daiyu.android.storage.SQLiteMessageVideoStore.read(db, row)
-                if (inputs.isEmpty()) null else row.id.value to app.daiyu.android.storage.MessageVideoInputCodec.encode(row, inputs)
-            }.toMap()
-
         fun read(db: SQLiteDatabase, id: ConversationId): List<Message> = DatabaseTransactions {db}.run {
             readHistory(db, id, null)
         }
@@ -816,9 +762,6 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
                     }, MessageHistoryCodec.decode(JSONArray(requireNotNull(text("history_segments")))), createdAt = createdAt).also {
                         signal?.throwIfCanceled()
                         MessageHistoryCodec.validate(it)
-                        // Legacy display/send keeps its video validation; text-only search never
-                        // adds an uncancellable attachment query to the search-specific path.
-                        if (signal == null) app.daiyu.android.storage.SQLiteMessageVideoStore.read(db, it)
                     }
             }.also { signal?.throwIfCanceled(); MessageHistory.expand(it); signal?.throwIfCanceled() }
         }

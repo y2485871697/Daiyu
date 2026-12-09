@@ -1,6 +1,5 @@
 package app.daiyu.android.context
 
-import app.daiyu.android.storage.SQLiteMessageVideoStore
 import android.content.ContentValues
 import android.content.Context
 import android.content.ContextWrapper
@@ -44,7 +43,6 @@ class ContextHistoryServiceTest : InstrumentationTestCase() {
                 put("error", m.error); put("protocol", JSONArray(m.protocolItems).toString())
                 put("history_segments", MessageHistoryCodec.encode(m.historySegments).toString())
             })
-            SQLiteMessageVideoStore.insert(sql, m, emptyList())
         }
     }
     private fun seed(): List<Message> {

@@ -108,9 +108,9 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         prepareConversationsExport(conversationIds).use { it.file.readText(Charsets.UTF_8) }
     private data class ExportCapture(val text: String, val tables: JSONObject, val config: JSONObject,
         val generation: JSONObject, val children: JSONObject, val runtime: JSONObject, val statistics: JSONObject,
-        val static: List<app.daiyu.android.storage.StaticGenerationOutput>, val historical: Set<String>, val video: JSONObject?) {
+        val static: List<app.daiyu.android.storage.StaticGenerationOutput>, val historical: Set<String>) {
         fun signature() = listOf(text, tables.toString(), config.toString(), generation.toString(), children.toString(),
-            runtime.toString(), statistics.toString(), StaticGenerationCodec.encodeSection(static).toString(), historical.sorted().toString(), video?.toString())
+            runtime.toString(), statistics.toString(), StaticGenerationCodec.encodeSection(static).toString(), historical.sorted().toString())
     }
     private fun captureExport(configuration: Map<String, Any?>?, conversationId: ConversationId?): ExportCapture =
         transactions.run { db -> captureExport(db, configuration, conversationId) }
@@ -133,13 +133,11 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             }) }
         val config = if (configuration == null) readConfig(db) else projectConfiguration(configuration).first
         validateConfig(config)
-        val messages = objectOf(objectOf(text).getString("payload")).getJSONArray("messages")
         return ExportCapture(text, tables, config, BackupGenerationCodec.export(db, conversationId?.value),
             BackupChildTaskCodec.export(db, conversationId?.value), BackupRuntimeUsageCodec.export(db, conversationId?.value),
             BackupStatisticsCodec.export(db, conversationId?.value),
             StaticGenerationCodec.read(db, conversationId?.value),
-            BackupHistoryRows.history(db, "generation_output", conversationId?.value).keys.toSet(),
-            if (videoIntegration == null) null else BackupVideoManifest.read(db, messages))
+            BackupHistoryRows.history(db, "generation_output", conversationId?.value).keys.toSet())
     }
     private fun captureSelectedExport(configuration: Map<String, Any?>?, conversationId: ConversationId?,
         conversationIds: List<ConversationId>?): ExportCapture {
@@ -158,8 +156,6 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
                         budget.include("runtime", it.runtime, sectionLimit = BackupHistoryRows.MAX_METADATA_BYTES.toLong())
                         budget.include("statistics", it.statistics)
                         budget.include("static", StaticGenerationCodec.encodeSection(it.static))
-                        it.video?.let { video -> budget.include("video", video,
-                            BackupVideoManifest.MAX_MANIFEST_BYTES.toLong(), BackupVideoManifest.MAX_MANIFEST_BYTES.toLong()) }
                     }
                 }
             }
@@ -171,7 +167,6 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
                 BackupConversationMerge.sections(captures.map { it.runtime }),
                 BackupConversationMerge.sections(captures.map { it.statistics }),
                 captures.flatMap { it.static }, captures.flatMap { it.historical }.toSet(),
-                captures.mapNotNull { it.video }.takeIf { it.isNotEmpty() }?.let(BackupConversationMerge::sections),
             )
         }
     }
@@ -191,7 +186,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         BackupRuntimeUsageCodec.validate(capture.runtime, owners, messages)
         BackupStatisticsCodec.validate(capture.statistics, owners)
         StaticGenerationCodec.decodeSection(StaticGenerationCodec.encodeSection(capture.static), messages)
-        BackupVideoManifest.decode(capture.video, messages)
+        BackupVideoManifest.decode(null, messages)
     }
     private fun exportPackage(configuration: Map<String, Any?>?, conversationId: ConversationId?): String =
         prepareExport(configuration, conversationId).use { it.file.readText(Charsets.UTF_8) }
@@ -267,8 +262,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         val images = references.all()
         // Check the metadata bound before opening any original image.
         val manifest = BackupImageManifest.encode(images)
-        val videoManifest = capture.video
-        val videos = BackupVideoManifest.decode(videoManifest, textData.getJSONArray("messages"))
+        val videos = BackupVideoManifest.decode(null, textData.getJSONArray("messages"))
         // Reserve the deduplicated package byte budget BEFORE opening video originals.
         val sizes = originals.mapValues { it.value.size.toLong() }.toMutableMap()
         fun reserve(hash: String, bytes: Long) {
@@ -314,7 +308,6 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             .put("runtime_usage_history", capture.runtime).put("statistics", capture.statistics)
             .put("static_generation_history", StaticGenerationCodec.encodeSection(capture.static))
         if (images.isNotEmpty()) payload.put("message_images", manifest)
-        if (videos.sidecars.isNotEmpty()) payload.put("message_videos", videoManifest)
         val inventory = inventory(payload)
         payload.put("inventory", inventoryJson(inventory))
         validatePayload(8, "export-validation", payload, originals)
@@ -369,7 +362,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
     private fun importParsed(parsed: Parsed, onStage: (String) -> Unit = {}): ImportResult {
         onStage("正在检查目标状态")
         val access = if (parsed.images.isEmpty()) null else requireNotNull(imageAssets) { "消息原图存储未接入；不能恢复图片引用" }
-        val video = if (parsed.videos.sidecars.isEmpty()) null else requireNotNull(videoIntegration) { "原视频存储未接入；不能恢复视频引用" }
+        val video = if (parsed.videos.references.isEmpty()) null else requireNotNull(videoIntegration) { "原视频存储未接入；不能恢复视频引用" }
         val db = transactions.database()
         check(!db.inTransaction()) { "完整备份原件阶段不能在外层SQL事务内" }
         val duplicateSnapshot = transactions.run { sql ->
@@ -431,7 +424,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
                 restoringConversations = if (duplicate) emptySet() else importedConversations)
             val result = run {
             if (duplicate) {
-                store.verifyRestoredBackup(db, parsed.payload.getString("text_backup"))
+                store.verifyRestoredBackup(db, textBackup, parsed.videos.sidecars)
                 verifyImportedTables(db, parsed.payload.getJSONObject("tables"), parsed.version, parsed.columns)
                 verifyStaticRestored(db, parsed)
                 BackupGenerationCodec.verifyRestored(db, parsed.generation)
@@ -439,14 +432,10 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
                 BackupRuntimeUsageCodec.verify(db, parsed.runtimeUsage)
                 BackupStatisticsCodec.verify(db, parsed.statistics)
                 verifyImportedConfiguration(db, parsed.payload.getJSONObject("config"))
-                store.verifyImportedVideoWitnesses(db, parsed.payload.getString("text_backup"))
-                // Original bytes were independently reverified outside SQL, not inferred from this marker.
-                BackupVideoManifest.verifySidecars(db, parsed.videos.sidecars)
                 return@run ImportResult(parsed.id, parsed.inventory, true)
             }
             // Existing parser validates text protocol, IDs, drafts and collisions; nested transaction shares helper.
-            if (video == null) store.importBackupForPackage(db, textBackup)
-            else store.importBackupForVideoAssets(db, textBackup, restoreUsageRetirements = false)
+            store.importBackupForPackage(db, textBackup, parsed.videos.sidecars)
             parsed.columns.forEach { (table, columns) -> val rows = parsed.payload.getJSONObject("tables").getJSONArray(table)
                 repeat(rows.length()) { val row = rows.getJSONObject(it); val values = ContentValues()
                     columns.forEach { key -> when (val value = row.get(key)) {
@@ -477,12 +466,6 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             if (parsed.static.isNotEmpty()) BackupHistoryRows.install(db)
             val importedMessages = objectOf(objectOf(parsed.payload.getString("text_backup")).getString("payload")).getJSONArray("messages")
             parsed.static.forEach { StaticGenerationCodec.saveInTransaction(db, it, importedMessages) }
-            if (video != null) {
-                // Parent persists against the actual imported physical rows, in THIS transaction.
-                video.restoreSidecars(db, parsed.videos.sidecars)
-                store.completeVideoBackupWitnesses(db, parsed.payload.getString("text_backup"), parsed.videos.sidecars)
-                BackupVideoManifest.verifySidecars(db, parsed.videos.sidecars)
-            }
             val importedAt = System.currentTimeMillis()
             check(db.insertOrThrow("neutral_imports", null, ContentValues().apply {
                 put("id", parsed.id); put("created", importedAt)
@@ -497,14 +480,13 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             BackupRuntimeUsageCodec.verify(db, parsed.runtimeUsage)
             // Immutable originals were published before SQL. SQL failure may leave private
             // orphans, but never authorizes deletion of shared/source image or video originals.
-            store.verifyRestoredBackup(db, parsed.payload.getString("text_backup"))
+            store.verifyRestoredBackup(db, textBackup, parsed.videos.sidecars)
             verifyImportedTables(db, parsed.payload.getJSONObject("tables"), parsed.version, parsed.columns)
             verifyStaticRestored(db, parsed)
             BackupGenerationCodec.verifyRestored(db, parsed.generation)
             BackupChildTaskCodec.verifyRestored(db, parsed.children)
             BackupRuntimeUsageCodec.verify(db, parsed.runtimeUsage)
             verifyImportedConfiguration(db, config)
-            BackupVideoManifest.verifySidecars(db, parsed.videos.sidecars)
             ImportResult(parsed.id, parsed.inventory, false)
             }
             onStage("正在提交导入事务")

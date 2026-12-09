@@ -160,7 +160,7 @@ class MarkdownTypingContract(unittest.TestCase):
         self.assertIn("val visible = reveal.limit(partId)\n    SideEffect { reveal.applied(partId, visible) }", renderer)
 
     def test_full_sources_still_project_once_not_per_frame(self):
-        self.assertIn("val projection = rememberMarkdownProjection(sources, streaming = turn.status == RunStatus.RUNNING && !requestComplete, windows = bodySources.map { it.window })", self.chat)
+        self.assertIn("val projection = rememberReplyBodyProjection(bodySources, streamingPart != null)", self.chat)
         self.assertIn("val reveal = rememberMarkdownReveal(bodySources, projection, streaming = turn.isStreaming,", self.chat)
         self.assertIn("onVisibleAdvance = onVisibleAdvance, enabled = ordered.leading.isNotEmpty() || reasoningReady, blockedSources = blockedSources,", self.chat)
         self.assertIn("live = turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()", self.chat)
@@ -227,11 +227,11 @@ class MarkdownTypingContract(unittest.TestCase):
         self.assertIn('is MessageContentUi.Text -> "text:$itemId"', workflow)
         assistant = self.chat.split('private fun AssistantTextContent(', 1)[1].split(
             '\n@Composable\ninternal fun UserMessageText', 1)[0]
-        self.assertIn('val textBody = rememberAssistantTextBody(emptySet(), bodySources, projection, reveal, generationComplete,\n        streamAnswer = true, reportNarrationDraw = leadingText.isNotEmpty())', assistant)
+        self.assertIn('val textBody = rememberAssistantTextBody(emptySet(), bodySources, projection, reveal, generationComplete,\n        streamAnswer = true, reportNarrationDraw = leadingText.isNotEmpty(), streamingPart = streamingPart)', assistant)
         text_body = self.chat.split('internal fun rememberAssistantTextBody(', 1)[1].split('private fun AssistantWorkflow(', 1)[0]
         for token in ('rememberUpdatedState(projection)', 'rememberUpdatedState(reveal)',
                       'RevealedMessageMarkdown(displayed, accepted?.blocksAt(index),',
-                      'generationComplete = currentComplete.value && displayed == text.text, deferBlockReveal = true,'):
+                      'displayed == text.text, deferBlockReveal = true,'):
             self.assertIn(token, text_body)
         self.assertEqual(1, assistant.count('val textBody = rememberAssistantTextBody('))
         self.assertEqual(2, assistant.count('textBody = textBody'))
@@ -356,7 +356,8 @@ class MarkdownTypingContract(unittest.TestCase):
         windows = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/MarkdownWindowProjection.kt').read_text()
         reconnect = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/ReconnectParts.kt').read_text()
         self.assertIn('val streaming: Boolean = false', source)
-        self.assertEqual(2, reconnect.count('turn.status == app.daiyu.android.domain.RunStatus.RUNNING'))
+        self.assertIn('.copy(streaming = false)', reconnect)
+        self.assertEqual(1, reconnect.count('turn.status == app.daiyu.android.domain.RunStatus.RUNNING'))
         self.assertIn('val streaming = window.streaming || parser === streamingMarkdownParser', windows)
         self.assertIn('val parser: MarkdownParserIdentity, val streaming: Boolean', windows)
         self.assertIn('MarkdownDocuments.get(window.source, parser, streaming)', windows)

@@ -38,7 +38,8 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
         val admittedOwner = ownerEpoch
         fun invoke(action: MessageAction, id: String, text: String? = null,
             images: List<app.daiyu.android.media.ImageAttachment> = emptyList(),
-            retainedImages: List<app.daiyu.android.domain.MessageImageReference>? = null) {
+            retainedImages: List<app.daiyu.android.domain.MessageImageReference>? = null,
+            retainedVideos: List<app.daiyu.android.media.video.MessageVideoReference>? = null) {
             val regeneration = action == MessageAction.REGENERATE
             if (lease !== token || !isCurrent()) {
                 if (regeneration) regenerationTrace(Code.REGEN_STALE)
@@ -58,7 +59,7 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
                 result(MessageActionResult.Rejected("消息操作快照不可用；请刷新后重试")); return
             }
             val admitted = controller.messageAction(action, target, replacementText = text, editImages = images,
-                retainedImages = retainedImages) {
+                retainedImages = retainedImages, retainedVideos = retainedVideos) {
                 // Busy/stream notifications may legitimately re-render the SAME editor while
                 // work is in flight. Rebinding fences old gestures, not an admitted receipt.
                 // Branch UNKNOWN is already retained by the controller, outside this UI lease;
@@ -82,6 +83,8 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
             onSaveEdit = { id, text -> invoke(MessageAction.SAVE_EDIT, id, text) },
             onSaveEditImages = { id, text, images, retained ->
                 invoke(MessageAction.SAVE_EDIT, id, text, images.toList(), retained?.toList()) },
+            onSaveEditMedia = { id, text, images, retained, videos ->
+                invoke(MessageAction.SAVE_EDIT, id, text, images.toList(), retained.toList(), videos.toList()) },
             onDeleteTurn = { invoke(MessageAction.DELETE_TURN, it) },
             onRetryStep = { invoke(MessageAction.RETRY_STEP, it) })
     }
@@ -89,5 +92,7 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
         val onBranch: (String) -> Unit,
         val onEditUser: (String) -> Unit, val onSaveEdit: (String, String) -> Unit, val onDeleteTurn: (String) -> Unit, val onRetryStep: (String) -> Unit,
         val onSaveEditImages: (String, String, List<app.daiyu.android.media.ImageAttachment>,
-            List<app.daiyu.android.domain.MessageImageReference>?) -> Unit)
+            List<app.daiyu.android.domain.MessageImageReference>?) -> Unit,
+        val onSaveEditMedia: (String, String, List<app.daiyu.android.media.ImageAttachment>,
+            List<app.daiyu.android.domain.MessageImageReference>, List<app.daiyu.android.media.video.MessageVideoReference>) -> Unit)
 }

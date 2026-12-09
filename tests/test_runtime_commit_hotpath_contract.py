@@ -24,7 +24,7 @@ class RuntimeCommitHotpathContract(unittest.TestCase):
         stored = database.split('internal fun storedMessage(', 1)[1].split('internal fun videoInputs', 1)[0]
         self.assertIn('StoredMessageColumns(', stored)
         self.assertIn('decodeReuse.read(columns, ::decodeColumns, ::validateRead)', stored)
-        self.assertIn('SQLiteMessageVideoStore.readVerified(db, message)', stored)
+        self.assertIn('MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)', stored)
 
     def test_utf8_writer_is_reused_but_cleared_at_failure_terminal_and_close(self):
         self.assertIn('private val checkpointJsonWriter = CheckpointJsonWriter()', self.source)

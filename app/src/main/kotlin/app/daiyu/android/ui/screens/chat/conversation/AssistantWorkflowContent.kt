@@ -14,6 +14,13 @@ internal data class AssistantWorkflowContent(
     val leading: List<MessageContentUi> = emptyList(),
 )
 
+internal fun streamingBodyPart(turn: ChatTurnUi.Assistant, ordered: AssistantWorkflowContent,
+    requestComplete: Boolean): String? = if (turn.isStreaming && turn.status == RunStatus.RUNNING && !requestComplete &&
+    ordered.pending.isEmpty()) {
+    val last = ordered.body.lastOrNull() ?: if (ordered.steps.isEmpty()) ordered.leading.lastOrNull() else null
+    (last as? MessageContentUi.Text)?.itemId
+} else null
+
 /** Keep source partitions intact: reconnect offsets are classified before display filtering. */
 internal fun AssistantWorkflowContent.withResolvedTerminalCards(): AssistantWorkflowContent {
     val visibleSteps = steps.filter { it !is MessageContentUi.Tool || it.step.isVisibleInWorkflow }

@@ -105,6 +105,23 @@ internal fun MessageMarkdown(text: String, modifier: Modifier = Modifier, markdo
 
 internal val LocalMarkdownParser = staticCompositionLocalOf<(String) -> List<MarkdownBlock>> { defaultMarkdownParser }
 
+/** Parse completed parts normally, including when the live part has identical text. */
+@Composable
+internal fun rememberReplyBodyProjection(sources: List<MarkdownTypingSource>, streamingTail: Boolean): MarkdownProjection? {
+    val settled = if (streamingTail) sources.dropLast(1) else sources
+    val tail = sources.lastOrNull()?.takeIf { streamingTail }
+    val prefix = rememberMarkdownProjection(settled.map { it.text }, windows = settled.map { it.window })
+    val active = rememberMarkdownProjection(listOfNotNull(tail?.text), streaming = tail != null,
+        windows = listOfNotNull(tail?.window))
+    return remember(prefix, active, tail, settled.size) {
+        when {
+            settled.isEmpty() && tail != null -> active
+            prefix == null || prefix.sources.size != settled.size || tail == null || active?.sources?.size != 1 -> prefix
+            else -> prefix.followedBy(active)
+        }
+    }
+}
+
 @Composable
 internal fun rememberMarkdownProjection(sources: List<String>, streaming: Boolean = false,
     windows: List<app.daiyu.android.MarkdownSourceWindow?> = emptyList(),

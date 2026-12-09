@@ -81,7 +81,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
     def test_body_and_thought_both_defer_frame_reads_to_markdown_leaves(self):
         chat = (BASE / 'ChatMessageList.kt').read_text()
         reasoning = (BASE / 'ReportedReasoningCard.kt').read_text()
-        self.assertIn('generationComplete = currentComplete.value && displayed == text.text, deferBlockReveal = true,', chat)
+        self.assertIn('displayed == text.text, deferBlockReveal = true,', chat)
         self.assertIn('deferBlockReveal = true', reasoning)
         ui = (BASE / 'MessageMarkdown.kt').read_text()
         self.assertIn('visibility = reveal.visibility(partId)', ui)
@@ -98,7 +98,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
                       'currentSources.value.indexOfFirst { it.id == text.itemId }',
                       'accepted?.sources?.getOrNull(index)?.takeIf { text.text.startsWith(it) }',
                       'RevealedMessageMarkdown(displayed, accepted?.blocksAt(index)',
-                      'generationComplete = currentComplete.value && displayed == text.text'):
+                      'generationComplete = (if (streamAnswer) text.itemId != currentStreamingPart.value else currentComplete.value)'):
             self.assertIn(token, chat)
 
     def test_running_body_shares_the_ink_and_word_layout_path(self):

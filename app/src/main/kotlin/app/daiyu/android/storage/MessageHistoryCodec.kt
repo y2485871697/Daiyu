@@ -84,7 +84,7 @@ object MessageHistoryCodec {
         fun field(value: String) { app.daiyu.android.context.Utf8Payload.byteCount(value, 4L * 1024 * 1024) }
         segment.blocks.forEach { block -> when (block) {
             is MessageBlock.Text -> field(block.text)
-            is MessageBlock.Image -> Unit // Immutable metadata was validated by core-domain.
+            is MessageBlock.Video, is MessageBlock.Image -> Unit // Immutable metadata was validated by core-domain.
             is MessageBlock.Tool -> { field(block.invocation.arguments); block.result?.let(::field) }
         } }
         segment.protocolItems.forEach(::field)
@@ -102,6 +102,7 @@ object MessageHistoryCodec {
     private fun encodeBlocks(blocks: List<MessageBlock>) = JSONArray().apply {
         blocks.forEach { block -> put(when (block) {
             is MessageBlock.Text -> JSONObject().put("type", "text").put("item", block.itemId).put("text", block.text)
+            is MessageBlock.Video -> MessageVideoBlockCodec.encodeBlock(block)
             is MessageBlock.Image -> MessageImageReferenceCodec.encodeBlock(block)
             is MessageBlock.Tool -> JSONObject().put("type", "tool").put("id", block.invocation.id.value)
                 .put("name", block.invocation.name).put("arguments", block.invocation.arguments)
@@ -112,6 +113,7 @@ object MessageHistoryCodec {
     private fun decodeBlocks(array: JSONArray): List<MessageBlock> = (0 until array.length()).map { index ->
         val block = array.getJSONObject(index)
         when (text(block, "type")) {
+            "video" -> MessageVideoBlockCodec.decodeBlock(block)
             "image" -> MessageImageReferenceCodec.decodeBlock(block)
             "text" -> {
                 require(block.keys().asSequence().toSet() == setOf("type", "item", "text"))
@@ -130,6 +132,7 @@ object MessageHistoryCodec {
         repeat(array.length()) { index ->
             val block = array.getJSONObject(index)
             when (text(block, "type")) {
+                "video" -> MessageVideoBlockCodec.decodeBlock(block)
                 "image" -> MessageImageReferenceCodec.decodeBlock(block)
                 "text" -> { require(block.keys().asSequence().toSet() == setOf("type", "item", "text")); text(block, "item"); text(block, "text") }
                 "tool" -> {

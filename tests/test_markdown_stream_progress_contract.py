@@ -38,7 +38,7 @@ class MarkdownStreamProgressContract(unittest.TestCase):
             '\n@Composable\ninternal fun UserMessageText', 1)[0]
         for token in [
             'val textBody = rememberAssistantTextBody(emptySet(), bodySources, projection, reveal, generationComplete,',
-            'streamAnswer = true, reportNarrationDraw = leadingText.isNotEmpty())',
+            'streamAnswer = true, reportNarrationDraw = leadingText.isNotEmpty(), streamingPart = streamingPart)',
             'work?.takeIf { workflowVisible }?.let {',
             'AssistantWorkflow(it, ordered.steps, turn.listKey,',
             'MessageContent(ordered.body, actions, imageLoader, markdown = true',
@@ -47,7 +47,7 @@ class MarkdownStreamProgressContract(unittest.TestCase):
         leaf = chat.split('internal fun rememberAssistantTextBody(', 1)[1].split('private fun AssistantWorkflow(', 1)[0]
         for token in ['rememberUpdatedState(projection)', 'rememberUpdatedState(reveal)',
                       'rememberUpdatedState(generationComplete)', 'accepted?.blocksAt(index)',
-                      'generationComplete = currentComplete.value && displayed == text.text, deferBlockReveal = true,']:
+                      'displayed == text.text, deferBlockReveal = true,']:
             self.assertIn(token, leaf)
         workflow = chat.split('private fun AssistantWorkflow(', 1)[1]
         self.assertIn('WorkProcessCard(work, ownerKey,', workflow)

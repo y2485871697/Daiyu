@@ -65,7 +65,7 @@ class ModelContextSummarizerTest : InstrumentationTestCase() {
             when (block) {
                 is MessageBlock.Text -> block.text
                 is MessageBlock.Tool -> block.result.orEmpty()
-                is MessageBlock.Image -> error("unexpected fixture image")
+                is MessageBlock.Image, is MessageBlock.Video -> error("unexpected fixture image")
             }
         }
         val rawBudget = TokenTailCompression.textTokens(rawText) + 16

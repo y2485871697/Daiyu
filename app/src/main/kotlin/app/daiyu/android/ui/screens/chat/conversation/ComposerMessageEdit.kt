@@ -90,7 +90,8 @@ private fun ComposerEditImageThumbnail(image: MessageImageUi, number: Int, loade
 @Composable
 internal fun ComposerEditAttachments(images: List<MessageContentUi.Image>, videos: List<MessageVideoReference>,
     loader: MessageImageLoader?, enabled: Boolean = false,
-    onRemoveImage: (MessageContentUi.Image) -> Unit = {}) {
+    onRemoveImage: (MessageContentUi.Image) -> Unit = {},
+    onRemoveVideo: (MessageVideoReference) -> Unit = {}) {
     if (images.isEmpty() && videos.isEmpty()) return
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
         .padding(horizontal = 14.dp, vertical = 8.dp).testTag("message-edit-attachments"),
@@ -117,6 +118,8 @@ internal fun ComposerEditAttachments(images: List<MessageContentUi.Image>, video
                 Text("${video.width} × ${video.height} · ${video.durationMs / 1000}s",
                     style = MiuixTheme.textStyles.footnote1.copy(fontSize = 11.sp),
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                if (enabled) Text("移除", Modifier.conversationClickable { onRemoveVideo(video) }
+                    .testTag("message-edit-video-remove:$index"), style = MiuixTheme.textStyles.footnote1)
             }
         }
     }

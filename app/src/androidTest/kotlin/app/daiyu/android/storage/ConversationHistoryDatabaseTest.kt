@@ -50,7 +50,7 @@ class ConversationHistoryDatabaseTest : InstrumentationTestCase() {
             old.version = 4
         }
         var db = open(context)
-        assertEquals(35, db.readableDatabase.version)
+        assertEquals(36, db.readableDatabase.version)
         assertEquals("[]", db.readableDatabase.rawQuery("SELECT history_segments FROM messages", null).use { it.moveToFirst(); it.getString(0) })
         db.close(); databases.remove(db)
         db = open(context)
@@ -66,7 +66,7 @@ class ConversationHistoryDatabaseTest : InstrumentationTestCase() {
         assertEquals(listOf("正文一", "工具结果", "正文二"), loaded.blocks.map { when (it) {
             is MessageBlock.Text -> it.text
             is MessageBlock.Tool -> it.result ?: ""
-            is MessageBlock.Image -> error("This text/tool fixture must not contain an image")
+            is MessageBlock.Image, is MessageBlock.Video -> error("This text/tool fixture must not contain an image")
         } })
         assertEquals(1, loaded.historySegments.size)
         val backup = db.exportBackup()
@@ -129,7 +129,7 @@ class ConversationHistoryDatabaseTest : InstrumentationTestCase() {
             when(it) {
                 is MessageBlock.Text -> it.text
                 is MessageBlock.Tool -> it.result
-                is MessageBlock.Image -> error("This runner text/tool fixture must not contain an image")
+                is MessageBlock.Image, is MessageBlock.Video -> error("This runner text/tool fixture must not contain an image")
             }
         })
         val backup=db.exportBackup();assertTrue(backup.contains("history_segments"))

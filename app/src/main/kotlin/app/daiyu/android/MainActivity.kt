@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import app.daiyu.android.storage.videoAssets
 import app.daiyu.android.diagnostics.HapticTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 
@@ -2759,6 +2760,11 @@ class MainActivity : ComponentActivity() {
                                                             inlineMessageEditor = editor.copy(images = retained)
                                                             publishChat(rowsChanged = false)
                                                         }
+                                                    }, onRemoveVideo = { video ->
+                                                        if (editImageRemovalCurrent() && video in editor.videos) {
+                                                            inlineMessageEditor = editor.copy(videos = editor.videos.filterNot { it == video })
+                                                            publishChat(rowsChanged = false)
+                                                        }
                                                     })
                                                 val additions by editor.additions.attachments.state.collectAsStateWithLifecycle()
                                                 val additionActions = editor.additions.actions
@@ -3987,7 +3993,7 @@ class MainActivity : ComponentActivity() {
                 if (currentChat() && editorMatches() && !controller.dataBusy && text == editor.text && editor.canSubmit && !editReferencePending(editor) &&
                     editor.target == (actionSnapshot?.renderedTargets?.get(editor.key) ?: actionSnapshot?.targets?.get(editor.key))) {
                     val added = editor.additions.ready
-                    messageCallbacks.onSaveEditImages(editor.key, text, added, editor.retainedImages)
+                    messageCallbacks.onSaveEditMedia(editor.key, text, added, editor.retainedImages, editor.videos)
                     controller.regenerationPreview()?.takeIf { it.target == editor.target && it.editedText == text }?.let { preview ->
                         val originals = editor.images + editor.videos.map { reference ->
                             MessageContentUi.Video(MessageVideoUi(
@@ -8401,7 +8407,7 @@ class MainActivity : ComponentActivity() {
                                 entry.message.blocks.filterIsInstance<app.daiyu.android.domain.MessageBlock.Image>().forEachIndexed { index, image ->
                                     add("图片 ${index + 1} · ${image.reference.width} × ${image.reference.height}")
                                 }
-                                entry.videos.flatMap { it.references }.forEachIndexed { index, video ->
+                                entry.message.blocks.videoAssets().forEachIndexed { index, video ->
                                     add("视频 ${index + 1} · ${video.width} × ${video.height} · ${video.durationMs / 1000} 秒")
                                 }
                                 references.references.forEach { add("${it.kind} · ${it.label}") }
@@ -9441,6 +9447,7 @@ internal fun copyableImageHostText(message: Message): String? {
     return message.blocks.map(LegacySearchDisplay::display).joinToString("\n") { block -> when (block) {
         is MessageBlock.Text -> block.text
         is MessageBlock.Tool -> copyableTerminalToolText(block) ?: "${block.invocation.name}: ${block.result ?: "未完成"}"
+        is MessageBlock.Video -> "[视频]"
         is MessageBlock.Image -> "[图片]"
     } }
 }

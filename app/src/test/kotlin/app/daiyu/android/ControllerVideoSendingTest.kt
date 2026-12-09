@@ -51,8 +51,6 @@ class ControllerVideoSendingTest {
         context.deleteDatabase("conversations.db")
         root = Files.createTempDirectory("controller-video").toFile()
         db = ConversationDatabase(context)
-        // Install the fixture schema explicitly; production migration is not exercised here.
-        ControllerVideoManifestWitness.installSchema(db.writableDatabase)
         preferences = context.getSharedPreferences("controller-video-${UUID.randomUUID()}", 0)
         journal = ControllerVideoJournal(preferences)
         assets = VideoAssetStore(File(root, "videos"), VideoAttachmentLimits(), VideoInspector { _, _, _ ->
@@ -85,12 +83,7 @@ class ControllerVideoSendingTest {
     private fun rejected(block: () -> Unit) { assertNotNull(runCatching(block).exceptionOrNull()) }
     private fun phase(): String = JSONObject(preferences.all.values.single() as String).getString("phase")
     private fun sendText(user: Message, assistant: Message) {
-        // Explicitly emulate the mandatory parent DB hook, atomically with both message rows.
-        DatabaseTransactions { db.writableDatabase }.run { sql ->
-            db.send(user, assistant)
-            ControllerVideoManifestWitness.insert(sql, user, emptyList())
-            ControllerVideoManifestWitness.insert(sql, assistant, emptyList())
-        }
+        db.send(user, assistant)
     }
 
     @Test fun frozenMessageTimeSurvivesFullEqualityCommitAndReceiptRecoveryIncludingLegacyNullAndEpoch() {
@@ -220,7 +213,7 @@ class ControllerVideoSendingTest {
         assertEquals(1, preferences.all.size)
     }
 
-    @Test fun finalCasIncludesPreviouslyEmptySidecarAndPhysicalTextAndDraft() {
+    @Test fun finalCasIncludesInlineVideoAndPhysicalTextAndDraft() {
         val conversation = db.create("default")
         val seed = Message(MessageId("seed"), conversation.id, RunId("seed-run"), "user",
             listOf(MessageBlock.Text("text", "seed body")), RunStatus.COMPLETED)
@@ -229,12 +222,10 @@ class ControllerVideoSendingTest {
         val ready = ready(request)
         val owner = MessageVideoOwner(conversation.id.value, seed.id.value)
         val reference = assets.prepare(owner, request.videos.first())
-        // Corrupt metadata directly: a legitimate insert may not overwrite a zero-video witness.
-        db.writableDatabase.execSQL("INSERT INTO message_video_inputs(message_id,payload) VALUES(?,?)",
-            arrayOf(seed.id.value, MessageVideoInputCodec.encode(seed, listOf(MessageVideoInput(owner, listOf(reference))))))
+        db.writableDatabase.execSQL("UPDATE messages SET blocks=json_insert(blocks,'$[#]',json(?)) WHERE id=?",
+            arrayOf(MessageVideoBlockCodec.encodeBlock(MessageVideoBlockCodec.fromAsset(reference)).toString(), seed.id.value))
         assertEquals(VideoDraftOutcome.REJECTED, commit(ready).outcome)
         assertEquals("REJECTED", phase())
-        // The deliberately corrupted seed must not pass a checked runtime history read.
         db.readableDatabase.rawQuery("SELECT count(*) FROM messages WHERE conversation_id=?",
             arrayOf(conversation.id.value)).use { c ->
             assertTrue(c.moveToFirst()); assertEquals(2, c.getInt(0))
@@ -326,17 +317,6 @@ class ControllerVideoSendingTest {
         assertEquals(VideoDraftOutcome.UNKNOWN, journal.recover(draft, db).outcome)
     }
 
-    @Test fun sidecarLostBeforeFirstNewRunCaptureAndMissingWitnessCannotBecomeTextOnly() {
-        val fixture = acceptedForRestart()
-        val draft = restoreHost(fixture)
-        db.writableDatabase.delete("message_video_inputs", "message_id=?", arrayOf(fixture.user.value))
-        // No baseline exists in this adapter/process; persistent witness is the only expectation.
-        rejected { adapter.history.capture(fixture.conversation) }
-        assertEquals(VideoDraftOutcome.UNKNOWN, journal.recover(draft, db).outcome)
-        db.writableDatabase.delete(ControllerVideoManifestWitness.TABLE, "message_id=?", arrayOf(fixture.user.value))
-        rejected { adapter.history.capture(fixture.conversation) }
-    }
-
     @Test fun corruptOrMissingJournalNeverInfersAcceptanceFromFilesOrDatabase() {
         val fixture = acceptedForRestart()
         val draft = restoreHost(fixture)
@@ -348,15 +328,7 @@ class ControllerVideoSendingTest {
         assertEquals(2, db.messages(fixture.conversation).size)
     }
 
-    @Test fun knownVideoWithSidecarButWithoutWitnessFailsClosedOnCaptureAndRecovery() {
-        val fixture = acceptedForRestart()
-        val draft = restoreHost(fixture)
-        db.writableDatabase.delete(ControllerVideoManifestWitness.TABLE, "message_id=?", arrayOf(fixture.user.value))
-        rejected { adapter.history.capture(fixture.conversation) }
-        assertEquals(VideoDraftOutcome.UNKNOWN, journal.recover(draft, db).outcome)
-    }
-
-    @Test fun witnessedPureTextStillPreflightsWithoutVideoPermission() {
+    @Test fun pureTextStillPreflightsWithoutVideoPermission() {
         val conversation = db.create("default")
         val user = Message(MessageId("text-user"), conversation.id, RunId("text-run"), Message.USER_ROLE,
             listOf(MessageBlock.Text("user", "ordinary text")), RunStatus.COMPLETED)
@@ -366,17 +338,17 @@ class ControllerVideoSendingTest {
         assertNull(plan.videos)
     }
 
-    @Test fun acceptedRecoveryRequiresAuthoritativeSidecarNotJournalOrOriginalExistence() {
+    @Test fun acceptedRecoveryRequiresAuthoritativeVideoBlockNotJournalOrOriginalExistence() {
         val request = request(); db.draft(request.text)
         val ready = ready(request)
         assertEquals(VideoDraftOutcome.ACCEPTED, commit(ready).outcome)
-        db.writableDatabase.delete("message_video_inputs", "message_id=?", arrayOf(ready.attempt.userId.value))
+        db.writableDatabase.execSQL("UPDATE messages SET blocks=json_remove(blocks,'$[#-1]') WHERE id=?", arrayOf(ready.attempt.userId.value))
         assertEquals("ACCEPTED", phase())
         assertEquals(VideoDraftOutcome.UNKNOWN, journal.recover(request, db).outcome)
         assertEquals(VideoDraftOutcome.UNKNOWN, ControllerVideoAttempt(request, journal).reserve(db)?.outcome)
     }
 
-    @Test fun segmentedUserOwnershipIsUniqueAndNeverDeduplicated() {
+    @Test fun segmentedUserUsesVideoFromItsInlineBlocks() {
         val c = ConversationId("c"); val run = RunId("r")
         val user = Message(MessageId("u"), c, run, "user", listOf(MessageBlock.Text("t", "body")), RunStatus.COMPLETED)
         val owner = user.copy(id = MessageId("a"), role = "assistant", blocks = emptyList(), historySegments = listOf(
@@ -384,19 +356,16 @@ class ControllerVideoSendingTest {
         val videoOwner = MessageVideoOwner("c", "u")
         val input = MessageVideoInput(videoOwner, listOf(MessageVideoReference(videoOwner, UUID.randomUUID().toString(),
             "video/mp4", 3, "a".repeat(64), 1000, 32, 24)))
-        val valid = ControllerVideoHistorySnapshot(c, true, listOf(user, owner), listOf(emptyList(), listOf(input)))
+        val valid = ControllerVideoHistorySnapshot(c, true, listOf(user.withVideoInputs(listOf(input)), owner.withVideoInputs(listOf(input))))
         assertEquals(listOf(videoOwner), valid.inputs.map { it.owner })
-        rejected { ControllerVideoHistorySnapshot(c, true, listOf(user, owner), listOf(listOf(input), listOf(input))) }
-        rejected { ControllerVideoHistorySnapshot(c, true, listOf(user, user), listOf(listOf(input), emptyList())) }
-        rejected { validateVideoHistory(listOf(owner.copy(historySegments = emptyList())), listOf(input)) }
     }
 
-    @Test fun canonicalSidecarIgnoresJsonWhitespaceButPhysicalChangesFailCas() {
+    @Test fun canonicalBlocksIgnoresJsonWhitespaceButPhysicalChangesFailCas() {
         val request = request(); db.draft(request.text)
         val ready = ready(request); assertEquals(VideoDraftOutcome.ACCEPTED, commit(ready).outcome)
         val snapshot = adapter.history.capture(ready.attempt.conversationId)
         val sql = db.writableDatabase
-        sql.execSQL("UPDATE message_video_inputs SET payload='  ' || payload || '  ' WHERE message_id=?",
+        sql.execSQL("UPDATE messages SET blocks='  ' || blocks || '  ' WHERE id=?",
             arrayOf(ready.attempt.userId.value))
         DatabaseTransactions { sql }.run { adapter.history.assertCurrent(it, snapshot) }
         db.save(ready.prepared.assistant.copy(status = RunStatus.COMPLETED))
@@ -479,7 +448,7 @@ class ControllerVideoSendingTest {
             when (message.role) {
                 Message.USER_ROLE -> {
                     val owner = MessageVideoOwner(message.conversationId.value, message.id.value)
-                    val expectedBlocks = message.blocks.map { block ->
+                    val expectedBlocks = message.blocks.mapNotNull { block ->
                         when (block) {
                             is MessageBlock.Text -> "input_text" to block.text
                             is MessageBlock.Image -> {
@@ -487,6 +456,7 @@ class ControllerVideoSendingTest {
                                 seenImages.add(block.reference)
                                 "input_image" to imageUrls.getValue(block.reference)
                             }
+                            is MessageBlock.Video -> null
                             is MessageBlock.Tool -> error("Unexpected tool in payload fixture")
                         }
                     } + videoUrls[owner].orEmpty().map { "input_video" to it }
@@ -634,7 +604,7 @@ class ControllerVideoSendingTest {
         val noGrant = adapter.wrap(provider, null, follow.conversationId, active.id, baseline, null, { false }) { _, _, _, _ -> error("no transport") }
         rejected { noGrant.open(rows) }
         runtimeCancelled = false
-        db.writableDatabase.delete("message_video_inputs", "message_id=?", arrayOf(ready.attempt.userId.value))
+        db.writableDatabase.execSQL("UPDATE messages SET blocks=json_remove(blocks,'$[#-1]') WHERE id=?", arrayOf(ready.attempt.userId.value))
         rejected { port.open(rows) } // missing metadata cannot become a text-only request mid-run
         assertEquals(4, connections.size)
     }

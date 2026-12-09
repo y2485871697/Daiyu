@@ -37,15 +37,8 @@ class MessageVideoBackupAssets(private val store: VideoAssetStore) : BackupVideo
 /** One physical message's complete ordered sidecar; payload is the existing v1 codec, not a path. */
 data class BackupVideoSidecar(val messageId: String, val payload: String)
 
-/**
- * Inject ONLY at an asset-capable complete-backup entry. exportText must use the existing text
- * exporter with its video-only guard bypassed, not change the ordinary text export contract.
- * Both callbacks receive the SAME active SQLite transaction as the complete backup operation.
- * restoreSidecars must validate against the persisted physical message (including history), use
- * SQLiteMessageVideoStore.insert, and never call send/prepare or mint replacement asset IDs.
- */
+/** Complete backup can read originals; plain text export cannot. */
 class BackupVideoIntegration(
     val assets: BackupVideoAssets,
     val exportText: (SQLiteDatabase, ConversationId?) -> String,
-    val restoreSidecars: (SQLiteDatabase, List<BackupVideoSidecar>) -> Unit,
 )

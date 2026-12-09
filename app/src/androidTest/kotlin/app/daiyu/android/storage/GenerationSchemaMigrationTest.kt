@@ -71,48 +71,9 @@ class GenerationSchemaMigrationTest : InstrumentationTestCase() {
             buildList { while (c.moveToNext()) add(c.getString(1)) }
         }
 
-    /** Assert the v12 DDL itself, not merely the presence of a table with the right name. */
-    private fun assertVideoSidecarSchema(db: SQLiteDatabase) {
-        assertTrue(tableExists(db, "message_video_inputs"))
-        val expected = """CREATE TABLE message_video_inputs(
-            message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-            payload TEXT NOT NULL CHECK(typeof(payload)='text' AND length(CAST(payload AS BLOB)) BETWEEN 1 AND 1048576)
-        )"""
-        fun normalized(sql: String) = sql.replace(Regex("\\s+"), "").lowercase()
-        assertEquals(normalized(expected), normalized(scalar(db,
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='message_video_inputs'")))
-        assertEquals(listOf("message_id", "payload"), columns(db, "message_video_inputs"))
-        db.rawQuery("PRAGMA foreign_key_list(message_video_inputs)", null).use { c ->
-            assertTrue(c.moveToFirst())
-            assertEquals("messages", c.getString(c.getColumnIndexOrThrow("table")))
-            assertEquals("message_id", c.getString(c.getColumnIndexOrThrow("from")))
-            assertEquals("id", c.getString(c.getColumnIndexOrThrow("to")))
-            assertEquals("CASCADE", c.getString(c.getColumnIndexOrThrow("on_delete")))
-            assertFalse(c.moveToNext())
-        }
-    }
-
-    private fun assertVideoWitnessSchema(db: SQLiteDatabase) {
-        val expected = """CREATE TABLE message_video_witnesses(
-            message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-            reference_count INTEGER NOT NULL CHECK(typeof(reference_count)='integer' AND reference_count BETWEEN -1 AND 1024),
-            manifest_sha256 TEXT,
-            CHECK((reference_count=-1 AND manifest_sha256 IS NULL) OR
-              (reference_count>=0 AND typeof(manifest_sha256)='text' AND length(manifest_sha256)=64
-               AND manifest_sha256 NOT GLOB '*[^0-9a-f]*'))
-        )"""
-        fun normalized(sql: String) = sql.replace(Regex("\\s+"), "").lowercase()
-        assertEquals(normalized(expected), normalized(scalar(db,
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='message_video_witnesses'")))
-        assertEquals(listOf("message_id", "reference_count", "manifest_sha256"), columns(db, "message_video_witnesses"))
-        db.rawQuery("PRAGMA foreign_key_list(message_video_witnesses)", null).use { c ->
-            assertTrue(c.moveToFirst())
-            for ((column, value) in listOf("table" to "messages", "from" to "message_id", "to" to "id",
-                    "on_update" to "NO ACTION", "on_delete" to "CASCADE", "match" to "NONE")) {
-                assertEquals(column, value, c.getString(c.getColumnIndexOrThrow(column)))
-            }
-            assertFalse(c.moveToNext())
-        }
+    private fun assertNoVideoSideTables(db: SQLiteDatabase) {
+        assertFalse(tableExists(db, "message_video_inputs"))
+        assertFalse(tableExists(db, "message_video_witnesses"))
     }
 
     private fun scalar(db: SQLiteDatabase, sql: String): String = db.rawQuery(sql, null).use {
@@ -169,8 +130,6 @@ class GenerationSchemaMigrationTest : InstrumentationTestCase() {
                 db.execSQL("UPDATE composer SET draft='composer retained'")
                 db.execSQL("DROP TABLE generation_outputs")
                 db.execSQL("DROP TABLE generation_attempts")
-                db.execSQL("DROP TABLE message_video_witnesses")
-                db.execSQL("DROP TABLE message_video_inputs")
                 assertFalse(tableExists(db, "message_video_inputs"))
                 assertFalse(tableExists(db, "message_video_witnesses"))
                 db.version = version
@@ -248,9 +207,8 @@ class GenerationSchemaMigrationTest : InstrumentationTestCase() {
 
     fun testFreshInstallHasBothTablesOwnerIndexAndStrictNumericConstraints() {
         val f = fixture(); val helper = f.helper(); val db = helper.writableDatabase
-        assertEquals(35, db.version)
-        assertVideoSidecarSchema(db)
-        assertEquals(0, count(db, "message_video_inputs"))
+        assertEquals(36, db.version)
+        assertNoVideoSideTables(db)
         assertTrue(tableExists(db, "generation_attempts")); assertTrue(tableExists(db, "generation_outputs"))
         assertEquals("generation_outputs", scalar(db,
             "SELECT tbl_name FROM sqlite_master WHERE name='generation_outputs_owner' AND type='index'"))
@@ -267,8 +225,8 @@ class GenerationSchemaMigrationTest : InstrumentationTestCase() {
         }
         helper.close()
         val reopenedDb = f.helper().writableDatabase
-        assertEquals(35, reopenedDb.version)
-        assertVideoSidecarSchema(reopenedDb)
+        assertEquals(36, reopenedDb.version)
+        assertNoVideoSideTables(reopenedDb)
         assertEquals(before, snapshot(reopenedDb))
     }
 
@@ -292,12 +250,11 @@ class GenerationSchemaMigrationTest : InstrumentationTestCase() {
                 if (version == 29) source.version = 29
                 assertEquals(version, source.version)
                 assertFalse(tableExists(source, "conversation_model_selections"))
-                if (version == 29) assertVideoSidecarSchema(source)
-                else assertFalse(tableExists(source, "message_video_inputs"))
+                assertNoVideoSideTables(source)
                 snapshot(source)
             }
             val helper = f.helper(); val db = helper.writableDatabase
-            assertEquals("source v$version", 35, db.version)
+            assertEquals("source v$version", 36, db.version)
             assertModelSelectionSchema(db)
             assertEquals(0, count(db, "conversation_model_selections"))
             if (version == 29) {
@@ -310,8 +267,7 @@ class GenerationSchemaMigrationTest : InstrumentationTestCase() {
                     assertEquals(table, rows, migrated[table])
                 }
             }
-            assertVideoSidecarSchema(db)
-            assertEquals(0, count(db, "message_video_inputs"))
+            assertNoVideoSideTables(db)
             assertTrue(tableExists(db, "generation_attempts")); assertTrue(tableExists(db, "generation_outputs"))
             assertEquals(0, count(db, "generation_attempts")); assertEquals(0, count(db, "generation_outputs"))
             assertEquals("retained draft", helper.conversations().single().draft)
@@ -325,14 +281,14 @@ class GenerationSchemaMigrationTest : InstrumentationTestCase() {
             val after = snapshot(db)
             helper.close()
             val reopenedDb = f.helper().writableDatabase
-            assertEquals(35, reopenedDb.version)
+            assertEquals(36, reopenedDb.version)
             assertModelSelectionSchema(reopenedDb)
-            assertVideoSidecarSchema(reopenedDb)
+            assertNoVideoSideTables(reopenedDb)
             assertEquals(after, snapshot(reopenedDb))
         }
     }
 
-    fun testStrictV11AddsOnlyVideoSidecarAndPreservesOutputsTombstoneAndBlobAcrossReopen() {
+    fun testStrictV11PreservesOutputsTombstoneAndBlobAcrossReopen() {
         val f = fixture()
         // v10 contributes only the unchanged core. Install the real strict v11 generation
         // schemas explicitly; never use the permissive legacy table or seedCore(11).
@@ -381,35 +337,13 @@ class GenerationSchemaMigrationTest : InstrumentationTestCase() {
             snapshot(db)
         }
         val helper = f.helper(); val db = helper.writableDatabase
-        assertEquals(35, db.version)
-        assertVideoSidecarSchema(db)
-        assertVideoWitnessSchema(db)
-        assertEquals(0, count(db, "message_video_inputs"))
+        assertEquals(36, db.version)
+        assertNoVideoSideTables(db)
         val after = snapshot(db)
-        val addedTables = setOf("message_video_inputs", "message_video_witnesses")
-        assertEquals(before.keys + addedTables, after.keys)
-        val addedSchema = after.getValue("schema").filter { it.split('\u0000')[2] in addedTables }
-        assertEquals(listOf(
-            listOf("index", "sqlite_autoindex_message_video_inputs_1", "message_video_inputs"),
-            listOf("index", "sqlite_autoindex_message_video_witnesses_1", "message_video_witnesses"),
-            listOf("table", "message_video_inputs", "message_video_inputs"),
-            listOf("table", "message_video_witnesses", "message_video_witnesses"),
-        ), addedSchema.map { it.split('\u0000').take(3) })
-        addedSchema.filter { it.split('\u0000')[0] == "index" }.forEach { assertEquals("", it.split('\u0000')[3]) }
-        assertEquals(before["schema"], after.getValue("schema").filterNot { it.split('\u0000')[2] in addedTables })
+        assertEquals(before.keys, after.keys)
+        assertEquals(before["schema"], after["schema"])
         before.filterKeys { it != "version" && it != "schema" }.forEach { (table, rows) ->
             assertEquals(table, rows, after[table])
-        }
-        val migratedMessage = helper.messages(ConversationId(f.binding.conversationId)).single().second
-        val expectedWitness = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(MessageVideoInputCodec.encode(migratedMessage, emptyList()).toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it.toInt() and 255) }
-        db.rawQuery("SELECT message_id,reference_count,manifest_sha256 FROM message_video_witnesses", null).use { c ->
-            assertTrue(c.moveToFirst())
-            assertEquals(f.binding.assistantMessageId, c.getString(0))
-            assertEquals(0, c.getInt(1))
-            assertEquals(expectedWitness, c.getString(2))
-            assertFalse(c.moveToNext())
         }
         val found = f.outputStore(helper).find(f.attempt, 0)!!
         assertEquals(receipt, found.receipt.assetId)
@@ -417,9 +351,8 @@ class GenerationSchemaMigrationTest : InstrumentationTestCase() {
             SQLiteGenerationAttemptStore({ db }, f.binding).reserve(f.attempt))
         helper.close()
         val reopened = f.helper(); val reopenedDb = reopened.writableDatabase
-        assertEquals(35, reopenedDb.version)
-        assertVideoSidecarSchema(reopenedDb)
-        assertVideoWitnessSchema(reopenedDb)
+        assertEquals(36, reopenedDb.version)
+        assertNoVideoSideTables(reopenedDb)
         assertEquals(after, snapshot(reopenedDb))
         assertEquals(found, f.outputStore(reopened).find(f.attempt, 0))
         reopenedDb.rawQuery("SELECT outcome FROM generation_attempts", null).use { c ->
@@ -456,8 +389,8 @@ class GenerationSchemaMigrationTest : InstrumentationTestCase() {
         }
         val before = f.raw().use(::snapshot)
         val helper = f.helper(); val db = helper.writableDatabase
-        assertEquals(35, db.version)
-        assertVideoSidecarSchema(db)
+        assertEquals(36, db.version)
+        assertNoVideoSideTables(db)
         listOf("generation_outputs", "generation_attempts", "conversations", "messages", "composer").forEach {
             assertEquals(it, before[it], snapshot(db)[it])
         }
@@ -477,7 +410,7 @@ class GenerationSchemaMigrationTest : InstrumentationTestCase() {
         assertTrue(rejected { db.execSQL("UPDATE generation_outputs SET width=4294967297") } is SQLiteConstraintException)
         helper.close()
         val reopened = f.helper()
-        assertEquals(35, reopened.readableDatabase.version)
+        assertEquals(36, reopened.readableDatabase.version)
         assertVideoSidecarSchema(reopened.readableDatabase)
         assertEquals(found, f.outputStore(reopened).find(f.attempt, 0))
         reopened.readableDatabase.rawQuery("SELECT outcome FROM generation_attempts", null).use {
@@ -539,8 +472,8 @@ class GenerationSchemaMigrationTest : InstrumentationTestCase() {
             db.execSQL("UPDATE generation_outputs SET receipt=?", arrayOf(receipt))
         }
         val helper = f.helper(); val db = helper.writableDatabase
-        assertEquals(35, db.version); assertEquals(1, count(db, "generation_outputs"))
-        assertVideoSidecarSchema(db)
+        assertEquals(36, db.version); assertEquals(1, count(db, "generation_outputs"))
+        assertNoVideoSideTables(db)
         assertTrue(tableExists(db, "assistants")); assertTrue(tableExists(db, "generation_attempts"))
         assertEquals("retained draft", helper.conversations().single().draft)
         assertEquals("composer retained", helper.draft())

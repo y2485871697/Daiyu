@@ -1,5 +1,7 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.storage.inlineVideoInputs
+import app.daiyu.android.storage.withVideoInputs
 import android.content.ContentValues
 import android.content.Context
 import android.content.ContextWrapper
@@ -15,7 +17,6 @@ import app.daiyu.android.storage.MessageHistoryCodec
 import app.daiyu.android.storage.MessageVideoCodecException
 import app.daiyu.android.storage.MessageVideoCodecFailure
 import app.daiyu.android.storage.MessageVideoInputCodec
-import app.daiyu.android.storage.SQLiteMessageVideoStore
 import app.daiyu.android.testContext
 import org.json.JSONArray
 import java.io.File
@@ -69,29 +70,22 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
         db.send(user, reply.copy(status = RunStatus.RUNNING),
             videoInputs = if (video) inputs(user) else emptyList())
         db.save(reply)
-        return listOf(user, reply)
+        return listOf(user.withVideoInputs(if (video) inputs(user) else emptyList()), reply)
     }
 
-    private fun injectHistoricalSidecar(physical: Message, userId: MessageId = physical.id) {
-        // Explicit out-of-band historical mutation, never a production sidecar update.
-        DatabaseTransactions { db.writableDatabase }.run { sql ->
-            assertTrue(SQLiteMessageVideoStore.readVerified(sql, physical).isEmpty())
-            assertEquals(1, sql.delete("message_video_witnesses", "message_id=? AND reference_count=0",
-                arrayOf(physical.id.value)))
-            SQLiteMessageVideoStore.insert(sql, physical, inputs(physical, userId))
-        }
+    private fun injectHistoricalVideo(physical: Message) {
+        val blocks = ArchiveCodec.blocks(physical.withVideoInputs(inputs(physical)).blocks)
+        db.writableDatabase.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(blocks.toString(), physical.id.value))
     }
 
-    private fun assertSidecar(physical: Message, userId: MessageId = physical.id) {
-        DatabaseTransactions { db.writableDatabase }.run { sql ->
-            assertEquals(MessageVideoInputCodec.encode(physical, inputs(physical, userId)),
-                MessageVideoInputCodec.encode(physical, SQLiteMessageVideoStore.readVerified(sql, physical)))
-        }
+    private fun assertVideo(physical: Message, userId: MessageId = physical.id) {
+        val stored = db.storedMessage(db.readableDatabase, physical.conversationId, physical.id.value)
+        assertEquals(inputs(physical, userId).single().references, stored.inlineVideoInputs().single().references)
     }
 
     // Historical owner/supplement shapes cannot be produced by the ordinary two-row send API.
     // Match ContextHistoryServiceTest's physical-row fixture and use the production codecs.
-    private fun insertHistoricalRows(rows: List<Message>, videoRow: Message, userId: MessageId) {
+    private fun insertHistoricalRows(rows: List<Message>) {
         DatabaseTransactions { db.writableDatabase }.run { sql ->
             rows.forEach { message ->
                 MessageHistoryCodec.validate(message)
@@ -105,10 +99,6 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
                 })
             }
             MessageHistory.expand(rows)
-            rows.forEach { message ->
-                SQLiteMessageVideoStore.insert(sql, message,
-                    if (message.id == videoRow.id) inputs(videoRow, userId) else emptyList())
-            }
         }
     }
 
@@ -171,16 +161,15 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
         assertEquals(original, service.displayHistory(owner))
     }
 
-    fun testVideoHistoryCanBeSummarizedWithoutReadingMediaAndArchiveKeepsSidecar() {
+    fun testVideoHistoryCanBeSummarizedWithoutReadingMediaAndArchiveKeepsVideoBlock() {
         val owner = db.create("default").id
         val original = turn(owner, "first", video = true) +
             turn(owner, "second") + turn(owner, "third") + turn(owner, "fourth")
-        assertSidecar(original.first())
+        assertVideo(original.first())
         var calls = 0
         val archive = service.compress(owner, CompressionPolicy(keepTurns = 1), ContextSummarizer { input ->
             calls++
-            assertTrue(input.originals.flatMap { it.blocks }.filterIsInstance<MessageBlock.Text>()
-                .any { it.text.contains("embedded video; original retained, content not interpreted") })
+            assertTrue(input.originals.any { row -> row.blocks.any { it is MessageBlock.Video } })
             "video attachment retained; visual content not interpreted"
         })
         assertNotNull(archive)
@@ -189,14 +178,12 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
         assertTrue(original.take(count).any { it.id == original.first().id })
         assertArchived(owner, original, count, checkNotNull(archive))
         val page = service.archivePage(checkNotNull(archive))
-        assertEquals(1, page.videoSidecars.size)
-        assertEquals(original.first().id.value, page.videoSidecars.keys.single())
-        assertTrue(page.videoSidecars.values.single().contains("12345678-1234-1234-1234-123456789abc"))
-        assertSidecar(original.first())
+        assertTrue(page.messages.first().inlineVideoInputs().isNotEmpty())
+        assertVideo(original.first())
         reopen()
         assertArchived(owner, original, count, checkNotNull(archive))
-        assertEquals(page.videoSidecars, service.archivePage(checkNotNull(archive)).videoSidecars)
-        assertSidecar(original.first())
+        assertEquals(page.messages, service.archivePage(checkNotNull(archive)).messages)
+        assertVideo(original.first())
     }
 
     fun testTextPrefixBeforeVideoArchivesOnlyCompleteRuns() {
@@ -208,8 +195,7 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
         val archive = service.compress(owner, CompressionPolicy(keepTurns = 1), ContextSummarizer { input ->
             calls++
             assertTrue(input.originals.any { it.runId == video.first().runId })
-            assertTrue(input.originals.flatMap { it.blocks }.filterIsInstance<MessageBlock.Text>()
-                .any { it.text.contains("embedded video; original retained, content not interpreted") })
+            assertTrue(input.originals.any { row -> row.blocks.any { it is MessageBlock.Video } })
             assertEquals(ContextRevision.digest(original.take(8)), input.revision)
             "video remains opaque evidence"
         })!!
@@ -217,12 +203,12 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
         val count = archiveRows(owner).single().let { it[1].toInt() }
         assertTrue(original.take(count).any { it.id == video.first().id })
         assertArchived(owner, original, count, archive)
-        assertTrue(service.archivePage(archive).videoSidecars.isNotEmpty())
-        assertSidecar(video.first())
+        assertTrue(service.archivePage(archive).messages.any { it.inlineVideoInputs().isNotEmpty() })
+        assertVideo(video.first())
         reopen()
         assertArchived(owner, original, count, archive)
-        assertTrue(service.archivePage(archive).videoSidecars.isNotEmpty())
-        assertSidecar(video.first())
+        assertTrue(service.archivePage(archive).messages.any { it.inlineVideoInputs().isNotEmpty() })
+        assertVideo(video.first())
     }
 
     private fun assertHistoricalVideoBoundary(standalone: Boolean) {
@@ -236,12 +222,13 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
             MessageHistorySegment(supplement.id, Message.USER_ROLE, supplement.blocks),
             MessageHistorySegment(answer.id, Message.ASSISTANT_ROLE, text("authoritative last "))
         ))
-        val history = listOf(user, physical) + if (standalone) listOf(supplement) else emptyList()
-        val videoRow = if (standalone) supplement else physical
-        insertHistoricalRows(history, videoRow, supplement.id)
+        val videos = inputs(physical, supplement.id)
+        val history = listOf(user, physical.withVideoInputs(videos)) + if (standalone) listOf(supplement.withVideoInputs(videos)) else emptyList()
+        val videoRow = if (standalone) history.last() else history[1]
+        insertHistoricalRows(history)
         val original = prefix + history + turn(owner, "tail-one") + turn(owner, "tail-two")
         assertEquals(original, service.displayHistory(owner))
-        assertSidecar(videoRow, supplement.id)
+        assertVideo(videoRow, supplement.id)
         assertTrue(MessageHistory.expand(original).any { it.id == supplement.id })
         assertEquals(standalone, original.any { it.id == supplement.id })
         // The video-bearing row is after the initial user (and, for standalone, its owner).
@@ -251,22 +238,21 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
         var calls = 0
         val archive = service.compress(owner, CompressionPolicy(keepTurns = 1), ContextSummarizer { input ->
             calls++
-            assertTrue(input.originals.flatMap { it.blocks }.filterIsInstance<MessageBlock.Text>()
-                .any { it.text.contains("embedded video; original retained, content not interpreted") })
+            assertTrue(input.originals.any { row -> row.blocks.any { it is MessageBlock.Video } })
             "closed video history summarized as opaque evidence"
         })!!
         assertEquals(1, calls)
         val count = archiveRows(owner).single().let { it[1].toInt() }
         assertTrue(count >= prefix.size)
         assertArchived(owner, original, count, archive)
-        assertTrue(service.archivePage(archive).videoSidecars.isNotEmpty())
+        assertTrue(service.archivePage(archive).messages.any { it.inlineVideoInputs().isNotEmpty() })
         reopen()
         assertArchived(owner, original, count, archive)
-        assertTrue(service.archivePage(archive).videoSidecars.isNotEmpty())
-        assertSidecar(videoRow, supplement.id)
+        assertTrue(service.archivePage(archive).messages.any { it.inlineVideoInputs().isNotEmpty() })
+        assertVideo(videoRow, supplement.id)
     }
 
-    fun testAssistantSidecarForSegmentOnlyUserKeepsWholeRun() = assertHistoricalVideoBoundary(false)
+    fun testAssistantBlockForSegmentOnlyUserKeepsWholeRun() = assertHistoricalVideoBoundary(false)
 
     fun testStandaloneVideoSupplementKeepsAssistantOwnerAndWholeRun() = assertHistoricalVideoBoundary(true)
 
@@ -277,82 +263,20 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
             ContextSummarizer { "previous text summary" })!!
         assertArchived(owner, original, 4, archive)
         // Simulate a persisted pre-video archive: its text revision still matches exactly.
-        injectHistoricalSidecar(original.first())
+        injectHistoricalVideo(original.first())
         val before = databaseState()
         val archives = archiveRows(owner)
         assertEquals("1", archives.single().last())
-        assertRaw(owner, original)
+        assertRaw(owner, original.map { if (it.id == original.first().id) it.withVideoInputs(inputs(it)) else it })
         assertEquals(archives, archiveRows(owner)) // Fallback is read-only, not archive deletion.
         assertEquals(before, databaseState())
         reopen()
-        assertRaw(owner, original)
-        assertSidecar(original.first())
+        assertRaw(owner, original.map { if (it.id == original.first().id) it.withVideoInputs(inputs(it)) else it })
+        assertVideo(original.first())
         assertEquals(before, databaseState())
     }
 
-    private fun assertBadSidecarsRejected(withArchive: Boolean) {
-        for (wrongOwner in listOf(false, true)) {
-            val owner = db.create("default").id
-            val original = turn(owner, "first") + turn(owner, "second") + turn(owner, "tail")
-            if (withArchive) {
-                val archive = service.compress(owner, CompressionPolicy(keepTurns = 1),
-                    ContextSummarizer { "valid earlier text summary" })!!
-                assertArchived(owner, original, 4, archive)
-            }
-            val target = original[4] // A retained tail row, not an archived-prefix row.
-            injectHistoricalSidecar(target)
-            val foreign = target.copy(conversationId = ConversationId("wrong-${owner.value}"))
-            val badPayload = if (wrongOwner) MessageVideoInputCodec.encode(foreign, inputs(foreign)) else "{"
-            assertEquals(1, db.writableDatabase.update("message_video_inputs", ContentValues().apply {
-                put("payload", badPayload)
-            }, "message_id=?", arrayOf(target.id.value)))
-            val expected = if (wrongOwner) MessageVideoCodecFailure.OWNER_MISMATCH else MessageVideoCodecFailure.INVALID_JSON
-            val before = databaseState()
-            var calls = 0
-            repeat(2) { pass ->
-                if (pass == 1) reopen()
-                val displayError = reject { service.displayHistory(owner) }
-                assertTrue(displayError is MessageVideoCodecException)
-                assertEquals(expected, (displayError as MessageVideoCodecException).failure)
-                val sendError = reject {
-                    service.prepareSend(owner, triggeringPolicy(original), ContextSummarizer {
-                        calls++; "must not summarize invalid metadata"
-                    })
-                }
-                assertTrue(sendError is MessageVideoCodecException)
-                assertEquals(expected, (sendError as MessageVideoCodecException).failure)
-                assertEquals(0, calls)
-                assertEquals(before, databaseState())
-            }
-        }
-    }
-
-    fun testCorruptAndWrongOwnerSidecarsRejectWithoutArchive() = assertBadSidecarsRejected(false)
-
-    fun testCorruptAndWrongOwnerTailSidecarsRejectEvenWithActiveArchive() = assertBadSidecarsRejected(true)
-
-    fun testBranchAndReviseWithVideoLeaveEveryDatabaseTableUnchanged() {
-        val owner = db.create("default").id
-        val original = turn(owner, "first") + turn(owner, "second") +
-            turn(owner, "video", video = true) + turn(owner, "tail")
-        val archive = service.compress(owner, CompressionPolicy(keepTurns = 2),
-            ContextSummarizer { "earlier text summary" })!!
-        db.draft(owner, "keep this draft")
-        val before = databaseState()
-        // Even choosing an earlier non-video user must not bypass conversation-wide protection.
-        assertTrue(reject { service.branch(owner, original.first().id) } is IllegalStateException)
-        assertEquals(before, databaseState())
-        assertTrue(reject { service.revise(owner, original.first().id, "must not replace text") } is IllegalStateException)
-        assertEquals(before, databaseState())
-        assertTrue(reject { service.revise(owner, original.first().id) } is IllegalStateException)
-        assertEquals(before, databaseState())
-        reopen()
-        assertEquals(before, databaseState())
-        assertArchived(owner, original, 4, archive)
-        assertSidecar(original[4])
-    }
-
-    fun testSidecarAddedDuringSummaryRejectsPublicationAndKeepsPreviousArchiveActive() {
+    fun testVideoAddedDuringSummaryRejectsPublicationAndKeepsPreviousArchiveActive() {
         val owner = db.create("default").id
         val original = turn(owner, "first") + turn(owner, "second") +
             turn(owner, "new-prefix") + turn(owner, "tail")
@@ -367,26 +291,24 @@ class ContextVideoBoundaryTest : InstrumentationTestCase() {
                 calls++
                 assertEquals(original.take(6), input.originals)
                 assertEquals(ContextRevision.digest(original.take(6)), input.revision)
-                // Sidecars are outside the text/history digest. Insert while the model is outside
-                // the transaction; only the commit-time video recheck can catch this race.
-                injectHistoricalSidecar(original[4])
-                assertEquals(ContextRevision.digest(original), ContextRevision.digest(service.displayHistory(owner)))
+                injectHistoricalVideo(original[4])
+                assertFalse(ContextRevision.digest(original) == ContextRevision.digest(service.displayHistory(owner)))
                 afterSidecar = databaseState()
                 "new summary must not be published"
             })
         }
         assertTrue(failure is IllegalArgumentException)
-        assertEquals("视频历史已改变；摘要未应用", failure.message)
+        assertEquals("历史已改变；摘要未应用", failure.message)
         assertEquals(1, calls)
         assertNotNull(afterSidecar)
         assertFalse(before == afterSidecar)
         assertEquals(afterSidecar, databaseState())
         assertEquals(archives, archiveRows(owner))
-        assertArchived(owner, original, 4, oldArchive)
+        assertArchived(owner, service.displayHistory(owner), 4, oldArchive)
         reopen()
         assertEquals(afterSidecar, databaseState())
         assertEquals(archives, archiveRows(owner))
-        assertArchived(owner, original, 4, oldArchive)
-        assertSidecar(original[4])
+        assertArchived(owner, service.displayHistory(owner), 4, oldArchive)
+        assertVideo(original[4])
     }
 }

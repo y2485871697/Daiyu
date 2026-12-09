@@ -80,7 +80,7 @@ class MessageDisplayContract(unittest.TestCase):
         self.assertIsNotNone(schema)
         self.assertGreaterEqual(int(schema.group(1)), 32)
         upgrade = db.split('override fun onUpgrade(', 1)[1]
-        self.assertLess(upgrade.index('MessageDisplayStore.install(db)'), upgrade.index('if (oldVersion >= 13) return'))
+        self.assertLess(upgrade.index('MessageDisplayStore.install(db)'), upgrade.rindex('migrateVideoBlocks(db)'))
         canonical = db.split('internal fun storedMessage(', 1)[1].split('internal fun videoInputs(', 1)[0]
         self.assertIn('requireNotNull(text("protocol"))', canonical)
         self.assertIn('MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)', canonical)
@@ -89,7 +89,7 @@ class MessageDisplayContract(unittest.TestCase):
         reuse = (APP / 'storage/CommitMessageDecodeReuse.kt').read_text()
         self.assertIn('validate(hit.message)', reuse)
         self.assertIn('snapshot(decode()).also(validate)', reuse)
-        self.assertIn('SQLiteMessageVideoStore.readVerified(db, message)', canonical)
+        self.assertNotIn('SQLiteMessageVideoStore', canonical)
 
     def test_cloud_regressions_are_wired(self):
         check = (ROOT / '.github/workflows/chat-workflow-checks.yml').read_text()

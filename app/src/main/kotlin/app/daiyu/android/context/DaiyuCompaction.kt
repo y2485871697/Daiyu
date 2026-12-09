@@ -47,6 +47,7 @@ internal object DaiyuCompaction {
             val content = StringBuilder()
             row.blocks.forEach { block -> when (block) {
                 is MessageBlock.Text -> content.append(block.text)
+                is MessageBlock.Video -> Unit // Counted in videoTokens.
                 is MessageBlock.Image -> images += maxOf(85L, block.reference.bytes.toLong() / 4096)
                 is MessageBlock.Tool -> {
                     val call = block.invocation

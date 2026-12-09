@@ -26,7 +26,7 @@ class TitleProductionDatabaseTest : InstrumentationTestCase() {
         context = object : ContextWrapper(base) { override fun getFilesDir(): File = files }
         database = ConversationDatabase(context)
         service = ContextService(context, database)
-        assertEquals(35, database.writableDatabase.version)
+        assertEquals(36, database.writableDatabase.version)
         // Production helper, not a test-only manual schema installation.
         assertTrue(database.writableDatabase.rawQuery("SELECT 1 FROM sqlite_master WHERE name='conversation_title_revisions'", null).use { it.moveToFirst() })
     }
@@ -73,15 +73,10 @@ class TitleProductionDatabaseTest : InstrumentationTestCase() {
         assertFalse(adapter.commit(frozen, "保全标题", receipt(id)))
         assertEquals(0L, legacyUsageCount(id))
     }
-    fun testUpgrade13Through15InstallsBeforeEarlyReturnAndPreservesTimeAndVideoWitness() {
+    fun testUpgrade13Through15InstallsBeforeEarlyReturnAndPreservesTime() {
         val id = seed()
         val sql = database.writableDatabase
         sql.execSQL("UPDATE messages SET created_at=123456 WHERE role='user'")
-        fun witness() = database.readableDatabase.rawQuery(
-            "SELECT message_id,reference_count,manifest_sha256 FROM message_video_witnesses ORDER BY message_id", null).use { c ->
-            buildList { while (c.moveToNext()) add(listOf(c.getString(0), c.getString(1), if (c.isNull(2)) null else c.getString(2))) }
-        }
-        val originalWitness = witness()
         for (old in 13..15) {
             database.writableDatabase.apply {
                 execSQL("DROP TRIGGER conversation_title_insert")
@@ -92,11 +87,10 @@ class TitleProductionDatabaseTest : InstrumentationTestCase() {
             }
             database.close()
             database = ConversationDatabase(context); service = ContextService(context, database)
-            assertEquals(35, database.writableDatabase.version)
+            assertEquals(36, database.writableDatabase.version)
             val captured = adapter().capture(id)!!
             assertTrue(adapter().isCurrent(captured)); assertFalse(captured.titleTouched)
             assertEquals("新会话", captured.originalTitle)
-            assertEquals(originalWitness, witness())
             assertEquals(123456L, database.readableDatabase.rawQuery("SELECT created_at FROM messages WHERE role='user'", null).use {
                 assertTrue(it.moveToFirst()); it.getLong(0)
             })

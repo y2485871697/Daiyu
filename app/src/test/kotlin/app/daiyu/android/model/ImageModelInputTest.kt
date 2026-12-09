@@ -483,11 +483,8 @@ class ImageModelInputTest {
         }
     }
 
-    @Test fun fullExpandedHistoryLimitsRejectBeforeAnyResolverCallUsingEncoderConfiguration() {
+    @Test fun oversizedOriginalRejectedButDraftBudgetsDoNotLimitHistory() {
         val cases = listOf(
-            Triple(ImageAttachmentLimits(), (1..9).map { row("u$it") }, ImageAttachmentFailure.TOO_MANY),
-            Triple(ImageAttachmentLimits(maxImages = 2), (1..3).map { row("u$it") }, ImageAttachmentFailure.TOO_MANY),
-            Triple(ImageAttachmentLimits(maxDraftBytes = 7), listOf(row("first"), row("second")), ImageAttachmentFailure.TOO_LARGE),
             Triple(ImageAttachmentLimits(maxImageBytes = 4), listOf(row("first"), row("second").copy(
                 blocks = listOf(MessageBlock.Image(reference("second").copy(bytes = 5))))), ImageAttachmentFailure.TOO_LARGE)
         )
@@ -507,9 +504,9 @@ class ImageModelInputTest {
             val resolver = Resolver()
             val exact = ImageInputEncoder(ImageInspector { ImageDimensions("image/png", 2, 2) },
                 ImageAttachmentLimits(maxImages = 2, maxImageBytes = 4, maxDraftBytes = 8))
-            FrozenMessageImagePlan.freeze(listOf(row("first"), row("second")),
+            FrozenMessageImagePlan.freeze((1..10).map { row("u$it") },
                 ProviderSnapshot.capture(settings(protocol), protocol, true), resolver, ::expected, exact)
-            assertEquals(2, resolver.owners.size)
+            assertEquals(10, resolver.owners.size)
         }
     }
 

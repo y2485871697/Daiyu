@@ -4,7 +4,6 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
-import app.daiyu.android.ControllerVideoManifestWitness
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.Build
@@ -16,7 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-class ConversationDatabase internal constructor(context: Context, private val afterSendRowsWritten: () -> Unit) : SQLiteOpenHelper(context, "conversations.db", null, 35), ConversationStore {
+class ConversationDatabase internal constructor(context: Context, private val afterSendRowsWritten: () -> Unit) : SQLiteOpenHelper(context, "conversations.db", null, 36), ConversationStore {
     constructor(context: Context) : this(context, {})
     init {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -73,8 +72,6 @@ class ConversationDatabase internal constructor(context: Context, private val af
         app.daiyu.android.context.RuntimePreparationSchema.install(db)
         app.daiyu.android.model.usage.SQLiteAdditionalUsageStore.install(db)
         installGenerationSchema(db)
-        SQLiteMessageVideoStore.installSchema(db)
-        ControllerVideoManifestWitness.installSchema(db)
         app.daiyu.android.title.SqliteTitleCommitAdapter.installSchema(db)
         app.daiyu.android.platform.NotificationHistoryStore.installSchema(db)
         ConversationCompletionMarkers.installSchema(db)
@@ -94,13 +91,14 @@ class ConversationDatabase internal constructor(context: Context, private val af
         db.execSQL("INSERT INTO composer(id,draft) VALUES(1,'')")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..34 && newVersion == 35) { "不支持此数据库版本，保留原数据" }
+        check(oldVersion in 1..35 && newVersion == 36) { "不支持此数据库版本，保留原数据" }
         if (oldVersion >= 10) app.daiyu.android.assistants.SqliteAssistantStore.installAutoMemoryColumn(db)
-        if (oldVersion == 34) return
+        if (oldVersion >= 34) { migrateVideoBlocks(db); return }
         if (oldVersion == 33) {
 
             SQLiteGenerationOutputStore.upgradeProtocols(db)
             SQLiteGenerationAttemptStore.upgradeOutcomeLimit(db)
+            migrateVideoBlocks(db)
             return
         }
         // Preserve installed receipts, including an authoritative empty v8 import.
@@ -109,7 +107,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             arrayOf("conversation_usage_receipts")
         ).use { it.moveToFirst() }
         app.daiyu.android.timeline.ChatTimelineStore.install(db)
-        // Install before the >=13 early return; do not rewrite timestamps or video witnesses.
+        // Install before the >=13 early return; do not rewrite timestamps.
         app.daiyu.android.title.SqliteTitleCommitAdapter.installSchema(db)
         app.daiyu.android.platform.NotificationHistoryStore.installSchema(db)
         ConversationCompletionMarkers.installSchema(db)
@@ -165,17 +163,62 @@ class ConversationDatabase internal constructor(context: Context, private val af
         MessageDisplayStore.install(db)
         SQLiteGenerationOutputStore.upgradeProtocols(db)
         SQLiteGenerationAttemptStore.upgradeOutcomeLimit(db)
-        if (oldVersion >= 13) return // Existing command/video rows and witnesses remain unchanged.
-        SQLiteMessageVideoStore.installSchema(db)
-        ControllerVideoManifestWitness.installSchema(db)
-        check(!db.rawQuery("SELECT 1 FROM message_video_inputs v LEFT JOIN messages m ON m.id=v.message_id WHERE m.id IS NULL LIMIT 1", null).use { it.moveToFirst() })
-        val keys = db.rawQuery("SELECT conversation_id,id FROM messages ORDER BY seq", null).use { c ->
-            buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) }
+        migrateVideoBlocks(db)
+    }
+
+    private fun migrateVideoBlocks(db: SQLiteDatabase) {
+        val legacy = SQLiteMessageVideoStore.legacyRows(db)
+        val runs = legacy.keys.mapNotNull { id ->
+            db.rawQuery("SELECT conversation_id,run_id FROM messages WHERE id=?", arrayOf(id)).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) to cursor.getString(1) else null
+            }
+        }.distinct()
+        val migrated = mutableListOf<app.daiyu.android.model.videos.MessageVideoInput>()
+        runs.forEach { (conversation, run) ->
+            val ids = db.rawQuery("SELECT id FROM messages WHERE conversation_id=? AND run_id=? ORDER BY seq",
+                arrayOf(conversation, run)).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+            val rows = ids.map { storedMessage(db, ConversationId(conversation), it) }
+            val inputs = rows.flatMap { row -> legacy[row.id.value]?.let { MessageVideoInputCodec.decode(row, it) }.orEmpty() }
+                .groupBy { it.owner }.map { (owner, parts) ->
+                    app.daiyu.android.model.videos.MessageVideoInput(owner, parts.flatMap { it.references }.distinct())
+                }
+            rows.forEach { row -> writeVideoBlocks(db, row, row.withVideoInputs(inputs)) }
+            migrated += inputs
         }
-        keys.forEach { (conversation, id) ->
-            val row = storedMessage(db, ConversationId(conversation), id, verifyVideoWitness = false)
-            ControllerVideoManifestWitness.migrateLegacy(db, listOf(row), emptyIsProven = oldVersion < 12)
+        // Old checkpoints can own the same supplemental user segments as the message rows.
+        // Update their copies as part of the upgrade so recovery cannot write the old blocks back.
+        if (migrated.isNotEmpty()) {
+            val byConversation = migrated.groupBy { it.owner.conversationId }
+            val writer = CheckpointJsonWriter(retainUtf8Fragments = false)
+            for ((conversation, inputs) in byConversation) {
+                val ids = db.rawQuery("SELECT message_id FROM runtime_checkpoints WHERE conversation_id=?",
+                    arrayOf(conversation)).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+                ids.forEach { id ->
+                    val raw = checkNotNull(SQLiteText.read(db, "runtime_checkpoints", "payload", "message_id", id))
+                    val decoded = RunCheckpointCodec.decodeWithRecovery(raw)
+                    val checkpoint = decoded.checkpoint
+                    val updated = checkpoint.copy(message = checkpoint.message.withVideoInputs(inputs),
+                        history = checkpoint.history.map { it.withVideoInputs(inputs) },
+                        supplements = checkpoint.supplements.map { it.withVideoInputs(inputs) })
+                    if (updated != checkpoint) {
+                        val bytes = RunCheckpointCodec.encodeUtf8(updated, writer, decoded.recoverySourceOwner)
+                        db.compileStatement("UPDATE runtime_checkpoints SET payload=CAST(? AS TEXT) WHERE message_id=?").use {
+                            it.bindBlob(1, bytes); it.bindString(2, id); check(it.executeUpdateDelete() == 1)
+                        }
+                    }
+                }
+            }
         }
+        db.execSQL("DROP TABLE IF EXISTS message_video_witnesses")
+        db.execSQL("DROP TABLE IF EXISTS message_video_inputs")
+    }
+
+    private fun writeVideoBlocks(db: SQLiteDatabase, before: Message, after: Message) {
+        if (before == after) return
+        check(db.update("messages", ContentValues().apply {
+            put("blocks", encode(after.blocks).toString())
+            put(historyColumn, MessageHistoryCodec.encode(after.historySegments).toString())
+        }, "id=?", arrayOf(before.id.value)) == 1)
     }
     private fun installWorkspaceBindings(db: SQLiteDatabase) {
         // Legacy fixtures can keep newer columns while lowering user_version.
@@ -315,9 +358,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val candidates=list.map {it.id.value}.toSet()
         readableDatabase.rawQuery("SELECT conversation_id,id FROM messages ORDER BY seq",null).use {c->while(c.moveToNext()) {
             val id=c.getString(0)
-            if(id in candidates && id !in matches && storedMessage(readableDatabase,ConversationId(id),c.getString(1), verifyVideoWitness = false).blocks.any {block->when(block) {
+            if(id in candidates && id !in matches && storedMessage(readableDatabase,ConversationId(id),c.getString(1)).blocks.any {block->when(block) {
                 is MessageBlock.Text->query in block.text
-                is MessageBlock.Image->false // References are not searchable text or local paths.
+                is MessageBlock.Video, is MessageBlock.Image->false // References are not searchable text or local paths.
                 is MessageBlock.Tool->query in block.invocation.arguments || block.result?.contains(query)==true
             }}) matches.add(id)
         }}
@@ -426,7 +469,6 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     private fun deleteConversation(db: SQLiteDatabase, id: ConversationId): Int {
         UsageStatisticsStore.retire(db, id.value)
-        SQLiteMessageVideoStore.deleteConversation(db, id.value)
         db.delete(SQLiteGenerationOutputStore.TABLE, "conversation_id=?", arrayOf(id.value))
         db.rawQuery("SELECT 1 FROM generation_outputs WHERE conversation_id=? LIMIT 1", arrayOf(id.value)).use {
             check(!it.moveToFirst()) { "生成引用未删除，保留会话" }
@@ -441,7 +483,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         return db.delete("conversations","id=?",arrayOf(id.value))
     }
     internal fun storedMessage(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
-        verifyVideoWitness: Boolean = true, decodeReuse: CommitMessageDecodeReuse? = null): Message {
+        decodeReuse: CommitMessageDecodeReuse? = null): Message {
         val metadata = db.rawQuery("SELECT run_id,role,status FROM messages WHERE id=? AND conversation_id=?",
             arrayOf(messageId, conversation.value)).use { c ->
             check(c.moveToFirst()) { "消息不存在" }; Triple(c.getString(0), c.getString(1), c.getString(2))
@@ -463,12 +505,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
         fun validateRead(message: Message) {
             MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)
             MessageImages.validate(message)
-            if (verifyVideoWitness) SQLiteMessageVideoStore.readVerified(db, message)
-            else SQLiteMessageVideoStore.read(db, message)
         }
         return if (decodeReuse == null) decodeColumns().also(::validateRead)
         else {
-            check(db.inTransaction() && verifyVideoWitness)
+            check(db.inTransaction())
             decodeReuse.read(columns, ::decodeColumns, ::validateRead)
         }
     }
@@ -479,7 +519,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val result = messages.flatMap { expected ->
                 val stored = storedMessage(db, expected.conversationId, expected.id.value)
                 check(stored == expected) { "video_history_changed" }
-                SQLiteMessageVideoStore.readVerified(db, stored)
+                stored.inlineVideoInputs()
             }
             db.setTransactionSuccessful()
             return result
@@ -501,32 +541,33 @@ class ConversationDatabase internal constructor(context: Context, private val af
         expectedModelBinding: Pair<String, String>? = modelBinding(if (newConversation) null else user.conversationId)?.let {
             it.providerSlotId to it.localModelIdentity
         }, reuseStoredUser: Boolean = false):Conversation {
-        require(user.conversationId == assistant.conversationId && (reuseStoredUser || user.runId == assistant.runId))
+        val savedUser = user.withVideoInputs(videoInputs)
+        require(savedUser.conversationId == assistant.conversationId && (reuseStoredUser || savedUser.runId == assistant.runId))
         require(!reuseStoredUser || preserveDraft && !newConversation)
         require(!preserveDraft || !newConversation)
         require(replyIdentity == null || replyIdentity.assistantId == expectedAssistantId)
-        require(user.role=="user" && user.status==RunStatus.COMPLETED && assistant.role=="assistant" && assistant.status==RunStatus.RUNNING)
+        require(savedUser.role=="user" && savedUser.status==RunStatus.COMPLETED && assistant.role=="assistant" && assistant.status==RunStatus.RUNNING)
         var conversation:Conversation?=null
         transaction { db ->
-            val modelOwner = if (newConversation) null else user.conversationId
+            val modelOwner = if (newConversation) null else savedUser.conversationId
             val expectedModel = expectedModelBinding?.let { ConversationModelBinding(it.first, it.second) }
             check(ConversationModelSelections.read(db, modelOwner) == expectedModel) { "会话模型已变化；草稿保留" }
             val composerModel = ConversationModelSelections.read(db, null)
-            val videoHistory = app.daiyu.android.ControllerVideoHistory(this).capture(db, user.conversationId)
+            val videoHistory = app.daiyu.android.ControllerVideoHistory(this).capture(db, savedUser.conversationId)
             requireAssistant(db, expectedAssistantId)
             if (!newConversation) check(db.rawQuery("SELECT 1 FROM conversations WHERE id=? AND assistant_id=?",
-                arrayOf(user.conversationId.value, expectedAssistantId)).use { it.moveToFirst() }) { "会话助手绑定已变化；草稿保留" }
-            val currentWorkspace = workspaceBinding(db, if (newConversation) null else user.conversationId)
+                arrayOf(savedUser.conversationId.value, expectedAssistantId)).use { it.moveToFirst() }) { "会话助手绑定已变化；草稿保留" }
+            val currentWorkspace = workspaceBinding(db, if (newConversation) null else savedUser.conversationId)
             validateWorkspaceBinding(currentWorkspace)
             check(currentWorkspace == expectedWorkspaceBinding) { "工作区绑定已变化；草稿保留" }
             val expectedComposerWorkspace = if (newConversation) null else workspaceBinding(db, null)
             val expectedComposer=if(newConversation) "" else composerDraft(db)
-            val retainedDraft = if (preserveDraft) db.rawQuery("SELECT draft FROM conversations WHERE id=?", arrayOf(user.conversationId.value)).use {
+            val retainedDraft = if (preserveDraft) db.rawQuery("SELECT draft FROM conversations WHERE id=?", arrayOf(savedUser.conversationId.value)).use {
                 check(it.moveToFirst()); it.getString(0)
             } else ""
             var newConversationRowId:Long?=null
             if(newConversation) {
-                val value=Conversation(user.conversationId,"新会话","",System.currentTimeMillis(),assistantId=expectedAssistantId,workspaceBinding=currentWorkspace)
+                val value=Conversation(savedUser.conversationId,"新会话","",System.currentTimeMillis(),assistantId=expectedAssistantId,workspaceBinding=currentWorkspace)
                 newConversationRowId=db.insertOrThrow("conversations",null,ContentValues().apply {put("id",value.id.value);put("title",value.title);put("draft","");put("updated",value.updatedAt);put("assistant_id",expectedAssistantId);put("workspace_binding",currentWorkspace)})
                 check(newConversationRowId != -1L) {"新会话未持久化"}
                 UsageStatisticsStore.created(db, value.id.value, value.updatedAt)
@@ -536,28 +577,22 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 check(db.update("composer",ContentValues().apply {put("draft","");putNull("workspace_binding")},
                     "id=1 AND $composerPredicate",composerArgs)==1) { "新聊天工作区绑定已变化；草稿保留" }
             }
-            check(db.update("conversations",ContentValues().apply {if (!preserveDraft) put("draft","");put("updated",System.currentTimeMillis())},"id=?",arrayOf(user.conversationId.value))==1) {"会话不存在"}
+            check(db.update("conversations",ContentValues().apply {if (!preserveDraft) put("draft","");put("updated",System.currentTimeMillis())},"id=?",arrayOf(savedUser.conversationId.value))==1) {"会话不存在"}
             // RAISE(IGNORE) can return -1 without throwing, even from insertOrThrow.
             val userRowId = if (reuseStoredUser) {
-                check(MessageHistory.expand(videoHistory.rows).lastOrNull { it.role == Message.USER_ROLE } == user) {
+                check(MessageHistory.expand(videoHistory.rows).lastOrNull { it.role == Message.USER_ROLE } == savedUser) {
                     "重新生成的原用户消息已变化"
                 }
-                val retainedVideos = videoHistory.inputs.filter { it.owner.messageId == user.id.value }
-                check(MessageVideoInputCodec.encode(user, retainedVideos) == MessageVideoInputCodec.encode(user, videoInputs)) {
-                    "regeneration_video_sidecars_changed"
-                }
                 null
-            } else db.insertOrThrow("messages", null, values(user)).also {
+            } else db.insertOrThrow("messages", null, values(savedUser)).also {
                 check(it != -1L) { "用户消息未持久化" }
             }
             val assistantRowId=db.insertOrThrow("messages",null,values(assistant))
             check(assistantRowId != -1L) {"运行消息未持久化"}
             if (replyIdentity != null) AssistantReplyIdentities.insert(db, assistant, replyIdentity)
             afterSendRowsWritten()
-            if (userRowId != null) SQLiteMessageVideoStore.insert(db, user, videoInputs)
-            SQLiteMessageVideoStore.insert(db, assistant, emptyList())
             // Verify both receipts after all inserts, so trigger side effects cannot leave a half-run.
-            for((rowId,message) in listOfNotNull(userRowId?.let { it to user }, assistantRowId to assistant)) {
+            for((rowId,message) in listOfNotNull(userRowId?.let { it to savedUser }, assistantRowId to assistant)) {
                 check(db.rawQuery("SELECT 1 FROM messages WHERE seq=? AND id=? AND conversation_id=? AND run_id=? AND role=? AND status=?",
                     arrayOf(rowId.toString(),message.id.value,message.conversationId.value,message.runId.value,message.role,message.status.name)).use {it.moveToFirst()}) {"发送消息身份不匹配"}
                 // Reuse the chunked reader rather than putting large blocks in one CursorWindow.
@@ -566,19 +601,19 @@ class ConversationDatabase internal constructor(context: Context, private val af
             check(AssistantReplyIdentities.read(db, assistant) == replyIdentity) { "发送回复身份回执不一致" }
             validateRunHistory(db, assistant.conversationId, assistant.runId)
             app.daiyu.android.ControllerVideoHistory(this).assertAppended(db, videoHistory,
-                user.takeUnless { reuseStoredUser }, assistant, if (reuseStoredUser) emptyList() else videoInputs)
-            conversation=db.rawQuery("SELECT title,updated,folder,pinned,rowid,length(CAST(draft AS BLOB))=0,assistant_id,workspace_binding,sidebar_date FROM conversations WHERE id=?",arrayOf(user.conversationId.value)).use {
+                savedUser.takeUnless { reuseStoredUser }, assistant, if (reuseStoredUser) emptyList() else videoInputs)
+            conversation=db.rawQuery("SELECT title,updated,folder,pinned,rowid,length(CAST(draft AS BLOB))=0,assistant_id,workspace_binding,sidebar_date FROM conversations WHERE id=?",arrayOf(savedUser.conversationId.value)).use {
                 check(it.moveToFirst() && (newConversationRowId==null || it.getLong(4)==newConversationRowId)) {"发送会话身份不匹配"}
-                val nextDraft = if (preserveDraft) db.rawQuery("SELECT draft FROM conversations WHERE id=?", arrayOf(user.conversationId.value)).use { c ->
+                val nextDraft = if (preserveDraft) db.rawQuery("SELECT draft FROM conversations WHERE id=?", arrayOf(savedUser.conversationId.value)).use { c ->
                     check(c.moveToFirst()); c.getString(0)
                 }.also { draft -> check(draft == retainedDraft) { "子任务命令改变了草稿" } }
                     else { check(it.getInt(5)==1) {"发送会话草稿未清空"}; "" }
                 check(it.getString(6)==expectedAssistantId) { "发送助手绑定回执不匹配" }
                 requireAssistant(db, expectedAssistantId)
                 check(it.getString(7)==currentWorkspace) { "发送工作区绑定回执不匹配" }
-                Conversation(user.conversationId,it.getString(0),nextDraft,it.getLong(1),it.getString(2),it.getInt(3)!=0,it.getString(6),it.getString(7),it.getLong(8))
+                Conversation(savedUser.conversationId,it.getString(0),nextDraft,it.getLong(1),it.getString(2),it.getInt(3)!=0,it.getString(6),it.getString(7),it.getLong(8))
             }
-            check(ConversationModelSelections.read(db, user.conversationId) == expectedModel) { "发送模型绑定回执不匹配" }
+            check(ConversationModelSelections.read(db, savedUser.conversationId) == expectedModel) { "发送模型绑定回执不匹配" }
             check(ConversationModelSelections.read(db, null) == composerModel) { "发送改变了新聊天模型绑定" }
             check(composerDraft(db)==expectedComposer) {"发送草稿不匹配"}
             check(workspaceBinding(db, null)==expectedComposerWorkspace) { "发送改变了新聊天工作区绑定" }
@@ -609,7 +644,6 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 }
                 check(identical) {"消息已结束或所属会话不存在，拒绝迟到回执"}
             }
-            SQLiteMessageVideoStore.readVerified(db, message)
             validateRunHistory(db,message.conversationId,message.runId)
         } } catch(e:Exception) {throw PersistenceException(e)}
     }
@@ -622,16 +656,14 @@ class ConversationDatabase internal constructor(context: Context, private val af
             require(it.runId == expected.runId && it.role == Message.ASSISTANT_ROLE)
         }
     }
-    internal fun insertRuntimeSupplement(db: SQLiteDatabase, assistant: Message, supplement: Message,
-        videos: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList()) {
+    internal fun insertRuntimeSupplement(db: SQLiteDatabase, assistant: Message, supplement: Message) {
         check(db.inTransaction())
         require(supplement.conversationId == assistant.conversationId && supplement.runId == assistant.runId &&
             supplement.id != assistant.id && supplement.role == Message.USER_ROLE && supplement.status == RunStatus.COMPLETED &&
             supplement.error == null && supplement.historySegments.isEmpty() && supplement.protocolItems.isEmpty() &&
-            supplement.blocks.isNotEmpty() && supplement.blocks.all { it is MessageBlock.Text || it is MessageBlock.Image })
+            supplement.blocks.isNotEmpty() && supplement.blocks.all { it is MessageBlock.Text || it is MessageBlock.Image || it is MessageBlock.Video })
         MessageImages.validate(supplement)
         check(db.insertOrThrow("messages", null, values(supplement)) != -1L)
-        SQLiteMessageVideoStore.insert(db, supplement, videos)
     }
     internal fun writeRuntimeMessage(db: SQLiteDatabase, message: Message,
         decodeReuse: CommitMessageDecodeReuse? = null, writer: CheckpointJsonWriter = CheckpointJsonWriter()) {
@@ -656,7 +688,6 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 statement.bindString(changed.size + 5, message.runId.value)
                 check(statement.executeUpdateDelete() == 1) { "运行消息已结束，拒绝迟到检查点" }
             }
-            SQLiteMessageVideoStore.readVerified(db, message)
             validateRunHistory(db, message.conversationId, message.runId, decodeReuse)
         }
     }
@@ -670,23 +701,6 @@ class ConversationDatabase internal constructor(context: Context, private val af
         check(db === writableDatabase && db.inTransaction())
         return exportBackup(conversationId, assets)
     }
-    internal fun restoreVideoBackupSidecars(
-        db: SQLiteDatabase,
-        sidecars: List<app.daiyu.android.backup.BackupVideoSidecar>,
-    ) {
-        check(db === writableDatabase && db.inTransaction())
-        sidecars.forEach { sidecar ->
-            val conversation = db.rawQuery("SELECT conversation_id FROM messages WHERE id=?",
-                arrayOf(sidecar.messageId)).use { cursor ->
-                check(cursor.moveToFirst()) { "视频物理消息不存在" }
-                ConversationId(cursor.getString(0))
-            }
-            val physical = storedMessage(db, conversation, sidecar.messageId, verifyVideoWitness = false)
-            val inputs = MessageVideoInputCodec.decode(physical, sidecar.payload)
-            check(inputs.isNotEmpty())
-            SQLiteMessageVideoStore.insert(db, physical, inputs)
-        }
-    }
     private fun exportBackup(conversationId:ConversationId?,
         videoAssets: app.daiyu.android.backup.BackupVideoAssets? = null):String {
         var result=""
@@ -694,7 +708,6 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val messageWhere=if(conversationId==null) " WHERE conversation_id NOT GLOB 'voice-call-*'" else " WHERE conversation_id=? AND conversation_id NOT GLOB 'voice-call-*'"
         val args=conversationId?.let {arrayOf(it.value)}
         transaction {db->
-            SQLiteMessageVideoStore.assertNoOrphans(db)
             check(videoAssets != null || !SQLiteMessageVideoStore.hasVideos(db, conversationId?.value)) {
                 "文本备份不能保留原视频，请使用支持视频原件的备份格式"
             }
@@ -731,7 +744,6 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 AssistantReplyIdentities.encode(db, projection)?.let { value.put("reply_identity", it) }
                 MessageHistoryCodec.validate(projection)
                 MessageImages.validate(projection)
-                SQLiteMessageVideoStore.readVerified(db, projection)
                 if (segments.isNotEmpty()) {
                     segments.forEach { validateProtocol(JSONArray(it.protocolItems), it.blocks, it.role) }
                     value.put("history_segments", JSONArray(rawSegments))
@@ -791,7 +803,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val protocol=m.getJSONArray("protocol")
             blocks.forEach {b->when(b) {
                 is MessageBlock.Text->identity(b.itemId)
-                is MessageBlock.Image->Unit // Strict wire fields checked by validateBlocks; owner below.
+                is MessageBlock.Video, is MessageBlock.Image->Unit // Strict wire fields checked by validateBlocks; owner below.
                 is MessageBlock.Tool->{require(role=="assistant");identity(b.invocation.id.value);identity(b.invocation.name)}
             }}
             require(blocks.filterIsInstance<MessageBlock.Tool>().map {it.invocation.id}.distinct().size==blocks.filterIsInstance<MessageBlock.Tool>().size)
@@ -827,20 +839,19 @@ class ConversationDatabase internal constructor(context: Context, private val af
         }
     }
     internal fun preflightBackup(text:String): List<Message> { val (_, rows, _) = parseBackup(text); backupReplyIdentities(text, rows); return rows }
-    fun importBackup(text:String):Pair<Int,Int> =
-        importBackup(text, deferVideoWitness = false, restoreUsageRetirements = true)
-    internal fun importBackupForPackage(db: SQLiteDatabase, text: String): Pair<Int, Int> {
+    fun importBackup(text: String): Pair<Int, Int> = importBackup(text, restoreUsageRetirements = true)
+    internal fun importBackupForPackage(db: SQLiteDatabase, text: String,
+        legacyVideos: List<app.daiyu.android.backup.BackupVideoSidecar> = emptyList()): Pair<Int, Int> {
         check(db === writableDatabase && db.inTransaction())
-        return importBackup(text, deferVideoWitness = false, restoreUsageRetirements = false)
+        return importBackup(text, restoreUsageRetirements = false, legacyVideos = legacyVideos)
     }
-    internal fun importBackupForVideoAssets(db: SQLiteDatabase, text: String,
-        restoreUsageRetirements: Boolean = true): Pair<Int, Int> {
-        check(db === writableDatabase && db.inTransaction())
-        return importBackup(text, deferVideoWitness = true, restoreUsageRetirements = restoreUsageRetirements)
-    }
-    private fun importBackup(text: String, deferVideoWitness: Boolean,
-        restoreUsageRetirements: Boolean): Pair<Int, Int> {
-        val (imported,restored,draft)=parseBackup(text)
+    private fun importBackup(text: String, restoreUsageRetirements: Boolean,
+        legacyVideos: List<app.daiyu.android.backup.BackupVideoSidecar> = emptyList()): Pair<Int, Int> {
+        val (imported, rows, draft) = parseBackup(text)
+        val restored = withLegacyBackupVideos(rows, legacyVideos)
+        require(!restoreUsageRetirements || restored.none { it.inlineVideoInputs().isNotEmpty() }) {
+            "请使用包含原视频的完整备份"
+        }
         val replyIdentities = backupReplyIdentities(text, restored)
         transaction {db->
             val retirementRestores = if (restoreUsageRetirements)
@@ -853,7 +864,6 @@ class ConversationDatabase internal constructor(context: Context, private val af
             restored.forEach {
                 check(db.insertOrThrow("messages",null,values(it)) != -1L) { "备份消息未写入" }
                 replyIdentities[it.id.value]?.let { identity -> AssistantReplyIdentities.insert(db, it, identity) }
-                if (!deferVideoWitness) SQLiteMessageVideoStore.insert(db, it, emptyList())
             }
             val composerWorkspace = workspaceBinding(db, null)
             val existing=composerDraft(db)
@@ -863,43 +873,30 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 arrayOf(if (existing.isEmpty()) draft else existing)).use { it.moveToFirst() })
             check(workspaceBinding(db, null) == composerWorkspace) { "导入改变了新聊天工作区绑定" }
             retirementRestores.forEach { UsageStatisticsStore.restoreRetirement(db, it) }
-            verifyBackupRows(db, imported, restored, verifyVideoWitness = !deferVideoWitness)
+            verifyBackupRows(db, imported, restored)
             restored.forEach { check(AssistantReplyIdentities.read(db, it) == replyIdentities[it.id.value]) { "回复身份导入回执不一致" } }
             retirementRestores.forEach { UsageStatisticsStore.verifyRetirementRestore(db, it) }
         }
         return imported.size to restored.size
     }
-    internal fun verifyRestoredBackup(db: SQLiteDatabase, text: String) {
+    internal fun verifyRestoredBackup(db: SQLiteDatabase, text: String,
+        legacyVideos: List<app.daiyu.android.backup.BackupVideoSidecar> = emptyList()) {
         check(db === writableDatabase && db.inTransaction())
-        val (imported, restored, _) = parseBackup(text)
+        val (imported, rows, _) = parseBackup(text)
+        val restored = withLegacyBackupVideos(rows, legacyVideos)
         verifyBackupRows(db, imported, restored)
         val identities = backupReplyIdentities(text, restored)
         restored.forEach { check(AssistantReplyIdentities.read(db, it) == identities[it.id.value]) { "回复身份导入回执不一致" } }
     }
-    internal fun verifyImportedVideoWitnesses(db: SQLiteDatabase, text: String) {
-        check(db === writableDatabase && db.inTransaction())
-        SQLiteMessageVideoStore.assertNoOrphans(db)
-        val (_, rows, _) = parseBackup(text)
-        rows.forEach { original ->
-            val current = storedMessage(db, original.conversationId, original.id.value)
-            check(current.runId == original.runId && current.role == original.role) {
-                "video_import_owner_changed"
-            }
-        }
-    }
-    internal fun completeVideoBackupWitnesses(db: SQLiteDatabase, text: String,
-        sidecars: List<app.daiyu.android.backup.BackupVideoSidecar>) {
-        check(db === writableDatabase && db.inTransaction())
-        val (_, rows, _) = parseBackup(text)
-        val manifests = sidecars.associate { it.messageId to it.payload }
-        check(manifests.size == sidecars.size && manifests.keys.all { id -> rows.any { it.id.value == id } })
-        rows.forEach { row ->
-            val expected = manifests[row.id.value]?.let { MessageVideoInputCodec.decode(row, it) } ?: emptyList()
-            ControllerVideoManifestWitness.insert(db, row, expected)
-        }
+    private fun withLegacyBackupVideos(rows: List<Message>, legacy: List<app.daiyu.android.backup.BackupVideoSidecar>): List<Message> {
+        if (legacy.isEmpty()) return rows
+        val byId = rows.associateBy { it.id.value }
+        val inputs = legacy.flatMap { MessageVideoInputCodec.decode(byId.getValue(it.messageId), it.payload) }
+            .distinctBy { it.owner }.groupBy { it.owner.conversationId }
+        return rows.map { it.withVideoInputs(inputs[it.conversationId.value].orEmpty()) }.also(MessageHistory::validate)
     }
     private fun verifyBackupRows(db: SQLiteDatabase, imported: List<Conversation>, restored: List<Message>,
-        verifyVideoWitness: Boolean = true) {
+    ) {
         imported.forEach { c ->
             val args = mutableListOf(c.id.value, c.title, c.draft, c.updatedAt.toString(), c.folder,
                 if (c.pinned) "1" else "0")
@@ -917,7 +914,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 (args + c.sidebarDateMillis.toString()).toTypedArray()).use { it.moveToFirst() }) { "备份会话回执不匹配" }
         }
         restored.forEach { message ->
-            check(storedMessage(db, message.conversationId, message.id.value, verifyVideoWitness) == message) { "备份消息回执不匹配" }
+            check(storedMessage(db, message.conversationId, message.id.value) == message) { "备份消息回执不匹配" }
         }
     }
     private fun string(value:JSONObject,key:String):String = (value.get(key) as? String) ?: error("字段须为文本")
@@ -940,7 +937,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
     private fun validateBlocks(array:JSONArray) {
         repeat(array.length()) {i->val block=array.getJSONObject(i)
             when(string(block,"type")) {
-                "image"->MessageImageReferenceCodec.decodeBlock(block)
+                "video" -> MessageVideoBlockCodec.decodeBlock(block)
+                "image" -> MessageImageReferenceCodec.decodeBlock(block)
                 "text"->{require(block.keys().asSequence().toSet()==setOf("type","item","text"));string(block,"item");string(block,"text")}
                 "tool"->{require(block.keys().asSequence().toSet()==setOf("type","id","name","arguments","result"));string(block,"id");string(block,"name");string(block,"arguments");if(!block.isNull("result")) string(block,"result")}
                 else->error("文本备份不支持此消息块")
@@ -1047,32 +1045,11 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val cached = if (key != null && revision != null) initialDisplay.get(key, revision) else null
             val result = cached ?: MessageDisplayStore.read(db, id, before, limit,
                 latestRunOnly = latestRunOnly, minimumTailRows = minimumTailRows)
-            // Read sidecars only for the physical rows in this bounded window. Ordinary text
-            // conversations keep the cheap display projection, with no original media IO.
-            val enriched = if (warmOnly || result.rows.isEmpty()) result else {
-                val ids = result.rows.map { it.second.id.value }
-                val placeholders = ids.joinToString(",") { "?" }
-                val videos = mutableMapOf<Pair<RunId, MessageId>, List<app.daiyu.android.media.video.MessageVideoReference>>()
-                db.rawQuery("SELECT message_id FROM message_video_inputs WHERE message_id IN ($placeholders)", ids.toTypedArray()).use { cursor ->
-                    while (cursor.moveToNext()) {
-                        val (message, inputs) = try {
-                            val row = storedMessage(db, id, cursor.getString(0), verifyVideoWitness = false)
-                            row to SQLiteMessageVideoStore.readVerified(db, row)
-                        } catch (failure: IllegalStateException) { continue }
-                        catch (failure: IllegalArgumentException) { continue }
-                        catch (failure: org.json.JSONException) { continue }
-                        inputs.forEach { input ->
-                            if (input.owner.conversationId == id.value) videos[message.runId to MessageId(input.owner.messageId)] = input.references
-                        }
-                    }
-                }
-                if (videos.isEmpty()) result else result.copy(videosByOwner = videos)
-            }
             if (cached != null && !warmOnly) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE,
                 RuntimeDiagnostics.Code.CHAT_DISPLAY_MEMORY_HIT, size = cached.rows.size.toLong())
             else if (cached == null && key != null && revision != null) initialDisplay.put(key, revision, result)
             db.setTransactionSuccessful()
-            return enriched
+            return result
         } finally { db.endTransaction() }
     }
     fun messages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50): List<Pair<Long,Message>> {
@@ -1084,7 +1061,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 arrayOf(id.value,before.toString(),limit.toString())).use { c ->
                 buildList { while(c.moveToNext()) add(c.getLong(0) to c.getString(1)) }.reversed()
             }
-            val result=ids.map { (seq,key) -> seq to storedMessage(db,id,key, verifyVideoWitness = false) }
+            val result=ids.map { (seq,key) -> seq to storedMessage(db,id,key) }
             db.setTransactionSuccessful()
             result
         } finally { db.endTransaction() }
@@ -1099,12 +1076,14 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     private fun jsonStrings(array:JSONArray) = (0 until array.length()).map {array.getString(it)}
     private fun encode(blocks:List<MessageBlock>)=JSONArray().apply { blocks.forEach { b -> put(when(b) {
+        is MessageBlock.Video -> MessageVideoBlockCodec.encodeBlock(b)
         is MessageBlock.Image -> MessageImageReferenceCodec.encodeBlock(b)
         is MessageBlock.Text -> JSONObject().put("type","text").put("item",b.itemId).put("text",b.text)
         is MessageBlock.Tool -> JSONObject().put("type","tool").put("id",b.invocation.id.value).put("name",b.invocation.name).put("arguments",b.invocation.arguments).put("result",b.result ?: JSONObject.NULL)
     }) } }
     private fun decode(array:JSONArray):List<MessageBlock> = (0 until array.length()).map { i -> val b=array.getJSONObject(i)
         when(b.getString("type")) {
+            "video" -> MessageVideoBlockCodec.decodeBlock(b)
             "image" -> MessageImageReferenceCodec.decodeBlock(b)
             "text" -> MessageBlock.Text(b.getString("item"),b.getString("text"))
             "tool" -> MessageBlock.Tool(ToolInvocation(ToolCallId(b.getString("id")),b.getString("name"),b.getString("arguments")),if(b.isNull("result")) null else b.getString("result"))

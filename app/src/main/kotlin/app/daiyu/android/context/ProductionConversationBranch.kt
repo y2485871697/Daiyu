@@ -1,5 +1,7 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.storage.inlineVideoInputs
+import app.daiyu.android.storage.rebindVideoBlocks
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.backup.*
@@ -43,7 +45,7 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
         val copy = ConversationId(UUID.randomUUID().toString())
         data class Snapshot(val history: List<Message>, val prefix: List<Message>, val mapped: List<Message>,
             val sourceValues: List<JSONObject>, val attachments: List<JSONObject>, val archives: List<JSONObject>,
-            val inputs: List<List<MessageVideoInput>>, val generation: StaticGenerationBranch.Capture?,
+            val generation: StaticGenerationBranch.Capture?,
             val replyIdentities: List<app.daiyu.android.assistants.AssistantReplyIdentity?>,
             val modelBinding: ConversationModelBinding?)
         fun sourceValues(sql: SQLiteDatabase) = BackupHistoryRows.read(sql, "conversations",
@@ -74,17 +76,13 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                 historySegments = m.historySegments.map { it.copy(messageId = remap(m, it.messageId)) }) }
             val capture = generation?.capture(sql, prefix, mapped, checkNotNull(accountScope), stablePrefixOnly)
             if (generation == null) requireNoGenerationOriginals(sql, prefix)
-            val witnessed = if (stablePrefixOnly) prefix.map { selected -> original.single { it.id == selected.id } } else original
+            val comparedHistory = if (stablePrefixOnly) prefix.map { selected -> original.single { it.id == selected.id } } else original
             val assets = attachments(sql).filter { row -> !stablePrefixOnly || prefix.any { it.id.value == row.getString("message_id") } }
-            Snapshot(witnessed, prefix, mapped, sourceValues(sql), assets, archives(sql),
-                witnessed.map { SQLiteMessageVideoStore.readVerified(sql, it) }, capture,
+            Snapshot(comparedHistory, prefix, mapped, sourceValues(sql), assets, archives(sql),
+                capture,
                 prefix.map { AssistantReplyIdentities.read(sql, it) }, ConversationModelSelections.read(sql, id))
         }
-        val selectedVideoInputs = snapshot.prefix.map { row ->
-            snapshot.inputs[snapshot.history.indexOfFirst { it.id == row.id }].filter { input ->
-                MessageHistory.expand(listOf(row)).any { it.role == Message.USER_ROLE && it.id.value == input.owner.messageId }
-            }
-        }
+        val selectedVideoInputs = snapshot.prefix.map { it.inlineVideoInputs() }
         val locator = BranchLocator(copy, snapshot.generation?.outputs?.map { it.identity }.orEmpty())
         var settlement = StaticGenerationSettlement.UNKNOWN
         var attemptedT2 = false
@@ -116,18 +114,18 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                 require(bytes.size.toLong() == row.getLong("bytes"))
             }
             checkCancelled()
-            val copied = copyImages(snapshot.prefix, snapshot.mapped)
-            require(copied.size == snapshot.mapped.size && copied.zip(snapshot.mapped).all { (a, b) ->
+            val copiedImages = copyImages(snapshot.prefix, snapshot.mapped)
+            require(copiedImages.size == snapshot.mapped.size && copiedImages.zip(snapshot.mapped).all { (a, b) ->
                 a.id == b.id && a.conversationId == b.conversationId && a.runId == b.runId && a.role == b.role &&
                     a.historySegments.map { it.messageId to it.role } == b.historySegments.map { it.messageId to it.role }
             })
-            MessageHistory.expand(copied)
+            MessageHistory.expand(copiedImages)
             val ownerMap = mutableMapOf<String, String>()
-            snapshot.prefix.zip(copied).forEach { (old, new) ->
+            snapshot.prefix.zip(copiedImages).forEach { (old, new) ->
                 ownerMap[old.id.value] = new.id.value
                 old.historySegments.zip(new.historySegments).forEach { (a, b) -> ownerMap[a.messageId.value] = b.messageId.value }
             }
-            val copiedVideos = snapshot.prefix.mapIndexed { position, row ->
+            val copiedVideos = snapshot.prefix.indices.map { position ->
                 selectedVideoInputs[position].map { input ->
                     checkCancelled()
                     val owner = app.daiyu.android.media.video.MessageVideoOwner(copy.value, ownerMap.getValue(input.owner.messageId))
@@ -136,8 +134,9 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                     val contents = input.references.map { access.read(input.owner, it) }
                     access.restore(owner, references, contents)
                     MessageVideoInput(owner, references)
-                }.also { MessageVideoInputCodec.encode(copied[position], it) }
+                }
             }
+            val copied = copiedImages.zip(copiedVideos).map { (row, inputs) -> row.rebindVideoBlocks(inputs) }
             snapshot.generation?.let { generation!!.prepareAndPublish(it) }
             snapshot.generation?.let { generation!!.verifyAccountAndPrepareSchema(db, it) }
             check(!db.inTransaction()); attemptedT2 = true
@@ -160,10 +159,6 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                     val currentAssets = attachments(db).filter { row -> !stablePrefixOnly || snapshot.prefix.any { it.id.value == row.getString("message_id") } }
                     check(currentAssets.map { it.toString() } == snapshot.attachments.map { it.toString() })
                     if (!stablePrefixOnly) check(archives(db).map { it.toString() } == snapshot.archives.map { it.toString() })
-                    snapshot.history.forEachIndexed { index, message ->
-                        check(MessageVideoInputCodec.encode(message, SQLiteMessageVideoStore.readVerified(db, message)) ==
-                            MessageVideoInputCodec.encode(message, snapshot.inputs[index])) { "来源视频或witness已变化" }
-                    }
                     check(snapshot.prefix.map { AssistantReplyIdentities.read(db, it) } == snapshot.replyIdentities) { "来源回复身份已变化" }
                     if (generation == null) requireNoGenerationOriginals(db, snapshot.prefix)
                     else snapshot.generation?.let { generation.verifySource(db, it) }
@@ -183,7 +178,6 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                 copied.forEachIndexed { position, mapped ->
                     check(db.insertOrThrow("messages", null, ContextService.messageValues(mapped)) != -1L)
                     snapshot.replyIdentities[position]?.let { AssistantReplyIdentities.insert(db, mapped, it) }
-                    SQLiteMessageVideoStore.insert(db, mapped, copiedVideos[position])
                     snapshot.attachments.filter { it.getString("message_id") == snapshot.prefix[position].id.value }.forEach { row ->
                         check(db.insertOrThrow("neutral_assets", null, ContentValues().apply {
                             put("id", UUID.randomUUID().toString()); put("message_id", mapped.id.value); put("kind", row.getString("kind"))
@@ -196,15 +190,13 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                     put("parent_revision", ContextRevision.digest(snapshot.prefix))
                 }) != -1L)
                 snapshot.generation?.let { generation!!.save(db, it, ContextService.read(db, copy)) }
-                // AFTER the last write: real physical messages, video witness, full source set,
+                // AFTER the last write: real physical messages and full source set,
                 // exact destination static collection and absence of fabricated live receipts.
                 val actual = ContextService.read(db, copy)
                 check(actual == copied)
                 check(ConversationModelSelections.read(db, copy) == snapshot.modelBinding) { "分支模型绑定读回不匹配" }
                 actual.forEachIndexed { index, message ->
                     check(AssistantReplyIdentities.read(db, message) == snapshot.replyIdentities[index]) { "分支回复身份读回不匹配" }
-                    check(MessageVideoInputCodec.encode(message, SQLiteMessageVideoStore.readVerified(db, message)) ==
-                        MessageVideoInputCodec.encode(message, copiedVideos[index])) { "分支视频或witness读回不匹配" }
                 }
                 values.keySet().forEach { key ->
                     val value = values.getAsString(key)

@@ -4,7 +4,7 @@ import android.content.Context
 import app.daiyu.android.domain.*
 import app.daiyu.android.media.video.MessageVideoOwner
 import app.daiyu.android.media.video.MessageVideoReference
-import app.daiyu.android.model.videos.MessageVideoInput
+import app.daiyu.android.storage.MessageVideoBlockCodec
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,16 +31,11 @@ class SupplementQueueStoreTest {
             "00000000-0000-0000-0000-000000000001", "image/png", 4, "a".repeat(64), 1, 1))
         val owner = MessageVideoOwner("conversation", "media")
         val video = MessageVideoReference(owner, "00000000-0000-0000-0000-000000000002", "video/mp4", 12, "b".repeat(64), 1000, 2, 2)
-        val full = base.copy(message = base.message.copy(blocks = base.message.blocks + image),
-            videos = listOf(MessageVideoInput(owner, listOf(video))))
+        val full = base.copy(message = base.message.copy(blocks = base.message.blocks + image + MessageVideoBlockCodec.fromAsset(video)))
         store.add(full); store.add(entry("other", "other-conversation"))
         assertEquals(listOf(full), store.list(ConversationId("conversation")))
-        assertEquals(full.videos, store.inputs(full.message))
-        assertTrue(store.inputs(full.message.copy(runId = RunId("another"))).isEmpty())
         val restored = SupplementQueueStore(preferences)
         assertEquals(full.message, restored.list().first().message)
-        assertEquals(full.videos.map { it.owner to it.references },
-            restored.list().first().videos.map { it.owner to it.references })
         assertTrue(restored.list().all { it.state == SupplementQueueStore.State.INTERRUPTED })
         assertEquals(full.message, restored.remove(full.message.id)?.message)
         assertNull(restored.remove(full.message.id))

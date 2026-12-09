@@ -81,8 +81,7 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
             }
         }
 
-    private fun snapshot() = listOf("conversations", "composer", "messages", "message_video_inputs",
-        "message_video_witnesses", "runtime_checkpoints", "generation_attempts", "generation_outputs").associateWith(::table)
+    private fun snapshot() = listOf("conversations", "composer", "messages", "runtime_checkpoints", "generation_attempts", "generation_outputs").associateWith(::table)
 
     private fun assertUnchanged(before: Map<String, List<List<String?>>>) {
         assertEquals(before, snapshot())
@@ -91,14 +90,14 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
     }
 
     private fun payload(message: Message): String = database.readableDatabase.rawQuery(
-        "SELECT payload FROM message_video_inputs WHERE message_id=?", arrayOf(message.id.value)).use {
+        "SELECT blocks FROM messages WHERE id=?", arrayOf(message.id.value)).use {
         assertTrue(it.moveToFirst()); it.getString(0)
     }
 
     private fun replacePayload(message: Message, encoded: String) {
-        assertEquals(1, database.writableDatabase.update("message_video_inputs", ContentValues().apply {
-            put("payload", encoded)
-        }, "message_id=?", arrayOf(message.id.value)))
+        assertEquals(1, database.writableDatabase.update("messages", ContentValues().apply {
+            put("blocks", encoded)
+        }, "id=?", arrayOf(message.id.value)))
     }
 
     private fun physicalHistory(id: ConversationId): List<Message> {
@@ -110,6 +109,106 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
             result = page.map { it.second } + result
             before = page.first().first
         }
+    }
+
+    fun testVersion35MigratesOrderedVideosAndCheckpointBeforeRemovingSideTables() {
+        val id = database.create(database.selectedAssistantId()).id
+        val (user, reply) = pair(id)
+        val supplement = user.copy(id = MessageId("legacy-supplement"))
+        val assistant = reply.copy(historySegments = listOf(
+            MessageHistorySegment(reply.id, Message.ASSISTANT_ROLE, emptyList()),
+            MessageHistorySegment(supplement.id, Message.USER_ROLE, supplement.blocks)))
+        val first = input(user)
+        val userInputs = listOf(MessageVideoInput(first.owner, first.references + input(user).references))
+        val segmentInputs = listOf(input(supplement))
+        database.send(user, assistant)
+        // Seed the checkpoint written by the old app, before a video block existed.
+        val checkpoint = RunCheckpoint(assistant, listOf(user), ExecutionPhase.BOUNDARY,
+            owner = "legacy").copy(revision = 1)
+        val db = database.writableDatabase
+        db.execSQL("INSERT INTO runtime_checkpoints(message_id,conversation_id,run_id,owner,revision,phase,process_owner,payload) VALUES(?,?,?,?,?,?,?,?)",
+            arrayOf(assistant.id.value, id.value, assistant.runId.value, checkpoint.owner, 1, checkpoint.phase.name,
+                "old-process", RunCheckpointCodec.encode(checkpoint)))
+        db.execSQL("CREATE TABLE message_video_inputs(message_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE message_video_witnesses(message_id TEXT PRIMARY KEY)")
+        listOf(user to userInputs, assistant to segmentInputs).forEach { (row, inputs) ->
+            db.execSQL("INSERT INTO message_video_inputs VALUES(?,?)", arrayOf(row.id.value, MessageVideoInputCodec.encode(row, inputs)))
+        }
+        db.version = 35
+        reopen()
+        val rows = physicalHistory(id)
+        assertEquals(listOf(user.withVideoInputs(userInputs), assistant.withVideoInputs(segmentInputs)), rows)
+        assertEquals(36, database.readableDatabase.version)
+        database.readableDatabase.rawQuery("SELECT name FROM sqlite_master WHERE name IN ('message_video_inputs','message_video_witnesses')", null).use {
+            assertFalse(it.moveToFirst())
+        }
+        val updated = checkNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(database.readableDatabase, assistant.id.value))
+        assertEquals(checkpoint.copy(message = rows.last(), history = listOf(rows.first())), updated)
+        SQLiteRuntimeStore.acquire(database).use { it.recoverPending() }
+        assertEquals(rows.last().historySegments, physicalHistory(id).last().historySegments)
+    }
+
+    fun testCompactedHistoryRequiresExactLiveCheckpointAndTrustedSummaryWithoutWriting() {
+        val conversation = database.create(database.selectedAssistantId()).id
+        val (plain, assistant) = pair(conversation)
+        val user = plain.withVideoInputs(listOf(input(plain)))
+        database.send(user, assistant)
+        val summaryId = "summary-fixture"
+        val summary = user.copy(id = MessageId(summaryId), runId = RunId(summaryId),
+            blocks = listOf(MessageBlock.Text("summary", app.daiyu.android.context.SummaryCheckpoint.frame("retained evidence"))))
+        val history = listOf(summary, user)
+        val checkpoint = RunCheckpoint(assistant, history, ExecutionPhase.BOUNDARY,
+            owner = "compaction-fixture", revision = 1,
+            context = app.daiyu.android.domain.runtime.RunContextCheckpoint(compactions = 1, summaries = listOf(
+                app.daiyu.android.domain.runtime.RequestCheckpoint("summary-request", "summary-attempt",
+                    "compaction-fixture", app.daiyu.android.domain.runtime.RequestOperation.NEXT))))
+        val sql = database.writableDatabase
+        fun persist(value: RunCheckpoint) {
+            sql.delete("runtime_checkpoints", "message_id=?", arrayOf(assistant.id.value))
+            sql.insertOrThrow("runtime_checkpoints", null, ContentValues().apply {
+                put("message_id", value.message.id.value); put("conversation_id", conversation.value)
+                put("run_id", value.message.runId.value); put("owner", value.owner)
+                put("revision", value.revision); put("phase", value.phase.name)
+                put("process_owner", "compaction-fixture")
+                put("payload", app.daiyu.android.storage.RunCheckpointCodec.encode(value))
+            })
+        }
+        fun matches(parent: Message, raw: List<Message>) = app.daiyu.android.context.DatabaseTransactions { sql }.run {
+            app.daiyu.android.matchesCompactedRunHistory(it, parent, raw)
+        }
+        assertFalse(matches(assistant, history))
+        persist(checkpoint)
+        val before = snapshot()
+        assertTrue(matches(assistant, history))
+        assertTrue(matches(assistant, history + assistant.copy(status = RunStatus.COMPLETED)))
+        assertFalse(matches(assistant, history.reversed()))
+        assertFalse(matches(assistant, history.dropLast(1)))
+        assertFalse(matches(assistant, listOf(summary.copy(blocks = listOf(MessageBlock.Text("summary",
+            app.daiyu.android.context.SummaryCheckpoint.frame("forged evidence")))), user)))
+        assertFalse(matches(assistant.copy(runId = RunId("different-run")), history))
+        assertEquals(before, snapshot())
+        // An already verified archive is usable even when the current model has no window metadata.
+        persist(checkpoint.copy(context = null))
+        assertTrue(matches(assistant, history))
+        assertFalse(matches(assistant, history.reversed()))
+        val invalidSummaries = listOf(
+            summary.copy(runId = RunId("unrelated")),
+            summary.copy(status = RunStatus.STOPPED),
+            summary.copy(error = "failure"),
+            summary.copy(role = Message.ASSISTANT_ROLE),
+            summary.copy(blocks = listOf(MessageBlock.Text("summary", "unframed"))),
+            summary.copy(blocks = listOf(MessageBlock.Text("other-item", (summary.blocks.single() as MessageBlock.Text).text))))
+        invalidSummaries.forEach { invalid ->
+            val raw = listOf(invalid, user)
+            persist(checkpoint.copy(history = raw))
+            assertFalse(matches(assistant, raw))
+        }
+        persist(checkpoint.copy(message = assistant.copy(status = RunStatus.COMPLETED), phase = ExecutionPhase.TERMINAL))
+        assertFalse(matches(assistant, history))
+        persist(checkpoint)
+        // Fault injection: a stale RUNNING checkpoint cannot authorize a terminal physical row.
+        sql.execSQL("UPDATE messages SET status='COMPLETED' WHERE id=?", arrayOf(assistant.id.value))
+        assertFalse(matches(assistant, history))
     }
 
     fun testVersionElevenUpgradePreservesGenerationRowsMessagesAndDrafts() {
@@ -138,21 +237,11 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
             put("mime_type", "image/png"); put("byte_count", 123L); put("sha256", hash)
             put("width", 1); put("height", 1); put("duration_ms", 0L)
         })
-        val retained = snapshot().filterKeys { it != "message_video_inputs" }
-        // v12's only addition over v11 is this table. Reconstruct that predecessor on disk;
-        // do not invoke onUpgrade manually or substitute a fake helper for the upgrade.
-        database.writableDatabase.execSQL("DROP TABLE message_video_inputs")
+        val retained = snapshot()
         database.writableDatabase.version = 11
-        assertEquals(11, database.readableDatabase.version)
         reopen()
-        assertEquals(35, database.readableDatabase.version)
-        assertEquals(retained, snapshot().filterKeys { it != "message_video_inputs" })
-        assertTrue(table("message_video_inputs").isEmpty())
-        database.readableDatabase.rawQuery("PRAGMA foreign_key_list(message_video_inputs)", null).use {
-            assertTrue(it.moveToFirst())
-            assertEquals("messages", it.getString(2)); assertEquals("message_id", it.getString(3))
-            assertEquals("id", it.getString(4)); assertEquals("CASCADE", it.getString(6))
-        }
+        assertEquals(36, database.readableDatabase.version)
+        assertEquals(retained, snapshot())
         val existing = attempts.reserve(attempt) as GenerationReservation.Existing
         assertEquals(attempt.fingerprint, existing.fingerprint)
         assertEquals(Submission.Unknown(GenerationFailure.TRANSPORT), existing.submission)
@@ -176,15 +265,14 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
             assertEquals(if (newConversation) "" else "composer survives existing send", database.draft())
             val wire = payload(user)
             reopen()
-            assertEquals(35, database.readableDatabase.version)
-            assertEquals(listOf(user, assistant), physicalHistory(id))
+            assertEquals(36, database.readableDatabase.version)
+            assertEquals(listOf(user.withVideoInputs(videos), assistant), physicalHistory(id))
             assertEquals(projection(videos), projection(database.videoInputs(physicalHistory(id))))
             assertEquals(wire, payload(user))
-            assertEquals(projection(videos), projection(MessageVideoInputCodec.decode(user, wire)))
         }
     }
 
-    fun testRegenerationReusesExactSidecarAndRejectsChangedVideoMetadata() {
+    fun testRegenerationReusesExactVideoBlockAndRejectsChangedVideoMetadata() {
         val id = database.create(database.selectedAssistantId()).id
         val (user, assistant) = pair(id)
         val original = input(user)
@@ -200,37 +288,16 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
         val changed = MessageVideoInput(original.owner, original.references.map { it.copy(sha256 = "a".repeat(64)) })
         rejects { database.send(user, replacement, videoInputs = listOf(changed), preserveDraft = true, reuseStoredUser = true) }
         assertUnchanged(afterCut)
-        val reloaded = database.videoInputs(listOf(user)).single()
+        val reloaded = database.videoInputs(listOf(revision.user)).single()
         assertNotSame(original, reloaded)
         assertEquals(projection(listOf(original)), projection(listOf(reloaded)))
         database.send(user, replacement, videoInputs = listOf(reloaded), preserveDraft = true, reuseStoredUser = true)
-        assertEquals(listOf(user, replacement), physicalHistory(id))
-        assertEquals(projection(listOf(original)), projection(database.videoInputs(listOf(user))))
+        assertEquals(listOf(revision.user, replacement), physicalHistory(id))
+        assertEquals(projection(listOf(original)), projection(database.videoInputs(listOf(revision.user))))
         assertEquals("independent draft", database.conversations().single().draft)
     }
 
-    fun testWrongInputAndReferenceOwnersRollBackMessagesAndBothDrafts() {
-        val retained = database.create(database.selectedAssistantId()).id
-        database.draft(retained, "keep conversation draft"); database.draft("keep composer")
-        val before = snapshot()
-        for (newConversation in listOf(false, true)) {
-            val id = if (newConversation) ConversationId(UUID.randomUUID().toString()) else retained
-            val (user, assistant) = pair(id)
-            val good = input(user)
-            val wrongConversation = MessageVideoOwner("foreign-conversation", user.id.value)
-            val wrongMessage = MessageVideoOwner(id.value, assistant.id.value)
-            val invalid = listOf(
-                MessageVideoInput(wrongConversation, good.references.map { it.copy(owner = wrongConversation) }),
-                MessageVideoInput(wrongMessage, good.references.map { it.copy(owner = wrongMessage) }),
-                MessageVideoInput(good.owner, good.references.map { it.copy(owner = wrongMessage) }))
-            for (bad in invalid) {
-                rejects { database.send(user, assistant, newConversation, videoInputs = listOf(bad)) }
-                assertUnchanged(before)
-            }
-        }
-    }
-
-    fun testIgnoredAbortedAndTamperedSidecarInsertRollsBackEntireSend() {
+    fun testIgnoredAbortedAndTamperedVideoMessageInsertRollsBackEntireSend() {
         val retained = database.create(database.selectedAssistantId()).id
         database.draft(retained, "keep conversation draft"); database.draft("keep composer")
         val before = snapshot()
@@ -240,17 +307,13 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
                 val (user, assistant) = pair(id)
                 val videos = listOf(input(user))
                 val sql = when (fault) {
-                    "IGNORE" -> "BEFORE INSERT ON message_video_inputs BEGIN SELECT RAISE(IGNORE); END"
-                    "ABORT" -> "BEFORE INSERT ON message_video_inputs BEGIN SELECT RAISE(ABORT,'test failure'); END"
+                    "IGNORE" -> "BEFORE INSERT ON messages WHEN NEW.role='user' BEGIN SELECT RAISE(IGNORE); END"
+                    "ABORT" -> "BEFORE INSERT ON messages WHEN NEW.role='user' BEGIN SELECT RAISE(ABORT,'test failure'); END"
                     else -> {
-                        val changed = if (fault == "invalid-payload") "{}" else {
-                            val value = JSONObject(MessageVideoInputCodec.encode(user, videos))
-                            value.getJSONArray("inputs").getJSONObject(0).getJSONArray("references")
-                                .getJSONObject(0).put("bytes", 91_235L)
-                            value.toString()
-                        }
-                        "AFTER INSERT ON message_video_inputs BEGIN UPDATE message_video_inputs SET payload='" +
-                            changed.replace("'", "''") + "' WHERE message_id=NEW.message_id; END"
+                        val changed = if (fault == "invalid-payload") "[{}]" else
+                            app.daiyu.android.context.ArchiveCodec.blocks(user.withVideoInputs(videos).blocks).toString().replace("91234", "91235")
+                        "AFTER INSERT ON messages WHEN NEW.role='user' BEGIN UPDATE messages SET blocks='" +
+                            changed.replace("'", "''") + "' WHERE id=NEW.id; END"
                     }
                 }
                 database.writableDatabase.execSQL("CREATE TRIGGER video_insert_fault $sql")
@@ -265,18 +328,19 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
     fun testCorruptRetainedPayloadFailsClosedOnMessageAndVideoReadsAfterReopen() {
         val id = database.create(database.selectedAssistantId()).id
         val (user, assistant) = pair(id)
-        database.send(user, assistant, videoInputs = listOf(input(user)))
+        val input = input(user)
+        database.send(user, assistant, videoInputs = listOf(input))
         val original = payload(user)
-        replacePayload(user, "{}") // Legal SQL TEXT, invalid sidecar; reads must not discard or repair it.
+        replacePayload(user, "[{}]") // Invalid mixed-content JSON; reads must not discard or repair it.
         val corrupted = snapshot()
         rejects { database.messages(id) }
         rejects { database.videoInputs(listOf(user, assistant)) }
         assertUnchanged(corrupted)
         rejects { database.messages(id) }
         rejects { database.videoInputs(listOf(user, assistant)) }
-        assertEquals("{}", payload(user))
+        assertEquals("[{}]", payload(user))
         replacePayload(user, original)
-        assertEquals(listOf(user, assistant), physicalHistory(id))
+        assertEquals(listOf(user.withVideoInputs(listOf(input)), assistant), physicalHistory(id))
     }
 
     private data class SegmentFixture(val user: Message, val assistant: Message,
@@ -291,15 +355,9 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
             MessageHistorySegment(supplement.id, Message.USER_ROLE, supplement.blocks)))
         val userVideo = input(user)
         val segmentVideo = input(supplement)
-        database.send(user, assistant, videoInputs = listOf(userVideo))
-        // send attaches only to its physical user. Seed an expanded-user sidecar explicitly to
-        // exercise the existing save/runtime compatibility guard on a physical assistant owner.
-        // Construct a pre-v13 expanded-user fixture; runtime paths never replace witnesses.
-        app.daiyu.android.context.DatabaseTransactions { database.writableDatabase }.run { sql ->
-            sql.execSQL("DELETE FROM message_video_witnesses WHERE message_id=?", arrayOf(assistant.id.value))
-            SQLiteMessageVideoStore.insert(sql, assistant, listOf(segmentVideo))
-        }
-        return SegmentFixture(user, assistant, userVideo, segmentVideo)
+        val inline = assistant.withVideoInputs(listOf(segmentVideo))
+        database.send(user, inline, videoInputs = listOf(userVideo))
+        return SegmentFixture(user.withVideoInputs(listOf(userVideo)), inline, userVideo, segmentVideo)
     }
 
     private fun withAnswer(message: Message) = message.copy(
@@ -308,11 +366,8 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
             if (it.role == Message.ASSISTANT_ROLE) it.copy(blocks = listOf(MessageBlock.Text("answer", "accepted answer"))) else it
         })
 
-    fun testSavePreservesUserAndExpandedUserMetadataAndRejectsOrphaningRewrite() {
+    fun testSavePreservesUserAndExpandedUserVideo() {
         val fixture = segmentFixture()
-        val before = snapshot()
-        rejects { database.save(fixture.assistant.copy(historySegments = emptyList())) }
-        assertUnchanged(before)
         val completed = withAnswer(fixture.assistant).copy(status = RunStatus.COMPLETED)
         database.save(completed)
         val wire = payload(fixture.assistant)
@@ -323,7 +378,7 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
         assertEquals(wire, payload(completed))
     }
 
-    fun testRuntimeCheckpointPreservesMetadataAndRollsBackIncompatibleMessageAndCheckpoint() {
+    fun testRuntimeCheckpointPreservesVideoInHistoryThroughRecovery() {
         val store = SQLiteRuntimeStore.acquire(database).also { runtime = it; it.recoverPending() }
         val fixture = segmentFixture()
         val first = RunCheckpoint(fixture.assistant, listOf(fixture.user), ExecutionPhase.BOUNDARY,
@@ -335,10 +390,6 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
         assertEquals(projection(listOf(fixture.userVideo, fixture.segmentVideo)),
             projection(database.videoInputs(physicalHistory(fixture.user.conversationId))))
         val before = snapshot()
-        val incompatible = accepted.copy(message = accepted.message.copy(historySegments = emptyList()), revision = 3)
-        rejects { store.commitCheckpoint(incompatible) }
-        assertEquals(before, snapshot())
-        assertEquals(accepted, store.readCommittedCheckpoint(incompatible))
         store.close(); runtime = null
         reopen()
         assertEquals(before, snapshot()) // Reopen without recovery cannot rewrite the checkpoint.
@@ -368,7 +419,7 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
         val before = snapshot()
         for (fault in listOf("IGNORE", "ABORT")) {
             val raise = if (fault == "IGNORE") "RAISE(IGNORE)" else "RAISE(ABORT,'test failure')"
-            database.writableDatabase.execSQL("CREATE TRIGGER video_delete_fault BEFORE DELETE ON message_video_inputs " +
+            database.writableDatabase.execSQL("CREATE TRIGGER video_delete_fault BEFORE DELETE ON messages " +
                 "BEGIN SELECT $raise; END")
             try {
                 rejects { database.delete(id) }
@@ -379,7 +430,7 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
         reopen()
         assertTrue(database.messages(id).isEmpty())
         assertTrue(database.conversations().none { it.id == id })
-        assertEquals(1, table("message_video_inputs").size)
+        assertEquals(2, table("messages").size)
         assertEquals(projection(otherVideos), projection(database.videoInputs(physicalHistory(other))))
         assertEquals("retained composer", database.draft())
         database.readableDatabase.rawQuery("PRAGMA foreign_key_check", null).use { assertFalse(it.moveToFirst()) }
@@ -421,7 +472,7 @@ class MessageVideoDatabaseTest : InstrumentationTestCase() {
             val completed = assistant.copy(status = RunStatus.COMPLETED)
             // Leave the last owner running so a real accepted save can invalidate our snapshot.
             if (index < 30) database.save(completed)
-            expected += user; expected += if (index < 30) completed else assistant
+            expected += user.withVideoInputs(videos); expected += if (index < 30) completed else assistant
         }
         reopen()
         val uiPage = database.messages(id).map { it.second }

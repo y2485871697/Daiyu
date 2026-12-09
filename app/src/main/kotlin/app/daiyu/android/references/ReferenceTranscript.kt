@@ -18,6 +18,7 @@ internal object ReferenceTranscript {
                     message.error?.let { transcript.write("[error] $it\n") }
                     message.blocks.forEachIndexed { blockIndex, block -> when (block) {
                         is MessageBlock.Text -> { transcript.write(block.text); transcript.write("\n") }
+                        is MessageBlock.Video -> transcript.write("[video]\n")
                         is MessageBlock.Image -> transcript.write("[image asset=${block.reference.id}]\n")
                         is MessageBlock.Tool -> {
                             val key = "$messageIndex-$blockIndex"

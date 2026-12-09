@@ -124,6 +124,7 @@ internal object SummaryEvidence {
             .put("blocks", JSONArray().apply { m.blocks.forEach { block -> put(when (block) {
                 is MessageBlock.Text -> JSONObject().put("text", if (m.role == DaiyuSummaryEvidence.HISTORICAL_TOOL)
                     projectedText(block.text) else block.text)
+                is MessageBlock.Video -> JSONObject().put("type", "video_reference").put("content", "[视频附件]")
                 is MessageBlock.Image -> JSONObject().put("type", "image_reference").put("id", block.reference.id)
                     .put("content", "未解释的图片引用；不证明已读取图片")
                 is MessageBlock.Tool -> JSONObject().put("tool_call_id", block.invocation.id.value)

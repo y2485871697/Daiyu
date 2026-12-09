@@ -308,9 +308,9 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 frozen.role != Message.USER_ROLE || frozen.status != RunStatus.COMPLETED ||
                 frozen.conversationId != owner.conversationId || frozen.runId != owner.runId || frozen.id == owner.id ||
                 frozen.error != null || frozen.historySegments.isNotEmpty() || frozen.protocolItems.isNotEmpty() ||
-                frozen.blocks.isEmpty() || frozen.blocks.any { it !is MessageBlock.Text && it !is MessageBlock.Image } ||
+                frozen.blocks.isEmpty() || frozen.blocks.any { it !is MessageBlock.Text && it !is MessageBlock.Image && it !is MessageBlock.Video } ||
                 runCatching { MessageImages.validate(frozen) }.isFailure ||
-                text.isBlank() && frozen.blocks.none { it is MessageBlock.Image } ||
+                text.isBlank() && frozen.blocks.none { it is MessageBlock.Image || it is MessageBlock.Video } ||
                 rawText.length > 64_000 || queued.size >= 16 ||
                 queued.sumOf { it.blocks.filterIsInstance<MessageBlock.Text>().sumOf { block -> block.text.length } } + rawText.length > 192_000 ||
                 queued.any { previous ->

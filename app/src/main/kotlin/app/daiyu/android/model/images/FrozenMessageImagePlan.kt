@@ -74,8 +74,7 @@ class FrozenMessageImagePlan private constructor(
             rejectRawImages(expanded, provider.protocol)
             val hasImages = expanded.any { row -> row.blocks.any { it is MessageBlock.Image } }
             ImageInputEncoder.requireSupported(hasImages, provider.imageInputSupported)
-            // Bound the ENTIRE expanded history before any resolver can allocate original bytes.
-            // Encoding repeats these limits and still verifies the bytes, digest and dimensions.
+            // Validate each original before opening any source; draft budgets do not apply to history.
             encoder.checkMetadataLimits(expanded.flatMap { row ->
                 row.blocks.filterIsInstance<MessageBlock.Image>().map { it.reference.bytes }
             })

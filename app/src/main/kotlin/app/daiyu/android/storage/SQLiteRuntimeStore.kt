@@ -23,7 +23,6 @@ internal class SQLiteRuntimeStore private constructor(
     private val file: RandomAccessFile, private val lock: FileLock,
     private val contextService: app.daiyu.android.context.ContextService?
 ) : AtomicSupplementRuntimeStore, PreparationRuntimeStore, AutoCloseable {
-    internal var supplementVideos: (Message) -> List<app.daiyu.android.model.videos.MessageVideoInput> = { emptyList() }
     private val processOwner = UUID.randomUUID().toString()
     private val checkpointReuse = RuntimeCheckpointReuse()
     private val checkpointJsonWriter = CheckpointJsonWriter()
@@ -183,7 +182,7 @@ internal class SQLiteRuntimeStore private constructor(
                 }
                 val persisted = database.runtimeMessage(db, m, decodeReuse)
                 check(persisted.status == RunStatus.RUNNING) { "消息已终结，不允许接管运行" }
-                if (supplement != null) database.insertRuntimeSupplement(db, m, supplement, supplementVideos(supplement))
+                if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
                 writeCheckpoint(db, checkpoint, encoded, prior?.first)
                 database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)
                 app.daiyu.android.timeline.ChatTimelineStore.contextLimit(checkpoint)?.let {

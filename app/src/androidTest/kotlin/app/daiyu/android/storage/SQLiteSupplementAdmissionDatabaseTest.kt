@@ -1,5 +1,7 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.storage.inlineVideoInputs
+import app.daiyu.android.storage.withVideoInputs
 import android.test.InstrumentationTestCase
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.domain.*
@@ -42,7 +44,7 @@ class SQLiteSupplementAdmissionDatabaseTest : InstrumentationTestCase() {
         try { runtime.commitSupplement(checkpoint, user); fail("admission accepted") } catch (_: Exception) {}
         assertUnchanged()
     }
-    fun testMediaSupplementCommitsImagesVideoSidecarAndCheckpointInTheSameTransaction() {
+    fun testMediaSupplementCommitsImagesVideoBlocksAndCheckpointInTheSameTransaction() {
         val image = MessageBlock.Image(MessageImageReference(MessageImageOwner(extra.conversationId.value, extra.id.value),
             "00000000-0000-0000-0000-000000000001", "image/png", 4, "a".repeat(64), 1, 1))
         extra = extra.copy(blocks = extra.blocks + image)
@@ -50,8 +52,8 @@ class SQLiteSupplementAdmissionDatabaseTest : InstrumentationTestCase() {
         val ref = app.daiyu.android.media.video.MessageVideoReference(owner,
             "00000000-0000-0000-0000-000000000002", "video/mp4", 12, "b".repeat(64), 1000, 2, 2)
         val inputs = listOf(app.daiyu.android.model.videos.MessageVideoInput(owner, listOf(ref)))
-        runtime.supplementVideos = { row -> assertEquals(extra, row); inputs }
-        database.writableDatabase.execSQL("CREATE TRIGGER reject_media BEFORE INSERT ON message_video_inputs BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        extra = extra.withVideoInputs(inputs)
+        database.writableDatabase.execSQL("CREATE TRIGGER reject_media BEFORE INSERT ON messages WHEN NEW.id='${extra.id.value}' BEGIN SELECT RAISE(ABORT,'fixture'); END")
         try { rejected() } finally { database.writableDatabase.execSQL("DROP TRIGGER reject_media") }
         runtime.commitSupplement(next, extra)
         assertEquals(next, saved())
@@ -61,29 +63,28 @@ class SQLiteSupplementAdmissionDatabaseTest : InstrumentationTestCase() {
         assertEquals("draft remains", database.conversations().single().draft)
     }
 
-    fun testQueueRecoveryRemovesOnlyExactCommittedMessageAndVideoSidecar() {
+    fun testQueueRecoveryRemovesOnlyExactCommittedMessage() {
         val prefs = context.getSharedPreferences("queued", android.content.Context.MODE_PRIVATE)
         val queue = app.daiyu.android.SupplementQueueStore(prefs)
         val owner = app.daiyu.android.media.video.MessageVideoOwner(extra.conversationId.value, extra.id.value)
         val video = app.daiyu.android.media.video.MessageVideoReference(owner,
             "00000000-0000-0000-0000-000000000002", "video/mp4", 12, "b".repeat(64), 1000, 2, 2)
         val inputs = listOf(app.daiyu.android.model.videos.MessageVideoInput(owner, listOf(video)))
-        val queued = app.daiyu.android.SupplementQueueStore.Entry(first.message.id, extra, inputs)
+        val queued = app.daiyu.android.SupplementQueueStore.Entry(first.message.id, extra.withVideoInputs(inputs))
         queue.add(queued)
         val other = extra.copy(id = MessageId("not-committed"))
-        queue.add(queued.copy(message = other, videos = emptyList()))
+        queue.add(queued.copy(message = other))
         runtime.commitSupplement(next, extra)
         queue.recover(database)
         assertEquals(2, queue.list().size) // message alone is not proof of the video sidecar
-        val changed = listOf(app.daiyu.android.model.videos.MessageVideoInput(owner, listOf(video.copy(bytes = 13))))
-        DatabaseTransactions { database.writableDatabase }.run { db ->
-            SQLiteMessageVideoStore.reviseKnown(db, extra, extra, emptyList(), changed)
+        fun persist(inputs: List<app.daiyu.android.model.videos.MessageVideoInput>) {
+            val blocks = app.daiyu.android.context.ArchiveCodec.blocks(extra.withVideoInputs(inputs).blocks)
+            database.writableDatabase.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(blocks.toString(), extra.id.value))
         }
+        persist(listOf(app.daiyu.android.model.videos.MessageVideoInput(owner, listOf(video.copy(bytes = 13)))))
         queue.recover(database)
         assertEquals(2, queue.list().size)
-        DatabaseTransactions { database.writableDatabase }.run { db ->
-            SQLiteMessageVideoStore.reviseKnown(db, extra, extra, changed, inputs)
-        }
+        persist(inputs)
         queue.recover(database)
         assertEquals(listOf(other), queue.list().map { it.message })
         assertEquals(listOf(other), app.daiyu.android.SupplementQueueStore(prefs).list().map { it.message })

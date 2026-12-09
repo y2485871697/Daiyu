@@ -44,7 +44,7 @@ internal fun DetachedReplyBody(turn: ChatTurnUi.Assistant, workflow: AssistantWo
         playback.control.lane("body:${turn.listKey}", parser, epoch) { visualScope.bodyBaseline(turn.listKey, sources) }
     }
     val streaming = turn.status == RunStatus.RUNNING
-    val projection = rememberMarkdownProjection(sources.map { it.text }, streaming, sources.map { it.window })
+    val projection = rememberReplyBodyProjection(sources, bodyReleased && streamingBodyPart(turn, ordered, requestComplete) != null)
     if (sources.size > projection?.sources.orEmpty().size) SideEffect { HapticTrace.mark(HC.BODY_WAIT_PARSE) }
     val currentDetached by rememberUpdatedState(stillDetached)
     val latestAdvance by rememberUpdatedState(onAdvance)

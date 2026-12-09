@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import app.daiyu.android.storage.inlineVideoInputs
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
@@ -1559,7 +1560,6 @@ class ChatController internal constructor(private val application:Application,
                     check(db.rawQuery("SELECT 1 FROM context_branches WHERE conversation_id=?", arrayOf(locator.conversationId.value)).use { it.moveToFirst() })
                     val messages = ContextService.read(db, locator.conversationId)
                     check(messages.isNotEmpty() && messages.all { it.status == RunStatus.COMPLETED })
-                    messages.forEach { app.daiyu.android.storage.SQLiteMessageVideoStore.readVerified(db, it) }
                 }
                 val outputs = neutralBackup.staticGenerationOutputs(locator.conversationId)
                 check(outputs.map { it.identity }.toSet() == locator.staticIdentities.toSet())
@@ -2439,7 +2439,6 @@ class ChatController internal constructor(private val application:Application,
             database.initializeModelBindings(providers.selectedConversationModel())
             val runtime=SQLiteRuntimeStore.acquire(database, contextService)
             runtimeStore=runtime
-            runtime.supplementVideos = supplementQueue::inputs
             val questions=PrivateQuestionStore(application)
             questionStore=questions
             runtime.recoverPending {questions.interruptPending(it.ownerPrefix)}
@@ -4395,7 +4394,8 @@ class ChatController internal constructor(private val application:Application,
                 val capability = session.authorize(proof)
                 videoPrepared = videoAttempt?.prepare(videoAttachments.store, requestProvider, capability, acceptedAt) { session.isRevoked() }
                 videoPrepared?.let {
-                    check(it.user == user && it.assistant == assistant) { "video_candidate_changed" }
+                    check(it.user.copy(blocks = it.user.blocks.filterNot { block -> block is MessageBlock.Video }) == user &&
+                        it.assistant == assistant) { "video_candidate_changed" }
                     user = it.user
                 }
                 preparedVideoPlan = if (reuseStoredUser)
@@ -4419,7 +4419,8 @@ class ChatController internal constructor(private val application:Application,
                 preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get()
             }
             videoPrepared?.let {
-                check(it.user == user && it.assistant == assistant) { "video_candidate_changed" }
+                check(it.user.copy(blocks = it.user.blocks.filterNot { block -> block is MessageBlock.Video }) == user &&
+                        it.assistant == assistant) { "video_candidate_changed" }
                 user = it.user
             }
             if (reuseStoredUser) messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, null,
@@ -4444,6 +4445,10 @@ class ChatController internal constructor(private val application:Application,
             notifyChanged(); return null
         }
         val videoPlan = preparedVideoPlan
+        // The context was prepared before the new original was frozen. Carry the exact
+        // committed video blocks into the first Runner checkpoint and all model opens.
+        val runHistory = if (videoPrepared == null) preparedContext.messages else
+            preparedContext.messages.map { if (it.id == user.id && it.conversationId == user.conversationId) user else it }
         // PreparedSendContext includes the pending model user; the physical history is for CAS, not replay.
         val imageHistory = if (videoPlan != null) emptyList() else preparedContext.messages
         val imageCandidate = preparedContext.frozen.pendingMessages.singleOrNull()
@@ -4538,7 +4543,7 @@ class ChatController internal constructor(private val application:Application,
                         checkNotNull(authorization)::authorize,
                         beginUsage = { checkNotNull(runtimeStore).auxiliaryUsage(assistant) },
                         projectMainHistory = { raw, projection ->
-                            messageVideoFiles.projectLiveVideos(raw, projection, conversationId, workspace) { !isRunUnfenced(assistant) }
+                            messageVideoFiles.projectLiveVideos(raw, projection, workspace) { !isRunUnfenced(assistant) }
                         }).also { auxiliaryPort = it }
                 }
             }
@@ -5166,7 +5171,7 @@ class ChatController internal constructor(private val application:Application,
                         val interrupted=assistant.copy(status=RunStatus.INTERRUPTED)
                         database.save(interrupted)
                         RunSlice.Completed(interrupted)
-                    } else owned.startSlice(assistant, app.daiyu.android.media.ScreenHistoryProjection.messages(preparedContext.messages))
+                    } else owned.startSlice(assistant, app.daiyu.android.media.ScreenHistoryProjection.messages(runHistory))
                 }
                 notifyChanged();true
             }
@@ -5586,8 +5591,10 @@ class ChatController internal constructor(private val application:Application,
     internal fun messageAction(action: MessageAction, target: MessageActionTarget,
         replacementText: String? = null, editImages: List<app.daiyu.android.media.ImageAttachment> = emptyList(),
         retainedImages: List<app.daiyu.android.domain.MessageImageReference>? = null,
+        retainedVideos: List<app.daiyu.android.media.video.MessageVideoReference>? = null,
         complete: (MessageActionResult) -> Unit): Boolean {
         val retainedImageSelection = retainedImages?.toList()
+        val retainedVideoSelection = retainedVideos?.toList()
         val revisionEditor = if (action == MessageAction.REGENERATE || action == MessageAction.SAVE_EDIT)
             videoUi?.editor()?.takeIf { it.visible && it.conversation == target.conversationId.value } else null
         val stableBranch = action == MessageAction.BRANCH && target.branchPrefixSize != null
@@ -5665,7 +5672,8 @@ class ChatController internal constructor(private val application:Application,
                         val revision = messageActionStore.prepareRegeneration(target,
                             if (action == MessageAction.SAVE_EDIT) requireNotNull(replacementText) else null,
                             if (action == MessageAction.SAVE_EDIT) editImages else emptyList(),
-                            if (action == MessageAction.SAVE_EDIT) retainedImageSelection else null)
+                            if (action == MessageAction.SAVE_EDIT) retainedImageSelection else null,
+                            if (action == MessageAction.SAVE_EDIT) retainedVideoSelection else null)
                         if (action == MessageAction.REGENERATE && !preparationCancelled(token)) {
                             // Cut before model/media preflight. A later failed send cannot restore this tail.
                             val runs = (revision.original - checkNotNull(revision.regenerationRetained).toSet())
@@ -5744,8 +5752,7 @@ class ChatController internal constructor(private val application:Application,
         NeutralBackupService(application, database,
             app.daiyu.android.backup.MessageImageBackupAssets(messageImageAssets),
             app.daiyu.android.backup.BackupVideoIntegration(videoAssets,
-                exportText = { db, scope -> database.exportBackupForVideoAssets(db, scope, videoAssets) },
-                restoreSidecars = { db, sidecars -> database.restoreVideoBackupSidecars(db, sidecars) }),
+                exportText = { db, scope -> database.exportBackupForVideoAssets(db, scope, videoAssets) }),
             generationAssets = app.daiyu.android.backup.BackupGenerationAssets(::readGenerationBackup))
             .withStaticAssets(staticGenerationAssets)
     }
@@ -6400,8 +6407,7 @@ class ChatController internal constructor(private val application:Application,
                 prepared = Message(messageId, owner.conversationId, owner.runId, Message.USER_ROLE,
                     emptyList(), RunStatus.COMPLETED, createdAt = System.currentTimeMillis())
                 val blocks = mutableListOf<MessageBlock>()
-                if (text.isNotEmpty() || images.isEmpty()) blocks += MessageBlock.Text("user",
-                    text.ifBlank { "[用户视频附件]" })
+                if (text.isNotEmpty()) blocks += MessageBlock.Text("user", text)
                 if (images.isNotEmpty()) {
                     val draftOwner = images.first().owner
                     require(images.all { it.owner == draftOwner } && draftOwner.conversationId == owner.conversationId.value)
@@ -6413,10 +6419,6 @@ class ChatController internal constructor(private val application:Application,
                         MessageImageOwner(ref.owner.conversationId, ref.owner.messageId), ref.id, ref.mime,
                         ref.bytes, ref.sha256, ref.width, ref.height)) }
                 }
-                if (videos.isNotEmpty()) blocks += MessageBlock.Text("queued-video-attachments", buildString {
-                    append("[用户视频附件：本地原视频，按需读取]")
-                    videos.forEachIndexed { index, video -> append("\n视频 ${index + 1} · ${video.mime} · ${video.sha256}") }
-                })
                 val user = Message(messageId, owner.conversationId, owner.runId, Message.USER_ROLE,
                     blocks.toList(), RunStatus.COMPLETED, createdAt = System.currentTimeMillis())
                 prepared = user
@@ -6427,8 +6429,10 @@ class ChatController internal constructor(private val application:Application,
                     videoInputs = listOf(app.daiyu.android.model.videos.MessageVideoInput(videoOwner, refs))
                 }
                 check(canSupplement(owner))
-                supplementQueue.add(SupplementQueueStore.Entry(owner.id, user, videoInputs))
-                queued = admitSupplementMessage(owner, user) { result ->
+                val inline = user.withVideoInputs(videoInputs)
+                prepared = inline
+                supplementQueue.add(SupplementQueueStore.Entry(owner.id, inline))
+                queued = admitSupplementMessage(owner, inline) { result ->
                     try {
                         when (result) {
                             is SupplementAdmission.Accepted -> supplementQueue.remove(messageId)
@@ -6448,7 +6452,7 @@ class ChatController internal constructor(private val application:Application,
             }
             // Rejection never consumes the original draft. Published copies belong to this exact ID only.
             if (!queued && supplementQueue.list().none { it.message.id == messageId }) prepared?.let { user ->
-                runCatching { discardQueuedMedia(SupplementQueueStore.Entry(owner.id, user, videoInputs)) }
+                runCatching { discardQueuedMedia(SupplementQueueStore.Entry(owner.id, user)) }
             }
             handler.post {
                 try { complete(queued) } finally { synchronized(this) {

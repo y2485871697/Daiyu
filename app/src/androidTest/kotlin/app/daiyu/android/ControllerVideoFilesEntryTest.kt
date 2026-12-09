@@ -1,5 +1,7 @@
 package app.daiyu.android
 
+import app.daiyu.android.storage.inlineVideoInputs
+import app.daiyu.android.storage.withVideoInputs
 import android.test.InstrumentationTestCase
 import app.daiyu.android.delegation.ReasoningEffort
 import app.daiyu.android.domain.*
@@ -221,12 +223,8 @@ class ControllerVideoFilesEntryTest : InstrumentationTestCase() {
             val draft = fixture.controller.videoAttachments.store.import(draftOwner, clip.inputStream())
             val owner = app.daiyu.android.media.video.MessageVideoOwner(conversation.id.value, logicalId.value)
             val reference = fixture.controller.videoAttachments.store.prepare(owner, draft)
-            fixture.database.send(user, assistant)
-            app.daiyu.android.context.DatabaseTransactions { fixture.database.writableDatabase }.run { sql ->
-                sql.execSQL("DELETE FROM message_video_witnesses WHERE message_id=?", arrayOf(assistant.id.value))
-                app.daiyu.android.storage.SQLiteMessageVideoStore.insert(sql, assistant,
-                    listOf(app.daiyu.android.model.videos.MessageVideoInput(owner, listOf(reference))))
-            }
+            val inline = assistant.withVideoInputs(listOf(app.daiyu.android.model.videos.MessageVideoInput(owner, listOf(reference))))
+            fixture.database.send(user, inline)
             fixture.database.readableDatabase.rawQuery("SELECT 1 FROM messages WHERE id=?", arrayOf(logicalId.value)).use {
                 assertFalse(it.moveToFirst())
             }

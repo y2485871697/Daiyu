@@ -4,7 +4,7 @@ import android.content.SharedPreferences
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.context.ArchiveCodec
 import app.daiyu.android.domain.*
-import app.daiyu.android.model.videos.MessageVideoInput
+import app.daiyu.android.storage.withVideoInputs
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.MessageVideoInputCodec
 import org.json.JSONArray
@@ -13,7 +13,7 @@ import org.json.JSONObject
 internal class SupplementQueueStore(private val preferences: SharedPreferences) {
     enum class State { QUEUED, REJECTED, UNCONFIRMED, INTERRUPTED }
     data class Entry(val assistantId: MessageId, val message: Message,
-        val videos: List<MessageVideoInput> = emptyList(), val state: State = State.QUEUED)
+        val state: State = State.QUEUED)
 
     private val entries = linkedMapOf<MessageId, Entry>()
     init {
@@ -26,8 +26,9 @@ internal class SupplementQueueStore(private val preferences: SharedPreferences) 
                 val row = rows.getJSONObject(index)
                 val message = ArchiveCodec.decodeCheckpointArray(row.getJSONArray("message")).single()
                 val savedState = State.valueOf(row.optString("state", State.QUEUED.name))
-                val entry = Entry(MessageId(row.getString("assistant")), message,
-                    MessageVideoInputCodec.decode(message, row.getString("videos")),
+                val inline = if (row.has("videos")) message.withVideoInputs(
+                    MessageVideoInputCodec.decode(message, row.getString("videos"))) else message
+                val entry = Entry(MessageId(row.getString("assistant")), inline,
                     if (savedState == State.UNCONFIRMED) savedState else State.INTERRUPTED)
                 require(entries.put(message.id, entry) == null)
             }
@@ -36,9 +37,6 @@ internal class SupplementQueueStore(private val preferences: SharedPreferences) 
 
     @Synchronized fun list(conversation: ConversationId? = null): List<Entry> =
         entries.values.filter { conversation == null || it.message.conversationId == conversation }
-
-    @Synchronized fun inputs(message: Message): List<MessageVideoInput> =
-        entries[message.id]?.takeIf { it.message == message }?.videos.orEmpty()
 
     @Synchronized fun add(entry: Entry) {
         require(entries.size < 64 && entry.message.id !in entries)
@@ -66,9 +64,7 @@ internal class SupplementQueueStore(private val preferences: SharedPreferences) 
             entries.values.filter { entry ->
                 val present = db.rawQuery("SELECT 1 FROM messages WHERE id=?", arrayOf(entry.message.id.value))
                     .use { it.moveToFirst() }
-                present && database.storedMessage(db, entry.message.conversationId, entry.message.id.value) == entry.message &&
-                    database.videoInputs(listOf(entry.message)).map { it.owner to it.references } ==
-                        entry.videos.map { it.owner to it.references }
+                present && database.storedMessage(db, entry.message.conversationId, entry.message.id.value) == entry.message
             }.map { it.message.id }.toSet()
         }
         save(entries.values.filter { it.message.id !in accepted })
@@ -79,8 +75,7 @@ internal class SupplementQueueStore(private val preferences: SharedPreferences) 
         val rows = JSONArray()
         values.forEach { entry -> rows.put(JSONObject()
             .put("assistant", entry.assistantId.value).put("state", entry.state.name)
-            .put("message", ArchiveCodec.checkpointArray(listOf(entry.message)))
-            .put("videos", MessageVideoInputCodec.encode(entry.message, entry.videos))) }
+            .put("message", ArchiveCodec.checkpointArray(listOf(entry.message)))) }
         val encoded = rows.toString()
         require(encoded.length <= 2_000_000)
         check(preferences.edit().putString(KEY, encoded).commit()) { "排队消息保存失败" }

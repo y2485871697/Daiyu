@@ -84,7 +84,7 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         self.assertIn("val root = buildRoot(value, historyReceipts)", codec)
         self.assertLess(history.index("MessageHistory.validateSegment(segment)"),
                         history.index("reuse?.validate(segment.protocolItems, segment.blocks, index, ::proof)"))
-        self.assertIn("if (verifyVideoWitness) SQLiteMessageVideoStore.readVerified(db, message)", database)
+        self.assertIn("MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)", database)
 
     def test_encoding_and_published_facts_use_the_same_frozen_input(self):
         commit = STORE.split("private fun commit(input: RunCheckpoint", 1)[1].split(

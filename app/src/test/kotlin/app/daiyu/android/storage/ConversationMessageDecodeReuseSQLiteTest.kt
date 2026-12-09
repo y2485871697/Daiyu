@@ -57,7 +57,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
         RunCheckpoint(message, listOf(user), ExecutionPhase.BOUNDARY, owner = "decode-owner", revision = revision)
 
 
-    @Test fun crossTransactionReuseStillReadsChangedWitnessAndExactColumns() {
+    @Test fun crossTransactionReuseStillReadsExactColumns() {
         val reuse = CommitMessageDecodeReuse()
         fun <T> sql(work: (SQLiteDatabase) -> T): T {
             val db = database.writableDatabase
@@ -70,14 +70,12 @@ class ConversationMessageDecodeReuseSQLiteTest {
             sql { db ->
                 assertSame(first, database.runtimeMessage(db, assistant, reuse))
                 assertEquals(1, reuse.decodeCount)
-                db.execSQL("UPDATE message_video_witnesses SET manifest_sha256=? WHERE message_id='assistant'",
-                    arrayOf("0".repeat(64)))
+                db.execSQL("UPDATE messages SET blocks='[{}]' WHERE id='assistant'")
             }
             rejected { sql { database.runtimeMessage(it, assistant, reuse) } }
             assertEquals(0, reuse.retainedEntries)
             sql { db ->
-                db.execSQL("DELETE FROM message_video_witnesses WHERE message_id='assistant'")
-                app.daiyu.android.ControllerVideoManifestWitness.insert(db, assistant, emptyList())
+                db.execSQL("UPDATE messages SET blocks='[]' WHERE id='assistant'")
                 database.runtimeMessage(db, assistant, reuse)
             }
             sql { it.execSQL("UPDATE messages SET blocks='[ ]' WHERE id='assistant'") }
@@ -116,12 +114,6 @@ class ConversationMessageDecodeReuseSQLiteTest {
                     when (value) { null -> putNull(column); is Long -> put(column, value); else -> put(column, value as String) }
                 }
                 assertEquals(1, db.update("messages", values, "id='assistant'", null))
-                if (column == "run_id") {
-                    // A legitimate identity change also needs its independent manifest updated.
-                    db.execSQL("DELETE FROM message_video_witnesses WHERE message_id='assistant'")
-                    app.daiyu.android.ControllerVideoManifestWitness.insert(db,
-                        assistant.copy(runId = RunId(value as String)), emptyList())
-                }
                 read()
                 // A superseded row is no longer retained, even when a later revision returns to NULL.
                 assertEquals(index + 2, reuse.decodeCount)
@@ -204,27 +196,6 @@ class ConversationMessageDecodeReuseSQLiteTest {
         assertNull(SQLiteRuntimeStore.readCheckpointSnapshot(db, assistant.id.value))
     }
 
-    @Test fun cacheHitStillChecksChangedVideoWitnessAndSideTable() {
-        transaction { db, reuse ->
-            database.runtimeMessage(db, assistant, reuse)
-            db.execSQL("UPDATE message_video_witnesses SET manifest_sha256=? WHERE message_id='assistant'", arrayOf("0".repeat(64)))
-            rejected { database.runtimeMessage(db, assistant, reuse) }
-            assertEquals(1, reuse.decodeCount) // hit revalidated witness, did not decode again
-            assertEquals(0, reuse.retainedEntries)
-        }
-        // Restore the text-only witness using the accepted original manifest, not a cache.
-        transaction { db, _ ->
-            db.execSQL("DELETE FROM message_video_witnesses WHERE message_id='assistant'")
-            app.daiyu.android.ControllerVideoManifestWitness.insert(db, assistant, emptyList())
-        }
-        transaction { db, reuse ->
-            database.runtimeMessage(db, assistant, reuse)
-            db.execSQL("INSERT INTO message_video_inputs(message_id,payload) VALUES('assistant','{}')")
-            rejected { database.runtimeMessage(db, assistant, reuse) }
-            assertEquals(1, reuse.decodeCount)
-        }
-    }
-
     @Test fun historyRescansFreshIdsAndRejectsCrossMessageMismatchEvenWithCachedAssistant() {
         val extra = user.copy(id = MessageId("extra"), blocks = listOf(MessageBlock.Text("extra", "accepted")))
         val withHistory = assistant.copy(historySegments = listOf(
@@ -279,7 +250,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
             MessageHistorySegment(assistant.id, "assistant", listOf(block), protocol, createdAt = assistant.createdAt)))
     }
 
-    @Test fun largeNativeReceiptProofIsSharedButEverySqlAndVideoWitnessStillRuns() {
+    @Test fun largeNativeReceiptProofIsSharedButEverySqlReadStillRuns() {
         val original = nativeHistoryMessage()
         database.save(original)
         val db = database.writableDatabase
@@ -299,9 +270,8 @@ class ConversationMessageDecodeReuseSQLiteTest {
             }
             assertEquals(1L, reuse.historyReceipts.validationCalls)
             assertTrue(reuse.historyReceipts.hits >= 8)
-            // A pure receipt hit cannot authorize changed external video or SQL evidence.
+            // A pure receipt hit cannot authorize changed SQL evidence.
             for (change in listOf(
-                "UPDATE message_video_witnesses SET manifest_sha256='0000000000000000000000000000000000000000000000000000000000000000' WHERE message_id='assistant'",
                 "UPDATE messages SET history_segments=replace(history_segments,'mime_type','mime_typf') WHERE id='assistant'")) {
                 db.beginTransaction()
                 try {

@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import app.daiyu.android.storage.inlineVideoInputs
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.domain.Message
@@ -7,7 +8,6 @@ import app.daiyu.android.media.video.MessageVideoOwner
 import app.daiyu.android.media.video.MessageVideoReference
 import app.daiyu.android.media.video.VideoAssetStore
 import app.daiyu.android.storage.ConversationDatabase
-import app.daiyu.android.storage.SQLiteMessageVideoStore
 import app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi
 import java.io.FileInputStream
 
@@ -63,14 +63,12 @@ internal class ControllerMessageMedia(
                         }
                     }
                 }
-                SQLiteMessageVideoStore.readVerified(db, row).flatMap { input ->
+                row.inlineVideoInputs().flatMap { input ->
                     input.references.map { reference ->
-                        assets.openOriginal(input.owner, reference, cancelled).use { }
                         MessageMediaVideoBinding(id, row.runId.value, MessageVideoUi(input.owner, reference))
                     }
                 }
             }
-            check(bindings.map { it.video.expectedOwner to it.video.reference.id }.distinct().size == bindings.size)
             ControllerMessageMediaSnapshot(conversation, bindings, images)
         }
 
@@ -78,22 +76,22 @@ internal class ControllerMessageMedia(
         cancelled: () -> Boolean): FileInputStream {
         val binding = DatabaseTransactions { database.readableDatabase }.run { db ->
             require(video.expectedOwner.conversationId == conversation.value && video.reference.owner == video.expectedOwner)
-            val ids = db.rawQuery("SELECT m.id FROM messages m JOIN message_video_inputs v ON v.message_id=m.id " +
-                "WHERE m.conversation_id=?", arrayOf(conversation.value)).use { cursor ->
+            val ids = db.rawQuery("SELECT id FROM messages WHERE conversation_id=? " +
+                "AND (instr(blocks, '\"type\":\"video\"') > 0 OR instr(history_segments, '\"type\":\"video\"') > 0)", arrayOf(conversation.value)).use { cursor ->
                 buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
             }
             ids.mapNotNull { id ->
                 check(!cancelled()) { "media_projection_cancelled" }
                 val row = database.storedMessage(db, conversation, id)
-                val input = SQLiteMessageVideoStore.readVerified(db, row).singleOrNull { it.owner == video.expectedOwner }
+                val input = row.inlineVideoInputs().singleOrNull { it.owner == video.expectedOwner }
                 if (input?.references?.contains(video.reference) == true)
                     MessageMediaVideoBinding(id, row.runId.value, video) else null
-            }.single()
+            }.first()
         }
         return openOriginal(conversation, binding, cancelled)
     }
 
-    /** Revalidate the physical sidecar witness at EVERY open, including a later save. The returned
+    /** Recheck the current message reference at EVERY open, including a later save. The returned
      * stream is the exact read-only fd hashed/rewound by VideoAssetStore, not a thumbnail/reopen.
      */
     fun openOriginal(conversation: ConversationId, binding: MessageMediaVideoBinding,
@@ -105,7 +103,7 @@ internal class ControllerMessageMedia(
             require(video.expectedOwner.conversationId == conversation.value && video.reference.owner == video.expectedOwner)
             val row = database.storedMessage(db, conversation, binding.physicalMessageId)
             check(row.runId.value == binding.runId)
-            val inputs = SQLiteMessageVideoStore.readVerified(db, row)
+            val inputs = row.inlineVideoInputs()
             check(inputs.singleOrNull { it.owner == video.expectedOwner }?.references?.contains(video.reference) == true) {
                 "media_original_owner_changed"
             }

@@ -1,5 +1,7 @@
 package app.daiyu.android.backup
 
+import app.daiyu.android.storage.inlineVideoInputs
+import app.daiyu.android.storage.withVideoInputs
 import android.content.Context
 import android.content.ContextWrapper
 import android.test.InstrumentationTestCase
@@ -257,7 +259,7 @@ class ExtendedNeutralBackupTest : InstrumentationTestCase() {
         assertEquals(0, source.count("context_branches"))
         assertTrue(png.contentEquals(g.media.openOriginal(g.reference.receipt).use { it.readBytes() }))
         DatabaseTransactions { source.db.writableDatabase }.run { sql ->
-            history.forEach { assertTrue(SQLiteMessageVideoStore.readVerified(sql, it).isEmpty()) }
+            history.forEach { assertTrue(it.inlineVideoInputs().isEmpty()) }
         }
     }
     fun testLateGenerationRegistrationRejectsTextOnlyBranchAndPreservesSourceAfterReopen() {
@@ -268,7 +270,6 @@ class ExtendedNeutralBackupTest : InstrumentationTestCase() {
         val before = source.db.exportBackup()
         val conversations = source.db.conversations()
         val messages = source.count("messages")
-        val witnesses = source.count("message_video_witnesses")
         var copied = false
         val branch = ProductionConversationBranch(source.db, PrivateBlobs(source.context),
             DatabaseTransactions { source.db.writableDatabase }, null, null, { false })
@@ -288,7 +289,6 @@ class ExtendedNeutralBackupTest : InstrumentationTestCase() {
             assertEquals(before, source.db.exportBackup())
             assertEquals(conversations, source.db.conversations())
             assertEquals(messages, source.count("messages"))
-            assertEquals(witnesses, source.count("message_video_witnesses"))
             assertEquals(0, source.count("context_branches"))
             assertEquals(1, source.count("generation_outputs"))
             assertEquals(g.reference, SQLiteGenerationOutputStore({ source.db.writableDatabase },
@@ -319,7 +319,7 @@ class ExtendedNeutralBackupTest : InstrumentationTestCase() {
             assertEquals(GenerationReservation.Existing(g.attempt.fingerprint, null),
                 SQLiteGenerationAttemptStore({ target.db.writableDatabase }, g.binding).reserve(g.attempt))
             DatabaseTransactions { target.db.writableDatabase }.run { sql ->
-            history.forEach { assertTrue(SQLiteMessageVideoStore.readVerified(sql, it).isEmpty()) }
+            history.forEach { assertTrue(it.inlineVideoInputs().isEmpty()) }
         }
             if (missing) {
                 rejects { service.historicalGenerationOriginal(historical) }
@@ -356,7 +356,7 @@ class ExtendedNeutralBackupTest : InstrumentationTestCase() {
         assertEquals(0, target.count("generation_outputs")); assertEquals(1, target.count("generation_attempts"))
         assertEquals(1, target.count("context_branches"))
         DatabaseTransactions { target.db.writableDatabase }.run { sql ->
-            copied.forEach { assertTrue(SQLiteMessageVideoStore.readVerified(sql, it).isEmpty()) }
+            copied.forEach { assertTrue(it.inlineVideoInputs().isEmpty()) }
         }
     }
     fun testVersionOnePackageStillImportsAndFutureVersionsFailClosed() {

@@ -23,9 +23,6 @@ class ChildCommandSchemaMigrationTest : InstrumentationTestCase() {
     private fun columns(db: SQLiteDatabase) = db.rawQuery("PRAGMA table_info(child_tasks)", null).use { c ->
         buildList { while (c.moveToNext()) add(c.getString(1)) }
     }
-    private fun witnesses(db: SQLiteDatabase) = db.rawQuery("SELECT * FROM message_video_witnesses ORDER BY message_id", null).use { c ->
-        buildList { while (c.moveToNext()) add((0 until c.columnCount).map { if (c.isNull(it)) null else c.getString(it) }) }
-    }
     private fun messages(db: SQLiteDatabase) = db.rawQuery("SELECT * FROM messages ORDER BY seq", null).use { c ->
         buildList { while (c.moveToNext()) add((0 until c.columnCount).map { if (c.isNull(it)) null else c.getString(it) }) }
     }
@@ -80,12 +77,12 @@ class ChildCommandSchemaMigrationTest : InstrumentationTestCase() {
         }
         return conversation.id
     }
-    fun testVersionThirteenUpgradePreservesTasksMessagesAndVideoWitnesses() {
+    fun testVersionThirteenUpgradePreservesTasksAndMessages() {
         val (context, helper) = fixture()
         val conversation = legacy(context, helper)
-        val before = context.openOrCreateDatabase("conversations.db", 0, null).use { raw -> witnesses(raw) to messages(raw) }
+        val before = context.openOrCreateDatabase("conversations.db", 0, null).use { raw -> messages(raw) }
         val sql = helper.readableDatabase
-        assertEquals(35, sql.version)
+        assertEquals(36, sql.version)
         val rows = SQLiteChildTaskStore(helper).list(conversation.value)
         assertEquals(1, rows.size)
         val old = rows.single()
@@ -95,55 +92,26 @@ class ChildCommandSchemaMigrationTest : InstrumentationTestCase() {
         assertEquals(0L, old.revision); assertNull(old.sourceTaskId); assertNull(old.commandKind)
         assertTrue(columns(sql).containsAll(listOf("control_revision", "source_task_id", "command_kind")))
         assertCommandSchema(sql)
-        assertEquals(before.first, witnesses(sql))
-        assertEquals(before.second, messages(sql))
+        assertEquals(before, messages(sql))
         assertEquals(0L, sql.rawQuery("SELECT count(*) FROM child_task_commands", null).use { it.moveToFirst(); it.getLong(0) })
         val beforeMessages = helper.messages(conversation)
         helper.close()
         assertEquals(beforeMessages, helper.messages(conversation))
         assertEquals(rows, SQLiteChildTaskStore(helper).list(conversation.value))
-        assertEquals(before.first, witnesses(helper.readableDatabase))
-        assertEquals(before.second, messages(helper.readableDatabase))
-    }
-    fun testVersionThirteenUpgradeRetainsNonEmptyVideoSidecarAndWitness() {
-        val (context, helper) = fixture()
-        val conversation = legacy(context, helper, video = true)
-        fun sidecars(db: SQLiteDatabase) = db.rawQuery("SELECT * FROM message_video_inputs ORDER BY rowid", null).use { c ->
-            buildList { while (c.moveToNext()) add((0 until c.columnCount).map { if (c.isNull(it)) null else c.getString(it) }) }
-        }
-        val before = context.openOrCreateDatabase("conversations.db", 0, null).use { raw ->
-            Triple(messages(raw), witnesses(raw), sidecars(raw))
-        }
-        assertFalse(before.third.isEmpty())
-        context.openOrCreateDatabase("conversations.db", 0, null).use { raw ->
-            assertEquals(1L, raw.rawQuery("SELECT reference_count FROM message_video_witnesses WHERE message_id='legacy-user'", null).use {
-                assertTrue(it.moveToFirst()); it.getLong(0)
-            })
-        }
-        val sql = helper.readableDatabase
-        assertEquals(35, sql.version)
-        assertEquals(before.first, messages(sql)); assertEquals(before.second, witnesses(sql))
-        assertEquals(before.third, sidecars(sql))
-        val history = helper.messages(conversation)
-        helper.close()
-        assertEquals(history, helper.messages(conversation))
-        assertEquals(before.first, messages(helper.readableDatabase))
-        assertEquals(before.second, witnesses(helper.readableDatabase))
-        assertEquals(before.third, sidecars(helper.readableDatabase))
+        assertEquals(before, messages(helper.readableDatabase))
     }
     fun testFailedUpgradeRollsBackAddedColumnsAndVersionWithoutTouchingHistory() {
         val (context, helper) = fixture()
         val conversation = legacy(context, helper, conflictingColumn = true)
         val before = context.openOrCreateDatabase("conversations.db", 0, null).use { raw ->
-            Triple(columns(raw), witnesses(raw), messages(raw))
+            columns(raw) to messages(raw)
         }
         try { helper.writableDatabase; fail("case-insensitive duplicate column must reject migration") }
         catch (_: android.database.sqlite.SQLiteException) { }
         context.openOrCreateDatabase("conversations.db", 0, null).use { raw ->
             assertEquals(13, raw.version)
             assertEquals(before.first, columns(raw))
-            assertEquals(before.second, witnesses(raw))
-            assertEquals(before.third, messages(raw))
+            assertEquals(before.second, messages(raw))
             assertEquals(2L, raw.rawQuery("SELECT count(*) FROM messages WHERE conversation_id=?", arrayOf(conversation.value)).use {
                 it.moveToFirst(); it.getLong(0)
             })
@@ -158,16 +126,15 @@ class ChildCommandSchemaMigrationTest : InstrumentationTestCase() {
         val conversation = legacy(context, helper)
         lateinit var oldColumns: List<String>
         lateinit var oldMessages: List<List<String?>>
-        lateinit var oldWitnesses: List<List<String?>>
         context.openOrCreateDatabase("conversations.db", 0, null).use { raw ->
             SQLiteChildTaskStore.installCommandSchema(raw); SQLiteChildTaskStore.installDisplaySchema(raw)
             assertFalse(columns(raw).contains("tool_access_json"))
-            oldColumns = columns(raw); oldMessages = messages(raw); oldWitnesses = witnesses(raw)
+            oldColumns = columns(raw); oldMessages = messages(raw)
             raw.version = 30
         }
         val sql = helper.writableDatabase
-        assertEquals(35, sql.version); assertEquals(oldColumns + listOf("tool_access_json", "original_role", "assigned_profile_id"), columns(sql))
-        assertEquals(oldMessages, messages(sql)); assertEquals(oldWitnesses, witnesses(sql))
+        assertEquals(36, sql.version); assertEquals(oldColumns + listOf("tool_access_json", "original_role", "assigned_profile_id"), columns(sql))
+        assertEquals(oldMessages, messages(sql))
         sql.rawQuery("PRAGMA table_info(child_tasks)", null).use { c ->
             var found = false
             while (c.moveToNext()) if (c.getString(1) == "tool_access_json") {
@@ -185,7 +152,7 @@ class ChildCommandSchemaMigrationTest : InstrumentationTestCase() {
         assertEquals(task.profileId, task.assignedProfileId)
         SQLiteChildTaskStore.installAccessSchema(sql)
         assertEquals(oldColumns + listOf("tool_access_json", "original_role", "assigned_profile_id"), columns(sql))
-        helper.close(); assertEquals(35, helper.readableDatabase.version)
+        helper.close(); assertEquals(36, helper.readableDatabase.version)
         assertEquals(task, SQLiteChildTaskStore(helper).list(conversation.value).single())
     }
 
@@ -197,7 +164,7 @@ class ChildCommandSchemaMigrationTest : InstrumentationTestCase() {
             raw.version = 20
         }
         val migrated = helper.readableDatabase
-        assertEquals(35, migrated.version)
+        assertEquals(36, migrated.version)
         assertTrue(columns(migrated).containsAll(listOf("agent_name_snapshot", "model_id_snapshot", "model_name_snapshot")))
         val task = SQLiteChildTaskStore(helper).list(conversation.value).single()
         assertNull(task.display)

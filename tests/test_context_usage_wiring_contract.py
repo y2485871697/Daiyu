@@ -152,7 +152,7 @@ class ContextUsageWiringContractTest(unittest.TestCase):
         self.assertIsNotNone(schema_version)
         self.assertGreaterEqual(int(schema_version.group(1)), 32)
         upgrade = schema.split('override fun onUpgrade(', 1)[1]
-        guard = 'oldVersion in 1..34 && newVersion == 35'
+        guard = 'oldVersion in 1..35 && newVersion == 36'
         self.assertIn(guard, upgrade)
         schema_33_path = re.search(
             r'if\s*\(\s*oldVersion\s*==\s*33\s*\)\s*\{(?P<body>[^{}]*)\}', upgrade)
@@ -166,7 +166,7 @@ class ContextUsageWiringContractTest(unittest.TestCase):
         for token in ('CloudContextUsageStore.installSchema(db)', 'ConversationUsageStore.installSchema(db)',
                       'ConversationUsageStore.backfill(db)'):
             self.assertNotIn(token, direct_upgrade)
-            self.assertLess(legacy_upgrade.index(token), legacy_upgrade.index('if (oldVersion >= 13) return'))
+            self.assertLess(legacy_upgrade.index(token), legacy_upgrade.rindex('migrateVideoBlocks(db)'))
         self.assertIn('if (needsUsageReceiptBackfill) ConversationUsageStore.backfill(db)', legacy_upgrade)
         self.assertNotIn('CloudContextUsageStore.record', schema)
 

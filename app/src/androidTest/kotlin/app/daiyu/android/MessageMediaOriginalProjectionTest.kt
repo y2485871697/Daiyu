@@ -1,5 +1,7 @@
 package app.daiyu.android
 
+import app.daiyu.android.storage.inlineVideoInputs
+import app.daiyu.android.storage.withVideoInputs
 import android.test.InstrumentationTestCase
 import app.daiyu.android.domain.*
 import app.daiyu.android.media.video.*
@@ -75,12 +77,12 @@ class MessageMediaOriginalProjectionTest : InstrumentationTestCase() {
         rejects { media.openOriginal(ConversationId("another-conversation"), binding) { false }.close() }
     }
 
-    fun testSaveRechecksWitnessAfterGalleryProjectionAndMissingSidecarNeverBecomesTextOnlyGrant() {
+    fun testSaveReadsCurrentMessageAfterGalleryProjection() {
         val snapshot = media.capture(user.conversationId) { false }
         val binding = checkNotNull(snapshot.binding(snapshot.videos(user).single()))
-        database.writableDatabase.delete("message_video_inputs", "message_id=?", arrayOf(user.id.value))
+        database.writableDatabase.execSQL("UPDATE messages SET blocks='[ ]' WHERE id=?", arrayOf(user.id.value))
         rejects { media.openOriginal(user.conversationId, binding) { false }.close() }
-        rejects { media.capture(user.conversationId) { false } }
+        assertTrue(media.capture(user.conversationId) { false }.videos(user).isEmpty())
     }
 
     fun testOriginalMutationAndCancellationCannotProduceAnOpenDownload() {

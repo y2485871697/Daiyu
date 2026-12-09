@@ -34,8 +34,8 @@ class MessageComposerEditContract(unittest.TestCase):
         store = (SRC / 'storage/MessageActionStore.kt').read_text()
         self.assertIn('addAll(selectedBlocks.filterNot { it is MessageBlock.Text })', store)
         self.assertNotIn('重新提交原视频需要新的上传批准', store)
-        self.assertIn('val selectedVideos = videoInputs.filter', store)
-        self.assertIn('MessageRevision(target, history, prefix, if (replacementText == null) selected else user, retainedVideos,', store)
+        self.assertIn('val selectedVideos = selectedBlocks.videoAssets()', store)
+        self.assertIn('MessageRevision(target, history, prefix, candidate, candidate.inlineVideoInputs(),', store)
 
     def test_message_owned_attachments_are_borrowed_not_imported(self):
         main = (SRC / 'MainActivity.kt').read_text()
@@ -54,8 +54,8 @@ class MessageComposerEditContract(unittest.TestCase):
             self.assertNotIn(forbidden, media)
         store = (SRC / 'storage/MessageActionStore.kt').read_text().split('fun originalUserEdit(', 1)[1].split('fun branch(', 1)[0]
         self.assertIn('authorize(db, target)', store)
-        self.assertIn('it.owner.messageId == target.messageId.value', store)
-        self.assertIn('SQLiteMessageVideoStore.readVerified(db, owner)', store)
+        self.assertIn('val selected = displayed(history, target)', store)
+        self.assertIn('selected.blocks.videoAssets()', store)
 
     def test_original_bubble_is_not_replaced_by_a_second_editor(self):
         self.assertFalse((UI / 'InlineMessageEdit.kt').exists())
@@ -132,7 +132,7 @@ class MessageComposerEditContract(unittest.TestCase):
         self.assertIn('MessageEditImageDraft(target.conversationId.value', main)
         send = main.split('onSend = send@{ text ->', 1)[1].split('if (editorMatches() && terminalEditor == null', 1)[0]
         capture = send.index('val added = editor.additions.ready')
-        save = send.index('messageCallbacks.onSaveEditImages(editor.key, text, added, editor.retainedImages)')
+        save = send.index('messageCallbacks.onSaveEditMedia(editor.key, text, added, editor.retainedImages, editor.videos)')
         preview = send.index('ChatEditPreviewMedia(originals, added, editor.additions.loader)')
         self.assertLess(capture, save)
         self.assertLess(save, preview)
@@ -181,7 +181,7 @@ class MessageComposerEditContract(unittest.TestCase):
         for expected in ('selected.blocks.filterIsInstance<MessageBlock.Image>()',
                          'requested.map { it.owner to it.id }.distinct().size == requested.size',
                          'originals.indexOfFirst { it.reference == reference }', 'require(position > previous)',
-                         'originals[position]', 'retained == null || it in retained',
+                         'originals[position]', 'retained == null || block in retained',
                          'selectedBlocks.any { it is MessageBlock.Image }'):
             self.assertIn(expected, prepare)
         self.assertNotIn('MessageBlock.Image(reference)', prepare)

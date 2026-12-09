@@ -1,5 +1,7 @@
 package app.daiyu.android
 
+import app.daiyu.android.storage.inlineVideoInputs
+import app.daiyu.android.storage.withVideoInputs
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
@@ -289,12 +291,6 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(before, history(f, owner.id))
         assertEquals(MessageActionResult.Deleted, action(f, MessageAction.DELETE_TURN, target))
         assertEquals(before.take(1), history(f, owner.id)); assertEquals(copied, history(f, copy.id))
-        val db = f.db.readableDatabase
-        before.drop(1).forEach { row ->
-            for (table in listOf("message_video_inputs", "message_video_witnesses")) {
-                assertFalse(db.rawQuery("SELECT 1 FROM $table WHERE message_id=?", arrayOf(row.id.value)).use { it.moveToFirst() })
-            }
-        }
         assertEquals(0, f.opens.get())
     }
 
@@ -414,7 +410,7 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
             store.commitRevision(db, revision)
             f.db.send(nextUser, nextAnswer, preserveDraft = true, videoInputs = revision.videos)
         }
-        f.db.writableDatabase.execSQL("CREATE TRIGGER reject_rebound_video BEFORE INSERT ON message_video_inputs " +
+        f.db.writableDatabase.execSQL("CREATE TRIGGER reject_rebound_video BEFORE INSERT ON messages WHEN NEW.blocks LIKE '%\"type\":\"video\"%' " +
             "BEGIN SELECT RAISE(IGNORE); END")
         assertTrue(runCatching { commit() }.isFailure)
         assertTrue(before.same(ControllerVideoHistory(f.db).capture(owner.id)))
@@ -600,9 +596,7 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
             MessageHistorySegment(assistant.id, Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("b", "second"))))
         val complete = assistant.copy(historySegments = parts)
         DatabaseTransactions { f.db.writableDatabase }.run { db ->
-            val inputs = SQLiteMessageVideoStore.readVerified(db, assistant)
             check(db.update("messages", ContextService.messageValues(complete), "id=?", arrayOf(assistant.id.value)) == 1)
-            SQLiteMessageVideoStore.reviseKnown(db, assistant, complete, inputs, inputs)
         }
         archive(f, owner.id, listOf(before.first(), complete), "within-owner", 1, 3)
         val target = snapshot(f, owner.id).renderedTargets.values.single {
@@ -626,9 +620,7 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
             MessageHistorySegment(MessageId("cut-supplement"), Message.USER_ROLE, listOf(MessageBlock.Text("u", "covered user"))),
             MessageHistorySegment(assistant.id, Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("b", "second")))))
         DatabaseTransactions { f.db.writableDatabase }.run { db ->
-            val inputs = SQLiteMessageVideoStore.readVerified(db, assistant)
             check(db.update("messages", ContextService.messageValues(complete), "id=?", arrayOf(assistant.id.value)) == 1)
-            SQLiteMessageVideoStore.reviseKnown(db, assistant, complete, inputs, inputs)
         }
         val hash = archive(f, owner.id, listOf(before.first(), complete), "covered-cut", 1, 3)
         val target = snapshot(f, owner.id).renderedTargets.values.single { it.messageId.value == "cut-supplement" }
@@ -796,9 +788,6 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
             "BEGIN SELECT RAISE(IGNORE); END")
         assertTrue(action(f, MessageAction.DELETE_TURN, target) is MessageActionResult.Unknown)
         assertEquals(before, history(f, owner.id))
-        app.daiyu.android.context.DatabaseTransactions { db }.run { sql ->
-            before.forEach { SQLiteMessageVideoStore.readVerified(sql, it) }
-        }
         assertEquals(1, db.rawQuery("SELECT active FROM context_archives WHERE id=?", arrayOf(archive)).use {
             assertTrue(it.moveToFirst()); it.getInt(0)
         })
@@ -810,19 +799,6 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(0, f.opens.get())
     }
 
-    fun testMissingVideoWitnessIsNotRepairedByDelete() {
-        val f = fresh(); val owner = seed(f)
-        val before = history(f, owner.id)
-        val target = snapshot(f, owner.id).targets.values.first()
-        f.db.writableDatabase.delete("message_video_witnesses", "message_id=?", arrayOf(before.first().id.value))
-        assertTrue(action(f, MessageAction.DELETE_TURN, target) is MessageActionResult.Unknown)
-        assertTrue(action(f, MessageAction.BRANCH, target) is MessageActionResult.Unknown)
-        assertEquals(1, f.db.conversations().size)
-        assertEquals(before, history(f, owner.id))
-        assertFalse(f.db.readableDatabase.rawQuery("SELECT 1 FROM message_video_witnesses WHERE message_id=?",
-            arrayOf(before.first().id.value)).use { it.moveToFirst() })
-        assertEquals(0, f.opens.get())
-    }
 
     fun testStableBranchCompletesWhileTheSourceModelIsStillHeld() {
         val entered = CountDownLatch(1); val release = CountDownLatch(1)
@@ -979,10 +955,10 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
     }
 
     private fun verifiedVideos(f: Fixture, row: Message) = DatabaseTransactions { f.db.readableDatabase }.run {
-        SQLiteMessageVideoStore.readVerified(it, row)
+        f.db.storedMessage(it, row.conversationId, row.id.value).inlineVideoInputs()
     }
 
-    fun testRealVideoBranchRestoresIndependentOriginalAndWitnessWithoutSending() {
+    fun testRealVideoBranchRestoresIndependentOriginalWithoutSending() {
         val f = fresh(); val owner = f.db.create("default")
         val original = File(f.app.filesDir, "branch-source.mp4")
         encodeSmallMp4(original)
@@ -1008,11 +984,11 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(1, editRevision.videos.size)
         assertEquals(reference.owner, editRevision.videos.single().owner)
         assertEquals(listOf(reference), editRevision.videos.single().references)
-        assertEquals("edited video text", (editRevision.user.blocks.single() as MessageBlock.Text).text)
+        assertEquals("edited video text", editRevision.user.blocks.filterIsInstance<MessageBlock.Text>().single().text)
         assertEquals(before, history(f, owner.id))
         // No backup-style replace is allowed: an ignored real sidecar insert must roll back
         // conversation/messages/witnesses together, while leaving source originals readable.
-        f.db.writableDatabase.execSQL("CREATE TRIGGER ignore_branch_video BEFORE INSERT ON message_video_inputs " +
+        f.db.writableDatabase.execSQL("CREATE TRIGGER ignore_branch_video BEFORE INSERT ON messages WHEN NEW.blocks LIKE '%\"type\":\"video\"%' " +
             "BEGIN SELECT RAISE(IGNORE); END")
         assertTrue(runCatching { service.branch(target) }.isFailure)
         assertEquals(1, f.db.conversations().size); assertEquals(before, history(f, owner.id))
@@ -1076,7 +1052,8 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         val sourceRef = MessageVideoReference(sourceOwner, UUID.randomUUID().toString(), "video/mp4", bytes.size.toLong(),
             MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }, 1000, 32, 24)
         assets.restore(sourceOwner, listOf(sourceRef), listOf(bytes))
-        val rows = listOf(user, answer) + if (standalone) listOf(supplement) else emptyList()
+        val input = listOf(MessageVideoInput(sourceOwner, listOf(sourceRef)))
+        val rows = listOf(user, answer.withVideoInputs(input)) + if (standalone) listOf(supplement.withVideoInputs(input)) else emptyList()
         MessageHistory.expand(rows)
         DatabaseTransactions { f.db.writableDatabase }.run { db ->
             rows.forEach { row ->
@@ -1086,9 +1063,6 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
                     put("status", row.status.name); put("protocol", org.json.JSONArray(row.protocolItems).toString())
                     put("history_segments", MessageHistoryCodec.encode(row.historySegments).toString())
                 })
-                val inputs = if (row.id == (if (standalone) supplement.id else answer.id))
-                    listOf(MessageVideoInput(sourceOwner, listOf(sourceRef))) else emptyList()
-                SQLiteMessageVideoStore.insert(db, row, inputs)
             }
         }
         val service = MessageActionStore(f.db, ContextService(f.app, f.db),
@@ -1229,9 +1203,7 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
             MessageHistorySegment(supplement, Message.USER_ROLE, listOf(MessageBlock.Text("request", "generate"))),
             MessageHistorySegment(owner.id, Message.ASSISTANT_ROLE, owner.blocks)))
         DatabaseTransactions { f.db.writableDatabase }.run { db ->
-            val inputs = SQLiteMessageVideoStore.readVerified(db, owner)
             check(db.update("messages", ContextService.messageValues(segmented), "id=?", arrayOf(owner.id.value)) == 1)
-            SQLiteMessageVideoStore.reviseKnown(db, owner, segmented, inputs, inputs)
         }
         val snapshot = snapshot(f, seeded.conversation.id)
         val early = snapshot.renderedTargets.values.single { it.messageId == owner.id && it.segmentIndex == 0 }

@@ -31,7 +31,7 @@ class MessageRevisionExitContract(unittest.TestCase):
 
     def test_regeneration_fade_and_landing_do_not_gate_runner_and_report_waits_separately(self):
         screen = (CHAT / 'ChatScreen.kt').read_text()
-        self.assertIn('if (revision?.regeneration == true) projectedTurns else displayedTurns', screen)
+        self.assertIn('revision?.regeneration == true -> projectedTurns', screen)
         rows = (CHAT / 'ChatMessageList.kt').read_text()
         landing = rows.split('var placedRegeneration', 1)[1].split('val requestedIndex', 1)[0]
         self.assertIn('revisionExit == null', landing)

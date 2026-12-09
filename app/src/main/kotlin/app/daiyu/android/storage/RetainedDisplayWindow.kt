@@ -28,7 +28,7 @@ internal class RetainedDisplayWindow {
                 is MessageBlock.Text -> block.itemId.length.toLong() + block.text.length
                 is MessageBlock.Tool -> block.invocation.id.value.length.toLong() + block.invocation.name.length +
                     block.invocation.arguments.length + (block.result?.length ?: 0)
-                is MessageBlock.Image -> 256L
+                is MessageBlock.Video, is MessageBlock.Image -> 256L
             }
             return budget >= 0
         }

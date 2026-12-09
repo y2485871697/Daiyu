@@ -27,17 +27,17 @@ class AttachmentRevisionContract(unittest.TestCase):
         self.assertEqual(2, send.count('messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, null,'))
         self.assertIn('messageVideos.preflightRevision(modelVideoHistory', send)
 
-    def test_original_sidecars_survive_identity_change_without_reusing_upload_permission(self):
+    def test_original_video_blocks_survive_identity_change_without_reusing_upload_permission(self):
         store = (SRC / 'storage/MessageActionStore.kt').read_text()
         self.assertNotIn('重新提交原视频需要新的上传批准', store)
-        self.assertIn('val videoInputs = history.flatMap { SQLiteMessageVideoStore.readVerified(db, it) }', store)
-        self.assertIn('it.owner.messageId == selected.id.value', store)
-        self.assertIn('assets.restore(owner, rebound, contents)', store)
+        self.assertIn('val originalVideos = selected.blocks.videoAssets()', store)
+        self.assertIn('MessageVideoBlockCodec.toAsset(block) in retainedVideos', store)
+        self.assertIn('assets.restore(newOwner, refs, input.references.map { assets.read(input.owner, it) })', store)
         self.assertIn('regenerationRetained = if (replacementText == null) MessageHistoryCut.prefix(history, index) else null', store)
         self.assertNotIn('OpenRouterVideoCapability.grant', store)
         context = (SRC / 'context/ContextService.kt').read_text()
         action = context.split('internal fun prepareActionSend(', 1)[1].split('internal fun validateActionArchives', 1)[0]
-        self.assertIn('SQLiteMessageVideoStore.readVerified', action)
+        self.assertIn('MessageHistory.expand(retained).flatMap { it.inlineVideoInputs() }', action)
         self.assertIn('effective(db, id, retained, suppliedVideos = inputs, keepUser = keepUser)', action)
         self.assertIn('it.videoTokens + DaiyuCompaction.videoTokens(pendingVideos)', action)
 
@@ -69,7 +69,7 @@ class AttachmentRevisionContract(unittest.TestCase):
                       'assertEquals(listOf(acceptedUser), seen.get())',
                       'assertTrue(after.inputs.isEmpty())'):
             self.assertIn(token, tail)
-        branch = source.split('fun testRealVideoBranchRestoresIndependentOriginalAndWitnessWithoutSending()', 1)[1]
+        branch = source.split('fun testRealVideoBranchRestoresIndependentOriginalWithoutSending()', 1)[1]
         for token in ('assertEquals(1, editRevision.videos.size)',
                       'assertEquals(reference.owner, editRevision.videos.single().owner)',
                       'assertEquals(listOf(reference), editRevision.videos.single().references)'):

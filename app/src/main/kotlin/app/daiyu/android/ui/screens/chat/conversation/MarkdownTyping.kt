@@ -249,7 +249,7 @@ internal fun rememberMarkdownReveal(
     }
     val baseline = remember(identity, resetEpoch, retainedLane) { retainedLane?.baseline ?: (initialBaseline ?: sources).toList() }
     val baselineProjection = if (sources == baseline) projection else rememberMarkdownProjection(baseline.map { it.text },
-        streaming = !terminal, windows = baseline.map { it.window })
+        windows = baseline.map { it.window })
     val baselineLength = remember(baselineProjection, baseline, sources == baseline, allowBaselinePrefix) {
         if (baseline.isEmpty()) 0 else markdownTypingBaselineLength(baselineProjection, baseline.map { it.text }, allowPrefix = sources == baseline && allowBaselinePrefix,
             windows = baseline.map { it.window })

@@ -30,6 +30,7 @@ internal class WorkflowVisualAdmissions(initialOwners: Set<String>, sentReplyKey
 internal val LocalReasoningPaused = staticCompositionLocalOf { false }
 
 internal class WorkflowVisualScope(private val baseline: Boolean) {
+    val diagnosticId by lazy(LazyThreadSafetyMode.NONE) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
     private val paintedToolCards = mutableSetOf<String>()
     private var toolPaintBaselineSeeded = !baseline
     fun seedToolPaint(keys: () -> List<String>) {

@@ -8192,22 +8192,29 @@ class MainActivity : ComponentActivity() {
             regeneration?.assistantId?.let { id ->
                 regeneration.replyIdentity?.let { identity -> replyIdentities = replyIdentities + (id to identity) }
             }
-            val imagePreview = imageHost.submissionVisualKey?.let { assistant ->
+            val imageSubmission = imageHost.submissionVisualKey?.let { assistant ->
                 imageHost.session.frozen?.takeIf {
                     it.revision == draftRevision && it.text == draft && imageHost.session.attempt != null
                 }?.let { frozen ->
-                    app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview(frozen.identity.userId.value,
-                        draft, settledAssistantId = assistant, settledUserId = frozen.identity.userId.value,
-                        editMedia = ChatEditPreviewMedia(emptyList(), frozen.parts.filterIsInstance<ImageSendPart.Image>().map { it.attachment },
-                            imageHost.draftLoader))
+                    assistant to frozen
                 }
+            }
+            val imagePreview = imageSubmission?.let { (assistant, frozen) ->
+                val images = frozen.parts.filterIsInstance<ImageSendPart.Image>().map { it.attachment }
+                val thumbnails = images.mapNotNull { image -> imageHost.cachedDraftThumbnail(image)?.let { image to it } }.toMap()
+                // A queued image message has no independent text/blank-cover phase. If a
+                // restored draft has no warm thumbnail, wait for the prepared durable row.
+                if (images.isEmpty() || thumbnails.size != images.size) null
+                else app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview(frozen.identity.userId.value,
+                    draft, settledAssistantId = assistant, settledUserId = frozen.identity.userId.value,
+                    editMedia = ChatEditPreviewMedia(emptyList(), images, imageHost.draftLoader, preparedAddedImages = thumbnails))
             }
             // Keep the handoff private: the first timeline bubble is the durable row with its media.
             val hideVideoSubmission = videoReceiptRequest?.let { request ->
                 videoSending && videoReceiptEditor == videoUi.editor() && request.conversation == selected?.id?.value
             } == true
             val olderReplyPending = selected?.id?.let(controller.replyAdmission::pending) == true
-            val hideSubmittedDraft = hideTextSubmission || regeneration?.editedText != null || imagePreview != null || hideVideoSubmission
+            val hideSubmittedDraft = hideTextSubmission || regeneration?.editedText != null || imageSubmission != null || hideVideoSubmission
             regeneration?.takeIf { it.editedText != null }?.let { preview ->
                 val key = "pending-regeneration:${preview.key}"
                 if (submittedEditMedia?.first != preview.key) {
@@ -8296,6 +8303,14 @@ class MainActivity : ComponentActivity() {
                 workflowBoundaries != oldBoundaries ||
                 reconnects.map { it.id to it.position } != oldReconnects.map { it.id to it.position }
             val traceProjection = app.daiyu.android.diagnostics.ChatGeometryTrace.active
+            if (traceProjection && (visibleCompressions != chatState.compressionActivities || workflowBoundaries != oldBoundaries)) {
+                app.daiyu.android.diagnostics.ChatGeometryTrace.record("workflow_boundary_projection",
+                    "active_notices" to visibleCompressions.size,
+                    "previous_notices" to chatState.compressionActivities.size,
+                    "added_boundaries" to (workflowBoundaries - oldBoundaries).size,
+                    "removed_boundaries" to (oldBoundaries - workflowBoundaries).size,
+                    "remap" to remapTurns)
+            }
             val previousProjection = if (traceProjection) chatState else null
             chatState = chatState.copy(title = selected?.title ?: "代鱼", conversationKey = selected?.id?.value,
                 historyReady = historyWindowReady || initialChatReadFailed ||

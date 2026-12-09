@@ -37,6 +37,18 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         self.assertIn('!it.waitForMedia || it.mediaReady && !turn.pending', listing)
         self.assertIn('alpha = if (mediaCanAppear) (progress * 2f).coerceIn(0f, 1f) else 0f', listing)
 
+    def test_queued_image_uses_the_pick_thumbnail_or_waits_without_a_blank_bubble(self):
+        host = (SRC / 'ImageChatHost.kt').read_text()
+        picked = host.split('    fun picked(', 1)[1].split('    fun remove(', 1)[0]
+        self.assertLess(picked.index('previewLease.draftLoader(image, 384)'), picked.index('importSucceeded(key, image)'))
+        activity = (SRC / 'MainActivity.kt').read_text()
+        preview = activity.split('val imagePreview = imageSubmission?.let', 1)[1].split('val hideVideoSubmission', 1)[0]
+        for token in ('imageHost.cachedDraftThumbnail(image)', 'thumbnails.size != images.size) null',
+                      'preparedAddedImages = thumbnails'):
+            self.assertIn(token, preview)
+        content = (SRC / 'ui/screens/chat/conversation/MessageContent.kt').read_text().split('internal fun PendingEditMedia', 1)[1]
+        self.assertLess(content.index('MessageImageLoadResult.Ready(prepared)'), content.index('produceState<MessageImageLoadResult>'))
+
     def test_exit_retains_only_drawn_pixels_and_uses_the_height_clock(self):
         source = (SRC / 'ui/screens/chat/conversation/ComposerAttachmentExit.kt').read_text()
         self.assertIn('frame.bitmap = ImageBitmap(width, height)', source)

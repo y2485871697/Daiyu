@@ -297,7 +297,9 @@ internal fun PendingEditMedia(text: String, media: ChatEditPreviewMedia, actions
     if (content.isNotEmpty()) MessageContent(content, actions, loader, markdown = false, fillWidth = false,
         mediaInteractive = false, textBody = { item, modifier -> UserMessageText(item.text, modifier) })
     val previews = media.addedImages.map { image ->
-        key(image, media.loadAddedImage) {
+        val prepared = media.preparedAddedImages[image]
+        if (prepared != null) MessageImageLoadResult.Ready(prepared)
+        else key(image, media.loadAddedImage) {
             produceState<MessageImageLoadResult>(MessageImageLoadResult.Loading) {
                 value = try { MessageImageLoadResult.Ready(media.loadAddedImage(image, 384)) }
                 catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }

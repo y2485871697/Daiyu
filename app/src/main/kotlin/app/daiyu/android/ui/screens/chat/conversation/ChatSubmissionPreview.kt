@@ -18,6 +18,7 @@ data class ChatEditPreviewMedia(
     val originals: List<MessageContentUi>,
     val addedImages: List<app.daiyu.android.media.ImageAttachment>,
     val loadAddedImage: app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentPreviewLoader,
+    val preparedAddedImages: Map<app.daiyu.android.media.ImageAttachment, androidx.compose.ui.graphics.ImageBitmap> = emptyMap(),
 )
 
 /** An uncommitted user bubble never transfers or resets the previous reply's playback. */

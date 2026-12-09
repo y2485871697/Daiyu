@@ -2307,6 +2307,8 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
         val index = currentSources.value.indexOfFirst { it.id == text.itemId }
         val accepted = currentProjection.value
         val displayed = accepted?.sources?.getOrNull(index)?.takeIf { text.text.startsWith(it) } ?: text.text
+        val tableCount = if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+            remember(accepted, index) { accepted?.blocksAt(index).orEmpty().count { it is app.daiyu.android.MarkdownBlock.Table } } else 0
         val drawReceipt = if (!reportNarrationDraw && !app.daiyu.android.diagnostics.ChatGeometryTrace.active) modifier else modifier.drawWithContent {
             drawContent()
             val current = currentReveal.value
@@ -2317,6 +2319,8 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
                     "source_chars" to text.text.length, "parsed_chars" to displayed.length,
                     "visible_chars" to current.limit(text.itemId), "ink_cursor_chars" to ink?.position,
                     "ink_baseline_chars" to ink?.baselineEnd, "has_painted_glyph" to ink?.hasPaintedGlyph,
+                    "table_count" to tableCount, "feedback_frontier" to ink?.feedbackFrontier,
+                    "feedback_bound" to (ink?.onGlyphDrawn != null), "detached_cursor" to ink?.detached,
                     "first_glyph_cursor_chars" to ink?.firstGlyphCursor, "first_glyph_route" to ink?.firstGlyphRoute,
                     "source_drawn" to current.wasDrawn(text.itemId, text.text, text.markdownWindow))
             }

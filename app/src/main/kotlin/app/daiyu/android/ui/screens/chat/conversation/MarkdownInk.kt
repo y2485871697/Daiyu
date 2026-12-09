@@ -50,6 +50,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     fun paintPositionForWrap(offset: Int): Double = paintedEnds[offset] ?: 0.0
     fun paintedLength(offset: Int): Int = (paintedEnds[offset] ?: 0.0).toInt()
     private var tickFrontier = start
+    val feedbackFrontier: Int get() = tickFrontier
     // Keep provenance on the retained cursor so a remount can report how it reached its first glyph.
     private var lastAdvanceRoute: String? = null
     var firstGlyphCursor: Double? = null; private set

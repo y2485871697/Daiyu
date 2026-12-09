@@ -94,6 +94,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
     var historyLoader by mutableStateOf<MessageImageLoader?>(null); private set
     var mediaPreviews by mutableStateOf<PreviewLease?>(null); private set
     var draftLoader by mutableStateOf<ImageAttachmentPreviewLoader>(lease.draftLoader); private set
+    fun cachedDraftThumbnail(image: ImageAttachment) = lease.cachedDraftThumbnail(image)
 
     val submissionVisualKey: String? get() = session.submissionVisualKey.takeIf {
         visible && !closed && !session.abandoned && !session.editorReplaced
@@ -216,12 +217,18 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         keys.zip(uris).forEach { (key, uri) ->
             val signal = CancellationSignal()
             target.imports[key] = signal
+            val previewLease = lease
             io.launch {
                 var imported: ImageAttachment? = null
                 var failure = ImageAttachmentFailure.SOURCE_UNAVAILABLE
                 try { imported = controller.imageAttachments.import(target.owner, uri, signal) }
                 catch (error: ImageAttachmentException) { failure = error.failure }
                 catch (_: Exception) { /* Never surface source URIs or local file paths. */ }
+                imported?.let { image ->
+                    if (!signal.isCanceled) try { previewLease.draftLoader(image, 384) }
+                    catch (cancelled: CancellationException) { currentCoroutineContext().ensureActive() }
+                    catch (_: Exception) { /* A failed thumbnail does not invalidate the original. */ }
+                }
                 withContext(Dispatchers.Main) {
                     target.imports.remove(key)
                     val image = imported
@@ -639,10 +646,18 @@ internal class PreviewLease(private val controller: ChatController, val conversa
         }
         return bitmap.asImageBitmap()
     }
+    @Synchronized fun cachedDraftThumbnail(image: ImageAttachment): androidx.compose.ui.graphics.ImageBitmap? =
+        if (open.get()) draftThumbnails.get(image) else null
+
     val draftLoader: ImageAttachmentPreviewLoader = { image, edge ->
-        decode { controller.imageAttachments.decodePreview(image.owner, image, edge) }.also { bitmap ->
-            if (edge <= 256) synchronized(this) {
-                if (open.get()) draftThumbnails.put(image, bitmap)
+        // The inline draft and the pending bubble share an already decoded, owner-keyed bitmap.
+        // Larger original-preview requests still take the full read path.
+        val cached = cachedDraftThumbnail(image)?.takeIf { edge <= 384 && it.width <= edge && it.height <= edge &&
+            maxOf(it.width, it.height) >= minOf(edge, maxOf(image.width, image.height)) }
+        cached ?: decode { controller.imageAttachments.decodePreview(image.owner, image, edge) }.also { bitmap ->
+            if (edge <= 384) synchronized(this) {
+                if (open.get() && (draftThumbnails.get(image)?.let { maxOf(it.width, it.height) } ?: 0) < maxOf(bitmap.width, bitmap.height))
+                    draftThumbnails.put(image, bitmap)
             }
         }
     }

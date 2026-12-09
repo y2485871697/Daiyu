@@ -278,6 +278,8 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         assertTrue(entered.await(10, TimeUnit.SECONDS))
         val oldAttempt = checkNotNull(session.attempt)
         node("chat-send-preview").assertExists()
+        ui.onNodeWithContentDescription("待发送图片 1", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithContentDescription("图片加载中", useUnmergedTree = true).assertDoesNotExist()
         assertDraft("")
         assertEquals(1, session.attachments.state.value.ready.size)
         node("image-host-cancel").assertDoesNotExist()

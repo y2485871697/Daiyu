@@ -105,6 +105,22 @@ class ReasoningFlowStabilityContractTest(unittest.TestCase):
         self.assertIn('listKey in it.sourceListKeys', models)
         self.assertIn('segmentIndex in it.sourceSegmentIndices', models)
 
+    def test_compression_transition_records_row_identity_separately_from_frame_capture(self):
+        app = ROOT / 'app/src/main/kotlin/app/daiyu/android'
+        main = (app / 'MainActivity.kt').read_text()
+        runtime = (app / 'diagnostics/RuntimeDiagnostics.kt').read_text()
+        guard = main.split('val compressionChange =', 1)[1].split('chatState = chatState.copy', 1)[0]
+        self.assertIn('RuntimeDiagnostics.enabled', guard)
+        self.assertIn('oldReceipts != receipts || visibleCompressions != chatState.compressionActivities', guard)
+        projection = main.split('compressionChange?.let', 1)[1].split('if (previousProjection != null)', 1)[0]
+        self.assertIn('before[it].listKey == after[it].listKey', projection)
+        self.assertIn('oldTail.actionKey == tail?.actionKey', projection)
+        self.assertIn('RuntimeDiagnostics.compressionProjection(', projection)
+        logger = runtime.split('internal fun compressionProjection', 1)[1].split('internal fun chatPresentation', 1)[0]
+        self.assertIn('if (!enabled) return', logger)
+        self.assertIn('Code.COMPRESSION_PROJECTION', logger)
+        self.assertNotIn('ChatGeometryTrace', logger)
+
     def test_reply_actions_use_exact_tail_but_delete_and_copy_cover_the_whole_group(self):
         models = self.read('ChatScreenModels.kt')
         self.assertIn('val actionKey: String get() = sourceListKeys.lastOrNull() ?: listKey', models)

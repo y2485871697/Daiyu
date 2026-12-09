@@ -35,7 +35,7 @@ internal object RuntimeDiagnostics {
         INPUT_TEXT_DELTA, INPUT_TEXT_FINAL, INPUT_REASON_DELTA, INPUT_REASON_FINAL, INPUT_OTHER,
         BODY_NO_SOURCE, BODY_WAIT_WORK, BODY_WAIT_REASON, BODY_WAIT_PARSE, BODY_NO_CURSOR, BODY_NO_PAINT,
         BODY_SOURCE_CHANGED, BODY_TAKEOVER, BODY_CAUGHT_UP, DETACHED_REASON, DETACHED_BODY,
-        REPLY_CONTROL_PROJECTION, BACKGROUND_CURSOR, BACKGROUND_MOTOR_SUBMITTED,
+        REPLY_CONTROL_PROJECTION, COMPRESSION_PROJECTION, BACKGROUND_CURSOR, BACKGROUND_MOTOR_SUBMITTED,
         BACKGROUND_NOT_PACED, BACKGROUND_FOREGROUND, BACKGROUND_READ_REJECTED, BACKGROUND_WAIT, BACKGROUND_NO_PENDING,
         BACKGROUND_HOST_REJECTED, BACKGROUND_RINGER_MODE, BACKGROUND_FILTER, BACKGROUND_PULSE_MS,
         INK_DRAW, INK_NO_LISTENER, DOCUMENT_DRAW, DETACHED_ADVANCE, TICK_OFFER,
@@ -453,6 +453,21 @@ internal object RuntimeDiagnostics {
         sourceEpoch: Long = generation.get()) =
         emit(stage, code, 0, 0, count, size, critical = code == Code.REJECTED || code == Code.UNKNOWN,
             sourceEpoch = sourceEpoch)
+
+    /** Sparse projection transitions are kept in the runtime ring even if frame capture is saturated. */
+    internal fun compressionProjection(beforeNotices: Int, afterNotices: Int, beforeReceipts: Int, afterReceipts: Int,
+        addedBoundaries: Int, removedBoundaries: Int, beforeRows: Int, afterRows: Int, sameRowKeys: Boolean,
+        sameTail: Boolean, sameTailSource: Boolean, remapped: Boolean) {
+        if (!enabled) return
+        try {
+            val detail = JSONObject().put("notices_before", beforeNotices).put("notices_after", afterNotices)
+                .put("receipts_before", beforeReceipts).put("receipts_after", afterReceipts)
+                .put("boundaries_added", addedBoundaries).put("boundaries_removed", removedBoundaries)
+                .put("rows_before", beforeRows).put("rows_after", afterRows).put("same_row_keys", sameRowKeys)
+                .put("same_tail_key", sameTail).put("same_tail_source", sameTailSource).put("remapped", remapped)
+            emit(Stage.CHAT_PRESENTATION, Code.COMPRESSION_PROJECTION, 0, 0, -1, -1, presentation = detail)
+        } catch (_: Throwable) { dropped.incrementAndGet() }
+    }
 
     internal fun chatPresentation(phase: ChatPresentationPhase, visit: Int, snapshot: ChatPresentationSnapshot) {
         if (directory == null) return

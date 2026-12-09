@@ -8353,6 +8353,13 @@ class MainActivity : ComponentActivity() {
                     "remap" to remapTurns)
             }
             val previousProjection = if (traceProjection) chatState else null
+            val compressionChange = if (RuntimeDiagnostics.enabled && chatState.conversationKey == selected?.id?.value &&
+                (workflowBoundaries != oldBoundaries || visibleCompressions != chatState.compressionActivities)) {
+                val oldReceipts = chatState.timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Compression>()
+                val receipts = visibleTimeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Compression>()
+                if (oldReceipts != receipts || visibleCompressions != chatState.compressionActivities)
+                    Triple(chatState, oldReceipts.size, receipts.size) else null
+            } else null
             chatState = chatState.copy(title = selected?.title ?: "代鱼", conversationKey = selected?.id?.value,
                 historyReady = historyWindowReady || initialChatReadFailed ||
                     !selectionReady && controller.problem?.startsWith("会话恢复失败") == true,
@@ -8458,6 +8465,17 @@ class MainActivity : ComponentActivity() {
                         supplementDraft.pending != null,
                     executionPhase = state?.phase,
                 ).let(::withComposerAdmission))
+            compressionChange?.let { (old, oldReceipts, receipts) ->
+                val before = old.turns
+                val after = chatState.turns
+                val oldTail = before.lastOrNull() as? ChatTurnUi.Assistant
+                val tail = after.lastOrNull() as? ChatTurnUi.Assistant
+                RuntimeDiagnostics.compressionProjection(old.compressionActivities.size, visibleCompressions.size,
+                    oldReceipts, receipts, (workflowBoundaries - oldBoundaries).size, (oldBoundaries - workflowBoundaries).size,
+                    before.size, after.size, before.size == after.size && before.indices.all { before[it].listKey == after[it].listKey },
+                    oldTail?.listKey == tail?.listKey,
+                    oldTail != null && oldTail.actionKey == tail?.actionKey, remapTurns)
+            }
             if (previousProjection != null) {
                 userMessageEntrance?.let { entry ->
                     val send = controller.textSendState()

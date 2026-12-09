@@ -340,7 +340,10 @@ private fun VideoCover(host: VideoChatHost, state: VideoChatHost.Snapshot, item:
             TextButton(text = "重试封面", onClick = { retry++ }, modifier = Modifier.heightIn(min = 48.dp))
         }
         is VideoCoverResult.Loaded -> {
-            androidx.compose.runtime.SideEffect { onLoaded(current.image) }
+            androidx.compose.runtime.SideEffect {
+                host.rememberDraftCover(state, item.video, current.image)
+                onLoaded(current.image)
+            }
             Image(current.image, contentDescription = "原视频的封面（不是视频）",
                 modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         }

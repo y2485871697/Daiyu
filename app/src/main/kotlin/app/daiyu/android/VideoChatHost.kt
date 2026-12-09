@@ -6,6 +6,7 @@ import android.os.CancellationSignal
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -128,6 +129,20 @@ internal class VideoChatHost internal constructor(
     private val io = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val sessions = linkedMapOf<String?, Session>()
     private val previews = mutableSetOf<CancellationSignal>()
+    private val draftCovers = android.util.LruCache<VideoAttachment, ImageBitmap>(VideoHostDraftStore.MAX_VIDEOS)
+
+    fun rememberDraftCover(expected: Snapshot, video: VideoAttachment, cover: ImageBitmap) {
+        checkThread()
+        if (current(expected) && video in videos(selected) && cover.width in 1..256 && cover.height in 1..256)
+            draftCovers.put(video, cover)
+    }
+
+    fun draftCoversFor(request: VideoDraftRequest): Map<VideoAttachment, ImageBitmap> {
+        checkThread()
+        if (!visible || selected.slot != request.conversation || selected.owner != request.owner ||
+            selected.revision != request.revision || videos(selected) != request.videos) return emptyMap()
+        return request.videos.mapNotNull { video -> draftCovers.get(video)?.let { video to it } }.toMap()
+    }
     private var changed: () -> Unit = {}
     private var storageFailed = false
     private var visible = false
@@ -291,6 +306,7 @@ internal class VideoChatHost internal constructor(
     }
 
     private fun invalidateVisit() {
+        draftCovers.evictAll()
         if (returnedSelection?.first === picker) picker = null
         returnedSelection = null
         excursion = null

@@ -49,6 +49,20 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         content = (SRC / 'ui/screens/chat/conversation/MessageContent.kt').read_text().split('internal fun PendingEditMedia', 1)[1]
         self.assertLess(content.index('MessageImageLoadResult.Ready(prepared)'), content.index('produceState<MessageImageLoadResult>'))
 
+    def test_video_cover_transfers_only_through_exact_accepted_message_binding(self):
+        draft = (SRC / 'VideoChatHost.kt').read_text()
+        self.assertIn('selected.revision != request.revision || videos(selected) != request.videos', draft)
+        activity = (SRC / 'MainActivity.kt').read_text()
+        self.assertIn('submittedVideoCovers?.takeIf { it.first === request }', activity)
+        self.assertLess(activity.index('val owner = app.daiyu.android.media.video.MessageVideoOwner(conversation.id.value, entry.messageId)'),
+                        activity.index('imageHost.prepareMessageThumbnails(it, messageId, covers?.second.orEmpty())'))
+        host = (SRC / 'ImageChatHost.kt').read_text()
+        self.assertIn('videoCovers[video.reference]?.let { target.installAcceptedVideoCover(video.reference, it) }', host)
+        self.assertIn('video.expectedOwner.messageId == messageId && video.expectedOwner == video.reference.owner', host)
+        loader = host.split('override suspend fun loadVideo', 1)[1].split('override fun cached(owner:', 1)[0]
+        self.assertIn('it.acceptedDraftCover && maxEdge == 1024', loader)
+        self.assertLess(loader.index('controller.validateMessageVideo('), loader.index('retained.bitmap'))
+
     def test_exit_retains_only_drawn_pixels_and_uses_the_height_clock(self):
         source = (SRC / 'ui/screens/chat/conversation/ComposerAttachmentExit.kt').read_text()
         self.assertIn('frame.bitmap = ImageBitmap(width, height)', source)

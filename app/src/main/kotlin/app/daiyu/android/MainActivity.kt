@@ -864,6 +864,10 @@ class MainActivity : ComponentActivity() {
     private data class VideoPickEntry(val owner: ChatController.TextSendOwner, val epoch: Long)
     private var videoPickEntry by mutableStateOf<VideoPickEntry?>(null)
     private var videoSending by mutableStateOf(false)
+    private var submittedVideoCovers: Pair<VideoDraftRequest,
+        Map<app.daiyu.android.media.video.VideoAttachment, androidx.compose.ui.graphics.ImageBitmap>>? = null
+    private var acceptedVideoCovers: Pair<String,
+        Map<app.daiyu.android.media.video.MessageVideoReference, androidx.compose.ui.graphics.ImageBitmap>>? = null
     private var videoReceiptRequest: VideoDraftRequest? = null
     private var videoReceiptEditor: ControllerVideoEditor? = null
     private var videoDialog: android.app.AlertDialog? = null
@@ -999,6 +1003,8 @@ class MainActivity : ComponentActivity() {
         videoSending = true
         userEntranceVideoRequest = request
         videoReceiptRequest = request; videoReceiptEditor = original
+        submittedVideoCovers = request to videoHost.draftCoversFor(request)
+        acceptedVideoCovers = null
         val previewKey = "video:${request.owner}:${request.revision}"
         userMessageEntrance = UserMessageEntrance(previewKey, waitForIme = true, waitForMedia = true)
         publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))
@@ -1017,6 +1023,7 @@ class MainActivity : ComponentActivity() {
             if (userMessageEntrance?.key == previewKey) userMessageEntrance = null
             videoSending = false
             videoReceiptRequest = null; videoReceiptEditor = null
+            submittedVideoCovers = null
             settle(VideoDraftReceipt(request.conversation, request.owner, request.revision, request.videos,
                 VideoDraftOutcome.REJECTED))
             publishChat(rowsChanged = false)
@@ -1051,10 +1058,21 @@ class MainActivity : ComponentActivity() {
                 original.conversation == request.conversation && videoReceiptMatches(request, receipt) &&
                 receipt.outcome == VideoDraftOutcome.ACCEPTED)
         val conversation = sending.conversation
+        val covers = submittedVideoCovers?.takeIf { it.first === request }?.second.orEmpty()
+        submittedVideoCovers = null
         controller.acknowledgeVideoSend(request)
         if (userEntranceVideoRequest === request) userEntranceVideoRequest = null
         videoSending = false
         if (accepted && conversation != null) {
+            val entry = userMessageEntrance?.takeIf { liveSubmission && it.key == "video:${request.owner}:${request.revision}" &&
+                it.messageId != it.key }
+            if (entry != null && covers.isNotEmpty()) {
+                val owner = app.daiyu.android.media.video.MessageVideoOwner(conversation.id.value, entry.messageId)
+                acceptedVideoCovers = entry.messageId to covers.mapKeys { (video, _) ->
+                    app.daiyu.android.media.video.MessageVideoReference(owner, video.id, video.mime, video.bytes,
+                        video.sha256, video.durationMs, video.width, video.height)
+                }
+            }
             selected = conversation; editorGeneration++; draftRevision++
             draft = ""; selectionStart = 0; selectionEnd = 0
             controller.preferences.edit().putString("selected", conversation.id.value).apply()
@@ -8000,13 +8018,17 @@ class MainActivity : ComponentActivity() {
                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                   catch (_: Exception) { null } // Damaged/missing witnesses never become grants.
                 if (!activityUsable() || currentMessageMediaKey() != key || messageMediaRequested != key) return@launch
-                val preparedLoader = snapshot?.let { imageHost.prepareMessageThumbnails(it, userMessageEntrance?.takeIf { entry -> entry.waitForMedia }?.messageId) }
+                val messageId = userMessageEntrance?.takeIf { entry -> entry.waitForMedia }?.messageId
+                val covers = acceptedVideoCovers?.takeIf { it.first == messageId }
+                val preparedLoader = snapshot?.let { imageHost.prepareMessageThumbnails(it, messageId, covers?.second.orEmpty()) }
                 if (!activityUsable() || currentMessageMediaKey() != key || messageMediaRequested != key ||
                     imageHost.historyLoader !== loader || snapshot != null && preparedLoader !== loader) return@launch
                 messageMediaKey = key
                 messageMediaPreparedLoader = loader
                 // Preserve only the already authorized same-dataset presentation on read failure.
                 if (snapshot != null) messageMediaSnapshot = snapshot
+                if (covers != null && acceptedVideoCovers === covers && snapshot?.containsOwner(covers.first) == true)
+                    acceptedVideoCovers = null
                 publishChat()
             } finally {
                 if (messageMediaRequested == key && messageMediaRequestedLoader === loader) {

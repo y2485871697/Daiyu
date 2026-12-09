@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 SOURCE = Path(__file__).resolve().parents[1]
-ANCHOR = "bab2326fb374e53d5e86efe8983508449d7d8339"
+ANCHOR = "c8973f5174cd3584a92e2d0df3ae841a21a91181"
 NAME = "y2485871697"
 EMAIL = "y2485871697@users.noreply.github.com"
 IDENTITY = (NAME, EMAIL, NAME, EMAIL)

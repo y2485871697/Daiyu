@@ -30,7 +30,8 @@ object ModelHistory {
 
     /** 旧终态的 null 结果按未知处理，活动调用保持待定。
      * 保留物理所有者和分段供授权及 CAS 使用，仅丢弃受影响分段的协议快照，再从块重建单一结果。
-     * 原生 JSON 和持久运行结果保持不变，此处 COMPLETED 表示历史可用。
+     * 已停止的工具轮次从块重建，避免沿用旧模型的原生协议或漏传已确认回执。
+     * 持久运行结果保持不变，此处 COMPLETED 仅表示模型可读。
      */
     fun project(history: List<Message>): List<Message> {
         MessageHistory.validate(history)
@@ -38,17 +39,20 @@ object ModelHistory {
             if (row.role != Message.ASSISTANT_ROLE || row.status == RunStatus.RUNNING) return@map row
             fun unknown(block: MessageBlock) = block is MessageBlock.Tool &&
                 (block.result == null || isUnknownToolResult(block.result))
+            val stoppedWithTools = row.status == RunStatus.STOPPED &&
+                (row.blocks.any { it is MessageBlock.Tool } ||
+                    row.historySegments.any { segment -> segment.blocks.any { it is MessageBlock.Tool } })
             val affected = row.blocks.any(::unknown) || row.historySegments.any { it.blocks.any(::unknown) }
-            if (!affected) return@map row
+            if (!affected && !stoppedWithTools) return@map row
             fun close(blocks: List<MessageBlock>) = blocks.map { block ->
                 if (block is MessageBlock.Tool && (block.result == null || block.result == LEGACY_UNKNOWN_TOOL_RESULT)) block.copy(result = UNKNOWN_TOOL_RESULT) else block
             }
             row.copy(
                 blocks = close(row.blocks),
                 status = RunStatus.COMPLETED,
-                protocolItems = if (row.blocks.any(::unknown)) emptyList() else row.protocolItems,
+                protocolItems = if (stoppedWithTools || row.blocks.any(::unknown)) emptyList() else row.protocolItems,
                 historySegments = row.historySegments.map { segment ->
-                    if (segment.role != Message.ASSISTANT_ROLE || !segment.blocks.any(::unknown)) segment
+                    if (segment.role != Message.ASSISTANT_ROLE || (!stoppedWithTools && !segment.blocks.any(::unknown))) segment
                     else segment.copy(blocks = close(segment.blocks), protocolItems = emptyList())
                 }
             )

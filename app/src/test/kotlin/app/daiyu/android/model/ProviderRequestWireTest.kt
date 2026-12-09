@@ -43,6 +43,30 @@ class ProviderRequestWireTest {
         endpoint = "https://example.invalid/v1/messages", model = "claude-fixture",
         protocol = ProviderProtocol.MESSAGES, requestOptions = ProviderRequestOptions(anthropicVersion = version))
 
+    @Test fun stoppedWorkflowReceiptsAreRebuiltInTheSelectedProtocol() {
+        val confirmed = MessageBlock.Tool(ToolInvocation(ToolCallId("retained-call"), "fixture_tool", "{}"), "retained-receipt")
+        val pending = MessageBlock.Tool(ToolInvocation(ToolCallId("unknown-call"), "fixture_tool", "{}"))
+        val stopped = Message(MessageId("stopped"), ConversationId("c"), RunId("r"), Message.ASSISTANT_ROLE,
+            listOf(confirmed, pending), RunStatus.STOPPED, protocolItems = listOf("old-provider-only-snapshot"))
+        val projected = ModelHistory.requireResolvedTools(listOf(stopped))
+        val requests = listOf(
+            NativeCompletionRequest.history(ProviderProtocol.CHAT_COMPLETIONS, projected),
+            NativeCompletionRequest.history(ProviderProtocol.GEMINI, projected),
+            MessagesRequest.history(projected),
+            ResponsesRequest.history(projected),
+        )
+        for (request in requests) {
+            val wire = request.toString()
+            assertTrue(wire.contains("retained-receipt"))
+            assertTrue(wire.contains("retained-call"))
+            assertTrue(wire.contains("unknown-call"))
+            assertTrue(wire.contains("replay_allowed"))
+            assertFalse(wire.contains("old-provider-only-snapshot"))
+        }
+        assertEquals(RunStatus.STOPPED, stopped.status)
+        assertNull(pending.result)
+    }
+
     @Test fun messagesVersionUsesDefaultOrConfiguredHeaderButNeverBodyField() {
         val events = listOf(
             JSONObject().put("type", "message_start").put("message", JSONObject().put("id", "msg")

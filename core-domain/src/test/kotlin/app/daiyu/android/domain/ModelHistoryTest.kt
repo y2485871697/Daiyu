@@ -64,6 +64,28 @@ class ModelHistoryTest {
         assertNull((owner.historySegments.last().blocks.single() as MessageBlock.Tool).result)
     }
 
+    @Test fun stoppedToolHandoffKeepsReceiptsAndOrderWithoutChangingTheDurableOwner() {
+        val confirmed = tool.copy(result = "existing receipt")
+        val confirmedDenial = tool.copy(invocation = tool.invocation.copy(id = ToolCallId("denied")),
+            result = "{\"ok\":false,\"executed\":false}")
+        val first = MessageHistorySegment(old.id, Message.ASSISTANT_ROLE, listOf(confirmed), old.protocolItems)
+        val user = MessageHistorySegment(MessageId("supplement"), Message.USER_ROLE,
+            listOf(MessageBlock.Text("u", "continue")))
+        val last = MessageHistorySegment(old.id, Message.ASSISTANT_ROLE, listOf(confirmedDenial), old.protocolItems)
+        val owner = old.copy(status = RunStatus.STOPPED, error = null,
+            blocks = listOf(confirmed, confirmedDenial), historySegments = listOf(first, user, last))
+        val revision = ContextRevision.digest(listOf(owner))
+        val projected = ModelHistory.requireResolvedTools(listOf(owner))
+        val rows = MessageHistory.expand(projected)
+        assertEquals(listOf("assistant", "user", "assistant"), rows.map { it.role })
+        assertTrue(rows.all { it.status == RunStatus.COMPLETED && it.protocolItems.isEmpty() })
+        assertEquals(listOf(confirmed, confirmedDenial), rows.flatMap { it.blocks }.filterIsInstance<MessageBlock.Tool>())
+        assertEquals(projected, ModelHistory.project(projected))
+        assertEquals(RunStatus.STOPPED, owner.status)
+        assertEquals(revision, ContextRevision.digest(listOf(owner)))
+        assertEquals(old.protocolItems, owner.historySegments.first().protocolItems)
+    }
+
     @Test fun projectionDoesNotAuthorizeCompressionOfFailedOriginals() {
         val user = old.copy(id = MessageId("u"), role = Message.USER_ROLE, status = RunStatus.COMPLETED,
             blocks = listOf(MessageBlock.Text("u", "question")), protocolItems = emptyList(), error = null)

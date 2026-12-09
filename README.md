@@ -31,6 +31,10 @@ Android 8.0 起。应用字节码目标是 Java 17，编译使用项目配置的
 
 模块是 `:app` 和 `:core-domain`。调试包由仓库的 GitHub Actions 工作流「代鱼构建」手动触发，产物为开发用 debug APK，不是正式签名发布。
 
+## 项目文档
+
+见 [文档索引](docs/README.md)，包含开发指南、验收入口、许可和历史文档。
+
 ## 参与
 
 问题与改动请走 [Issues](https://github.com/y2485871697/Daiyu/issues) 和 Pull Request。提交前跑受影响模块的测试。

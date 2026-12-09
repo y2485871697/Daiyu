@@ -93,9 +93,11 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
                       'val textSettled = if (hasNoBodyText) true',
                       '(!requestComplete || workflowSettled.value)',
                       'running = work.running && !requestComplete',
-                      'onWorkflowSettled(workflowTextSettled && (!requireWorkflowClose || fullyClosed))',
                       'narration.reveal.settled && narration.reveal.bodyInkComplete()'):
             self.assertIn(token, listing)
+        handoff = listing.split('onDisclosureHandoffReady = { ready ->', 1)[1].split('onExpandedChange =', 1)[0]
+        self.assertIn('onWorkflowSettled(workflowTextSettled && (!requireWorkflowClose || ready))', handoff)
+        self.assertNotIn('fullyClosed = ready', handoff)
         runtime = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/MessageMarkdownTest.kt').read_text()
         for token in ('testRequestDisplayAdmissionWaitsForCurrentParsePauseAndNativeFinalDraw',
                       'testRequestDisplayReceiptWaitsForOpenWorkflowNarrationWithoutCollapsing',

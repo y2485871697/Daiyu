@@ -2349,14 +2349,14 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
     var disclosureExpanded by remember(ownerKey) { mutableStateOf((work.running || observedLive) && !stopped) }
     val workflowTextSettled = visualScope?.backgroundClosed(ownerKey, steps) == true || !disclosureExpanded ||
         ((textSources.isEmpty() || settledPhase == textPhase) && entriesSettled)
-    var fullyClosed by remember(ownerKey) { mutableStateOf(false) }
-    SideEffect { onWorkflowSettled(workflowTextSettled && (!requireWorkflowClose || fullyClosed)) }
     WorkProcessCard(work, ownerKey, modifier = modifier, nodeMotions = nodeMotions, motionItems = steps,
         allowLiveTiming = live, generationComplete = generationComplete, stopped = stopped,
         revealResetEpoch = revealResetEpoch, onVisibleAdvance = onVisibleAdvance, handoff = handoff,
         answerPending = answerPending, workflowTextSettled = workflowTextSettled, requireClose = requireWorkflowClose,
         onDisclosureHandoffReady = { ready ->
-            fullyClosed = ready
+            // Publish from the card's committed handoff. A mirrored value read only in
+            // SideEffect could change without scheduling a new parent composition.
+            onWorkflowSettled(workflowTextSettled && (!requireWorkflowClose || ready))
             if (ready) {
                 visualAdmission?.let { playback?.control?.skipLane(it) }
                 onAnswerReleased()

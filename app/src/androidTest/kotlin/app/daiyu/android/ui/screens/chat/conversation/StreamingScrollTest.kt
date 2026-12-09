@@ -249,11 +249,21 @@ class StreamingScrollTest : WiredActivityTestCase() {
         val walks = AtomicInteger()
         val parses = AtomicInteger()
         val advances = AtomicInteger()
+        val recordLateWalks = java.util.concurrent.atomic.AtomicBoolean()
+        val lateWalks = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val parser: (String) -> List<MarkdownBlock> = { source ->
             parses.incrementAndGet()
             val parsed = MarkdownParser.parse(source)
             object : List<MarkdownBlock> by parsed {
-                override fun iterator(): Iterator<MarkdownBlock> { walks.incrementAndGet(); return parsed.iterator() }
+                override fun iterator(): Iterator<MarkdownBlock> {
+                    walks.incrementAndGet()
+                    if (recordLateWalks.get() && lateWalks.size < 3) {
+                        lateWalks.add(Throwable().stackTrace.drop(1).take(12).joinToString(" <- ") {
+                            "${it.className}.${it.methodName}:${it.lineNumber}"
+                        })
+                    }
+                    return parsed.iterator()
+                }
             }
         }
         runBlocking {
@@ -296,6 +306,7 @@ class StreamingScrollTest : WiredActivityTestCase() {
             val beforeParses = parses.get()
             val beforeAdvances = advances.get()
             val beforeScroll = readingAnchorY()
+            recordLateWalks.set(true)
             repeat(6) { frame ->
                 list.performTouchInput { moveTo(Offset(width * .5f, height * (.40f + frame * .07f)), delayMillis = 16) }
                 ui.mainClock.advanceTimeByFrame()
@@ -309,9 +320,13 @@ class StreamingScrollTest : WiredActivityTestCase() {
             repeat(12) { ui.mainClock.advanceTimeByFrame(); ui.waitForIdle() }
             assertTrue("Output must not pull the fling back to the bottom", readingAnchorY() >= afterDrag - 1f)
             assertTrue("Text must continue revealing while the reader scrolls", advances.get() > beforeAdvances)
-            assertEquals("Dragging and reveal frames cannot rewalk the Markdown document", beforeWalks, walks.get())
+            assertEquals("Dragging and reveal frames cannot rewalk the Markdown document: ${lateWalks.joinToString("; ")}",
+                beforeWalks, walks.get())
             assertEquals("Dragging and reveal frames cannot reparse Markdown", beforeParses, parses.get())
-        } finally { ui.mainClock.autoAdvance = true }
+        } finally {
+            recordLateWalks.set(false)
+            ui.mainClock.autoAdvance = true
+        }
         assertEquals(0, fixture.opens.get())
     }
 }

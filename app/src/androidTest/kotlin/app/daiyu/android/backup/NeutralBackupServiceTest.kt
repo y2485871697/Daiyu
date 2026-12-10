@@ -455,8 +455,13 @@ class NeutralBackupServiceTest : InstrumentationTestCase() {
         backup.attach("asset", message, "application/octet-stream", binary)
         assertTrue(backup.setNonSecretConfiguration(mapOf("endpoint" to "https://example.org", "model" to "model", "battery" to true, "api-key" to "SYNTHETIC_SECRET")).isNotEmpty())
         val text = backup.exportPackage(); assertFalse(text.contains("SYNTHETIC_SECRET"))
+        assertEquals(9, JSONObject(text).getInt("version"))
+        reject { backup.preflight(mutate(text) { payload ->
+            payload.getJSONObject("tables").getJSONArray("context_archives").getJSONObject(0)
+                .put("revision", "0".repeat(64))
+        }) }
         val inv = backup.preflight(text); assertEquals(2, inv.conversations); assertEquals(16, inv.messages)
-        assertEquals(1, inv.branches); assertEquals(1, inv.archives); assertEquals(1, inv.attachments); assertEquals(5L, inv.blobBytes - ArchiveCodec.encode(contexts.archivePage(archive).messages).size)
+        assertEquals(1, inv.branches); assertEquals(1, inv.archives); assertEquals(1, inv.attachments); assertEquals(5L, inv.blobBytes)
         val (targetContext, target, importer) = fresh(); val imported = importer.importPackage(text.byteInputStream())
         assertFalse(imported.alreadyImported); assertTrue(importer.importPackage(text).alreadyImported)
         assertEquals(source.exportBackup(), target.exportBackup())

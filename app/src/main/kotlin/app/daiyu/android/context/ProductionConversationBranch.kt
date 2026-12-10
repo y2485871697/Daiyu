@@ -105,6 +105,7 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
             // Archives are not copied. Stream and verify all bytes, reusing only equal source rows.
             snapshot.archives.forEach { row ->
                 checkCancelled()
+                if (SummaryReference.from(row.getString("blob_hash")) != null) return@forEach
                 val archived = blobs.readArchive(row.getString("blob_hash"), snapshot.history).messages
                 MessageHistory.expand(archived)
                 require(archived.all { it.conversationId == id } && ContextRevision.digest(archived) == row.getString("revision"))

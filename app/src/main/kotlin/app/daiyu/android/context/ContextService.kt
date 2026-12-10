@@ -8,7 +8,6 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
-import app.daiyu.android.storage.CheckpointJsonWriter
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.ConversationModelSelections
 import app.daiyu.android.storage.MessageHistoryCodec
@@ -44,8 +43,7 @@ class ContextCapacityExceededException(val estimatedTokens: Long, val budgetToke
 class ContextService internal constructor(private val store: ConversationDatabase, private val blobs: PrivateBlobs,
     private val transactions: DatabaseTransactions = DatabaseTransactions { store.writableDatabase },
     /** Adapt the CompressionBoundary policy here without coupling storage and model. */
-    private val compressionBoundary: (List<Message>, Int) -> Int = ::compressiblePrefix,
-    private val runArchiveByteLimit: Int = ArchiveCodec.MAX_ARCHIVE_BYTES.toInt()) {
+    private val compressionBoundary: (List<Message>, Int) -> Int = ::compressiblePrefix) {
     constructor(context: Context) : this(ConversationDatabase(context), PrivateBlobs(context))
     constructor(context: Context, store: ConversationDatabase) : this(store, PrivateBlobs(context))
 
@@ -66,12 +64,19 @@ class ContextService internal constructor(private val store: ConversationDatabas
         val events = app.daiyu.android.timeline.ChatTimelineStore.read(db, id.value)
         val saved = events.filter { it.anchor.listKey in anchors }
         val known = events.map { it.id }.toSet()
-        val legacy = db.rawQuery("SELECT id,summary,blob_hash,created FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%' ORDER BY created,id", arrayOf(id.value)).use { c ->
+        val legacy = db.rawQuery("SELECT id,summary,blob_hash,created,prefix_count,revision FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%' ORDER BY created,id", arrayOf(id.value)).use { c ->
             buildList { while (c.moveToNext()) {
                 if (c.getString(0) in known) continue
-                val document = blobs.forConversation(id.value).readArchive(c.getString(2), originals)
-                val logical = MessageHistory.expand(document.messages)
-                val cut = document.logicalPrefixCount ?: logical.size
+                val locator = c.getString(2)
+                val reference = SummaryReference.from(locator)
+                val (logical, cut) = if (reference != null) {
+                    val fit = reference.match(originals, c.getLong(4), c.getString(5)) ?: continue
+                    MessageHistory.expand(originals) to fit.logicalCount
+                } else {
+                    val document = blobs.forConversation(id.value).readArchive(locator, originals)
+                    val expanded = MessageHistory.expand(document.messages)
+                    expanded to (document.logicalPrefixCount ?: expanded.size)
+                }
                 if (cut > 0 && c.getString(1).isNotBlank()) add(app.daiyu.android.timeline.ChatTimelineEntry.Compression(
                     c.getString(0), app.daiyu.android.timeline.TimelineAnchor.at(logical, cut - 1), c.getLong(3),
                     c.getString(1), null, cut, null, null))
@@ -225,13 +230,19 @@ class ContextService internal constructor(private val store: ConversationDatabas
         db.rawQuery("SELECT id,prefix_count,revision,summary,blob_hash FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%'" +
             (if (activeOnly) " AND active=1" else "") + " ORDER BY created DESC,id DESC", arrayOf(id.value)).use { c ->
             while (c.moveToNext()) {
-                val document = blobs.forConversation(id.value).readArchive(c.getString(4), original)
-                val fit = fitArchive(id, original, c.getInt(1), c.getString(2), document) ?: continue
-                if (keepUser != null && MessageHistory.expand(fit.tail).none { it.id == keepUser && it.role == Message.USER_ROLE }) continue
+                val locator = c.getString(4)
+                val reference = SummaryReference.from(locator)
+                val tail = if (reference != null) {
+                    reference.match(original, c.getLong(1), c.getString(2))?.tail ?: continue
+                } else {
+                    val document = blobs.forConversation(id.value).readArchive(locator, original)
+                    fitArchive(id, original, c.getInt(1), c.getString(2), document)?.tail ?: continue
+                }
+                if (keepUser != null && MessageHistory.expand(tail).none { it.id == keepUser && it.role == Message.USER_ROLE }) continue
                 val system = original.takeWhile { it.role == "system" }
-                if (fit.tail.any { it.role == "system" }) continue
-                val messages = system + summaryMessage(id, c.getString(0), c.getString(3)) + fit.tail
-                val videos = videos(fit.tail)
+                if (tail.any { it.role == "system" }) continue
+                val messages = system + summaryMessage(id, c.getString(0), c.getString(3)) + tail
+                val videos = videos(tail)
                 return PreparedContext(messages, if (estimate) estimateTokens(messages) + videos.values.sum() else 0L,
                     c.getString(0), videos)
             }
@@ -280,8 +291,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
                 require(rawCut > 0 && TokenTailCompression.isSafeCut(originalLogical, rawCut) &&
                     originalLogical.drop(rawCut) == tail) { "当前摘要尾部与原文不一致；保留原文" }
                 logicalCut = rawCut
-                val minimum = expanded.take(rawCut).maxOf { it.sourcePhysicalIndex } + 1
-                count = (minimum..snapshot.size).firstOrNull { isHistoryClosedPrefix(snapshot, it) } ?: return null
+                count = rawCut
             } else {
                 val requested = compressionBoundary(snapshot, policy.keepTurns)
                 require(requested in 0..snapshot.size)
@@ -293,7 +303,9 @@ class ContextService internal constructor(private val store: ConversationDatabas
             Selection(count, summaryInput, tail, logicalCut)
         }
         val (count, summaryInput, tail, logicalCut) = selected
-        val prefix = snapshot.take(count); val revision = ContextRevision.digest(prefix)
+        val reference = if (logicalCut == null) SummaryReference.PHYSICAL else SummaryReference.LOGICAL
+        val coveredCount = logicalCut ?: count
+        val revision = reference.revision(snapshot, coveredCount)
         // Run model outside the write transaction. Exception/empty/nonshrinking leaves originals untouched.
         checkCancellation(cancelled)
         val logicalHistory = MessageHistory.expand(snapshot)
@@ -328,23 +340,12 @@ class ContextService internal constructor(private val store: ConversationDatabas
             // Validate the actual wrapped summary plus retained tail and new input BEFORE publishing.
             val retainedVideoWeights = videoWeights.filterKeys { key -> MessageHistory.expand(tail).any { it.id.value == key } }
             requireCapacity(policy, listOf(replacement) + tail + pending, retainedVideoWeights)
-            val hash = RuntimeDiagnostics.measure(
-                Stage.SUMMARY_ARCHIVE,
-                revision = count.toLong(), size = summaryInput.size.toLong()) {
-                blobs.forConversation(id.value).put(if (logicalCut == null) ArchiveCodec.encode(prefix)
-                    else ArchiveCodec.encodeDocument(prefix, logicalCut))
-            }
             RuntimeDiagnostics.measure(Stage.SUMMARY_COMMIT) {
             transactions.run { db ->
                 checkCancellation(cancelled)
-                ensureIdle(db, id); require(ContextRevision.digest(read(db, id)) == ContextRevision.digest(snapshot)) { "历史已改变；摘要未应用" }
-                db.execSQL("UPDATE context_archives SET active=0 WHERE conversation_id=?", arrayOf(id.value))
-                val inserted = db.insertOrThrow("context_archives", null, ContentValues().apply {
-                    put("id", archive); put("conversation_id", id.value); put("prefix_count", count); put("revision", revision)
-                    put("summary", summary); put("blob_hash", hash); put("created", System.currentTimeMillis()); put("active", 1)
-                })
-                check(inserted != -1L) { "压缩档案未持久化；保留原上下文" }
-                val cut = logicalCut ?: MessageHistory.expand(prefix).size
+                ensureIdle(db, id); require(read(db, id) == snapshot) { "历史已改变；摘要未应用" }
+                insertSummary(db, id, archive, summary, reference, coveredCount, revision)
+                val cut = logicalCut ?: MessageHistory.expand(snapshot.take(count)).size
                 app.daiyu.android.timeline.ChatTimelineStore.write(db, app.daiyu.android.timeline.ChatTimelineEntry.Compression(
                     archive, checkNotNull(activity.anchor), System.currentTimeMillis(),
                     summary, summarizer.displayIdentity, cut, if (policy.tokenTail) originalTokens else estimateTokens(summaryInput),
@@ -401,8 +402,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
         val wrapped = block.text
         val text = SummaryCheckpoint.unframe(wrapped) ?: return
         val original = read(db, checkpoint.message.conversationId)
-        val expanded = MessageHistory.expandWithSources(original)
-        val logical = expanded.map { it.message }
+        val logical = MessageHistory.expand(original)
         val tail = effective.drop(summaryIndex + 1)
         val cut = logical.size - tail.size
         fun normalized(message: Message) = app.daiyu.android.media.ScreenHistoryProjection.messages(listOf(
@@ -410,27 +410,19 @@ class ContextService internal constructor(private val store: ConversationDatabas
         // A stopped partial batch may not be a replayable suffix; it leaves the prior archive intact.
         if (tail.isEmpty() || cut <= 0 || !TokenTailCompression.isSafeCut(logical, cut) ||
             logical.drop(cut).map(::normalized) != tail.map(::normalized)) return
-        val minimum = expanded.take(cut).maxOf { it.sourcePhysicalIndex } + 1
-        val count = (minimum..original.size).firstOrNull { isHistoryClosedPrefix(original, it) } ?: return
-        val prefix = original.take(count)
         val archive = summary.id.value.removePrefix("summary-")
-        // The live summary and authoritative rows already exist. An oversized duplicate
-        // must not roll back the terminal checkpoint or replace the last usable archive.
-        val encoded = try {
-            ArchiveCodec.encodeDocument(prefix, cut, maxBytes = runArchiveByteLimit)
-        } catch (_: CheckpointJsonWriter.ByteLimitExceeded) {
-            RuntimeDiagnostics.event(Stage.SUMMARY_ARCHIVE, RuntimeDiagnostics.Code.REJECTED,
-                size = runArchiveByteLimit.toLong(), count = count.toLong())
-            return
-        }
-        val revision = ContextRevision.digest(prefix)
-        val hash = blobs.forConversation(summary.conversationId.value).put(encoded)
-        db.execSQL("UPDATE context_archives SET active=0 WHERE conversation_id=?", arrayOf(summary.conversationId.value))
+        insertSummary(db, summary.conversationId, archive, SummaryCheckpoint.body(text, archive),
+            SummaryReference.LOGICAL, cut, ContextRevision.digest(logical.take(cut)))
+    }
+
+    private fun insertSummary(db: SQLiteDatabase, id: ConversationId, archive: String, summary: String,
+        reference: SummaryReference, count: Int, revision: String) {
+        db.execSQL("UPDATE context_archives SET active=0 WHERE conversation_id=?", arrayOf(id.value))
         check(db.insertOrThrow("context_archives", null, ContentValues().apply {
-            put("id", archive); put("conversation_id", summary.conversationId.value); put("prefix_count", count)
-            put("revision", revision); put("summary", SummaryCheckpoint.body(text, archive)); put("blob_hash", hash)
+            put("id", archive); put("conversation_id", id.value); put("prefix_count", count)
+            put("revision", revision); put("summary", summary); put("blob_hash", reference.locator)
             put("created", System.currentTimeMillis()); put("active", 1)
-        }) != -1L)
+        }) != -1L) { "摘要未持久化；保留原上下文" }
     }
 
     /** Registry authorization and payload reads share one SQLite snapshot; no table writes. */
@@ -479,13 +471,22 @@ class ContextService internal constructor(private val store: ConversationDatabas
         expectedOwner: ConversationId? = null): ArchivePage {
         require(offset >= 0 && limit in 1..200)
         val document = transactions.run { db ->
-            db.rawQuery("SELECT blob_hash,revision,conversation_id FROM context_archives WHERE id=? AND (id NOT LIKE 'tool-prune-%' OR summary='ready')", arrayOf(archiveId)).use { c ->
+            db.rawQuery("SELECT blob_hash,revision,conversation_id,prefix_count FROM context_archives WHERE id=? AND (id NOT LIKE 'tool-prune-%' OR summary='ready')", arrayOf(archiveId)).use { c ->
                 require(c.moveToFirst()) { "档案不存在" }
-                val document = blobs.forConversation(c.getString(2)).readArchive(c.getString(0), emptyList())
-                val messages = document.messages.also { MessageHistory.expand(it) }
-                require(messages.all { it.conversationId.value == c.getString(2) } && ContextRevision.digest(messages) == c.getString(1))
-                if (expectedOwner != null) require(messages.all { it.conversationId == expectedOwner }) { "档案消息归属不一致" }
-                document
+                val owner = ConversationId(c.getString(2))
+                require(expectedOwner == null || owner == expectedOwner) { "档案消息归属不一致" }
+                val locator = c.getString(0)
+                val reference = SummaryReference.from(locator)
+                if (reference != null) {
+                    val original = readHistory(db, owner, null)
+                    val fit = requireNotNull(reference.match(original, c.getLong(3), c.getString(1))) { "摘要对应的历史已改变" }
+                    ArchiveCodec.Document(original.take(fit.physicalCount))
+                } else {
+                    val document = blobs.forConversation(owner.value).readArchive(locator, emptyList())
+                    val messages = document.messages.also { MessageHistory.expand(it) }
+                    require(messages.all { it.conversationId == owner } && ContextRevision.digest(messages) == c.getString(1))
+                    document
+                }
             }
         }
         val messages = document.inlineMessages()
@@ -649,6 +650,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
             db.delete("neutral_assets", "message_id=?", arrayOf(through.value))
             db.update("messages", messageValues(selected.copy(blocks = listOf(MessageBlock.Text(UUID.randomUUID().toString(), replacementUserText)) + selected.blocks.filterNot { it is MessageBlock.Text }, protocolItems = emptyList())), "id=?", arrayOf(through.value))
         }
+        retainActionArchives(db, id, read(db, id), referencesOnly = true)
         db.execSQL("UPDATE context_archives SET active=0 WHERE conversation_id=?", arrayOf(id.value))
         db.execSQL("UPDATE conversations SET updated=? WHERE id=?", arrayOf<Any>(System.currentTimeMillis(), id.value))
         app.daiyu.android.storage.CloudContextUsageStore.invalidate(db, id)
@@ -666,14 +668,23 @@ class ContextService internal constructor(private val store: ConversationDatabas
     internal fun validateActionArchives(db: SQLiteDatabase, id: ConversationId) = verifyArchives(db, id)
 
     /** Remove invalid summary references, not immutable original blobs. Unchanged prefixes survive. */
-    internal fun retainActionArchives(db: SQLiteDatabase, id: ConversationId, retained: List<Message>) {
+    internal fun retainActionArchives(db: SQLiteDatabase, id: ConversationId, retained: List<Message>,
+        referencesOnly: Boolean = false) {
         data class Retention(val archive: String, val oldCount: Int, val oldRevision: String,
             val cut: Int?, val fit: ArchiveFit?)
         val plans = db.rawQuery("SELECT id,prefix_count,revision,blob_hash FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%'",
             arrayOf(id.value)).use { c -> buildList { while (c.moveToNext()) {
-                val document = blobs.forConversation(id.value).readArchive(c.getString(3), retained)
-                add(Retention(c.getString(0), c.getInt(1), c.getString(2), document.logicalPrefixCount,
-                    fitArchive(id, retained, c.getInt(1), c.getString(2), document)))
+                val locator = c.getString(3)
+                val reference = SummaryReference.from(locator)
+                if (reference != null) {
+                    val fit = reference.match(retained, c.getLong(1), c.getString(2))
+                    add(Retention(c.getString(0), c.getInt(1), c.getString(2), null,
+                        fit?.let { ArchiveFit(it.physicalCount, it.tail) }))
+                } else if (!referencesOnly) {
+                    val document = blobs.forConversation(id.value).readArchive(locator, retained)
+                    add(Retention(c.getString(0), c.getInt(1), c.getString(2), document.logicalPrefixCount,
+                        fitArchive(id, retained, c.getInt(1), c.getString(2), document)))
+                }
             } } }
         plans.forEach { plan ->
             val fit = plan.fit
@@ -692,6 +703,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
                 }
             }
         }
+        if (referencesOnly) return
         val active = db.rawQuery("SELECT id FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%' ORDER BY created DESC,id DESC LIMIT 1",
             arrayOf(id.value)).use { if (it.moveToFirst()) it.getString(0) else null }
         if (active != null) {
@@ -709,6 +721,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
     private fun verifyArchives(db: SQLiteDatabase, id: ConversationId) {
         val ownerBlobs = blobs.forConversation(id.value)
         db.rawQuery("SELECT blob_hash,revision,prefix_count FROM context_archives WHERE conversation_id=?", arrayOf(id.value)).use { c -> while (c.moveToNext()) {
+            if (SummaryReference.from(c.getString(0)) != null) continue
             val archived = ownerBlobs.readArchive(c.getString(0), emptyList()).messages.also { MessageHistory.expand(it) }
             require(archived.all { it.conversationId == id } && archived.size == c.getInt(2) &&
                 ContextRevision.digest(archived) == c.getString(1)) { "缺档或原文身份不符；拒绝修订" }

@@ -55,7 +55,7 @@ class ConversationExportSelectionContract(unittest.TestCase):
         self.assertIn('targets.isNotEmpty() && targets.size <= 1000', service)
         self.assertIn('captureExport(db, emptyMap(), id)', service)
         self.assertIn('captureSelectedExport(configuration, conversationId, conversationIds).signature() == capture.signature()', service)
-        self.assertIn('validatePayload(8, "export-validation", payload, originals)', service)
+        self.assertIn('validatePayload(archiveVersion, "export-validation", payload, originals)', service)
 
 if __name__ == '__main__':
     unittest.main()

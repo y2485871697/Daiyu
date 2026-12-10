@@ -120,18 +120,16 @@ class ContextServiceTest : InstrumentationTestCase() {
         assertEquals(MessageHistory.expand(original).drop(4), prepared.messages.drop(1))
     }
 
-    fun testOversizedRunArchiveDoesNotRollBackTerminalReply() = assertOversizedRunArchive(reopen = false)
+    fun testLargeHistorySummaryIsPublishedWithTerminalReply() = assertReferenceRunArchive(reopen = false)
 
-    fun testOversizedRunArchiveDoesNotPreventStartupRecovery() = assertOversizedRunArchive(reopen = true)
+    fun testLargeHistorySummaryIsPublishedDuringStartupRecovery() = assertReferenceRunArchive(reopen = true)
 
-    private fun assertOversizedRunArchive(reopen: Boolean) {
+    private fun assertReferenceRunArchive(reopen: Boolean) {
         val owner = seed(4)
         val oldArchive = checkNotNull(service.compress(owner, CompressionPolicy(keepTurns = 2),
             ContextSummarizer { "previous summary" }))
-        val previousArchives = compressionRows(owner)
         val originals = service.displayHistory(owner)
         val archived = service.archivePage(oldArchive).messages
-        val oversized = ContextService(db, PrivateBlobs(context), runArchiveByteLimit = 1024)
         try {
             ArchiveCodec.encodeDocument(originals, originals.size, maxBytes = 1024)
             fail("fixture must exceed the run archive byte limit")
@@ -148,7 +146,7 @@ class ContextServiceTest : InstrumentationTestCase() {
                 summaries = listOf(RequestCheckpoint("summary-request", "attempt", "oversize-owner", RequestOperation.NEXT))))
         val terminal = checkpoint.copy(message = reply.copy(status = RunStatus.COMPLETED),
             phase = ExecutionPhase.TERMINAL, revision = 2)
-        SQLiteRuntimeStore.acquire(db, oversized).use { runtime ->
+        SQLiteRuntimeStore.acquire(db, service).use { runtime ->
             runtime.recoverPending()
             db.send(user, reply)
             runtime.commitCheckpoint(checkpoint)
@@ -157,8 +155,7 @@ class ContextServiceTest : InstrumentationTestCase() {
         db.close()
         db = ConversationDatabase(context)
         service = ContextService(context, db)
-        val recovery = ContextService(db, PrivateBlobs(context), runArchiveByteLimit = 1024)
-        SQLiteRuntimeStore.acquire(db, recovery).use { it.recoverPending() }
+        SQLiteRuntimeStore.acquire(db, service).use { it.recoverPending() }
         val saved = checkNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(db.readableDatabase, reply.id.value))
         assertEquals(ExecutionPhase.TERMINAL, saved.phase)
         assertEquals(2L, saved.revision)
@@ -166,9 +163,11 @@ class ContextServiceTest : InstrumentationTestCase() {
         assertEquals(reply.blocks, saved.message.blocks)
         assertEquals(checkpoint.history, saved.history)
         assertEquals(originals + user + saved.message, service.displayHistory(owner))
-        assertEquals(previousArchives, compressionRows(owner))
         assertEquals(archived, service.archivePage(oldArchive).messages)
-        assertEquals(oldArchive, service.prepareSend(owner).archiveId)
+        assertEquals("oversize", service.prepareSend(owner).archiveId)
+        assertEquals(originals, service.archivePage("oversize").messages)
+        assertEquals(listOf("summary-oversize", user.id.value, reply.id.value), service.prepareSend(owner).messages.map { it.id.value })
+        assertTrue(File(context.filesDir, "neutral-context-blobs").listFiles().orEmpty().isEmpty())
     }
 
     fun testTokenTailArchivesLogicalPrefixAndReopensWithoutLosingOriginalRows() {
@@ -190,7 +189,8 @@ class ContextServiceTest : InstrumentationTestCase() {
         assertEquals(original.take(cut), service.archivePage(archive).messages)
         val hash = db.readableDatabase.rawQuery("SELECT blob_hash FROM context_archives WHERE id=?", arrayOf(archive))
             .use { it.moveToFirst(); it.getString(0) }
-        assertEquals(cut, ArchiveCodec.decodeDocument(PrivateBlobs(context).read(hash)).logicalPrefixCount)
+        assertEquals(SummaryReference.LOGICAL.locator, hash)
+        assertEquals(cut.toString(), compressionRows(owner).single()[1])
     }
 
     fun testManualTokenTailArchivesPastAnInterruptedToolAndReusesTheArchive() {
@@ -299,8 +299,8 @@ class ContextServiceTest : InstrumentationTestCase() {
         assertEquals(old.drop(6).take(2), service.archivePage(archive, 6, 3).messages)
         val prepared = service.prepareSend(owner); assertEquals(archive, prepared.archiveId); assertEquals(5, prepared.messages.size)
         assertEquals(old.takeLast(4), prepared.messages.takeLast(4))
-        val hash = db.readableDatabase.rawQuery("SELECT blob_hash FROM context_archives WHERE id=?", arrayOf(archive)).use { it.moveToFirst(); it.getString(0) }
-        File(context.filesDir, "neutral-context-blobs/$hash").delete()
+        val hash = materializeLegacyArchive(archive)
+        assertTrue(File(context.filesDir, "neutral-context-blobs/$hash").delete())
         reject { service.revise(owner, old[1].id) }
         assertEquals(old, service.displayHistory(owner))
     }
@@ -559,6 +559,30 @@ class ContextServiceTest : InstrumentationTestCase() {
         assertTrue(compressionRows(owner).isEmpty())
     }
 
+    private fun materializeLegacyArchive(id: String): String {
+        val hash = PrivateBlobs(context).put(ArchiveCodec.encode(service.archivePage(id).messages))
+        db.writableDatabase.execSQL("UPDATE context_archives SET blob_hash=? WHERE id=?", arrayOf(hash, id))
+        return hash
+    }
+
+    fun testSummaryReferenceInvalidatesOnCoveredEditButNotTailEdit() {
+        val owner = seed()
+        val source = service.displayHistory(owner)
+        val archive = checkNotNull(service.compress(owner, CompressionPolicy(keepTurns = 2), ContextSummarizer { "摘要" }))
+        fun edit(row: Message) {
+            db.writableDatabase.update("messages", ContextService.messageValues(row.copy(
+                blocks = listOf(MessageBlock.Text("edit", "修订后的原文")))), "id=?", arrayOf(row.id.value))
+        }
+        edit(source.last())
+        assertEquals(archive, service.prepareSend(owner).archiveId)
+        edit(source.first())
+        assertNull(service.prepareSend(owner).archiveId)
+        reject { service.archivePage(archive, Int.MAX_VALUE, 1) }
+        assertEquals("修订后的原文", (service.displayHistory(owner).first().blocks.single() as MessageBlock.Text).text)
+        service.revise(owner, source[1].id)
+        assertTrue(compressionRows(owner).isEmpty())
+    }
+
     private fun compressionRows(owner: ConversationId): List<List<String>> =
         db.readableDatabase.rawQuery(
             "SELECT id,prefix_count,revision,summary,blob_hash,created,active " +
@@ -643,7 +667,7 @@ class ContextServiceTest : InstrumentationTestCase() {
         val prefix = original.take(8)
         val archive = service.compress(owner, CompressionPolicy(keepTurns = 2),
             ContextSummarizer { "大档案的有效摘要" })!!
-        val hash = compressionRows(owner).single()[4]
+        val hash = materializeLegacyArchive(archive)
         val prepared = service.prepareSend(owner)
         assertEquals(archive, prepared.archiveId)
         assertEquals(original.drop(8), prepared.messages.drop(1))
@@ -673,8 +697,8 @@ class ContextServiceTest : InstrumentationTestCase() {
     fun testLargeArchiveBranchAndRevisionValidateExactBytesBeforeWriting() {
         val owner = seed(turns = 6, repetitions = 150_000)
         val original = service.displayHistory(owner)
-        service.compress(owner, CompressionPolicy(keepTurns = 2), ContextSummarizer { "保留完整历史的摘要" })!!
-        val hash = compressionRows(owner).single()[4]
+        val archive = service.compress(owner, CompressionPolicy(keepTurns = 2), ContextSummarizer { "保留完整历史的摘要" })!!
+        val hash = materializeLegacyArchive(archive)
         val file = File(context.filesDir, "neutral-context-blobs/$hash")
         assertTrue(file.length() > 10_000_000)
         val through = original[1].id
@@ -697,7 +721,7 @@ class ContextServiceTest : InstrumentationTestCase() {
             val owner = seed(); val original = service.displayHistory(owner)
             val archive = service.compress(owner, CompressionPolicy(keepTurns = 2),
                 ContextSummarizer { "旧有效摘要" })!!
-            val hash = compressionRows(owner).single()[4]
+            val hash = materializeLegacyArchive(archive)
             val file = File(context.filesDir, "neutral-context-blobs/$hash")
             when (mode) {
                 "missing" -> assertTrue(file.delete())

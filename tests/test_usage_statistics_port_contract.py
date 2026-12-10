@@ -70,7 +70,7 @@ class UsageStatisticsPortContractTest(unittest.TestCase):
         self.assertNotIn('SELECT role,blocks FROM messages',store)
     def test_complete_backup_has_receipts_and_static_statistics_not_execution(self):
         source=read('backup/NeutralBackupService.kt')
-        self.assertIn('spool.write(8, payload)',source)
+        self.assertIn('spool.write(archiveVersion, payload)',source)
         self.assertIn('statistics.toString()',source)
         self.assertIn('.put("statistics", capture.statistics)',source)
         self.assertIn('val statisticsReceipt = BackupStatisticsCodec.prepare(db, parsed.statistics,',source)
@@ -88,7 +88,7 @@ class UsageStatisticsPortContractTest(unittest.TestCase):
         self.assertIn('BackupStatisticsCodec.restore(db, parsed.statistics, statisticsReceipt)',source)
         self.assertNotIn('CONFLICT_REPLACE',codec)
         self.assertNotIn('launch_count',codec)
-        self.assertEqual(2,read('backup/BackupPackageSpool.kt').count('1L..8L'))
+        self.assertEqual(2,read('backup/BackupPackageSpool.kt').count('1L..9L'))
     def test_unknown_metadata_stays_unknown_and_no_bounded_reader_drives_totals(self):
         source=read('storage/UsageStatisticsStore.kt')
         migrated=source.split('fun importLegacyReceipts',1)[1].split('fun created',1)[0]

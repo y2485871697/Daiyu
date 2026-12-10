@@ -233,7 +233,13 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         if (capture.static.isNotEmpty()) requireNotNull(staticAssets) { "静态原件存储未接入；不能声明完整导出" }
         val hashes = mutableSetOf<String>()
         val archives = tables.getJSONArray("context_archives"); val assets = tables.getJSONArray("neutral_assets")
-        repeat(archives.length()) { hashes.add(archives.getJSONObject(it).getString("blob_hash")) }
+        val archiveVersion = if ((0 until archives.length()).any {
+            SummaryReference.from(archives.getJSONObject(it).getString("blob_hash")) != null
+        }) 9L else 8L
+        repeat(archives.length()) {
+            val locator = archives.getJSONObject(it).getString("blob_hash")
+            if (SummaryReference.from(locator) == null) hashes.add(locator)
+        }
         repeat(assets.length()) { hashes.add(assets.getJSONObject(it).getString("blob_hash")) }
         onStage("正在核验附件和原件")
         val originals = spool.bytes
@@ -253,7 +259,10 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         repeat(archives.length()) {
             val row = archives.getJSONObject(it)
             require(string(row, "conversation_id") in conversationOwners)
-            val archived = ArchiveCodec.decode(originals.getValue(row.getString("blob_hash")))
+            val locator = row.getString("blob_hash")
+            // Reference originals are already in the text backup; validate them in validatePayload.
+            if (SummaryReference.from(locator) != null) return@repeat
+            val archived = ArchiveCodec.decode(originals.getValue(locator))
             // The archive table's persisted owner is authority, not the blob's own claims.
             require(archived.all { it.conversationId.value == string(row, "conversation_id") })
             require(archived.size.toLong() == integer(row, "prefix_count") && ContextRevision.digest(archived) == string(row, "revision"))
@@ -310,9 +319,9 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         if (images.isNotEmpty()) payload.put("message_images", manifest)
         val inventory = inventory(payload)
         payload.put("inventory", inventoryJson(inventory))
-        validatePayload(8, "export-validation", payload, originals)
+        validatePayload(archiveVersion, "export-validation", payload, originals)
         onStage("正在生成备份文件")
-        return PreparedExport(spool, spool.write(8, payload))
+        return PreparedExport(spool, spool.write(archiveVersion, payload))
     }
     fun preflight(text: String): BackupInventory {
         Utf8Payload.byteCount(text, MAX_PACKAGE)
@@ -612,13 +621,27 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         require(hashes == bytes.keys)
         val used = mutableSetOf<String>()
         val imageReferences = BackupImageManifest.References().apply { addRows(messages) }
+        val historyByOwner by lazy { history.groupBy { it.conversationId } }
         val archives = tables.getJSONArray("context_archives")
         repeat(archives.length()) { val row = archives.getJSONObject(it)
             val owner = string(row, "conversation_id"); require(owner in conversationIds)
-            val hash = string(row, "blob_hash"); used.add(hash); val archived = ArchiveCodec.decode(bytes[hash] ?: error("缺原文档案"))
-            require(archived.all { it.conversationId.value == owner } && archived.size.toLong() == integer(row, "prefix_count"))
-            require(ContextRevision.digest(archived) == string(row, "revision")); require(string(row, "summary").isNotBlank())
-            imageReferences.addArchive(archived)
+            val locator = string(row, "blob_hash")
+            val count = integer(row, "prefix_count")
+            val revision = string(row, "revision")
+            require(string(row, "summary").isNotBlank())
+            val reference = SummaryReference.from(locator)
+            if (reference != null) {
+                require(version >= 9 && !string(row, "id").startsWith("tool-prune-"))
+                require(reference.match(historyByOwner[ConversationId(owner)].orEmpty(), count, revision) != null) {
+                    "备份摘要对应的历史不一致"
+                }
+            } else {
+                used.add(locator)
+                val archived = ArchiveCodec.decode(bytes[locator] ?: error("缺原文档案"))
+                require(archived.all { it.conversationId.value == owner } && archived.size.toLong() == count)
+                require(ContextRevision.digest(archived) == revision)
+                imageReferences.addArchive(archived)
+            }
             require(integer(row, "active") in 0..1); integer(row, "created")
         }
         val assets = tables.getJSONArray("neutral_assets")

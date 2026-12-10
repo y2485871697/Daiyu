@@ -179,8 +179,8 @@ class ChatTimelineContractTest(unittest.TestCase):
     def test_backup_v7_validates_display_payload_and_authoritative_anchor(self):
         backup = source('backup/NeutralBackupService.kt')
         self.assertIn('columnsFor(8)', backup)
-        self.assertIn('validatePayload(8, "export-validation"', backup)
-        self.assertIn('spool.write(8, payload)', backup)
+        self.assertIn('validatePayload(archiveVersion, "export-validation"', backup)
+        self.assertIn('spool.write(archiveVersion, payload)', backup)
         self.assertIn('require(entry.anchor.listKey in anchors)', backup)
         codec = source('timeline/ChatTimelineStore.kt')
         self.assertIn('keys == common + detail', codec)

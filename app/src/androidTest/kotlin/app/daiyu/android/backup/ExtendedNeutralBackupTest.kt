@@ -190,6 +190,9 @@ class ExtendedNeutralBackupTest : InstrumentationTestCase() {
         }
         val exporter = source.service()
         val archive = ContextService(source.context, source.db).compress(conversation, CompressionPolicy(keepTurns = 1), ContextSummarizer { "fixture summary" })!!
+        val legacyHash = PrivateBlobs(source.context).put(ArchiveCodec.encode(
+            ContextService(source.context, source.db).archivePage(archive).messages))
+        source.db.writableDatabase.execSQL("UPDATE context_archives SET blob_hash=? WHERE id=?", arrayOf(legacyHash, archive))
         exporter.attach("attachment", "archive-u-4", "application/octet-stream", byteArrayOf(1, 2, 3))
         val text = exporter.exportPackage(); val tables = payload(text).getJSONObject("tables")
         val archiveHash = tables.getJSONArray("context_archives").getJSONObject(0).getString("blob_hash")

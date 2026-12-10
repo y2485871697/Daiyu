@@ -148,13 +148,14 @@ class SidebarSelectionContractTest(unittest.TestCase):
         host = (SRC / 'MainActivity.kt').read_text()
         self.assertIn('onOpen = { openSidebar() }, onDismiss = { dismissSidebar() }', host)
         self.assertIn(
-            'val composerAvailable = !sidebarVisible && '
+            'private fun composerPageAvailable() = !sidebarVisible && '
             'controller.ready && selectionReady && controller.problem?.startsWith("会话恢复失败") != true && '
-            'controller.textSendState() == null && pendingTextSend == null && !imageHost.sending && '
             '!shizukuWritesBlocked && !mcpPreparing && mcpApproval == null',
             ' '.join(host.split()),
         )
-        self.assertIn('val allowed = composerAvailable && !controller.dataBusy', host)
+        self.assertIn('val currentPage = !controller.dataBusy && dataRevision == controller.dataRevision', host)
+        self.assertIn('val allowed = composerAvailable && currentPage', host)
+        self.assertIn('val toolsAvailable = pageAvailable && currentPage', host)
 
     def test_activity_regression_covers_reselection_drafts_filter_and_explicit_close(self):
         test = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ConversationPaneManagementActivityTest.kt').read_text()

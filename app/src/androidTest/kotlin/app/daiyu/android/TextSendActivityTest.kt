@@ -546,6 +546,13 @@ class TextSendActivityTest private constructor(
             assertTrue(click()); assertTrue(click())
         }
         awaitPreparing()
+        listOf("chat-model", "chat-reasoning", "chat-assistant", "chat-attach").forEach { tag ->
+            node(tag).assertIsEnabled()
+        }
+        node("chat-attach").performClick()
+        node("chat-attachment:ATTACH_IMAGE").assertIsDisplayed()
+        androidx.test.espresso.Espresso.pressBack()
+        node("chat-attachment:ATTACH_IMAGE").assertDoesNotExist()
         mainThread {
             controls.onSend(text)
             controls.onTextChange("must not replace the pending revision")

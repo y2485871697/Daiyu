@@ -3663,6 +3663,12 @@ class MainActivity : ComponentActivity() {
             } })
         fun currentChat() = editorMatches() && draftRevision == renderedDraftRevision && controller.ready &&
             !controller.dataBusy && voiceForeground && retainedPage == "chat" && !sidebarVisible
+        fun currentComposerTools() = currentChat() || (
+            chatState.composer.toolsAvailableDuringSend && composerPageAvailable() && activityUsable() && voiceForeground &&
+                retainedPage == "chat" && !controller.dataBusy && dataRevision == controller.dataRevision &&
+                selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
+                draftRevision == renderedDraftRevision && inlineMessageEditor?.visit === renderedInlineVisit &&
+                messageActionVisit === renderedActionVisit)
         fun requestDictation() {
             if (!VoiceSettingsPreferences(applicationContext).enabled("input")) { toast("请先在语音设置中启用语音输入"); return }
             if (editorMatches() && terminalEditor == null && virtualDisplayEditor == null && virtualDisplayPlanVisit == null && !videoSending &&
@@ -3804,7 +3810,7 @@ class MainActivity : ComponentActivity() {
             refreshAutomaticCompression()
             if (manualCompressionSeed == null) loadManualCompression()
         } },
-        onVoiceLongPress = { admitVoiceModePicker() && currentChat() },
+        onVoiceLongPress = { admitVoiceModePicker() && currentComposerTools() },
         onVoice = voice@{
             // A retained call picture wins over mode/settings/preflight, even after remote termination.
             if (!activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible ||
@@ -4084,8 +4090,9 @@ class MainActivity : ComponentActivity() {
             val generation = controlTouchGeneration
             window.decorView.post { if (controlTouchGeneration == generation) { controlTouchActive = false; controlTouchOwner = null } }
         },
-        onModelClick = { guard { if (currentChat()) openChatModels() } }, onReasoningClick = { if (currentChat()) thinkingPicker = true },
-        onAssistantClick = { if (currentChat()) openAssistantPicker() }, onCopy = { id -> copyMessage(id) },
+        onModelClick = { guard { if (currentComposerTools()) openChatModels() } },
+        onReasoningClick = { if (currentComposerTools()) thinkingPicker = true },
+        onAssistantClick = { if (currentComposerTools()) openAssistantPicker() }, onCopy = { id -> copyMessage(id) },
         onApproachHistoryStart = { if (currentChat()) loadEarlier(automatic = true) },
         onMenuAction = { action -> guard {
             if (inlineMessageEditor != null) {
@@ -4117,7 +4124,7 @@ class MainActivity : ComponentActivity() {
             ChatMenuAction.CONTEXT_STATS -> if (currentChat()) usageVisit = UsageVisit(Any(), selected?.id)
             ChatMenuAction.COMPRESS_CONTEXT -> openContextPage()
             ChatMenuAction.AUTO_COMPRESS -> if (currentChat()) toggleAutomaticCompression()
-            ChatMenuAction.VOICE_INPUT, ChatMenuAction.VOICE_CHAT, ChatMenuAction.VOICE_DOUBAO -> if (currentChat() &&
+            ChatMenuAction.VOICE_INPUT, ChatMenuAction.VOICE_CHAT, ChatMenuAction.VOICE_DOUBAO -> if (currentComposerTools() &&
                 VoiceSettingsPreferences(applicationContext).enabled(when (action) {
                     ChatMenuAction.VOICE_INPUT -> "input"; ChatMenuAction.VOICE_DOUBAO -> "realtime"; else -> "conversation"
                 })) {
@@ -8169,13 +8176,18 @@ class MainActivity : ComponentActivity() {
         publishChat()
     }
 
+    private fun composerPageAvailable() = !sidebarVisible && controller.ready && selectionReady &&
+        controller.problem?.startsWith("会话恢复失败") != true && !shizukuWritesBlocked && !mcpPreparing && mcpApproval == null
+
     private fun withComposerAdmission(composer: ComposerUi): ComposerUi {
-        val composerAvailable = !sidebarVisible && controller.ready && selectionReady && controller.problem?.startsWith("会话恢复失败") != true &&
-            controller.textSendState() == null && pendingTextSend == null && !imageHost.sending &&
-            !shizukuWritesBlocked && !mcpPreparing && mcpApproval == null
-        val allowed = composerAvailable && !controller.dataBusy && dataRevision == controller.dataRevision &&
-            composer.editorGeneration == editorGeneration
-        return composer.copy(enabled = allowed,
+        val pageAvailable = composerPageAvailable()
+        val currentPage = !controller.dataBusy && dataRevision == controller.dataRevision && composer.editorGeneration == editorGeneration
+        val composerAvailable = pageAvailable && controller.textSendState() == null && pendingTextSend == null && !imageHost.sending
+        val allowed = composerAvailable && currentPage
+        // Opening a tool does not write or resend the frozen draft. Each tool retains its own admission.
+        val toolsAvailable = pageAvailable && currentPage &&
+            (composer.preparingSendKey != null || composer.mediaSubmissionKey != null)
+        return composer.copy(enabled = allowed, toolsAvailableDuringSend = toolsAvailable,
             gptSpeedSaving = composerAvailable && gptSpeedSaveOwner != null,
             gptSpeedEnabled = allowed && controller.active == null && !controller.hasLiveChildTasks() &&
                 gptSpeedSaveOwner == null && pendingTextSend == null &&

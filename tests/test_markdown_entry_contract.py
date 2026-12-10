@@ -26,7 +26,7 @@ class MarkdownEntryContract(unittest.TestCase):
         self.assertIn('if (!voiceForeground || paneSelectionRequest != null || initialChatReadFailed) return@guard', initial)
         self.assertIn('if (id.isNullOrBlank()) select(null) else selectPaneConversation(id)', initial)
         self.assertNotIn('database.conversations(', initial)
-        self.assertIn('controller.ready && selectionReady && controller.problem', source)
+        self.assertIn('controller.ready && selectionReady && controller.problem', ' '.join(source.split()))
         self.assertNotIn('database.messages(', initial)
         selection = source.split('    private fun selectPaneConversation(id: String)', 1)[1].split('    private fun retainedConversation', 1)[0]
         io = selection.split('withContext(Dispatchers.IO) {', 1)[1].split('                    if (paneSelectionRequest', 1)[0]

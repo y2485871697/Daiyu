@@ -118,12 +118,12 @@ class MessageComposerEditContract(unittest.TestCase):
         self.assertIn('text.isNotBlank() || editingMessageCanSubmit || imageSendAvailable', models)
         composer = (UI / 'ChatComposer.kt').read_text()
         self.assertIn('state.text.isNotBlank() || state.editingMessageCanSubmit', composer)
-        self.assertIn('val toolbarEnabled = pageActive && state.enabled && !editing', composer)
+        self.assertIn('val toolbarEnabled = toolEntriesEnabled && !editing', composer)
 
     def test_edit_model_and_attachment_controls_are_not_disabled_with_the_toolbar(self):
         composer = (UI / 'ChatComposer.kt').read_text()
-        self.assertIn('ComposerChip(state.modelLabel.ifBlank { "模型" }, pageActive && state.enabled, actions.onModelClick,', composer)
-        self.assertIn('val attachmentEnabled = pageActive && state.enabled', composer)
+        self.assertIn('ComposerChip(state.modelLabel.ifBlank { "模型" }, toolEntriesEnabled, actions.onModelClick,', composer)
+        self.assertIn('val attachmentEnabled = if (editing) pageActive && state.enabled else toolEntriesEnabled', composer)
         self.assertIn('.testTag("chat-attach"), enabled = attachmentEnabled', composer)
         self.assertIn('onLongClick = if (editing) null', composer)
 

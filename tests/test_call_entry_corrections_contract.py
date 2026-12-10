@@ -34,7 +34,7 @@ class CallEntryCorrectionsContractTest(unittest.TestCase):
         self.assertNotIn('stopDuplex', completion)
 
     def test_long_press_has_activity_recheck_without_invalidation_and_no_disabled_closing(self):
-        self.assertIn('onVoiceLongPress = { admitVoiceModePicker() && currentChat() }', self.main)
+        self.assertIn('onVoiceLongPress = { admitVoiceModePicker() && currentComposerTools() }', self.main)
         admission = self.main.split('private fun admitVoiceModePicker(): Boolean', 1)[1].split('private val floatingCallDelegate', 1)[0]
         self.assertIn('voiceModePickerAdmitted(doubaoCallPresentation.state != null || voiceCallPresentation.state != null,', admission)
         self.assertIn('if (!admitted) voiceConfigurationToast("请先挂断")', admission)

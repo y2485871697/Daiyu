@@ -114,14 +114,14 @@ class ChatGptSpeedContractTest(unittest.TestCase):
         host = source('MainActivity.kt')
         self.assertIn('val composerAvailable =', host)
         projection = host.split('val composerAvailable =', 1)[1].split('private fun cycleChatGptSpeed(', 1)[0]
-        self.assertIn('val allowed = composerAvailable && !controller.dataBusy', projection)
+        self.assertIn('val allowed = composerAvailable && currentPage', projection)
         admission = host.split('private fun withComposerAdmission(', 1)[1].split('private fun publishChat()', 1)[0]
         self.assertIn('gptSpeedSaving = composerAvailable && gptSpeedSaveOwner != null', admission)
         self.assertIn(').let(::withComposerAdmission)', projection)
         self.assertIn('enabled = allowed', projection)
         composer = source('ui/screens/chat/conversation/ChatComposer.kt')
         self.assertIn('val visualEnabled = state.enabled || state.gptSpeedSaving', composer)
-        for unchanged in ('val toolbarEnabled = pageActive && state.enabled && !editing', 'enabled = state.enabled,',
+        for unchanged in ('val toolbarEnabled = toolEntriesEnabled && !editing', 'enabled = state.enabled,',
                           '.controlGesture(actions, pageActive && primaryEnabled,', 'val primaryClickable = pageActive && (primaryEnabled || compressionBlocked)', 'enabled = primaryClickable,',
                           'mountedGeneration == currentEditorGeneration && state.enabled && currentEditorEnabled'):
             self.assertIn(unchanged, composer)
@@ -129,9 +129,9 @@ class ChatGptSpeedContractTest(unittest.TestCase):
         self.assertIn('visualEnabled = primaryVisualEnabled', composer)
         self.assertIn('if (compressionBlocked) actions.onCompressionSendBlocked()', composer)
         model = composer.split('ComposerChip(state.modelLabel', 1)[1].split('if (editing) ComposerCancelEdit', 1)[0]
-        self.assertIn('state.enabled, actions.onModelClick', model)
+        self.assertIn('toolEntriesEnabled, actions.onModelClick', model)
         self.assertIn('visualEnabled = visualEnabled)', model)
-        self.assertIn('val attachmentEnabled = pageActive && state.enabled', composer)
+        self.assertIn('val attachmentEnabled = if (editing) pageActive && state.enabled else toolEntriesEnabled', composer)
         self.assertIn('enabled = attachmentEnabled', composer)
         self.assertIn(
             'ComposerReferenceChips(references.references, pageActive && state.enabled, visualEnabled,',

@@ -295,7 +295,7 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         self.assertIn('.filter { it.action in available }', menus)
         self.assertNotIn('entry.action != ChatMenuAction.VOICE_DOUBAO', menus)
         composer = source('ui/screens/chat/conversation/ChatComposer.kt')
-        self.assertIn('val toolbarEnabled = pageActive && state.enabled && !editing', composer)
+        self.assertIn('val toolbarEnabled = toolEntriesEnabled && !editing', composer)
         self.assertIn('val voiceMenuEnabled = toolbarEnabled && state.voiceModes.isNotEmpty()', composer)
         self.assertIn('onClick = { if (callUi != null || state.voiceMode in state.voiceModes) actions.onVoice() }', composer)
         self.assertIn('enabled = pageActive && (callUi != null || voiceMenuEnabled)', composer)

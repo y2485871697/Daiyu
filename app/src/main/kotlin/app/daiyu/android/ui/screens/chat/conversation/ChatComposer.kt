@@ -123,10 +123,11 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val editing = actions.editingMessageKey != null
-    val toolbarEnabled = pageActive && state.enabled && !editing
-    val attachmentEnabled = pageActive && state.enabled
+    val toolEntriesEnabled = pageActive && (state.enabled || state.toolsAvailableDuringSend)
+    val toolbarEnabled = toolEntriesEnabled && !editing
+    val attachmentEnabled = if (editing) pageActive && state.enabled else toolEntriesEnabled
     val regenerating = state.regenerationPreparingKey != null
-    val visualEnabled = state.enabled || state.gptSpeedSaving || regenerating
+    val visualEnabled = state.enabled || state.gptSpeedSaving || regenerating || state.toolsAvailableDuringSend
     val colors = MiuixTheme.colorScheme
     val appearance = chatActionColors()
     val chrome = chatChromeColors().copy(accent = conversationColors().accent)
@@ -149,8 +150,8 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
         return true
     }
     var showContextTokens by rememberSaveable { mutableStateOf(false) }
-    var attachments by remember(state.editorGeneration, actions.editingMessageKey, state.enabled, pageActive) { mutableStateOf(false) }
-    var voiceModes by remember(state.editorGeneration, state.enabled, state.voiceModes, callUi?.sessionKey, pageActive) { mutableStateOf(false) }
+    var attachments by remember(state.editorGeneration, actions.editingMessageKey, attachmentEnabled) { mutableStateOf(false) }
+    var voiceModes by remember(state.editorGeneration, toolbarEnabled, state.voiceModes, callUi?.sessionKey) { mutableStateOf(false) }
     val voiceMenuEnabled = toolbarEnabled && state.voiceModes.isNotEmpty()
     var queueOpened by rememberSaveable { mutableStateOf(false) }
     if (queueOpened && pageActive) QueuedMessagesDialog(state.queuedMessages,
@@ -217,7 +218,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
         // Include the transparent 1dp CSS border in the composer box model.
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 4.dp).testTag("chat-composer-header"),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ComposerChip(state.modelLabel.ifBlank { "模型" }, pageActive && state.enabled, actions.onModelClick,
+            ComposerChip(state.modelLabel.ifBlank { "模型" }, toolEntriesEnabled, actions.onModelClick,
                 Modifier.weight(1f).testTag("chat-model"),
                 onLongClick = if (editing) null else ({ actions.onMenuAction(ChatMenuAction.COLLABORATION) }), visualEnabled = visualEnabled)
             if (editing) ComposerCancelEdit(pageActive && state.enabled, actions.onCancelMessageEdit)

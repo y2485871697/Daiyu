@@ -22,6 +22,15 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         self.assertIn('fallback ?: sink', trace)
         self.assertIn('ChatGeometryTrace.replyHandoff(fallback', body)
 
+    def test_handoff_compares_body_cursor_with_projected_text_not_markdown_source(self):
+        body = (CHAT / 'BackgroundReplyBody.kt').read_text()
+        self.assertIn('val bodyDisplayChars = leadingInk.sumOf { it.text.length } + answerInk.sumOf { it.text.length }', body)
+        handoff = body.split('fun traceHandoff(phase: String)', 1)[1].split('traceHandoff("acquire")', 1)[0]
+        self.assertEqual(handoff.count('it.ink.position.toInt().coerceAtMost(it.text.length)'), 2)
+        self.assertIn('"body_display_chars" to bodyDisplayChars', handoff)
+        self.assertIn('"body_remaining_chars" to (bodyDisplayChars - bodyCursor)', handoff)
+        self.assertIn('traceHandoff("release")', body)
+
     def test_background_cursor_is_latest_exact_owner_and_cancellable_without_window_frames(self):
         body = (CHAT / 'BackgroundReplyBody.kt').read_text()
         for token in ['snapshotFlow', 'collectLatest', 'currentRead(key) != turn', 'currentRead(key) == turn',

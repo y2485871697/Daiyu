@@ -160,6 +160,9 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 fun traceHandoff(phase: String) {
                     val fallback = traceHost?.backgroundReplyTraceSink()
                     if (!ChatGeometryTrace.active && fallback == null) return
+                    val bodyDisplayChars = leadingInk.sumOf { it.text.length } + answerInk.sumOf { it.text.length }
+                    val bodyCursor = leadingInk.sumOf { it.ink.position.toInt().coerceAtMost(it.text.length) } +
+                        answerInk.sumOf { it.ink.position.toInt().coerceAtMost(it.text.length) }
                     ChatGeometryTrace.replyHandoff(fallback, "reply" to playback.control.diagnosticId,
                         "phase" to phase, "background" to currentBackground(), "epoch" to epoch,
                         "viewport_detached" to detachedAtAcquire,
@@ -167,7 +170,8 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         "reasoning_items" to reasoningInk.size,
                         "reasoning_chars" to reasoningInk.values.sumOf { it.text.length },
                         "reasoning_cursor" to reasoningInk.values.sumOf { it.ink.position.toInt() },
-                        "body_cursor" to (leadingInk.sumOf { it.ink.position.toInt() } + answerInk.sumOf { it.ink.position.toInt() }),
+                        "body_cursor" to bodyCursor, "body_display_chars" to bodyDisplayChars,
+                        "body_remaining_chars" to (bodyDisplayChars - bodyCursor),
                         "narration_cursor" to if (motion != null && narrationTarget != null) motion.visible(narrationTarget) else 0,
                         "retained_scope" to visualScope.diagnosticId,
                         "narration_lane_instance" to narrationLane?.diagnosticId,

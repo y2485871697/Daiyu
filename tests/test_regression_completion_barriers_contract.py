@@ -327,7 +327,7 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         self.assertNotIn('autoAdvance = previousAutoAdvance', cold)
         self.assertEqual(2, method.count('node("chat-send").performClick()'))
         self.assertEqual(2, method.count('pick(1); waitImages(1); setImageCapability()'))
-        self.assertIn('ui.mainClock.advanceTimeByFrame()\n            assertFalse(host().fenced)\n            assertDraft("")', cold)
+        self.assertIn('ui.mainClock.advanceTimeByFrame()\n            controlMain { assertFalse(host().fenced) }\n            assertDraft("")', cold)
 
     def test_workspace_invalid_confirmation_reads_committed_draft_after_sheet_entry(self):
         source = (TESTS / 'WorkspaceNameDialogsActivityTest.kt').read_text()

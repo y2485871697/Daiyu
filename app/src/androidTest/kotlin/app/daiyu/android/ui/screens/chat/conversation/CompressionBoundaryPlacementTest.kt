@@ -31,10 +31,10 @@ class CompressionBoundaryPlacementTest : WiredActivityTestCase() {
         }
         assertBetween("主代理 • 正在压缩上下文")
         mainThread { entries = listOf(ChatTimelineEntry.Compression(live.id, anchor, 1, "summary", null, 4, null, null)) }
-        ui.onNodeWithText("已压缩4条消息").assertIsDisplayed()
+        ui.onNodeWithText("主代理 · 已压缩 4 条消息").assertIsDisplayed()
         ui.onNodeWithText("主代理 • 正在压缩上下文").assertDoesNotExist()
-        assertBetween("已压缩4条消息")
+        assertBetween("主代理 · 已压缩 4 条消息")
         mainThread { turns = turns + ChatTurnUi.User("later", "later request") }
-        assertBetween("已压缩4条消息")
+        assertBetween("主代理 · 已压缩 4 条消息")
     }
 }

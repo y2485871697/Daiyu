@@ -18,27 +18,9 @@ internal object SQLiteText {
 
     private fun readInternal(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
         maxBytes: Long, cancellationSignal: CancellationSignal?): String? {
-        cancellationSignal?.throwIfCanceled()
-        require(table == "messages" && key == "id" && column in setOf("blocks", "protocol", "history_segments", "error") ||
-            table == "runtime_checkpoints" && key == "message_id" && column == "payload" ||
-            table == "message_video_inputs" && key == "message_id" && column == "payload" ||
-            table == "message_display" && key == "message_id" && column == "payload" ||
-            table in setOf("composer", "conversations") && key == "id" && column == "draft")
-        require(maxBytes in 1..(64L * 1024 * 1024))
-        val initial = db.rawQuery("SELECT length(CAST($column AS BLOB)),substr(CAST($column AS BLOB),1,$CHUNK_BYTES) FROM $table WHERE $key=?",
-            arrayOf(id), cancellationSignal).use {
-            check(it.moveToFirst())
-            if (it.isNull(0)) null else {
-                val length = it.getLong(0)
-                require(length in 0..maxBytes)
-                length to if (length == 0L) ByteArray(0) else it.getBlob(1)
-            }
-        } ?: return null
+        val initial = firstChunk(db, table, column, key, id, maxBytes, cancellationSignal) ?: return null
         fun decode() = decodeChunks(initial.first, initial.second, { cancellationSignal?.throwIfCanceled() }) { consumed ->
-            db.rawQuery("SELECT substr(CAST($column AS BLOB),?,$CHUNK_BYTES) FROM $table WHERE $key=?",
-                arrayOf((consumed + 1).toString(), id), cancellationSignal).use {
-                check(it.moveToFirst()); it.getBlob(0)
-            }
+            nextChunk(db, table, column, key, id, cancellationSignal, consumed)
         }
         // Only large fields need a dedicated before/after heap sample. Fixed numeric source
         // categories and byte lengths only: no row identity, SQL content or decoded text.
@@ -46,6 +28,43 @@ internal object SQLiteText {
         return RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,
             revision = diagnosticField(table, column), size = initial.first) { decode() }
     }
+
+    /** Keep one SQL chunk and the decoder buffer live; the callback never owns the full field. */
+    fun <T> withReader(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
+        read: (java.io.Reader) -> T): T? {
+        check(db.inTransaction())
+        val initial = firstChunk(db, table, column, key, id, 64L * 1024 * 1024, null) ?: return null
+        return chunkReader(initial.first, initial.second, {
+            if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
+        }) { consumed -> nextChunk(db, table, column, key, id, null, consumed) }.use(read)
+    }
+
+    private fun firstChunk(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
+        maxBytes: Long, cancellationSignal: CancellationSignal?): Pair<Long, ByteArray>? {
+        cancellationSignal?.throwIfCanceled()
+        require(table == "messages" && key == "id" && column in setOf("blocks", "protocol", "history_segments", "error") ||
+            table == "runtime_checkpoints" && key == "message_id" && column == "payload" ||
+            table == "message_video_inputs" && key == "message_id" && column == "payload" ||
+            table == "message_display" && key == "message_id" && column == "payload" ||
+            table in setOf("composer", "conversations") && key == "id" && column == "draft")
+        require(maxBytes in 1..(64L * 1024 * 1024))
+        return db.rawQuery("SELECT length(CAST($column AS BLOB)),substr(CAST($column AS BLOB),1,$CHUNK_BYTES) FROM $table WHERE $key=?",
+            arrayOf(id), cancellationSignal).use {
+            check(it.moveToFirst())
+            if (it.isNull(0)) null else {
+                val length = it.getLong(0)
+                require(length in 0..maxBytes)
+                length to if (length == 0L) ByteArray(0) else it.getBlob(1)
+            }
+        }
+    }
+
+    private fun nextChunk(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
+        cancellationSignal: CancellationSignal?, consumed: Long): ByteArray =
+        db.rawQuery("SELECT substr(CAST($column AS BLOB),?,$CHUNK_BYTES) FROM $table WHERE $key=?",
+            arrayOf((consumed + 1).toString(), id), cancellationSignal).use {
+            check(it.moveToFirst()); it.getBlob(0)
+        }
 
     // Stable diagnostic codes (revision_or_count), not schema identifiers from user input.
     internal fun diagnosticField(table: String, column: String): Long = when (table) {
@@ -73,6 +92,25 @@ internal object SQLiteText {
         if (length <= CHUNK_BYTES) return decoder.decode(java.nio.ByteBuffer.wrap(first)).toString().also {
             checkCancelled()
         }
+        return chunkReader(length, first, checkCancelled, load).use { reader ->
+            val result = StringBuilder(length.toInt())
+            val chars = CharArray(8192)
+            while (true) {
+                checkCancelled()
+                val count = reader.read(chars)
+                if (count == -1) break
+                result.append(chars, 0, count)
+            }
+            checkCancelled()
+            result.toString()
+        }
+    }
+
+    private fun chunkReader(length: Long, first: ByteArray, checkCancelled: () -> Unit,
+        load: (Long) -> ByteArray): java.io.Reader {
+        check(first.size.toLong() == minOf(length, CHUNK_BYTES.toLong()))
+        val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
         val source = object : java.io.InputStream() {
             private var consumed = 0L
             private var part = first
@@ -98,17 +136,6 @@ internal object SQLiteText {
                 return count
             }
         }
-        return java.io.InputStreamReader(source, decoder).use { reader ->
-            val result = StringBuilder(length.toInt())
-            val chars = CharArray(8192)
-            while (true) {
-                checkCancelled()
-                val count = reader.read(chars)
-                if (count == -1) break
-                result.append(chars, 0, count)
-            }
-            checkCancelled()
-            result.toString()
-        }
+        return java.io.InputStreamReader(source, decoder)
     }
 }

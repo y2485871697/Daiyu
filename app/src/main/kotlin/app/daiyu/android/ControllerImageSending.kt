@@ -4,12 +4,15 @@ import android.content.SharedPreferences
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.domain.*
 import app.daiyu.android.media.ImageAttachment
+import app.daiyu.android.media.ImageAttachmentException
+import app.daiyu.android.media.ImageAttachmentFailure
 import app.daiyu.android.media.ImageAttachmentOwner
 import app.daiyu.android.media.ImageAttachmentStore
 import app.daiyu.android.media.MessageImageAssetStore
 import app.daiyu.android.model.ProviderSnapshot
 import app.daiyu.android.model.images.FrozenMessageImagePlan
 import app.daiyu.android.storage.ConversationDatabase
+import app.daiyu.android.storage.StoredImageMessage
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -276,16 +279,17 @@ internal class ControllerMessageImages(private val database: ConversationDatabas
     fun freeze(history: List<Message>, provider: ProviderSnapshot, candidate: Message? = null,
         cancelled: () -> Boolean = { false }): FrozenMessageImagePlan {
         val wanted = MessageHistory.expand(history).filter { row -> row.blocks.any { it is MessageBlock.Image } }
-        val authorized = DatabaseTransactions { database.readableDatabase }.run { db ->
-            val rows = wanted.map { it.conversationId }.distinct().flatMap { conversation ->
-                check(db.rawQuery("SELECT 1 FROM conversations WHERE id=?", arrayOf(conversation.value)).use { it.moveToFirst() } ||
-                    candidate?.conversationId == conversation) { "image_conversation_missing" }
-                val ids = db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq",
-                    arrayOf(conversation.value)).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
-                MessageHistory.expand(ids.map { database.storedMessage(db, conversation, it) })
-            }
+        fun checkCancelled() {
+            if (cancelled()) throw ImageAttachmentException(ImageAttachmentFailure.CANCELLED)
+        }
+        val authorized = if (wanted.isEmpty()) emptyMap() else DatabaseTransactions { database.readableDatabase }.run { db ->
             wanted.associateWith { row ->
-                check(rows.any { it == row } || candidate == row) { "image_row_not_authorized" }
+                checkCancelled()
+                val exists = db.rawQuery("SELECT 1 FROM conversations WHERE id=?", arrayOf(row.conversationId.value))
+                    .use { it.moveToFirst() }
+                val stored = if (exists) StoredImageMessage.read(database, db, row.conversationId, row.id.value,
+                    ::checkCancelled) else null
+                check(stored == row || (stored == null && candidate == row)) { "image_row_not_authorized" }
                 MessageImageOwner(row.conversationId.value, row.id.value)
             }
         }
@@ -302,10 +306,9 @@ internal class ControllerMessageImages(private val database: ConversationDatabas
                 require(owner.conversationId == conversation.value)
                 DatabaseTransactions { database.readableDatabase }.run { db ->
                     check(db.rawQuery("SELECT 1 FROM conversations WHERE id=?", arrayOf(conversation.value)).use { it.moveToFirst() })
-                    val ids = db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq",
-                        arrayOf(conversation.value)).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
-                    val row = MessageHistory.expand(ids.map { database.storedMessage(db, conversation, it) })
-                        .single { it.id.value == owner.messageId && it.role == Message.USER_ROLE }
+                    val row = checkNotNull(StoredImageMessage.read(database, db, conversation, owner.messageId)) {
+                        "image_row_not_authorized"
+                    }
                     val allowed = row.blocks.filterIsInstance<MessageBlock.Image>().map { it.reference }
                     require(references.all { ref -> ref.owner == owner && allowed.any {
                         it.owner == MessageImageOwner(owner.conversationId, owner.messageId) &&

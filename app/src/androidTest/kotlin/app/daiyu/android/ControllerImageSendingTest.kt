@@ -611,6 +611,38 @@ class ControllerImageSendingTest : InstrumentationTestCase() {
         assertEquals(listOf(image), f.controller.imageAttachments.store.list(owner))
     }
 
+    fun testHistoryImageAuthorizationSkipsUnrelatedPayloadAndStreamsOwnerSegments() {
+        val f = fixture()
+        val conversation = f.db.create("default")
+        val owner = ImageAttachmentOwner(conversation.id.value, "editor")
+        val attempt = ControllerImageAttempt(owner, 1, listOf(ImageSendPart.Image(image(f, owner))), provider(f),
+            ImageSendHandle(owner, 1), f.app.getSharedPreferences("image-send-identities", 0))
+        assertNull(attempt.reserve(f.db))
+        val assets = MessageImageAssetStore(File(f.app.filesDir, "media-message-images"))
+        val row = attempt.prepare(f.controller.imageAttachments.store, assets)
+        val plain = row.copy(id = MessageId("plain-user"), blocks = emptyList())
+        val assistant = Message(MessageId("owner-assistant"), conversation.id, row.runId, Message.ASSISTANT_ROLE,
+            emptyList(), RunStatus.RUNNING)
+        f.db.send(plain, assistant)
+        f.db.save(assistant.copy(status = RunStatus.COMPLETED, historySegments = listOf(
+            MessageHistorySegment(assistant.id, Message.ASSISTANT_ROLE,
+                listOf(MessageBlock.Text("large", "文".repeat(750_000)))),
+            MessageHistorySegment(row.id, Message.USER_ROLE, row.blocks, createdAt = row.createdAt))))
+        // Unrelated content is not part of the image authority, and must never be decoded here.
+        f.db.writableDatabase.execSQL("UPDATE messages SET protocol=? WHERE id=?",
+            arrayOf("unreadable unrelated protocol", plain.id.value))
+        val adapter = ControllerMessageImages(f.db, assets)
+        assertTrue(adapter.freeze(listOf(row), provider(f)).hasImages)
+        val reference = app.daiyu.android.storage.MessageImageReferenceCodec.toAsset(
+            row.blocks.filterIsInstance<MessageBlock.Image>().single().reference)
+        assertTrue(adapter.resolver(conversation.id).read(reference.owner, reference).isNotEmpty())
+        val changed = row.copy(blocks = row.blocks + MessageBlock.Text("edited", "different"))
+        try {
+            adapter.freeze(listOf(changed), provider(f))
+            fail("different history must not authorize an image request")
+        } catch (_: IllegalStateException) { }
+    }
+
     fun testResolverDoesNotAuthorizeAnUnpersistedSelfConsistentImageRow() {
         val f = fixture(); val conversation = f.db.create("default")
         val owner = ImageAttachmentOwner(conversation.id.value, "editor")

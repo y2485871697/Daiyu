@@ -14,7 +14,8 @@ import org.json.JSONObject
 internal class ImageHostDraftStore(private val preferences: SharedPreferences) {
     data class Draft(val conversation: String?, val owner: ImageAttachmentOwner, val revision: Long,
         val images: List<ImageAttachment>, val fenced: Boolean, val frozen: FrozenImageSend? = null,
-        val editorReplaced: Boolean = false, val generation: Long = 0, val retired: Boolean = false)
+        val editorReplaced: Boolean = false, val generation: Long = 0, val retired: Boolean = false,
+        val mixedAcceptedKey: String? = null)
 
     private fun image(owner: ImageAttachmentOwner, row: JSONObject) = ImageAttachment(owner,
         row.getString("id"), row.getString("mime"), row.getInt("bytes"), row.getString("sha256"),
@@ -48,7 +49,8 @@ internal class ImageHostDraftStore(private val preferences: SharedPreferences) {
             }
             Draft(row.optString("selection").takeIf { it.isNotEmpty() }, owner, revision,
                 ready, row.getBoolean("fenced"), frozen, row.optBoolean("editorReplaced", false),
-                row.optLong("generation", 0), row.optBoolean("retired", false))
+                row.optLong("generation", 0), row.optBoolean("retired", false),
+                row.optString("mixedAcceptedKey").takeIf { it.isNotEmpty() })
                 .also {
                     check(frozen == null || it.fenced)
                     check(it.generation >= 0)
@@ -67,6 +69,7 @@ internal class ImageHostDraftStore(private val preferences: SharedPreferences) {
                 .put("revision", draft.revision).put("images", images).put("fenced", draft.fenced)
                 .put("editorReplaced", draft.editorReplaced)
                 .put("generation", draft.generation).put("retired", draft.retired)
+            draft.mixedAcceptedKey?.let { row.put("mixedAcceptedKey", it) }
             check(draft.generation >= 0)
             check(!draft.retired || !draft.fenced && draft.frozen == null && draft.images.isEmpty())
             draft.frozen?.let { frozen ->

@@ -15,6 +15,88 @@ import java.util.concurrent.atomic.AtomicReference
 /** Real controller, importer, acceptance and ordinary model boundary; no paid provider or phone GUI. */
 @Suppress("DEPRECATION")
 class ControllerVideoFilesEntryTest : InstrumentationTestCase() {
+    fun testMixedComposerSendKeepsBothOriginalsOnRejectAndCommitsOneUserWithBoth() {
+        val modelHistory = AtomicReference<List<Message>>()
+        val fixtures = RunControlFixture(instrumentation.targetContext, onSession = { _, _, _ -> },
+            modelFactory = { object : ModelPort {
+                override fun open(history: List<Message>): ModelSession = error("mixed image plan was dropped")
+                override fun open(history: List<Message>, definitions: List<ToolDefinition>,
+                    images: ModelImagePlan): ModelSession {
+                    check((images as app.daiyu.android.model.images.FrozenMessageImagePlan).hasImages)
+                    modelHistory.set(history)
+                    return object : ModelSession {
+                        override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                            sink(ModelEvent.TextDelta("body", "mixed"))
+                        }
+                        override fun cancel() = Unit
+                    }
+                }
+            } })
+        val text = "一条消息里的图片和视频"
+        val editor = ControllerVideoEditor(null, 1, 1, text, true)
+        val ui = object : ControllerVideoUi { override fun editor() = editor }
+        try {
+            awaitControl("controller ready") { fixtures.controller.ready }
+            val clip = File(fixtures.application.filesDir, "mixed-video.mp4")
+            encodeOfflineBackupMp4(clip)
+            val videoOwner = VideoAttachmentOwner(UUID.randomUUID().toString(), "video-draft")
+            val video = fixtures.controller.videoAttachments.store.import(videoOwner, clip.inputStream())
+            val imageOwner = app.daiyu.android.media.ImageAttachmentOwner(UUID.randomUUID().toString(), "image-draft")
+            val output = java.io.ByteArrayOutputStream()
+            val bitmap = android.graphics.Bitmap.createBitmap(3, 2, android.graphics.Bitmap.Config.ARGB_8888)
+            try { assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output)) }
+            finally { bitmap.recycle() }
+            val original = output.toByteArray()
+            val image = fixtures.controller.imageAttachments.store.import(imageOwner, original.inputStream())
+            val images = MixedVideoImages(null, imageOwner, 1, listOf(image))
+            val prefs = fixtures.application.getSharedPreferences("video-send-identities", 0)
+            fixtures.database.draft(text)
+            controlMain { fixtures.controller.attachVideoUi(ui) }
+            fun send(revision: Long, supported: Boolean): Pair<VideoDraftRequest, VideoDraftReceipt> {
+                fixtures.settings.modelCatalogSnapshot()
+                fixtures.settings.modelCatalog.updateRegisteredModel(fixtures.settings.load().model) {
+                    val row = checkNotNull(it)
+                    row.copy(settings = row.settings.copy(visionOverride = supported))
+                }
+                val request = VideoDraftRequest(null, videoOwner, revision, text, listOf(video), images)
+                val receipt = AtomicReference<VideoDraftReceipt>()
+                controlMain { assertTrue(fixtures.controller.sendVideos(null, request, editor) { result, _ -> receipt.set(result) }) }
+                awaitControl("mixed send receipt") { receipt.get() != null }
+                controlMain { fixtures.controller.acknowledgeVideoSend(request) }
+                return request to checkNotNull(receipt.get())
+            }
+            val (_, rejected) = send(7, supported = false)
+            assertEquals(VideoDraftOutcome.REJECTED, rejected.outcome)
+            assertTrue(fixtures.database.conversations().isEmpty())
+            assertEquals(listOf(image), fixtures.controller.imageAttachments.store.list(imageOwner))
+            assertEquals(listOf(video), fixtures.controller.videoAttachments.store.list(videoOwner))
+            val (request, accepted) = send(8, supported = true)
+            assertEquals(VideoDraftOutcome.ACCEPTED, accepted.outcome)
+            awaitControl("mixed model open") { modelHistory.get() != null }
+            val history = checkNotNull(modelHistory.get())
+            val user = history.single { it.role == Message.USER_ROLE }
+            assertEquals(1, user.blocks.filterIsInstance<MessageBlock.Image>().size)
+            assertTrue(user.blocks.filterIsInstance<MessageBlock.Text>().any { it.text.contains("Linux 路径:") })
+            val stored = ControllerVideoHistory(fixtures.database).capture(ConversationId(videoOwner.conversationId))
+            assertEquals(1, stored.rows.count { it.role == Message.USER_ROLE })
+            assertEquals(1, stored.inputs.single().references.size)
+            val ref = stored.rows.first().blocks.filterIsInstance<MessageBlock.Image>().single().reference
+            val owner = app.daiyu.android.media.MessageImageOwner(ref.owner.conversationId, ref.owner.messageId)
+            val input = app.daiyu.android.media.MessageImageReference(owner, ref.id, ref.mime, ref.bytes, ref.sha256,
+                ref.width, ref.height)
+            assertTrue(original.contentEquals(fixtures.controller.messageImageResolver(ConversationId(owner.conversationId)).read(owner, input)))
+            val journal = ControllerVideoJournal(prefs)
+            assertEquals(VideoDraftOutcome.ACCEPTED, journal.recover(request, fixtures.database).outcome)
+            val mismatched = VideoHostDraftStore.Draft(null, videoOwner, request.revision, listOf(video),
+                fenced = true, mixedImageKey = "0".repeat(64))
+            assertEquals(VideoDraftOutcome.UNKNOWN, journal.recover(mismatched, fixtures.database).outcome)
+            awaitControl("mixed answer complete") { fixtures.controller.active == null }
+        } finally {
+            controlMain { fixtures.controller.detachVideoUi(ui) }
+            fixtures.close()
+        }
+    }
+
     fun testDraftVideoAndHistoricalContinuationReachCurrentThinkingModelWithLinuxFilePaths() {
         val frozen = java.util.concurrent.CopyOnWriteArrayList<app.daiyu.android.model.ProviderSnapshot>()
         val fixture = RunControlFixture(instrumentation.targetContext, onSession = { provider, _, _ -> frozen += provider })

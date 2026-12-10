@@ -860,7 +860,11 @@ class ChatController internal constructor(private val application:Application,
         app.daiyu.android.media.video.AndroidVideoAttachments(application)
     }
     // One retained draft writer survives Activity recreation; message assets use the existing store.
-    internal val videoHost by lazy { VideoChatHost(application.getSharedPreferences("video-drafts", 0), videoAttachments) }
+    internal val videoHost by lazy {
+        VideoChatHost(application.getSharedPreferences("video-drafts", 0), videoAttachments) { slot, key ->
+            ImageChatHost.acceptMixed(this, slot, key)
+        }
+    }
     private val videoJournal by lazy { ControllerVideoJournal(application.getSharedPreferences("video-send-identities", 0)) }
     private val messageVideoFiles by lazy { ControllerVideoFiles(database, videoAttachments.store, messageImages) }
     private val messageVideos by lazy { ControllerMessageVideos(database, videoAttachments.store, messageImages) }
@@ -4301,6 +4305,8 @@ class ChatController internal constructor(private val application:Application,
         // This value must not change during preflight, streaming, or receipt reconciliation.
         val acceptedAt = System.currentTimeMillis()
         var user=try {imageAttempt?.prepare(imageAttachments.store,messageImageAssets,acceptedAt) ?:
+            videoAttempt?.takeIf { it.request.images != null }?.prepareMixedImages(imageAttachments.store,
+                messageImageAssets, requestProvider.imageInputSupported == true, acceptedAt) { preparationCancelled(token) } ?:
             Message(videoAttempt?.userId ?: MessageId(UUID.randomUUID().toString()),conversationId,run,"user",listOf(MessageBlock.Text("user",text)),RunStatus.COMPLETED,createdAt=acceptedAt)
         } catch (_:Exception) {problem="图片冻结失败或模型不支持";notifyChanged();return null}
         if (actionRevision != null) user = if (reuseStoredUser) actionRevision.user else actionRevision.user.copy(runId = run)

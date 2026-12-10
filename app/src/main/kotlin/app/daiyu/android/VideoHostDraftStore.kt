@@ -23,6 +23,7 @@ internal class VideoHostDraftStore(private val preferences: SharedPreferences) :
         val blockedSlots: Int = 0,
         // Exact draft originals awaiting deletion. Committed atomically with removal/acceptance.
         val pendingDeletes: List<VideoAttachment> = emptyList(),
+        val mixedImageKey: String? = null,
     )
 
     override fun read(): List<Draft> {
@@ -50,7 +51,8 @@ internal class VideoHostDraftStore(private val preferences: SharedPreferences) :
                 })
             }
             Draft(slot, owner, row.getLong("revision"), references("videos"),
-                row.getBoolean("fenced"), row.getInt("blockedSlots"), references("pendingDeletes"))
+                row.getBoolean("fenced"), row.getInt("blockedSlots"), references("pendingDeletes"),
+                if (row.has("mixedImageKey")) row.getString("mixedImageKey") else null)
         }.also(::validate)
     }
 
@@ -68,7 +70,8 @@ internal class VideoHostDraftStore(private val preferences: SharedPreferences) :
             rows.put(JSONObject().put("slot", draft.conversation ?: JSONObject.NULL)
                 .put("conversationId", draft.owner.conversationId).put("draftId", draft.owner.draftId)
                 .put("revision", draft.revision).put("videos", videos).put("fenced", draft.fenced)
-                .put("blockedSlots", draft.blockedSlots).put("pendingDeletes", references(draft.pendingDeletes)))
+                .put("blockedSlots", draft.blockedSlots).put("pendingDeletes", references(draft.pendingDeletes))
+                .apply { draft.mixedImageKey?.let { put("mixedImageKey", it) } })
         }
         preferences.edit().putString(KEY, JSONObject().put("version", 1).put("drafts", rows).toString()).commit()
     }.getOrDefault(false)
@@ -88,6 +91,7 @@ internal class VideoHostDraftStore(private val preferences: SharedPreferences) :
                 require(draft.blockedSlots in 0..MAX_VIDEOS)
                 require(draft.videos.size + draft.blockedSlots <= MAX_VIDEOS)
                 require(draft.pendingDeletes.size <= MAX_PENDING_DELETES)
+                require(draft.mixedImageKey?.let { draft.fenced && draft.videos.isNotEmpty() && VIDEO_HASH.matches(it) } != false)
                 val all = draft.videos + draft.pendingDeletes
                 // A Ready/UNKNOWN original must never also be authorized for deletion.
                 require(all.map { it.id }.distinct().size == all.size)

@@ -967,10 +967,11 @@ class MainActivity : ComponentActivity() {
         videoDialog?.dismiss(); videoDialog = null
         if (detachHost && controller.ownsVideoUi(videoUi)) videoHost.detach()
     }
-    private fun videoComposerAvailable() = terminalEditor == null && virtualDisplayEditor == null && virtualDisplayPlanVisit == null &&
+    private fun videoComposerAvailable(mixedHandoff: Boolean = false) = terminalEditor == null && virtualDisplayEditor == null && virtualDisplayPlanVisit == null &&
         shizukuEditor == null && mcpApproval == null && !mcpPreparing && browserApproval == null && generationApproval == null &&
         pendingTextSend == null && controller.textSendState() == null &&
-        !imageHost.hasAttachments && !imageHost.busy && !imageHost.selecting && !shizukuWritesBlocked
+        (mixedHandoff || !imageHost.busy) && !imageHost.selecting && !shizukuWritesBlocked &&
+        (!imageHost.hasAttachments || imageHost.session.attachments.state.value.canSubmit)
     @Composable private fun VideoComposerPanel(hideDraft: Boolean) {
         val picker = videoPickerBinding ?: return
         val pick = videoPickEntry
@@ -1001,7 +1002,9 @@ class MainActivity : ComponentActivity() {
     }
     private fun handoffVideo(request: VideoDraftRequest, original: ControllerVideoEditor,
         settle: (VideoDraftReceipt) -> Boolean) {
-        if (videoSending || videoUi.editor() != original || !videoComposerAvailable()) { settle(VideoDraftReceipt(request.conversation, request.owner, request.revision,
+        if (videoSending || videoUi.editor() != original || !videoComposerAvailable(mixedHandoff = request.images != null) ||
+            (request.images != null) != imageHost.hasAttachments) {
+            settle(VideoDraftReceipt(request.conversation, request.owner, request.revision,
                 request.videos, VideoDraftOutcome.REJECTED)); return }
         videoSending = true
         userEntranceVideoRequest = request
@@ -1096,7 +1099,7 @@ class MainActivity : ComponentActivity() {
         controller.shizukuPreparation()?.isSubmitted() == true || controller.generationSubmissionPending() ||
         controller.virtualDisplayEntry() != null || virtualDisplayPlanVisit != null || controller.guiEntry() != null
     private val imagePicker = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        imageHost.picked(if (videoAttachmentInProgress()) emptyList() else uris)
+        imageHost.picked(if (videoSending || videoHost.state.fenced) emptyList() else uris)
     }
     private class EditImagePick(val visit: Any, val host: MessageEditImageDraft,
         val selection: app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentSelection) {
@@ -4031,7 +4034,10 @@ class MainActivity : ComponentActivity() {
             offlineHost.invalidate()
             cancelShizukuEditor()
             cancelBrowserEditor()
-            if (videoHost.state.items.isNotEmpty()) { stopCascadeVoice(); videoComposerControls?.send?.invoke() }
+            if (videoHost.state.items.isNotEmpty()) {
+                stopCascadeVoice()
+                if (imageHost.hasAttachments) sendMixedDraft(text) else videoComposerControls?.send?.invoke()
+            }
             else if (videoComposerControls?.blocked == true) return@guard
             else if (imageHost.hasAttachments) { stopCascadeVoice(); sendImageDraft(text) }
             else if (!imageHost.busy && !videoSending) sendDraft(text)
@@ -4092,13 +4098,13 @@ class MainActivity : ComponentActivity() {
                 }
             } else when (action) {
             ChatMenuAction.ATTACH_IMAGE -> {
-                if (editorMatches() && videoHost.state.items.isEmpty() && !videoSending) {
+                if (editorMatches()) {
                     pickImages()
                 }
             }
             ChatMenuAction.ATTACH_VIDEO -> {
                 if (currentChat() && renderedContextEntryEpoch == contextManagementEntryEpoch &&
-                    !imageHost.hasAttachments && !imageHost.busy && !imageHost.selecting && !shizukuWritesBlocked) {
+                    videoComposerAvailable() && !videoSending && !videoHost.state.fenced) {
                     cancelShizukuEditor(); cancelBrowserEditor(); cancelGenerationEditor()
                     videoPickEntry = VideoPickEntry(ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision),
                         contextManagementEntryEpoch)
@@ -6120,11 +6126,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchImagePicker() { imagePicker.launch("image/*") }
-    private fun videoAttachmentInProgress(): Boolean = videoHost.state.items.isNotEmpty() || videoSending ||
-        videoPickEntry != null || videoPickerBinding?.selecting == true
+    private fun sendMixedDraft(text: String) {
+        if (videoComposerControls?.canSubmit != true || !videoComposerAvailable()) return
+        val snapshot = videoHost.state
+        val editor = videoUi.editor()
+        if (!editor.visible || editor.text != text || editor.conversation != snapshot.conversation) return
+        val images = imageHost.captureMixed(editor.conversation) ?: return
+        videoHost.submitWithImages(text, snapshot, images) { request ->
+            handoffVideo(request, editor) { receipt -> videoReceiptMatches(request, receipt) && videoHost.settle(receipt) }
+        }
+    }
 
     private fun pickImages() {
-        if (videoAttachmentInProgress()) return
+        if (videoSending || videoHost.state.fenced || videoPickEntry != null || videoPickerBinding?.selecting == true) return
         if (!selectionReady || sidebarVisible || retainedPage != "chat" || imageHost.busy) return
         if (shizukuWritesBlocked) return
         cancelShizukuEditor()

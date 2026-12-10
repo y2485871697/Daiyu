@@ -66,10 +66,20 @@ class MessageImageAssetStore(
         draftOwner: ImageAttachmentOwner,
         frozen: List<FrozenImageAttachment>,
         isCancelled: () -> Boolean = { Thread.currentThread().isInterrupted },
-    ): List<MessageImageReference> = synchronized(gate) {
+    ): List<MessageImageReference> {
+        if (draftOwner.conversationId != owner.conversationId) fail(ImageAttachmentFailure.OWNER_MISMATCH)
+        return prepareOwned(owner, draftOwner, frozen, isCancelled)
+    }
+
+    // Only the mixed composer handoff can bind two provisional owners of the new-chat slot.
+    internal fun prepareNewComposer(owner: MessageImageOwner, draftOwner: ImageAttachmentOwner,
+        frozen: List<FrozenImageAttachment>, isCancelled: () -> Boolean): List<MessageImageReference> =
+        prepareOwned(owner, draftOwner, frozen, isCancelled)
+
+    private fun prepareOwned(owner: MessageImageOwner, draftOwner: ImageAttachmentOwner,
+        frozen: List<FrozenImageAttachment>, isCancelled: () -> Boolean): List<MessageImageReference> = synchronized(gate) {
         io {
             checkImageCancellation(isCancelled)
-            if (draftOwner.conversationId != owner.conversationId) fail(ImageAttachmentFailure.OWNER_MISMATCH)
             val snapshot = frozen.toList()
             if (snapshot.size > limits.maxImages) fail(ImageAttachmentFailure.TOO_MANY)
             val references = snapshot.map {
@@ -290,7 +300,9 @@ class MessageImageAssetStore(
     }
 
     private fun encode(manifest: Manifest): ByteArray = JSONObject().put("version", 1)
-        .put("conversation", manifest.draftOwner.conversationId).put("draft", manifest.draftOwner.draftId)
+        .put("conversation", manifest.owner.conversationId).put("draft", manifest.draftOwner.draftId)
+        .apply { if (manifest.draftOwner.conversationId != manifest.owner.conversationId)
+            put("sourceConversation", manifest.draftOwner.conversationId) }
         .put("message", manifest.owner.messageId)
         .put("images", JSONArray().also { array -> manifest.references.forEach { array.put(it.json()) } })
         .toString().toByteArray(Charsets.UTF_8)
@@ -299,8 +311,9 @@ class MessageImageAssetStore(
         try {
             val json = JSONObject(readBounded(checkedFile(directory, MANIFEST), MAX_MANIFEST).toString(Charsets.UTF_8))
             if (json.getInt("version") != 1) fail(ImageAttachmentFailure.CORRUPT)
-            val draft = ImageAttachmentOwner(json.getString("conversation"), json.getString("draft"))
-            if (draft.conversationId != owner.conversationId) fail(ImageAttachmentFailure.OWNER_MISMATCH)
+            val conversation = json.getString("conversation")
+            if (conversation != owner.conversationId) fail(ImageAttachmentFailure.OWNER_MISMATCH)
+            val draft = ImageAttachmentOwner(json.optString("sourceConversation", conversation), json.getString("draft"))
             // Store the message owner even for an empty image batch.
             if (json.getString("message") != owner.messageId) fail(ImageAttachmentFailure.OWNER_MISMATCH)
             val images = json.getJSONArray("images")

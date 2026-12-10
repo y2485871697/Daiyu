@@ -22,6 +22,7 @@ internal class VideoDraftRequest internal constructor(
     val revision: Long,
     val text: String,
     videos: List<VideoAttachment>,
+    val images: MixedVideoImages? = null,
 ) {
     val videos: List<VideoAttachment> = immutableVideos(videos)
 }
@@ -80,9 +81,11 @@ internal class VideoChatHost internal constructor(
     private val media: VideoDraftMedia,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val hostDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val acceptMixedImages: (String?, String) -> Boolean = { _, _ -> false },
 ) {
-    constructor(preferences: SharedPreferences, media: AndroidVideoAttachments) :
-        this(VideoHostDraftStore(preferences), AndroidDraftVideoMedia(media))
+    constructor(preferences: SharedPreferences, media: AndroidVideoAttachments,
+        acceptMixedImages: (String?, String) -> Boolean = { _, _ -> false }) :
+        this(VideoHostDraftStore(preferences), AndroidDraftVideoMedia(media), acceptMixedImages = acceptMixedImages)
 
     sealed interface Item {
         val key: String
@@ -119,7 +122,7 @@ internal class VideoChatHost internal constructor(
 
     private class Session(val slot: String?, val owner: VideoAttachmentOwner, var revision: Long,
         var fenced: Boolean, val items: MutableList<Item>,
-        val pendingDeletes: MutableList<VideoAttachment> = mutableListOf()) {
+        val pendingDeletes: MutableList<VideoAttachment> = mutableListOf(), var mixedImageKey: String? = null) {
         val imports = mutableMapOf<String, CancellationSignal>()
         var submitting = false
     }
@@ -167,7 +170,7 @@ internal class VideoChatHost internal constructor(
                 val items = row.videos.mapTo(mutableListOf<Item>()) { Item.Ready(it.id, it) }
                 repeat(row.blockedSlots) { items.add(Item.Failed(UUID.randomUUID().toString(), VideoAttachmentFailure.CANCELLED)) }
                 sessions[row.conversation] = Session(row.conversation, row.owner, row.revision, row.fenced, items,
-                    row.pendingDeletes.toMutableList())
+                    row.pendingDeletes.toMutableList(), row.mixedImageKey)
                 recoveringOwners.add(row.owner)
             }
         } catch (_: Exception) {
@@ -189,7 +192,7 @@ internal class VideoChatHost internal constructor(
     private fun videos(target: Session) = target.items.filterIsInstance<Item.Ready>().map { it.video }
     private fun row(target: Session) = VideoHostDraftStore.Draft(target.slot, target.owner,
         target.revision, videos(target), target.fenced, target.items.count { it !is Item.Ready },
-        target.pendingDeletes.toList())
+        target.pendingDeletes.toList(), target.mixedImageKey)
     private fun persist(rows: List<VideoHostDraftStore.Draft> = sessions.values.map(::row)): Boolean {
         if (storageFailed) return false
         val saved = try { persistence.write(rows) } catch (_: Exception) { false }
@@ -485,11 +488,22 @@ internal class VideoChatHost internal constructor(
      * Fences + commits BEFORE calling the parent. The parent must not interpret this as acceptance.
      * A throwing callback is UNKNOWN (it could already have committed); no automatic retry is legal.
      */
-    fun submit(text: String, expected: Snapshot = state, handoff: (VideoDraftRequest) -> Unit): VideoDraftRequest? {
+    fun mixedFenced(slot: String?): Boolean {
+        checkThread()
+        return sessions[slot]?.mixedImageKey != null
+    }
+
+    fun submit(text: String, expected: Snapshot = state, handoff: (VideoDraftRequest) -> Unit): VideoDraftRequest? =
+        submitWithImages(text, expected, null, handoff)
+
+    fun submitWithImages(text: String, expected: Snapshot, images: MixedVideoImages?,
+        handoff: (VideoDraftRequest) -> Unit): VideoDraftRequest? {
         checkThread()
         if (!current(expected) || !state.canSubmit || picker != null) return null
         val target = selected
-        val request = VideoDraftRequest(target.slot, target.owner, target.revision, text, videos(target))
+        if (images != null && images.conversation != target.slot) return null
+        val request = VideoDraftRequest(target.slot, target.owner, target.revision, text, videos(target), images)
+        target.mixedImageKey = images?.key
         target.fenced = true
         if (!persist()) { publish(); return null }
         target.submitting = true
@@ -537,6 +551,7 @@ internal class VideoChatHost internal constructor(
         val accepted = receipt.outcome == VideoDraftOutcome.ACCEPTED
         val destination = if (accepted) receipt.acceptedConversation else target.slot
         if (destination != target.slot && sessions[destination]?.let { it !== target } == true) return false
+        if (accepted && target.mixedImageKey?.let { !acceptMixedImages(target.slot, it) } == true) return false
         val next = Session(destination, target.owner, target.revision + 1, false,
             if (accepted) mutableListOf() else target.items.toMutableList(),
             (target.pendingDeletes + if (accepted) request.videos else emptyList()).toMutableList())

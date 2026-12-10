@@ -62,6 +62,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         var editorReplaced = restored?.editorReplaced == true
         var abandoned = false
         var uncertain by mutableStateOf(restored?.fenced == true)
+        var mixedAcceptedKey = restored?.mixedAcceptedKey
     }
     internal class Attempt(val submission: ImageAttachmentSubmission, val text: String) {
         var handle: ImageSendHandle? = null
@@ -134,15 +135,17 @@ internal class ImageChatHost private constructor(controller: ChatController) {
     }
     val hasAttachments: Boolean get() = session.attachments.state.value.items.isNotEmpty()
     val selecting: Boolean get() = picker != null
-    val busy: Boolean get() = sending || session.uncertain || storageFailed
-    val fenced: Boolean get() = session.uncertain || storageFailed
+    private val mixedFenced: Boolean get() = controller.videoHost.mixedFenced(
+        sessions.entries.first { it.value === session }.key)
+    val busy: Boolean get() = sending || fenced
+    val fenced: Boolean get() = session.uncertain || storageFailed || mixedFenced
 
     private fun persist(): Boolean {
         if (storageFailed) return false // Never overwrite unreadable state with fresh identities.
         val saved = store.write(sessions.map { (conversation, target) ->
             ImageHostDraftStore.Draft(conversation, target.owner, target.attachments.state.value.draft.revision,
                 target.attachments.state.value.ready.map { it.attachment }, target.uncertain || target.attempt != null,
-                target.frozen, target.editorReplaced, target.generation, target.retired)
+                target.frozen, target.editorReplaced, target.generation, target.retired, target.mixedAcceptedKey)
         })
         if (!saved) storageFailed = true
         return saved
@@ -255,7 +258,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         val before = target.attachments.state.value.items.map { it.key.toString() }
         RuntimeDiagnostics.composerAttachments(AttachmentKind.IMAGE, AttachmentPhase.REMOVE_REQUEST,
             target.owner.toString(), target.attachments.state.value.draft.revision, key.toString(), before, before)
-        val removed = if (closed || !visible || target.uncertain || storageFailed || sending) null
+        val removed = if (closed || !visible || fenced || sending) null
             else target.attachments.remove(key)
         if (removed == null) {
             RuntimeDiagnostics.composerAttachments(AttachmentKind.IMAGE, AttachmentPhase.REMOVE_REJECTED,
@@ -339,6 +342,31 @@ internal class ImageChatHost private constructor(controller: ChatController) {
                     ImageSendResult.Rejected(target.owner, revision, "当前无法排队发送"))
             }
         }
+    }
+
+    fun captureMixed(conversation: String?): MixedVideoImages? {
+        if (closed || !visible || busy || selecting || sessions[conversation] !== session) return null
+        val state = session.attachments.state.value
+        if (!state.canSubmit || !persist()) return null
+        return MixedVideoImages(conversation, session.owner, state.draft.revision, state.ready.map { it.attachment })
+    }
+
+    // Called before the video fence is removed. The durable marker makes recovery idempotent if
+    // the process dies after saving the image draft but before saving the video draft.
+    private fun acceptMixed(conversation: String?, key: String): Boolean {
+        if (storageFailed) return false
+        val target = sessions[conversation] ?: return false
+        if (target.mixedAcceptedKey == key) return true
+        if (target.attempt != null || target.uncertain) return false
+        val state = target.attachments.state.value
+        if (!state.canSubmit || MixedVideoImages(conversation, target.owner, state.draft.revision,
+                state.ready.map { it.attachment }).key != key) return false
+        val ticket = target.attachments.beginSubmission() ?: return false
+        check(target.attachments.finishSubmission(ticket, ImageAttachmentAcceptance.Accepted))
+        target.mixedAcceptedKey = key
+        if (!persist()) return false
+        delete(ticket.attachments)
+        return true
     }
 
     fun beginSupplement(): ImageAttachmentSubmission? {
@@ -511,6 +539,9 @@ internal class ImageChatHost private constructor(controller: ChatController) {
 
     companion object {
         private val retained = java.util.WeakHashMap<ChatController, ImageChatHost>()
+        fun acceptMixed(controller: ChatController, conversation: String?, key: String): Boolean =
+            retained.getOrPut(controller) { ImageChatHost(controller) }.acceptMixed(conversation, key)
+
         fun obtain(controller: ChatController, changed: () -> Unit, notice: (String) -> Unit,
             settled: (ImageSendResult.Accepted, String) -> Unit): ImageChatHost =
             retained.getOrPut(controller) { ImageChatHost(controller) }.attach(changed, notice, settled)

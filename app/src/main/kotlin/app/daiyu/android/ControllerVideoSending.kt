@@ -6,6 +6,10 @@ import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.domain.*
 import app.daiyu.android.media.video.*
+import app.daiyu.android.media.ImageAttachment
+import app.daiyu.android.media.ImageAttachmentOwner
+import app.daiyu.android.media.ImageAttachmentStore
+import app.daiyu.android.media.MessageImageAssetStore
 import app.daiyu.android.model.ProviderSnapshot
 import app.daiyu.android.model.videos.MessageVideoInput
 import app.daiyu.android.model.videos.OpenRouterVideoCapability
@@ -25,6 +29,25 @@ internal class PreparedControllerVideoSend internal constructor(
 ) {
     val inputs: List<MessageVideoInput> = java.util.Collections.unmodifiableList(inputs.map { MessageVideoInput(it.owner, it.references) })
 }
+
+/** Snapshot from the same composer slot, not a second send or a second receipt. */
+internal class MixedVideoImages(val conversation: String?, val owner: ImageAttachmentOwner,
+    revision: Long, images: List<ImageAttachment>) {
+    val images: List<ImageAttachment> = java.util.Collections.unmodifiableList(images.toList())
+    init {
+        require(conversation == null || conversation == owner.conversationId)
+        require(this.images.size in 1..8 && this.images.all { it.owner == owner })
+    }
+    val contentKey = imageContentKey(images.map { imageWire(it.id, it.mime, it.bytes, it.sha256, it.width, it.height) })
+    val key = videoDigest(JSONArray().put(owner.conversationId).put(owner.draftId).put(revision).put(contentKey).toString())
+    fun blocks(owner: MessageImageOwner): List<MessageBlock.Image> = images.map {
+        MessageBlock.Image(MessageImageReference(owner, it.id, it.mime, it.bytes, it.sha256, it.width, it.height))
+    }
+}
+
+private fun imageWire(id: String, mime: String, bytes: Int, sha256: String, width: Int, height: Int) =
+    JSONArray().put(id).put(mime).put(bytes).put(sha256).put(width).put(height)
+private fun imageContentKey(values: List<JSONArray>) = videoDigest(JSONArray(values).toString())
 
 /** Parent-owned receiving journal, separate from the host draft journal. Keep one live writer per
  * preferences instance and retain tombstones. Only reserve() creates an identity; recover() NEVER
@@ -70,7 +93,7 @@ internal class ControllerVideoJournal(private val preferences: SharedPreferences
     /** Compatibility entry: still checks the caller's original text, never the composer. */
     fun recover(request: VideoDraftRequest, database: ConversationDatabase): VideoDraftReceipt =
         recoverDetails(VideoHostDraftStore.Draft(request.conversation, request.owner, request.revision,
-            request.videos, true), database, request.text).receipt
+            request.videos, true, mixedImageKey = request.images?.key), database, request.text).receipt
 
     /** Restart entry. Draft deliberately has NO text. The journal's original IDs locate the DB
      * user; only that authoritative original body may satisfy its fingerprint. No new identity,
@@ -95,7 +118,11 @@ internal class ControllerVideoJournal(private val preferences: SharedPreferences
             check(saved.getString("conversation") == draft.owner.conversationId &&
                 saved.getString("draft") == draft.owner.draftId && saved.getLong("revision") == draft.revision &&
                 saved.getJSONArray("references").toString() == videoReferenceWire(draft.videos).toString())
-            check(saved.getString("phase") in setOf("PREPARING", "DB_ENTERED", "ACCEPTED", "REJECTED"))
+            val phase = saved.getString("phase")
+            check(phase in setOf("PREPARING", "DB_ENTERED", "ACCEPTED", "REJECTED"))
+            check((if (saved.has("imageDraftKey")) saved.getString("imageDraftKey") else null) == draft.mixedImageKey)
+            check(saved.has("imageContentKey") == (draft.mixedImageKey != null))
+            if (draft.mixedImageKey != null && phase == "REJECTED") return Recovery(receipt(VideoDraftOutcome.REJECTED))
             val conversationId = ConversationId(draft.owner.conversationId)
             val userId = MessageId(saved.getString("user"))
             val assistantId = MessageId(saved.getString("assistant"))
@@ -107,8 +134,18 @@ internal class ControllerVideoJournal(private val preferences: SharedPreferences
                 val body = user.blocks.filterIsInstance<MessageBlock.Text>().singleOrNull()?.text
                     ?: error("video_original_body_missing")
                 check(expectedText == null || expectedText == body)
+                val imageBlocks = user.blocks.filterIsInstance<MessageBlock.Image>()
+                if (draft.mixedImageKey == null) check(imageBlocks.isEmpty()) else {
+                    check(imageBlocks.isNotEmpty())
+                    val owner = MessageImageOwner(conversationId.value, userId.value)
+                    check(imageBlocks.all { it.reference.owner == owner })
+                    check(saved.getString("imageContentKey") == imageContentKey(imageBlocks.map { block ->
+                        block.reference.let { imageWire(it.id, it.mime, it.bytes, it.sha256, it.width, it.height) }
+                    }))
+                }
                 check(user == Message(userId, conversationId, runId, Message.USER_ROLE,
-                    listOf(MessageBlock.Text("user", body)), RunStatus.COMPLETED, createdAt = user.createdAt).withVideoInputs(user.inlineVideoInputs()))
+                    listOf(MessageBlock.Text("user", body)) + imageBlocks, RunStatus.COMPLETED,
+                    createdAt = user.createdAt).withVideoInputs(user.inlineVideoInputs()))
                 check(saved.getString("fingerprint") == videoFingerprint(body, draft.videos))
                 check(assistant.id == assistantId && assistant.conversationId == conversationId &&
                     assistant.role == Message.ASSISTANT_ROLE && assistant.runId == runId)
@@ -165,7 +202,8 @@ internal class ControllerVideoAttempt(
 
     init {
         VideoHostDraftStore.validate(listOf(VideoHostDraftStore.Draft(request.conversation, request.owner,
-            request.revision, request.videos, true)))
+            request.revision, request.videos, true, mixedImageKey = request.images?.key)))
+        require(request.images == null || request.images.conversation == request.conversation)
         require(request.videos.isNotEmpty())
     }
 
@@ -176,11 +214,14 @@ internal class ControllerVideoAttempt(
         .put("draft", request.owner.draftId).put("revision", request.revision)
         .put("fingerprint", fingerprint).put("references", referenceWire())
         .put("user", userId.value).put("assistant", assistantId.value).put("run", runId.value).put("phase", phase)
+        .apply { request.images?.let { put("imageDraftKey", it.key).put("imageContentKey", it.contentKey) } }
 
     internal fun matches(saved: JSONObject): Boolean = saved.getInt("version") == 1 && saved.has("slot") &&
         (if (saved.isNull("slot")) null else saved.getString("slot")) == request.conversation &&
         saved.getString("conversation") == conversationId.value && saved.getString("draft") == request.owner.draftId &&
         saved.getLong("revision") == request.revision && saved.getString("fingerprint") == fingerprint &&
+        saved.optString("imageDraftKey") == request.images?.key.orEmpty() &&
+        saved.optString("imageContentKey") == request.images?.contentKey.orEmpty() &&
         saved.getJSONArray("references").toString() == referenceWire().toString() &&
         saved.getString("user") == userId.value && saved.getString("assistant") == assistantId.value && saved.getString("run") == runId.value
 
@@ -221,8 +262,24 @@ internal class ControllerVideoAttempt(
         return PreparedControllerVideoSend(user, expectedAssistant(), inputs)
     }
 
-    private fun expectedUser() = Message(userId, conversationId, runId, Message.USER_ROLE,
-        listOf(MessageBlock.Text("user", request.text)), RunStatus.COMPLETED, createdAt = createdAt).withVideoInputs(expectedInputs())
+    fun prepareMixedImages(store: ImageAttachmentStore, assets: MessageImageAssetStore, imageSupported: Boolean,
+        acceptedAt: Long, cancelled: () -> Boolean): Message {
+        check(reserved && !settled && !databaseEntered)
+        val images = checkNotNull(request.images)
+        val frozen = store.freeze(images.owner, images.images, imageSupported, cancelled)
+        val owner = app.daiyu.android.media.MessageImageOwner(conversationId.value, userId.value)
+        val refs = if (request.conversation == null) assets.prepareNewComposer(owner, images.owner, frozen, cancelled)
+            else assets.prepare(owner, images.owner, frozen, cancelled)
+        check(refs.map { imageWire(it.id, it.mime, it.bytes, it.sha256, it.width, it.height).toString() } ==
+            images.images.map { imageWire(it.id, it.mime, it.bytes, it.sha256, it.width, it.height).toString() })
+        return expectedUserWithoutVideos(acceptedAt)
+    }
+
+    private fun expectedUserWithoutVideos(time: Long?) = Message(userId, conversationId, runId, Message.USER_ROLE,
+        listOf(MessageBlock.Text("user", request.text)) +
+            request.images?.blocks(MessageImageOwner(conversationId.value, userId.value)).orEmpty(),
+        RunStatus.COMPLETED, createdAt = time)
+    private fun expectedUser() = expectedUserWithoutVideos(createdAt).withVideoInputs(expectedInputs())
     private fun expectedAssistant() = Message(assistantId, conversationId, runId, Message.ASSISTANT_ROLE,
         emptyList(), RunStatus.RUNNING, createdAt = createdAt)
     private fun expectedInputs(): List<MessageVideoInput> {
@@ -288,7 +345,7 @@ internal class ControllerVideoAttempt(
     /** Compatibility path for an already allocated attempt, never a second reservation/send. */
     internal fun recover(database: ConversationDatabase): VideoDraftReceipt {
         val recovered = journal.recoverDetails(VideoHostDraftStore.Draft(request.conversation, request.owner,
-            request.revision, request.videos, true), database, request.text)
+            request.revision, request.videos, true, mixedImageKey = request.images?.key), database, request.text)
         if (recovered.receipt.outcome == VideoDraftOutcome.ACCEPTED) {
             identity = Identity(checkNotNull(recovered.userId), checkNotNull(recovered.assistantId),
                 checkNotNull(recovered.runId))

@@ -965,6 +965,11 @@ class MarkdownRevealTest {
         control.setSettled(terminal, false)
         assertFalse("Later layout cannot rearm a drawn reply", control.needsComposerControls(terminal))
         val revised = terminal.copy(finalText = "不同答案")
+        assertFalse("Refreshing the saved reply must not rearm Pause", control.needsComposerControls(revised))
+        assertFalse(control.hasTerminalDrawReceipt(revised)) // Rendering still checks its exact snapshot.
+        control.observeLive() // A remounted row alone has no run authority.
+        assertFalse(control.needsComposerControls(live))
+        control.observeLive(runtimeOwnsRun = true)
         assertTrue(control.needsComposerControls(revised))
         assertFalse(control.needsComposerControls(revised.copy(status = app.daiyu.android.domain.RunStatus.FAILED)))
         control.stopAtVisible()

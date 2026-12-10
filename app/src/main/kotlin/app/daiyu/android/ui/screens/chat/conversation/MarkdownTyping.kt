@@ -298,6 +298,7 @@ internal fun rememberMarkdownReveal(
                     is String -> if (slot.startsWith("body:")) "body" else "other"
                     else -> "other"
                 },
+                "lane_instance" to retainedLane?.diagnosticId,
                 "retained_cursor" to retainedLane?.inks?.values?.sumOf { it.position.toInt() },
                 "source_count" to sources.size,
                 "source_chars" to sources.sumOf { it.text.length }, "baseline_chars" to baseline.sumOf { it.text.length },

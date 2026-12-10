@@ -23,10 +23,10 @@ class RunControlsContractTest(unittest.TestCase):
     def test_composer_does_not_follow_transient_layout_pending(self):
         screen = (APP / 'ui/screens/chat/conversation/ChatScreen.kt').read_text()
         control = (APP / 'ui/screens/chat/conversation/ReplyPresentationControl.kt').read_text()
-        self.assertIn('runtimePhase == ComposerPhase.IDLE && reply?.let(presentation::needsComposerControls) == true', screen)
+        self.assertIn('presentationActive && runtimePhase == ComposerPhase.IDLE && reply?.let(presentation::needsComposerControls) == true', screen)
         self.assertIn('"composer_phase" to composerPhase.name', screen)
         projection = control.split('fun needsComposerControls', 1)[1].split('fun hasTerminalDrawReceipt', 1)[0]
-        for required in ('matches(turn)', 'runtimeObserved', '!finished', 'backgroundControlReceipt != turn', '!hasTerminalDrawReceipt(turn)'):
+        for required in ('matches(turn)', 'runtimeObserved', '!finished', 'backgroundControlReceipt == null', 'terminalDrawReceipt == null'):
             self.assertIn(required, projection)
         for transient in ('settledTurn', 'pendingLanes', 'hasUnspentInk'):
             self.assertNotIn(transient, projection)

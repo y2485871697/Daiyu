@@ -585,7 +585,7 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
             val pixels = send.captureToImage().toPixelMap()
             val behind = pixels[0, pixels.height / 2]
             val fill = (if (canSend) requireNotNull(actionColors).appendContainer else requireNotNull(actionColors).sendContainer)
-                .copy(alpha = if (canSend || !dark) 1f else .4f).compositeOver(behind)
+                .compositeOver(behind)
             val actual = pixels[pixels.width / 2, pixels.height / 5]
             assertEquals("send red dark=$dark enabled=$canSend", fill.red, actual.red, .015f)
             assertEquals("send green dark=$dark enabled=$canSend", fill.green, actual.green, .015f)

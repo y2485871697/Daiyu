@@ -31,6 +31,11 @@ class ChatCompressionSendActivityTest : WiredActivityTestCase() {
                 assertEquals(if (phase == ComposerPhase.IDLE) 1 else 0, sends)
                 assertEquals(if (phase == ComposerPhase.IDLE) 0 else 1, supplements)
             } else node("chat-send").assertIsNotEnabled()
+            if (phase == ComposerPhase.IDLE) {
+                show(true, "")
+                node("chat-send").assertIsNotEnabled().performTouchInput { click(center) }
+                assertEquals(1, notices)
+            }
             if (globallyEnabled && phase != ComposerPhase.IDLE) {
                 show(true, "")
                 node("chat-control").assertIsEnabled().performTouchInput { click(center) }

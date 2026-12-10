@@ -124,7 +124,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 }
                 val next = sources.mapIndexed { index, source ->
                     val lane = if (source.kind == DetachedLane.BODY) bodyLane
-                        else playback.control.lane(listOf("reasoning", displayKey, source.source.id), identity, epoch) { emptyList() }
+                        else playback.control.lane(reasoningPresentationLane(displayKey, source.source.id), identity, epoch) { emptyList() }
                     val shown = source.source
                     backgroundInkPart(lane, shown, display[index], source.kind)
                 }
@@ -169,6 +169,8 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         "reasoning_cursor" to reasoningInk.values.sumOf { it.ink.position.toInt() },
                         "body_cursor" to (leadingInk.sumOf { it.ink.position.toInt() } + answerInk.sumOf { it.ink.position.toInt() }),
                         "narration_cursor" to if (motion != null && narrationTarget != null) motion.visible(narrationTarget) else 0,
+                        "retained_scope" to visualScope.diagnosticId,
+                        "narration_lane_instance" to narrationLane?.diagnosticId,
                         "workflow_steps" to content.steps.size, "workflow_cursor" to workflowIndex,
                         "background_admitted" to admittedThrough, "answer_released" to released,
                         "workflow_closed" to visualScope.backgroundClosed(displayKey, content.steps))
@@ -206,7 +208,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                                             waitForSource = pending == null
                                             break
                                         }
-                                        handoff.complete(item.reported)
+                                        handoff.completeInBackground(item.reported, item.markdownWindow, epoch)
                                     }
                                     else -> Unit
                                 }

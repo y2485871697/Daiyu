@@ -69,6 +69,7 @@ internal fun ReportedReasoningCard(
     onHandoffReady: (Boolean) -> Unit = {},
     appearance: WorkflowToolAppearance? = null,
     modifier: Modifier = Modifier,
+    replyKey: String = ownerKey,
     leadingIndicator: (@Composable (Boolean) -> Unit)? = null,
 ) {
     val summaries = reported.filter { hasReportedReasoningText(it.text) }
@@ -77,6 +78,8 @@ internal fun ReportedReasoningCard(
     val hasSummary = summaries.isNotEmpty()
     val arrived = appearance?.arrived != false
     val visualScope = LocalWorkflowVisualScope.current
+    val handoff = remember(visualScope, replyKey) { visualScope?.handoff(replyKey, reported) }
+    val detached = LocalReplyCursorDetached.current || !LocalChatPresentationActive.current
     val paused = LocalReasoningPaused.current || LocalReplyPlayback.current?.paused == true
     val colors = conversationColors()
     var observedLive by rememberSaveable(ownerKey) { mutableStateOf(isThinking) }
@@ -95,16 +98,18 @@ internal fun ReportedReasoningCard(
             val sourceWindow = LocalReasoningSourceWindows.current[summary.itemId]
             val projection = rememberMarkdownProjection(listOf(text), streaming = streamingProjection, windows = listOf(sourceWindow))
             val revealGate = parentExpanded && !manuallyCollapsed && (!stopped || currentOverride == true)
-            val presentationLane = listOf("reasoning", ownerKey, summary.itemId)
+            val presentationLane = reasoningPresentationLane(replyKey, summary.itemId)
             val playback = LocalReplyPlayback.current
-            SideEffect { if (!revealGate || staticExpansion) playback?.control?.skipLane(presentationLane) }
-            val ticket = remember(visualScope, ownerKey, summary.itemId) {
-                ReasoningRevealTicket(visualScope?.claimReasoning(ownerKey, summary.itemId) == true)
+            // A hidden foreground composition may coexist with the detached cursor owner.
+            SideEffect { if (!detached && (!revealGate || staticExpansion)) playback?.control?.skipLane(presentationLane) }
+            val completedOffscreen = handoff?.completedInBackground(summary, sourceWindow, revealResetEpoch) == true
+            val ticket = remember(visualScope, replyKey, summary.itemId) {
+                ReasoningRevealTicket(visualScope?.claimReasoning(replyKey, summary.itemId) == true)
             }
             val firstPresentation = remember(ticket, revealGate, revealResetEpoch) {
                 ticket.take() && revealGate && !stopped
-            }
-            val revealEnabled = arrived && revealGate && !staticExpansion && hasReportedReasoningText(text) &&
+            } && !completedOffscreen
+            val revealEnabled = !completedOffscreen && arrived && revealGate && !staticExpansion && hasReportedReasoningText(text) &&
                 (isThinking || observedLive || firstPresentation || currentOverride == true)
             // Saveable: a row recreated after scrolling back must keep typing feedback for the unrevealed tail.
             var observedDisplayLive by rememberSaveable(revealGate, revealResetEpoch) { mutableStateOf(isThinking) }
@@ -137,7 +142,7 @@ internal fun ReportedReasoningCard(
             val fullyDisplayed = !isThinking && !paused && revealEnabled && reveal.publication.active && reveal.settled
             // Shrinking the disclosure must not invalidate text already fully drawn for this source.
             SideEffect { if (fullyDisplayed) displayedCompletion = true }
-            val displaySettled = staticExpansion || displayedCompletion || reveal.settled
+            val displaySettled = completedOffscreen || staticExpansion || displayedCompletion || reveal.settled
             ReasoningSummaryDisplay(summary, projection, reveal, firstPresentation, displaySettled,
                 waitingForReveal = !staticExpansion && (firstPresentation && projection?.sources != listOf(text) ||
                     revealEnabled && (observedDisplayLive || firstPresentation) && !displaySettled))
@@ -338,7 +343,7 @@ internal fun ReasoningStepRow(
     ReportedReasoningCard("$ownerKey:reasoning:${reported.itemId}", listOf(reported),
         allowLiveTiming = allowLiveTiming, generationComplete = generationComplete, stopped = stopped, embedded = true,
         revealResetEpoch = revealResetEpoch, parentExpanded = parentExpanded,
-        onVisibleAdvance = onVisibleAdvance, onHandoffReady = onHandoffReady, appearance = appearance,
+        onVisibleAdvance = onVisibleAdvance, onHandoffReady = onHandoffReady, appearance = appearance, replyKey = ownerKey,
         modifier = Modifier.testTag("work-reasoning:${reported.itemId}").drawBehind {
             if (showConnector) drawLine(colors.line, Offset(5.dp.toPx(), 27.dp.toPx()),
                 Offset(5.dp.toPx(), minOf(size.height,

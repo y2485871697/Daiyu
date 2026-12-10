@@ -44,15 +44,23 @@ internal class ReplyPresentationControl(
         !hasTerminalDrawReceipt(turn) && (settledTurn != turn || hasUnspentInk())
 
     fun matches(turn: ChatTurnUi.Assistant) = turn.listKey == rowKey
-    fun observeLive() { runtimeObserved = true; observedLive = true }
+    fun observeLive(runtimeOwnsRun: Boolean = false) {
+        runtimeObserved = true
+        observedLive = true
+        // Only a real run can reopen composer controls after this reply was displayed.
+        if (runtimeOwnsRun) {
+            terminalDrawReceipt = null
+            backgroundControlReceipt = null
+        }
+    }
     fun hasObservedLive() = observedLive
 
-    // Lane readiness can oscillate during layout/remount. Only a terminal receipt (or stopping)
-    // relinquishes the composer control for this reply. A historical lane cannot acquire it.
+    // The draw receipt is snapshot-exact for rendering, but relinquishing the composer is
+    // sticky for this reply. Reloading a saved projection must not bring Pause back.
     fun needsComposerControls(turn: ChatTurnUi.Assistant) = matches(turn) && runtimeObserved &&
-        !finished && !turn.stopRequested && !turn.reasoningStopped && when (turn.status) {
-            RunStatus.RUNNING -> true
-            RunStatus.COMPLETED -> !hasTerminalDrawReceipt(turn) && backgroundControlReceipt != turn
+        !finished && !turn.stopRequested && !turn.reasoningStopped &&
+        terminalDrawReceipt == null && backgroundControlReceipt == null && when (turn.status) {
+            RunStatus.RUNNING, RunStatus.COMPLETED -> true
             else -> false
         }
     fun hasTerminalDrawReceipt(turn: ChatTurnUi.Assistant) = terminalDrawReceipt == turn
@@ -87,7 +95,14 @@ internal class ReplyPresentationControl(
         lanes.getOrPut(LaneKey(slot, parser, epoch)) { ReplyTypingLane(baseline().toList()) }
     fun skipLane(slot: Any) {
         val skipped = lanes.keys.filter { it.slot == slot }
-        skipped.forEach { key -> lanes.remove(key)?.let(::clearLanePending) }
+        skipped.forEach { key -> lanes.remove(key)?.let { lane ->
+            if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+                app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_reveal_lane_removed",
+                    "reply" to diagnosticId, "lane_instance" to lane.diagnosticId,
+                    "epoch" to key.epoch, "reasoning" to (slot is List<*> && slot.firstOrNull() == "reasoning"),
+                    "cursor" to lane.inks.values.sumOf { it.position.toInt() })
+            clearLanePending(lane)
+        } }
     }
     private fun clearLanePending(lane: ReplyTypingLane) {
         pendingLanes.remove(lane.motion)
@@ -117,7 +132,12 @@ internal class ChatReplyPresentationRetention {
     }
 }
 
+// The row's decorated disclosure/test key is not the reply identity used by detached playback.
+internal fun reasoningPresentationLane(replyKey: String, itemId: String): List<String> =
+    listOf("reasoning", replyKey, itemId)
+
 internal class ReplyTypingLane(val baseline: List<MarkdownTypingSource>) {
+    val diagnosticId by lazy(LazyThreadSafetyMode.NONE) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
     val inks = mutableStateMapOf<String, MarkdownInk>()
     val answerPaint = mutableMapOf<String, AnswerPaint>()
     val motion = MarkdownTypingState(baseline)

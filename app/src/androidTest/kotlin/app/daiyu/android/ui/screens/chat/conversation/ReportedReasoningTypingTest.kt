@@ -248,6 +248,48 @@ class ReportedReasoningTypingTest : WiredActivityTestCase() {
         } finally { release.countDown(); ui.mainClock.autoAdvance = true }
     }
 
+    private fun assertDetachedThoughtDoesNotReplay(viewport: Boolean) {
+        val source = "已经完成的思考摘要" + "甲".repeat(80)
+        prepare(source)
+        val value = turn(Path.WORK, source, live = false)
+        val thought = value.workflowContent().steps.filterIsInstance<MessageContentUi.Reasoning>().single().reported
+        val control = ReplyPresentationControl(value.listKey, initiallyLive = true)
+        val playback = ReplyPlayback(control, runtimePaused = false)
+        val scope = control.workflowScope
+        val handoff = scope.handoff(value.listKey, emptyList())
+        var detached by mutableStateOf(true)
+        var advances = 0
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread { activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    CompositionLocalProvider(LocalWorkflowVisualScope provides scope, LocalReplyPlayback provides playback) {
+                        BackgroundReplyBody(value.listKey, playback, scope, 0L, background = { detached },
+                            read = { value }, onAdvance = { _, _ -> }, requestComplete = true,
+                            viewportDetached = { viewport && detached })
+                        if (!detached) ReasoningStepRow(value.listKey, thought, onVisibleAdvance = { advances++ })
+                    }
+                }
+            } }
+            await {
+                var ready = false
+                instrumentation.runOnMainSync { ready = handoff.completedInBackground(thought, null, 0L) }
+                ready
+            }
+            mainThread { detached = false }
+            ui.mainClock.advanceTimeBy(64)
+            ui.onNodeWithText("已思考").assertExists()
+            ui.onNodeWithTag("reported-reasoning-content:${value.listKey}:reasoning:r").assertDoesNotExist()
+            ui.onNodeWithTag("reported-reasoning-header:${value.listKey}:reasoning:r").performClick()
+            await { visibleText().contains(source) }
+            assertEquals(0, advances)
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    fun testBackgroundCompletionDoesNotReplayWhenForegroundReturns() = assertDetachedThoughtDoesNotReplay(false)
+
+    fun testViewportCompletionDoesNotReplayWhenHistoryScrollReturns() = assertDetachedThoughtDoesNotReplay(true)
+
     fun testQueuedTerminalThoughtKeepsThinkingUntilVisibleTextSettles() {
         val text = "排队的完整摘要" + "甲".repeat(160)
         prepare(text)

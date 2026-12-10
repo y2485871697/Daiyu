@@ -39,6 +39,17 @@ class MessageGenerationActionsContract(unittest.TestCase):
         self.assertIn("action != MessageAction.BRANCH && !controller.messageMutationsAvailable()", host)
         self.assertIn("REGEN_BUSY", host)
 
+    def test_branch_distinguishes_missing_durable_target_from_snapshot_read_failure(self):
+        activity = (SRC / "MainActivity.kt").read_text()
+        branch = activity.split("onBranch = branch@{", 1)[1].split("}, onEditUser =", 1)[0]
+        self.assertIn("if (exactTarget != null && controller.messageMutationsAvailable())", branch)
+        self.assertIn("if (!branchOwnerCurrent()) return@loadMessageBranchSnapshot", branch)
+        self.assertIn("if (snapshot == null)", branch)
+        self.assertIn("if (target == null)", branch)
+        self.assertIn("这条消息不在可分支的已保存历史中", branch)
+        self.assertLess(branch.index("if (target == null)"), branch.index("messageActionHost.bind(snapshot"))
+        self.assertIn("messageBranchAvailable(behindCompressionDialog) && displayWindow == null", activity)
+
     def test_live_branch_uses_an_independent_worker_and_lifetime_pin(self):
         controller = (SRC / "ChatController.kt").read_text()
         self.assertIn("private val messageBranchExecutor=Executors.newSingleThreadExecutor()", controller)

@@ -27,4 +27,16 @@ class ReasoningHandoffTest {
         handoff.complete(second)
         assertTrue(handoff.ready(listOf(first, second)))
     }
+    @Test fun detachedReceiptOnlySuppressesExactlyTheCompletedThought() {
+        val thought = ReportedReasoning("r", "thought finished")
+        val handoff = ReasoningHandoff(emptyList())
+        handoff.complete(thought)
+        assertFalse(handoff.completedInBackground(thought, null, 0L))
+        handoff.completeInBackground(thought, null, 0L)
+        assertTrue(handoff.completedInBackground(thought, null, 0L))
+        assertFalse(handoff.completedInBackground(thought.copy(text = "different"), null, 0L))
+        assertFalse(handoff.completedInBackground(thought.copy(activeSinceNanos = 1L), null, 0L))
+        assertFalse(handoff.completedInBackground(thought, null, 1L))
+    }
+
 }

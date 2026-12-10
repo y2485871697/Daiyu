@@ -89,7 +89,7 @@ internal fun DetachedReplyBody(turn: ChatTurnUi.Assistant, workflow: AssistantWo
         val reasoningSource = MarkdownTypingSource(reported.itemId, reasoningProjection.sources.singleOrNull() ?: reported.text,
             reasoningProjection.windows.singleOrNull() ?: sourceWindow)
         val displayed = reasoningProjection.displayTextAt(0)
-        val reasoningSlot = listOf("reasoning", turn.listKey, reported.itemId)
+        val reasoningSlot = reasoningPresentationLane(turn.listKey, reported.itemId)
         val reasoningLane = remember(playback.control, reasoningSlot, parser, epoch) {
             playback.control.lane(reasoningSlot, parser, epoch) { listOf(reasoningSource) }
         }

@@ -100,8 +100,8 @@ class ChatThemeInteractionActivityTest : WiredActivityTestCase() {
                     val colors = chatActionColors()
                     val buttons = app.daiyu.android.ui.screens.assistants.assistantPreviewPalette()
                     SideEffect {
-                        assertEquals(if (mode == AppearanceThemeMode.DARK) buttons.primary else Color(0xFFE8E7EE), colors.sendContainer)
-                        assertEquals(if (mode == AppearanceThemeMode.DARK) buttons.onPrimary else buttons.accent, colors.sendContent)
+                        assertEquals(if (mode == AppearanceThemeMode.DARK) Color(0xFF33313A) else Color(0xFFE8E7EE), colors.sendContainer)
+                        assertEquals(if (mode == AppearanceThemeMode.DARK) Color(0xFFDDD9E4) else buttons.accent, colors.sendContent)
                         assertEquals(buttons.primary, colors.appendContainer)
                         assertEquals(buttons.onPrimary, colors.appendContent)
                     }

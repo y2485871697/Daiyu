@@ -317,7 +317,8 @@ internal fun DaiyuChatScreen(
         }
     }
     SideEffect {
-        if (reply?.status == app.daiyu.android.domain.RunStatus.RUNNING) presentation.observeLive()
+        if (reply?.status == app.daiyu.android.domain.RunStatus.RUNNING)
+            presentation.observeLive(runtimeOwnsRun = presentationActive && runtimePhase != ComposerPhase.IDLE)
         if (reply?.reasoningStopped == true) presentation.stopAtVisible()
         if (state.composer.preparingSendKey != null) presentation.pause(false)
         when (runtimePhase) {
@@ -327,7 +328,7 @@ internal fun DaiyuChatScreen(
         }
     }
     val playback = remember(presentation, runtimePhase) { ReplyPlayback(presentation, runtimePhase == ComposerPhase.PAUSED) }
-    val presentationOnly = runtimePhase == ComposerPhase.IDLE && reply?.let(presentation::needsComposerControls) == true
+    val presentationOnly = presentationActive && runtimePhase == ComposerPhase.IDLE && reply?.let(presentation::needsComposerControls) == true
     val composerPhase = if (!presentationOnly) runtimePhase else if (playback.paused) ComposerPhase.PAUSED else ComposerPhase.RUNNING
     SideEffect {
         reply?.let(presentation::updateFeedback)

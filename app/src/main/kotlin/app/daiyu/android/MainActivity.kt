@@ -3733,7 +3733,7 @@ class MainActivity : ComponentActivity() {
                 } == true
             }
         } ?: emptySet(),
-        messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog),
+        messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog) && displayWindow == null,
         regenerationPreparing = renderedRegeneration != null && (controlOwner == null || controller.dataBusy),
         messageSpeechEnabled = displayWindow == null && controller.ready,
         messageActionsCovered = !chatRouteSelected || sidebarVisible,
@@ -3874,29 +3874,44 @@ class MainActivity : ComponentActivity() {
         onBranch = branch@{ id ->
             if (!controller.messageBranchAvailable() || !editorMatches() || !voiceForeground ||
                 retainedPage != "chat" || sidebarVisible || displayWindow != null) return@branch
-            if (actionSnapshot != null && controller.messageMutationsAvailable()) messageCallbacks.onBranch(id)
+            val exactTarget = actionSnapshot?.let { it.renderedTargets[id] ?: it.targets[id] }
+            if (exactTarget != null && controller.messageMutationsAvailable()) messageCallbacks.onBranch(id)
             else {
                 val owner = selected?.id ?: return@branch
                 val rows = shown.map { it.second }
-                controller.loadMessageBranchSnapshot(owner) { snapshot ->
-                    if (editorMatches() && selected?.id == owner && messageActionVisit === renderedActionVisit &&
-                        retainedPage == "chat" && !sidebarVisible && voiceForeground && snapshot != null &&
-                        snapshot.matchesRendered(rows.filter { it.id.value in snapshot.rowRevisions })) {
-                        messageActionHost.bind(snapshot,
-                            isCurrent = { activityUsable() && selectionReady && selected?.id == owner &&
-                                messageActionVisit === renderedActionVisit && editorGeneration == renderedEditorGeneration &&
-                                draftRevision == renderedDraftRevision && inlineMessageEditor?.visit === renderedInlineVisit &&
-                                retainedPage == "chat" && !sidebarVisible && voiceForeground && displayWindow == null },
-                            result = { outcome -> guard {
-                                when (outcome) {
-                                    is MessageActionResult.Branch -> select(outcome.conversation)
-                                    is MessageActionResult.Unknown -> { refreshUnknownBranchOutcome(); toast(outcome.reason) }
-                                    is MessageActionResult.Rejected -> toast(outcome.reason)
-                                    else -> Unit
-                                }
-                            } }).onBranch(id)
+                fun branchOwnerCurrent() = editorOwnerMatches() && activityUsable() && selectionReady &&
+                    selected?.id == owner && messageActionVisit === renderedActionVisit &&
+                    editorGeneration == renderedEditorGeneration && draftRevision == renderedDraftRevision &&
+                    inlineMessageEditor?.visit === renderedInlineVisit && retainedPage == "chat" &&
+                    !sidebarVisible && voiceForeground && displayWindow == null
+                val admitted = controller.loadMessageBranchSnapshot(owner) { snapshot ->
+                    if (!branchOwnerCurrent()) return@loadMessageBranchSnapshot
+                    if (snapshot == null) {
+                        toast("无法读取分支来源，请稍后再试")
+                        return@loadMessageBranchSnapshot
                     }
+                    val target = snapshot.renderedTargets[id] ?: snapshot.targets[id]
+                    if (target == null) {
+                        // A live supplement may be displayed but still belong to the mutable run.
+                        // Do not redirect this click to another message or fabricate a branch target.
+                        toast("这条消息不在可分支的已保存历史中，请选择更早的消息或等当前运行结束")
+                        return@loadMessageBranchSnapshot
+                    }
+                    if (!snapshot.matchesRendered(rows.filter { it.id.value in snapshot.rowRevisions })) {
+                        toast("分支来源消息已变化，请重新选择")
+                        return@loadMessageBranchSnapshot
+                    }
+                    messageActionHost.bind(snapshot, isCurrent = ::branchOwnerCurrent,
+                        result = { outcome -> guard {
+                            when (outcome) {
+                                is MessageActionResult.Branch -> select(outcome.conversation)
+                                is MessageActionResult.Unknown -> { refreshUnknownBranchOutcome(); toast(outcome.reason) }
+                                is MessageActionResult.Rejected -> toast(outcome.reason)
+                                else -> Unit
+                            }
+                        } }).onBranch(id)
                 }
+                if (!admitted) toast("暂时不能读取分支来源，请稍后再试")
             }
         }, onEditUser = messageCallbacks.onEditUser,
         editingMessageKey = inlineMessageEditor?.key?.takeUnless {

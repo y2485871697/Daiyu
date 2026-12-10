@@ -17,8 +17,8 @@ internal fun chatActionColors(): ChatActionColors {
     val buttons = assistantPreviewPalette()
     val filled = LocalAppearanceDark.current
     return ChatActionColors(
-        sendContainer = if (filled) buttons.primary else Color(0xFFE8E7EE),
-        sendContent = if (filled) buttons.onPrimary else buttons.accent,
+        sendContainer = if (filled) Color(0xFF33313A) else Color(0xFFE8E7EE),
+        sendContent = if (filled) Color(0xFFDDD9E4) else buttons.accent,
         appendContainer = buttons.primary,
         appendContent = buttons.onPrimary,
     )

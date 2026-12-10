@@ -160,7 +160,8 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     val mediaSubmitting = state.mediaSubmissionKey != null
     val submitting = preparingSend || regenerating
     val textAction = hasText && !submitting
-    val compressionBlocked = !mediaSubmitting && !submitting && state.mainContextCompressing && (textAction || state.phase == ComposerPhase.IDLE)
+    val emptyIdleSend = !hasText && !submitting && state.phase == ComposerPhase.IDLE
+    val compressionBlocked = !mediaSubmitting && !submitting && state.mainContextCompressing && textAction
     val primaryEnabled = !mediaSubmitting && !state.regenerationPausing && (regenerating || preparingSend || if (textAction) state.textActionEnabled() else state.enabled && state.phase != ComposerPhase.IDLE)
     val primaryVisualEnabled = !mediaSubmitting && (submitting || if (textAction) state.copy(enabled = visualEnabled).textActionEnabled()
         else visualEnabled && state.phase != ComposerPhase.IDLE)
@@ -186,6 +187,19 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
         textAction -> "发送"
         state.phase == ComposerPhase.RUNNING -> "暂停"
         else -> "发送"
+    }
+    val hasDraftText = state.text.isNotBlank()
+    val primaryClickable = pageActive && (primaryEnabled || compressionBlocked)
+    androidx.compose.runtime.LaunchedEffect(pageActive, state.phase, primaryLabel, primaryClickable,
+        primaryVisualEnabled, hasDraftText, state.editingMessageCanSubmit, state.imageSendAvailable,
+        state.videoSendAvailable, compressionBlocked, state.presentationOnly) {
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        if (trace.active) trace.record("chat_composer_primary", "phase" to state.phase.name,
+            "action" to primaryLabel, "clickable" to primaryClickable, "visual_enabled" to primaryVisualEnabled,
+            "page_active" to pageActive, "draft_present" to hasDraftText,
+            "edit_available" to state.editingMessageCanSubmit, "image_available" to state.imageSendAvailable,
+            "video_available" to state.videoSendAvailable, "compression_blocked" to compressionBlocked,
+            "presentation_only" to state.presentationOnly)
     }
     val headerActionVisible = editing || state.queuedMessages.isNotEmpty()
     val workspaceGestureEnabled = state.text.isEmpty()
@@ -377,9 +391,10 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                 else -> "chat-control"
                             }).then(if (submitting || mediaSubmitting) Modifier else Modifier.controlGesture(actions, pageActive && primaryEnabled, pressedControlActions)),
                                 containerColor = if (compressionBlocked) MiuixTheme.colorScheme.onSurface.copy(alpha = .12f)
+                                    else if (emptyIdleSend) appearance.sendContainer
                                     else (if (submitting || textAction || state.phase != ComposerPhase.IDLE) appearance.appendContainer else appearance.sendContainer)
-                                        .copy(alpha = if (primaryVisualEnabled || (!dark && state.phase == ComposerPhase.IDLE)) 1f else .4f),
-                                enabled = pageActive && (primaryEnabled || compressionBlocked), containerSize = 28.dp, visualEnabled = primaryVisualEnabled, animateChanges = true, motion = primaryMotion, iconCrossfade = !mediaSubmitting && !regenerating,
+                                        .copy(alpha = if (primaryVisualEnabled) 1f else .4f),
+                                enabled = primaryClickable, containerSize = 28.dp, visualEnabled = primaryVisualEnabled, animateChanges = true, motion = primaryMotion, iconCrossfade = !mediaSubmitting && !regenerating,
                                 tint = if (compressionBlocked) MiuixTheme.colorScheme.onSurface
                                     else if (submitting || textAction || state.phase != ComposerPhase.IDLE) appearance.appendContent else appearance.sendContent,
                                 iconSize = if (submitting || !textAction && state.phase != ComposerPhase.IDLE) 14.dp else 16.dp,

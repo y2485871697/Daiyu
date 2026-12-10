@@ -26,8 +26,8 @@ class ComposerSurfaceColorContractTest(unittest.TestCase):
 
     def test_idle_empty_is_neutral_and_all_active_actions_share_append_colors(self):
         appearance = (CHAT / 'ChatAppearance.kt').read_text()
-        self.assertIn('sendContainer = if (filled) buttons.primary else Color(0xFFE8E7EE)', appearance)
-        self.assertIn('sendContent = if (filled) buttons.onPrimary else buttons.accent', appearance)
+        self.assertIn('sendContainer = if (filled) Color(0xFF33313A) else Color(0xFFE8E7EE)', appearance)
+        self.assertIn('sendContent = if (filled) Color(0xFFDDD9E4) else buttons.accent', appearance)
         self.assertIn('appendContainer = buttons.primary', appearance)
         self.assertIn('appendContent = buttons.onPrimary', appearance)
         composer = (CHAT / 'ChatComposer.kt').read_text()
@@ -37,10 +37,13 @@ class ComposerSurfaceColorContractTest(unittest.TestCase):
         self.assertIn('iconSize = if (submitting || !textAction && state.phase != ComposerPhase.IDLE) 14.dp else 16.dp', composer)
 
 
-    def test_disabled_light_idle_send_does_not_fade_its_background_again(self):
+    def test_disabled_empty_send_uses_neutral_background_in_both_themes(self):
         composer = (CHAT / 'ChatComposer.kt').read_text()
-        self.assertIn('.copy(alpha = if (primaryVisualEnabled || (!dark && state.phase == ComposerPhase.IDLE)) 1f else .4f)', composer)
-        self.assertIn('enabled = pageActive && (primaryEnabled || compressionBlocked), containerSize = 28.dp', composer)
+        self.assertIn('else if (emptyIdleSend) appearance.sendContainer', composer)
+        self.assertIn('!hasText && !submitting && state.phase == ComposerPhase.IDLE', composer)
+        self.assertIn('.copy(alpha = if (primaryVisualEnabled) 1f else .4f)', composer)
+        self.assertIn('val primaryClickable = pageActive && (primaryEnabled || compressionBlocked)', composer)
+        self.assertIn('enabled = primaryClickable, containerSize = 28.dp', composer)
         self.assertIn('containerColor = if (compressionBlocked) MiuixTheme.colorScheme.onSurface.copy(alpha = .12f)', composer)
         self.assertIn('tint = if (compressionBlocked) MiuixTheme.colorScheme.onSurface', composer)
         self.assertIn('state.textActionEnabled()', composer)
@@ -48,13 +51,6 @@ class ComposerSurfaceColorContractTest(unittest.TestCase):
         self.assertIn('enabled = enabled, role = Role.Button', icon)
         self.assertIn('visualEnabled: Boolean = enabled', icon)
         self.assertIn('tint = if (visualEnabled) tint else tint.copy(alpha = 0.38f)', icon)
-        for enabled in (False, True):
-            for dark in (False, True):
-                for phase in ('IDLE', 'RUNNING', 'PAUSED'):
-                    old = 1.0 if enabled else .4
-                    new = 1.0 if enabled or (not dark and phase == 'IDLE') else .4
-                    if dark or phase != 'IDLE':
-                        self.assertEqual(old, new)
 
     def test_android_regressions_cover_pixels_and_disabled_clicks(self):
         glass = (ANDROID_TEST / 'ChatGlassBackdropActivityTest.kt').read_text()

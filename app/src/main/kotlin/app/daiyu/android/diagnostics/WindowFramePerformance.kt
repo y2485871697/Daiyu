@@ -69,6 +69,10 @@ internal class WindowFramePerformance private constructor(
         nextScrollProbeNs = now + 2_000_000_000L
         val ticket = ++scrollTicket
         val main = Looper.getMainLooper().thread
+        // Read status once per burst, not the list or identity of installed services. Never query nodes.
+        val accessibility = activity.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+        val accessibilityEnabled = accessibility?.isEnabled == true
+        val touchExploration = accessibility?.isTouchExplorationEnabled == true
         var remaining = 12
         worker.postDelayed(object : Runnable {
             override fun run() {
@@ -84,7 +88,15 @@ internal class WindowFramePerformance private constructor(
                     symbols.put(it.className.take(180) + "#" + it.methodName.take(100))
                 }
                 log.append(epoch, org.json.JSONObject().put("kind", "chat_scroll_stack")
-                    .put("start_ns", start).put("end_ns", end).put("symbols", symbols))
+                    .put("start_ns", start).put("end_ns", end)
+                    .put("phase", if (scrollPhase == BackPerformanceRecorder.Scroll.DRAG) "drag" else "scroll")
+                    .put("accessibility_enabled", accessibilityEnabled).put("touch_exploration", touchExploration)
+                    .put("accessibility_stack", stack.any {
+                        it.className.startsWith("androidx.compose.ui.semantics.") ||
+                            it.className.startsWith("androidx.compose.ui.platform.AndroidComposeViewAccessibilityDelegate") ||
+                            it.className.startsWith("android.view.accessibility.")
+                    })
+                    .put("symbols", symbols))
                 if (--remaining > 0 && end - start < 3_000_000L) worker.postDelayed(this, 83L)
             }
         }, 17L)

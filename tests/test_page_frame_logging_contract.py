@@ -49,6 +49,29 @@ class PageFrameLoggingContract(unittest.TestCase):
         self.assertNotIn("Log.d(", source)
         self.assertNotIn("window.title", source)
 
+    def test_chat_scroll_probe_is_bounded_and_does_not_read_accessibility_nodes(self):
+        source = (APP / "diagnostics/WindowFramePerformance.kt").read_text()
+        probe = source.split("private fun scrollProbe", 1)[1].split("internal fun requestPopup", 1)[0]
+        self.assertIn("log.captureEpoch() ?: return", probe)
+        self.assertIn("var remaining = 12", probe)
+        for counter in ("accessibility_enabled", "touch_exploration", "accessibility_stack"):
+            self.assertIn(f'"{counter}"', probe)
+        self.assertNotIn("rootInActiveWindow", probe)
+        self.assertNotIn("getEnabledAccessibilityServiceList", probe)
+
+    def test_history_scroll_records_counts_and_separate_page_apply_time(self):
+        source = (APP / "ui/screens/chat/conversation/ChatMessageList.kt").read_text()
+        probe = source.split("// Use a coarse timer", 1)[1].split("// Keep a single motion", 1)[0]
+        self.assertIn("listState.isScrollInProgress", probe)
+        self.assertIn("while (app.daiyu.android.diagnostics.ChatGeometryTrace.active)", probe)
+        self.assertIn("delay(250)", probe)
+        for counter in ("plain_rows", "image_rows", "video_rows", "workflow_rows", "reasoning_rows"):
+            self.assertIn(f'"{counter}"', probe)
+        activity = (APP / "MainActivity.kt").read_text()
+        paging = activity.split("private fun loadEarlier", 1)[1].split("private fun copyMessage", 1)[0]
+        for counter in ("history_scroll_page", "read_and_dispatch_us", "apply_us", "added_rows"):
+            self.assertIn(f'"{counter}"', paging)
+
     def test_writer_is_bounded_and_capture_does_not_take_file_lock(self):
         source = (APP / "diagnostics/FramePerformanceLog.kt").read_text()
         self.assertIn("ArrayBlockingQueue(8)", source)

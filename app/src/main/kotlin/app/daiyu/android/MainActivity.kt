@@ -8547,16 +8547,23 @@ class MainActivity : ComponentActivity() {
         val cursor = EarlierHistoryCursor(id, editorGeneration, controller.dataRevision, before)
         if (automatic && earlierHistoryExhausted == cursor) return
         earlierHistoryRead = lifecycleScope.launch {
+            val trace = app.daiyu.android.diagnostics.ChatGeometryTrace.active
+            val started = if (trace) System.nanoTime() else 0L
+            var resumedAfterRead = 0L
+            var outcome = "stale"
+            var added = 0
             try {
                 val (earlier, projected) = withContext(Dispatchers.IO) {
                     if (display == null) controller.database.chatMessages(id, before) to null
                     else emptyList<Pair<Long, Message>>() to controller.database.displayMessages(id, before)
                 }
+                if (trace) resumedAfterRead = System.nanoTime()
                 if (!activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible ||
                     selected?.id != id || editorGeneration != cursor.editor || controller.dataRevision != cursor.dataRevision ||
                     displayWindow !== display || (display?.rows?.firstOrNull()?.first ?: shown.firstOrNull()?.first) != before) return@launch
-                val added = projected?.rows?.size ?: earlier.size
+                added = projected?.rows?.size ?: earlier.size
                 if (added == 0) {
+                    outcome = "empty"
                     earlierHistoryExhausted = cursor
                     return@launch
                 }
@@ -8580,12 +8587,23 @@ class MainActivity : ComponentActivity() {
                 }
                 if (!automatic) requestScroll(follow = false)
                 publishChat()
+                outcome = "published"
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                outcome = "cancelled"
                 throw cancelled
             } catch (_: Exception) {
+                outcome = "failed"
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_ERROR)
             } finally {
                 earlierHistoryRead = null
+                if (trace) {
+                    val end = System.nanoTime()
+                    app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_scroll_page",
+                        "automatic" to automatic, "display_window" to (display != null),
+                        "outcome" to outcome, "added_rows" to added,
+                        "read_and_dispatch_us" to (((if (resumedAfterRead == 0L) end else resumedAfterRead) - started) / 1000),
+                        "apply_us" to (if (resumedAfterRead == 0L) 0L else (end - resumedAfterRead) / 1000))
+                }
             }
         }
     }

@@ -1344,6 +1344,49 @@ internal fun ChatMessageList(
             else null
         }.collect { oldest -> if (oldest != null) actions.onApproachHistoryStart() }
     }
+    // Use a coarse timer only for opted-in scrolls; don't subscribe to viewport changes per frame.
+    LaunchedEffect(listState) {
+        snapshotFlow { pageActive && scrollResumed && listState.isScrollInProgress }.collectLatest { scrolling ->
+            if (!scrolling) return@collectLatest
+            while (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
+                val layout = listState.layoutInfo
+                val bottom = layout.viewportEndOffset - currentOcclusionPx
+                val window = currentTurns
+                var visible = 0
+                var images = 0
+                var videos = 0
+                var workflow = 0
+                var reasoning = 0
+                var plain = 0
+                for (item in layout.visibleItemsInfo) {
+                    if (visible == 24) break
+                    if (item.size <= 0 || item.offset >= bottom || item.offset + item.size <= layout.viewportStartOffset) continue
+                    val turn = window.getOrNull(item.index) ?: continue
+                    if (turn.listKey != item.key) continue
+                    visible++
+                    val content = when (turn) {
+                        is ChatTurnUi.User -> turn.content
+                        is ChatTurnUi.Assistant -> {
+                            if (turn.workProcess != null) workflow++
+                            if (turn.reportedReasoning.isNotEmpty()) reasoning++
+                            turn.content
+                        }
+                    }
+                    val image = content.any { it is MessageContentUi.Image }
+                    val video = content.any { it is MessageContentUi.Video }
+                    if (image) images++
+                    if (video) videos++
+                    if (!image && !video && (turn !is ChatTurnUi.Assistant ||
+                            (turn.workProcess == null && turn.reportedReasoning.isEmpty()))) plain++
+                }
+                app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_scroll_viewport",
+                    "dragging" to currentDragging, "visible_rows" to visible,
+                    "image_rows" to images, "video_rows" to videos, "workflow_rows" to workflow,
+                    "reasoning_rows" to reasoning, "plain_rows" to plain)
+                kotlinx.coroutines.delay(250)
+            }
+        }
+    }
     // Keep a single motion across target-height updates instead of snapping each new line.
     LaunchedEffect(listState, resumeFollowEpoch) {
         clearanceLayout.followViewport = null

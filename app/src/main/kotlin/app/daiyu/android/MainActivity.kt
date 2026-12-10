@@ -8176,7 +8176,7 @@ class MainActivity : ComponentActivity() {
         publishChat()
     }
 
-    private fun composerPageAvailable() = !sidebarVisible && controller.ready && selectionReady &&
+    private fun composerPageAvailable(ignoreSidebar: Boolean = false) = (ignoreSidebar || !sidebarVisible) && controller.ready && selectionReady &&
         controller.problem?.startsWith("会话恢复失败") != true && !shizukuWritesBlocked && !mcpPreparing && mcpApproval == null
 
     private fun withComposerAdmission(composer: ComposerUi): ComposerUi {
@@ -8185,9 +8185,13 @@ class MainActivity : ComponentActivity() {
         val composerAvailable = pageAvailable && controller.textSendState() == null && pendingTextSend == null && !imageHost.sending
         val allowed = composerAvailable && currentPage
         // Opening a tool does not write or resend the frozen draft. Each tool retains its own admission.
-        val toolsAvailable = pageAvailable && currentPage &&
-            (composer.preparingSendKey != null || composer.mediaSubmissionKey != null)
+        val submitting = composer.preparingSendKey != null || composer.mediaSubmissionKey != null
+        val toolsAvailable = pageAvailable && currentPage && submitting
+        // The drawer owns input and IME, but is not a reason to dim the revealed chat.
+        val drawerKeepsComposerAppearance = sidebarVisible && currentPage && composerPageAvailable(ignoreSidebar = true) &&
+            (submitting || controller.textSendState() == null && pendingTextSend == null && !imageHost.sending)
         return composer.copy(enabled = allowed, toolsAvailableDuringSend = toolsAvailable,
+            drawerKeepsComposerAppearance = drawerKeepsComposerAppearance,
             gptSpeedSaving = composerAvailable && gptSpeedSaveOwner != null,
             gptSpeedEnabled = allowed && controller.active == null && !controller.hasLiveChildTasks() &&
                 gptSpeedSaveOwner == null && pendingTextSend == null &&

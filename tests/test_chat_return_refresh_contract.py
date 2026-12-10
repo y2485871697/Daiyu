@@ -63,7 +63,7 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
         for signature in ('private fun composerShortcutAvailable()', 'private fun currentChatControlAvailable()'):
             self.assertNotIn('chatReturnRefresh', self.main.split(signature, 1)[1].split('\n', 1)[0])
         self.assertIn('voiceForeground && messageActionVisit', self.main)
-        self.assertIn('private fun composerPageAvailable() = !sidebarVisible && controller.ready && selectionReady', self.main)
+        self.assertIn('private fun composerPageAvailable(ignoreSidebar: Boolean = false) = (ignoreSidebar || !sidebarVisible) && controller.ready && selectionReady', self.main)
         self.assertNotIn('if (chatReturnRefresh != null) return@guard', self.main)
         self.assertNotIn('chatReturnRefresh == null', self.main)
         self.assertIn('val allowed = composerAvailable && currentPage', self.main)

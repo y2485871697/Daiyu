@@ -7,6 +7,7 @@ import androidx.compose.ui.test.*
 import app.daiyu.android.domain.Conversation
 import app.daiyu.android.ui.model.ConversationPaneUiState
 import app.daiyu.android.ui.model.searchResults
+import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
 
 /** Ordinary selection changes the owner in place; management only changes its checkbox selection. */
 class ConversationPaneManagementActivityTest : WiredActivityTestCase() {
@@ -41,6 +42,9 @@ class ConversationPaneManagementActivityTest : WiredActivityTestCase() {
             assertEquals("保留侧栏", paneState().searchQuery)
             assertEquals(conversation.id.value, fixture.controller.preferences.getString("selected", null))
             assertEquals(expectedDraft, hostValue("getDraft"))
+            val composer = (hostValue("getChatState") as ChatScreenState).composer
+            assertFalse(composer.enabled)
+            assertTrue(composer.drawerKeepsComposerAppearance)
         }
         node("conversation-drawer").assertIsDisplayed()
         node("drawer-conversation:${conversation.id.value}").assertIsDisplayed().assertIsSelected()

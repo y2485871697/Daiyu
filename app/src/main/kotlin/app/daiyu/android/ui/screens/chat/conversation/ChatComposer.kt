@@ -127,7 +127,8 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     val toolbarEnabled = toolEntriesEnabled && !editing
     val attachmentEnabled = if (editing) pageActive && state.enabled else toolEntriesEnabled
     val regenerating = state.regenerationPreparingKey != null
-    val visualEnabled = state.enabled || state.gptSpeedSaving || regenerating || state.toolsAvailableDuringSend
+    val visualEnabled = state.enabled || state.gptSpeedSaving || regenerating || state.toolsAvailableDuringSend ||
+        state.drawerKeepsComposerAppearance
     val colors = MiuixTheme.colorScheme
     val appearance = chatActionColors()
     val chrome = chatChromeColors().copy(accent = conversationColors().accent)

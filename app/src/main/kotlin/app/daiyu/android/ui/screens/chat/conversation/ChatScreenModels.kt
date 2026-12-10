@@ -231,6 +231,7 @@ data class ComposerUi(
     /** Keep colors steady during the owned speed write; enabled still gates every operation. */
     val gptSpeedSaving: Boolean = false,
     val toolsAvailableDuringSend: Boolean = false,
+    val drawerKeepsComposerAppearance: Boolean = false,
     val preparingSendKey: String? = null,
     val regenerationPreparingKey: String? = null,
     val regenerationPausing: Boolean = false,

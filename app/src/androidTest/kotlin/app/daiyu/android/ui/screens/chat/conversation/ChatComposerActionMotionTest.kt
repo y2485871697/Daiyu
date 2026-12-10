@@ -282,6 +282,30 @@ class ChatComposerActionMotionTest private constructor(private val scale: Compos
             assertEquals(5, releases)
         }
     }
+    fun testDrawerLocksInputWithoutDimmingComposerActions() {
+        var state by mutableStateOf(ComposerUi(text = "草稿"))
+        var sends = 0
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.width(320.dp)) { ChatComposer(state, ChatScreenActions(onSend = { sends++ })) }
+            }
+        } }
+        val tags = listOf("chat-send", "chat-model", "chat-attach", "chat-reasoning", "chat-context")
+        awaitVisualIdle()
+        val before = tags.associateWith { captureScreenNode(node(it)) }
+        ui.runOnIdle { state = state.copy(enabled = false, drawerKeepsComposerAppearance = true) }
+        listOf("chat-send", "chat-model", "chat-attach", "chat-reasoning", "chat-draft").forEach {
+            node(it).assertIsNotEnabled()
+        }
+        awaitVisualIdle()
+        tags.forEach { tag ->
+            assertEquals("drawer must not dim $tag", 0,
+                differentPixels(before.getValue(tag), captureScreenNode(node(tag))))
+        }
+        node("chat-send").performTouchInput { click() }
+        assertEquals(0, sends)
+    }
+
     fun testMediaSubmissionKeepsNormalSendWithoutCancelOrRunAuthority() {
         var state by mutableStateOf(ComposerUi(text = "图片消息", enabled = false,
             phase = ComposerPhase.IDLE, mediaSubmissionKey = "exact-image-attempt"))

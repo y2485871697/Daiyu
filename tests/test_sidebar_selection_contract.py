@@ -148,7 +148,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         host = (SRC / 'MainActivity.kt').read_text()
         self.assertIn('onOpen = { openSidebar() }, onDismiss = { dismissSidebar() }', host)
         self.assertIn(
-            'private fun composerPageAvailable() = !sidebarVisible && '
+            'private fun composerPageAvailable(ignoreSidebar: Boolean = false) = (ignoreSidebar || !sidebarVisible) && '
             'controller.ready && selectionReady && controller.problem?.startsWith("会话恢复失败") != true && '
             '!shizukuWritesBlocked && !mcpPreparing && mcpApproval == null',
             ' '.join(host.split()),
@@ -156,6 +156,11 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('val currentPage = !controller.dataBusy && dataRevision == controller.dataRevision', host)
         self.assertIn('val allowed = composerAvailable && currentPage', host)
         self.assertIn('val toolsAvailable = pageAvailable && currentPage', host)
+        self.assertIn('val drawerKeepsComposerAppearance = sidebarVisible && currentPage && composerPageAvailable(ignoreSidebar = true)', host)
+        composer = (SRC / 'ui/screens/chat/conversation/ChatComposer.kt').read_text()
+        paint = composer.split('val visualEnabled =', 1)[1].split('val colors =', 1)[0]
+        self.assertIn('state.drawerKeepsComposerAppearance', paint)
+        self.assertNotIn('drawerKeepsComposerAppearance', composer.split('val toolEntriesEnabled =', 1)[1].split('val regenerating', 1)[0])
 
     def test_activity_regression_covers_reselection_drafts_filter_and_explicit_close(self):
         test = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ConversationPaneManagementActivityTest.kt').read_text()

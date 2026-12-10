@@ -28,6 +28,7 @@ import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.storage.ModelSettingsStore
 import app.daiyu.android.ui.screens.chat.conversation.ChatMenuAction
+import app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapper
 import app.daiyu.android.ui.screens.chat.conversation.MessageImageUi
 import java.io.File
 import java.util.UUID
@@ -408,7 +409,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
     fun testSavedImageUsesVerifiedOriginalWithoutWaitingForTheGalleryIndex() {
         val image = sendImageToHistory()
         val conversation = ConversationId(image.expectedOwner.conversationId)
-        val turns = app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapper.mapDisplay(
+        val turns = ChatTurnMapper.mapDisplay(
             controller.database.initialChatDisplay(conversation))
         val lease = checkNotNull(host().mediaPreviews)
         val entry = chatMediaPreviewGallery(turns, lease, snapshot = null).single()

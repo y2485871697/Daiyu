@@ -948,8 +948,13 @@ class ChatController internal constructor(private val application:Application,
             val result = try {
                 val replay = attempt.reserve(database)
                 if (replay != null) replay else {
-                    sendPrepared(token, conversation, request.text, expectedDraftText = request.text, videoAttempt = attempt)
-                    token.videoReceipt ?: attempt.reject()
+                    val stage = if (request.images == null) RuntimeDiagnostics.Stage.VIDEO_SEND_PREPARE
+                        else RuntimeDiagnostics.Stage.MIXED_SEND_PREPARE
+                    RuntimeDiagnostics.measure(stage, revision = request.revision,
+                        size = request.videos.size.toLong() + (request.images?.images?.size ?: 0)) {
+                        sendPrepared(token, conversation, request.text, expectedDraftText = request.text, videoAttempt = attempt)
+                        token.videoReceipt ?: attempt.reject()
+                    }
                 }
             } catch (_: Exception) {
                 token.videoReceipt ?: attempt.reject()
@@ -4100,8 +4105,11 @@ class ChatController internal constructor(private val application:Application,
                     route.actual, route.auxiliaryGeneration, identity)
                 val replay=try {attempt.reserve(database)} catch (_:Exception) {attempt.unknown()}
                 if(replay!=null) replay else {
-                    sendPrepared(token,conversation,"",imageAttempt=attempt)
-                    attempt.result ?: attempt.rejected("发送准备被拒绝")
+                    RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.IMAGE_SEND_PREPARE,
+                        revision = draftRevision, size = snapshot.count { it is ImageSendPart.Image }.toLong()) {
+                        sendPrepared(token,conversation,"",imageAttempt=attempt)
+                        attempt.result ?: attempt.rejected("发送准备被拒绝")
+                    }
                 }
             } catch (_:Exception) {
                 attempt?.result ?: attempt?.rejected("图片发送失败")

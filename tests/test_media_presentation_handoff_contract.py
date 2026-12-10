@@ -17,6 +17,19 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         self.assertIn('shown.none { it.second.id == user.id }', history)
         self.assertIn('shown.none { it.second.id == receipt.userId }', source)
 
+    def test_media_timing_separates_prepare_from_accepted_history(self):
+        controller = (SRC / 'ChatController.kt').read_text()
+        for stage in ('IMAGE_SEND_PREPARE', 'VIDEO_SEND_PREPARE', 'MIXED_SEND_PREPARE'):
+            self.assertIn('RuntimeDiagnostics.Stage.' + stage, controller)
+        self.assertIn('RuntimeDiagnostics.Stage.IMAGE_SEND_ROUTE', (SRC / 'ImageChatHost.kt').read_text())
+        main = (SRC / 'MainActivity.kt').read_text()
+        self.assertIn('mediaRevision = receipt.revision', main)
+        self.assertIn('mediaRevision = request.revision', main)
+        history = main.split('    private fun loadAcceptedHistory(', 1)[1].split('    private fun readAcceptedWindow', 1)[0]
+        self.assertIn('Stage.MEDIA_SEND_HISTORY_READ, revision = mediaRevision', history)
+        self.assertIn('Stage.MEDIA_SEND_HISTORY_APPLY', history)
+        self.assertEqual(history.count('loadAcceptedHistory(conversation, animateUserMessage, mediaRevision)'), 2)
+
     def test_video_owner_is_posted_before_any_new_user_can_commit(self):
         source = (SRC / 'ChatController.kt').read_text()
         send = source.split('    internal fun sendVideos(', 1)[1].split('    internal var screenScreenshotRevision', 1)[0]

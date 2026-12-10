@@ -320,10 +320,13 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         changed()
         io.launch {
             val request = try {
-                val configuration = controller.freezeConversationProvider(conversation?.id)
-                val saved = configuration.settings
-                val main = ProviderSnapshot.capture(saved, saved.protocol)
-                Triple(configuration, main, controller.captureImageRoute(main))
+                RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.IMAGE_SEND_ROUTE,
+                    revision = revision, size = submission.attachments.size.toLong()) {
+                    val configuration = controller.freezeConversationProvider(conversation?.id)
+                    val saved = configuration.settings
+                    val main = ProviderSnapshot.capture(saved, saved.protocol)
+                    Triple(configuration, main, controller.captureImageRoute(main))
+                }
             } catch (_: Exception) { null }
             withContext(Dispatchers.Main) {
                 val provider = request?.second

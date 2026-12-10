@@ -1083,7 +1083,7 @@ class MainActivity : ComponentActivity() {
             draft = ""; selectionStart = 0; selectionEnd = 0
             controller.preferences.edit().putString("selected", conversation.id.value).apply()
             controlOwner = controller.activeFor(conversation.id)?.takeIf { it.status == RunStatus.RUNNING }
-            publishChat(); loadAcceptedHistory(conversation, animateUserMessage = liveSubmission)
+            publishChat(); loadAcceptedHistory(conversation, animateUserMessage = liveSubmission, mediaRevision = request.revision)
         } else if (liveSubmission && userMessageEntrance?.key == "video:${request.owner}:${request.revision}") {
             userMessageEntrance = null
         }
@@ -6180,7 +6180,7 @@ class MainActivity : ComponentActivity() {
             userMessageEntrance = UserMessageEntrance(receipt.userId.value)
         }
         publishChat()
-        loadAcceptedHistory(receipt.conversation, animateUserMessage = true)
+        loadAcceptedHistory(receipt.conversation, animateUserMessage = true, mediaRevision = receipt.revision)
     }
 
     private val streamingHistoryRefresh = app.daiyu.android.ui.screens.chat.conversation.StreamingHistoryRefresh()
@@ -6300,7 +6300,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun loadAcceptedHistory(conversation: Conversation, animateUserMessage: Boolean = false) {
+    private fun loadAcceptedHistory(conversation: Conversation, animateUserMessage: Boolean = false,
+        mediaRevision: Long? = null) {
         val generation = editorGeneration
         val request = ++historyRequestSerial
         val content = chatState.contentRevision
@@ -6311,21 +6312,26 @@ class MainActivity : ComponentActivity() {
         val owner = loadedHistoryOwner(conversation.id)
         lifecycleScope.launch {
             val rows = try {
-                withContext(Dispatchers.IO) { runInterruptible { readAcceptedWindow(conversation.id, first) } }
+                withContext(Dispatchers.IO) { runInterruptible {
+                    if (mediaRevision == null) readAcceptedWindow(conversation.id, first)
+                    else RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.MEDIA_SEND_HISTORY_READ, revision = mediaRevision) {
+                        readAcceptedWindow(conversation.id, first)
+                    }
+                } }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) { null }
             if (!activityUsable() || !controller.ready || controller.dataBusy ||
                 selected?.id != conversation.id || editorGeneration != generation || request != historyRequestSerial) return@launch
             if (data != controller.dataRevision || owner != loadedHistoryOwner(conversation.id)) {
-                loadAcceptedHistory(conversation, animateUserMessage)
+                loadAcceptedHistory(conversation, animateUserMessage, mediaRevision)
                 return@launch
             }
             val active = controller.activeFor(conversation.id)
             val sameWindow = capturedWindow == shown ||
                 app.daiyu.android.ui.screens.chat.conversation.canOverlayLiveHistory(capturedWindow, shown, active)
             if (capturedDisplay !== displayWindow || chatState.contentRevision != content && !sameWindow) {
-                loadAcceptedHistory(conversation, animateUserMessage)
+                loadAcceptedHistory(conversation, animateUserMessage, mediaRevision)
                 return@launch
             }
             if (animateUserMessage) rows?.lastOrNull { it.second.role == Message.USER_ROLE }?.second?.let { user ->
@@ -6333,7 +6339,11 @@ class MainActivity : ComponentActivity() {
                     userMessageEntrance = UserMessageEntrance(user.id.value)
                 }
             }
-            applyAcceptedHistory(conversation, generation, request, chatState.contentRevision, rows)
+            if (mediaRevision == null) applyAcceptedHistory(conversation, generation, request, chatState.contentRevision, rows)
+            else RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.MEDIA_SEND_HISTORY_APPLY,
+                revision = mediaRevision, size = rows?.size?.toLong() ?: -1L) {
+                applyAcceptedHistory(conversation, generation, request, chatState.contentRevision, rows)
+            }
         }
     }
 

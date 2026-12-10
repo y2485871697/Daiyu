@@ -160,9 +160,9 @@ class MediaSubmissionHandoffContract(unittest.TestCase):
         self.assertLess(finish.index('outstanding--'), finish.index('target.submissionVisualKey = null'))
         self.assertLess(finish.index('settled(result, attempt.text)'), finish.index('target.submissionVisualKey = null'))
         image = main.split('private fun settleImageReceipt(', 1)[1].split('private val streamingHistoryRefresh', 1)[0]
-        self.assertLess(image.index('controlOwner = controller.active?'), image.index('publishChat()'))
+        self.assertLess(image.index('controlOwner = controller.activeFor('), image.index('publishChat()'))
         video = main.split('private fun settleRetainedVideoReceipt()', 1)[1].split('// A mount', 1)[0]
-        self.assertLess(video.index('controlOwner = controller.active?'), video.index('publishChat(); loadAcceptedHistory'))
+        self.assertLess(video.index('controlOwner = controller.activeFor('), video.index('publishChat(); loadAcceptedHistory'))
 
 
     def test_background_preview_uses_route_ownership_and_video_cover_keeps_validation(self):

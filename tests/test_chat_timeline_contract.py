@@ -55,8 +55,7 @@ class ChatTimelineContractTest(unittest.TestCase):
             = resume(owner, null)
             private fun resume(owner: Message, browserPauseEpoch: Long?): Boolean {
                 val (lifetime, pauseEpoch) = synchronized(this) {
-                    val current = resources?.takeIf {
-                        it.runner === ownedRunner(owner) &&
+                    val current = runFor(owner)?.takeIf { it.runner === ownedRunner(owner) &&
                         it.browserVisual?.automationHeld != true
                     } ?: return false
                     current to current.childPauseEpoch
@@ -70,7 +69,7 @@ class ChatTimelineContractTest(unittest.TestCase):
                 val accepted = if (browserPauseEpoch == null) lifetime.runner.resume()
                     else lifetime.runner.resumeBrowserPause(browserPauseEpoch)
                 if (accepted) synchronized(this) {
-                    if (resources === lifetime && ownedRunner(owner) === lifetime.runner) {
+                    if (installed(lifetime) && ownedRunner(owner) === lifetime.runner) {
                         resumePausedChildren(lifetime, pauseEpoch)
                         notifyChanged()
                     }

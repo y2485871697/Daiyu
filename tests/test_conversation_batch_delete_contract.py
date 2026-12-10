@@ -38,11 +38,14 @@ class ConversationBatchDeleteContractTest(unittest.TestCase):
         deletion = activity.split("private fun deleteRetainedConversations(", 1)[1].split("private fun confirmDelete(id:", 1)[0]
         self.assertIn("require(ids.isNotEmpty())", deletion)
         self.assertIn("check(conversations.size == ids.size)", deletion)
+        self.assertIn("conversations.partition { controller.conversationDeletionBlocked(it.id) }", deletion)
+        self.assertIn('toast(if (batch) "进行中会话保留" else "任务进行中")', deletion)
+        self.assertIn("if (deletable.isEmpty()) return", deletion)
         self.assertEqual(1, deletion.count("controller.mutateGenerationOwners("))
-        self.assertIn("controller.mutateGenerationOwners(ids, completed = { success ->", deletion)
+        self.assertIn("controller.mutateGenerationOwners(deletedIds, completed = { success ->", deletion)
         self.assertIn("if (activityUsable() && success)", deletion)
-        self.assertIn("controller.database.deleteConversations(conversations.map { it.id }.toSet())", deletion)
-        self.assertIn("if (selected?.id?.value in ids) select(null)", deletion)
+        self.assertIn("controller.database.deleteConversations(owners)", deletion)
+        self.assertIn("if (selected?.id in owners) select(null)", deletion)
         controller = (APP / "ChatController.kt").read_text().split("internal fun mutateGenerationOwners(", 1)[1].split("private fun sealGenerationOwners", 1)[0]
         self.assertLess(controller.index("closeGenerationOutputReaders(selected)"), controller.index("mutation()"))
         self.assertLess(controller.index("mutation()"), controller.index("SELECT 1 FROM conversations"))

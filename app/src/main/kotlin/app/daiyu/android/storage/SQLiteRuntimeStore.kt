@@ -27,15 +27,15 @@ internal class SQLiteRuntimeStore private constructor(
     private val checkpointReuse = RuntimeCheckpointReuse()
     private val checkpointJsonWriter = CheckpointJsonWriter()
     private val messageDecodeReuse = CommitMessageDecodeReuse()
-    @Volatile private var contextUsageBinding: Pair<Message, app.daiyu.android.ui.model.ContextUsageModel>? = null
+    private val contextUsageBindings = java.util.concurrent.ConcurrentHashMap<ConversationId, Pair<Message, app.daiyu.android.ui.model.ContextUsageModel>>()
     @Volatile internal var contextUsageRevision = 0L; private set
     @Synchronized internal fun bindContextUsage(initial: Message, model: app.daiyu.android.ui.model.ContextUsageModel) {
         available(); check(recovered)
-        contextUsageBinding = initial to model
+        contextUsageBindings[initial.conversationId] = initial to model
     }
     internal fun contextUsageModel(conversation: ConversationId): app.daiyu.android.ui.model.ContextUsageModel? {
         available()
-        val binding = contextUsageBinding
+        val binding = contextUsageBindings[conversation]
         return binding?.takeIf { it.first.conversationId == conversation }?.second
     }
     private val transactions = DatabaseTransactions { database.writableDatabase }
@@ -84,9 +84,15 @@ internal class SQLiteRuntimeStore private constructor(
         available(); check(recovered)
         return transactions.run { db -> preparations.seed(db, initial) }
     }
-    private var compressionModel: Pair<Message, app.daiyu.android.timeline.SummaryModelIdentity?>? = null
+    private val compressionModels = mutableMapOf<ConversationId, Pair<Message, app.daiyu.android.timeline.SummaryModelIdentity?>>()
     @Synchronized internal fun bindCompressionModel(initial: Message, model: app.daiyu.android.timeline.SummaryModelIdentity?) {
-        available(); check(recovered); compressionModel = initial to model
+        available(); check(recovered); compressionModels[initial.conversationId] = initial to model
+    }
+    @Synchronized internal fun releaseRunBindings(initial: Message) {
+        fun matches(owner: Message) = owner.id == initial.id && owner.runId == initial.runId
+        val id = initial.conversationId
+        contextUsageBindings[id]?.let { if (matches(it.first)) contextUsageBindings.remove(id, it) }
+        if (compressionModels[id]?.first?.let(::matches) == true) compressionModels.remove(id)
     }
     private var recovered = false
     @Volatile private var closed = false
@@ -188,13 +194,13 @@ internal class SQLiteRuntimeStore private constructor(
                 app.daiyu.android.timeline.ChatTimelineStore.contextLimit(checkpoint)?.let {
                     app.daiyu.android.timeline.ChatTimelineStore.write(db, it)
                 }
-                val boundContext = contextUsageBinding?.takeIf { it.first.id == m.id && it.first.runId == m.runId &&
+                val boundContext = contextUsageBindings[m.conversationId]?.takeIf { it.first.id == m.id && it.first.runId == m.runId &&
                     it.first.conversationId == m.conversationId }
                 ConversationUsageStore.record(db, checkpoint, boundContext?.second?.windowTokens)
                 boundContext?.let { (_, model) ->
                     contextChanged = CloudContextUsageStore.record(db, checkpoint, model)
                 }
-                val summaryIdentity = compressionModel?.takeIf { it.first.id == m.id && it.first.runId == m.runId &&
+                val summaryIdentity = compressionModels[m.conversationId]?.takeIf { it.first.id == m.id && it.first.runId == m.runId &&
                     it.first.conversationId == m.conversationId }?.second
                 contextService?.publishRunCompression(db, checkpoint, summaryIdentity)
                 if (checkpoint.phase == ExecutionPhase.TERMINAL) contextService?.publishRunArchive(db, checkpoint)
@@ -311,6 +317,8 @@ internal class SQLiteRuntimeStore private constructor(
             checkpointReuse.clear()
             checkpointJsonWriter.clear()
             messageDecodeReuse.close()
+            contextUsageBindings.clear()
+            compressionModels.clear()
             try { lock.release() } finally { try { file.close() } finally { synchronized(leases) { leases.remove(path) } } }
         }
     }

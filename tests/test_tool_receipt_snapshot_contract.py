@@ -27,7 +27,7 @@ class ReceiptSnapshotContract(unittest.TestCase):
     def test_both_display_paths_prefer_exact_committed_evidence_without_waiting_for_io(self):
         host = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()
         visible = host.split('val currentReceipts =', 1)[1].split('val visibleChildNames', 1)[0]
-        self.assertIn('controller.active?.takeIf { it.conversationId == selected?.id }?.let(controller::committedToolReceipts)', visible)
+        self.assertIn('controller.activeFor(selected?.id)?.let(controller::committedToolReceipts)', visible)
         self.assertIn('currentReceipts.sources)', visible)
         for path, committed, retained in (
             ('visibleToolReceipts', 'committedReceipts(WorkStepOwnerUi(', 'retainedReceipts?.invoke(message, block)'),

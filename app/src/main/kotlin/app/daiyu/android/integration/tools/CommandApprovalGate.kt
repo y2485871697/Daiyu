@@ -39,6 +39,9 @@ internal class CommandApprovalGate(private val post: (() -> Unit) -> Unit,
     fun revoke(owner: RunExecutionOwner? = null) = synchronized(lock) {
         if (owner == null || pending?.request?.owner === owner) revokeLocked()
     }
+    fun revokeRun(message: app.daiyu.android.domain.Message) = synchronized(lock) {
+        if (pending?.request?.owner?.owns(message) == true) revokeLocked()
+    }
     private fun revokeLocked() {
         pending?.let { it.revoked = true; it.accepted = false; it.answer.countDown() }
     }

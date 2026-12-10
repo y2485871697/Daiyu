@@ -12,7 +12,7 @@ class TaskConfigurationAdmissionContractTest(unittest.TestCase):
     def test_task_gate_covers_preparation_cleanup_and_retained_children(self):
         text = (SRC / 'ChatController.kt').read_text()
         gate = text.split('@Synchronized internal fun taskConfigurationBusy()', 1)[1].split('@Synchronized internal fun setChatReasoning', 1)[0]
-        for required in ('preparing', 'active != null', 'resources != null', 'generationEntry != null',
+        for required in ('preparing', 'active != null', 'mainRuns.isNotEmpty()', 'generationEntry != null',
                          'virtualDisplayEntry != null', 'guiEntry != null', 'generationReaders > 0',
                          'pendingShizuku != null', 'pendingPlatformAction != null', 'unacceptedTools.isNotEmpty()',
                          'hasLiveChildTasks()'):
@@ -79,7 +79,7 @@ class TaskConfigurationAdmissionContractTest(unittest.TestCase):
     def test_scoped_gate_collects_real_retained_owners_and_freezes_every_preparation(self):
         text = (SRC / 'ChatController.kt').read_text()
         owners = text.split('private fun configurationTaskOwners()', 1)[1].split('@Synchronized internal fun taskConfigurationBusy(conversation:', 1)[0]
-        for required in ('it.conversationOwner?.value', 'it.initial.conversationId.value', 'it.identity.conversationId.value',
+        for required in ('it.conversationOwner?.value', 'mainRuns.keys.forEach { add(it.value) }', 'it.identity.conversationId.value',
                          'it.source?.value', 'it.conversation.value', 'filterNot { it.settled }',
                          'browserChildren.filterNot { it.drained }'):
             self.assertIn(required, owners)
@@ -104,7 +104,7 @@ class TaskConfigurationAdmissionContractTest(unittest.TestCase):
         self.assertNotIn('problem=', assistant)
         self.assertNotIn('reservePreparation(', assistant)
         self.assertIn('database.bindAssistant(owner, expected, replacement)', assistant)
-        self.assertIn('if(conversationConfigurations.occupied || resources!=null', text)
+        self.assertIn('if(conversationConfigurations.occupied || mainRuns.isNotEmpty()', text)
 
     def test_actual_sql_query_distinguishes_running_other_conversation_from_idle_binding(self):
         source = (SRC / 'assistants/SqliteAssistantStore.kt').read_text()

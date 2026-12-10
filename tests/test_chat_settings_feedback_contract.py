@@ -36,7 +36,7 @@ class ChatSettingsFeedbackContractTest(unittest.TestCase):
         task = controller.split("@Synchronized internal fun dataTask(", 1)[1].split("internal val supplementDraft", 1)[0]
         for text in ("work:()->String?", "work:((String,Boolean)->Unit)->String?", "var value:String?=failureNotice",
                      "value=work(report);success=true", "dataNotice=notice;dataBusy=false", "completed(success)",
-                     "check(idleAvailable() && !hasLiveChildTasks())", "catch(failure:Exception)"):
+                     "check(generationDeletionAvailable(deletionOwners))", "catch(failure:Exception)"):
             self.assertIn(text, task)
         host = (SRC / "MainActivity.kt").read_text()
         self.assertIn("controller.consumeDataNotice()?.let { toast(it) }", host)

@@ -133,6 +133,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         visible && !closed && !session.abandoned && !session.editorReplaced
     }
     val hasAttachments: Boolean get() = session.attachments.state.value.items.isNotEmpty()
+    val selecting: Boolean get() = picker != null
     val busy: Boolean get() = sending || session.uncertain || storageFailed
     val fenced: Boolean get() = session.uncertain || storageFailed
 

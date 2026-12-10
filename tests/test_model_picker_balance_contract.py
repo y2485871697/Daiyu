@@ -39,7 +39,7 @@ class ModelPickerBalanceContract(unittest.TestCase):
         controller = source('ChatController.kt')
         self.assertIn('before.status == RunStatus.RUNNING && it.status != RunStatus.RUNNING', controller)
         helper = controller.split('private fun refreshBalancesAfterStreaming(', 1)[1].split('private fun stopRun(', 1)[0]
-        self.assertIn('resources !== lifetime || lifetime.balanceRefreshRequested', helper)
+        self.assertIn('!installed(lifetime) || lifetime.balanceRefreshRequested', helper)
         self.assertIn('providerBalances.requestRefresh()', helper)
         for begin, end in (('private fun stopGenerationParent(', 'internal fun abandonGeneration('),
                            ('private fun stopRun(', 'private fun cleanupRun('),

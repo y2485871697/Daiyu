@@ -84,6 +84,65 @@ class ConversationBatchDeleteActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
+    private fun holdText(conversation: Conversation, text: String): RunControlFixture.Session {
+        val model = fixture.session(text, holdSeconds = 90)
+        val ticket = ChatController.TextSendTicket()
+        fixture.database.draft(conversation.id, text)
+        val receipt = java.util.concurrent.atomic.AtomicReference<ChatController.TextSendResult>()
+        mainThread {
+            assertTrue(fixture.controller.sendText(conversation, 1, 1, text, ticket) {
+                fixture.controller.acknowledgeTextSend(ticket)
+                receipt.set(it)
+            })
+        }
+        awaitControl("text receipt and model open: $text") { receipt.get() != null && model.entered.count == 0L }
+        assertTrue(receipt.get() is ChatController.TextSendResult.Accepted)
+        return model
+    }
+
+    fun testParallelTextRunsRejectDuplicateAndStoppingOneDoesNotCancelTheOther() {
+        val first = fixture.database.create("default")
+        val second = fixture.database.create("default")
+        val firstModel = holdText(first, "parallel first")
+        val firstOwner = checkNotNull(fixture.controller.activeFor(first.id))
+        mainThread {
+            assertFalse(fixture.controller.sendText(first, 1, 2, "duplicate") { fail("duplicate admitted") })
+        }
+        val secondModel = holdText(second, "parallel second")
+        val secondOwner = checkNotNull(fixture.controller.activeFor(second.id))
+        assertEquals(2, fixture.opens.get())
+        mainThread { fixture.controller.stop(firstOwner) }
+        awaitControl("first run stopped without cancelling the second") {
+            firstModel.cancelled.count == 0L && fixture.controller.activeFor(first.id) == null
+        }
+        assertEquals(1L, secondModel.cancelled.count)
+        assertEquals(secondOwner.runId, fixture.controller.activeFor(second.id)?.runId)
+        secondModel.release.countDown()
+        awaitControl("second run saved independently") {
+            fixture.database.messages(second.id).lastOrNull()?.status == RunStatus.COMPLETED
+        }
+        assertEquals(RunStatus.STOPPED, fixture.database.messages(first.id).last().status)
+    }
+
+    fun testMixedSelectionDeletesIdleConversationWhileModelKeepsRunning() {
+        val (running, idle, survivor) = seed()
+        val model = holdText(running, "keep running during targeted deletion")
+        select(running)
+        select(idle)
+        openConfirmation(survivor)
+        node("dialog-confirm").performClick()
+        awaitControl("only idle owner deleted") {
+            !fixture.controller.dataBusy && deleteNotice.get() == "删除已完成"
+        }
+        val remaining = fixture.database.conversations().map { it.id }.toSet()
+        assertTrue(running.id in remaining)
+        assertTrue(survivor.id in remaining)
+        assertFalse(idle.id in remaining)
+        assertEquals(1L, model.cancelled.count)
+        assertNotNull(fixture.controller.activeFor(running.id))
+        model.release.countDown()
+    }
+
     fun testManagementBatchDeleteIsDisabledWithNoSelectedConversations() {
         val conversations = seed()
         val before = fixture.database.exportBackup()

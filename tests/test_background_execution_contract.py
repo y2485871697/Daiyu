@@ -35,7 +35,7 @@ class BackgroundExecutionContract(unittest.TestCase):
     def test_physical_drain_not_pause_wait_or_window_lifecycle_releases_lease(self):
         controller = (APP / "ChatController.kt").read_text()
         prune = controller.split("private fun pruneExecutionLeases()", 1)[1].split("// Tools can exist", 1)[0]
-        for token in ["resources?.initial?.runId == run", "backgroundRuns[run]?.isReleased() == false", "!it.drained", "UserExecutionService.release(lease)"]:
+        for token in ["mainRuns.values.any { it.initial.runId == run }", "backgroundRuns[run]?.isReleased() == false", "!it.drained", "UserExecutionService.release(lease)"]:
             self.assertIn(token, prune)
         cleanup = controller.split("private fun cleanupRun(", 1)[1].split("@Synchronized internal fun canRetry", 1)[0]
         self.assertLess(cleanup.index("if(!lifetime.deviceCleanup.drained) return"), cleanup.index("pruneExecutionLeases()"))

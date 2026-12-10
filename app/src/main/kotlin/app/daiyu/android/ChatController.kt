@@ -267,7 +267,7 @@ class ChatController internal constructor(private val application:Application,
         if (conversationId == null) return false
         return compressionActivitiesById.values.any {
             it.running && !it.waiting && it.taskId == null && it.conversationId == conversationId.value
-        } || resources?.let {
+        } || mainRuns[conversationId]?.let {
             !it.fenced && it.initial.conversationId == conversationId && it.runner.isCompacting()
         } == true
     }
@@ -295,7 +295,7 @@ class ChatController internal constructor(private val application:Application,
             else compressionActivitiesById.remove(value.id)
             value.failure?.let { failure ->
                 problem = "${value.agentLabel}：$failure"
-                val message = active?.takeIf { it.conversationId.value == value.conversationId }
+                val message = activeForKey(value.conversationId)
                 val anchor = value.anchor ?: message?.let {
                     val logical = MessageHistory.expand(listOf(it))
                     app.daiyu.android.timeline.TimelineAnchor.at(logical, logical.lastIndex)
@@ -399,8 +399,8 @@ class ChatController internal constructor(private val application:Application,
         return ImageRoute(frozen.provider, generation)
     }
     internal fun independentConfigurationChanging() {
-        val lifetime = synchronized(this) { resources?.takeIf { it.auxiliary != null } }
-        lifetime?.let { stop(it.initial) }
+        val lifetimes = synchronized(this) { mainRuns.values.filter { it.auxiliary != null } }
+        lifetimes.forEach { stop(it.initial) }
     }
     internal val interactiveMode = app.daiyu.android.config.InteractiveModePreference(preferences)
     private var toolLocationUi: RunScreenLocationUi? = null
@@ -419,7 +419,7 @@ class ChatController internal constructor(private val application:Application,
     private fun ordinaryBrowserOpened(assistant: Message, binding: CatalogBrowserBinding) {
         handler.post {
             synchronized(this) {
-                val lifetime = resources?.takeIf { it.initial.id == assistant.id && it.initial.runId == assistant.runId &&
+                val lifetime = runFor(assistant)?.takeIf {
                     it.initial.conversationId == assistant.conversationId && !it.fenced && !closed } ?: return@synchronized
                 if (lifetime.browserVisual == null && binding.visibleSupported) {
                     lifetime.browserVisual = ControllerBrowserVisual(assistant, binding,
@@ -437,6 +437,7 @@ class ChatController internal constructor(private val application:Application,
     private val supplementWorker = Executors.newSingleThreadExecutor()
     private var supplementReaders = 0
     private val executor=Executors.newSingleThreadExecutor()
+    private val runExecutor=Executors.newCachedThreadPool()
     private val screenshotExecutor=Executors.newSingleThreadExecutor()
     private val conversationConfigurationExecutor=Executors.newSingleThreadExecutor()
     private val handler=Handler(Looper.getMainLooper())
@@ -450,6 +451,7 @@ class ChatController internal constructor(private val application:Application,
     // The existing preparation lane is retained until the worker (and device cleanup) exits.
     // Identity, not a Boolean reset, prevents an old completion from clearing a newer owner.
     private class Preparation(val assistantId: String?, val conversationOwner: ConversationId?, var textTicket: TextSendTicket? = null) {
+        var parallelText = false
         var providerConfiguration: ProviderRunConfiguration? = null
         var summaryPreparation: app.daiyu.android.context.RuntimeSummaryPreparation? = null
         var summaryTransferred = false
@@ -503,7 +505,7 @@ class ChatController internal constructor(private val application:Application,
         check(Looper.myLooper() == Looper.getMainLooper())
         return synchronized(this) {
             if (contextVisit != null || closed || !ready || dataBusy || preparing ||
-                (active != null && active?.conversationId != owner.conversationId)) return null
+                (mainRuns.values.any { !it.parallelText && it.initial.conversationId != owner.conversationId })) return null
             val visit = ContextVisit(owner)
             fun current(candidate: ContextManagementOwner): Boolean =
                 !closed && contextVisit === visit && visit.owner == candidate &&
@@ -595,8 +597,8 @@ class ChatController internal constructor(private val application:Application,
     private fun submitContextCompression(owner: ContextManagementOwner,
         expected: ContextManagementSnapshot?, selection: ContextManagementSelection?): Boolean {
         if (closed || dataBusy || (expected != null && expected.conversationId != owner.conversationId)) return false
-        val original = active?.takeIf { it.conversationId == owner.conversationId && it.status == RunStatus.RUNNING }
-        val running = runner
+        val original = activeFor(owner.conversationId)?.takeIf { it.status == RunStatus.RUNNING }
+        val running = mainRuns[owner.conversationId]?.runner
         val submitted = app.daiyu.android.timeline.CompressionActivity(java.util.UUID.randomUUID().toString(),
             owner.conversationId.value, 0, null, agentLabel = "主代理", runId = original?.runId?.value,
             anchor = expected?.originals?.let(MessageHistory::expand)?.let { logical ->
@@ -607,15 +609,14 @@ class ChatController internal constructor(private val application:Application,
         if (original != null && running != null) {
             if (!running.canAcceptCompactionRequest()) return false
             val waiting = submitted.copy(waiting = true)
-            val currentProvider = resources?.takeIf { it.runner === running && it.initial.id == original.id }?.provider ?: return false
+            val currentProvider = runFor(original)?.takeIf { it.runner === running }?.provider ?: return false
             val cancellation = ContextPreparationCancellation()
             val lease = object : ContextManagementLease {
                 override val owner = owner
                 override val cancellation = cancellation
                 override val compressionActivityId = submitted.id
                 override fun checkCurrent() = synchronized(this@ChatController) {
-                    if (closed || runner !== running || active?.id != original.id || active?.runId != original.runId ||
-                        active?.conversationId != original.conversationId) throw java.util.concurrent.CancellationException("compression_owner_changed")
+                    if (closed || runFor(original)?.runner !== running) throw java.util.concurrent.CancellationException("compression_owner_changed")
                     cancellation.check()
                 }
                 override fun finish() = Unit
@@ -632,7 +633,7 @@ class ChatController internal constructor(private val application:Application,
             }, completed = { applied, reason ->
                 postCompressionActivity(waiting.copy(running = false, waiting = false))
                 if (!applied) handler.post { synchronized(this) {
-                    if (!closed && runner === running) { problem = reason ?: "暂无可安全压缩的内容，原始上下文保留"; notifyChanged() }
+                    if (!closed && runFor(original)?.runner === running) { problem = reason ?: "暂无可安全压缩的内容，原始上下文保留"; notifyChanged() }
                 } }
             })
             if (!accepted) postCompressionActivity(waiting.copy(running = false, waiting = false))
@@ -883,7 +884,7 @@ class ChatController internal constructor(private val application:Application,
             videoSession?.revoke() // Close POST permits before publishing a changed route authority.
             videoRouteEpoch.incrementAndGet()
             val token = preparation?.takeIf { it.videoRequired }?.also { it.revoked = true }
-            token to resources?.takeIf { it.initial.runId == videoSession?.assistant?.runId }
+            token to videoSession?.assistant?.let(::runFor)
         }
         token?.cancellation?.cancel()
         // Do not clear the owner: preparation / RunResources retain it until actual worker drain.
@@ -1073,7 +1074,7 @@ class ChatController internal constructor(private val application:Application,
 
     private fun stopGenerationParent(entry: GenerationEntry) {
         val lifetime = synchronized(this) {
-            resources?.takeIf { it.runner === entry.runner }?.also { fenceRun(it) }
+            mainRuns.values.firstOrNull { it.runner === entry.runner }?.also { fenceRun(it) }
         }
         lifetime?.let(::refreshBalancesAfterStreaming)
         entry.runner?.stop()
@@ -1770,7 +1771,8 @@ class ChatController internal constructor(private val application:Application,
         val auxiliary: ControllerAuxiliaryVision? = null,
         val summaryPreparation: app.daiyu.android.context.RuntimeSummaryPreparation? = null,
         val provider: ProviderSnapshot, val modelBinding: Pair<String, String>? = null,
-        val supplementImageProvider: ProviderSnapshot = provider) {
+        val supplementImageProvider: ProviderSnapshot = provider, val parallelText: Boolean = false) {
+        var presented = initial
         var balanceRefreshRequested = false
         var browserVisual: ControllerBrowserVisual? = null
         var reconnectNotice: String? = null
@@ -1794,7 +1796,19 @@ class ChatController internal constructor(private val application:Application,
         val deviceCleanup=ControllerShizukuCleanup()
         var result:Message?=null
     }
-    private var resources:RunResources?=null
+    // The controller monitor owns this registry. Preparation remains serialized; model slices do not.
+    private val mainRuns = linkedMapOf<ConversationId, RunResources>()
+    private fun runById(id: RunId): RunResources? = mainRuns.values.firstOrNull { it.initial.runId == id }
+    private fun runFor(owner: Message): RunResources? = mainRuns[owner.conversationId]?.takeIf {
+        owner.role == Message.ASSISTANT_ROLE && it.initial.id == owner.id && it.initial.runId == owner.runId
+    }
+    private fun installed(lifetime: RunResources): Boolean = mainRuns[lifetime.initial.conversationId] === lifetime
+    private val failedPresentation = linkedMapOf<ConversationId, Message>()
+    @Synchronized internal fun activeFor(conversation: ConversationId?): Message? =
+        mainRuns[conversation]?.presented ?: failedPresentation[conversation]
+    internal fun activeForKey(conversation: String?): Message? = conversation?.let { activeFor(ConversationId(it)) }
+    @Synchronized internal fun activeRunOwners(): Set<Triple<ConversationId, MessageId, RunId>> =
+        mainRuns.values.mapTo(linkedSetOf()) { Triple(it.initial.conversationId, it.initial.id, it.initial.runId) }
     private val executionLeases = linkedMapOf<RunId, app.daiyu.android.execution.UserExecutionLeases.Lease>()
     private fun beginExecution(token: Preparation): Boolean {
         if (token.execution != null) return !preparationCancelled(token)
@@ -1830,7 +1844,7 @@ class ChatController internal constructor(private val application:Application,
         val entries = executionLeases.entries.iterator()
         while (entries.hasNext()) {
             val (run, lease) = entries.next()
-            if (resources?.initial?.runId == run || backgroundRuns[run]?.isReleased() == false ||
+            if (mainRuns.values.any { it.initial.runId == run } || backgroundRuns[run]?.isReleased() == false ||
                 browserChildren.any { it.parent.identity.runId == run && !it.drained }) continue
             entries.remove()
             childRunFactories.remove(run)
@@ -1917,7 +1931,7 @@ class ChatController internal constructor(private val application:Application,
                 it.first.callId == call.id.value && it.first.ownerId == expectedOwner
         } ?: return null
         if (runCatching { app.daiyu.android.domain.question.AskUserContract.parse(call.arguments) }.getOrNull() != record.question) return null
-        val current=resources?.takeIf {it.initial.id==message && it.initial.runId==run &&
+        val current=mainRuns[conversation]?.takeIf {it.initial.id==message && it.initial.runId==run &&
             it.initial.conversationId==conversation}
         val session=current?.question
         val writable=recoveryOwner == null && !closed && current!=null && !current.fenced && current.waiting &&
@@ -1926,7 +1940,7 @@ class ChatController internal constructor(private val application:Application,
         return QuestionProjection(identity,record,if (recoveryOwner == null) session?.binding else null,writable)
     }
     @Synchronized internal fun questionWaiting(message:Message):Boolean {
-        val current = resources?.takeIf { it.initial.id == message.id && it.initial.runId == message.runId &&
+        val current = runFor(message)?.takeIf { it.initial.id == message.id && it.initial.runId == message.runId &&
             it.initial.conversationId == message.conversationId && message.role == Message.ASSISTANT_ROLE &&
             !closed && !it.fenced && it.waiting } ?: return false
         val offer = current.offer?.takeIf { it.waitingCommitted && it.context.invocation.name == ASK_USER_TOOL_NAME }
@@ -1944,7 +1958,7 @@ class ChatController internal constructor(private val application:Application,
     }
     private var catalogDeletionReaders = 0
     @Volatile internal var modelDeletionRevision = 0L; private set
-    @Synchronized internal fun retainedDeletedMainModel(conversationId: String?): String? = resources
+    @Synchronized internal fun retainedDeletedMainModel(conversationId: String?): String? = mainRuns[conversationId?.let(::ConversationId)]
         ?.takeIf { it.initial.conversationId.value == conversationId && it.modelBinding?.let(deletedCatalogModels::contains) == true }
         ?.provider?.model
 
@@ -2178,7 +2192,7 @@ class ChatController internal constructor(private val application:Application,
         val runtime = synchronized(this) { checkNotNull(runtimeStore) }
         runtime.childTasks.commandReceipt(command)?.let { return it }
         val liveParent = synchronized(this) {
-            backgroundRuns[RunId(command.source.owner.parentRunId)]?.takeIf { active?.runId?.value == command.source.owner.parentRunId }
+            backgroundRuns[RunId(command.source.owner.parentRunId)]?.takeIf { mainRuns.values.any { it.initial.runId.value == command.source.owner.parentRunId } }
         }
         val invocation = ToolInvocation(ToolCallId(command.callId), "direct_child_task", "{}")
         if (synchronized(this) { closed }) return ChildTaskCommandReceipt.Rejected("child_tasks_unavailable")
@@ -2313,7 +2327,7 @@ class ChatController internal constructor(private val application:Application,
         check(Looper.myLooper() != Looper.getMainLooper()) { "context_usage_requires_worker" }
         val runningModel = synchronized(this) {
             check(!closed && ready && !recoveryFailed)
-            if (conversation != null && active?.conversationId == conversation) runtimeStore?.contextUsageModel(conversation) else null
+            if (conversation != null && activeFor(conversation) != null) runtimeStore?.contextUsageModel(conversation) else null
         }
         val model = runningModel ?: providers.conversationContextUsage(checkNotNull(database.modelBinding(conversation)) { "请先为当前会话选择模型" })
         if (conversation == null) return app.daiyu.android.ui.model.CloudContextUsageUi(0, model.windowTokens)
@@ -2327,23 +2341,30 @@ class ChatController internal constructor(private val application:Application,
 
     private fun idleAvailable(behindCompressionDialog: Boolean = false) =
         !closed && ready && !conversationConfigurations.occupied && !messageActionPreparationBusy(behindCompressionDialog) && !dataBusy && catalogDeletionReaders == 0 && active==null &&
-        resources==null && generationEntry==null && virtualDisplayEntry==null && guiEntry==null && generationReaders==0 && pendingShizuku==null && pendingPlatformAction==null && unacceptedTools.isEmpty() &&
+        mainRuns.isEmpty() && generationEntry==null && virtualDisplayEntry==null && guiEntry==null && generationReaders==0 && pendingShizuku==null && pendingPlatformAction==null && unacceptedTools.isEmpty() &&
         !recoveryFailed && problem?.startsWith("会话恢复失败")!=true
+    @Synchronized internal fun parallelTextAvailable(conversation: ConversationId?): Boolean =
+        !closed && ready && !recoveryFailed && !conversationConfigurations.occupied && !preparing && !dataBusy &&
+            catalogDeletionReaders == 0 && activeFor(conversation) == null && mainRuns.values.all { it.parallelText } &&
+            generationEntry == null && virtualDisplayEntry == null && guiEntry == null && generationReaders == 0 &&
+            pendingShizuku == null && pendingPlatformAction == null && unacceptedTools.isEmpty() &&
+            problem?.startsWith("会话恢复失败") != true
+
     @Synchronized internal fun messageMutationsAvailable(behindCompressionDialog: Boolean = false): Boolean =
         idleAvailable(behindCompressionDialog) && !hasLiveChildTasks()
     @Synchronized internal fun messageBranchAvailable(behindCompressionDialog: Boolean = false): Boolean = !closed && ready && !recoveryFailed &&
         !dataBusy && !messageActionPreparationBusy(behindCompressionDialog) && !conversationConfigurations.occupied && catalogDeletionReaders == 0 &&
         problem?.startsWith("会话恢复失败") != true
     @Synchronized internal fun taskConfigurationBusy(): Boolean = preparing || active != null ||
-        resources != null || generationEntry != null || virtualDisplayEntry != null || guiEntry != null ||
+        mainRuns.isNotEmpty() || generationEntry != null || virtualDisplayEntry != null || guiEntry != null ||
         generationReaders > 0 || pendingShizuku != null || pendingPlatformAction != null ||
         unacceptedTools.isNotEmpty() || hasLiveChildTasks() || conversationConfigurations.occupied
 
     private val conversationConfigurations = ConversationConfigurationGate()
     private fun configurationTaskOwners(): Set<String?> = buildSet {
         preparation?.let { add(it.conversationOwner?.value) }
-        active?.let { add(it.conversationId.value) }
-        resources?.let { add(it.initial.conversationId.value) }
+        failedPresentation.keys.forEach { add(it.value) }
+        mainRuns.keys.forEach { add(it.value) }
         generationEntry?.let { add(it.conversation?.id?.value); add(it.identity.conversationId.value) }
         guiEntry?.let { add(it.conversation?.id?.value); add(it.conversationId.value) }
         virtualDisplayEntry?.let { add(it.conversation?.id?.value); add(it.conversationId.value) }
@@ -2407,7 +2428,7 @@ class ChatController internal constructor(private val application:Application,
     }
 
     internal val selections=mutableMapOf<ConversationId?,Pair<Int,Int>>()
-    @Volatile var active:Message?=null;private set
+    val active: Message? get() = synchronized(this) { mainRuns.values.lastOrNull()?.presented ?: failedPresentation.values.lastOrNull() }
     private var problemRevision = 0L
     @Volatile var problem:String?=null
         private set(value) { synchronized(this) { field = value; problemRevision++ } }
@@ -2422,8 +2443,6 @@ class ChatController internal constructor(private val application:Application,
         val revision = cleanupProblemRevisions.remove(tools) ?: return
         if (problemRevision == revision) problem = null
     }
-    @Volatile private var runner:ChatRunner?=null
-    @Volatile private var runTools:RunCatalogTools?=null
     private class DataOperation(var lastProgressAt: Long = -1L)
     private var dataOperation: DataOperation? = null
     @Volatile var dataStatus: String? = null; private set
@@ -2554,17 +2573,13 @@ class ChatController internal constructor(private val application:Application,
         if(!closed) runRevocationListeners.add(listener)
         return AutoCloseable { synchronized(this) {runRevocationListeners.remove(listener)} }
     }
-    @Synchronized internal fun isRunUnfenced(owner:Message):Boolean = !closed &&
-        owner.role==Message.ASSISTANT_ROLE && resources?.let {
-            !it.fenced && it.initial.id==owner.id && it.initial.runId==owner.runId &&
-                it.initial.conversationId==owner.conversationId
-        }==true && active?.id==owner.id && active?.runId==owner.runId &&
-            active?.conversationId==owner.conversationId
+    @Synchronized internal fun isRunUnfenced(owner: Message): Boolean =
+        !closed && runFor(owner)?.fenced == false
 
     private val commandApprovals = CommandApprovalGate(
         post = { action -> handler.post { action() } },
         current = { owner -> synchronized(this) {
-            !closed && resources?.let { !it.fenced && owner.owns(it.initial) } == true
+            !closed && mainRuns[owner.conversationId]?.let { !it.fenced && owner.owns(it.initial) } == true
         } })
     internal fun attachCommandApprovalUi(ui: CommandApprovalUi) = commandApprovals.attach(ui)
     internal fun detachCommandApprovalUi(ui: CommandApprovalUi) = commandApprovals.detach(ui)
@@ -2574,7 +2589,7 @@ class ChatController internal constructor(private val application:Application,
     private fun fenceRun(lifetime:RunResources) {
         if(lifetime.fenced) return
         lifetime.fenced=true
-        if (nativeSearchOwner?.runId == lifetime.initial.runId.value && active?.status != RunStatus.COMPLETED) {
+        if (nativeSearchOwner?.runId == lifetime.initial.runId.value && lifetime.presented.status != RunStatus.COMPLETED) {
             nativeSearchOwner = null
             nativeSearchActivity = app.daiyu.android.voice.control.VoiceNativeSearchActivity()
         }
@@ -2595,7 +2610,7 @@ class ChatController internal constructor(private val application:Application,
             remove
         }
         timelineRevision.incrementAndGet()
-        commandApprovals.revoke()
+        commandApprovals.revokeRun(lifetime.initial)
         lifetime.browserVisual?.revoke()
         guiEntry?.takeIf { it.assistantId == lifetime.initial.id && it.runId == lifetime.initial.runId &&
             it.conversationId == lifetime.initial.conversationId }?.let { it.revoked = true; it.session?.close() }
@@ -2769,8 +2784,11 @@ class ChatController internal constructor(private val application:Application,
         text: String, ticket: TextSendTicket = TextSendTicket(), voiceConversation: Boolean = false, complete: (TextSendResult) -> Unit): Boolean {
         val owner = TextSendOwner(conversation?.id, editorGeneration, draftRevision)
         val token = synchronized(this) {
-            if(isMainContextCompressing(conversation?.id) || pendingTextState != null || !idleAvailable() || text.isBlank() || editorGeneration < 0 || draftRevision < 0) return false
+            if(isMainContextCompressing(conversation?.id) || pendingTextState != null ||
+                !(if (voiceConversation) idleAvailable() else parallelTextAvailable(conversation?.id)) ||
+                text.isBlank() || editorGeneration < 0 || draftRevision < 0) return false
             reservePreparation(conversation?.id, ticket).also {
+                it.parallelText = !voiceConversation
                 pendingTextState = TextSendState(ticket, owner, text,
                     waitingForPresentation = conversation?.id?.let(replyAdmission::pending) == true,
                     survivesActivityDestroy = !voiceConversation)
@@ -2870,7 +2888,7 @@ class ChatController internal constructor(private val application:Application,
                 synchronized(this) {problem="Shizuku 运行准备失败";notifyChanged()}
                 null
             }
-            val installed=synchronized(this) {resources?.initial?.runId==preview.runId}
+            val installed=synchronized(this) {runById(preview.runId) != null}
             finishShizukuPreparation(preview,installed)
             handler.post { try {complete(saved)} catch (_:Exception) {} }
         }} catch (_:java.util.concurrent.RejectedExecutionException) {
@@ -2941,7 +2959,7 @@ class ChatController internal constructor(private val application:Application,
         }
         preview.cancel()
         token?.cancellation?.cancel()
-        val installed = synchronized(this) { resources?.takeIf { it.initial.runId == preview.runId } }
+        val installed = synchronized(this) { runById(preview.runId) }
         installed?.let(::stopRun)
         if (!preview.submitted && token != null) finishPlatformAction(preview)
     }
@@ -2978,7 +2996,7 @@ class ChatController internal constructor(private val application:Application,
             }
         }
         // Installed scope belongs to the original RunResources and its existing owner-drain.
-        if (synchronized(this) { resources?.initial?.runId == preview.runId }) release()
+        if (synchronized(this) { runById(preview.runId) != null }) release()
         else preview.scope?.observeClose { result ->
             if (result == RunCatalogCloseResult.Drained) release()
             else synchronized(this) {
@@ -3021,7 +3039,7 @@ class ChatController internal constructor(private val application:Application,
                 guiEntry = null
             } }
         }
-        val installed = synchronized(this) { resources?.initial?.runId == token.video?.assistant?.runId && token.video != null }
+        val installed = synchronized(this) { token.video?.assistant?.let(::runFor) != null }
         if (!installed) {
             token.video?.revoke()
             if (videoSession === token.video) videoSession = null
@@ -3175,7 +3193,7 @@ class ChatController internal constructor(private val application:Application,
             entry.revoked = true
             entry.session?.close() // synchronous admission fence; physical release is separately observed
             val pending = preparation?.also { it.revoked = true }
-            val running = resources?.takeIf { it.initial.id == entry.assistantId &&
+            val running = mainRuns[entry.conversationId]?.takeIf { it.initial.id == entry.assistantId &&
                 it.initial.runId == entry.runId && it.initial.conversationId == entry.conversationId }
                 ?.also { fenceRun(it) }
             running to pending
@@ -3255,7 +3273,7 @@ class ChatController internal constructor(private val application:Application,
             entry.revoked = true
             entry.session?.close()
             val pending = preparation?.also { it.revoked = true }
-            val running = resources?.takeIf { it.initial.id == entry.assistantId && it.initial.runId == entry.runId &&
+            val running = mainRuns[entry.conversationId]?.takeIf { it.initial.id == entry.assistantId && it.initial.runId == entry.runId &&
                 it.initial.conversationId == entry.conversationId }?.also { fenceRun(it) }
             Triple(running, pending, entry.submitted)
         }
@@ -3270,7 +3288,7 @@ class ChatController internal constructor(private val application:Application,
     private fun virtualDisplayParentDrainedLocked(entry: ControllerVirtualDisplayEntry,
         catalog: RunCatalogTools): Boolean {
         if (virtualDisplayEntry !== entry || !entry.revoked || entry.catalog !== catalog) return false
-        val lifetime = resources
+        val lifetime = mainRuns[entry.conversationId]
         return if (lifetime != null) {
             lifetime.tools === catalog && !lifetime.busy && !lifetime.waiting &&
                 lifetime.result != null && lifetime.devicesClosing
@@ -3378,7 +3396,7 @@ class ChatController internal constructor(private val application:Application,
             override fun showApproval(request: app.daiyu.android.vdapproval.VirtualDisplayApprovalRequest) {
                 val current = synchronized(this@ChatController) {
                     virtualDisplayEntry === entry && !closed && !entry.revoked && entry.owner === realOwner &&
-                        resources?.let { !it.fenced && realOwner.owns(it.initial) } == true
+                        mainRuns[realOwner.conversationId]?.let { !it.fenced && realOwner.owns(it.initial) } == true
                 }
                 if (!current) { synchronized(this@ChatController) { entry.session?.close() }; return }
                 notifyChanged() // asynchronous UI publication, never wait for Main
@@ -3535,7 +3553,7 @@ class ChatController internal constructor(private val application:Application,
     }
 
     @Synchronized internal fun hasBrowserVisual(owner: app.daiyu.android.ui.screens.chat.conversation.WorkStepOwnerUi): Boolean =
-        resources?.let { !closed && ready && !dataBusy && !it.fenced && it.browserVisual != null &&
+        mainRuns[ConversationId(owner.conversationId)]?.let { !closed && ready && !dataBusy && !it.fenced && it.browserVisual != null &&
             it.initial.conversationId.value == owner.conversationId && it.initial.id.value == owner.messageId &&
             it.initial.runId.value == owner.runId } == true
 
@@ -3543,7 +3561,7 @@ class ChatController internal constructor(private val application:Application,
         expectedOwner: app.daiyu.android.ui.screens.chat.conversation.WorkStepOwnerUi? = null): ControllerBrowserVisual.Visit? {
         check(Looper.myLooper() == Looper.getMainLooper())
         val original = synchronized(this) {
-            resources?.takeIf { !closed && ready && !dataBusy && !it.fenced &&
+            mainRuns[conversation]?.takeIf { !closed && ready && !dataBusy && !it.fenced &&
                 it.initial.conversationId == conversation && (expectedOwner == null ||
                     (it.initial.id.value == expectedOwner.messageId && it.initial.runId.value == expectedOwner.runId &&
                         it.initial.conversationId.value == expectedOwner.conversationId)) }?.browserVisual
@@ -4378,12 +4396,12 @@ class ChatController internal constructor(private val application:Application,
                             { projectVideoSettings(frozenProvider.settings) }, ui, editor, physicalVideoHistory, assistant, frozen,
                             isParentCurrent = { synchronized(this) {
                                 !closed && token.videoRouteEpoch == videoRouteEpoch.get() && videoSession === token.video &&
-                                    (preparation === token && !token.revoked || resources?.let {
-                                        it.initial.runId == run && !it.fenced
+                                    (preparation === token && !token.revoked || runFor(assistant)?.let {
+                                        !it.fenced
                                     } == true)
-                            } }, currentAssistant = { synchronized(this) { active } }, cancelTransport = {
+                            } }, currentAssistant = { synchronized(this) { runFor(assistant)?.presented } }, cancelTransport = {
                                 token.cancellation.cancel()
-                                val owned = synchronized(this) { resources?.takeIf { it.initial.runId == run } }
+                                val owned = synchronized(this) { runFor(assistant) }
                                 owned?.let(::stopRun)
                             }, retainedSnapshot = retainedVideoHistory, resubmission = actionRevision != null)
                             .also { token.video = it; videoSession = it }
@@ -4573,9 +4591,8 @@ class ChatController internal constructor(private val application:Application,
         fun postReconnectNotice(message: String?) {
             handler.post { synchronized(this) {
                 val original = reconnectResources
-                if (original != null && resources === original && !original.fenced && !closed &&
-                    runner === original.runner && active?.id == assistant.id &&
-                    active?.runId == run && active?.conversationId == conversationId) {
+                if (original != null && installed(original) && !original.fenced && !closed &&
+                    runFor(assistant) === original) {
                     if (message != null || problem == original.reconnectNotice) problem = message
                     original.reconnectNotice = message
                     notifyChanged()
@@ -4707,7 +4724,7 @@ class ChatController internal constructor(private val application:Application,
                             initialProfiles = admittedConfiguration?.descriptors.orEmpty()).also { tasks ->
                             backgroundRuns[run] = tasks
                             childRunFactories[run] = childRunFactory
-                            resources?.takeIf { it.initial.runId == run && it.childrenPauseRequested }?.let { lifetime ->
+                            mainRuns[conversationId]?.takeIf { it.initial.runId == run && it.childrenPauseRequested }?.let { lifetime ->
                                 lifetime.pausedChildren = ChildPauseCapture(tasks, tasks.pauseGroup())
                             }
                         }
@@ -4901,7 +4918,7 @@ class ChatController internal constructor(private val application:Application,
                     checkNotNull(generation.session).openLeaf(realOwner, grants, task, retained,
                         isCurrentOwner = { synchronized(this) {
                             generationEntry === generation && !closed &&
-                                resources?.let { !it.fenced && realOwner.owns(it.initial) } == true
+                                mainRuns[realOwner.conversationId]?.let { !it.fenced && realOwner.owns(it.initial) } == true
                         } })
                 }) { grants, authorization ->
                 SkillToolRegistry(application).captureForRun(grants, authorization,
@@ -4927,9 +4944,9 @@ class ChatController internal constructor(private val application:Application,
                     // Capture before enqueueing UI work so a later fence cannot erase an emitted terminal.
                     synchronized(this) {
                         val original = reconnectResources
-                        val current = active
-                        if (original == null || resources !== original || original.fenced || closed ||
-                            runner !== original.runner || current?.id != assistant.id || current.runId != run ||
+                        val current = original?.presented
+                        if (original == null || !installed(original) || original.fenced || closed ||
+                            current?.id != assistant.id || current.runId != run ||
                             current.conversationId != conversationId) return@runnerPolicyWithDiagnostics
                         val id = "error-reconnect:${run.value.length}:${run.value}:${event.reconnectId.length}:${event.reconnectId}"
                         val previous = reconnectTimeline[id]
@@ -4967,7 +4984,7 @@ class ChatController internal constructor(private val application:Application,
                             videoInputs = videoPlan?.inputs ?: modelVideoInputs) { activity ->
                             synchronized(this) {
                                 val original = reconnectResources
-                                if (original != null && resources === original && !original.fenced) {
+                                if (original != null && installed(original) && !original.fenced) {
                                     if (activity.running) runtimeStore?.bindCompressionModel(assistant, activity.model)
                                     postCompressionActivity(activity)
                                 } else if (!activity.running) {
@@ -4977,24 +4994,23 @@ class ChatController internal constructor(private val application:Application,
                             }
                         },
                     onUsage = { synchronized(this) {
-                        if (!closed && active?.id == assistant.id && active?.runId == run &&
-                            active?.conversationId == conversationId) notifyChanged()
+                        if (!closed && runFor(assistant) != null) notifyChanged()
                     } },
                     onTerminalTargetChanged = { owner -> synchronized(this) {
                         val original = reconnectResources
-                        if (original != null && resources === original && !original.fenced && !closed &&
-                            runner === original.runner && active?.let(owner::owns) == true) notifyChanged()
+                        if (original != null && installed(original) && !original.fenced && !closed &&
+                            owner.owns(original.initial)) notifyChanged()
                     } },
                     onNativeSearch = { event -> publishNativeSearch(assistant, event) },
                     onReasoning={ event -> publishReasoning(assistant,event) })) {
                 afterTitleParentPersisted(it, user, assistant, pendingTitle)
                 synchronized(this) {
-                    if(!closed && active?.id==assistant.id && active?.runId==run && active?.conversationId==conversationId &&
-                        it.id==assistant.id && it.runId==run && it.conversationId==conversationId) {
-                        val before = checkNotNull(active)
+                    val lifetime = runFor(assistant)
+                    if(!closed && lifetime != null && it.id==assistant.id && it.runId==run && it.conversationId==conversationId) {
+                        val before = lifetime.presented
                         if (before.status == RunStatus.RUNNING && it.status != RunStatus.RUNNING)
-                            resources?.let(::refreshBalancesAfterStreaming)
-                        active=it;notifyChanged()
+                            refreshBalancesAfterStreaming(lifetime)
+                        lifetime.presented=it;notifyChanged()
                         before
                     } else null
                 }?.let { before ->
@@ -5140,7 +5156,7 @@ class ChatController internal constructor(private val application:Application,
         synchronized(this) { virtualDisplay?.accepted = true; gui?.accepted = true }
         generation?.session?.recordPersistence(generation.identity, GenerationPersistenceReceipt.Accepted(saved))
         val lifetime=RunResources(assistant,owned,tools,auxiliaryPort,token.summaryPreparation, requestProvider,
-            frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it }, auxiliaryFrozen?.provider ?: provider)
+            frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it }, auxiliaryFrozen?.provider ?: provider, token.parallelText)
         if (browserBinding?.visibleSupported == true) {
             lifetime.browserVisual = ControllerBrowserVisual(assistant, browserBinding,
                 ownerCurrent = { isRunUnfenced(assistant) },
@@ -5155,9 +5171,10 @@ class ChatController internal constructor(private val application:Application,
                 token.cancellation.isCancelled || shizukuPreparation?.isCancelled()==true ||
                 mcpPreparation?.confirmed==false || browserPreparation?.isCancelled==true) false else {
                 if(imageAttempt!=null) { imageProvider=provider; imageProviderConfiguration=frozenProvider }
-                problem=null;active=assistant
+                problem=null
+                check(mainRuns.putIfAbsent(conversationId, lifetime) == null)
+                failedPresentation.remove(conversationId)
                 retainExecution(token, assistant)
-                runner=owned;runTools=tools;resources=lifetime
                 if (token.revisionKey != null && regenerationPreview?.key == token.revisionKey) {
                     regenerationPreview = regenerationPreview?.copy(assistantId = assistant.id.value,
                         userId = user.id.value, replyIdentity = replyIdentity, pausing = token.pauseAfterCommit)
@@ -5188,8 +5205,8 @@ class ChatController internal constructor(private val application:Application,
     private fun enqueueSlice(lifetime:RunResources,allowStopped:Boolean=false,work:()->RunSlice) {
         check(!lifetime.busy)
         lifetime.busy=true
-        executor.execute {
-            val allowed=synchronized(this) {resources===lifetime && (allowStopped || !lifetime.fenced)}
+        runExecutor.execute {
+            val allowed=synchronized(this) {installed(lifetime) && (allowStopped || !lifetime.fenced)}
             if (allowed) diagnostics?.recordAsync(app.daiyu.android.diagnostics.DiagnosticEvent.RUN_SLICE_STARTED)
             val result=if(allowed) runCatching {
                 RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.RUN, work = work)
@@ -5208,7 +5225,7 @@ class ChatController internal constructor(private val application:Application,
                 diagnostics?.recordAsync(app.daiyu.android.diagnostics.DiagnosticEvent.RUN_FAILED)
             })
             handler.post {synchronized(this) {
-                if(resources!==lifetime) return@synchronized
+                if(!installed(lifetime)) return@synchronized
                 lifetime.busy=false
                 // A fenced queued resume has not consumed the Runner continuation.
                 if(result==null && lifetime.offer!=null) lifetime.waiting=true
@@ -5224,10 +5241,10 @@ class ChatController internal constructor(private val application:Application,
                         } else {
                             lifetime.waiting=false
                             // End the in-memory presentation, not the unconfirmed durable checkpoint.
-                            val interrupted = (active ?: lifetime.initial).copy(status = RunStatus.INTERRUPTED,
+                            val interrupted = lifetime.presented.copy(status = RunStatus.INTERRUPTED,
                                 error = "保存失败，运行已停止；原检查点保留，重新打开后仅恢复历史")
                             lifetime.result = interrupted
-                            if (!closed) active = interrupted
+                            if (!closed) lifetime.presented = interrupted
                             problem = interrupted.error
                             refreshBalancesAfterStreaming(lifetime)
                             fenceRun(lifetime)
@@ -5249,20 +5266,20 @@ class ChatController internal constructor(private val application:Application,
             val scope=QuestionIdentity(original.conversationId.value,original.runId.value,original.ownerId,offer.pending.callId.value)
             val registry=QuestionRegistry(checkNotNull(questionStore),scope)
             lifetime.question=QuestionRunSession(registry,scope,lifetime.writer,lifetime.waiter,
-                {synchronized(this) {resources===lifetime && !lifetime.fenced && !closed}},
+                {synchronized(this) {installed(lifetime) && !lifetime.fenced && !closed}},
                 {_,_->handler.post {synchronized(this) {
-                    if(resources===lifetime) {problem="提问清理未确认；请重试停止";stopRun(lifetime)}
+                    if(installed(lifetime)) {problem="提问清理未确认；请重试停止";stopRun(lifetime)}
                 }}},original,
-                {synchronized(this) {lifetime.offer.takeIf {resources===lifetime && lifetime.waiting && !lifetime.fenced && !closed}}})
+                {synchronized(this) {lifetime.offer.takeIf {installed(lifetime) && lifetime.waiting && !lifetime.fenced && !closed}}})
         }
         val accepted=checkNotNull(lifetime.question).begin(offer,
             onPending={record -> synchronized(this) {
-                if(resources===lifetime && lifetime.offer===offer && !lifetime.fenced && !closed) {
+                if(installed(lifetime) && lifetime.offer===offer && !lifetime.fenced && !closed) {
                     rememberQuestions(listOf(record));notifyChanged()
                 }
             }},
             onResult={result -> synchronized(this) {
-                if(resources!==lifetime || lifetime.offer!==offer || !lifetime.waiting || lifetime.fenced || closed) return@synchronized
+                if(!installed(lifetime) || lifetime.offer!==offer || !lifetime.waiting || lifetime.fenced || closed) return@synchronized
                 val identity=result.identity
                 if(identity.ownerId!=original.ownerId || identity.runId!=original.runId.value ||
                     identity.conversationId!=original.conversationId.value || identity.callId!=offer.pending.callId.value) {
@@ -5286,14 +5303,14 @@ class ChatController internal constructor(private val application:Application,
     }
     private fun refreshBalancesAfterStreaming(lifetime: RunResources) {
         val refresh = synchronized(this) {
-            if (closed || resources !== lifetime || lifetime.balanceRefreshRequested) false
+            if (closed || !installed(lifetime) || lifetime.balanceRefreshRequested) false
             else { lifetime.balanceRefreshRequested = true; true }
         }
         if (refresh) providerBalances.requestRefresh()
     }
     private fun stopRun(lifetime:RunResources) {
         synchronized(this) {
-            if (resources !== lifetime) return
+            if (!installed(lifetime)) return
             fenceRun(lifetime)
         }
         refreshBalancesAfterStreaming(lifetime)
@@ -5307,7 +5324,7 @@ class ChatController internal constructor(private val application:Application,
     }
     private fun cleanupRun(lifetime:RunResources) {
         pruneBackgroundRuns()
-        if(resources!==lifetime) return
+        if(!installed(lifetime)) return
         fenceRun(lifetime)
         if(!lifetime.cleanupConfirmed && !lifetime.cleaning) {
             val question=lifetime.question
@@ -5318,7 +5335,7 @@ class ChatController internal constructor(private val application:Application,
                     if(confirmed) lifetime.writer.execute {
                         val history=runCatching {checkNotNull(questionStore).records()}
                         handler.post {synchronized(this) {
-                            if(resources===lifetime) {
+                            if(installed(lifetime)) {
                                 lifetime.cleaning=false
                                 history.fold(onSuccess={rememberQuestions(it);lifetime.cleanupConfirmed=true},
                                     onFailure={lifetime.cleanupFailed=true;problem="提问清理状态读取失败；请重试停止"})
@@ -5349,12 +5366,12 @@ class ChatController internal constructor(private val application:Application,
                 closeSummaryPreparationSafely(lifetime.summaryPreparation)
                 lifetime.tools.closeWithResult { result ->
                     handler.post {synchronized(this) {
-                        if(resources===lifetime) {
+                        if(installed(lifetime)) {
                             lifetime.deviceCleanup.observe(result)
                             if(lifetime.deviceCleanup.drained) cleanupRun(lifetime)
                             else {
                                 reportCleanupProblem(lifetime.tools, "运行清理结果未确认")
-                                if(!closed) active=(active ?: lifetime.initial).copy(
+                                if(!closed) lifetime.presented=lifetime.presented.copy(
                                     status=RunStatus.INTERRUPTED,error=problem)
                                 notifyChanged()
                             }
@@ -5384,7 +5401,7 @@ class ChatController internal constructor(private val application:Application,
                             lifetime.screenImagesCleanupFailed = true
                             problem = "操作临时截图清理失败；请重试停止"
                             android.util.Log.e("DaiyuMedia", "temporary_screen_capture_cleanup_failed", it)
-                            if (!closed) active = (active ?: lifetime.initial).copy(status = RunStatus.INTERRUPTED, error = problem)
+                            if (!closed) lifetime.presented = lifetime.presented.copy(status = RunStatus.INTERRUPTED, error = problem)
                             notifyChanged()
                         })
                     } }
@@ -5394,7 +5411,8 @@ class ChatController internal constructor(private val application:Application,
         }
         lifetime.writer.shutdown();lifetime.waiter.shutdown()
         if (videoSession?.assistant?.runId == lifetime.initial.runId) videoSession = null
-        resources=null;runner=null;runTools=null
+        mainRuns.remove(lifetime.initial.conversationId)
+        runtimeStore?.releaseRunBindings(lifetime.initial)
         pruneExecutionLeases()
         if (lifetime.modelBinding?.let(deletedCatalogModels::contains) == true) modelDeletionRevision++
         scheduleDeletedModelCleanup()
@@ -5412,13 +5430,13 @@ class ChatController internal constructor(private val application:Application,
         }
         val result=checkNotNull(lifetime.result)
         if(!closed) {
-            if(result.error?.startsWith("保存失败")==true) {active=result;problem=result.error}
-            else {active=null;if(problem?.startsWith("提问")==true) problem=null}
+            if(result.error?.startsWith("保存失败")==true) {failedPresentation[result.conversationId] = result;problem=result.error}
+            else if (mainRuns.isEmpty() && problem?.startsWith("提问")==true) problem=null
             notifyChanged()
         }
         if(closed) closeStorageWhenIdle()
     }
-    @Synchronized internal fun canRetryQuestionCleanup(message:Message):Boolean = resources?.let {
+    @Synchronized internal fun canRetryQuestionCleanup(message:Message):Boolean = runFor(message)?.let {
         it.initial.id==message.id && it.initial.runId==message.runId &&
             it.initial.conversationId==message.conversationId &&
             ((it.cleanupFailed && !it.cleaning) || (it.screenImagesCleanupFailed && !it.screenImagesCleaning))
@@ -5427,7 +5445,7 @@ class ChatController internal constructor(private val application:Application,
         browserChildren.removeAll { it.drained }
         if (browserChildren.isNotEmpty()) return // Child workers/UNKNOWN still own the DB and ledger.
         pruneBackgroundRuns()
-        if(conversationConfigurations.occupied || resources!=null || preparing || generationEntry!=null || virtualDisplayEntry!=null || guiEntry!=null || generationReaders!=0 ||
+        if(conversationConfigurations.occupied || mainRuns.isNotEmpty() || preparing || generationEntry!=null || virtualDisplayEntry!=null || guiEntry!=null || generationReaders!=0 ||
             supplementReaders!=0 || catalogDeletionReaders!=0 || unacceptedTools.isNotEmpty() || messageActionReaders!=0 || imageReaders!=0 || videoReaders!=0 || childCommandReaders!=0 || titleReaders!=0 || timelineWriters!=0 || contextManagementReaders!=0 || closingStorage) return
         if(!childrenClosed) {
             if(!childrenClosing) {
@@ -5461,7 +5479,7 @@ class ChatController internal constructor(private val application:Application,
                 } catch (_: Exception) { problem = "临时语音清理未完成" }
                 questionStore?.close(); database.close(); runtimeStore?.close(); runtimeStore=null
             }
-            finally {supplementWorker.shutdown();conversationConfigurationExecutor.shutdown();modelDeletionWorker.shutdown();timelineExecutor.shutdown();contextManagementExecutor.shutdown();titleExecutor.shutdown();screenshotExecutor.shutdown();messageBranchExecutor.shutdown();executor.shutdown();closeDone.countDown()}
+            finally {supplementWorker.shutdown();conversationConfigurationExecutor.shutdown();modelDeletionWorker.shutdown();timelineExecutor.shutdown();contextManagementExecutor.shutdown();titleExecutor.shutdown();screenshotExecutor.shutdown();messageBranchExecutor.shutdown();runExecutor.shutdown();executor.shutdown();closeDone.countDown()}
         }
     }
     private val staticGenerationAssets by lazy { app.daiyu.android.media.StaticGenerationAssets(
@@ -5573,7 +5591,7 @@ class ChatController internal constructor(private val application:Application,
             val current = regenerationPreview?.takeIf { it.key == preview.key && !it.pausing } ?: return false
             if (closed) return false
             val token = preparation?.takeIf { it.revisionKey == preview.key }
-            val owner = active?.takeIf { it.id.value == current.assistantId && it.conversationId == current.target.conversationId }
+            val owner = activeFor(current.target.conversationId)?.takeIf { it.id.value == current.assistantId }
             if (current.cutWithoutReply || owner == null && token == null) return false
             token?.pauseAfterCommit = true
             regenerationPreview = current.copy(pausing = true)
@@ -6263,13 +6281,28 @@ class ChatController internal constructor(private val application:Application,
      * readers and the caller's actual deletion transaction all run on the worker, in that order.
      * A failed/ambiguous delete remains sealed; neither retry nor import may reopen that owner.
      */
+    @Synchronized internal fun conversationDeletionBlocked(id: ConversationId): Boolean =
+        id.value in configurationTaskOwners() || hasLiveChildTasks(id)
+
+    // Targeted deletion may overlap other conversations' model slices, not an exclusive entry
+    // or another storage operation. Check and seal the exact owners under one admission lock.
+    private fun generationDeletionAvailable(owners: Set<String>?): Boolean =
+        if (owners == null) idleAvailable() && !hasLiveChildTasks()
+        else owners.isNotEmpty() && !closed && ready && !recoveryFailed && !dataBusy && !preparing &&
+            !conversationConfigurations.occupied && catalogDeletionReaders == 0 && generationReaders == 0 &&
+            generationEntry == null && virtualDisplayEntry == null && guiEntry == null &&
+            pendingShizuku == null && pendingPlatformAction == null && unacceptedTools.isEmpty() &&
+            mainRuns.values.all { it.parallelText } &&
+            owners.none { conversationDeletionBlocked(ConversationId(it)) }
+
     @Synchronized internal fun mutateGenerationOwners(owners: Set<String>? = null, completed: (Boolean) -> Unit,
         mutation: () -> Unit) {
-        check(idleAvailable() && !hasLiveChildTasks()) { "请等待后台子任务实际结束" }
         val selected = owners?.toSet()
         require(selected == null || selected.all { it.isNotBlank() })
+        check(generationDeletionAvailable(selected)) { "请等待后台子任务实际结束" }
         val captured = selected?.let(::sealGenerationOwners)
-        dataTask(failureNotice = "删除未确认；原生成发布和读取授权已撤销", completed = completed, work = {
+        dataTaskWithProgress(failureNotice = "删除未确认；原生成发布和读取授权已撤销", completed = completed,
+            initialStatus = null, deletionOwners = selected) { _ ->
             check(Looper.myLooper() != Looper.getMainLooper())
             // Clear history deletes existing conversations, not the account. dataBusy prevents
             // new preparation/read admission while the worker captures and seals this scope.
@@ -6299,7 +6332,7 @@ class ChatController internal constructor(private val application:Application,
                 try { screenToolImages.deleteOrphanConversations(retained); screenshots.deleteOrphanConversations(retained) } catch (_: Exception) { screenshotsCleaned = false }
             }
             if (screenshotsCleaned) "删除已完成" else "会话已删除；部分截图清理未完成"
-        })
+        }
     }
 
     // Called only under the controller monitor; no DB/FS/validator or wait in these APIs.
@@ -6318,8 +6351,9 @@ class ChatController internal constructor(private val application:Application,
     }
 
     @Synchronized private fun dataTaskWithProgress(importing:Boolean=false,failureNotice:String?=null,
-        completed:(Boolean)->Unit = {}, initialStatus:String?, work:((String,Boolean)->Unit)->String?) {
-        check(idleAvailable() && !hasLiveChildTasks()) { "请等待后台子任务实际结束" }
+        completed:(Boolean)->Unit = {}, initialStatus:String?, deletionOwners: Set<String>? = null,
+        work:((String,Boolean)->Unit)->String?) {
+        check(generationDeletionAvailable(deletionOwners)) { "请等待后台子任务实际结束" }
         val operation = DataOperation()
         dataOperation=operation;dataStatus=initialStatus;dataNotice=null;dataBusy=true;notifyChanged()
         val report: (String,Boolean)->Unit = { text, force ->
@@ -6397,7 +6431,7 @@ class ChatController internal constructor(private val application:Application,
         images: List<app.daiyu.android.media.ImageAttachment>,
         videos: List<app.daiyu.android.media.video.VideoAttachment>, complete: (Boolean) -> Unit): Boolean {
         if (text.isBlank() && images.isEmpty() && videos.isEmpty()) return false
-        val lifetime = synchronized(this) { resources?.takeIf { canSupplement(owner) }?.also { supplementReaders++ } } ?: return false
+        val lifetime = synchronized(this) { runFor(owner)?.takeIf { canSupplement(owner) }?.also { supplementReaders++ } } ?: return false
         try { supplementWorker.execute {
             var queued = false
             var prepared: Message? = null
@@ -6470,7 +6504,7 @@ class ChatController internal constructor(private val application:Application,
     internal fun cancelQueuedSupplement(conversation: ConversationId, id: MessageId): Boolean {
         val entry = supplementQueue.list(conversation).firstOrNull { it.message.id == id } ?: return false
         if (entry.state == SupplementQueueStore.State.UNCONFIRMED) return false
-        val owned = synchronized(this) { resources?.takeIf { it.initial.id == entry.assistantId &&
+        val owned = synchronized(this) { mainRuns[conversation]?.takeIf { it.initial.id == entry.assistantId &&
             it.initial.runId == entry.message.runId && it.initial.conversationId == conversation }?.runner }
         if (entry.state == SupplementQueueStore.State.QUEUED && owned?.cancelSupplement(id) != true) return false
         val removed = supplementQueue.remove(id) ?: return false
@@ -6497,21 +6531,17 @@ class ChatController internal constructor(private val application:Application,
     }
 
 
-    private fun ownedRunner(owner:Message):ChatRunner? {
-        val current=active ?: return null
-        return if(!closed && ready && !dataBusy && resources?.let { !it.fenced && it.runner === runner } == true &&
-            current.status==RunStatus.RUNNING &&
-            owner.id==current.id && owner.runId==current.runId && owner.conversationId==current.conversationId &&
-            owner.role==Message.ASSISTANT_ROLE) runner else null
-    }
+    private fun ownedRunner(owner: Message): ChatRunner? = runFor(owner)?.takeIf {
+        !closed && ready && !it.fenced && it.presented.status == RunStatus.RUNNING
+    }?.runner
     @Synchronized internal fun runState(owner:Message):ExecutionState? = ownedRunner(owner)?.state()
     @Synchronized internal fun committedToolReceipts(owner: Message) = ownedRunner(owner)?.committedToolReceipts()
-    @Synchronized internal fun runStopping(owner: Message): Boolean = resources?.let {
+    @Synchronized internal fun runStopping(owner: Message): Boolean = runFor(owner)?.let {
         it.fenced && it.initial.id == owner.id && it.initial.runId == owner.runId &&
             it.initial.conversationId == owner.conversationId && owner.role == Message.ASSISTANT_ROLE
     } == true
 
-    @Synchronized internal fun canSupplement(owner: Message): Boolean = resources?.let {
+    @Synchronized internal fun canSupplement(owner: Message): Boolean = runFor(owner)?.let {
         !it.fenced && !isMainContextCompressing(owner.conversationId) && it.runner === ownedRunner(owner) && it.browserVisual?.automationHeld != true &&
             videoSession?.assistant?.runId != owner.runId
     } == true
@@ -6531,7 +6561,7 @@ class ChatController internal constructor(private val application:Application,
     private fun admitSupplementMessage(owner: Message, user: Message,
         complete: (SupplementAdmission) -> Unit): Boolean {
         val messageId = user.id
-        val lifetime = synchronized(this) { resources?.takeIf { canSupplement(owner) } }
+        val lifetime = synchronized(this) { runFor(owner)?.takeIf { canSupplement(owner) } }
         val owned = lifetime?.runner
         val pausedChildrenEpoch = synchronized(this) { lifetime?.childPauseEpoch }
         val trace = RuntimeDiagnostics.begin(RuntimeDiagnostics.Stage.SUPPLEMENT_ADMISSION,
@@ -6566,7 +6596,7 @@ class ChatController internal constructor(private val application:Application,
         val owned=synchronized(this) {ownedRunner(owner)} ?: return false
         val accepted=owned.pause()
         if(accepted) synchronized(this) {if(ownedRunner(owner)===owned) {
-            if (owned.state().pauseRequested) resources?.let(::capturePausedChildren)
+            if (owned.state().pauseRequested) runFor(owner)?.let(::capturePausedChildren)
             notifyChanged()
         }}
         return accepted
@@ -6575,7 +6605,7 @@ class ChatController internal constructor(private val application:Application,
         val owned = synchronized(this) { ownedRunner(owner) } ?: return null
         val epoch = owned.pauseForBrowser() ?: return null
         synchronized(this) { if (ownedRunner(owner) === owned) {
-            if (owned.state().pauseRequested) resources?.let(::capturePausedChildren)
+            if (owned.state().pauseRequested) runFor(owner)?.let(::capturePausedChildren)
             notifyChanged()
         } }
         return epoch
@@ -6583,7 +6613,7 @@ class ChatController internal constructor(private val application:Application,
     internal fun resume(owner:Message):Boolean = resume(owner, null)
     private fun resume(owner: Message, browserPauseEpoch: Long?): Boolean {
         val (lifetime, pauseEpoch) = synchronized(this) {
-            val current = resources?.takeIf { it.runner === ownedRunner(owner) &&
+            val current = runFor(owner)?.takeIf { it.runner === ownedRunner(owner) &&
                 it.browserVisual?.automationHeld != true } ?: return false
             current to current.childPauseEpoch
         }
@@ -6595,7 +6625,7 @@ class ChatController internal constructor(private val application:Application,
         val accepted = if (browserPauseEpoch == null) lifetime.runner.resume()
             else lifetime.runner.resumeBrowserPause(browserPauseEpoch)
         if (accepted) synchronized(this) {
-            if (resources === lifetime && ownedRunner(owner) === lifetime.runner) {
+            if (installed(lifetime) && ownedRunner(owner) === lifetime.runner) {
                 resumePausedChildren(lifetime, pauseEpoch)
                 notifyChanged()
             }
@@ -6610,7 +6640,7 @@ class ChatController internal constructor(private val application:Application,
 
     internal fun stopMain(owner: Message): Boolean {
         val lifetime = synchronized(this) {
-            resources?.takeIf { ownedRunner(owner) === it.runner }?.also { lifetime ->
+            runFor(owner)?.takeIf { ownedRunner(owner) === it.runner }?.also { lifetime ->
                 val tasks = backgroundRuns[lifetime.initial.runId]
                 tasks?.close()
                 val runningChildren = tasks?.snapshots()?.any(::childNeedsStopChoice) == true
@@ -6636,7 +6666,7 @@ class ChatController internal constructor(private val application:Application,
     // True acknowledges the matching control target, not a persisted terminal outcome.
     internal fun stop(owner:Message):Boolean {
         val lifetime=synchronized(this) {
-            resources?.takeIf {!closed && it.initial.id==owner.id && it.initial.runId==owner.runId &&
+            runFor(owner)?.takeIf {!closed && it.initial.id==owner.id && it.initial.runId==owner.runId &&
                 it.initial.conversationId==owner.conversationId && owner.role==Message.ASSISTANT_ROLE}
                 ?.also {fenceRun(it)}
         } ?: return false
@@ -6660,11 +6690,13 @@ class ChatController internal constructor(private val application:Application,
         synchronized(this) {pendingImage}?.cancel()
         synchronized(this) {pendingPlatformAction}?.let(::rejectPlatformAction)
         synchronized(this) {pendingShizuku}?.let(::rejectShizuku)
-        val lifetime=synchronized(this) {resources?.also {fenceRun(it)}} ?: return
-        refreshBalancesAfterStreaming(lifetime)
-        lifetime.auxiliary?.cancel()
-        lifetime.runner.stop();lifetime.tools.revokeChildren();lifetime.tools.close()
-        handler.post {synchronized(this) {cleanupRun(lifetime)}}
+        val lifetimes=synchronized(this) {mainRuns.values.toList().onEach(::fenceRun)}
+        lifetimes.forEach { lifetime ->
+            refreshBalancesAfterStreaming(lifetime)
+            lifetime.auxiliary?.cancel()
+            lifetime.runner.stop();lifetime.tools.revokeChildren();lifetime.tools.close()
+            handler.post {synchronized(this) {cleanupRun(lifetime)}}
+        }
     }
     internal fun close() {
         childConfigurationObserver.close()
@@ -6674,9 +6706,9 @@ class ChatController internal constructor(private val application:Application,
         synchronized(this) { generationEntry }?.let { entry ->
             if (!entry.submitted) abandonGeneration(entry) else entry.session?.revokeAdmission()
         }
-        val lifetime=synchronized(this) {
+        val lifetimes=synchronized(this) {
             if(!closed) {
-                closed=true;ready=false;dataOperation=null;dataStatus=null;dataBusy=false;active=null
+                closed=true;ready=false;dataOperation=null;dataStatus=null;dataBusy=false;failedPresentation.clear()
                 toolScreenshotPreviews.clear()
                 preparation?.revoked=true
                 imageProvider=null; imageProviderConfiguration=null
@@ -6684,7 +6716,7 @@ class ChatController internal constructor(private val application:Application,
             }
             compressionWaitSpans.values.forEach { it.end() }
             compressionWaitSpans.clear()
-            resources?.also {fenceRun(it)}.also {runRevocationListeners.clear()}
+            mainRuns.values.toList().onEach(::fenceRun).also {runRevocationListeners.clear()}
         }
         invalidateCurrentContextManagement()
         // Fence/cancel the independent title owner before storage drain. No UI join.
@@ -6693,10 +6725,13 @@ class ChatController internal constructor(private val application:Application,
         synchronized(this) {pendingImage}?.cancel()
         synchronized(this) {pendingPlatformAction}?.let(::rejectPlatformAction)
         synchronized(this) {pendingShizuku}?.let(::rejectShizuku)
-        lifetime?.auxiliary?.cancel()
-        lifetime?.runner?.stop();lifetime?.tools?.close()
+        lifetimes.forEach { lifetime ->
+            lifetime.auxiliary?.cancel()
+            lifetime.runner.stop();lifetime.tools.close()
+        }
         handler.post {synchronized(this) {
-            if(lifetime!=null && resources===lifetime) cleanupRun(lifetime) else closeStorageWhenIdle()
+            lifetimes.forEach(::cleanupRun)
+            closeStorageWhenIdle()
         }}
         // The control loop must remain available for stop acknowledgments and continuation drain.
         if(Looper.myLooper()!=Looper.getMainLooper()) check(closeDone.await(10,TimeUnit.SECONDS))

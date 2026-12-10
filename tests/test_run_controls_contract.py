@@ -63,7 +63,7 @@ class RunControlsContractTest(unittest.TestCase):
         self.assertIn('rows.any { it.listKey == previousKey }) presentation.finish()', screen)
         controller = (APP / 'ChatController.kt').read_text()
         pause = controller.split('internal fun pause(owner:', 1)[1].split('internal fun resume(owner:', 1)[0]
-        self.assertEqual(2, pause.count('if (owned.state().pauseRequested) resources?.let(::capturePausedChildren)'))
+        self.assertEqual(2, pause.count('if (owned.state().pauseRequested) runFor(owner)?.let(::capturePausedChildren)'))
 
     def test_append_outline_ink_center_and_stroke_stay_inside_viewport(self):
         icons = (APP / 'ui/icons/ChatPreviewIcons.kt').read_text()
@@ -111,7 +111,7 @@ class RunControlsContractTest(unittest.TestCase):
 
     def test_owner_fence_manual_browser_and_video_authority_gate_admission(self):
         controller = (APP / 'ChatController.kt').read_text()
-        self.assertIn('!it.fenced && it.runner === runner', controller)
+        self.assertIn('!it.fenced && !isMainContextCompressing(owner.conversationId) && it.runner === ownedRunner(owner)', controller)
         self.assertIn('it.browserVisual?.automationHeld != true', controller)
         self.assertIn('videoSession?.assistant?.runId != owner.runId', controller)
         activity = (APP / 'MainActivity.kt').read_text()
@@ -169,7 +169,7 @@ class RunControlsContractTest(unittest.TestCase):
         self.assertEqual(2, resume.count('ownedRunner(owner)'))
         self.assertLess(resume.index('ownedRunner(owner)'), resume.index('lifetime.runner.resume()'))
         self.assertIn('current to current.childPauseEpoch', resume)
-        self.assertIn('if (resources === lifetime && ownedRunner(owner) === lifetime.runner)', resume)
+        self.assertIn('if (installed(lifetime) && ownedRunner(owner) === lifetime.runner)', resume)
         self.assertIn('resumePausedChildren(lifetime, pauseEpoch)', resume)
 
     def test_supplement_receipt_resumes_only_original_pause_epoch(self):

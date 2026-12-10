@@ -968,7 +968,7 @@ class MainActivity : ComponentActivity() {
     private fun videoComposerAvailable() = terminalEditor == null && virtualDisplayEditor == null && virtualDisplayPlanVisit == null &&
         shizukuEditor == null && mcpApproval == null && !mcpPreparing && browserApproval == null && generationApproval == null &&
         pendingTextSend == null && controller.textSendState() == null &&
-        !imageHost.hasAttachments && !imageHost.busy && !shizukuWritesBlocked
+        !imageHost.hasAttachments && !imageHost.busy && !imageHost.selecting && !shizukuWritesBlocked
     @Composable private fun VideoComposerPanel(hideDraft: Boolean) {
         val picker = videoPickerBinding ?: return
         val pick = videoPickEntry
@@ -1077,7 +1077,7 @@ class MainActivity : ComponentActivity() {
             selected = conversation; editorGeneration++; draftRevision++
             draft = ""; selectionStart = 0; selectionEnd = 0
             controller.preferences.edit().putString("selected", conversation.id.value).apply()
-            controlOwner = controller.active?.takeIf { it.conversationId == conversation.id && it.status == RunStatus.RUNNING }
+            controlOwner = controller.activeFor(conversation.id)?.takeIf { it.status == RunStatus.RUNNING }
             publishChat(); loadAcceptedHistory(conversation, animateUserMessage = liveSubmission)
         } else if (liveSubmission && userMessageEntrance?.key == "video:${request.owner}:${request.revision}") {
             userMessageEntrance = null
@@ -1094,7 +1094,7 @@ class MainActivity : ComponentActivity() {
         controller.shizukuPreparation()?.isSubmitted() == true || controller.generationSubmissionPending() ||
         controller.virtualDisplayEntry() != null || virtualDisplayPlanVisit != null || controller.guiEntry() != null
     private val imagePicker = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        imageHost.picked(uris)
+        imageHost.picked(if (videoAttachmentInProgress()) emptyList() else uris)
     }
     private class EditImagePick(val visit: Any, val host: MessageEditImageDraft,
         val selection: app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentSelection) {
@@ -1527,10 +1527,10 @@ class MainActivity : ComponentActivity() {
         }
     private var paneState by mutableStateOf(ConversationPaneUiState(emptyList(), null, "", conversationsLoaded = false))
     private data class PaneRevision(val data: Long, val title: Long,
-        val active: Triple<ConversationId, MessageId, RunId>?)
+        val active: Set<Triple<ConversationId, MessageId, RunId>>)
     private var paneSnapshotRevision: PaneRevision? = null
     private fun currentPaneRevision() = PaneRevision(controller.dataRevision, controller.titleRevision,
-        controller.active?.let { Triple(it.conversationId, it.id, it.runId) })
+        controller.activeRunOwners())
     internal var paneSnapshotReader: (ConversationId?) -> RetainedConversationData.PaneSnapshot =
         { activeConversationId -> retainedData.paneSnapshot(activeConversationId) }
     internal data class PaneConversationSnapshot(
@@ -3568,7 +3568,7 @@ class MainActivity : ComponentActivity() {
         val renderedTextSend = pendingTextSend
         val renderedRegeneration = controller.regenerationPreview()?.takeIf { it.target.conversationId == selected?.id }
         val renderedConversation = chatState.conversationKey
-        val renderedRevealOwner = controller.active?.takeIf { it.conversationId.value == renderedConversation }
+        val renderedRevealOwner = controller.activeForKey(renderedConversation)
         val renderedRevealAdvance = hapticsHost?.revealAdvance(renderedConversation)
         val renderedEditorGeneration = editorGeneration
         val renderedContextEntryEpoch = contextManagementEntryEpoch
@@ -3745,7 +3745,7 @@ class MainActivity : ComponentActivity() {
         onVisibleCompleted = onVisibleCompleted,
         hasCompletionToRead = onVisibleCompleted !== noCompletionToRead,
         onVisibleTextAdvance = { key ->
-            val active = controller.active
+            val active = controller.activeForKey(renderedConversation)
             val turn = renderedRevealTurns[key]
             val live = active != null && renderedRevealOwner != null && active.id == renderedRevealOwner.id &&
                 active.runId == renderedRevealOwner.runId && active.conversationId == renderedRevealOwner.conversationId &&
@@ -3758,7 +3758,7 @@ class MainActivity : ComponentActivity() {
             } else HapticTrace.mark(HC.HOST_REJECT)
         },
         onVisibleToolCard = { key, callId ->
-            val active = controller.active
+            val active = controller.activeForKey(renderedConversation)
             val turn = renderedRevealTurns[key]
             val accepted = if (activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
                 selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
@@ -3773,7 +3773,7 @@ class MainActivity : ComponentActivity() {
         onTerminalTextAdvance = { key ->
             val tail = chatState.turns.lastOrNull() as? ChatTurnUi.Assistant
             if (tail != null && tail.listKey == key && tail.status == RunStatus.COMPLETED && !tail.stopRequested &&
-                controller.active == null && activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
+                controller.activeForKey(renderedConversation) == null && activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
                 selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration) {
                 HapticTrace.mark(if (renderedRevealAdvance == null) HC.BINDING_GONE else HC.HOST_FORWARD)
                 renderedRevealAdvance?.invoke()
@@ -3782,7 +3782,7 @@ class MainActivity : ComponentActivity() {
         readBackgroundReply = { key ->
             if (activityUsable() && !voiceForeground && retainedPage == "chat" && !sidebarVisible &&
                 selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
-                controller.active?.let { controller.runState(it)?.pauseRequested } != true) {
+                controller.activeForKey(renderedConversation)?.let { controller.runState(it)?.pauseRequested } != true) {
                 (chatState.turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { it.listKey == key &&
                     !it.stopRequested && it.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) }
             } else null
@@ -4082,7 +4082,7 @@ class MainActivity : ComponentActivity() {
             }
             ChatMenuAction.ATTACH_VIDEO -> {
                 if (currentChat() && renderedContextEntryEpoch == contextManagementEntryEpoch &&
-                    !imageHost.hasAttachments && !imageHost.busy && !shizukuWritesBlocked) {
+                    !imageHost.hasAttachments && !imageHost.busy && !imageHost.selecting && !shizukuWritesBlocked) {
                     cancelShizukuEditor(); cancelBrowserEditor(); cancelGenerationEditor()
                     videoPickEntry = VideoPickEntry(ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision),
                         contextManagementEntryEpoch)
@@ -6104,8 +6104,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchImagePicker() { imagePicker.launch("image/*") }
+    private fun videoAttachmentInProgress(): Boolean = videoHost.state.items.isNotEmpty() || videoSending ||
+        videoPickEntry != null || videoPickerBinding?.selecting == true
+
     private fun pickImages() {
-        if (videoHost.state.items.isNotEmpty() || videoSending) return
+        if (videoAttachmentInProgress()) return
         if (!selectionReady || sidebarVisible || retainedPage != "chat" || imageHost.busy) return
         if (shizukuWritesBlocked) return
         cancelShizukuEditor()
@@ -6141,7 +6144,7 @@ class MainActivity : ComponentActivity() {
         selected = receipt.conversation; editorGeneration++; draftRevision++
         draft = ""; selectionStart = 0; selectionEnd = 0
         controller.preferences.edit().putString("selected", receipt.conversation.id.value).apply()
-        controlOwner = controller.active?.takeIf { it.conversationId == receipt.conversation.id && it.status == RunStatus.RUNNING }
+        controlOwner = controller.activeFor(receipt.conversation.id)?.takeIf { it.status == RunStatus.RUNNING }
         messageMediaCommitRevision++
         if (userMessageEntrance?.messageId != receipt.userId.value && shown.none { it.second.id == receipt.userId }) {
             userMessageEntrance = UserMessageEntrance(receipt.userId.value)
@@ -6160,7 +6163,7 @@ class MainActivity : ComponentActivity() {
     private var lastReplyControlProjection: Pair<String?, Int>? = null
     private var loadedWindowReader: (ConversationId, Long, Int) -> List<Pair<Long, Message>> = ::readLoadedWindow
 
-    private fun loadedHistoryOwner(id: ConversationId) = controller.active?.takeIf { it.conversationId == id }
+    private fun loadedHistoryOwner(id: ConversationId) = controller.activeFor(id)
         ?.let { Triple(it.conversationId, it.id, it.runId) }
 
     private fun refreshMessageActionHistory() {
@@ -6218,7 +6221,7 @@ class MainActivity : ComponentActivity() {
                     controller.problem?.startsWith("会话恢复失败") == true || selected?.id != id ||
                     editorGeneration != generation || request != refreshHistoryRequestSerial ||
                     acceptedRequest != historyRequestSerial) return@launch
-                val active = controller.active?.takeIf { it.conversationId == id }
+                val active = controller.activeFor(id)
                 val liveOnlyChange = app.daiyu.android.ui.screens.chat.conversation.canOverlayLiveHistory(capturedWindow, shown, active)
                 if (refreshHistoryPending || (capturedDisplay == null && content != chatState.contentRevision && !liveOnlyChange) ||
                     capturedDisplay !== displayWindow || data != controller.dataRevision ||
@@ -6284,7 +6287,7 @@ class MainActivity : ComponentActivity() {
                 loadAcceptedHistory(conversation, animateUserMessage)
                 return@launch
             }
-            val active = controller.active?.takeIf { it.conversationId == conversation.id }
+            val active = controller.activeFor(conversation.id)
             val sameWindow = capturedWindow == shown ||
                 app.daiyu.android.ui.screens.chat.conversation.canOverlayLiveHistory(capturedWindow, shown, active)
             if (capturedDisplay !== displayWindow || chatState.contentRevision != content && !sameWindow) {
@@ -6322,7 +6325,7 @@ class MainActivity : ComponentActivity() {
         // invalidates this snapshot. Never replace a newer loaded range with an older IO result.
         if (chatState.contentRevision != content) { loadAcceptedHistory(conversation); return }
         if (rows == null) { toast("消息已保存，但历史加载失败"); return }
-        val active = controller.active?.takeIf { it.conversationId == conversation.id }
+        val active = controller.activeFor(conversation.id)
         val owner = loadedHistoryOwner(conversation.id)
         displayWindow = null
         shown = rows.map {
@@ -6725,7 +6728,7 @@ class MainActivity : ComponentActivity() {
         speechHost.setForeground(false)
         // Keep a ready tail across Activity reclamation, including chats first created in this visit.
         selected?.id?.takeIf { !isFinishing && !isChangingConfigurations && retainedPage == "chat" && selectionReady &&
-            controller.ready && !controller.dataBusy && controller.active?.conversationId != it }?.let { id ->
+            controller.ready && !controller.dataBusy && controller.activeFor(it) == null }?.let { id ->
             val database = controller.database
             lifecycleScope.launch(Dispatchers.IO) {
                 try { database.warmInitialChatDisplay(id) }
@@ -7064,17 +7067,17 @@ class MainActivity : ComponentActivity() {
                     val request = paneRefreshSerial
                     val data = controller.dataRevision
                     val title = controller.titleRevision
-                    val active = controller.active?.let { Triple(it.conversationId, it.id, it.runId) }
+                    val active = controller.activeRunOwners()
                     val read = paneSnapshotReader
                     val snapshot = try {
-                        withContext(Dispatchers.IO) { read(active?.first) }
+                        withContext(Dispatchers.IO) { read(active.lastOrNull()?.first) }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
                         null
                     }
                     if (!paneRefreshAllowed()) break
-                    val currentActive = controller.active?.let { Triple(it.conversationId, it.id, it.runId) }
+                    val currentActive = controller.activeRunOwners()
                     if (request != paneRefreshSerial || data != controller.dataRevision ||
                         title != controller.titleRevision || active != currentActive) {
                         paneRefreshPending = true
@@ -7089,7 +7092,8 @@ class MainActivity : ComponentActivity() {
                     }
                     paneReadFailureReported = false
                     val currentPane = paneState
-                    val all = snapshot.conversations
+                    val activeIds = active.mapTo(hashSetOf()) { it.first.value }
+                    val all = snapshot.conversations.map { it.copy(isActiveRun = it.id in activeIds) }
                     paneState = currentPane.copy(
                         conversations = all.filter { it.folderId == currentPane.selectedFolderId },
                         historyConversations = all,
@@ -7261,24 +7265,27 @@ class MainActivity : ComponentActivity() {
         val conversation = retainedConversation(id)
         controller.database.organize(conversation.id, conversation.folder, !conversation.pinned); updatePane()
     }
-    private fun deleteRetainedConversation(id: String) = deleteRetainedConversations(setOf(id))
-    private fun deleteRetainedConversations(ids: Set<String>) {
+    private fun deleteRetainedConversation(id: String) = deleteRetainedConversations(setOf(id), batch = false)
+    private fun deleteRetainedConversations(ids: Set<String>, batch: Boolean = true) {
         require(ids.isNotEmpty())
         val conversations = controller.database.conversations().filter { it.id.value in ids }
         check(conversations.size == ids.size) { "所选会话已变化，请重新选择" }
-        check(conversations.none { controller.active?.conversationId == it.id || controller.hasLiveChildTasks(it.id) }) {
-            "请先停止所选会话的运行和后台子任务"
-        }
-        if (pendingPaneConversationId in ids) cancelPaneConversationSelection()
-        if (selected?.id?.value in ids && revokeContextManagementEntry()) editorGeneration++
-        controller.mutateGenerationOwners(ids, completed = { success ->
+        val (retained, deletable) = conversations.partition { controller.conversationDeletionBlocked(it.id) }
+        if (retained.isNotEmpty()) toast(if (batch) "进行中会话保留" else "任务进行中")
+        if (deletable.isEmpty()) return
+        val owners = deletable.map { it.id }.toSet()
+        val deletedIds = owners.map { it.value }.toSet()
+        if (pendingPaneConversationId in deletedIds) cancelPaneConversationSelection()
+        if (selected?.id in owners && revokeContextManagementEntry()) editorGeneration++
+        controller.mutateGenerationOwners(deletedIds, completed = { success ->
             if (activityUsable() && success) {
-                if (selected?.id?.value in ids) select(null)
+                if (selected?.id in owners) select(null)
                 updatePane()
             }
-        }, mutation = { controller.database.deleteConversations(conversations.map { it.id }.toSet()) })
+        }, mutation = { controller.database.deleteConversations(owners) })
     }
     private fun confirmDelete(id: String) {
+        if (controller.conversationDeletionBlocked(ConversationId(id))) { toast("任务进行中"); return }
         prompt = ConfirmPrompt("删除这个会话？", "", "删除", true,
             action = { guard { deleteRetainedConversation(id) } }, showCloseButton = false, deletionAppearance = true)
     }
@@ -7317,7 +7324,7 @@ class MainActivity : ComponentActivity() {
         val origin = if (retainedPage == "manage") "manage" else "chat"
         updatePane()
         prompt = null
-        searchPage = SearchPage(route, origin, selected?.id?.value, controller.active, paneState.selectedFolderId)
+        searchPage = SearchPage(route, origin, selected?.id?.value, controller.activeFor(selected?.id), paneState.selectedFolderId)
         // Transition first: dismissSidebar must not briefly make hidden chat speech visible.
         retainedPage = route
         dismissSidebar()
@@ -7534,7 +7541,7 @@ class MainActivity : ComponentActivity() {
         shown = prepared?.messages.orEmpty().toMutableList()
         installPreparedToolReceipts(prepared)
         if (prepared != null && prepared.display == null) streamingHistoryRefresh.needsRead(
-            controller.active?.takeIf { it.conversationId == conversation?.id }, true, controller.dataRevision, editorGeneration, false)
+            controller.activeFor(conversation?.id), true, controller.dataRevision, editorGeneration, false)
         childStatusVisit = null; usageVisit = null; revokeWorkspaceVisit(); collaborationOwner = null; collaborationVisible = false
         refresh()
         publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))
@@ -7650,7 +7657,7 @@ class MainActivity : ComponentActivity() {
                 editorGeneration++; draftRevision++
                 if (selected?.id != saved.id) shown = mutableListOf()
                 selected = saved; selectionReady = true
-                controlOwner = controller.active?.takeIf { it.conversationId == saved.id && it.status == RunStatus.RUNNING }
+                controlOwner = controller.activeFor(saved.id)?.takeIf { it.status == RunStatus.RUNNING }
                 draft = ""; selectionStart = 0; selectionEnd = 0
                 try { cascadeVoice.accepted(pending.ticket, result.assistant) }
                 catch (_: Exception) { stopCascadeVoice(); toast("语音级联启动失败") }
@@ -7792,7 +7799,7 @@ class MainActivity : ComponentActivity() {
             !chatModelSelectionFailed && (chatModelProviderEditor == null || chatModelSettings != null) &&
             chatModelProviderChoices.isNotEmpty() && chatModelSession != null &&
             !controller.dataBusy && controller.ready) }
-        controlOwner = controller.active?.takeIf { it.conversationId == selected?.id && it.status == RunStatus.RUNNING }
+        controlOwner = controller.activeFor(selected?.id)?.takeIf { it.status == RunStatus.RUNNING }
         if (controller.dataBusy) {
             if (prompt?.backup == true) prompt = null
             cancelRestorePreview(); publishChat(); return
@@ -7875,7 +7882,7 @@ class MainActivity : ComponentActivity() {
             controller.consumeDataNotice()?.let { toast(it) }
             controller.consumeTitleNotice()?.let { toast(it) }
             // Keep the already-loaded streaming owner live while the single IO reader is outstanding.
-            val active = controller.active?.takeIf { it.conversationId == selected?.id }
+            val active = controller.activeFor(selected?.id)
             if (active != null) {
                 val owner = Triple(active.conversationId, active.id, active.runId)
                 shown = shown.map { entry ->
@@ -8058,7 +8065,7 @@ class MainActivity : ComponentActivity() {
     private var toolReceiptRequest: Any? = null
     private fun currentToolReceiptKey() = ToolReceiptKey(selected?.id, controller.dataRevision, editorGeneration,
         app.daiyu.android.ui.RetainedToolOutcomes.sources(shown.map { it.second }, displayWindow),
-        controller.active?.takeIf { it.conversationId == selected?.id }?.let(controller::runState))
+        controller.activeFor(selected?.id)?.let(controller::runState))
 
     internal var toolReceiptReader: (List<Message>, app.daiyu.android.storage.MessageDisplayWindow?) ->
         app.daiyu.android.ui.RetainedToolOutcomes.Snapshot = { rows, display ->
@@ -8157,7 +8164,7 @@ class MainActivity : ComponentActivity() {
                 else if (!entry.submitted && !guiOwnerCurrent(entry)) cancelGuiEditor(entry)
             }
             refreshUniversalAdmission()
-            cascadeVoice.update(controller.active, shown.map { it.second }, selected?.id?.value)
+            cascadeVoice.update(controller.activeFor(selected?.id), shown.map { it.second }, selected?.id?.value)
             syncHaptics()
             // Also catches new-chat -> persisted conversation after sending, without auto-playing.
             speechHost.syncConversation(selected?.id?.value)
@@ -8272,12 +8279,12 @@ class MainActivity : ComponentActivity() {
             val oldReconnects = chatState.timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
             val currentReceipts = currentToolReceiptKey()
             val committedReceipts = app.daiyu.android.ui.RetainedToolOutcomes.committedReader(
-                controller.active?.takeIf { it.conversationId == selected?.id }?.let(controller::committedToolReceipts),
+                controller.activeFor(selected?.id)?.let(controller::committedToolReceipts),
                 currentReceipts.sources)
             val retainedReceipts = toolReceiptKey?.let { loaded ->
                 toolReceiptSnapshot?.displayReader(loaded, currentReceipts, controller::runState, controller::runStopping)
             }
-            fun displayLiveOwner(owner: WorkStepOwnerUi) = controller.active?.takeIf {
+            fun displayLiveOwner(owner: WorkStepOwnerUi) = controller.activeForKey(owner.conversationId)?.takeIf {
                 it.conversationId.value == owner.conversationId && it.runId.value == owner.runId && it.id.value == owner.messageId
             }
             val visibleToolReceipts = { message: Message, block: MessageBlock.Tool ->

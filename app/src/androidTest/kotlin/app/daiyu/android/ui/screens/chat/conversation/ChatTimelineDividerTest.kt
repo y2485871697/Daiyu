@@ -100,7 +100,7 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
                 assertTrue("History line must already be opaque on its first frame: $id $pixel expected $expected",
                     maxOf(abs(pixel.red - expected.red), abs(pixel.green - expected.green), abs(pixel.blue - expected.blue)) < .035f)
             }
-            ui.onNodeWithText("主代理 · 摘要覆盖 4 条历史消息").assertIsDisplayed()
+            ui.onNodeWithText("已压缩4条消息").assertIsDisplayed()
             ui.onNodeWithText("已停止").assertIsDisplayed()
         } finally {
             ui.mainClock.autoAdvance = true
@@ -149,7 +149,7 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
             awaitUniqueTag("timeline:contrast")
             awaitVisualIdle()
             val timeline = ui.onNodeWithTag("timeline:contrast").assertIsDisplayed()
-            ui.onNodeWithText("主代理 · 摘要覆盖 49 条历史消息").assertIsDisplayed()
+            ui.onNodeWithText("已压缩49条消息").assertIsDisplayed()
             val raster = ui.onNodeWithTag("timeline-raster-fixture").assertIsDisplayed()
             val rowBounds = raster.fetchSemanticsNode().boundsInRoot
             val lineBoundsBySide = listOf("left", "right").associateWith { side ->
@@ -191,7 +191,7 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
                 assertTrue("line must be clearer than the old outline; dark=$dark custom=$custom",
                     stripe.maxOf { distance(it, background) } > distance(previous, background) + .04f)
             }
-            ui.onNodeWithText("主代理 · 摘要覆盖 49 条历史消息").performClick()
+            ui.onNodeWithText("已压缩49条消息").performClick()
             ui.onNodeWithText("压缩摘要").assertIsDisplayed()
             ui.onNodeWithTag("timeline-close").performClick()
             ui.onNodeWithTag("timeline-details").assertDoesNotExist()
@@ -217,7 +217,7 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
         mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
             ChatTimelineDivider(entry)
         } } }
-        ui.onNodeWithText("主代理 · 摘要覆盖 6 条历史消息").performClick()
+        ui.onNodeWithText("已压缩6条消息").performClick()
         ui.onNodeWithTag("timeline-details").assertIsDisplayed()
         ui.onNodeWithText(summary).assertIsDisplayed()
         ui.onNodeWithText("summary-provider · actual-summary-model").assertExists()
@@ -303,7 +303,7 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
         } } }
         ui.onNodeWithTag("timeline:legacy").assertDoesNotExist()
         mainThread { entry = entry.copy(messages = 2) }
-        ui.onNodeWithText("主代理 · 摘要覆盖 2 条历史消息").performClick()
+        ui.onNodeWithText("已压缩2条消息").performClick()
         ui.onNodeWithText("压缩模型：未记录").assertIsDisplayed()
     }
     fun testReconnectTimerLeavesNoLayoutGapForEmptyRunningTail() {

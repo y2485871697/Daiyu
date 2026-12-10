@@ -743,6 +743,46 @@ class ControllerGuiStorageRetentionTest : InstrumentationTestCase() {
         } finally { blocked?.takeIf { it.isDirectory }?.delete(); f.dispose() }
     }
 
+    fun testRevokingAcceptedGuiDoesNotCancelAnotherConversationsPendingSend() {
+        val f = Fixture()
+        val releaseWorker = CountDownLatch(1)
+        try {
+            val entry = f.submit()
+            assertTrue(f.receipt.get() is ChatController.TextSendResult.Accepted)
+            awaitControl("GUI run installed and streaming") {
+                f.controller.guiRunInstalled(entry) && f.modelEntered.count == 0L
+            }
+            controlMain { f.controller.acknowledgeTextSend(f.ticket) }
+            val other = f.database.create("default")
+            val text = "independent draft while GUI owns the screen"
+            f.database.draft(other.id, text)
+            val workerHeld = CountDownLatch(1)
+            f.executor.execute {
+                workerHeld.countDown()
+                check(releaseWorker.await(10, TimeUnit.SECONDS))
+            }
+            assertTrue(workerHeld.await(5, TimeUnit.SECONDS))
+            val ticket = ChatController.TextSendTicket()
+            val result = AtomicReference<ChatController.TextSendResult>()
+            controlMain {
+                assertFalse(f.controller.parallelTextAvailable(entry.conversationId))
+                assertTrue(f.controller.sendText(other, 8, 12, text, ticket) {
+                    f.controller.acknowledgeTextSend(ticket)
+                    result.set(it)
+                })
+                // The original overlay revocation may arrive after another conversation submits.
+                assertTrue(f.controller.cancelGui(entry))
+            }
+            releaseWorker.countDown()
+            awaitControl("the independent submission keeps its owner and is accepted") { result.get() != null }
+            assertEquals(other.id, (result.get() as ChatController.TextSendResult.Accepted).conversation.id)
+            assertEquals(text, f.database.messages(other.id).first().second.blocks.filterIsInstance<MessageBlock.Text>().single().text)
+        } finally {
+            releaseWorker.countDown()
+            f.dispose()
+        }
+    }
+
     fun testConfirmedAcceptanceAndPhysicalGuiDrainAllowControllerStorageClose() {
         val f = Fixture()
         try {

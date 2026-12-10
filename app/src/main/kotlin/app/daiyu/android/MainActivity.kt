@@ -261,6 +261,7 @@ class MainActivity : ComponentActivity() {
     private var voiceCallModelPicker = false
     private var voiceCallConversation: Conversation? = null
     private var voiceCallStarting: Any? = null
+    private var voiceCallPermitId: String? = null
     private var voiceCallAnchor: String? = null
     private var voiceCallHasDialogue = false
     private var voiceCallModelResume: (() -> Unit)? = null
@@ -291,9 +292,13 @@ class MainActivity : ComponentActivity() {
         voiceThinkingPicker = null
         if (voiceCallModelPicker) dismissChatModels()
         voiceCallStarting = null
+        voiceCallPermitId = null
         val temporary = voiceCallConversation
         voiceCallConversation = null
-        if (temporary != null) controller.discardVoiceCall(temporary.id)
+        if (temporary != null) {
+            universalAssistants.keys.removeAll { it.conversationId == temporary.id.value }
+            controller.discardVoiceCall(temporary.id)
+        }
     }
     @Volatile private var voiceCallServiceReady = false
     private var voiceCallPermissionContinuation: ((Boolean) -> Unit)? = null
@@ -368,12 +373,14 @@ class MainActivity : ComponentActivity() {
                 universalOffline = profile.id.endsWith(":offline")
                 universalEditor = ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision)
                 refreshUniversalAdmission()
-                VoiceEntrySnapshot(voiceCallConversation?.id?.value, universalLifecycleKey, setOf(VoiceEntryMode.UNIVERSAL),
+                val owner = voiceCallConversation?.id
+                val active = owner?.let(controller::activeFor)
+                VoiceEntrySnapshot(owner?.value, universalLifecycleKey, setOf(VoiceEntryMode.UNIVERSAL),
                     profileReady = config != null && profile.id == "${config.revision}:${if (universalOffline) "offline" else "configured"}" &&
-                        voiceCallConversation != null && controller.active == null && universalPermissionPermit == null &&
+                        owner != null && active == null && universalPermissionPermit == null &&
                         universalAdmissionSnapshot in setOf(VoiceAdmission.READY, VoiceAdmission.PERMISSION_REQUIRED),
                     foreground = activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible,
-                    questionWaiting = controller.active?.let(::universalQuestionWaiting) == true,
+                    questionWaiting = active?.let(::universalQuestionWaiting) == true,
                     microphoneGranted = microphoneGranted())
             },
             admission = { universalAdmissionSnapshot },
@@ -409,20 +416,18 @@ class MainActivity : ComponentActivity() {
                 }
             },
             observe = { owner, body ->
-                var complete = false
                 val source = bodies.observe(owner) { snapshot ->
-                    if (snapshot.status == VoiceBodyStatus.COMPLETE) complete = true
                     if (snapshot.status == VoiceBodyStatus.QUESTION_WAITING) {
                         universalAdmissionSnapshot = VoiceAdmission.QUESTION_WAITING
                         revokeUniversalVoice()
                     }
                     body(snapshot)
                 }
-                VoiceControlCancellation { source.cancel(); if (complete) universalAssistants.remove(owner); Unit }
+                // Keep the accepted owner recognizable until its Controller run has drained.
+                VoiceControlCancellation { source.cancel() }
             },
             stopAcceptedRun = { owner -> universalAssistants.remove(owner)?.let { controller.stop(it) }; Unit },
-            submissionReady = { controller.active == null && controller.textSendState() == null && pendingTextSend == null &&
-                controller.ready && !controller.dataBusy && !controller.isMainContextCompressing(voiceCallConversation?.id) },
+            submissionReady = { voiceCallConversation?.id?.let(controller::voiceCallSubmissionAvailable) == true },
             diagnostics = controller.diagnostics,
             revokePendingTicket = { permit ->
                 universalTickets.entries.filter { it.value.turn.permit.id == permit.id }.map { it.key }
@@ -441,7 +446,7 @@ class MainActivity : ComponentActivity() {
                     host.state.collect { value ->
                         voiceCallPresentation.update(value, host.speaker, controller.isMainContextCompressing(voiceCallConversation?.id),
                             controller.completedMainCompression(voiceCallConversation?.id), SystemClock.elapsedRealtime())
-                        if (value.phase == VoiceControlPhase.STOPPED) {
+                        if (value.phase == VoiceControlPhase.STOPPED && value.permitId != null && value.permitId == voiceCallPermitId) {
                             clearVoiceCallConversation()
                             refreshVoiceCallService()
                         }
@@ -461,7 +466,13 @@ class MainActivity : ComponentActivity() {
         val queued = controller.sendText(target, 0, turn.number.toLong(), text, ticket, voiceConversation = true) { receipt ->
             controller.acknowledgeTextSend(ticket)
             val mapped = productionUniversalReceipt(turn, expected, receipt) { owner, exact ->
-                if (sending.retained.add(owner)) universalAssistants[owner] = exact
+                if (sending.retained.add(owner)) {
+                    if (voiceCallConversation?.id == exact.conversationId) {
+                        // The same call cannot admit a second turn before its previous run drains.
+                        universalAssistants.keys.removeAll { it.conversationId == owner.conversationId }
+                        universalAssistants[owner] = exact
+                    } else controller.stop(exact) // Late acceptance still owes its original run a stop.
+                }
             }
             if (receipt !is ChatController.TextSendResult.Unknown) universalTickets.remove(ticket)
             result(mapped)
@@ -486,28 +497,21 @@ class MainActivity : ComponentActivity() {
     }
     private fun refreshUniversalAdmission() {
         if (universalOwnMutation) return // Only the exact original send may migrate its own editor.
-        val expected = universalEditor
-        val active = controller.active
+        val owner = voiceCallConversation?.id
+        val active = owner?.let(controller::activeFor)
+        val call = if (universalVoiceDelegate.isInitialized()) universalVoice.state.value else null
+        // Only the call's original ticket can bridge publication of its run to its durable receipt.
         val exactActive = active == null || universalAssistants.keys.any {
             it.messageId == active.id.value && it.runId == active.runId.value && it.conversationId == active.conversationId.value
-        } || (active?.conversationId == voiceCallConversation?.id && universalTickets.isNotEmpty() &&
-            universalVoiceDelegate.isInitialized() && universalVoice.state.value.phase == VoiceControlPhase.SUBMITTING)
-        // While SUBMITTING there is no input/output. Only this original ticket can bridge controller
-        // publication to its durable receipt; no arbitrary active/latest message is ever bound.
-        val pending = pendingTextSend
-        val controllerTicket = controller.textSendState()?.ticket
-        val continuing = voiceCallServiceReady && voiceCallConversation != null &&
-            universalVoiceDelegate.isInitialized() && universalVoice.state.value.active
-        // The temporary call owns its original tickets, not whichever editor is now visible.
+        } || (call?.phase == VoiceControlPhase.SUBMITTING && universalTickets.values.any {
+            it.turn.permit.id == call.permitId && it.turn.permit.conversationId == active.conversationId.value
+        })
+        val continuing = voiceCallServiceReady && owner != null && call?.active == true
+        // Editor and route identity are launch preconditions, not owners of an established call.
         val navigationExcluded = retainedPage != "chat" || sidebarVisible || !selectionReady ||
-            expected != ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision)
-        val callBlocked = (controller.dataBusy && !voiceCallModelPicker) || imageHost.hasAttachments || imageHost.sending || videoSending || videoHost.state.items.isNotEmpty() ||
-            shizukuWritesBlocked || terminalEditor != null || (virtualDisplayEditor != null || virtualDisplayPlanVisit != null) ||
-            mcpApproval != null || mcpPreparing || browserApproval != null || browserPreparing || generationApproval != null
-        val excluded = !activityUsable() || (!voiceForeground && !voiceCallServiceReady) || !controller.ready ||
-            !exactActive || callBlocked || (!continuing && navigationExcluded) ||
-            (pending != null && !universalTickets.containsKey(pending.ticket)) ||
-            (controllerTicket != null && !universalTickets.containsKey(controllerTicket))
+            universalEditor != ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision)
+        val excluded = owner == null || !activityUsable() || (!voiceForeground && !continuing) || !controller.ready ||
+            (controller.dataBusy && !voiceCallModelPicker) || !exactActive || (!continuing && navigationExcluded)
         universalAdmissionSnapshot = when {
             excluded -> VoiceAdmission.REVOKED
             active?.let(::universalQuestionWaiting) == true -> VoiceAdmission.QUESTION_WAITING
@@ -549,13 +553,16 @@ class MainActivity : ComponentActivity() {
     }
     private fun startUniversalVoice(profile: VoiceControlProfile, limits: VoiceControlLimits) {
         if (!VoiceSettingsPreferences(applicationContext).enabled("conversation")) { toast("请先在语音设置中启用语音对话"); return }
-        if (!activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible || voiceCallStarting != null) return
+        if (!activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible || !selectionReady) return
+        if (!admitVoiceModePicker()) return
+        if (!controller.voiceCallCreationAvailable()) { toast("当前任务尚未结束"); return }
         if (!requireCallOverlayPermission()) return
         stopCascadeVoice(); invalidateConfiguredVoice(); dictationHost.invalidate(); offlineHost.invalidate()
         speechHost.stop(speechHost.owner)
         val visit = Any()
         voiceCallStarting = visit
-        voiceCallAnchor = selected?.id?.value
+        val source = selected?.id
+        voiceCallAnchor = source?.value
         val generation = editorGeneration
         lifecycleScope.launch {
             val speech = try {
@@ -575,15 +582,16 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             universalFrozen = speech
-            controller.createVoiceCall(selected?.id) { created ->
+            controller.createVoiceCall(source) { created ->
                 val temporary = created?.conversation
                 if (voiceCallStarting !== visit || !activityUsable() || !voiceForeground || retainedPage != "chat" ||
                     sidebarVisible || editorGeneration != generation) {
                     temporary?.let { controller.discardVoiceCall(it.id) }
+                    if (voiceCallStarting === visit) { voiceCallStarting = null; refreshVoiceCallService() }
                     return@createVoiceCall
                 }
                 voiceCallStarting = null
-                if (temporary == null) { toast("当前任务尚未结束"); return@createVoiceCall }
+                if (temporary == null) { refreshVoiceCallService(); toast("当前任务尚未结束"); return@createVoiceCall }
                 voiceCallConversation = temporary
                 voiceCallHasDialogue = false
                 voiceCallModelName = checkNotNull(created).modelName
@@ -602,6 +610,7 @@ class MainActivity : ComponentActivity() {
                     try {
                         val permit = universalVoice.start(profile, limits)
                         if (permit != null && universalVoice.state.value.active) {
+                            voiceCallPermitId = permit
                             voiceCallPresentation.begin(voiceCallAnchor, permit, SystemClock.elapsedRealtime(), null, voiceCallModelName)
                             refreshUniversalAdmission()
                             publishChat()
@@ -741,6 +750,14 @@ class MainActivity : ComponentActivity() {
         dictationDraft = null
         dictationDraftRevision = null
         voiceConsent?.dismiss(); voiceConsent = null; preparedSpeech = null
+    }
+    private fun invalidateEditorVoice() {
+        accountPreviewRevoke?.invoke()
+        invalidatePreparedSpeech()
+        // Sending/editing a chat draft may end its dictation, not a separately owned call.
+        if (!remoteVoice.duplexActive) {
+            try { remoteVoice.invalidate() } catch (_: Exception) { toast("语音资源释放未确认") }
+        }
     }
     private fun invalidateConfiguredVoice() {
         doubaoCallPresentation.clear()
@@ -3606,7 +3623,7 @@ class MainActivity : ComponentActivity() {
                             val key = app.daiyu.android.timeline.TimelineAnchor(target.conversationId.value,
                                 target.runId.value, target.messageId.value, target.segmentIndex).listKey
                             val turn = chatState.turns.filterIsInstance<ChatTurnUi.User>().single { it.listKey == key }
-                            invalidateConfiguredVoice(); dictationHost.invalidate(); offlineHost.invalidate()
+                            invalidateEditorVoice(); dictationHost.invalidate(); offlineHost.invalidate()
                             composerShortcutPick = null
                             clearInlineMessageEditor()
                             inlineMessageEditor = InlineMessageEditor(key, outcome.text, target,
@@ -3833,6 +3850,7 @@ class MainActivity : ComponentActivity() {
             }
             if (!VoiceSettingsPreferences(applicationContext).enabled(feature)) return@voice
             if (!currentChat()) return@voice
+            if (!admitVoiceModePicker()) return@voice
             chatVoiceConfigurationProblem(voiceEntryMode)?.let { voiceConfigurationToast(it); return@voice }
             when (voiceEntryMode) {
                 ChatMenuAction.VOICE_INPUT -> requestDictation()
@@ -3840,7 +3858,8 @@ class MainActivity : ComponentActivity() {
                     stopCascadeVoice(); invalidateConfiguredVoice(); dictationHost.invalidate(); offlineHost.invalidate()
                     speechHost.stop(speechHost.owner)
                     ensureVoiceCallService { ready ->
-                        if (ready && android.provider.Settings.canDrawOverlays(applicationContext) && currentChat() && selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration) {
+                        if (ready && android.provider.Settings.canDrawOverlays(applicationContext) && currentChat() &&
+                            selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration && admitVoiceModePicker()) {
                             remoteVoice.startDuplex(conversationId = renderedConversation) {
                                 activityUsable() && (voiceForeground || voiceCallServiceReady) && microphoneGranted()
                             }
@@ -3951,14 +3970,14 @@ class MainActivity : ComponentActivity() {
             else if (dictationProjection != null) {
                 if (next == expected) {
                     if (start != dictationProjection.cursor || end != dictationProjection.cursor) {
-                        invalidateConfiguredVoice(); dictationHost.invalidate(); offlineHost.invalidate()
+                        invalidateEditorVoice(); dictationHost.invalidate(); offlineHost.invalidate()
                         selectionStart = start.coerceIn(0, draft.length)
                         selectionEnd = end.coerceIn(0, draft.length)
                         publishChat(rowsChanged = false)
                     }
                     true
                 } else {
-                    invalidateConfiguredVoice(); dictationHost.invalidate(); offlineHost.invalidate()
+                    invalidateEditorVoice(); dictationHost.invalidate(); offlineHost.invalidate()
                     updateDraft(next)
                     if (draft != next) false else {
                         selectionStart = start.coerceIn(0, next.length)
@@ -3978,7 +3997,7 @@ class MainActivity : ComponentActivity() {
                 if (draft != next) false else {
                     if (selectionStart != start || selectionEnd != end) {
                         offlineHost.invalidate()
-                        if (dictationDraft != null) { dictationHost.invalidate(); invalidateConfiguredVoice() }
+                        if (dictationDraft != null) { dictationHost.invalidate(); invalidateEditorVoice() }
                     }
                     selectionStart = start.coerceIn(0, next.length)
                     selectionEnd = end.coerceIn(0, next.length)
@@ -3996,7 +4015,7 @@ class MainActivity : ComponentActivity() {
             } else if (editorMatches() && currentDictationProjection() == null && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
                 chatState.composer.enabled && !imageHost.sending && (selectionStart != start || selectionEnd != end)) {
                 offlineHost.invalidate()
-                if (dictationDraft != null) { dictationHost.invalidate(); invalidateConfiguredVoice() }
+                if (dictationDraft != null) { dictationHost.invalidate(); invalidateEditorVoice() }
                 if (BuildConfig.DEBUG && selectionStart != selectionEnd && start == end) {
                     android.util.Log.d("DaiyuSelection", "collapse host=${System.identityHashCode(this)} " +
                         "editor=$editorGeneration lifecycle=${lifecycle.currentState} " +
@@ -4035,7 +4054,7 @@ class MainActivity : ComponentActivity() {
                 return@send
             }
             if (editorMatches() && terminalEditor == null && !mcpPreparing && mcpApproval == null && text == draft && pendingTextSend == null && !shizukuWritesBlocked) guard {
-            invalidateConfiguredVoice()
+            invalidateEditorVoice()
             dictationHost.invalidate()
             offlineHost.invalidate()
             cancelShizukuEditor()
@@ -4168,7 +4187,8 @@ class MainActivity : ComponentActivity() {
 
     private fun admitVoiceModePicker(): Boolean {
         val admitted = voiceModePickerAdmitted(doubaoCallPresentation.state != null || voiceCallPresentation.state != null,
-            remoteVoice.duplexActive || (universalVoiceDelegate.isInitialized() && universalVoice.state.value.active))
+            voiceCallStarting != null || voiceCallConversation != null || remoteVoice.duplexActive ||
+                (universalVoiceDelegate.isInitialized() && universalVoice.state.value.active))
         if (!admitted) voiceConfigurationToast("请先挂断")
         return admitted
     }

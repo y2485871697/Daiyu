@@ -36,7 +36,7 @@ class DictationLiveComposerContractTest(unittest.TestCase):
         self.assertIn('(dictationProjection?.text ?: editor?.text ?: draft) != expected', main)
         self.assertIn('selectionStart = start.coerceIn(0, draft.length)', main)
         self.assertIn('selectionEnd = end.coerceIn(0, draft.length)', main)
-        self.assertIn('invalidateConfiguredVoice(); dictationHost.invalidate(); offlineHost.invalidate()\n                    updateDraft(next)', main)
+        self.assertIn('invalidateEditorVoice(); dictationHost.invalidate(); offlineHost.invalidate()\n                    updateDraft(next)', main)
         composer = (SRC / 'ui/screens/chat/conversation/ChatComposer.kt').read_text()
         value_change = composer.split('onValueChange = { value ->', 1)[1].split('enabled = state.enabled,', 1)[0]
         self.assertIn('val accepted = editReferenceDraft(next,', value_change)

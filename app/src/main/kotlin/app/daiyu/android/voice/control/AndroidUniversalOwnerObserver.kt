@@ -100,7 +100,7 @@ internal fun VoiceAssistantBody.withNativeSearch(search: VoiceNativeSearchState)
 
 /**
  * Optional ready-to-mount parent observer. Subscribes before replay; terminal persisted body is
- * read off main even after controller.active disappears. A sequence fence rejects stale DB reads.
+ * read off main even after the original conversation’s active run disappears. A sequence fence rejects stale DB reads.
  * questionWaiting must inspect the exact owner's question projection, never infer from RUNNING.
  * Main may instead inject its own observer with the same subscribe-then-replay contract.
  */
@@ -117,6 +117,7 @@ internal class AndroidUniversalOwnerObserver(
         var currentBody: VoiceAssistantBody? = null
         var searchState = controller.nativeSearchState(owner)
         val activity = VoiceCallSearchActivity()
+        val conversation = ConversationId(owner.conversationId)
         fun matching(value: Message?) = value?.takeIf {
             it.role == Message.ASSISTANT_ROLE && it.id.value == owner.messageId &&
                 it.runId.value == owner.runId && it.conversationId.value == owner.conversationId
@@ -132,14 +133,19 @@ internal class AndroidUniversalOwnerObserver(
         }
         val listener: () -> Unit = listener@{
             if (closed.get()) return@listener
+            val active = matching(controller.activeFor(conversation))
+            if (active != null) {
+                ++serial
+                read?.cancel(); read = null
+                publish(active)
+                return@listener
+            }
+            // Other runs may notify repeatedly; do not starve this owner's durable terminal read.
+            if (read?.isActive == true) return@listener
             val token = ++serial
-            read?.cancel()
-            val active = matching(controller.active)
-            if (active != null) { publish(active); return@listener }
             read = scope.launch {
                 val stored = try {
                     withContext(Dispatchers.IO) {
-                        val conversation = ConversationId(owner.conversationId)
                         var cursor = Long.MAX_VALUE
                         var found: Message? = null
                         while (true) {
@@ -160,7 +166,7 @@ internal class AndroidUniversalOwnerObserver(
                     return@launch
                 }
                 if (!closed.get() && token == serial) {
-                    val latest = matching(controller.active) ?: stored
+                    val latest = matching(controller.activeFor(conversation)) ?: stored
                     if (latest != null) publish(latest)
                     // Missing original owner is not permission to bind a newer assistant.
                 }

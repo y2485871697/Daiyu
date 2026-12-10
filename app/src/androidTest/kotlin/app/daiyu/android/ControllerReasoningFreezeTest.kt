@@ -13,6 +13,79 @@ import java.util.concurrent.atomic.AtomicReference
 
 @Suppress("DEPRECATION")
 class ControllerReasoningFreezeTest : InstrumentationTestCase() {
+    fun testVoiceUsesIndependentAdmissionObservationAndDrainWhileOtherRunsStayInstalled() {
+        RunControlFixture(instrumentation.targetContext).use { fixture ->
+            val controller = fixture.controller
+            awaitControl("controller ready") { controller.ready }
+            val source = fixture.database.create("default")
+            val other = fixture.database.create("default")
+            fun accept(target: Conversation, text: String, voice: Boolean = false): ChatController.TextSendResult.Accepted {
+                if (!voice) fixture.database.draft(target.id, text)
+                val ticket = ChatController.TextSendTicket()
+                val done = CountDownLatch(1)
+                val result = AtomicReference<ChatController.TextSendResult>()
+                controlMain {
+                    assertTrue(controller.sendText(target, 0, 1, text, ticket, voiceConversation = voice) {
+                        result.set(it)
+                        controller.acknowledgeTextSend(ticket)
+                        done.countDown()
+                    })
+                }
+                assertTrue(done.await(10, TimeUnit.SECONDS))
+                return result.get() as ChatController.TextSendResult.Accepted
+            }
+
+            val sourceSession = fixture.session("source answer", holdSeconds = 60)
+            val sourceOwner = checkNotNull(accept(source, "source draft").assistant)
+            assertTrue(sourceSession.entered.await(10, TimeUnit.SECONDS))
+            val created = CountDownLatch(1)
+            val start = AtomicReference<ChatController.VoiceCallStart?>()
+            // Even the launch anchor can be busy: only its configuration is inherited.
+            controlMain { controller.createVoiceCall(source.id) { start.set(it); created.countDown() } }
+            assertTrue(created.await(10, TimeUnit.SECONDS))
+            val voice = checkNotNull(start.get()).conversation
+            controlMain {
+                assertFalse(controller.sendText(source, 0, 1, "wrong owner", voiceConversation = true) { error("not queued") })
+                assertFalse(controller.sendText(voice, 0, 1, "not a composer") { error("not queued") })
+            }
+            val voiceSession = fixture.session("voice answer", holdSeconds = 60, releaseOnCancel = false)
+            val voiceOwner = checkNotNull(accept(voice, "recognized words", voice = true).assistant)
+            assertTrue(voiceSession.entered.await(10, TimeUnit.SECONDS))
+            controlMain { assertFalse(controller.voiceCallSubmissionAvailable(voice.id)) }
+
+            val otherSession = fixture.session("other answer", holdSeconds = 60)
+            val otherOwner = checkNotNull(accept(other, "other draft").assistant)
+            assertTrue(otherSession.entered.await(10, TimeUnit.SECONDS))
+            assertEquals(otherOwner.runId, controller.active?.runId)
+            val owner = app.daiyu.android.voice.control.VoiceAssistantOwner(
+                voice.id.value, voiceOwner.runId.value, voiceOwner.id.value)
+            val observed = CopyOnWriteArrayList<app.daiyu.android.voice.control.VoiceAssistantBody>()
+            controlMain {
+                val observation = app.daiyu.android.voice.control.AndroidUniversalOwnerObserver(controller) { false }
+                    .observe(owner) { observed += it }
+                try {
+                    // Replay must synchronously find the installed voice run, not the latest global run or disk.
+                    assertEquals(owner, observed.single().owner)
+                } finally { observation.cancel() }
+                controller.discardVoiceCall(voice.id)
+                assertFalse(controller.voiceCallSubmissionAvailable(voice.id))
+            }
+            assertTrue(voiceSession.cancelled.await(10, TimeUnit.SECONDS))
+            assertTrue(fixture.database.temporaryVoiceConversations().contains(voice.id))
+            voiceSession.release.countDown()
+            awaitControl("only the retired call is drained and deleted") {
+                !fixture.database.temporaryVoiceConversations().contains(voice.id)
+            }
+            assertEquals(sourceOwner.runId, controller.activeFor(source.id)?.runId)
+            assertEquals(otherOwner.runId, controller.activeFor(other.id)?.runId)
+            assertEquals(1L, sourceSession.cancelled.count)
+            assertEquals(1L, otherSession.cancelled.count)
+            controlMain {
+                assertFalse(controller.sendText(voice, 0, 2, "late recognition", voiceConversation = true) { error("not queued") })
+            }
+        }
+    }
+
     fun testNativeSearchDecoderEdgesReachTheExactCallObserverWhenMainDeliveryIsDelayed() {
         val fixture = RunControlFixture(instrumentation.targetContext)
         val unblock = CountDownLatch(1)

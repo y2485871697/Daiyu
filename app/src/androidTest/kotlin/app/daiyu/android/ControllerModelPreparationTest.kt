@@ -551,7 +551,11 @@ class ControllerModelPreparationTest : InstrumentationTestCase() {
                 config -> frozen.set(config); probe
             }
             f.controller.browserSettings.save(app.daiyu.android.browser.BrowserSettings(access))
-            val conversation = f.db.create("default", temporaryVoice = true)
+            val voiceStart = AtomicReference<ChatController.VoiceCallStart?>()
+            val voiceCreated = CountDownLatch(1)
+            main { f.controller.createVoiceCall(null) { voiceStart.set(it); voiceCreated.countDown() } }
+            assertTrue(voiceCreated.await(10, TimeUnit.SECONDS))
+            val conversation = checkNotNull(voiceStart.get()).conversation
             if (access == app.daiyu.android.browser.session.BrowserAccess.READ_ONLY) {
                 probe.batches = listOf(listOf(call("blocked-navigation", "browser_write", org.json.JSONObject()
                     .put("action", "navigate").put("url", "https://example.invalid/search"))))

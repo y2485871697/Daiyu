@@ -132,6 +132,21 @@ class VoiceCallContractTest(unittest.TestCase):
         self.assertIn('仅对话前可更改', main)
         self.assertIn('voiceCallModelName = ticket.record.id', main)
         self.assertIn('voiceCallPresentation.begin(voiceCallAnchor', main)
+    def test_dedicated_call_does_not_use_the_selected_or_latest_run_as_its_runtime_owner(self):
+        activity = (SRC / "MainActivity.kt").read_text()
+        admission = activity.split("private fun refreshUniversalAdmission()", 1)[1].split("private fun voiceConfigurationToast", 1)[0]
+        self.assertIn("val owner = voiceCallConversation?.id", admission)
+        self.assertIn("owner?.let(controller::activeFor)", admission)
+        self.assertNotIn("controller.active\n", admission)
+        for other_editor_state in ("pendingTextSend", "imageHost", "videoSending", "browserApproval", "mcpApproval"):
+            self.assertNotIn(other_editor_state, admission)
+        self.assertIn("voiceCallConversation?.id?.let(controller::voiceCallSubmissionAvailable)", activity)
+        send = activity.split("onSend = send@{", 1)[1].split("onCancelQueuedSupplement", 1)[0]
+        self.assertIn("invalidateEditorVoice()", send)
+        self.assertNotIn("invalidateConfiguredVoice()", send)
+        observer = (SRC / "voice/control/AndroidUniversalOwnerObserver.kt").read_text()
+        self.assertEqual(2, observer.count("matching(controller.activeFor(conversation))"))
+
     def test_temporary_storage_is_excluded_from_normal_history_and_backups(self):
         db = (SRC / 'storage/ConversationDatabase.kt').read_text()
         self.assertIn("id NOT GLOB 'voice-call-*'", db)
@@ -214,9 +229,9 @@ class FloatingVoiceCallContract(unittest.TestCase):
     def test_navigation_keeps_only_service_backed_calls_and_the_original_send_owner(self):
         activity = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()
         self.assertIn('if (!continuingVoiceCall()) invalidateConfiguredVoice()', activity)
-        self.assertIn('!exactActive || callBlocked || (!continuing && navigationExcluded)', activity)
+        self.assertIn('!exactActive || (!continuing && navigationExcluded)', activity)
         self.assertIn('target?.id?.value != turn.permit.conversationId', activity)
-        self.assertIn('pending != null && !universalTickets.containsKey(pending.ticket)', activity)
+        self.assertIn('it.turn.permit.id == call.permitId && it.turn.permit.conversationId == active.conversationId.value', activity)
         sidebar = activity.split('private var sidebarVisible: Boolean', 1)[1].split('private class ContextManagementVisit', 1)[0]
         self.assertIn('pauseNonCallVoice(keepDictation = true)', sidebar)
         self.assertNotIn('invalidateConfiguredVoice()', sidebar)

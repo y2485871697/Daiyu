@@ -2408,6 +2408,7 @@ class ChatController internal constructor(private val application:Application,
     @Synchronized internal fun taskConfigurationBusy(conversation: ConversationId?): Boolean =
         closed || !ready || recoveryFailed || dataBusy || catalogDeletionReaders != 0 ||
             problem?.startsWith("会话恢复失败") == true ||
+            (conversation != null && ConversationDatabase.isTemporaryVoice(conversation.value) && !voiceReasoningSources.containsKey(conversation)) ||
             conversationConfigurations.blocks(conversation?.value, configurationTaskOwners())
 
     private fun reserveConversationConfiguration(conversation: ConversationId?): ConversationConfigurationGate.Operation? {
@@ -2756,13 +2757,23 @@ class ChatController internal constructor(private val application:Application,
             ?: reasoningPreference.rememberedModel(binding.providerSlotId, binding.localModelIdentity)
 
     internal data class VoiceCallStart(val conversation: Conversation, val modelName: String, val needsModelSelection: Boolean = false)
+    // The source supplies configuration, not the run owner. The call gets a new conversation.
+    @Synchronized internal fun voiceCallCreationAvailable(): Boolean = parallelTextAvailable(null)
+
+    @Synchronized internal fun voiceCallSubmissionAvailable(owner: ConversationId): Boolean =
+        voiceReasoningSources.containsKey(owner) && parallelTextAvailable(owner) &&
+            pendingTextState == null && !isMainContextCompressing(owner)
+
     internal fun createVoiceCall(source: ConversationId?, complete: (VoiceCallStart?) -> Unit) {
-        val admitted = synchronized(this) { idleAvailable() }
-        if (!admitted) { complete(null); return }
-        executor.execute {
-            val value = runCatching {
+        val token = synchronized(this) {
+            if (voiceCallCreationAvailable()) reservePreparation(null) else null
+        }
+        if (token == null) { complete(null); return }
+        try { executor.execute {
+            val value = try { runCatching {
+                check(!preparationCancelled(token))
                 val inheritedReasoning = reasoningPreference.snapshot(source?.value)
-                val temporary = database.create(source?.let(database::assistantId) ?: assistantStore.selectedId.value,
+                val temporary = database.create(source?.let(database::assistantId) ?: token.assistantId,
                     modelSource = source, temporaryVoice = true)
                 try {
                     voiceReasoningSources[temporary.id] = VoiceReasoningSource(database.modelBinding(source), inheritedReasoning)
@@ -2770,6 +2781,7 @@ class ChatController internal constructor(private val application:Application,
                     if (binding == null) reasoningPreference.set(temporary.id.value, inheritedReasoning)
                     else reasoningPreference.set(temporary.id.value, defaultVoiceReasoning(temporary.id, binding))
                     val model = runCatching { freezeConversationProvider(temporary.id).settings.model }.getOrNull()
+                    check(!preparationCancelled(token))
                     VoiceCallStart(temporary, model ?: "模型", needsModelSelection = model == null)
                 } catch (failure: Exception) {
                     voiceReasoningSources.remove(temporary.id)
@@ -2777,35 +2789,60 @@ class ChatController internal constructor(private val application:Application,
                     database.delete(temporary.id)
                     throw failure
                 }
-            }.getOrNull()
+            }.getOrNull() } finally { releasePreparation(token) }
             handler.post { complete(value) }
+        } } catch (_: java.util.concurrent.RejectedExecutionException) {
+            releasePreparation(token)
+            complete(null)
         }
     }
+
     internal fun discardVoiceCall(owner: ConversationId) {
         require(ConversationDatabase.isTemporaryVoice(owner.value))
-        voiceReasoningSources.remove(owner)
+        // Remove admission before requesting cancellation; a late recognition cannot restart this call.
+        val (token, installedOwner) = synchronized(this) {
+            if (voiceReasoningSources.remove(owner) == null) return
+            val token = preparation?.takeIf { it.conversationOwner == owner }?.also { it.revoked = true }
+            token to mainRuns[owner]?.takeUnless { it.fenced }?.initial
+        }
+        token?.cancellation?.cancel()
+        if (token != null) replyAdmission.wake()
+        installedOwner?.let { stop(it) }
         val attempt = object : Runnable {
             private var failures = 0
             override fun run() {
-                if (synchronized(this@ChatController) { !idleAvailable() }) {
-                    if (!closed) handler.postDelayed(this, 100)
-                    return
+                // Queue serial database work, but do not wait for any other conversation's model run.
+                synchronized(this@ChatController) {
+                    if (closed) return // closeStorageWhenIdle recovers all temporary owners.
+                    executor.execute { deleteWhenDrained() }
                 }
-                executor.execute {
-                    try {
-                        reasoningPreference.forget(owner.value)
-                        database.delete(owner)
-                        app.daiyu.android.voice.control.VoiceCallTempFiles.clear(application.cacheDir, owner.value)
-                    } catch (_: Exception) {
-                        synchronized(this@ChatController) { problem = "临时语音清理未完成" }
-                        if (!closed) handler.postDelayed(this, (500L shl (++failures).coerceAtMost(6)).coerceAtMost(30_000L))
+            }
+
+            private fun deleteWhenDrained() {
+                synchronized(this@ChatController) {
+                    if (closed) return
+                    if (preparation?.conversationOwner == owner || mainRuns.containsKey(owner) ||
+                        unacceptedTools.values.any { it.source == owner || it.conversation == owner } ||
+                        dataBusy || conversationConfigurations.occupied) {
+                        handler.postDelayed(this, 100)
+                        return
                     }
-                    notifyChanged()
+                    failedPresentation.remove(owner)
                 }
+                try {
+                    reasoningPreference.forget(owner.value)
+                    database.delete(owner)
+                    app.daiyu.android.voice.control.VoiceCallTempFiles.clear(application.cacheDir, owner.value)
+                } catch (_: Exception) {
+                    synchronized(this@ChatController) { problem = "临时语音清理未完成" }
+                    if (!closed) handler.postDelayed(this, (500L shl (++failures).coerceAtMost(6)).coerceAtMost(30_000L))
+                }
+                notifyChanged()
             }
         }
         handler.post(attempt)
     }
+
     /** Queue admission only. Completion is delivered on main, even if close wins after commit.
      * Compare ALL owner fields before touching the editor. No callback clears a draft itself.
      * The host must persist text before admission and freeze that revision until completion. */
@@ -2813,22 +2850,23 @@ class ChatController internal constructor(private val application:Application,
         text: String, ticket: TextSendTicket = TextSendTicket(), voiceConversation: Boolean = false, complete: (TextSendResult) -> Unit): Boolean {
         val owner = TextSendOwner(conversation?.id, editorGeneration, draftRevision)
         val token = synchronized(this) {
-            if(isMainContextCompressing(conversation?.id) || pendingTextState != null ||
-                !(if (voiceConversation) idleAvailable() else parallelTextAvailable(conversation?.id)) ||
-                text.isBlank() || editorGeneration < 0 || draftRevision < 0) return false
+            val temporaryVoice = conversation?.id?.value?.let { ConversationDatabase.isTemporaryVoice(it) } == true
+            if (voiceConversation != temporaryVoice || text.isBlank() || editorGeneration < 0 || draftRevision < 0) return false
+            val available = if (voiceConversation) voiceCallSubmissionAvailable(checkNotNull(conversation).id)
+                else parallelTextAvailable(conversation?.id) && pendingTextState == null && !isMainContextCompressing(conversation?.id)
+            if (!available) return false
             reservePreparation(conversation?.id, ticket).also {
                 it.parallelText = !voiceConversation
                 pendingTextState = TextSendState(ticket, owner, text,
                     waitingForPresentation = conversation?.id?.let(replyAdmission::pending) == true,
                     survivesActivityDestroy = !voiceConversation)
-                it.videoEditor = ControllerVideoEditor(conversation?.id?.value, editorGeneration, draftRevision, text, true)
+                if (!voiceConversation) it.videoEditor = ControllerVideoEditor(conversation?.id?.value, editorGeneration, draftRevision, text, true)
             }
         }
         try { executor.execute {
             val saved = try {
                 if (voiceConversation) {
                     val target = checkNotNull(conversation)
-                    check(ConversationDatabase.isTemporaryVoice(target.id.value))
                     check(!preparationCancelled(token))
                     database.draft(target.id, text)
                 }
@@ -5204,7 +5242,7 @@ class ChatController internal constructor(private val application:Application,
         val lifetime=RunResources(assistant,owned,tools,auxiliaryPort,token.summaryPreparation, requestProvider,
             frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it }, auxiliaryFrozen?.provider ?: provider, token.parallelText,
             parallelToolRun = gui != null || browserPreparation != null || mcpPreparation != null ||
-                imageAttempt != null || videoAttempt != null || token.video != null)
+                imageAttempt != null || videoAttempt != null || token.video != null || voiceConversation)
         if (browserBinding?.visibleSupported == true) {
             lifetime.browserVisual = ControllerBrowserVisual(assistant, browserBinding,
                 ownerCurrent = { isRunUnfenced(assistant) },

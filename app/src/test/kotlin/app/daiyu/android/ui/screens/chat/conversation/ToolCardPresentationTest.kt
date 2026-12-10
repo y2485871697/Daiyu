@@ -5,6 +5,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ToolCardPresentationTest {
+    @Test fun waitCardShowsRequestedSecondsSeparatelyFromMeasuredTime() {
+        val args = """{"seconds":5}"""
+        val running = ToolCardPresentations.presentForChat("wait_seconds", args, null)
+        assertEquals("等待 5 秒", running.title)
+        assertEquals("timer", running.operationGlyph)
+        assertNull(running.waitElapsedMillis)
+        val done = ToolCardPresentations.presentForChat("wait_seconds", args,
+            """{"ok":true,"seconds":5,"elapsed_ms":5010}""")
+        assertEquals(5010L, done.waitElapsedMillis)
+        val stopped = ToolCardPresentations.presentForChat("wait_seconds", args,
+            """{"ok":false,"error":"wait_cancelled","elapsed_ms":230}""")
+        assertEquals(230L, stopped.waitElapsedMillis)
+    }
+
     @Test fun retainedChildAndLiveMcpToolsDoNotUseUnknownFallback() {
         listOf("list_subagents", "inspect_child_tasks", "get_child_task").forEach { name ->
             assertEquals("child_control", ToolCardPresentations.present(name, "{}", "{\"tasks\":[]}").category)

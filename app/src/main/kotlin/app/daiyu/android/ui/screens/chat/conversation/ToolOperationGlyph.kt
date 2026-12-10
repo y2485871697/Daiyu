@@ -24,6 +24,7 @@ internal fun toolOperationGlyph(toolName: String, argumentJson: ToolPresentation
         "direct_child_task" -> when (args?.optString("kind")) {
             "APPEND" -> "add"; "REPLACE" -> "swap"; "REDISPATCH" -> "retry"; else -> "generic"
         }
+        "wait_seconds" -> "timer"
         "terminal_exec", "terminal_pty_step", "shizuku_execute" -> "terminal"
         "terminal_read", "terminal_pty_read" -> "output"
         "terminal_job_start" -> "launchBackground"

@@ -5,33 +5,48 @@ import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.domain.ToolInvocation
 import app.daiyu.android.domain.runtime.TerminalExecutionTarget
+import app.daiyu.android.domain.runtime.WaitTiming
+import app.daiyu.android.integration.tools.WaitSecondsTool
 import org.json.JSONObject
 
 internal object RunningTerminalTargets {
-    fun project(turns: List<ChatTurnUi>, owner: Message?, targets: Map<ToolInvocation, TerminalExecutionTarget>): List<ChatTurnUi> {
-        if (owner == null || owner.role != Message.ASSISTANT_ROLE || owner.status != RunStatus.RUNNING) return turns
-        val scope = WorkStepOwnerUi(owner.conversationId.value, owner.runId.value, owner.id.value)
+    fun project(turns: List<ChatTurnUi>, owner: Message?, targets: Map<ToolInvocation, TerminalExecutionTarget>,
+        waitTimings: Map<ToolInvocation, WaitTiming> = emptyMap()): List<ChatTurnUi> {
+        val live = owner?.takeIf { it.role == Message.ASSISTANT_ROLE && it.status == RunStatus.RUNNING }
+        val scope = live?.let { WorkStepOwnerUi(it.conversationId.value, it.runId.value, it.id.value) }
         val renderedKeys = mutableMapOf<String, MutableSet<String>>()
         fun record(value: WorkStepUi) {
-            if (value.owner == scope) renderedKeys.getOrPut(value.id) { mutableSetOf() }.add(value.renderKey)
+            if (scope != null && value.owner == scope) renderedKeys.getOrPut(value.id) { mutableSetOf() }.add(value.renderKey)
         }
         turns.filterIsInstance<ChatTurnUi.Assistant>().forEach { turn ->
             turn.workProcess?.segments?.forEach { it.steps.forEach(::record) }
             turn.content.filterIsInstance<MessageContentUi.Tool>().forEach { record(it.step) }
             turn.reconnectSource?.content?.filterIsInstance<MessageContentUi.Tool>()?.forEach { record(it.step) }
         }
-        val pending = owner.blocks.filterIsInstance<MessageBlock.Tool>()
+        val unresolved = live?.blocks.orEmpty().filterIsInstance<MessageBlock.Tool>()
             .groupBy { it.invocation.id.value }.mapNotNull { (id, blocks) ->
-                val block = blocks.singleOrNull()?.takeIf { it.result == null } ?: return@mapNotNull null
-                if (renderedKeys[id]?.size != 1) return@mapNotNull null
-                val target = targets[block.invocation] ?: return@mapNotNull null
-                val receipt = JSONObject().put("backend", target.backend).put("uid", target.uid)
-                    .put("guest_uid", target.guestUid).put("root", target.root).put("host_root", target.hostRoot)
-                val label = TerminalToolTarget.from(block.invocation.name, receipt)?.label ?: return@mapNotNull null
-                id to (block.invocation.name to label)
-            }.toMap()
+                blocks.singleOrNull()?.takeIf { it.result == null && renderedKeys[id]?.size == 1 }
+            }
+        val waiting = unresolved.mapNotNull { block ->
+            waitTimings[block.invocation]?.let { block.invocation.id.value to it }
+        }.toMap()
+        val pending = unresolved.mapNotNull { block ->
+            val id = block.invocation.id.value
+            val target = targets[block.invocation] ?: return@mapNotNull null
+            val receipt = JSONObject().put("backend", target.backend).put("uid", target.uid)
+                .put("guest_uid", target.guestUid).put("root", target.root).put("host_root", target.hostRoot)
+            val label = TerminalToolTarget.from(block.invocation.name, receipt)?.label ?: return@mapNotNull null
+            id to (block.invocation.name to label)
+        }.toMap()
         fun step(value: WorkStepUi): WorkStepUi {
-            if (value.owner != scope || value.category !in setOf("terminal", "background_job")) return value
+            if (value.toolName == WaitSecondsTool.NAME) {
+                val timing = waiting[value.id]?.takeIf { scope != null && value.owner == scope && value.activity.inFlight }
+                val start = timing?.startedAtNanos?.takeIf { timing.elapsedMillis == null && value.waitElapsedMillis == null }
+                val finished = timing?.elapsedMillis
+                return if (start == value.waitStartedAtNanos && finished == value.liveWaitElapsedMillis) value
+                else value.copy(waitStartedAtNanos = start, liveWaitElapsedMillis = finished)
+            }
+            if (scope == null || value.owner != scope || value.category !in setOf("terminal", "background_job")) return value
             val label = pending[value.id]?.takeIf { it.first == value.toolName }?.second
             val awaiting = value.executionTargetLabel == null && value.state == WorkStepState.PENDING &&
                 value.activity == ToolActivityUi.RUNNING && value.toolName in setOf("terminal_exec", "terminal_job_start")

@@ -15,10 +15,24 @@ class RunExecutionOwner private constructor(
     @Volatile var terminalTargets: Map<ToolInvocation, TerminalExecutionTarget> = emptyMap()
         private set
 
+    @Volatile var waitTimings: Map<ToolInvocation, WaitTiming> = emptyMap()
+        private set
+
+    internal fun reportWaitTiming(invocation: ToolInvocation, timing: WaitTiming) {
+        synchronized(this) {
+            waitTimings = java.util.Collections.unmodifiableMap(waitTimings + (invocation to timing))
+        }
+        notifyToolPresentationChanged()
+    }
+
     internal fun reportTerminalTarget(invocation: ToolInvocation, target: TerminalExecutionTarget) {
         synchronized(this) {
             terminalTargets = java.util.Collections.unmodifiableMap(terminalTargets + (invocation to target))
         }
+        notifyToolPresentationChanged()
+    }
+
+    private fun notifyToolPresentationChanged() {
         try { targetChanged(this) } catch (_: Exception) { /* Display metadata cannot change execution. */ }
     }
 

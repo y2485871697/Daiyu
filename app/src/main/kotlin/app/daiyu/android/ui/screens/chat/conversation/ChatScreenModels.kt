@@ -164,6 +164,9 @@ data class WorkStepUi(
     val renderKey: String = id,
     val awaitingExecutionTarget: Boolean = false,
     val awaitingDispatch: Boolean = false,
+    val waitStartedAtNanos: Long? = null,
+    val waitElapsedMillis: Long? = null,
+    val liveWaitElapsedMillis: Long? = null,
 ) {
     val displayActivity: ToolActivityUi get() =
         if (awaitingExecutionTarget && activity == ToolActivityUi.RUNNING) ToolActivityUi.PREPARING else activity

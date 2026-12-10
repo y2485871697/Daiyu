@@ -29,6 +29,7 @@ object AndroidToolRegistry {
         val registry = ToolRegistry()
         registerReadOnlyTools(registry, resources)
         registerPlatformTools(registry, resources)
+        registry.register(WaitSecondsTool)
         if (enableUserBarrier) registry.register(AskUserPlanTool)
         additionalTools.forEach { registry.register(it) }
         return registry

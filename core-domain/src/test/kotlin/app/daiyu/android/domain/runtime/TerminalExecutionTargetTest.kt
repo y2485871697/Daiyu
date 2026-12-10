@@ -93,7 +93,7 @@ class TerminalExecutionTargetTest {
         }
         val notified = java.util.concurrent.atomic.AtomicReference<Map<ToolInvocation, TerminalExecutionTarget>>()
         val runner = ChatRunner(port, object : ConversationStore { override fun save(message: Message) { } }, catalog,
-            RunnerOptions(receiptBatchExecutor = executor, onTerminalTargetChanged = { owner ->
+            RunnerOptions(receiptBatchExecutor = executor, onToolPresentationChanged = { owner ->
                 notified.set(owner.terminalTargets)
             })) { }
         val before = runner.state()

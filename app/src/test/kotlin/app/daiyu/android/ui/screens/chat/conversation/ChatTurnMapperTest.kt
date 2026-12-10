@@ -23,6 +23,28 @@ class ChatTurnMapperTest {
     )
     private fun mapped(message: Message) = ChatTurnMapper.map(listOf(message)).single() as ChatTurnUi.Assistant
 
+    @Test fun liveWaitTimingBelongsToTheCurrentCallAndEndsBeforeItsReceiptArrives() {
+        val call = ToolInvocation(ToolCallId("wait"), "wait_seconds", """{"seconds":5}""")
+        val live = message(MessageBlock.Tool(call), status = RunStatus.RUNNING)
+        val turns = ChatTurnMapper.map(listOf(live), toolReceipt = { _, _ ->
+            ToolReceiptUi(WorkStepState.PENDING, ToolActivityUi.RUNNING)
+        })
+        fun step(result: List<ChatTurnUi>): WorkStepUi =
+            (result.single() as ChatTurnUi.Assistant).workProcess!!.segments.flatMap { it.steps }.single()
+        val started = app.daiyu.android.domain.runtime.WaitTiming(100L)
+        val running = ChatTurnMapper.withStreamingOwner(turns, live, waitTimings = mapOf(call to started))
+        assertEquals(100L, step(running).waitStartedAtNanos)
+        assertNull(step(running).liveWaitElapsedMillis)
+        val finished = ChatTurnMapper.withStreamingOwner(running, live,
+            waitTimings = mapOf(call to started.copy(elapsedMillis = 5001L)))
+        assertNull(step(finished).waitStartedAtNanos)
+        assertEquals(5001L, step(finished).liveWaitElapsedMillis)
+        val switched = ChatTurnMapper.withStreamingOwner(finished, live.copy(id = MessageId("other")),
+            waitTimings = mapOf(call to started))
+        assertNull(step(switched).waitStartedAtNanos)
+        assertNull(step(switched).liveWaitElapsedMillis)
+    }
+
     @Test fun queuedVideoTransportTextNeverRendersInLiveOrStoredHistory() {
         val conversation = ConversationId("conversation")
         val run = RunId("run")

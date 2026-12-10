@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.integration.tools.WaitSecondsTool
 import app.daiyu.android.terminal.TerminalJobCompletionEvidence
 import app.daiyu.android.terminal.TerminalJobHistoryReader
 import org.json.JSONObject
@@ -8,7 +9,7 @@ import org.json.JSONObject
 internal object ToolCardPresentations {
     val categories = setOf("memory", "skills", "delegation", "child_control", "workspace", "terminal", "background_job", "files", "image_read", "browser", "gui", "apps", "device_read", "personal_search", "system_action", "generation", "speech", "mcp", "context", "user_question", "generic")
     data class Presentation(val category: String, val title: String, val summary: String, val sections: List<ToolDetailSectionUi>, val details: ToolCategoryDetailsUi, val targetLabel: String? = null, val hasScreenScreenshot: Boolean = false, val hasBrowserScreenshot: Boolean = false, val operationGlyph: String = "generic", val terminalWaiting: Boolean = false, val terminalReadSucceeded: Boolean = false,
-        val terminalJob: TerminalJobHistoryReader.Record? = null)
+        val terminalJob: TerminalJobHistoryReader.Record? = null, val waitElapsedMillis: Long? = null)
     private val tools = buildMap {
         fun group(category: String, vararg entries: Pair<String, String>) { entries.forEach { (name, title) -> put(name, category to title) } }
         group("memory", "assistant_memory_search" to "检索记忆", "assistant_memory_read" to "读取记忆", "assistant_memory_write" to "写入记忆")
@@ -29,7 +30,14 @@ internal object ToolCardPresentations {
         group("generation", "generate_images" to "生成图片", "generate_videos" to "生成视频")
         group("context", "conversation_reference_read" to "读取会话引用", "context_archive_page" to "读取历史档案", "context_usage" to "查询上下文")
         group("user_question", "ask_user" to "向用户提问")
+        group("system_action", WaitSecondsTool.NAME to "等待")
     }
+    private fun Any.strictWholeLong(): Long? = when (this) {
+        is Int -> toLong()
+        is Long -> this
+        else -> null
+    }
+
     internal fun terminalCategory(name: String): String? =
         tools[name]?.first?.takeIf { it == "terminal" || it == "background_job" }
 
@@ -141,7 +149,10 @@ internal object ToolCardPresentations {
             if (readSucceeded && wait != null) add(ToolDetailSectionUi("原命令（读取时）", wait))
             if (kind.first == "gui") add(ToolDetailSectionUi("操作回执", "工具回执不等于界面已显示或业务目标已完成；历史观察不授予执行权"))
         }
-        val operationTitle = if (kind.first == "generic" && toolName.matches(Regex("[A-Za-z][A-Za-z0-9_.-]{0,63}"))) {
+        val operationTitle = if (toolName == WaitSecondsTool.NAME) {
+            val seconds = args?.opt("seconds")?.strictWholeLong()?.takeIf { it in 1..WaitSecondsTool.MAX_SECONDS }
+            seconds?.let { "等待 $it 秒" } ?: "等待"
+        } else if (kind.first == "generic" && toolName.matches(Regex("[A-Za-z][A-Za-z0-9_.-]{0,63}"))) {
             "执行其他工具 · $toolName"
         } else kind.second
         val title = target?.let { "$operationTitle · ${it.label}" } ?: operationTitle
@@ -149,6 +160,9 @@ internal object ToolCardPresentations {
             hasBrowserScreenshot = toolName in setOf("browser_read", "browser_write") && argumentJson.read(Int.MAX_VALUE)?.optString("action") == "screenshot",
             operationGlyph = toolOperationGlyph(toolName, argumentJson), terminalWaiting = toolName == "terminal_exec" && wait != null,
             terminalReadSucceeded = readSucceeded,
+            waitElapsedMillis = if (toolName == WaitSecondsTool.NAME &&
+                (output?.opt("ok") == true || output?.opt("error") == "wait_cancelled"))
+                output?.opt("elapsed_ms")?.strictWholeLong()?.takeIf { it >= 0 } else null,
             terminalJob = terminalResult?.let { value ->
                 when {
                     toolName == "terminal_exec" && wait != null -> terminalCardJob(value)

@@ -172,7 +172,7 @@ class RunnerOptions(
     val onNativeSearch: (ModelEvent.NativeSearch) -> Unit = {},
     /** A completed request drained; the child may wait before tools or final publication. */
     val onRequestCompletedBoundary: () -> Unit = {},
-    val onTerminalTargetChanged: (RunExecutionOwner) -> Unit = {},
+    val onToolPresentationChanged: (RunExecutionOwner) -> Unit = {},
     val replyAdmission: ReplyAdmissionGate? = null,
     val onWorkflowClosureRequested: () -> Unit = {},
     // A completed child has no future conversation that can reuse a terminal summary.
@@ -183,6 +183,9 @@ class RunnerOptions(
     }
 }
 
+/** Live-owner wait display only. Completed history uses the persisted result. */
+data class WaitTiming(val startedAtNanos: Long, val elapsedMillis: Long? = null)
+
 data class ExecutionState(
     val phase: ExecutionPhase = ExecutionPhase.IDLE,
     val pauseRequested: Boolean = false,
@@ -191,6 +194,7 @@ data class ExecutionState(
     val contextLimited: Boolean = false,
     val activeToolCalls: Set<ToolCallId> = emptySet(),
     val terminalTargets: Map<ToolInvocation, TerminalExecutionTarget> = emptyMap(),
+    val waitTimings: Map<ToolInvocation, WaitTiming> = emptyMap(),
 )
 
 /** Process death is a terminal interruption, not authorization to retry an uncertain request/tool. */

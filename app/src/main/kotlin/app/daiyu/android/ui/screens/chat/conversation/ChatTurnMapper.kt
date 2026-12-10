@@ -301,8 +301,9 @@ object ChatTurnMapper {
 
     fun withStreamingOwner(turns: List<ChatTurnUi>, owner: Message?, phase: ExecutionPhase? = null,
         pauseRequested: Boolean = false, stopRequested: Boolean = false,
-        terminalTargets: Map<app.daiyu.android.domain.ToolInvocation, app.daiyu.android.domain.runtime.TerminalExecutionTarget> = emptyMap()): List<ChatTurnUi> {
-        val displayed = RunningTerminalTargets.project(turns, owner, terminalTargets)
+        terminalTargets: Map<app.daiyu.android.domain.ToolInvocation, app.daiyu.android.domain.runtime.TerminalExecutionTarget> = emptyMap(),
+        waitTimings: Map<app.daiyu.android.domain.ToolInvocation, app.daiyu.android.domain.runtime.WaitTiming> = emptyMap()): List<ChatTurnUi> {
+        val displayed = RunningTerminalTargets.project(turns, owner, terminalTargets, waitTimings)
         val live = owner?.takeIf { it.role == Message.ASSISTANT_ROLE && it.status == RunStatus.RUNNING }
         val last = if (live == null) -1 else displayed.indexOfLast { turn ->
             turn is ChatTurnUi.Assistant && !turn.workflowPrefixSealed && turn.ownerMessageId == live.id.value &&
@@ -436,6 +437,7 @@ object ChatTurnMapper {
             hasBrowserScreenshot = display.hasBrowserScreenshot,
             hasScreenScreenshot = display.hasScreenScreenshot,
             operationGlyph = display.operationGlyph,
+            waitElapsedMillis = display.waitElapsedMillis,
             awaitingDispatch = !(projection?.dispatched ?: (receipt != WorkStepState.NOT_EXECUTED &&
                 (block.result != null || confirmedError != null || receipt == WorkStepState.OK || receipt == WorkStepState.FAILED))),
             // The read succeeded, not necessarily the sampled command. Keep its historical state in the details.

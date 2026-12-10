@@ -2,6 +2,7 @@ package app.daiyu.android.domain.tools
 
 import app.daiyu.android.domain.ToolInvocation
 import app.daiyu.android.domain.runtime.RunExecutionOwner
+import app.daiyu.android.domain.runtime.WaitTiming
 import java.security.MessageDigest
 import java.util.Collections
 
@@ -68,6 +69,8 @@ class ToolExecutionContext internal constructor(
     val authorization: TaskAuthorization,
     val cancelled: () -> Boolean
 ) {
+    fun reportWaitTiming(timing: WaitTiming) = owner.reportWaitTiming(invocation, timing)
+
     fun reportTerminalTarget(target: app.daiyu.android.domain.runtime.TerminalExecutionTarget) {
         owner.reportTerminalTarget(invocation, target)
     }

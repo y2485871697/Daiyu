@@ -8433,6 +8433,7 @@ class MainActivity : ComponentActivity() {
                     childTaskNames = visibleChildNames),
                     controlOwner, phase = state?.phase ?: ExecutionPhase.IDLE, pauseRequested = state?.pauseRequested == true,
                     stopRequested = controlOwner?.let(controller::runStopping) == true,
+                    waitTimings = state?.waitTimings.orEmpty(),
                     terminalTargets = state?.terminalTargets.orEmpty()).also { projected ->
                     // Transfer the selected cover before the first publication of the matching saved row.
                     acceptedVideoCovers?.let { (id, covers) ->

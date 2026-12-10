@@ -29,6 +29,7 @@ internal class CatalogExecutionChildFactory(
     private val linux: () -> CommandLinuxBinding,
 ) : ChildToolAssemblyFactory {
     private val capabilitiesByName = buildMap {
+        put(WaitSecondsTool.NAME, WaitSecondsTool.CAPABILITY)
         put(ReadOnlyTool.BATTERY.toolName, AndroidToolRegistry.BATTERY_CAPABILITY)
         put(ReadOnlyTool.DEVICE_STATUS.toolName, AndroidToolRegistry.DEVICE_STATUS_CAPABILITY)
         app.daiyu.android.platform.PlatformReadTool.entries.forEach { put(it.toolName, it.capability) }

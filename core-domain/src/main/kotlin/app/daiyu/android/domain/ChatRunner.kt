@@ -200,7 +200,10 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             ?.let { CommittedToolReceipts(checkpoint.message, it) }
     }
 
-    fun state(): ExecutionState = execution.copy(terminalTargets = targetOwner?.terminalTargets.orEmpty())
+    fun state(): ExecutionState = execution.copy(
+        terminalTargets = targetOwner?.terminalTargets.orEmpty(),
+        waitTimings = targetOwner?.waitTimings.orEmpty(),
+    )
     fun stop() {
         // Reserve the terminal outcome before observing the session. The object captured here is
         // the one that may be cancelled; never read session again after leaving the lock.
@@ -406,7 +409,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         var usageRequests = emptyList<RequestCheckpoint>()
         var usage: List<RequestUsageCheckpoint> =
             (options.runtimeStore as? PreparationRuntimeStore)?.preparationUsage(initial).orEmpty()
-        val executionOwner = RunExecutionOwner.issue(initial, options.onTerminalTargetChanged, toolStarts)
+        val executionOwner = RunExecutionOwner.issue(initial, options.onToolPresentationChanged, toolStarts)
         targetOwner = executionOwner
         val owner = executionOwner.ownerId
         var ownerBound = false

@@ -311,10 +311,15 @@ private fun ReasoningElapsedTime(
 ) {
     val millis by rememberReasoningElapsed(reported, live, nanoTime)
     millis?.let { duration ->
-        Text("${duration / 1_000}.${duration / 100 % 10}s",
-            Modifier.testTag("reported-reasoning-duration:$ownerKey"), color = conversationColors().text,
-            style = MiuixTheme.textStyles.footnote1.copy(fontSize = if (embedded) 12.sp else 11.sp, lineHeight = if (embedded) 17.sp else 16.sp))
+        WorkflowElapsedTime(duration, Modifier.testTag("reported-reasoning-duration:$ownerKey"), embedded)
     }
+}
+
+@Composable
+internal fun WorkflowElapsedTime(duration: Long, modifier: Modifier, embedded: Boolean = true) {
+    Text("${duration / 1_000}.${duration / 100 % 10}s", modifier, color = conversationColors().text,
+        style = MiuixTheme.textStyles.footnote1.copy(fontSize = if (embedded) 12.sp else 11.sp,
+            lineHeight = if (embedded) 17.sp else 16.sp))
 }
 
 internal fun hasReportedReasoningText(text: String): Boolean =

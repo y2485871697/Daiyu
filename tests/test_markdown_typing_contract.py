@@ -72,7 +72,7 @@ class MarkdownTypingContract(unittest.TestCase):
         self.assertIn("controlOwner, phase = state?.phase ?: ExecutionPhase.IDLE, pauseRequested = state?.pauseRequested == true,", host)
         self.assertIn("stopRequested = controlOwner?.let(controller::runStopping) == true", host)
         mapper = (BASE / "ChatTurnMapper.kt").read_text().split("fun withStreamingOwner", 1)[1].split("/**", 1)[0]
-        self.assertIn("val displayed = RunningTerminalTargets.project(turns, owner, terminalTargets)", mapper)
+        self.assertIn("val displayed = RunningTerminalTargets.project(turns, owner, terminalTargets, waitTimings)", mapper)
         for token in ["displayed.indexOfLast", "ownerMessageId == live.id.value", "live.conversationId.value, live.runId.value, turn.id", "listKey(turn.segmentIndex)", "val streaming = if (!stopRequested && (phase == null || phase == ExecutionPhase.STREAMING)) last else -1", "turn.copy(isStreaming = index == streaming, workProcess = work, stopRequested = stopped)"]:
             self.assertIn(token, mapper)
 

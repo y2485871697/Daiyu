@@ -4766,6 +4766,7 @@ class ChatController internal constructor(private val application:Application,
                     platformAllowed = platformSnapshot.platformAllowed) else emptySet()) + contextTools.map { it.definition.capability } +
                     setOf(SkillRunSession.READ, SkillRunSession.RESOURCE,
                         app.daiyu.android.integration.tools.RunChildTaskAccess.CAPABILITY) +
+                    (if (voiceConversation) emptySet() else setOf(app.daiyu.android.integration.tools.WaitSecondsTool.CAPABILITY)) +
                     (if (assistantContext.memoryReadPort == null) emptySet() else setOf(ScopedAssistantMemoryTools.READ)) +
                     (if (assistantContext.memoryWritePort == null) emptySet() else setOf(ScopedAssistantMemoryTools.WRITE)) +
                     (if (!voiceConversation && interactiveSnapshot.enabled && gui == null) setOf(AndroidToolRegistry.ASK_USER_CAPABILITY) else emptySet()) +
@@ -5076,7 +5077,7 @@ class ChatController internal constructor(private val application:Application,
                     onUsage = { synchronized(this) {
                         if (!closed && runFor(assistant) != null) notifyChanged()
                     } },
-                    onTerminalTargetChanged = { owner -> synchronized(this) {
+                    onToolPresentationChanged = { owner -> synchronized(this) {
                         val original = reconnectResources
                         if (original != null && installed(original) && !original.fenced && !closed &&
                             owner.owns(original.initial)) notifyChanged()

@@ -35,6 +35,21 @@ import app.daiyu.android.ui.app.AgentAppTheme
 
 class ToolOperationCardTest : WiredActivityTestCase() {
 
+    fun testWaitCardTimerIsOnTheRightAndShowsFinalElapsedTime() {
+        val id = "wait-card"
+        val step = WorkStepUi(id, "等待 5 秒", "", WorkStepState.OK, toolName = "wait_seconds",
+            operationGlyph = "timer", waitElapsedMillis = 5012L)
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) { WorkStepRow(step) }
+        } }
+        val title = ui.onNodeWithText("等待 5 秒", useUnmergedTree = true).assertIsDisplayed()
+        val timer = ui.onNodeWithTag("wait-duration:$id", useUnmergedTree = true)
+            .assertIsDisplayed().assertTextEquals("5.0s")
+        assertTrue(timer.fetchSemanticsNode().boundsInRoot.left >= title.fetchSemanticsNode().boundsInRoot.right)
+        ui.onNodeWithTag("tool-step-header:$id").performClick()
+        timer.assertTextEquals("5.0s")
+    }
+
     private fun show(turn: ChatTurnUi.Assistant, actions: ChatScreenActions) {
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {

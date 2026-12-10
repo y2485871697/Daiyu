@@ -71,6 +71,68 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         if (active) ui.onNodeWithText("resume tail marker").assertIsDisplayed()
     }
 
+    fun testPausedActivityLetsBackgroundFinishWorkflowNarrationAndAnswer() {
+        val answer = MessageContentUi.Text("background-answer", "这段正文应在后台完成。".repeat(6))
+        fun tool(id: String) = MessageContentUi.Tool(WorkStepUi(id, "测试工具", "", WorkStepState.OK))
+        val first = tool("first")
+        val second = tool("second")
+        val narration = MessageContentUi.Text("narration", "两次工具之间的说明。")
+        val running = ChatTurnUi.Assistant("background-workflow-tail", status = RunStatus.RUNNING,
+            isStreaming = true, content = listOf(first, narration, second))
+        val terminal = running.copy(status = RunStatus.COMPLETED, isStreaming = false, content = running.content + answer)
+        val control = ReplyPresentationControl(running.listKey, initiallyLive = true)
+        val playback = ReplyPlayback(control, runtimePaused = false)
+        var shown by mutableStateOf<ChatTurnUi.Assistant?>(null)
+        val ready = java.util.concurrent.atomic.AtomicBoolean()
+        val rowDetached = java.util.concurrent.atomic.AtomicBoolean()
+        val backgroundFinished = java.util.concurrent.atomic.AtomicBoolean()
+        val settled = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") == "background_reply_handoff" &&
+                row.optString("phase") == "release" && row.optBoolean("background") &&
+                !row.optBoolean("viewport_detached") && !row.optBoolean("running") &&
+                row.optBoolean("workflow_closed") && row.optInt("body_display_chars") > 0 &&
+                row.optInt("body_remaining_chars", -1) == 0) backgroundFinished.set(true)
+        }
+        try {
+            mainThread {
+                owner = Owner().apply { registry.currentState = Lifecycle.State.RESUMED }
+                activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                            Box(Modifier.size(320.dp, 420.dp)) {
+                                val question = ChatTurnUi.User("background-workflow-question", "问题")
+                                val turns = listOf(question) + listOfNotNull(shown)
+                                ChatMessageList(turns, ChatScreenActions(readBackgroundReply = { key ->
+                                    shown?.takeIf { it.listKey == key }
+                                }), scrollRequest = request, replyPlayback = playback,
+                                    onPresentationReady = { ready.set(it) }, turnExtras = {
+                                        val detached = LocalReplyCursorDetached.current
+                                        androidx.compose.runtime.SideEffect { rowDetached.set(detached) }
+                                    })
+                            }
+                        }
+                    }
+                }
+            }
+            ui.waitUntil(5_000) { ready.get() }
+            mainThread { shown = running; request = ChatScrollRequest(2) }
+            ui.onNodeWithTag("chat-turn:${running.id}").assertExists()
+            assertFalse(rowDetached.get())
+            mainThread { owner.registry.currentState = Lifecycle.State.CREATED }
+            ui.waitForIdle()
+            assertTrue("The mounted row must yield narration ownership as soon as its Activity pauses", rowDetached.get())
+            mainThread { shown = terminal }
+            ui.waitUntil(12_000) { backgroundFinished.get() }
+            mainThread {
+                assertEquals(Lifecycle.State.CREATED, owner.lifecycle.currentState)
+                assertFalse("Background completion must not forge a foreground draw receipt", control.hasTerminalDrawReceipt(terminal))
+                owner.registry.currentState = Lifecycle.State.RESUMED
+            }
+            ui.waitForIdle()
+            assertFalse("The same row must reclaim its cursor on resume", rowDetached.get())
+        } finally { settled.close() }
+    }
+
     fun testBoundedWaitingTailBodyKeepsEveryDrawAnchorAcrossResume() {
         val samples = java.util.Collections.synchronizedList(mutableListOf<Float>())
         var markerCoordinates: androidx.compose.ui.layout.LayoutCoordinates? = null

@@ -744,11 +744,14 @@ internal fun ChatMessageList(
                 "paused" to replyPlayback?.paused, "finished" to replyPlayback?.control?.finished,
                 "bounded" to nestedTail.bounded)
     }
+    // The retained foreground row can still recompose while the Activity is paused.
+    // Give the same tail cursor to exactly one owner in either detached mode.
+    fun detachedReplyOwnsCursor() = detachedBody.value || !scrollResumed && pageInputOwned && !currentRetainingRows
     if (tailAssistant != null && replyPlayback != null && replyPlayback.control.matches(tailAssistant)) {
         // A lazy row can disappear while the Activity is still resumed. The same retained
         // lane must advance the entire workflow, not just visible answer/reasoning glyphs.
         BackgroundReplyBody(tailAssistant.listKey, replyPlayback, workflowAdmissions.scope(tailAssistant.listKey, false),
-            revealResetEpoch, { detachedBody.value || !scrollResumed && pageInputOwned && !currentRetainingRows },
+            revealResetEpoch, ::detachedReplyOwnsCursor,
             read = { key ->
                 if (!scrollResumed) actions.readBackgroundReply(key)
                 else if (detachedBody.value) currentAssistants[key]?.takeIf { !it.stopRequested &&
@@ -1892,7 +1895,7 @@ internal fun ChatMessageList(
                             val playback = visualScope.replyPlayback(replyPlayback?.takeIf { it.control.matches(turn) })
                             androidx.compose.runtime.CompositionLocalProvider(
                             LocalReplyPlayback provides playback,
-                            LocalReplyCursorDetached provides (turn.listKey == tailAssistant?.listKey && detachedBody.value),
+                            LocalReplyCursorDetached provides (playback != null && turn.listKey == tailAssistant?.listKey && detachedReplyOwnsCursor()),
                             LocalChatBottomFollowIntent provides followIntentState,
                             LocalChatPresentationActive provides (presentationActive && pageActive && scrollResumed),
                             LocalWorkflowVisualScope provides visualScope,

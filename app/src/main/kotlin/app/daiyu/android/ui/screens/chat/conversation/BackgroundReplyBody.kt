@@ -157,6 +157,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 var admittedThrough = 0
                 val leadingInk = next.take(leadingCount)
                 val answerInk = next.drop(leadingCount + reasoning.size)
+                var releaseReason: String? = null
                 fun traceHandoff(phase: String) {
                     val fallback = traceHost?.backgroundReplyTraceSink()
                     if (!ChatGeometryTrace.active && fallback == null) return
@@ -164,7 +165,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     val bodyCursor = leadingInk.sumOf { it.ink.position.toInt().coerceAtMost(it.text.length) } +
                         answerInk.sumOf { it.ink.position.toInt().coerceAtMost(it.text.length) }
                     ChatGeometryTrace.replyHandoff(fallback, "reply" to playback.control.diagnosticId,
-                        "phase" to phase, "background" to currentBackground(), "epoch" to epoch,
+                        "phase" to phase, "release_reason" to releaseReason, "background" to currentBackground(), "epoch" to epoch,
                         "viewport_detached" to detachedAtAcquire,
                         "reconnect_part" to (part != null), "running" to stream,
                         "reasoning_items" to reasoningInk.size,
@@ -195,7 +196,10 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         var waitForSource = false
                         if (pending == null && workflowAdmission != null) {
                             visualScope.releaseLeading(displayKey)
-                            if (motion != null && narrationTarget != null && motion.target !== narrationTarget) break
+                            if (motion != null && narrationTarget != null && motion.target !== narrationTarget) {
+                                releaseReason = "narration_target_replaced"
+                                break
+                            }
                             while (workflowIndex < content.steps.size) {
                                 when (val item = content.steps[workflowIndex]) {
                                     is MessageContentUi.Text -> {

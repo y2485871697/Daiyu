@@ -497,24 +497,28 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     internal fun storedMessage(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
         decodeReuse: CommitMessageDecodeReuse? = null, strictBlocks: Boolean = false): Message {
-        val metadata = db.rawQuery("SELECT run_id,role,status FROM messages WHERE id=? AND conversation_id=?",
+        val metadata = db.rawQuery("SELECT run_id,role,status,created_at," +
+            "length(CAST(history_segments AS BLOB)) FROM messages WHERE id=? AND conversation_id=?",
             arrayOf(messageId, conversation.value)).use { c ->
-            check(c.moveToFirst()) { "消息不存在" }; Triple(c.getString(0), c.getString(1), c.getString(2))
+            check(c.moveToFirst()) { "消息不存在" }
+            StoredRowMetadata(c.getString(0), c.getString(1), c.getString(2),
+                if (c.isNull(3)) null else c.getLong(3), c.getLong(4))
         }
-        val createdAt = db.rawQuery("SELECT created_at FROM messages WHERE id=?", arrayOf(messageId)).use {
-            check(it.moveToFirst()); if (it.isNull(0)) null else it.getLong(0)
-        }
+        val streamed = db.inTransaction() && metadata.historyBytes >= SQLiteText.CHUNK_BYTES
+        val verified = if (streamed) decodeReuse?.verifiedHistory(db, messageId) else null
+        val history = if (streamed && verified == null) requireNotNull(SQLiteText.readStream(db, "messages", historyColumn,
+            "id", messageId, decodeReuse?.historyWitnessLimit ?: 0) { MessageHistoryCodec.read(it, decodeReuse?.historyReceipts) }) else null
         fun text(column: String) = if (decodeReuse == null) SQLiteText.read(db, "messages", column, "id", messageId)
             else decodeReuse.textReads.read(db, messageId, column)
-        // Prove all original SQL bytes at EVERY validation point, even on a reuse hit.
-        // In particular, checkpoint/message SQL triggers can change a row between reads.
-        val columns = StoredMessageColumns(messageId, conversation.value, metadata.first, metadata.second,
-            metadata.third, createdAt, requireNotNull(text("blocks")), text("error"),
-            requireNotNull(text("protocol")), requireNotNull(text(historyColumn)))
+        // Reuse only after proving all persisted fields at this read, including changes made by triggers.
+        val columns = StoredMessageColumns(messageId, conversation.value, metadata.runId, metadata.role,
+            metadata.status, metadata.createdAt, requireNotNull(text("blocks")), text("error"),
+            requireNotNull(text("protocol")), if (streamed) "" else requireNotNull(text(historyColumn)),
+            verified?.witness ?: history?.witness)
         fun decodeColumns() = Message(MessageId(messageId), conversation, RunId(columns.runId), columns.role,
             JSONArray(columns.blocks).let { if (strictBlocks) ArchiveCodec.decodeBlocks(it) else decode(it) },
-            RunStatus.valueOf(columns.status), columns.error,
-            jsonStrings(JSONArray(columns.protocol)), MessageHistoryCodec.decode(JSONArray(columns.history), decodeReuse?.historyReceipts),
+            RunStatus.valueOf(columns.status), columns.error, jsonStrings(JSONArray(columns.protocol)),
+            verified?.segments ?: history?.value ?: MessageHistoryCodec.decode(JSONArray(columns.history), decodeReuse?.historyReceipts),
             createdAt = columns.createdAt)
         fun validateRead(message: Message) {
             MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)
@@ -523,9 +527,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
         return if (decodeReuse == null) decodeColumns().also(::validateRead)
         else {
             check(db.inTransaction())
-            decodeReuse.read(columns, ::decodeColumns, ::validateRead)
+            if (streamed && columns.historyWitness == null) decodeReuse.readUncached(messageId, ::decodeColumns, ::validateRead)
+            else decodeReuse.read(columns, ::decodeColumns, ::validateRead)
         }
     }
+    private data class StoredRowMetadata(val runId: String, val role: String, val status: String,
+        val createdAt: Long?, val historyBytes: Long)
+
     internal fun matchesStoredHistory(db: SQLiteDatabase, id: ConversationId, expected: List<Message>,
         strictBlocks: Boolean = false): Boolean {
         check(db.inTransaction())

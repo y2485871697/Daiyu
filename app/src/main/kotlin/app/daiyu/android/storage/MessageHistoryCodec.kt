@@ -42,28 +42,43 @@ object MessageHistoryCodec {
     fun decode(array: JSONArray): List<MessageHistorySegment> = decode(array, null)
 
     internal fun decode(array: JSONArray, reuse: ScreenHistoryReceiptReuse?): List<MessageHistorySegment> {
-        val result = (0 until array.length()).map {
-            val value = array.getJSONObject(it)
-            require(value.keys().asSequence().toSet() - MessageTimeCodec.FIELD - "reported_reasoning" == setOf("message_id", "role", "blocks", "protocol"))
-            val id = text(value, "message_id")
-            val role = text(value, "role")
-            val blocks = value.getJSONArray("blocks")
-            val protocol = value.getJSONArray("protocol")
-            validateBlocks(blocks)
-            val protocolItems = (0 until protocol.length()).map { (protocol.get(it) as? String)
-                ?: error("历史协议项须为文本") }
-            MessageHistorySegment(MessageId(id), role, decodeBlocks(blocks), protocolItems,
-                createdAt = MessageTimeCodec.read(value),
-                reportedReasoning = if (!value.has("reported_reasoning")) emptyList() else {
-                    val reported = value.getJSONArray("reported_reasoning")
-                    require(reported.length() in 1..1024)
-                    (0 until reported.length()).map { index ->
-                        ReportedReasoningCodec.decode(reported.getJSONObject(index))
-                    }
-                })
+        return (0 until array.length()).map { decodeSegment(array.getJSONObject(it), reuse) }
+    }
+
+    internal fun read(source: java.io.Reader, reuse: ScreenHistoryReceiptReuse?): List<MessageHistorySegment> {
+        val reader = com.google.gson.stream.JsonReader(source).apply { strictness = com.google.gson.Strictness.STRICT }
+        reader.beginArray()
+        val segments = buildList {
+            while (reader.hasNext()) {
+                if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                val row = app.daiyu.android.context.readJsonValue(reader, 0, Int.MAX_VALUE) as? JSONObject
+                    ?: error("历史片段须为对象")
+                add(decodeSegment(row, reuse))
+            }
         }
-        result.forEach { validateSegment(it, reuse) }
-        return result
+        reader.endArray()
+        require(reader.peek() == com.google.gson.stream.JsonToken.END_DOCUMENT) { "历史片段须为完整JSON" }
+        return segments
+    }
+
+    private fun decodeSegment(value: JSONObject, reuse: ScreenHistoryReceiptReuse?): MessageHistorySegment {
+        require(value.keys().asSequence().toSet() - MessageTimeCodec.FIELD - "reported_reasoning" == setOf("message_id", "role", "blocks", "protocol"))
+        val id = text(value, "message_id")
+        val role = text(value, "role")
+        val blocks = value.getJSONArray("blocks")
+        val protocol = value.getJSONArray("protocol")
+        require(blocks.length() <= 10_000 && protocol.length() <= 10_000)
+        val protocolItems = (0 until protocol.length()).map { (protocol.get(it) as? String)
+            ?: error("历史协议项须为文本") }
+        return MessageHistorySegment(MessageId(id), role, decodeBlocks(blocks), protocolItems,
+            createdAt = MessageTimeCodec.read(value),
+            reportedReasoning = if (!value.has("reported_reasoning")) emptyList() else {
+                val reported = value.getJSONArray("reported_reasoning")
+                require(reported.length() in 1..1024)
+                (0 until reported.length()).map { index ->
+                    ReportedReasoningCodec.decode(reported.getJSONObject(index))
+                }
+            }).also { validateSegment(it, reuse) }
     }
 
     /** Validate both the regular message identity and its optional history projection. */
@@ -125,23 +140,6 @@ object MessageHistoryCodec {
                     if (block.isNull("result")) null else text(block, "result"))
             }
             else -> error("不支持的历史块")
-        }
-    }
-
-    private fun validateBlocks(array: JSONArray) {
-        repeat(array.length()) { index ->
-            val block = array.getJSONObject(index)
-            when (text(block, "type")) {
-                "video" -> MessageVideoBlockCodec.decodeBlock(block)
-                "image" -> MessageImageReferenceCodec.decodeBlock(block)
-                "text" -> { require(block.keys().asSequence().toSet() == setOf("type", "item", "text")); text(block, "item"); text(block, "text") }
-                "tool" -> {
-                    require(block.keys().asSequence().toSet() == setOf("type", "id", "name", "arguments", "result"))
-                    text(block, "id"); text(block, "name"); text(block, "arguments")
-                    if (!block.isNull("result")) text(block, "result")
-                }
-                else -> error("不支持的历史块")
-            }
         }
     }
 

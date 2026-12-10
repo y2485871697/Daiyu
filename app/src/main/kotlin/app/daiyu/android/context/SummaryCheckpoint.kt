@@ -118,7 +118,9 @@ internal object SummaryCheckpoint {
 
 /** No ArchiveCodec round trip: expanded segments legitimately repeat their physical message ID. */
 internal object SummaryEvidence {
-    fun messages(originals: List<Message>): List<String> = originals.mapIndexed { index, m ->
+    fun messages(originals: List<Message>): List<String> = rows(originals).toList()
+
+    fun rows(originals: List<Message>): Sequence<String> = originals.asSequence().mapIndexed { index, m ->
         JSONObject().put("sequence", index).put("role", if (m.role == "tool") DaiyuSummaryEvidence.HISTORICAL_TOOL else m.role).put("messageId", m.id.value)
             .put("runId", m.runId.value).put("status", m.status.name).put("error", m.error ?: JSONObject.NULL)
             .put("blocks", JSONArray().apply { m.blocks.forEach { block -> put(when (block) {

@@ -1,28 +1,29 @@
 package app.daiyu.android.domain.context
 
 import kotlin.math.ceil
-import kotlin.math.roundToLong
 
 /** Local-only price of visible input. Provider occupancy is never inferred from this value. */
 object DaiyuContextEstimate {
     const val MESSAGE_OVERHEAD = 3L
 
-    fun text(value: String): Long {
-        if (value.isEmpty()) return 0
-        var cjk = 0L
-        var other = 0L
-        var offset = 0
-        while (offset < value.length) {
-            val code = value.codePointAt(offset)
-            offset += Character.charCount(code)
-            when (code) {
+    fun text(value: String): Long = if (value.isEmpty()) 0 else ((textUnits(value, 0, value.length) + 2) / 4).coerceAtLeast(1)
+
+    /** Quarter-token units for a range; an unpaired surrogate is priced as one ordinary code unit. */
+    fun textUnits(value: String, start: Int, end: Int): Long {
+        var units = 0L
+        var offset = start
+        while (offset < end) {
+            val first = value[offset++]
+            val code = if (first.isHighSurrogate() && offset < end && value[offset].isLowSurrogate())
+                Character.toCodePoint(first, value[offset++]) else first.code
+            units += when (code) {
                 in 0x3400..0x4DBF, in 0x4E00..0x9FFF, in 0xF900..0xFAFF,
                 in 0x3040..0x30FF, in 0xAC00..0xD7AF, in 0x3000..0x303F,
-                in 0xFF00..0xFFEF, in 0x20000..0x2A6DF -> cjk++
-                else -> other++
+                in 0xFF00..0xFFEF, in 0x20000..0x2A6DF -> 6
+                else -> 1
             }
         }
-        return (cjk * 1.5 + other * 0.25).roundToLong().coerceAtLeast(1)
+        return units
     }
 
     fun image(width: Int, height: Int): Long {

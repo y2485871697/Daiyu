@@ -32,14 +32,27 @@ internal object SQLiteText {
             revision = diagnosticField(table, column), size = initial.first) { decode() }
     }
 
-    /** Keep one SQL chunk and the decoder buffer live; the callback never owns the full field. */
+    /** Stream from the same transaction; an optional bounded byte witness is filled as chunks arrive. */
     fun <T> withReader(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
-        read: (java.io.Reader) -> T): T? {
+        read: (java.io.Reader) -> T): T? = readStream(db, table, column, key, id, 0, read)?.value
+
+    internal data class Streamed<T>(val value: T, val witness: ByteArray?)
+    internal fun <T> readStream(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
+        witnessLimit: Long, read: (java.io.Reader) -> T): Streamed<T>? {
         check(db.inTransaction())
-        val initial = firstChunk(db, table, column, key, id, 64L * 1024 * 1024, null) ?: return null
-        return chunkReader(initial.first, initial.second, {
-            if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
-        }) { consumed -> nextChunk(db, table, column, key, id, null, consumed) }.use(read)
+        val (length, first) = firstChunk(db, table, column, key, id, 64L * 1024 * 1024, null) ?: return null
+        val witness = if (length in 1..witnessLimit) ByteArray(length.toInt()) else null
+        witness?.let { first.copyInto(it) }
+        fun decode(): T = run {
+            chunkReader(length, first, {
+                if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+            }) { consumed -> nextChunk(db, table, column, key, id, null, consumed).also { part ->
+                witness?.let { part.copyInto(it, consumed.toInt()) }
+            } }.use { source -> read(source).also { if (witness != null) check(source.read() == -1) } }
+        }
+        val result = if (length < CHUNK_BYTES) decode() else RuntimeDiagnostics.measure(
+            RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = diagnosticField(table, column), size = length, work = ::decode)
+        return Streamed(result, witness)
     }
 
     private fun firstChunk(db: SQLiteDatabase, table: String, column: String, key: String, id: String,

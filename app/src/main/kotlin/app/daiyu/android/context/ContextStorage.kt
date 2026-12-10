@@ -271,7 +271,7 @@ object ArchiveCodec {
                 while (reader.hasNext()) {
                     if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
                     require(size < MAX_MESSAGES) { "归档消息数量超限" }
-                    val decoded = decodeMessage(readValue(reader, 0) as? JSONObject ?: error("归档消息格式无效"), identities)
+                    val decoded = decodeMessage(readJsonValue(reader, 0, MAX_MESSAGES) as? JSONObject ?: error("归档消息格式无效"), identities)
                     add(current.getOrNull(size)?.takeIf { it == decoded } ?: decoded)
                 }
             }
@@ -289,41 +289,13 @@ object ArchiveCodec {
                 if (name == "messages") {
                     messages = readRows()
                     header.put(name, true)
-                } else header.put(name, readValue(reader, 0))
+                } else header.put(name, readJsonValue(reader, 0, MAX_MESSAGES))
             }
             reader.endObject()
             decodeEnvelope(header, checkNotNull(messages))
         }
         require(reader.peek() == JsonToken.END_DOCUMENT) { "归档须为完整JSON" }
         return document
-    }
-
-    private fun readValue(reader: JsonReader, depth: Int): Any {
-        require(depth <= 16) { "归档嵌套层数超限" }
-        return when (reader.peek()) {
-            JsonToken.BEGIN_OBJECT -> JSONObject().apply {
-                reader.beginObject()
-                while (reader.hasNext()) {
-                    val key = reader.nextName()
-                    require(length() < MAX_MESSAGES && !has(key)) { "归档字段重复或过多" }
-                    put(key, readValue(reader, depth + 1))
-                }
-                reader.endObject()
-            }
-            JsonToken.BEGIN_ARRAY -> JSONArray().apply {
-                reader.beginArray()
-                while (reader.hasNext()) {
-                    require(length() < MAX_MESSAGES) { "归档元素过多" }
-                    put(readValue(reader, depth + 1))
-                }
-                reader.endArray()
-            }
-            JsonToken.STRING -> reader.nextString()
-            JsonToken.NUMBER -> reader.nextString().let { it.toLongOrNull() ?: it.toDouble() }
-            JsonToken.BOOLEAN -> reader.nextBoolean()
-            JsonToken.NULL -> { reader.nextNull(); JSONObject.NULL }
-            else -> error("归档 JSON 无效")
-        }
     }
 
     private val ENVELOPE_FIELDS = setOf("format", "version", "logical_prefix_count", "messages", "video_sidecars")

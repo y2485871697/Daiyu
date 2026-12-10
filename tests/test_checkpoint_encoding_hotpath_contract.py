@@ -76,7 +76,8 @@ class CheckpointEncodingHotpathContract(unittest.TestCase):
         source = (APP / 'storage/CommitMessageDecodeReuse.kt').read_text()
         self.assertIn('if (entry.columns.messageId == columns.messageId)', source)
         self.assertIn('characters -= entry.columns.characterCount', source)
-        self.assertLess(source.index('superseded.remove()'), source.index('snapshot(decode()).also(validate)'))
+        cached = source.split('fun read(columns:', 1)[1]
+        self.assertLess(cached.index('superseded.remove()'), cached.index('snapshot(decode()).also(validate)'))
         self.assertIn('it.columns == columns', source)
         self.assertIn('validate(hit.message)', source)
         self.assertIn('textReads.remember(columns)', source)

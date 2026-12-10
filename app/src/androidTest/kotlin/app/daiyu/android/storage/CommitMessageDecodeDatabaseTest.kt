@@ -169,6 +169,34 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
         }
         writer.clear()
     }
+    fun testStreamedHistoryRechecksExactBytesAndRejectsTrailingCorruption() {
+        val text = "数🙂".repeat(180_000)
+        val original = assistant.copy(historySegments = listOf(MessageHistorySegment(assistant.id, "assistant",
+            listOf(MessageBlock.Text("body", text)), createdAt = assistant.createdAt)))
+        database.save(original)
+        val db = database.writableDatabase
+        db.beginTransaction()
+        try {
+            CommitMessageDecodeReuse(maxCharacters = 0).use { reuse ->
+                repeat(2) { assertEquals(original, database.runtimeMessage(db, original, reuse)) }
+                assertEquals(2, reuse.decodeCount)
+                assertEquals(0, reuse.retainedEntries)
+            }
+            CommitMessageDecodeReuse().use { reuse ->
+                val first = database.runtimeMessage(db, original, reuse)
+                assertEquals(original, first)
+                assertSame(first, database.runtimeMessage(db, original, reuse))
+                db.execSQL("UPDATE messages SET history_segments=replace(history_segments,'数','字') WHERE id='assistant'")
+                val changed = database.runtimeMessage(db, original, reuse)
+                assertEquals(text.replace('数', '字'), (changed.historySegments.single().blocks.single() as MessageBlock.Text).text)
+                assertEquals(2, reuse.decodeCount)
+                db.execSQL("UPDATE messages SET history_segments=history_segments || ' []' WHERE id='assistant'")
+                rejected { database.runtimeMessage(db, original, reuse) }
+            }
+        } finally { db.endTransaction() }
+        assertEquals(original, rows().last())
+    }
+
     fun testTwoNativeReceiptsShareContextBudgetWithoutSkippingProofs() {
         val one = nativeHistoryMessage()
         val first = one.blocks.single() as MessageBlock.Tool

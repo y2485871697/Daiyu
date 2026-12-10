@@ -1,6 +1,8 @@
 package app.daiyu.android.storage
 
+import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageHistorySegment
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import java.io.Closeable
 import java.util.Collections
@@ -17,11 +19,11 @@ internal data class StoredMessageColumns(
     val error: String?,
     val protocol: String,
     val history: String,
+    val historyWitness: ByteArray? = null,
 ) {
-    // UTF-16 code units retained in the raw key. Decoded strings/collections are also
-    // bounded by the encoded input size; this is an input budget, not a heap estimate.
+    // Charge one unit per retained UTF-16 code unit or byte of a streamed SQL witness.
     val characterCount: Long get() = listOf(messageId, conversationId, runId, role, status,
-        blocks, error, protocol, history).sumOf { it?.length?.toLong() ?: 0L }
+        blocks, error, protocol, history).sumOf { it?.length?.toLong() ?: 0L } + (historyWitness?.size ?: 0)
 }
 
 /** 当前存储租约内的有界解析缓存，写入失败、终态提交或租约释放时清空。
@@ -43,6 +45,41 @@ internal class CommitMessageDecodeReuse(
         private set
     internal val retainedCharacters: Long get() = characters
     internal val retainedEntries: Int get() = entries.size
+
+    internal data class VerifiedHistory(val witness: ByteArray, val segments: List<MessageHistorySegment>)
+
+    internal fun verifiedHistory(db: SQLiteDatabase, id: String): VerifiedHistory? {
+        check(!closed && db.inTransaction())
+        val entry = entries.firstOrNull { it.columns.messageId == id } ?: return null
+        val witness = entry.columns.historyWitness ?: return null
+        val same = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
+            db.compileStatement("SELECT CAST(history_segments AS BLOB)=? FROM messages WHERE id=?").use {
+                it.bindBlob(1, witness)
+                it.bindString(2, id)
+                it.simpleQueryForLong() == 1L
+            }
+        }
+        if (same) return VerifiedHistory(witness, entry.message.historySegments)
+        entries.remove(entry)
+        characters -= entry.columns.characterCount
+        return null
+    }
+
+    internal val historyWitnessLimit: Long get() = minOf(maxCharacters, 8L * 1024 * 1024, HistoryMemoryBudget.current().pageBytes)
+
+    internal fun readUncached(id: String, decode: () -> Message, validate: (Message) -> Unit): Message {
+        check(!closed)
+        entries.firstOrNull { it.columns.messageId == id }?.let {
+            entries.remove(it)
+            characters -= it.columns.characterCount
+        }
+        decodeCount++
+        return try { snapshot(decode()).also(validate) } catch (failure: Throwable) {
+            historyReceipts.clear()
+            textReads.clear()
+            throw failure
+        }
+    }
 
     fun read(columns: StoredMessageColumns, decode: () -> Message, validate: (Message) -> Unit): Message {
         check(!closed) { "Message decode context already closed" }

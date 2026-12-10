@@ -16,8 +16,33 @@ import java.util.concurrent.TimeUnit
 
 class ActivityTest : WiredActivityTestCase() {
     override val requiresWindowDraw get() = name == "testStreamingFollowStopsOnTouchAndEarlierHistory"
+
+    override fun runBare() {
+        if (!requiresWindowDraw) { super.runBare(); return }
+        val testThread = Thread.currentThread()
+        val mainThread = android.os.Looper.getMainLooper().thread
+        val done = CountDownLatch(1)
+        val watchdog = Thread({
+            try {
+                // Sample without posting to the potentially blocked main or instrumentation loop.
+                repeat(3) {
+                    if (done.await(30, TimeUnit.SECONDS)) return@Thread
+                    for (thread in listOf(testThread, mainThread)) {
+                        val stack = thread.stackTrace.take(24).joinToString("\n")
+                        scrollPhase("sample=${it + 1} thread=${thread.name} state=${thread.state}\n$stack")
+                    }
+                }
+            } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+        }, "formal-scroll-diagnostic").apply { isDaemon = true; start() }
+        try { super.runBare() } finally { done.countDown(); watchdog.interrupt() }
+    }
+
+    private fun scrollPhase(phase: String) {
+        android.util.Log.i("DaiyuFormalPhase", "stream-history-anchor:$phase")
+    }
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     fun testStreamingFollowStopsOnTouchAndEarlierHistory() {
+        scrollPhase("seed")
         val db = fixture.database
         val conversation = db.create("default")
         repeat(69) { i ->
@@ -27,6 +52,7 @@ class ActivityTest : WiredActivityTestCase() {
             db.send(user, assistant)
             db.save(assistant.copy(status = RunStatus.COMPLETED))
         }
+        scrollPhase("select")
         mainThread { activity.select(conversation) }
         val session = fixture.session("结束", holdSeconds = 120)
         val frames = java.util.ArrayDeque<String>()
@@ -46,6 +72,7 @@ class ActivityTest : WiredActivityTestCase() {
         }
         try {
             val prompt = "流式滚动验证"
+            scrollPhase("send")
             setDraft(prompt)
             mainThread { retainedControls(activity).onSend(prompt) }
             awaitTextSendResult(activity)
@@ -89,12 +116,14 @@ class ActivityTest : WiredActivityTestCase() {
                 }
             }
 
+            scrollPhase("first-hide-ime")
             dismissIme()
             awaitImeFrame(messages, visible = false)
             append("initial streaming revision published", "开始\n")
             val initialHeight = node(tailTag).assertIsDisplayed().fetchSemanticsNode().size.height
             val firstMarker = "首段正文完毕"
             append("first streaming growth published", "流式正文\n".repeat(80) + "$firstMarker\n")
+            scrollPhase("follow-growth")
             awaitTailGrowth(initialHeight)
             awaitFollowingEnd(firstMarker)
             val viewport = messages.fetchSemanticsNode().boundsInRoot
@@ -108,6 +137,7 @@ class ActivityTest : WiredActivityTestCase() {
             val touchHeight = minOf(listBounds.bottom, composerTop) - listBounds.top
             assertTrue("history gesture must stay above the composer", touchHeight > 0f)
             val beforeDrag = checkNotNull(tailFrame.get())
+            scrollPhase("history-drag")
             messages.performTouchInput { swipeDown(startY = touchHeight * 0.4f, endY = touchHeight * 0.8f) }
             ui.waitUntil(5_000) {
                 val after = tailFrame.get()
@@ -129,6 +159,7 @@ class ActivityTest : WiredActivityTestCase() {
                 assertTrue("loaded history must contain a middle user anchor", historyUsers.size > 4)
                 anchorTurn = historyUsers[4]
             }
+            scrollPhase("history-anchor")
             messages.performScrollToKey(anchorTurn.listKey)
             ui.mainClock.advanceTimeByFrame()
             ui.waitForIdle()
@@ -146,6 +177,7 @@ class ActivityTest : WiredActivityTestCase() {
             assertEquals("touch stops streaming follow", top, node(tag).fetchSemanticsNode().positionInRoot.y, 1f)
             var beforePrepend: List<Pair<Long, Message>> = emptyList()
             controlMain { beforePrepend = shown().toList() }
+            scrollPhase("prepend")
             mainThread { retainedControls(activity).onMenuAction(ChatMenuAction.LOAD_EARLIER) }
             awaitControl("earlier history is prepended around the live owner") {
                 val history = shown()
@@ -158,6 +190,7 @@ class ActivityTest : WiredActivityTestCase() {
                 retainedControls(activity).onMenuAction(ChatMenuAction.LOCATE_USER)
             }
             val choiceList = ui.onNodeWithTag("prompt-choice-list", useUnmergedTree = true)
+            scrollPhase("locate-dialog")
             awaitUniqueTag("prompt-choice-list")
             awaitDialogTouchReady(choiceList)
             val option = hasText("历史用户 21", substring = false)
@@ -170,12 +203,14 @@ class ActivityTest : WiredActivityTestCase() {
             assertTrue(located.fetchSemanticsNode().positionInRoot.y >= viewport.top - 2f)
             dismissIme()
             awaitImeFrame(messages, visible = false)
+            scrollPhase("back-to-tail")
             mainThread { retainedControls(activity).onMenuAction(ChatMenuAction.BOTTOM) }
             awaitFollowingEnd(preTapMarker)
             val tailRow = node(tailTag).assertIsDisplayed()
             val originalHeight = tailRow.fetchSemanticsNode().size.height
             val preTapRange = messageRange()
             assertEquals("tap begins at the scroll end", preTapRange.maxValue(), preTapRange.value(), 0.01f)
+            scrollPhase("tap")
             val tapAutoAdvance = ui.mainClock.autoAdvance
             ui.mainClock.autoAdvance = false
             try {
@@ -223,12 +258,14 @@ class ActivityTest : WiredActivityTestCase() {
                     tapped.innerScroll, afterTap.innerScroll, 1.0)
                 else assertFalse("new text must not pull the unbounded list to the end", atScrollEnd())
             } finally { ui.mainClock.autoAdvance = tapAutoAdvance }
+            scrollPhase("drain")
             session.release.countDown()
             awaitControl("stream finished") { fixture.controller.active == null }
             mainThread { activity.select(null) }
             node(tailTag).assertDoesNotExist()
             assertEquals(1, fixture.opens.get())
         } catch (failure: Throwable) {
+            scrollPhase("failure=${failure.javaClass.simpleName}:${failure.message}")
             val report = java.io.File(activity.getExternalFilesDir(null),
                 "visual-diagnostics/stream-history-anchor/frames.jsonl")
             mainThread {
@@ -237,6 +274,7 @@ class ActivityTest : WiredActivityTestCase() {
             }
             throw failure
         } finally {
+            scrollPhase("cleanup")
             observation.close()
             session.release.countDown()
         }

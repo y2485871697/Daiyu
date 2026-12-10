@@ -119,9 +119,9 @@ class ConversationBatchDeleteActivityTest : WiredActivityTestCase() {
         assertEquals(secondOwner.runId, fixture.controller.activeFor(second.id)?.runId)
         secondModel.release.countDown()
         awaitControl("second run saved independently") {
-            fixture.database.messages(second.id).lastOrNull()?.status == RunStatus.COMPLETED
+            fixture.database.messages(second.id).lastOrNull()?.second?.status == RunStatus.COMPLETED
         }
-        assertEquals(RunStatus.STOPPED, fixture.database.messages(first.id).last().status)
+        assertEquals(RunStatus.STOPPED, fixture.database.messages(first.id).last().second.status)
     }
 
     fun testMixedSelectionDeletesIdleConversationWhileModelKeepsRunning() {

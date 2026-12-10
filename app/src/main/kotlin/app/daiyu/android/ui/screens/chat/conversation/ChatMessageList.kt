@@ -2168,6 +2168,28 @@ internal fun AssistantTurn(
                 "body_chars" to bodySources.sumOf { it.text.length },
                 "pending_chars" to ordered.pending.filterIsInstance<MessageContentUi.Text>().sumOf { it.text.length })
     }
+    // The ordered workflow can hold live prose before reply-ready or paint diagnostics see it.
+    // Keep a single sample for a sustained wait; streaming chunks must not restart the timer.
+    val playback = LocalReplyPlayback.current
+    val retainedText = ordered.pending.any { it is MessageContentUi.Text && it.text.isNotBlank() }
+    val blockedStage = when {
+        retainedText && !reasoningReady -> "pending_reasoning"
+        retainedText -> "pending_request_boundary"
+        !bodyVisible && ordered.body.any { it is MessageContentUi.Text && it.text.isNotBlank() } -> "pending_disclosure"
+        else -> null
+    }.takeIf { app.daiyu.android.diagnostics.ChatGeometryTrace.active && LocalChatPresentationActive.current &&
+        !turn.reasoningStopped && playback?.let { it.paused || it.control.stopped } != true }
+    val waitingParts by rememberUpdatedState(if (retainedText) ordered.pending else ordered.body)
+    LaunchedEffect(turn.listKey, revealResetEpoch, blockedStage) {
+        if (blockedStage == null) return@LaunchedEffect
+        val started = System.nanoTime()
+        kotlinx.coroutines.delay(2_000)
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+            app.daiyu.android.diagnostics.ChatGeometryTrace.sample("reply_body_blocked",
+                "owner" to reveal.diagnosticOwner, "stage" to blockedStage,
+                "wait_started_ns" to started, "elapsed_ms" to ((System.nanoTime() - started) / 1_000_000),
+                "withheld_chars" to waitingParts.sumOf { if (it is MessageContentUi.Text) it.text.length else 0 })
+    }
     val hasDisplayBody = projection?.sources?.any { it.isNotBlank() } == true
     SideEffect { onContentReady(contentReady) }
     SideEffect { onContentDisplayed(hasDisplayBody || contentReady) }

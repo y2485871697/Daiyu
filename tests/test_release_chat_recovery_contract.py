@@ -5,6 +5,16 @@ ROOT = Path(__file__).resolve().parents[1]
 CHAT = ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
 DEVICE = ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation'
 class ReleaseChatRecoveryContract(unittest.TestCase):
+    def test_sustained_answer_wait_is_sampled_without_restarting_on_text_chunks(self):
+        source = (CHAT / 'ChatMessageList.kt').read_text()
+        probe = source.split('// The ordered workflow can hold live prose', 1)[1].split('val hasDisplayBody', 1)[0]
+        for stage in ('pending_reasoning', 'pending_request_boundary', 'pending_disclosure'):
+            self.assertIn(f'"{stage}"', probe)
+        self.assertIn('LaunchedEffect(turn.listKey, revealResetEpoch, blockedStage)', probe)
+        self.assertIn('kotlinx.coroutines.delay(2_000)', probe)
+        self.assertIn('"withheld_chars" to waitingParts.sumOf', probe)
+        self.assertIn('LocalChatPresentationActive.current', probe)
+
     def test_completed_prefix_stays_in_its_parsed_coordinate_space(self):
         source = (CHAT / 'MarkdownTyping.kt').read_text()
         self.assertIn('val acceptsProjection = projection?.let { isMarkdownAppend(it.sources.take(requested.size), requested) &&\n        markdownWindowsAppend(it.windows.take(requested.size), requestedWindows) } == true', source)

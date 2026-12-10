@@ -8,7 +8,6 @@ import app.daiyu.android.domain.*
 import app.daiyu.android.model.LegacySearchDisplay
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.StringReader
 
 /** Disposable display projection. SQL triggers invalidate it even for import/direct SQL writers. */
 internal object MessageDisplayStore {
@@ -22,13 +21,13 @@ internal object MessageDisplayStore {
     fun read(db: SQLiteDatabase, conversation: ConversationId, before: Long, limit: Int, rebuildWindow: Boolean = true,
         latestRunOnly: Boolean = false, minimumTailRows: Int = 0): MessageDisplayWindow {
         check(db.inTransaction())
-        val metadata = db.rawQuery("SELECT seq,id,run_id,role,status,created_at,error IS NOT NULL,EXISTS(SELECT 1 FROM message_display WHERE message_id=messages.id) FROM messages WHERE conversation_id=? AND seq<? ORDER BY seq DESC LIMIT ?",
+        val metadata = db.rawQuery("SELECT seq,id,run_id,role,status,created_at,error IS NOT NULL,EXISTS(SELECT 1 FROM message_display WHERE message_id=messages.id), ${ChatHistoryPayload.DISPLAY_BYTES_SQL} FROM messages WHERE conversation_id=? AND seq<? ORDER BY seq DESC LIMIT ?",
             arrayOf(conversation.value, before.toString(), limit.toString())).use { c ->
             buildList { while (c.moveToNext()) add(Metadata(c.getLong(0), c.getString(1), c.getString(2),
-                c.getString(3), c.getString(4), if (c.isNull(5)) null else c.getLong(5), c.getInt(6) != 0, c.getInt(7) != 0)) }.reversed()
+                c.getString(3), c.getString(4), if (c.isNull(5)) null else c.getLong(5), c.getInt(6) != 0, c.getInt(7) != 0, c.getLong(8))) }.reversed()
         }
         // Keep the newest answered run and every later user row, not the entire page for an unanswered tail.
-        val ids = if (!latestRunOnly) metadata else {
+        val inScope = if (!latestRunOnly) metadata else {
             val assistant = metadata.indexOfLast { it.role == Message.ASSISTANT_ROLE }
             if (assistant < 0) metadata else {
                 val run = metadata[assistant].run
@@ -41,6 +40,9 @@ internal object MessageDisplayStore {
                 metadata.subList(first, metadata.size)
             }
         }
+        var remaining = ChatHistoryPayload.PAGE_BYTES
+        val ids = inScope.asReversed().takeWhile { remaining -= it.bytes; remaining >= 0 }.asReversed()
+        check(ids.isNotEmpty() || inScope.isEmpty()) { "单条消息超出历史页面读取上限" }
         val rows = ids.map { row ->
             fun decodePayload(value: JSONObject): MessageDisplayRow {
                 require(value.keys().asSequence().toSet() == setOf("version", "id", "conversation", "run", "blocks", "history", "projections"))
@@ -98,7 +100,6 @@ internal object MessageDisplayStore {
             row.seq to (hit ?: run {
                 // Ordinary rows still skip protocols. Only exact legacy candidates need raw evidence.
                 val blockText = requireNotNull(SQLiteText.read(db, "messages", "blocks", "id", row.id))
-                val history = requireNotNull(SQLiteText.read(db, "messages", "history_segments", "id", row.id))
                 val blocks = JSONArray(blockText)
                 val projections = JSONArray()
                 if (hasCandidate(row.role, blocks)) {
@@ -106,8 +107,8 @@ internal object MessageDisplayStore {
                     val protocol = try { raw?.let(::JSONArray) } catch (_: Exception) { null }
                     if (protocol != null) repairBlocks(row.role, blocks, protocol, projections, -1)
                 }
-                val segments = stripProtocols(history)
-                repairHistory(history, segments, projections)
+                val segments = requireNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", row.id, ::stripProtocols))
+                repairHistory(db, row.id, segments, projections)
                 val value = envelope(row.id, conversation.value, row.run, blocks, segments, projections)
                 val projection = decodePayload(value)
                 compactBlocks(value, projection)
@@ -140,7 +141,7 @@ internal object MessageDisplayStore {
     }
 
     private data class Metadata(val seq: Long, val id: String, val run: String, val role: String,
-        val status: String, val time: Long?, val hasError: Boolean, val cached: Boolean)
+        val status: String, val time: Long?, val hasError: Boolean, val cached: Boolean, val bytes: Long)
 
     private fun hasCandidate(role: String, blocks: JSONArray): Boolean = role == Message.ASSISTANT_ROLE &&
         (0 until blocks.length()).any { index -> blocks.getJSONObject(index).let {
@@ -161,12 +162,13 @@ internal object MessageDisplayStore {
           catch (_: Exception) { /* Unprovable legacy records retain their stored display. */ }
     }
 
-    private fun repairHistory(source: String, segments: JSONArray, projections: JSONArray) {
+    private fun repairHistory(db: SQLiteDatabase, id: String, segments: JSONArray, projections: JSONArray) {
         val candidates = (0 until segments.length()).filter { index -> segments.getJSONObject(index).let {
             hasCandidate(it.getString("role"), it.getJSONArray("blocks"))
         } }.toSet()
         if (candidates.isEmpty()) return
-        JsonReader(StringReader(source)).use { reader ->
+        SQLiteText.withReader(db, "messages", "history_segments", "id", id) { source ->
+            val reader = JsonReader(source)
             reader.beginArray()
             var index = 0
             while (reader.hasNext()) {
@@ -187,7 +189,8 @@ internal object MessageDisplayStore {
         }
     }
 
-    private fun stripProtocols(source: String): JSONArray = JsonReader(StringReader(source)).use { reader ->
+    private fun stripProtocols(source: java.io.Reader): JSONArray {
+        val reader = JsonReader(source)
         val result = JSONArray()
         reader.beginArray()
         while (reader.hasNext()) {
@@ -203,7 +206,7 @@ internal object MessageDisplayStore {
         }
         reader.endArray()
         require(reader.peek() == JsonToken.END_DOCUMENT)
-        result
+        return result
     }
 
     private fun jsonValue(reader: JsonReader): Any = when (reader.peek()) {

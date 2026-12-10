@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import app.daiyu.android.storage.ChatHistoryPayload
 import app.daiyu.android.storage.videoAssets
 import app.daiyu.android.diagnostics.HapticTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
@@ -6155,6 +6156,7 @@ class MainActivity : ComponentActivity() {
 
     private val streamingHistoryRefresh = app.daiyu.android.ui.screens.chat.conversation.StreamingHistoryRefresh()
     private var historyWindowReady = false
+    private var historyNewerDeferred = false
     private var refreshHistoryLoading = false
     private var refreshHistoryPending = false
     private var refreshHistoryRequestSerial = 0L
@@ -6251,6 +6253,7 @@ class MainActivity : ComponentActivity() {
                 }
                 if (!historyWindowReady || capturedDisplay != null || refreshed != shown || cutPreview != null) {
                     displayWindow = null
+                    if (reloadTail || newOwner || last == null) historyNewerDeferred = false
                     if (presentations != null) toolPresentations = presentations
                     historyWindowReady = true
                     shown = refreshed.toMutableList()
@@ -6272,7 +6275,7 @@ class MainActivity : ComponentActivity() {
         val content = chatState.contentRevision
         val capturedWindow = shown.toList()
         val capturedDisplay = displayWindow
-        val first = shown.firstOrNull()?.first
+        val first = if (historyNewerDeferred) null else shown.firstOrNull()?.first
         val data = controller.dataRevision
         val owner = loadedHistoryOwner(conversation.id)
         lifecycleScope.launch {
@@ -6305,16 +6308,8 @@ class MainActivity : ComponentActivity() {
 
     private fun readAcceptedWindow(id: ConversationId, first: Long?): List<Pair<Long, Message>> {
         if (first == null) return loadedWindowReader(id, Long.MAX_VALUE, 50)
-        val rows = mutableListOf<Pair<Long, Message>>()
-        var cursor = Long.MAX_VALUE
-        while (true) {
-            val page = loadedWindowReader(id, cursor, 200)
-            if (page.isEmpty()) break
-            rows.addAll(0, page)
-            cursor = page.first().first
-            if (cursor <= first) break
-        }
-        return rows.filter { it.first >= first }
+        return loadedWindowReader(id, Long.MAX_VALUE, ChatHistoryPayload.MAX_ROWS)
+            .filter { it.first >= first }
     }
 
     private fun applyAcceptedHistory(conversation: Conversation, generation: Long, request: Long,
@@ -6328,6 +6323,7 @@ class MainActivity : ComponentActivity() {
         val active = controller.activeFor(conversation.id)
         val owner = loadedHistoryOwner(conversation.id)
         displayWindow = null
+        historyNewerDeferred = false
         shown = rows.map {
             if (active != null && Triple(it.second.conversationId, it.second.id, it.second.runId) == owner)
                 it.first to active else it
@@ -7378,11 +7374,12 @@ class MainActivity : ComponentActivity() {
         val conversation = retainedConversation(hit.conversationId)
         val sequence = controller.database.readableDatabase.rawQuery("SELECT seq FROM messages WHERE conversation_id=? AND id=?",
             arrayOf(conversation.id.value, hit.ownerMessageId)).use { cursor -> check(cursor.moveToFirst()) { "命中消息已不存在" }; cursor.getLong(0) }
-        val window = controller.database.messages(conversation.id, sequence + 1, 50).toMutableList()
+        val window = controller.database.chatMessages(conversation.id, sequence + 1, 50).toMutableList()
         // Resolve the owner/window before leaving search, so a deleted hit keeps its source page.
         openRetainedConversation(hit.conversationId)
         displayWindow = null
         shown = window
+        historyNewerDeferred = true // Search opens a window ending at the hit, not at the newest row.
         prepareMessageActionSnapshot(); publishChat(); requestScroll(hit.messageId, false, hit.segmentIndex)
     }
     private fun toast(text: String) { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
@@ -7527,6 +7524,7 @@ class MainActivity : ComponentActivity() {
         selectionStart = (range?.first ?: draft.length).coerceIn(0, draft.length)
         selectionEnd = (range?.second ?: draft.length).coerceIn(0, draft.length)
         displayWindow = prepared?.display
+        historyNewerDeferred = false
         historyWindowReady = conversation == null || prepared != null
         timelineRead?.cancel(); timelineRead = null
         timelineConversation = conversation?.id
@@ -7960,17 +7958,8 @@ class MainActivity : ComponentActivity() {
             ?: "助手已删除，请重新绑定"
     }
     private fun savedModelLabel(): String = controller.retainedDeletedMainModel(selected?.id?.value) ?: confirmedModelLabel
-    private fun readLoadedWindow(id: ConversationId, before: Long, count: Int): List<Pair<Long, Message>> {
-        val result = mutableListOf<Pair<Long, Message>>()
-        var cursor = before
-        var remaining = count
-        while (remaining > 0) {
-            val page = controller.database.messages(id, cursor, remaining.coerceAtMost(200))
-            if (page.isEmpty()) break
-            result.addAll(0, page); remaining -= page.size; cursor = page.first().first
-        }
-        return result
-    }
+    private fun readLoadedWindow(id: ConversationId, before: Long, count: Int): List<Pair<Long, Message>> =
+        controller.database.chatMessages(id, before, count.coerceAtMost(ChatHistoryPayload.MAX_ROWS))
     private var timelineConversation: ConversationId? = null
     private var timelineEntries: List<app.daiyu.android.timeline.ChatTimelineEntry> = emptyList()
     private var timelineRead: kotlinx.coroutines.Job? = null
@@ -8499,7 +8488,10 @@ class MainActivity : ComponentActivity() {
     private fun requestScroll(id: String? = null, follow: Boolean = true, segmentIndex: Int? = null) {
         chatState = chatState.copy(scrollRequest = ChatScrollRequest(++scrollSerial, id, follow, segmentIndex))
     }
-    private fun jumpToBottom() { requestScroll() }
+    private fun jumpToBottom() {
+        if (historyNewerDeferred) selected?.let { loadAcceptedHistory(it); return }
+        requestScroll()
+    }
     internal fun jumpToMessage(id: MessageId) {
         check(shown.any { it.second.id == id && it.second.role == "user" })
         requestScroll(id.value, false)
@@ -8521,11 +8513,11 @@ class MainActivity : ComponentActivity() {
         val display = displayWindow
         val before = display?.rows?.firstOrNull()?.first ?: shown.firstOrNull()?.first ?: return
         val cursor = EarlierHistoryCursor(id, editorGeneration, controller.dataRevision, before)
-        if (earlierHistoryExhausted == cursor) return
+        if (automatic && earlierHistoryExhausted == cursor) return
         earlierHistoryRead = lifecycleScope.launch {
             try {
                 val (earlier, projected) = withContext(Dispatchers.IO) {
-                    if (display == null) controller.database.messages(id, before) to null
+                    if (display == null) controller.database.chatMessages(id, before) to null
                     else emptyList<Pair<Long, Message>>() to controller.database.displayMessages(id, before)
                 }
                 if (!activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible ||
@@ -8538,11 +8530,22 @@ class MainActivity : ComponentActivity() {
                 }
                 // A prepend leaves the stable lazy row key and offset in place. No auto-scroll on prefetch.
                 if (display != null && projected != null) {
-                    displayWindow = display.copy(rows = projected.rows + display.rows,
+                    val rows = ChatHistoryPayload.prepend(projected.rows, display.rows) {
+                        ChatHistoryPayload.retained(it.second)
+                    }
+                    if (automatic && rows.size < added + display.rows.size) { earlierHistoryExhausted = cursor; return@launch }
+                    historyNewerDeferred = historyNewerDeferred || rows.size < added + display.rows.size
+                    val owners = rows.mapTo(hashSetOf()) { it.second.runId to it.second.id }
+                    displayWindow = display.copy(rows = rows,
                         deferredRows = (display.deferredRows - added).coerceAtLeast(0),
-                        videosByOwner = projected.videosByOwner + display.videosByOwner)
+                        videosByOwner = (projected.videosByOwner + display.videosByOwner).filterKeys { it in owners })
                 } else {
-                    shown.addAll(0, earlier)
+                    val rows = ChatHistoryPayload.prepend(earlier, shown) {
+                        ChatHistoryPayload.retained(it.second)
+                    }
+                    if (automatic && rows.size < added + shown.size) { earlierHistoryExhausted = cursor; return@launch }
+                    historyNewerDeferred = historyNewerDeferred || rows.size < added + shown.size
+                    shown = rows.toMutableList()
                     prepareMessageActionSnapshot()
                 }
                 if (!automatic) requestScroll(follow = false)

@@ -134,7 +134,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         hit = host.split('private fun openHistoryHit(', 1)[1].split('private fun toast(', 1)[0]
         self.assertIn('openRetainedConversation(hit.conversationId)', hit)
         self.assertNotIn('selectPaneConversation(', hit)
-        self.assertLess(hit.index('val window = controller.database.messages(conversation.id, sequence + 1, 50)'),
+        self.assertLess(hit.index('val window = controller.database.chatMessages(conversation.id, sequence + 1, 50)'),
                         hit.index('openRetainedConversation(hit.conversationId)'))
         self.assertLess(hit.index('openRetainedConversation(hit.conversationId)'), hit.index('shown = window'))
 

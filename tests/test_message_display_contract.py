@@ -31,7 +31,7 @@ class MessageDisplayContract(unittest.TestCase):
 
     def test_unanswered_tail_selects_the_latest_answer_before_payload_reads(self):
         store = (APP / 'storage/MessageDisplayStore.kt').read_text()
-        selection = store.split('val ids = if (!latestRunOnly)', 1)[1].split('val rows = ids.map', 1)[0]
+        selection = store.split('val inScope = if (!latestRunOnly)', 1)[1].split('val rows = ids.map', 1)[0]
         self.assertIn('metadata.indexOfLast { it.role == Message.ASSISTANT_ROLE }', selection)
         self.assertIn('if (assistant < 0) metadata', selection)
         self.assertIn('metadata[first - 1].run == run', selection)
@@ -62,7 +62,7 @@ class MessageDisplayContract(unittest.TestCase):
         miss = store.split('row.seq to (hit ?: run {', 1)[1]
         self.assertIn('if (hasCandidate(row.role, blocks))', miss)
         self.assertNotIn('retainCoordinates', store)
-        self.assertIn('repairHistory(history, segments, projections)', miss)
+        self.assertIn('repairHistory(db, row.id, segments, projections)', miss)
         self.assertIn('"messages", "protocol"', miss)
         self.assertNotIn('"messages", "protocol"', store.split('row.seq to (hit ?: run {', 1)[0])
         self.assertIn('val version = value.getInt("version")', store)

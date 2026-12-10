@@ -1076,14 +1076,33 @@ class ConversationDatabase internal constructor(context: Context, private val af
             return result
         } finally { db.endTransaction() }
     }
-    fun messages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50): List<Pair<Long,Message>> {
+    internal fun chatMessages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50): List<Pair<Long, Message>> =
+        readMessages(id, before, limit, bounded = true)
+
+    fun messages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50): List<Pair<Long, Message>> =
+        readMessages(id, before, limit, bounded = false)
+
+    private fun readMessages(id: ConversationId, before: Long, limit: Int, bounded: Boolean): List<Pair<Long,Message>> {
         require(limit in 1..200) {"分页数量须为1至200"}
         val db=readableDatabase
         db.beginTransaction()
         val result = try {
-            val ids=db.rawQuery("SELECT seq,id FROM messages WHERE conversation_id=? AND seq<? ORDER BY seq DESC LIMIT ?",
+            val sizeColumn = if (bounded) ",${ChatHistoryPayload.RAW_BYTES_SQL}" else ""
+            val ids=db.rawQuery("SELECT seq,id$sizeColumn FROM messages WHERE conversation_id=? AND seq<? ORDER BY seq DESC LIMIT ?",
                 arrayOf(id.value,before.toString(),limit.toString())).use { c ->
-                buildList { while(c.moveToNext()) add(c.getLong(0) to c.getString(1)) }.reversed()
+                buildList {
+                    var remaining = ChatHistoryPayload.PAGE_BYTES
+                    while (c.moveToNext()) {
+                        if (bounded) {
+                            remaining -= c.getLong(2)
+                            if (remaining < 0) {
+                                check(isNotEmpty()) { "单条消息超出历史页面读取上限" }
+                                break // The following page starts immediately before our oldest row.
+                            }
+                        }
+                        add(c.getLong(0) to c.getString(1))
+                    }
+                }.reversed()
             }
             val result=ids.map { (seq,key) -> seq to storedMessage(db,id,key) }
             db.setTransactionSuccessful()

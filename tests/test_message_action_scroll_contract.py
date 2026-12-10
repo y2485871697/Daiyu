@@ -43,9 +43,9 @@ class MessageActionScrollContract(unittest.TestCase):
         self.assertLess(refresh.index('content != chatState.contentRevision'), consume)
         self.assertNotIn('jumpToBottom()', refresh)
         reader = self.source.split('private fun readAcceptedWindow(', 1)[1].split('private fun applyAcceptedHistory', 1)[0]
-        self.assertIn('var cursor = Long.MAX_VALUE', reader)
-        self.assertIn('if (cursor <= first) break', reader)
-        self.assertIn('return rows.filter { it.first >= first }', reader)
+        self.assertIn('loadedWindowReader(id, Long.MAX_VALUE, ChatHistoryPayload.MAX_ROWS)', reader)
+        self.assertIn('.filter { it.first >= first }', reader)
+        self.assertNotIn('while', reader)
 
     def test_branch_still_navigates_but_regeneration_refreshes_the_same_owner_in_place(self):
         self.assertIn('is MessageActionResult.Branch -> select(outcome.conversation)', self.source)

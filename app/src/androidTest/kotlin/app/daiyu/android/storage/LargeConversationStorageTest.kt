@@ -76,6 +76,51 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
         }
     }
 
+    fun testChatHistoryBudgetIsAppliedBeforeDecodingAndOlderPageHasNoGaps() {
+        val db = open(fresh())
+        val pending = seed(db)
+        db.save(pending.copy(status = RunStatus.COMPLETED))
+        val sql = db.writableDatabase
+        // This deliberately invalid protocol stands in for raw payload that must not be decoded
+        // on the first page. Its byte cost is greater than the remaining budget.
+        sql.execSQL("UPDATE messages SET protocol=CAST(zeroblob(?) AS TEXT) WHERE id=?",
+            arrayOf<Any>(ChatHistoryPayload.PAGE_BYTES, pending.id.value))
+        val newer = (1..5).map { index ->
+            val user = pending.copy(id = MessageId("budget-user-$index"), runId = RunId("budget-run-$index"),
+                role = Message.USER_ROLE, blocks = listOf(MessageBlock.Text("question", "question $index")),
+                status = RunStatus.COMPLETED)
+            val reply = user.copy(id = MessageId("budget-reply-$index"), role = Message.ASSISTANT_ROLE,
+                blocks = emptyList(), status = RunStatus.RUNNING)
+            db.send(user, reply)
+            db.save(reply.copy(status = RunStatus.COMPLETED))
+            listOf(user.id, reply.id)
+        }.flatten()
+        val latest = db.chatMessages(pending.conversationId, limit = 200)
+        assertEquals(newer, latest.map { it.second.id })
+        assertEquals(newer, db.displayMessages(pending.conversationId).rows.map { it.second.id }.takeLast(newer.size))
+        assertEquals(ChatHistoryPayload.PAGE_BYTES, sql.rawQuery("SELECT length(CAST(protocol AS BLOB)) FROM messages WHERE id=?",
+            arrayOf(pending.id.value)).use { check(it.moveToFirst()); it.getLong(0) })
+        sql.execSQL("UPDATE messages SET protocol='[]' WHERE id=?", arrayOf(pending.id.value))
+        val earlier = db.chatMessages(pending.conversationId, before = latest.first().first)
+        assertEquals(pending.id, earlier.last().second.id)
+        assertEquals(db.messages(pending.conversationId), earlier + latest)
+    }
+
+    fun testDisplayHistoryStreamsPastLargeProtocolAndLeavesItUnchanged() {
+        val db = open(fresh())
+        val pending = seed(db)
+        val blocks = listOf(MessageBlock.Text("body", "visible response"))
+        val history = MessageHistoryCodec.encode(listOf(MessageHistorySegment(pending.id, Message.ASSISTANT_ROLE, blocks)))
+        history.getJSONObject(0).getJSONArray("protocol").put("x".repeat(2_200_000))
+        val raw = history.toString()
+        db.writableDatabase.execSQL("UPDATE messages SET status='COMPLETED',history_segments=? WHERE id=?",
+            arrayOf(raw, pending.id.value))
+        val window = db.displayMessages(pending.conversationId)
+        assertEquals(blocks, window.rows.last().second.segments.single().blocks)
+        assertEquals(window, db.displayMessages(pending.conversationId))
+        assertEquals(raw, SQLiteText.read(db.readableDatabase, "messages", "history_segments", "id", pending.id.value))
+    }
+
     fun testLargeConversationAndComposerDraftsExportAndImportWithoutClipping() {
         val db = open(fresh()); val pending = seed(db)
         db.save(pending.copy(status = RunStatus.COMPLETED))

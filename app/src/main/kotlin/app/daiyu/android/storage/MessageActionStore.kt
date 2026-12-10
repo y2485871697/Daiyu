@@ -49,6 +49,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     private val transactions = DatabaseTransactions { database.writableDatabase }
 
     fun snapshot(id: ConversationId, branchOnly: Boolean = false): MessageActionSnapshot = transactions.run { db ->
+        ChatHistoryPayload.requireActionSnapshotFits(db, id)
         val binding = binding(db, id)
         val all = ContextService.read(db, id)
         val history = if (branchOnly) all.takeWhile { it.status != RunStatus.RUNNING } else all
@@ -300,6 +301,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     private fun authorizeBranch(db: SQLiteDatabase, target: MessageActionTarget): List<Message> {
         val count = target.branchPrefixSize ?: return authorize(db, target)
         require(binding(db, target.conversationId) == target.assistantId) { "助手所有者已变化；请刷新" }
+        ChatHistoryPayload.requireActionSnapshotFits(db, target.conversationId)
         val history = ContextService.read(db, target.conversationId)
         require(count > 0 && count <= history.size)
         val prefix = history.take(count)
@@ -313,6 +315,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
 
     private fun authorize(db: SQLiteDatabase, target: MessageActionTarget): List<Message> {
         validateTargetBinding(db, target)
+        ChatHistoryPayload.requireActionSnapshotFits(db, target.conversationId)
         val history = ContextService.read(db, target.conversationId)
         validateTarget(target, history)
         return history

@@ -126,7 +126,7 @@ class SearchHistorySheetContract(unittest.TestCase):
     def test_history_hit_retires_tail_display_before_publishing_owner_window(self):
         host = (SRC / 'MainActivity.kt').read_text()
         action = host.split('private fun openHistoryHit(hit: MessageSearchHit)', 1)[1].split('private fun toast', 1)[0]
-        steps = ('hit.ownerMessageId', 'val window = controller.database.messages',
+        steps = ('hit.ownerMessageId', 'val window = controller.database.chatMessages',
                  'openRetainedConversation(hit.conversationId)', 'displayWindow = null',
                  'shown = window', 'prepareMessageActionSnapshot()', 'publishChat()',
                  'requestScroll(hit.messageId, false, hit.segmentIndex)')

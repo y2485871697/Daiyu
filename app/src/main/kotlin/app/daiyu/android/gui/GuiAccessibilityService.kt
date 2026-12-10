@@ -268,6 +268,14 @@ internal object GuiRuntime {
     private fun onMain() { check(Looper.myLooper() === Looper.getMainLooper()) { "gui_main_thread_required" } }
     fun isConnected(): Boolean { onMain(); return service != null }
     internal fun hasServiceConnection(): Boolean = service != null
+    internal fun foregroundOccupancy(owner: GuiOwner): GuiForegroundOccupancy {
+        onMain()
+        val slot = gate.occupancy(owner)
+        // A detached platform callback can still block acquisition even when its service/lease is gone.
+        return if (slot != GuiForegroundOccupancy.HELD_BY_OTHER_RUN &&
+            (closingLeases.isNotEmpty() || slot != GuiForegroundOccupancy.HELD_BY_THIS_RUN &&
+                (captures.isNotEmpty() || gestures.isNotEmpty()))) GuiForegroundOccupancy.DRAIN_PENDING else slot
+    }
     fun connected(value: GuiAccessibilityService) {
         onMain(); confirmation?.revoke()
         targetBinding = null; clearNodes(); service = value; generation++; gate.connect()

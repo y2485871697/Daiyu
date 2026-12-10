@@ -44,6 +44,24 @@ class GuiLeaseGateTest {
         assertEquals("FOREGROUND_BUSY", code(gate.acquire(owner)))
         assertNull(gate.rejection(second))
     }
+    @Test fun occupancyIsReadOnlyAndNeverExposesTheOtherOwnersIdentity() {
+        val gate = GuiLeaseGate { time }
+        val other = GuiOwner("other-session", "other-run")
+        assertEquals(GuiForegroundOccupancy.SERVICE_DISCONNECTED, gate.occupancy(other))
+        gate.connect()
+        assertEquals(GuiForegroundOccupancy.AVAILABLE, gate.occupancy(other))
+        val first = lease(gate)
+        assertEquals(GuiForegroundOccupancy.HELD_BY_THIS_RUN, gate.occupancy(owner))
+        repeat(2) { assertEquals(GuiForegroundOccupancy.HELD_BY_OTHER_RUN, gate.occupancy(other)) }
+        assertEquals("OBSERVATION_NOT_AUTHORIZED", code(gate.consumeRead(first, false)))
+        assertEquals("FOREGROUND_BUSY", code(gate.acquire(other)))
+        first.valid = false
+        assertEquals(GuiForegroundOccupancy.HELD_BY_OTHER_RUN, gate.occupancy(other))
+        gate.close(first)
+        assertEquals(GuiForegroundOccupancy.AVAILABLE, gate.occupancy(other))
+        assertEquals(other, lease(gate, other).owner)
+    }
+
     @Test fun observationNeverImplicitlyGrantsScreenshotAndBothBudgetsAreFinite() {
         val gate = gate(); val lease = lease(gate)
         assertEquals("OBSERVATION_NOT_AUTHORIZED", code(gate.consumeRead(lease, false)))

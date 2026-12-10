@@ -292,6 +292,41 @@ class ControllerBrowserSendTest : InstrumentationTestCase() {
         assertEquals(1, fixture.opens.get()); assertEquals(1, modelFactories.get())
     }
 
+    fun testAcceptedBrowserRunsCanOverlapAcrossConversationsAndStopIndependently() {
+        val first = fixture.database.create("default")
+        val second = fixture.database.create("default")
+        fun start(conversation: Conversation): RunControlFixture.Session {
+            val snapshot = draft(conversation)
+            val pending = prepare(snapshot, conversation)
+            val session = fixture.session(held = true, holdSeconds = 30)
+            val ticket = ChatController.TextSendTicket()
+            val receipt = AtomicReference<ChatController.TextSendResult>()
+            controlMain {
+                assertTrue(controller.sendBrowser(pending, snapshot, ticket) {
+                    controller.acknowledgeTextSend(ticket)
+                    receipt.set(it)
+                })
+            }
+            awaitControl("browser receipt and model entered") { receipt.get() != null && session.entered.count == 0L }
+            assertEquals(conversation.id, (receipt.get() as ChatController.TextSendResult.Accepted).conversation.id)
+            return session
+        }
+        val firstModel = start(first)
+        val firstOwner = checkNotNull(controller.activeFor(first.id))
+        assertNull(controller.prepareBrowserSend(first, draft(first), emptyList()))
+        val secondModel = start(second)
+        val secondOwner = checkNotNull(controller.activeFor(second.id))
+        assertEquals(listOf(first.id, second.id), sessionOwners)
+        controlMain { assertTrue(controller.stop(firstOwner)) }
+        awaitControl("only the first browser run stopped") {
+            firstModel.cancelled.count == 0L && controller.activeFor(first.id) == null
+        }
+        assertEquals(1L, secondModel.cancelled.count)
+        assertEquals(secondOwner.runId, controller.activeFor(second.id)?.runId)
+        secondModel.release.countDown()
+        awaitControl("second browser run drained") { controller.activeFor(second.id) == null }
+    }
+
     fun testPreviewReservationBlocksOrdinaryAndSecondBrowserSendsAndStaleReject() {
         val draft = draft()
         val pending = prepare(draft)

@@ -455,6 +455,7 @@ class ChatController internal constructor(private val application:Application,
     // Identity, not a Boolean reset, prevents an old completion from clearing a newer owner.
     private class Preparation(val assistantId: String?, val conversationOwner: ConversationId?, var textTicket: TextSendTicket? = null) {
         var parallelText = false
+        var gui: ControllerGuiEntry? = null
         var providerConfiguration: ProviderRunConfiguration? = null
         var summaryPreparation: app.daiyu.android.context.RuntimeSummaryPreparation? = null
         var summaryTransferred = false
@@ -1783,7 +1784,8 @@ class ChatController internal constructor(private val application:Application,
         val auxiliary: ControllerAuxiliaryVision? = null,
         val summaryPreparation: app.daiyu.android.context.RuntimeSummaryPreparation? = null,
         val provider: ProviderSnapshot, val modelBinding: Pair<String, String>? = null,
-        val supplementImageProvider: ProviderSnapshot = provider, val parallelText: Boolean = false) {
+        val supplementImageProvider: ProviderSnapshot = provider, val parallelText: Boolean = false,
+        val parallelToolRun: Boolean = false) {
         var presented = initial
         var balanceRefreshRequested = false
         var browserVisual: ControllerBrowserVisual? = null
@@ -2355,10 +2357,12 @@ class ChatController internal constructor(private val application:Application,
         !closed && ready && !conversationConfigurations.occupied && !messageActionPreparationBusy(behindCompressionDialog) && !dataBusy && catalogDeletionReaders == 0 && active==null &&
         mainRuns.isEmpty() && generationEntry==null && virtualDisplayEntry==null && guiEntry==null && generationReaders==0 && pendingShizuku==null && pendingPlatformAction==null && unacceptedTools.isEmpty() &&
         !recoveryFailed && problem?.startsWith("会话恢复失败")!=true
+    // Preparation and draft acknowledgements remain serial; installed runs can overlap.
     @Synchronized internal fun parallelTextAvailable(conversation: ConversationId?): Boolean =
         !closed && ready && !recoveryFailed && !conversationConfigurations.occupied && !preparing && !dataBusy &&
-            catalogDeletionReaders == 0 && activeFor(conversation) == null && mainRuns.values.all { it.parallelText } &&
-            generationEntry == null && virtualDisplayEntry == null && guiEntry == null && generationReaders == 0 &&
+            catalogDeletionReaders == 0 && activeFor(conversation) == null &&
+            mainRuns.values.all { it.parallelText || it.parallelToolRun } &&
+            generationEntry == null && virtualDisplayEntry == null && !guiBlocksConversation(conversation) && generationReaders == 0 &&
             pendingShizuku == null && pendingPlatformAction == null && unacceptedTools.isEmpty() &&
             problem?.startsWith("会话恢复失败") != true
 
@@ -3033,7 +3037,7 @@ class ChatController internal constructor(private val application:Application,
         // Accepted READY belongs to RunResources until the first checkpoint (or final drain).
         // Clearing the editor preparation lane must NOT cancel the handoff.
         if (!token.summaryTransferred) closeSummaryPreparationSafely(token.summaryPreparation)
-        val gui = synchronized(this) { if (preparation === token) guiEntry?.takeIf { it.catalog == null } else null }
+        val gui = synchronized(this) { token.gui?.takeIf { preparation === token && guiEntry === it && it.catalog == null } }
         if (gui != null) {
             gui.session?.close()
             if (gui.session?.releaseConfirmed == false) {
@@ -3152,12 +3156,18 @@ class ChatController internal constructor(private val application:Application,
 
     private var guiEntry: ControllerGuiEntry? = null
     @Synchronized internal fun guiEntry(): ControllerGuiEntry? = guiEntry
+    private fun installedGui(entry: ControllerGuiEntry): Boolean = entry.accepted && !entry.persistenceUnknown &&
+        mainRuns[entry.conversationId]?.let { run -> run.initial.id == entry.assistantId &&
+            run.initial.runId == entry.runId && run.tools === entry.catalog } == true
+    @Synchronized internal fun guiRunInstalled(entry: ControllerGuiEntry): Boolean = guiEntry === entry && installedGui(entry)
+    @Synchronized internal fun guiBlocksConversation(conversation: ConversationId?): Boolean =
+        guiEntry?.let { it.conversationId == conversation || !installedGui(it) } == true
 
     /** Reserve only: no screen lease, overlay, model, or durable acceptance. The original entry
      * is the location owner and must be retained while its one frozen decision is pending. */
     @Synchronized internal fun prepareGuiSend(conversation: Conversation?, editor: TextSendOwner, text: String,
         operation: app.daiyu.android.gui.GuiOperation, input: String?, targetPackage: String? = null): ControllerGuiEntry? {
-        if (!idleAvailable() || pendingTextState != null) return null
+        if (!parallelTextAvailable(conversation?.id) || guiEntry != null || pendingTextState != null) return null
         val entry = runCatching { ControllerGuiEntry(conversation, editor, text, operation, input, targetPackage) }
             .getOrNull() ?: return null
         entry.taskSurface = ControllerTaskSurface(entry, taskSurfaceStore, application.packageName,
@@ -3165,7 +3175,7 @@ class ChatController internal constructor(private val application:Application,
             synchronized(this) { !closed && guiEntry === entry && !entry.revoked }
         }
         guiEntry = entry
-        reservePreparation(conversation?.id)
+        reservePreparation(conversation?.id).gui = entry
         notifyChanged()
         return entry
     }
@@ -3176,7 +3186,7 @@ class ChatController internal constructor(private val application:Application,
         check(Looper.myLooper() === Looper.getMainLooper())
         synchronized(this) {
             val token = preparation ?: return false
-            if (closed || guiEntry !== entry || entry.revoked || entry.submitted || token.revoked ||
+            if (closed || guiEntry !== entry || token.gui !== entry || entry.revoked || entry.submitted || token.revoked ||
                 entry.session != null || pendingTextState != null) return false
         }
         val ready = entry.taskSurface.ready(TaskSurface.FOREGROUND) ?: return false
@@ -3190,7 +3200,7 @@ class ChatController internal constructor(private val application:Application,
         }
         synchronized(this) {
             entry.session = opened.value // Retain before overlay attachment, including a late cancellation.
-            if (closed || guiEntry !== entry || entry.revoked || preparation?.revoked != false) {
+            if (closed || guiEntry !== entry || entry.revoked || preparation?.takeIf { it.gui === entry }?.revoked != false) {
                 opened.value.close()
                 return false
             }
@@ -3204,7 +3214,7 @@ class ChatController internal constructor(private val application:Application,
             if (guiEntry !== entry) return false
             entry.revoked = true
             entry.session?.close() // synchronous admission fence; physical release is separately observed
-            val pending = preparation?.also { it.revoked = true }
+            val pending = preparation?.takeIf { it.gui === entry }?.also { it.revoked = true }
             val running = mainRuns[entry.conversationId]?.takeIf { it.initial.id == entry.assistantId &&
                 it.initial.runId == entry.runId && it.initial.conversationId == entry.conversationId }
                 ?.also { fenceRun(it) }
@@ -3220,7 +3230,7 @@ class ChatController internal constructor(private val application:Application,
         ticket: TextSendTicket, complete: (TextSendResult) -> Unit): Boolean {
         val token = synchronized(this) {
             val current = preparation ?: return false
-            if (closed || guiEntry !== entry || entry.revoked || entry.submitted || current.revoked ||
+            if (closed || guiEntry !== entry || current.gui !== entry || entry.revoked || entry.submitted || current.revoked ||
                 entry.taskSurface.ready(TaskSurface.FOREGROUND) == null ||
                 pendingTextState != null || entry.session !== delivery.session ||
                 delivery.session.identity != app.daiyu.android.gui.GuiOwner(entry.sessionId, entry.runId.value) ||
@@ -3883,8 +3893,8 @@ class ChatController internal constructor(private val application:Application,
         serverId: String, tool: String, arguments: String): ControllerMcpPreparation? {
         check(Looper.myLooper() != Looper.getMainLooper()) { "mcp_worker_required" }
         val token = synchronized(this) {
-            if (!idleAvailable() || text.isBlank() || editor.conversationId != conversation?.id ||
-                editor.editorGeneration < 0 || editor.draftRevision < 0) return null
+            if (!parallelTextAvailable(conversation?.id) || pendingTextState != null || text.isBlank() ||
+                editor.conversationId != conversation?.id || editor.editorGeneration < 0 || editor.draftRevision < 0) return null
             reservePreparation(conversation?.id)
         }
         var pending: ControllerMcpPreparation? = null
@@ -3963,7 +3973,8 @@ class ChatController internal constructor(private val application:Application,
                                    writes: List<String>): ControllerBrowserPreparation? {
         check(Looper.myLooper() != Looper.getMainLooper()) { "browser_prepare_requires_worker" }
         val token = synchronized(this) {
-            if (!idleAvailable() || draft.text.isBlank() || draft.owner.conversationId != conversation?.id) return null
+            if (!parallelTextAvailable(conversation?.id) || pendingTextState != null ||
+                draft.text.isBlank() || draft.owner.conversationId != conversation?.id) return null
             reservePreparation(conversation?.id)
         }
         try {
@@ -4091,7 +4102,7 @@ class ChatController internal constructor(private val application:Application,
         complete:(ImageSendResult)->Unit):ImageSendHandle? {
         val snapshot=parts.toList()
         val (token, handle)=synchronized(this) {
-            if(!idleAvailable() || draftRevision<0 || snapshot.none {it is ImageSendPart.Image} ||
+            if(!parallelTextAvailable(conversation?.id) || pendingTextState != null || draftRevision<0 || snapshot.none {it is ImageSendPart.Image} ||
                 conversation!=null && conversation.id.value!=owner.conversationId) return null
             val token=reservePreparation(conversation?.id).also { it.providerConfiguration = configuration }
             val handle=ImageSendHandle(owner,draftRevision) { token.cancellation.cancel() }
@@ -5179,7 +5190,8 @@ class ChatController internal constructor(private val application:Application,
         synchronized(this) { virtualDisplay?.accepted = true; gui?.accepted = true }
         generation?.session?.recordPersistence(generation.identity, GenerationPersistenceReceipt.Accepted(saved))
         val lifetime=RunResources(assistant,owned,tools,auxiliaryPort,token.summaryPreparation, requestProvider,
-            frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it }, auxiliaryFrozen?.provider ?: provider, token.parallelText)
+            frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it }, auxiliaryFrozen?.provider ?: provider, token.parallelText,
+            parallelToolRun = token.video == null && (gui != null || browserPreparation != null || mcpPreparation != null || imageAttempt != null))
         if (browserBinding?.visibleSupported == true) {
             lifetime.browserVisual = ControllerBrowserVisual(assistant, browserBinding,
                 ownerCurrent = { isRunUnfenced(assistant) },
@@ -5194,7 +5206,7 @@ class ChatController internal constructor(private val application:Application,
                 token.cancellation.isCancelled || shizukuPreparation?.isCancelled()==true ||
                 mcpPreparation?.confirmed==false || browserPreparation?.isCancelled==true) false else {
                 if(imageAttempt!=null) { imageProvider=provider; imageProviderConfiguration=frozenProvider }
-                problem=null
+                if (cleanupProblemRevisions.values.none { it == problemRevision }) problem=null
                 check(mainRuns.putIfAbsent(conversationId, lifetime) == null)
                 failedPresentation.remove(conversationId)
                 retainExecution(token, assistant)

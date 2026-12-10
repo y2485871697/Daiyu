@@ -1097,7 +1097,7 @@ class MainActivity : ComponentActivity() {
     private var shizukuInFlight by mutableStateOf<ControllerShizukuPreparation?>(null)
     private val shizukuWritesBlocked: Boolean get() = shizukuInFlight != null ||
         controller.shizukuPreparation()?.isSubmitted() == true || controller.generationSubmissionPending() ||
-        controller.virtualDisplayEntry() != null || virtualDisplayPlanVisit != null || controller.guiEntry() != null
+        controller.virtualDisplayEntry() != null || virtualDisplayPlanVisit != null || controller.guiBlocksConversation(selected?.id)
     private val imagePicker = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         imageHost.picked(if (videoSending || videoHost.state.fenced) emptyList() else uris)
     }
@@ -1347,7 +1347,7 @@ class MainActivity : ComponentActivity() {
             // Opening revokes even without a visit; closing cannot revive clicks rendered behind it.
             if (value != sidebarVisibleState) revokeContextManagementEntry()
             if (value && !sidebarVisibleState) revokeCommandApproval()
-            if (value && !sidebarVisibleState) { revokeChatReferencePick(); voiceConversationDialogOwner = null; revokePlatformActionVisit(); cancelBrowserDownloadVisit(); revokeTerminalJobsVisit(); stopCascadeVoice(); pauseNonCallVoice(keepDictation = true); fenceVideoRoute(); cancelGenerationEditor(); cancelGenerationOutputs(); cancelTerminalEditor(); cancelVirtualDisplayEditor(); cancelGuiEditor(); cancelMcpEditor() }
+            if (value && !sidebarVisibleState) { revokeChatReferencePick(); voiceConversationDialogOwner = null; revokePlatformActionVisit(); cancelBrowserDownloadVisit(); revokeTerminalJobsVisit(); stopCascadeVoice(); pauseNonCallVoice(keepDictation = true); fenceVideoRoute(); cancelGenerationEditor(); cancelGenerationOutputs(); cancelTerminalEditor(); cancelVirtualDisplayEditor(); leaveGuiEditor(); cancelMcpEditor() }
             sidebarVisibleState = value
             refreshFloatingCall()
         }
@@ -1478,7 +1478,7 @@ class MainActivity : ComponentActivity() {
                 reconnectSettingsPageOwner?.revoke()
                 reconnectSettingsPageOwner = null
             }
-            if (value != retainedPageState) { stopCascadeVoice(); pauseNonCallVoice(keepDictation = true); fenceVideoRoute(); cancelGenerationOutputs(); cancelVirtualDisplayEditor(); cancelGuiEditor() }
+            if (value != retainedPageState) { stopCascadeVoice(); pauseNonCallVoice(keepDictation = true); fenceVideoRoute(); cancelGenerationOutputs(); cancelVirtualDisplayEditor(); leaveGuiEditor() }
             if (value != "models") { modelSaveOwner?.revoke(); modelSaveOwner = null }
             if (value != "session-gateway") {
                 gatewayOwner?.revoke(); gatewayOwner = null
@@ -4489,9 +4489,11 @@ class MainActivity : ComponentActivity() {
         val hasImages = images.items.isNotEmpty() || videoHost.state.items.isNotEmpty() || videoSending
         val generation = editorGeneration
         val revision = draftRevision
-        val available = chatState.composer.enabled && activityUsable() && retainedPage == "chat" && !sidebarVisible && selectionReady &&
-            controller.ready && !controller.dataBusy && controller.active == null &&
-            !imageHost.busy && !shizukuWritesBlocked && !hasImages && draft.isNotBlank() && terminalEditor == null
+        val editorAvailable = chatState.composer.enabled && activityUsable() && retainedPage == "chat" && !sidebarVisible && selectionReady &&
+            controller.ready && !controller.dataBusy && !imageHost.busy && !shizukuWritesBlocked &&
+            !hasImages && draft.isNotBlank() && terminalEditor == null
+        val available = editorAvailable && controller.active == null
+        val parallelAvailable = editorAvailable && controller.parallelTextAvailable(selected?.id)
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             if (engineeringUi) Row(Modifier.fillMaxWidth()) {
                 app.daiyu.android.ui.haptics.miuix.TextButton(
@@ -4510,7 +4512,7 @@ class MainActivity : ComponentActivity() {
             }
             if (engineeringUi) app.daiyu.android.ui.haptics.miuix.TextButton(
                 text = if (mcpPreparing) "正在冻结 MCP 本轮范围" else "MCP 调用",
-                enabled = available && !mcpPreparing && mcpApproval == null && pendingTextSend == null,
+                enabled = parallelAvailable && !mcpPreparing && mcpApproval == null && pendingTextSend == null,
                 modifier = Modifier.testTag("mcp-approval-entry").heightIn(min = 48.dp),
                 onClick = ::openMcpApproval)
             mcpApproval?.let { pending ->
@@ -4520,7 +4522,7 @@ class MainActivity : ComponentActivity() {
             }
             if (engineeringUi) app.daiyu.android.ui.haptics.miuix.TextButton(
                 text = if (browserPreparing) "正在准备浏览器" else "浏览器操作",
-                enabled = available && !browserPreparing && browserApproval == null && pendingTextSend == null,
+                enabled = parallelAvailable && !browserPreparing && browserApproval == null && pendingTextSend == null,
                 modifier = Modifier.testTag("browser-approval-entry").heightIn(min = 48.dp),
                 onClick = ::openBrowserApproval)
             if (engineeringUi) app.daiyu.android.ui.haptics.miuix.TextButton(
@@ -4530,7 +4532,7 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.testTag("generation-approval-entry").heightIn(min = 48.dp),
                 onClick = { openGenerationApproval() })
             if (engineeringUi) app.daiyu.android.ui.haptics.miuix.TextButton(text = "GUI 精确动作审批（前台屏幕）",
-                enabled = available && pendingTextSend == null && guiEditor == null,
+                enabled = parallelAvailable && pendingTextSend == null && guiEditor == null && controller.guiEntry() == null,
                 modifier = Modifier.testTag("gui-prepare-entry").heightIn(min = 48.dp),
                 onClick = ::openGuiPreparation)
             if (engineeringUi) app.daiyu.android.ui.haptics.miuix.TextButton(text = "GUI 系统无障碍设置",
@@ -5582,6 +5584,15 @@ class MainActivity : ComponentActivity() {
     }
     private fun cancelGuiEditor() { guiEditor?.let(::cancelGuiEditor) }
 
+    // Retire the editor visit, not a run already handed off to its original conversation.
+    private fun leaveGuiEditor() {
+        val entry = guiEditor ?: return
+        if (controller.guiRunInstalled(entry)) {
+            clearTaskLocation(entry)
+            guiEditor = null
+        } else cancelGuiEditor(entry)
+    }
+
     private fun openVirtualDisplayPreparation() {
         if (videoHost.state.items.isNotEmpty() || videoSending) return
         if (!activityUsable() || retainedPage != "chat" || sidebarVisible || !selectionReady ||
@@ -6154,7 +6165,8 @@ class MainActivity : ComponentActivity() {
     }
     private fun sendImageDraft(text: String) {
         if (videoHost.state.items.isNotEmpty() || videoSending) return
-        if (!selectionReady || retainedPage != "chat" || sidebarVisible || controller.active != null || text != draft) return
+        if (!selectionReady || retainedPage != "chat" || sidebarVisible ||
+            !controller.parallelTextAvailable(selected?.id) || text != draft) return
         val generation = editorGeneration
         val revision = draftRevision
         val owner = imageHost.session
@@ -7523,7 +7535,7 @@ class MainActivity : ComponentActivity() {
         val shizukuOwned = shizukuEditor != null || shizukuWritesBlocked
         cancelShizukuEditor()
         cancelBrowserEditor()
-        cancelGuiEditor()
+        leaveGuiEditor()
         var targetDraft = if (conversation == null) controller.database.draft() else
             (prepared?.conversation ?: checkNotNull(controller.database.visibleConversation(conversation.id))).draft
         if (selectionReady) {

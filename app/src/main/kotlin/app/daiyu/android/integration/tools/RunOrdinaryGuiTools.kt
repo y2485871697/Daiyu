@@ -27,7 +27,12 @@ internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: Task
             val requestedTarget = if (arguments.contains("target_package")) arguments.text("target_package") else null
             require(requestedTarget == null || GuiUserActionRequest.validTargetPackage(requestedTarget)) { "invalid_target_package" }
             if (!action) {
-                val screenshot = arguments.text("operation") == "screenshot"
+                val operation = arguments.text("operation")
+                if (operation == "status") {
+                    require(requestedTarget == null && !arguments.contains("observation_id") && !arguments.contains("max_nodes")) { "invalid_screen_status_arguments" }
+                    return read(::readForegroundOccupancy)
+                }
+                val screenshot = operation == "screenshot"
                 require((screenshot || !arguments.contains("observation_id")) && (!screenshot || !arguments.contains("max_nodes"))) { "observation_id_not_allowed_for_observe" }
                 val observationId = if (arguments.contains("observation_id")) arguments.text("observation_id") else null
                 return read { context -> withSession(if (screenshot && observationId == null) requestedTarget ?: target else requestedTarget, context, observationId) { session ->
@@ -82,6 +87,26 @@ internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: Task
             }
         }
     }
+    private fun foregroundOccupancy(): GuiForegroundOccupancy? {
+        val guiOwner = GuiOwner(authorization.sessionId, owner.runId.value)
+        if (Looper.myLooper() === GuiRuntime.main.looper) return GuiRuntime.foregroundOccupancy(guiOwner)
+        val future = CompletableFuture<GuiForegroundOccupancy>()
+        if (!GuiRuntime.main.post { future.complete(GuiRuntime.foregroundOccupancy(guiOwner)) }) return null
+        return try { future.get(2, java.util.concurrent.TimeUnit.SECONDS) }
+        catch (failure: Exception) {
+            if (failure is InterruptedException) Thread.currentThread().interrupt()
+            null
+        }
+    }
+
+    private fun readForegroundOccupancy(context: ToolExecutionContext): ExecutionReceipt {
+        val state = foregroundOccupancy()
+            ?: return ExecutionReceipt.NotExecuted("SCREEN_CONTROL_STATUS_UNAVAILABLE_NOT_EXECUTED")
+        denial(context)?.let { return it }
+        return ExecutionReceipt.Confirmed(JSONObject().put("screen_control", state.wire)
+            .put("grants_screen_access", false).toString())
+    }
+
     private fun withSession(requested: String?, context: ToolExecutionContext, observationId: String? = null, visual: Boolean = false,
         execute: (GuiRunSession) -> ExecutionReceipt): ExecutionReceipt {
         denial(context, original = false)?.let { return it }
@@ -99,6 +124,14 @@ internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: Task
             target
         } else requested
         if (observationId != null) current?.admission(owner, authorization)?.let { return ExecutionReceipt.NotExecuted(it.code) }
+        // Fail only this GUI tool before asking where to run. Re-check atomically at acquisition:
+        // a status snapshot cannot reserve the phone or authorize using an old observation.
+        when (foregroundOccupancy()) {
+            GuiForegroundOccupancy.HELD_BY_OTHER_RUN -> return ExecutionReceipt.NotExecuted("FOREGROUND_BUSY")
+            GuiForegroundOccupancy.DRAIN_PENDING -> if (current == null)
+                return ExecutionReceipt.NotExecuted("FOREGROUND_DRAIN_PENDING_NOT_EXECUTED")
+            else -> Unit
+        }
         val route = location.route(selectedTarget, backgroundSupported = false) { !live() || context.cancelled() }
         if (route !is TaskSurfaceDecision.Ready) return ExecutionReceipt.NotExecuted(
             (route as? TaskSurfaceDecision.NotExecuted)?.code ?: "TASK_SURFACE_NOT_READY")

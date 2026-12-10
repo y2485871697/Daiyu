@@ -69,6 +69,11 @@ internal sealed interface GuiResult<out T> {
     /** Action may have been delivered. Never automatically retry, including via another backend. */
     data class Unknown(val code: String) : GuiResult<Nothing>
 }
+internal enum class GuiForegroundOccupancy(val wire: String) {
+    AVAILABLE("available"), HELD_BY_THIS_RUN("held_by_this_run"), HELD_BY_OTHER_RUN("held_by_other_run"),
+    DRAIN_PENDING("drain_pending"), SERVICE_DISCONNECTED("service_disconnected"),
+}
+
 internal data class GuiReadApproval(val observations: Int, val screenshots: Int) {
     init { require(observations in 0..8 && screenshots in 0..1) }
 }
@@ -91,6 +96,16 @@ internal class GuiLeaseGate(private val now: () -> Long) {
         private set
     fun connect() { disconnect(); connected = true }
     fun disconnect() { current?.valid = false; current = null; connected = false }
+    // A snapshot of the reserved slot, not authorization or a screen-read readiness check.
+    fun occupancy(owner: GuiOwner): GuiForegroundOccupancy {
+        val lease = current ?: return if (connected) GuiForegroundOccupancy.AVAILABLE
+            else GuiForegroundOccupancy.SERVICE_DISCONNECTED
+        return when {
+            lease.owner != owner -> GuiForegroundOccupancy.HELD_BY_OTHER_RUN
+            !lease.valid -> GuiForegroundOccupancy.DRAIN_PENDING
+            else -> GuiForegroundOccupancy.HELD_BY_THIS_RUN
+        }
+    }
     fun acquire(owner: GuiOwner): GuiResult<Lease> {
         if (!connected) return GuiResult.Rejected("SERVICE_DISCONNECTED_NOT_EXECUTED")
         if (current != null) return GuiResult.Rejected("FOREGROUND_BUSY")

@@ -408,6 +408,27 @@ class ChatTurnMapperTest {
         MessageHistorySegment(MessageId("assistant"), Message.ASSISTANT_ROLE, listOf(text("final", "Final"))),
     ))
 
+    @Test fun committedCompressionSealsOnlyThePrefixOfAnActiveRun() {
+        val owner = message(status = RunStatus.RUNNING).copy(historySegments = listOf(
+            MessageHistorySegment(MessageId("assistant"), Message.ASSISTANT_ROLE,
+                listOf(text("leading", "Already visible"), tool("one"), text("body", "Before compression"))),
+            MessageHistorySegment(MessageId("assistant"), Message.ASSISTANT_ROLE, listOf(text("new", "After compression"))),
+        ))
+        val key = app.daiyu.android.timeline.TimelineAnchor(owner.conversationId.value, owner.runId.value, owner.id.value, 0).listKey
+        val rows = ChatTurnMapper.withStreamingOwner(ChatTurnMapper.map(listOf(owner), boundariesAfter = setOf(key)), owner)
+            .filterIsInstance<ChatTurnUi.Assistant>()
+        assertEquals(2, rows.size)
+        assertEquals(key, rows.first().listKey)
+        assertTrue(rows.first().workflowPrefixSealed)
+        assertFalse(rows.first().isStreaming)
+        assertEquals(false, rows.first().workflowContent().work?.running)
+        assertEquals("Before compression", rows.first().workflowContent().body.single().let { (it as MessageContentUi.Text).text })
+        assertFalse(rows.last().workflowPrefixSealed)
+        assertTrue(rows.last().isStreaming)
+        assertNull(presentationReply(rows.take(1)))
+        assertEquals(rows.last(), presentationReply(rows))
+    }
+
     @Test fun compressionProgressDecoratesAMergedWorkflowWithoutCreatingAnotherRow() {
         val owner = segmentedOwner()
         val timeline = emptyList<app.daiyu.android.timeline.ChatTimelineEntry>()

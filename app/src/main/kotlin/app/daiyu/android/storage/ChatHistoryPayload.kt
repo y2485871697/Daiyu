@@ -42,6 +42,10 @@ internal object ChatHistoryPayload {
         return older + kept
     }
 
+    /** Mirror prepend: admit the nearest new rows, trimming only the opposite end. */
+    fun <T> append(current: List<T>, newer: List<T>, cost: (T) -> Long): List<T> =
+        prepend(newer.asReversed(), current.asReversed(), cost).asReversed()
+
     private fun text(value: String?) = 48L + 2L * (value?.length ?: 0)
     private fun blocks(blocks: List<MessageBlock>): Long = blocks.sumOf { block ->
         96L + when (block) {

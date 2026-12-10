@@ -225,9 +225,9 @@ object ChatTurnMapper {
         return display.mapIndexedNotNull { index, source ->
             val message = source.message
             val successor = display.getOrNull(index + 1)
-            val closedWorkflow = message.status == RunStatus.RUNNING && successor != null &&
-                ((successor.message.role == Message.USER_ROLE && successor.owner.runId == source.owner.runId &&
-                    successor.owner.conversationId == source.owner.conversationId) || successor.owner == source.owner)
+            val closedWorkflow = source.keys.last() in boundariesAfter ||
+                (message.status == RunStatus.RUNNING && successor != null && ((successor.message.role == Message.USER_ROLE && successor.owner.runId == source.owner.runId &&
+                    successor.owner.conversationId == source.owner.conversationId) || successor.owner == source.owner))
             if (message.role != Message.USER_ROLE && message.role != Message.ASSISTANT_ROLE) return@mapIndexedNotNull null
             val owner = source.owner
             val segment = source.segments.first()
@@ -259,22 +259,26 @@ object ChatTurnMapper {
                     )
                 }
                 Message.ASSISTANT_ROLE -> mapAssistant(message, timestamp(message), errors, states, dedicated, ::activity, presentations, childTaskNames)
-                    .let { turn -> if (closedWorkflow) turn.copy(workProcess = turn.workProcess?.copy(running = false)) else turn }.copy(
-                    listKey = listKey,
-                    ownerMessageId = databaseOwners[owner] ?: message.id.value,
-                    segmentIndex = segment,
-                    error = message.error?.takeUnless { reconnects.any { entry -> entry.status == "failed" &&
-                        entry.anchor.conversationId == owner.conversationId && entry.anchor.runId == owner.runId &&
-                        entry.anchor.messageId == owner.messageId } },
-                    assistantIdentity = assistantIdentity(message, databaseOwners[owner] ?: message.id.value),
-                    sourceListKeys = source.keys, sourceSegmentIndices = source.segments,
-                    reconnectSource = if (reconnects.any { it.position != null &&
-                        it.anchor.conversationId == owner.conversationId && it.anchor.runId == owner.runId &&
-                        it.anchor.messageId == owner.messageId }) ReconnectSourceUi(
-                        app.daiyu.android.timeline.TimelineAnchor(owner.conversationId, owner.runId, owner.messageId, segment),
-                        source.start, mixedContent(message.copy(blocks = message.coordinateBlocks), errors, states, dedicated, ::activity,
-                            integrateReasoning = true, presentations = presentations, childTaskNames = childTaskNames, forceOrdered = true)) else null,
-                )
+                    .let { mapped ->
+                        mapped.copy(
+                            workflowPrefixSealed = closedWorkflow,
+                            workProcess = if (!closedWorkflow) mapped.workProcess else mapped.workProcess?.let { if (it.running) it.copy(running = false, summary = "已完成") else it },
+                            listKey = listKey,
+                            ownerMessageId = databaseOwners[owner] ?: message.id.value,
+                            segmentIndex = segment,
+                            error = message.error?.takeUnless { reconnects.any { entry -> entry.status == "failed" &&
+                                entry.anchor.conversationId == owner.conversationId && entry.anchor.runId == owner.runId &&
+                                entry.anchor.messageId == owner.messageId } },
+                            assistantIdentity = assistantIdentity(message, databaseOwners[owner] ?: message.id.value),
+                            sourceListKeys = source.keys, sourceSegmentIndices = source.segments,
+                            reconnectSource = if (reconnects.any { it.position != null &&
+                                it.anchor.conversationId == owner.conversationId && it.anchor.runId == owner.runId &&
+                                it.anchor.messageId == owner.messageId }) ReconnectSourceUi(
+                                app.daiyu.android.timeline.TimelineAnchor(owner.conversationId, owner.runId, owner.messageId, segment),
+                                source.start, mixedContent(message.copy(blocks = message.coordinateBlocks), errors, states, dedicated, ::activity,
+                                    integrateReasoning = true, presentations = presentations, childTaskNames = childTaskNames, forceOrdered = true)) else null,
+                        )
+                    }
                 else -> null
             }
         }
@@ -301,7 +305,7 @@ object ChatTurnMapper {
         val displayed = RunningTerminalTargets.project(turns, owner, terminalTargets)
         val live = owner?.takeIf { it.role == Message.ASSISTANT_ROLE && it.status == RunStatus.RUNNING }
         val last = if (live == null) -1 else displayed.indexOfLast { turn ->
-            turn is ChatTurnUi.Assistant && turn.ownerMessageId == live.id.value &&
+            turn is ChatTurnUi.Assistant && !turn.workflowPrefixSealed && turn.ownerMessageId == live.id.value &&
                 turn.listKey == TurnOwner(live.conversationId.value, live.runId.value, turn.id).listKey(turn.segmentIndex)
         }
         val controlActivity = when {

@@ -166,7 +166,7 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertIn('if (queued) ChatScrollRequest(++scrollSerial) else chatState.scrollRequest', send)
         self.assertNotIn('jumpToBottom()', send)
         rows = (CHAT / 'ChatMessageList.kt').read_text()
-        for token in ('private val ChatTurnSpacing = 26.dp', 'val pendingReplyGap =',
+        for token in ('internal val ChatTurnSpacing = 26.dp', 'val pendingReplyGap =',
                       'lastUser.matchesKey(it.key) || lastUser.matchesKey(it.messageId)',
                       'composerBottomInset + tailClearance + pendingReplyGap',
                       'Arrangement.spacedBy(ChatTurnSpacing)',

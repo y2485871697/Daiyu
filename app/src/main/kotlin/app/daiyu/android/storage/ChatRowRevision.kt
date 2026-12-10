@@ -13,7 +13,8 @@ internal class ChatRowRevision {
     @Synchronized fun put(id: ConversationId, rows: Map<String, Entry>) {
         owner = id
         var remaining = HistoryMemoryBudget.current().retainedRowBytes
-        entries = rows.entries.filter { remaining -= ChatHistoryPayload.retained(it.value.message); remaining >= 0 }
+        entries = rows.entries.asSequence().take(ChatHistoryPayload.MAX_ROWS)
+            .filter { remaining -= ChatHistoryPayload.retained(it.value.message); remaining >= 0 }
             .associate { it.key to it.value }
     }
     @Synchronized fun clear() { owner = null; entries = emptyMap() }

@@ -1625,7 +1625,7 @@ class MainActivity : ComponentActivity() {
     private var messageActionVisit = Any()
     private var messageActionSnapshot: app.daiyu.android.storage.MessageActionSnapshot? = null
     private data class MessageActionRenderKey(val conversation: ConversationId, val editor: Long,
-        val rows: String, val data: Long)
+        val rows: List<Message>, val data: Long)
     private var messageActionKey: MessageActionRenderKey? = null
     private var messageActionLoading: MessageActionRenderKey? = null
     private var messageActionAttempted: MessageActionRenderKey? = null
@@ -1633,11 +1633,6 @@ class MainActivity : ComponentActivity() {
         matcher = { snapshot, rows ->
             app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.action-match") {
                 snapshot.matchesRendered(rows)
-            }
-        },
-        digest = { rows ->
-            app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.action-revision") {
-                app.daiyu.android.domain.context.ContextRevision.digest(rows)
             }
         },
     )
@@ -1672,17 +1667,20 @@ class MainActivity : ComponentActivity() {
     private fun prepareMessageActionSnapshot() {
         val owner = selected?.id ?: run { invalidateMessageActionEditor(); return }
         if (!activityUsable() || !voiceForeground || !selectionReady || displayWindow != null || !controller.ready || controller.dataBusy || controller.active != null) return
-        val key = MessageActionRenderKey(owner, editorGeneration,
-            messageActionRenderedRevision.revision(owner, shown.map { it.second }), controller.dataRevision)
-        // Frozen rows whose digest is key.rows; the worker matches the candidate against them.
+        // Keep hashing and verification on the action worker. Paging only freezes list structure.
         val requested = messageActionRenderedRevision.rows(owner, shown.map { it.second })
+        val key = MessageActionRenderKey(owner, editorGeneration, requested, controller.dataRevision)
         if (messageActionKey == key || messageActionLoading == key || messageActionAttempted == key) return
         messageActionSnapshot = null; messageActionKey = null
         // Admitted failures and mismatches consume the key; a busy rejection has not read anything.
         messageActionAttempted = key; messageActionLoading = key
         val visit = messageActionVisit
         val admitted = controller.loadMessageActionSnapshot(owner,
-            accept = { it.conversationId == owner && it.matchesRendered(requested) }) { candidate ->
+            accept = { snapshot ->
+                app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.action-revision") {
+                    snapshot.conversationId == owner && snapshot.matchesRendered(requested)
+                }
+            }) { candidate ->
             if (messageActionVisit === visit && messageActionLoading == key) {
                 messageActionLoading = null
                 val rows = shown.map { it.second }
@@ -1696,7 +1694,7 @@ class MainActivity : ComponentActivity() {
                                 target = target, baseline = candidate, visit = Any())
                         }
                     }
-                    publishChat()
+                    publishChat(rowsChanged = false)
                 }
             }
         }
@@ -3607,7 +3605,7 @@ class MainActivity : ComponentActivity() {
         }
         fun actionUnavailable() { toast("操作未完成，请稍后再试") }
         val actionSnapshot = if (!chatRouteSelected || sidebarVisible || messageActionKey?.data != controller.dataRevision) null else messageActionSnapshot?.takeIf {
-            it.conversationId.value == renderedConversation && messageActionRenderedRevision.matches(it, shown.map { row -> row.second })
+            it.conversationId.value == renderedConversation && messageActionKey?.rows == shown.map { row -> row.second }
         }
         fun messageActionOwnerCurrent() = displayWindow == null && editorOwnerMatches() && draftRevision == renderedDraftRevision &&
             voiceForeground && retainedPage == "chat" && !sidebarVisible &&
@@ -4112,7 +4110,8 @@ class MainActivity : ComponentActivity() {
         onModelClick = { guard { if (currentComposerTools()) openChatModels() } },
         onReasoningClick = { if (currentComposerTools()) thinkingPicker = true },
         onAssistantClick = { if (currentComposerTools()) openAssistantPicker() }, onCopy = { id -> copyMessage(id) },
-        onApproachHistoryStart = { if (currentChat()) loadEarlier(automatic = true) },
+        onApproachHistoryStart = { if (historyPageCurrent(renderedConversation, renderedEditorGeneration)) loadEarlier(automatic = true) },
+        onApproachHistoryEnd = { if (historyPageCurrent(renderedConversation, renderedEditorGeneration)) loadHistoryPage(automatic = true, newer = true) },
         onMenuAction = { action -> guard {
             if (inlineMessageEditor != null) {
                 if (currentChat()) when (action) {
@@ -8410,6 +8409,7 @@ class MainActivity : ComponentActivity() {
                     Triple(chatState, oldReceipts.size, receipts.size) else null
             } else null
             chatState = chatState.copy(title = selected?.title ?: "代鱼", conversationKey = selected?.id?.value,
+                historyNewerDeferred = historyNewerDeferred,
                 historyReady = historyWindowReady || initialChatReadFailed ||
                     !selectionReady && controller.problem?.startsWith("会话恢复失败") == true,
                 scrollRequest = scrollRequest,
@@ -8592,59 +8592,94 @@ class MainActivity : ComponentActivity() {
         prompt = ChoicePrompt("定位用户消息", messages.map { it.blocks.filterIsInstance<MessageBlock.Text>().joinToString(" ") { block -> block.text }.take(100) },
             { index -> guard { jumpToMessage(messages[index].id) } })
     }
-    private data class EarlierHistoryCursor(val conversation: ConversationId, val editor: Long,
-        val dataRevision: Long, val before: Long)
+    private data class HistoryPageCursor(val conversation: ConversationId, val editor: Long,
+        val dataRevision: Long, val edge: Long, val newer: Boolean)
     private var earlierHistoryRead: kotlinx.coroutines.Job? = null
-    private var earlierHistoryExhausted: EarlierHistoryCursor? = null
+    private var earlierHistoryExhausted: HistoryPageCursor? = null
 
-    private fun loadEarlier(automatic: Boolean) {
+    private fun historyPageCurrent(conversation: String?, generation: Long): Boolean =
+        activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
+            selected?.id?.value == conversation && editorGeneration == generation
+
+    private fun loadEarlier(automatic: Boolean) = loadHistoryPage(automatic, newer = false)
+
+    private fun loadHistoryPage(automatic: Boolean, newer: Boolean) {
         val id = selected?.id ?: return
-        if (!historyWindowReady || !controller.ready || controller.dataBusy || earlierHistoryRead?.isActive == true) return
+        if (!historyWindowReady || !controller.ready || controller.dataBusy || newer && !historyNewerDeferred) return
         val display = displayWindow
-        val before = display?.rows?.firstOrNull()?.first ?: shown.firstOrNull()?.first ?: return
-        val cursor = EarlierHistoryCursor(id, editorGeneration, controller.dataRevision, before)
+        fun edge(): Long? {
+            val rows = displayWindow?.rows ?: shown
+            return (if (newer) rows.lastOrNull() else rows.firstOrNull())?.first
+        }
+        val boundary = edge() ?: return
+        val cursor = HistoryPageCursor(id, editorGeneration, controller.dataRevision, boundary, newer)
         if (automatic && earlierHistoryExhausted == cursor) return
-        earlierHistoryRead = lifecycleScope.launch {
+        if (earlierHistoryRead?.isActive == true) {
+            // A direction reversal can happen before the first SQLite read returns.
+            // Only the latest viewport request is retained, never a chain of queued pages.
+            pendingHistoryPage = cursor to automatic
+            return
+        }
+        earlierHistoryRead = lifecycleScope.launch(start = CoroutineStart.LAZY) {
             val trace = app.daiyu.android.diagnostics.ChatGeometryTrace.active
             val started = if (trace) System.nanoTime() else 0L
             var resumedAfterRead = 0L
             var outcome = "stale"
             var added = 0
             try {
-                val (earlier, projected) = withContext(Dispatchers.IO) {
-                    if (display == null) controller.database.chatMessages(id, before) to null
-                    else emptyList<Pair<Long, Message>>() to controller.database.displayMessages(id, before)
+                val limit = if (automatic) 24 else 50
+                val (page, projected, moreAfterPage, prepared) = withContext(Dispatchers.IO) {
+                    val raw = runInterruptible {
+                        if (display != null) emptyList() else if (newer) controller.database.chatMessagesAfter(id, boundary, limit)
+                        else controller.database.chatMessages(id, boundary, limit)
+                    }
+                    val rows = runInterruptible {
+                        if (display == null) null else if (newer) controller.database.displayMessagesAfter(id, boundary, limit)
+                        else controller.database.displayMessages(id, boundary, limit)
+                    }
+                    val pageTail = rows?.rows?.lastOrNull()?.first ?: raw.lastOrNull()?.first ?: boundary
+                    val more = newer && controller.database.hasChatMessagesAfter(id, pageTail)
+                    val context = coroutineContext
+                    val presentations = app.daiyu.android.ui.screens.chat.conversation.prepareHistoryPresentations(
+                        id.value, raw.map { it.second }, rows, checkActive = { context.ensureActive() })
+                    HistoryScrollPage(raw, rows, more, presentations)
                 }
                 if (trace) resumedAfterRead = System.nanoTime()
-                if (!activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible ||
-                    selected?.id != id || editorGeneration != cursor.editor || controller.dataRevision != cursor.dataRevision ||
-                    displayWindow !== display || (display?.rows?.firstOrNull()?.first ?: shown.firstOrNull()?.first) != before) return@launch
-                added = projected?.rows?.size ?: earlier.size
+                if (!historyPageCurrent(id.value, cursor.editor) || !controller.ready || controller.dataBusy ||
+                    controller.dataRevision != cursor.dataRevision || displayWindow !== display || edge() != boundary) return@launch
+                val pending = pendingHistoryPage?.first
+                if (pending != null && pending.conversation == id && pending.editor == cursor.editor && pending.newer != newer) return@launch
+                added = projected?.rows?.size ?: page.size
                 if (added == 0) {
                     outcome = "empty"
                     earlierHistoryExhausted = cursor
+                    if (newer && !moreAfterPage) {
+                        historyNewerDeferred = false
+                        publishChat(rowsChanged = false)
+                    }
                     return@launch
                 }
-                // Slide the bounded window if needed. Lazy rows that remain keep their key and offset.
+                // Keep a contiguous range and preserve LazyColumn's surviving keyed rows.
                 if (display != null && projected != null) {
-                    val rows = ChatHistoryPayload.prepend(projected.rows, display.rows) {
-                        ChatHistoryPayload.retained(it.second)
-                    }
-                    historyNewerDeferred = historyNewerDeferred || rows.size < added + display.rows.size
+                    val cost: (Pair<Long, app.daiyu.android.storage.MessageDisplayRow>) -> Long = { ChatHistoryPayload.retained(it.second) }
+                    val rows = if (newer) ChatHistoryPayload.append(display.rows, projected.rows, cost)
+                        else ChatHistoryPayload.prepend(projected.rows, display.rows, cost)
+                    historyNewerDeferred = if (newer) moreAfterPage else historyNewerDeferred || rows.size < added + display.rows.size
                     val owners = rows.mapTo(hashSetOf()) { it.second.runId to it.second.id }
                     displayWindow = display.copy(rows = rows,
-                        deferredRows = (display.deferredRows - added).coerceAtLeast(0),
+                        deferredRows = if (newer) 0 else (display.deferredRows - added).coerceAtLeast(0),
                         videosByOwner = (projected.videosByOwner + display.videosByOwner).filterKeys { it in owners })
                 } else {
-                    val rows = ChatHistoryPayload.prepend(earlier, shown) {
-                        ChatHistoryPayload.retained(it.second)
-                    }
-                    historyNewerDeferred = historyNewerDeferred || rows.size < added + shown.size
+                    val cost: (Pair<Long, Message>) -> Long = { ChatHistoryPayload.retained(it.second) }
+                    val rows = if (newer) ChatHistoryPayload.append(shown, page, cost)
+                        else ChatHistoryPayload.prepend(page, shown, cost)
+                    historyNewerDeferred = if (newer) moreAfterPage else historyNewerDeferred || rows.size < added + shown.size
                     shown = rows.toMutableList()
-                    prepareMessageActionSnapshot()
                 }
+                toolPresentations.adoptPrepared(prepared)
                 if (!automatic) requestScroll(follow = false)
                 publishChat()
+                if (display == null) prepareMessageActionSnapshot()
                 outcome = "published"
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 outcome = "cancelled"
@@ -8657,14 +8692,25 @@ class MainActivity : ComponentActivity() {
                 if (trace) {
                     val end = System.nanoTime()
                     app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_scroll_page",
-                        "automatic" to automatic, "display_window" to (display != null),
+                        "automatic" to automatic, "display_window" to (display != null), "newer" to newer,
                         "outcome" to outcome, "added_rows" to added,
                         "read_and_dispatch_us" to (((if (resumedAfterRead == 0L) end else resumedAfterRead) - started) / 1000),
                         "apply_us" to (if (resumedAfterRead == 0L) 0L else (end - resumedAfterRead) / 1000))
                 }
+                val next = pendingHistoryPage
+                pendingHistoryPage = null
+                if (next != null && next.first != cursor && historyPageCurrent(next.first.conversation.value, next.first.editor))
+                    loadHistoryPage(next.second, next.first.newer)
             }
         }
+        earlierHistoryRead?.start()
     }
+
+    private var pendingHistoryPage: Pair<HistoryPageCursor, Boolean>? = null
+    private data class HistoryScrollPage(val raw: List<Pair<Long, Message>>,
+        val projected: app.daiyu.android.storage.MessageDisplayWindow?, val moreAfterPage: Boolean,
+        val presentations: app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache)
+
     private fun copyMessage(id: String) {
         submissionTurns(chatState.turns, chatState.submissionPreview).filterIsInstance<ChatTurnUi.User>()
             .firstOrNull { it.pending && it.listKey == id }?.let { preview ->

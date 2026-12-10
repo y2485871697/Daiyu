@@ -496,7 +496,20 @@ class ConversationDatabase internal constructor(context: Context, private val af
         return db.delete("conversations","id=?",arrayOf(id.value))
     }
     internal fun storedMessage(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
-        decodeReuse: CommitMessageDecodeReuse? = null, strictBlocks: Boolean = false): Message {
+        decodeReuse: CommitMessageDecodeReuse? = null, strictBlocks: Boolean = false,
+        compactRead: Boolean = false): Message {
+        val compact = if (compactRead && decodeReuse == null && db.inTransaction()) db.rawQuery(
+            "SELECT run_id,role,status,created_at,blocks,error,protocol,history_segments FROM messages " +
+                "WHERE id=? AND conversation_id=? AND ${ChatHistoryPayload.RAW_BYTES_SQL} < ?",
+            arrayOf(messageId, conversation.value, (SQLiteText.CHUNK_BYTES / 2).toString())).use { c ->
+            if (!c.moveToFirst()) null else StoredMessageColumns(messageId, conversation.value, c.getString(0),
+                c.getString(1), c.getString(2), if (c.isNull(3)) null else c.getLong(3), c.getString(4),
+                c.getString(5), c.getString(6), c.getString(7))
+        } else null
+        if (compact != null) return decodeStoredMessage(compact, strictBlocks).also {
+            MessageHistoryCodec.validate(it)
+            MessageImages.validate(it)
+        }
         val metadata = db.rawQuery("SELECT run_id,role,status,created_at," +
             "length(CAST(history_segments AS BLOB)) FROM messages WHERE id=? AND conversation_id=?",
             arrayOf(messageId, conversation.value)).use { c ->
@@ -515,11 +528,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
             metadata.status, metadata.createdAt, requireNotNull(text("blocks")), text("error"),
             requireNotNull(text("protocol")), if (streamed) "" else requireNotNull(text(historyColumn)),
             verified?.witness ?: history?.witness)
-        fun decodeColumns() = Message(MessageId(messageId), conversation, RunId(columns.runId), columns.role,
-            JSONArray(columns.blocks).let { if (strictBlocks) ArchiveCodec.decodeBlocks(it) else decode(it) },
-            RunStatus.valueOf(columns.status), columns.error, jsonStrings(JSONArray(columns.protocol)),
-            verified?.segments ?: history?.value ?: MessageHistoryCodec.decode(JSONArray(columns.history), decodeReuse?.historyReceipts),
-            createdAt = columns.createdAt)
+        fun decodeColumns() = decodeStoredMessage(columns, strictBlocks,
+            verified?.segments ?: history?.value, decodeReuse?.historyReceipts)
         fun validateRead(message: Message) {
             MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)
             MessageImages.validate(message)
@@ -531,6 +541,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
             else decodeReuse.read(columns, ::decodeColumns, ::validateRead)
         }
     }
+    private fun decodeStoredMessage(columns: StoredMessageColumns, strictBlocks: Boolean,
+        segments: List<MessageHistorySegment>? = null, receipts: ScreenHistoryReceiptReuse? = null): Message =
+        Message(MessageId(columns.messageId), ConversationId(columns.conversationId), RunId(columns.runId), columns.role,
+            JSONArray(columns.blocks).let { if (strictBlocks) ArchiveCodec.decodeBlocks(it) else decode(it) },
+            RunStatus.valueOf(columns.status), columns.error, jsonStrings(JSONArray(columns.protocol)),
+            segments ?: MessageHistoryCodec.decode(JSONArray(columns.history), receipts), createdAt = columns.createdAt)
+
     private data class StoredRowMetadata(val runId: String, val role: String, val status: String,
         val createdAt: Long?, val historyBytes: Long)
 
@@ -1071,8 +1088,11 @@ class ConversationDatabase internal constructor(context: Context, private val af
         latestRunOnly: Boolean = false, minimumTailRows: Int = 0): MessageDisplayWindow =
         readDisplayMessages(id, before, limit, latestRunOnly, minimumTailRows)
 
+    internal fun displayMessagesAfter(id: ConversationId, after: Long, limit: Int): MessageDisplayWindow =
+        readDisplayMessages(id, after, limit, latestRunOnly = false, minimumTailRows = 0, newer = true)
+
     private fun readDisplayMessages(id: ConversationId, before: Long, limit: Int,
-        latestRunOnly: Boolean, minimumTailRows: Int, warmOnly: Boolean = false): MessageDisplayWindow {
+        latestRunOnly: Boolean, minimumTailRows: Int, warmOnly: Boolean = false, newer: Boolean = false): MessageDisplayWindow {
         require(limit in 1..200)
         val db = writableDatabase
         val key = RetainedDisplayWindow.Key(id, before, limit, minimumTailRows)
@@ -1082,7 +1102,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val revision = key?.let { RetainedDisplayWindow.revision(db) }
             val cached = if (key != null && revision != null) initialDisplay.get(key, revision) else null
             val result = cached ?: MessageDisplayStore.read(db, id, before, limit,
-                latestRunOnly = latestRunOnly, minimumTailRows = minimumTailRows)
+                latestRunOnly = latestRunOnly, minimumTailRows = minimumTailRows, newer = newer)
             if (cached != null && !warmOnly) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE,
                 RuntimeDiagnostics.Code.CHAT_DISPLAY_MEMORY_HIT, size = cached.rows.size.toLong())
             else if (cached == null && key != null && revision != null) initialDisplay.put(key, revision, result)
@@ -1093,10 +1113,17 @@ class ConversationDatabase internal constructor(context: Context, private val af
     internal fun chatMessages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50): List<Pair<Long, Message>> =
         ChatHistoryPayload.readOne { readMessages(id, before, limit, bounded = true) }
 
+    internal fun hasChatMessagesAfter(id: ConversationId, after: Long): Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM messages WHERE conversation_id=? AND seq>? LIMIT 1",
+            arrayOf(id.value, after.toString())).use { it.moveToFirst() }
+
+    internal fun chatMessagesAfter(id: ConversationId, after: Long, limit: Int): List<Pair<Long, Message>> =
+        ChatHistoryPayload.readOne { readMessages(id, after, limit, bounded = true, newer = true) }
+
     fun messages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50): List<Pair<Long, Message>> =
         readMessages(id, before, limit, bounded = false)
 
-    private fun readMessages(id: ConversationId, before: Long, limit: Int, bounded: Boolean): List<Pair<Long,Message>> {
+    private fun readMessages(id: ConversationId, before: Long, limit: Int, bounded: Boolean, newer: Boolean = false): List<Pair<Long,Message>> {
         require(limit in 1..200) {"分页数量须为1至200"}
         val db=readableDatabase
         val cacheable = bounded && !db.inTransaction()
@@ -1105,7 +1132,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
         db.beginTransaction()
         val result = try {
             val sizeColumn = if (bounded) ",coalesce((SELECT revision FROM chat_row_revision WHERE message_id=messages.id),0)" else ""
-            val ids = db.rawQuery("SELECT seq,id$sizeColumn FROM messages WHERE conversation_id=? AND seq<? ORDER BY seq DESC LIMIT ?",
+            val comparison = if (newer) ">" else "<"
+            val order = if (newer) "ASC" else "DESC"
+            val ids = db.rawQuery("SELECT seq,id$sizeColumn FROM messages WHERE conversation_id=? AND seq$comparison? ORDER BY seq $order LIMIT ?",
                 arrayOf(id.value, before.toString(), limit.toString())).use { c ->
                 buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getString(1), if (bounded) c.getLong(2) else -1L)) }
             }
@@ -1126,7 +1155,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
                         break
                     }
                     val entry = cached ?: run {
-                        val stored = storedMessage(db, id, key)
+                        val stored = storedMessage(db, id, key, compactRead = bounded && wireBytes < SQLiteText.CHUNK_BYTES / 2)
                         val message = if (cacheable) app.daiyu.android.context.freezeContextMessages(listOf(stored)).single() else stored
                         app.daiyu.android.model.LegacySearchDisplay.prepare(message)
                         ChatRowRevision.Entry(revision, message, wireBytes)
@@ -1134,11 +1163,11 @@ class ConversationDatabase internal constructor(context: Context, private val af
                     if (cacheable) next[key] = entry
                     add(seq to entry.message)
                 }
-            }.reversed()
+            }.let { if (newer) it else it.asReversed() }
             db.setTransactionSuccessful()
             result
         } finally { db.endTransaction() }
-        if (cacheable) chatRows.put(id, next)
+        if (cacheable) chatRows.put(id, next + previous.filterKeys { it !in next })
         return result
     }
     private fun jsonStrings(array:JSONArray) = (0 until array.length()).map {array.getString(it)}

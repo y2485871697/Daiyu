@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import app.daiyu.android.domain.*
 import app.daiyu.android.ui.screens.chat.conversation.ChatMenuAction
 import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
@@ -348,23 +349,35 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
         val list = ui.onNodeWithTag("chat-messages")
         list.performScrollToIndex(6)
         list.performTouchInput { swipeDown() }
-        awaitShown { it.size == 100 }
+        awaitShown { it.size > 50 }
         var first = Long.MAX_VALUE
-        mainThread { first = shown().first().first }
-        assertEquals(40, fixture.database.messages(conversation.id, first, 200).size)
+        var loaded = 0
+        mainThread { first = shown().first().first; loaded = shown().size }
+        assertEquals(140 - loaded, fixture.database.messages(conversation.id, first, 200).size)
     }
 
     fun testAutomaticHistoryContinuesWhenRetainedWindowReachesItsRowLimit() {
         val conversation = seedHistory("bounded-history", 120)
         mainThread { activity.select(conversation) }
         awaitShown { it.size == 50 }
-        for (size in listOf(100, 150, 200)) {
+        for (size in listOf(74, 98, 122, 146, 170, 194, 200)) {
             mainThread { call("loadEarlier", true) }
             awaitShown { it.size == size && field("earlierHistoryRead") == null }
         }
         mainThread { call("loadEarlier", true) }
         awaitShown { it.size == 200 && it.first().second.id == MessageId("bounded-history-user-0") }
         mainThread { assertEquals(true, field("historyNewerDeferred")) }
+        val list = ui.onNodeWithTag("chat-messages")
+        list.performScrollToIndex(197)
+        list.performTouchInput { swipeUp() }
+        awaitShown { it.last().second.id != MessageId("bounded-history-answer-99") }
+        list.performScrollToIndex(197)
+        list.performTouchInput { swipeUp() }
+        awaitShown { it.last().second.id == MessageId("bounded-history-answer-119") && field("historyNewerDeferred") == false }
+        val all = fixture.database.messages(conversation.id, limit = 200).map { it.first }
+        val restored = mutableListOf<Long>()
+        mainThread { restored.addAll(shown().map { it.first }) }
+        assertEquals(all, restored)
     }
 
     fun testLateHistoryForAnotherEditorCannotReplaceCurrentConversation() {

@@ -146,7 +146,7 @@ class ChatResumeScrollContract(unittest.TestCase):
         drag = self.chat.split('snapshotFlow { Triple(scrollResumed, currentDragging,', 1)[1].split('// Keep a single motion', 1)[0]
         self.assertNotIn('snapshotFlow { listState.canScrollForward', drag)
         settle = drag.split('else if (!scrolling && wasDragged) {', 1)[1]
-        self.assertLess(settle.index('wasDragged = false'), settle.index('followBottom = !listState.canScrollForward'))
+        self.assertLess(settle.index('wasDragged = false'), settle.index('followBottom = !newerHistoryDeferred && !listState.canScrollForward'))
 
     def test_resume_preserves_body_reveal_lane_and_formatted_body(self):
         self.assertIn('val revealResetEpoch = 0L', self.chat)
@@ -159,12 +159,12 @@ class ChatResumeScrollContract(unittest.TestCase):
             'rememberMarkdownReveal(bodySources, projection, streaming = turn.isStreaming, '
             'terminal = generationComplete, resetEpoch = revealResetEpoch, '
             'onVisibleAdvance = onVisibleAdvance, enabled = ordered.leading.isNotEmpty() || reasoningReady, blockedSources = blockedSources, '
-            'live = turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty(), paceTerminal = true, '
+            'live = !turn.workflowPrefixSealed && (turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()), paceTerminal = true, '
             'initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true, streamSnapshot = true)',
             ' '.join(self.chat.split()),
         )
         self.assertIn(
-            'val initialBaseline = remember(turn.listKey, visualScope, revealResetEpoch) { '
+            'val initialBaseline = if (turn.workflowPrefixSealed) bodySources else remember(turn.listKey, visualScope, revealResetEpoch) { '
             'visualScope?.bodyBaseline(turn.listKey, bodySources) }',
             ' '.join(self.chat.split()),
         )
@@ -178,7 +178,7 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('if (bodyControl == null && visualScope != null && bodyVisible && bodySources.isNotEmpty() && '
                       'revealSettled && reveal.bodyInkComplete()) { SideEffect { visualScope.bodyPresented(turn.listKey, bodySources) } }',
                       ' '.join(self.chat.split()))
-        self.assertIn('live = turn.status == RunStatus.RUNNING || replyPlayback?.control?.pending(turn) == true', self.chat)
+        self.assertIn('live = turn.listKey == tailAssistant?.listKey && (turn.status == RunStatus.RUNNING || replyPlayback?.control?.pending(turn) == true)', ' '.join(self.chat.split()))
         self.assertNotIn('live = turn.status == RunStatus.RUNNING || turn.listKey == currentTailKey', self.chat)
         self.assertIn('remember(identity, resetEpoch, retainedLane) { retainedLane?.baseline ?: (initialBaseline ?: sources).toList() }', self.typing)
         self.assertIn('remember(identity, resetEpoch, retainedLane) { retainedLane?.motion ?: MarkdownTypingState(baseline) }', self.typing)

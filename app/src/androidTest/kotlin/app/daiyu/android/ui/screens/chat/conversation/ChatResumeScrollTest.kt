@@ -727,6 +727,55 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
+    fun testCompressionPrefixDoesNotReplayWhenSplitOrScrolledBackIntoView() {
+        val prefixKey = "sealed-prefix"
+        val prefixText = "压缩前已经显示的正文"
+        val mounted = java.util.concurrent.atomic.AtomicBoolean(false)
+        val advances = java.util.concurrent.atomic.AtomicInteger()
+        val control = ReplyPresentationControl(prefixKey, initiallyLive = true)
+        val step = WorkStepUi("before-compression-tool", "测试工具", "", WorkStepState.OK)
+        val before = ChatTurnUi.Assistant(prefixKey, status = RunStatus.RUNNING, isStreaming = true,
+            content = listOf(MessageContentUi.Text("prior-body", prefixText), MessageContentUi.Tool(step)),
+            workProcess = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(step))), "进行中", running = true))
+        var rows by mutableStateOf<List<ChatTurnUi>>(listOf(ChatTurnUi.User("sealed-user", "问题"), before))
+        var navigation by mutableStateOf(ChatScrollRequest(1))
+        mainThread {
+            activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    Box(Modifier.size(320.dp, 240.dp)) {
+                        ChatMessageList(rows, ChatScreenActions(onVisibleTextAdvance = { if (it == prefixKey) advances.incrementAndGet() }),
+                            scrollRequest = navigation, replyPlayback = ReplyPlayback(control, runtimePaused = false), turnExtras = { turn ->
+                                if (turn.listKey == prefixKey) androidx.compose.runtime.DisposableEffect(Unit) {
+                                    mounted.set(true)
+                                    onDispose { mounted.set(false) }
+                                }
+                            })
+                    }
+                }
+            }
+        }
+        ui.waitForIdle()
+        assertTrue(mounted.get())
+        mainThread {
+            rows = listOf(rows.first(), before.copy(workflowPrefixSealed = true, isStreaming = false,
+                workProcess = before.workProcess?.copy(running = false, summary = "已完成"))) +
+                List(48) { ChatTurnUi.User("sealed-history-$it", "history $it") }
+            navigation = ChatScrollRequest(2)
+        }
+        val list = ui.onNodeWithTag("chat-messages")
+        list.performScrollToIndex(49)
+        ui.waitForIdle()
+        assertFalse(mounted.get())
+        val advanceCount = advances.get()
+        list.performScrollToIndex(1)
+        ui.waitForIdle()
+        assertTrue(mounted.get())
+        ui.onNodeWithText(prefixText).assertExists()
+        ui.onNodeWithTag("work-process-header").assert(SemanticsMatcher.expectValue(
+            androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "已折叠"))
+        assertEquals(advanceCount, advances.get())
+    }
+
     fun testCompletedReplyDoesNotReplayAfterLazyDisposalAndTailReplacement() {
         exerciseReplyHistoryRemount(partial = false)
     }

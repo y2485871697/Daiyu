@@ -570,7 +570,8 @@ internal class PreviewLease(private val controller: ChatController, val conversa
         draftThumbnails.evictAll(); messageThumbnails.evictAll(); videoThumbnails.evictAll()
     }
     private val draftThumbnails = android.util.LruCache<ImageAttachment, androidx.compose.ui.graphics.ImageBitmap>(8)
-    private data class ImageThumbnail(val bitmap: androidx.compose.ui.graphics.ImageBitmap, val requestedEdge: Int)
+    private data class ImageThumbnail(val bitmap: androidx.compose.ui.graphics.ImageBitmap, val requestedEdge: Int,
+        val verifiedDataRevision: Long? = null)
     private val messageThumbnails = object : android.util.LruCache<app.daiyu.android.domain.MessageImageReference,
         ImageThumbnail>(24 * 1024 * 1024) {
         override fun sizeOf(key: app.daiyu.android.domain.MessageImageReference,
@@ -580,7 +581,7 @@ internal class PreviewLease(private val controller: ChatController, val conversa
     private val messageThumbnailLocks = Array(16) { Mutex() }
 
     private data class VideoThumbnail(val bitmap: androidx.compose.ui.graphics.ImageBitmap, val requestedEdge: Int,
-        val acceptedDraftCover: Boolean = false)
+        val acceptedDraftCover: Boolean = false, val verifiedDataRevision: Long? = null)
     private val videoThumbnails = object : android.util.LruCache<app.daiyu.android.media.video.MessageVideoReference,
         VideoThumbnail>(16 * 1024 * 1024) {
         override fun sizeOf(key: app.daiyu.android.media.video.MessageVideoReference,
@@ -714,6 +715,28 @@ internal class PreviewLease(private val controller: ChatController, val conversa
         }
     }
     val historyLoader = object : MessageImageLoader {
+        override fun verifiedInlineImage(expectedOwner: app.daiyu.android.domain.MessageImageOwner,
+            reference: app.daiyu.android.domain.MessageImageReference, maxEdge: Int): androidx.compose.ui.graphics.ImageBitmap? =
+            synchronized(this@PreviewLease) {
+                if (!open.get() || controller.dataBusy || !controller.ready || conversation == null ||
+                    expectedOwner != reference.owner || expectedOwner.conversationId != conversation) null
+                else messageThumbnails.get(reference)?.takeIf {
+                    it.requestedEdge == maxEdge && it.verifiedDataRevision == controller.dataRevision
+                }?.bitmap
+            }
+
+        override fun verifiedInlineVideo(expectedOwner: app.daiyu.android.media.video.MessageVideoOwner,
+            reference: app.daiyu.android.media.video.MessageVideoReference, maxEdge: Int): androidx.compose.ui.graphics.ImageBitmap? =
+            synchronized(this@PreviewLease) {
+                if (!open.get() || controller.dataBusy || !controller.ready || conversation == null ||
+                    expectedOwner != reference.owner || expectedOwner.conversationId != conversation) null
+                else videoThumbnails.get(reference)?.takeIf {
+                    (it.requestedEdge >= maxEdge || it.acceptedDraftCover && maxEdge == 1024) &&
+                        it.verifiedDataRevision == controller.dataRevision &&
+                        it.bitmap.width <= maxEdge && it.bitmap.height <= maxEdge
+                }?.bitmap
+            }
+
         override fun cachedVideo(owner: app.daiyu.android.media.video.MessageVideoOwner,
             ref: app.daiyu.android.media.video.MessageVideoReference, maxEdge: Int): androidx.compose.ui.graphics.ImageBitmap? =
             synchronized(this@PreviewLease) {
@@ -729,6 +752,7 @@ internal class PreviewLease(private val controller: ChatController, val conversa
                 val context = currentCoroutineContext()
                 context.ensureActive()
                 if (!open.get()) throw CancellationException("Media page left")
+                val dataRevision = controller.dataRevision
                 try {
                     val retained = synchronized(this@PreviewLease) {
                         videoThumbnails.get(ref)?.takeIf {
@@ -742,13 +766,17 @@ internal class PreviewLease(private val controller: ChatController, val conversa
                         }
                         context.ensureActive()
                         if (!open.get()) throw CancellationException("Media page left")
+                        synchronized(this@PreviewLease) {
+                            if (open.get() && controller.dataRevision == dataRevision && videoThumbnails.get(ref) === retained)
+                                videoThumbnails.put(ref, retained.copy(verifiedDataRevision = dataRevision))
+                        }
                         retained.bitmap
                     } else decode { controller.messageVideoThumbnail(ConversationId(conversation),
                         app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi(owner, ref), maxEdge) {
                         !open.get() || !context.isActive
                     } }.also { bitmap -> synchronized(this@PreviewLease) {
                         if (open.get() && (videoThumbnails.get(ref)?.requestedEdge ?: 0) <= maxEdge)
-                            videoThumbnails.put(ref, VideoThumbnail(bitmap, maxEdge))
+                            videoThumbnails.put(ref, VideoThumbnail(bitmap, maxEdge, verifiedDataRevision = dataRevision))
                     } }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Exception) {
@@ -774,6 +802,7 @@ internal class PreviewLease(private val controller: ChatController, val conversa
             return lock.withLock {
                 currentCoroutineContext().ensureActive()
                 if (!open.get()) throw CancellationException("Image page left")
+                val dataRevision = controller.dataRevision
                 // The synchronous handoff is display-only; refinement still revalidates the persisted asset.
                 try {
                     val resolver = controller.messageImageResolver(ConversationId(conversation))
@@ -788,11 +817,15 @@ internal class PreviewLease(private val controller: ChatController, val conversa
                         resolver.read(mediaOwner, reference)
                         currentCoroutineContext().ensureActive()
                         if (!open.get()) throw CancellationException("Image page left")
+                        synchronized(this@PreviewLease) {
+                            if (open.get() && controller.dataRevision == dataRevision && messageThumbnails.get(ref) === retained)
+                                messageThumbnails.put(ref, retained.copy(verifiedDataRevision = dataRevision))
+                        }
                         retained.bitmap
                     } else decode { AndroidMessageImagePreviews(resolver).decodePreview(mediaOwner, reference, maxEdge) }
                         .also { bitmap -> synchronized(this@PreviewLease) {
                             if (open.get() && (messageThumbnails.get(ref)?.requestedEdge ?: 0) <= maxEdge)
-                                messageThumbnails.put(ref, ImageThumbnail(bitmap, maxEdge))
+                                messageThumbnails.put(ref, ImageThumbnail(bitmap, maxEdge, verifiedDataRevision = dataRevision))
                         } }
                 } catch (cancelled: CancellationException) {
                     throw cancelled

@@ -482,6 +482,9 @@ internal data class ChatListReadingPosition(val index: Int, val offset: Int, val
 
 internal val ChatListMeasurePosition = SemanticsPropertyKey<() -> ChatListReadingPosition>("ChatListMeasurePosition")
 
+private const val HISTORY_LOOKAHEAD_ROWS = 24
+private const val MEDIA_LOOKAHEAD_ROWS = 20
+
 @Composable
 internal fun ChatMessageList(
     turns: List<ChatTurnUi>,
@@ -501,6 +504,7 @@ internal fun ChatMessageList(
     onViewportReady: (Boolean) -> Unit = {},
     onPresentationReady: (Boolean) -> Unit = {},
     historyReady: Boolean = true,
+    historyNewerDeferred: Boolean = false,
     retainUnconfirmedRows: Boolean = false,
     onTurnComposed: ((String) -> Unit)? = null,
     userMessageEntrance: UserMessageEntranceMotion? = null,
@@ -571,6 +575,7 @@ internal fun ChatMessageList(
     val pageInputOwned by rememberUpdatedState(app.daiyu.android.ui.navigation.LocalPageInputOwned.current)
     val presentationActive by rememberUpdatedState(LocalChatPresentationActive.current)
     val currentHistoryReady by rememberUpdatedState(historyReady)
+    val newerHistoryDeferred by rememberUpdatedState(historyNewerDeferred)
     val currentPresentationReady by rememberUpdatedState(onPresentationReady)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var scrollResumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -646,7 +651,7 @@ internal fun ChatMessageList(
     val occlusionPx = with(density) { composerBottomInset.roundToPx() }
     val currentDensity by rememberUpdatedState(density.density)
     val currentOcclusionPx by rememberUpdatedState(occlusionPx)
-    val tailAssistant = presentationReply(turns)
+    val tailAssistant = presentationReply(turns).takeUnless { historyNewerDeferred }
     // Transport pauses do not change the displayed document's bottom clearance.
     val bodyDocumentOwner = tailAssistant?.takeIf { tail ->
         tailCompressions.isEmpty() && tail.status == RunStatus.RUNNING && !tail.stopRequested && !tail.reasoningStopped &&
@@ -691,7 +696,8 @@ internal fun ChatMessageList(
     }
     assistantTurns.values.forEach { turn ->
         workflowAdmissions.scope(turn.listKey, initialPositionPending && turn.listKey != sentReplyKey,
-            live = turn.status == RunStatus.RUNNING || replyPlayback?.control?.pending(turn) == true)
+            live = turn.listKey == tailAssistant?.listKey &&
+                (turn.status == RunStatus.RUNNING || replyPlayback?.control?.pending(turn) == true))
             .seedToolPaint { turn.workflowContent().steps.filterIsInstance<MessageContentUi.Tool>().map { it.step.renderKey } }
     }
     replyPlayback?.let { playback ->
@@ -959,7 +965,7 @@ internal fun ChatMessageList(
             .collect { state -> if (state?.second == true) state.first.releaseForOutput() }
     }
     fun canFollowBottom(): Boolean =
-        currentRevisionExit == null && !currentRetainingRows && !holdingReplacement && !initialPositionPending && pageActive && scrollResumed && followBottom && !currentDragging && currentTailIndex >= 0 &&
+        currentRevisionExit == null && !newerHistoryDeferred && !currentRetainingRows && !holdingReplacement && !initialPositionPending && pageActive && scrollResumed && followBottom && !currentDragging && currentTailIndex >= 0 &&
             (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) && !currentNestedTail.migrating && disclosureViewport.active == null
 
     SideEffect {
@@ -1331,22 +1337,35 @@ internal fun ChatMessageList(
                 else if (dragged) { disclosureViewport.cancelAnchor(); followBottom = false; wasDragged = true }
                 else if (!scrolling && wasDragged) {
                     wasDragged = false
-                    followBottom = !listState.canScrollForward
+                    followBottom = !newerHistoryDeferred && !listState.canScrollForward
                 }
             }
     }
     LaunchedEffect(listState) {
         snapshotFlow {
             if (initialPositionPending || !currentHistoryReady || currentRetainingRows ||
-                !pageActive || !pageInputOwned || !presentationActive || !scrollResumed || followBottom ||
-                listState.firstVisibleItemIndex >= 18) return@snapshotFlow null
-            // Check the measured key too: a prepend can change the turns before LazyColumn
-            // re-anchors its index. Do not start a second read from that transient old index.
-            val visibleKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key ?: return@snapshotFlow null
+                !pageActive || !pageInputOwned || !presentationActive || !scrollResumed || (followBottom && !newerHistoryDeferred)) return@snapshotFlow null
             val window = currentTurns
-            if (window.asSequence().take(18).any { it.listKey == visibleKey }) window.firstOrNull()?.listKey
-            else null
-        }.collect { oldest -> if (oldest != null) actions.onApproachHistoryStart() }
+            val measured = listState.layoutInfo.visibleItemsInfo.filter { window.getOrNull(it.index)?.listKey == it.key }
+            val first = measured.firstOrNull()?.index ?: return@snapshotFlow null
+            val last = measured.last().index
+            val fromEnd = window.lastIndex - last
+            // Prefer the edge the reader is closest to, but never count the temporary
+            // end of a bounded window as the actual newest message.
+            val older = first < HISTORY_LOOKAHEAD_ROWS
+            val newer = newerHistoryDeferred && fromEnd < HISTORY_LOOKAHEAD_ROWS
+            when {
+                newer && (!older || fromEnd < first) -> true to window.last().listKey
+                older -> false to window.first().listKey
+                else -> null
+            }
+        }.collect { edge ->
+            when (edge?.first) {
+                true -> actions.onApproachHistoryEnd()
+                false -> actions.onApproachHistoryStart()
+                null -> Unit
+            }
+        }
     }
     // Use a coarse timer only for opted-in scrolls; don't subscribe to viewport changes per frame.
     LaunchedEffect(listState) {
@@ -1637,10 +1656,15 @@ internal fun ChatMessageList(
                 for (index in visible) for (block in mediaAt(index)) if (block.isInlineMedia()) add(block)
             }
             val nearby = buildList<MessageContentUi> {
-                if (!visible.isEmpty()) for (distance in 1..8) {
-                    for (index in listOf(visible.first - distance, visible.last + distance)) {
-                        for (block in mediaAt(index)) {
-                            if (block.isInlineMedia()) add(block)
+                if (!visible.isEmpty()) {
+                    // Favor the next screen along the fling, retaining a smaller buffer behind.
+                    val newer = listState.lastScrolledForward
+                    fun at(distance: Int, forward: Boolean) =
+                        if (forward) visible.last + distance else visible.first - distance
+                    for (distance in 1..MEDIA_LOOKAHEAD_ROWS) {
+                        for (block in mediaAt(at(distance, newer))) if (block.isInlineMedia()) add(block)
+                        if (distance <= MEDIA_LOOKAHEAD_ROWS / 2) {
+                            for (block in mediaAt(at(distance, !newer))) if (block.isInlineMedia()) add(block)
                         }
                     }
                 }
@@ -1892,8 +1916,10 @@ internal fun ChatMessageList(
                         is ChatTurnUi.User -> UserTurn(turn, actions, imageLoader,
                             userMessageEntrance.takeUnless { revisionExit != null && turn.listKey in revisionExit.suffix })
                         is ChatTurnUi.Assistant -> {
-                            val visualScope = workflowAdmissions.scope(turn.listKey, initialPositionPending)
-                            val playback = visualScope.replyPlayback(replyPlayback?.takeIf { it.control.matches(turn) })
+                            val visualScope = if (turn.workflowPrefixSealed) remember(turn.listKey) { WorkflowVisualScope(baseline = true) }
+                                else workflowAdmissions.scope(turn.listKey, initialPositionPending)
+                            val playback = if (turn.workflowPrefixSealed) null
+                                else visualScope.replyPlayback(replyPlayback?.takeIf { it.control.matches(turn) })
                             androidx.compose.runtime.CompositionLocalProvider(
                             LocalReplyPlayback provides playback,
                             LocalReplyCursorDetached provides (playback != null && turn.listKey == tailAssistant?.listKey && detachedReplyOwnsCursor()),
@@ -1926,7 +1952,7 @@ internal fun ChatMessageList(
                                 onVisibleAdvance = {
                                     val layout = listState.layoutInfo
                                     val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
-                                    if (presentationActive && pageActive && !currentRetainingRows && !initialPositionPending && scrollResumed && turn.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) &&
+                                    if (!turn.workflowPrefixSealed && presentationActive && pageActive && !currentRetainingRows && !initialPositionPending && scrollResumed && turn.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) &&
                                         !(turn.listKey == tailAssistant?.listKey && detachedBody.value) && layout.visibleItemsInfo.any { it.key == turn.listKey && it.size > 0 &&
                                             it.offset < visibleBottom && it.offset + it.size > layout.viewportStartOffset }) {
                                         if (turn.status == RunStatus.RUNNING) {
@@ -2123,7 +2149,7 @@ internal fun AssistantTurn(
     onTerminalDrawn: (Boolean) -> Unit = {},
 ) = key(turn.listKey) {
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
-    val requestComplete = turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
+    val requestComplete = turn.workflowPrefixSealed || turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
     val requireWorkflowClose = turn.listKey in actions.workflowClosingKeys || actionTurn.listKey in actions.workflowClosingKeys
     val ordered = remember(sourceWorkflow, requestComplete) {
         sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)
@@ -2142,10 +2168,11 @@ internal fun AssistantTurn(
     // A request boundary is not a display boundary: a thought that is still typing or closing keeps
     // later tools, narration and the answer out until its own card reports the handoff.
     SideEffect {
-        reportedReasoning.filter { turn.reasoningStopped || it.activeSinceNanos == null && !hasReportedReasoningText(it.text) }
+        reportedReasoning.filter { turn.workflowPrefixSealed || turn.reasoningStopped ||
+            it.activeSinceNanos == null && !hasReportedReasoningText(it.text) }
             .forEach(handoff::complete)
     }
-    val reasoningReady = turn.reasoningStopped || handoff.ready(reportedReasoning)
+    val reasoningReady = turn.workflowPrefixSealed || turn.reasoningStopped || handoff.ready(reportedReasoning)
     val streamingPart = streamingBodyPart(turn, ordered, requestComplete)
     val projection = rememberReplyBodyProjection(bodySources, streamingPart != null)
     // A workflow-only row has no Markdown body to parse or paint before admission.
@@ -2157,18 +2184,20 @@ internal fun AssistantTurn(
         mutableStateOf(ordered.work == null && reasoningReady && ordered.body.isNotEmpty())
     }
     val canReleaseWithoutWorkflow = ordered.work == null && reasoningReady
-    val bodyVisible = answerReleased || canReleaseWithoutWorkflow || visualScope?.bodyWasReleased(turn.listKey) == true
+    val bodyVisible = turn.workflowPrefixSealed || answerReleased || canReleaseWithoutWorkflow || visualScope?.bodyWasReleased(turn.listKey) == true
     val blockedSources = remember(ordered.body, bodyVisible) {
         if (bodyVisible) emptySet() else ordered.body.filterIsInstance<MessageContentUi.Text>().map { it.itemId }.toSet()
     }
-    val initialBaseline = remember(turn.listKey, visualScope, revealResetEpoch) {
+    val initialBaseline = if (turn.workflowPrefixSealed) bodySources else remember(turn.listKey, visualScope, revealResetEpoch) {
         visualScope?.bodyBaseline(turn.listKey, bodySources)
     }
-    val reveal = rememberMarkdownReveal(bodySources, projection, streaming = turn.isStreaming,
-        terminal = generationComplete, resetEpoch = revealResetEpoch,
-        onVisibleAdvance = onVisibleAdvance, enabled = ordered.leading.isNotEmpty() || reasoningReady, blockedSources = blockedSources,
-        live = turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty(), paceTerminal = true,
-        initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true, streamSnapshot = true)
+    val reveal = key(turn.workflowPrefixSealed) {
+        rememberMarkdownReveal(bodySources, projection, streaming = turn.isStreaming,
+            terminal = generationComplete, resetEpoch = revealResetEpoch,
+            onVisibleAdvance = onVisibleAdvance, enabled = ordered.leading.isNotEmpty() || reasoningReady, blockedSources = blockedSources,
+            live = !turn.workflowPrefixSealed && (turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()), paceTerminal = true,
+            initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true, streamSnapshot = true)
+    }
     SideEffect { if (canReleaseWithoutWorkflow && ordered.body.isNotEmpty()) answerReleased = true }
     SideEffect {
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
@@ -2320,12 +2349,12 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
     requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit, streamingPart: String?) {
     val work = ordered.work
     val workReasoning = remember(ordered.steps) { ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported } }
-    val reasoningReady = turn.reasoningStopped || handoff.ready(workReasoning)
+    val reasoningReady = turn.workflowPrefixSealed || turn.reasoningStopped || handoff.ready(workReasoning)
     val entrances = remember(turn.listKey) { WorkflowEntrances(visibleWorkflowKeys(ordered.steps, handoff)) }
     val bodyEntrances = remember(turn.listKey) {
         WorkflowEntrances(if (reasoningReady) ordered.body.mapIndexed { index, item -> item.workflowKey(index) } else emptyList())
     }
-    val observedLive = remember(turn.listKey) { turn.status == RunStatus.RUNNING }
+    val observedLive = remember(turn.listKey, turn.workflowPrefixSealed) { !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING }
     val bodyTextEntries = remember(ordered.body) {
         ordered.body.mapIndexedNotNull { index, item ->
             (item as? MessageContentUi.Text)?.workflowKey(index)
@@ -2364,11 +2393,11 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
     }
     work?.takeIf { workflowVisible }?.let {
         val workflowEntrance = if (firstReplyPart) Modifier.replyEntrance(scope, ReplyEntrancePart.FirstWorkflow,
-            eligible = turn.status == RunStatus.RUNNING && ordered.leading.all { it is MessageContentUi.Text && it.text.isBlank() },
+            eligible = !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING && ordered.leading.all { it is MessageContentUi.Text && it.text.isBlank() },
             active = replyEntranceActive) else Modifier
         AssistantWorkflow(it, ordered.steps, turn.listKey, actions, imageLoader,
             modifier = workflowEntrance,
-            live = turn.status == RunStatus.RUNNING, observedLive = observedLive,
+            live = !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING, observedLive = observedLive,
             generationComplete = generationComplete, stopped = turn.reasoningStopped,
             revealResetEpoch = revealResetEpoch, onVisibleAdvance = notifyVisibleAdvance, handoff = handoff,
             entrances = entrances, answerPending = answerPending,

@@ -23,6 +23,7 @@ data class ChatScreenState(
     val submissionPreview: ChatSubmissionPreview? = null,
     val userMessageEntrance: UserMessageEntrance? = null,
     val historyReady: Boolean = true,
+    val historyNewerDeferred: Boolean = false,
 )
 
 /** A new serial consumes a host navigation request, never a model execution state. */
@@ -92,6 +93,8 @@ sealed interface ChatTurnUi {
         /** Ordered source projection used only for positioned reconnect dividers. */
         val reconnectSource: ReconnectSourceUi? = null,
         val leadingContent: List<MessageContentUi.Text> = emptyList(),
+        /** A split run has one live tail; the sealed prefix is static history. */
+        val workflowPrefixSealed: Boolean = false,
     ) : ChatTurnUi {
         /** Reply actions address the final source, never the stable group identity. */
         val actionKey: String get() = sourceListKeys.lastOrNull() ?: listKey

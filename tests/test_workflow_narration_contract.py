@@ -21,7 +21,7 @@ class WorkflowNarrationContract(unittest.TestCase):
         diagnostic = chat.split('"reply_body_state"', 1)[1].split('val hasDisplayBody', 1)[0]
         self.assertIn('"pending_chars" to ordered.pending.filterIsInstance<MessageContentUi.Text>().sumOf { it.text.length }', diagnostic)
         self.assertIn('ordered.pending.isEmpty() && contentReady', chat)
-        self.assertIn('live = turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()', chat)
+        self.assertIn('live = !turn.workflowPrefixSealed && (turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty())', chat)
 
     def test_exit_keeps_the_same_owner_until_unmount_and_retires_only_the_closed_lane(self):
         narration = (BASE / 'WorkflowNarration.kt').read_text()
@@ -71,7 +71,7 @@ class WorkflowNarrationContract(unittest.TestCase):
         content = (BASE / 'MessageContent.kt').read_text()
         typing = (BASE / 'MarkdownTyping.kt').read_text()
         self.assertIn('WorkflowVisualAdmissions(assistantTurns.keys, sentReplyKey)', chat)
-        self.assertIn('val visualScope = workflowAdmissions.scope(turn.listKey, initialPositionPending)', chat)
+        self.assertIn('else workflowAdmissions.scope(turn.listKey, initialPositionPending)', chat)
         self.assertIn('LocalWorkflowVisualScope provides visualScope', chat)
         self.assertIn('workflowAdmissions.scope(turn.listKey, initialPositionPending).retainReplyControl(playback.control)', chat)
         self.assertIn('visualScope.replyPlayback(replyPlayback?.takeIf { it.control.matches(turn) })', chat)

@@ -2477,7 +2477,7 @@ class ChatController internal constructor(private val application:Application,
     private var dataOperation: DataOperation? = null
     @Volatile var dataStatus: String? = null; private set
     @Volatile var dataBusy=false;private set
-    var dataRevision=0L;private set
+    @Volatile var dataRevision=0L;private set
     var dataNotice:String?=null;private set
     @Synchronized internal fun consumeDataNotice():String? = dataNotice.also {dataNotice=null}
     @Volatile var ready=false;private set
@@ -5841,9 +5841,9 @@ class ChatController internal constructor(private val application:Application,
                                 userId = revisionPreparation?.admittedUserId)
                         else if (result is MessageActionResult.Regenerated && result.tailCut)
                             regenerationPreview?.copy(cutWithoutReply = true) else null
+                    if (changed) dataRevision++
                     dataBusy = false
                     if (stableBranch) messageActionReaders--
-                    if (changed) dataRevision++
                     if (closed) { closeStorageWhenIdle(); false } else true
                 }
                 if (deliver) { complete(result); dispatchChanged() }

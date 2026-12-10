@@ -23,6 +23,12 @@ fun interface MessageImageLoader {
     fun cachedVideo(expectedOwner: app.daiyu.android.media.video.MessageVideoOwner,
         reference: app.daiyu.android.media.video.MessageVideoReference, maxEdge: Int): ImageBitmap? = null
 
+    // History only: an exact bitmap from a still-current verified cache can serve as the final inline result.
+    fun verifiedInlineImage(expectedOwner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int): ImageBitmap? = null
+
+    fun verifiedInlineVideo(expectedOwner: app.daiyu.android.media.video.MessageVideoOwner,
+        reference: app.daiyu.android.media.video.MessageVideoReference, maxEdge: Int): ImageBitmap? = null
+
     /** Non-blocking, page-scoped, already authorized thumbnail; it may be below maxEdge. */
     fun cached(expectedOwner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int): ImageBitmap? = null
 }

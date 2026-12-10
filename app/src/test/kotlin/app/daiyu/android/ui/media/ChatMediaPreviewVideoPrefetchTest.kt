@@ -52,13 +52,14 @@ class ChatMediaPreviewVideoPrefetchTest {
         assertEquals(setOf(left, entering, ahead), cancelled.toSet())
     }
 
-    @Test fun exactReferenceWindowIsDeduplicatedAndLimitedToFour() = runTest {
-        val videos = List(6) { video() }
+    @Test fun exactReferenceWindowIsDeduplicatedAndBounded() = runTest {
+        val cap = MessageThumbnailPrefetch.MAX_PENDING
+        val videos = List(cap + 2) { video() }
         val starts = mutableListOf<MessageVideoUi>()
         val prefetch = MessageThumbnailPrefetch<MessageVideoUi>(backgroundScope) { starts += it }
         prefetch.update(listOf(videos[0], videos[0]) + videos.drop(1)); runCurrent()
-        assertEquals(videos.take(4), starts)
-        prefetch.update(videos.take(4)); runCurrent()
-        assertEquals(4, starts.size)
+        assertEquals(videos.take(cap), starts)
+        prefetch.update(videos.take(cap)); runCurrent()
+        assertEquals(cap, starts.size)
     }
 }

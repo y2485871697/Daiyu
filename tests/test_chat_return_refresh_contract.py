@@ -169,7 +169,7 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
 
     def test_rendered_revision_is_single_entry_deep_list_projection_not_authority(self):
         prepare = body(self.main, 'private fun prepareMessageActionSnapshot()')
-        lookup = 'messageActionRenderedRevision.revision(owner, shown.map { it.second })'
+        lookup = 'messageActionRenderedRevision.rows(owner, shown.map { it.second })'
         self.assertIn('private val messageActionRenderedRevision = MessageActionRenderedRevision(', self.main)
         self.assertIn(lookup, prepare)
         self.assertLess(prepare.index(lookup), prepare.index('if (messageActionKey == key'))
@@ -178,15 +178,15 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
         for guard in ('messageActionVisit === visit', 'messageActionLoading == key',
                       'activityUsable() && voiceForeground', 'selected?.id == key.conversation',
                       'editorGeneration == key.editor', 'controller.dataRevision == key.data',
-                      'rows == requested', 'it.matchesRendered(requested)'):
+                      'rows == requested', 'snapshot.matchesRendered(requested)'):
             self.assertIn(guard, callback)
         self.assertIn('snapshot.matchesRendered(shown.map { it.second })', self.main)
-        self.assertIn('messageActionRenderedRevision.matches(it, shown.map { row -> row.second })', self.main)
+        self.assertIn('messageActionKey?.rows == shown.map { row -> row.second }', self.main)
         self.assertIn('snapshot.matchesRendered(rows)', self.main)
         self.assertEqual(1, self.main.count('synchronousTrace("daiyu.chat.action-match")'))
         self.assertEqual(1, self.main.count('synchronousTrace("daiyu.chat.action-revision")'))
-        cold = self.main.split('private val messageActionRenderedRevision =', 1)[1].split('private fun clearInlineMessageEditor()', 1)[0]
-        self.assertIn('ContextRevision.digest(rows)', cold)
+        self.assertNotIn('ContextRevision.digest', prepare)
+        self.assertIn('snapshot.matchesRendered(requested)', callback)
         helper = (APP / 'MessageActionRenderedRevision.kt').read_text()
         self.assertIn('private var entry: Entry? = null', helper)
         self.assertIn('it.owner == owner && it.rows == rows', helper)

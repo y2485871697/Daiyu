@@ -78,6 +78,15 @@ class ToolPresentationCache internal constructor(
         }
     }
 
+    // The worker owns this cache until publication. Merge by block identity so existing
+    // rows keep their projections and the mapper need not parse the incoming tool results.
+    internal fun adoptPrepared(page: ToolPresentationCache) {
+        if (conversation != page.conversation) return
+        page.mounted.forEach { (block, presentation) ->
+            if (presentation != null && mounted[block] == null) mounted[block] = presentation
+        }
+    }
+
     internal fun scope(conversation: String?) {
         if (this.conversation == conversation) return
         clear()

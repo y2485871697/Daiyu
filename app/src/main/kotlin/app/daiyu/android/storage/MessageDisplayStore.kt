@@ -19,12 +19,14 @@ internal object MessageDisplayStore {
     }
 
     fun read(db: SQLiteDatabase, conversation: ConversationId, before: Long, limit: Int, rebuildWindow: Boolean = true,
-        latestRunOnly: Boolean = false, minimumTailRows: Int = 0): MessageDisplayWindow {
+        latestRunOnly: Boolean = false, minimumTailRows: Int = 0, newer: Boolean = false): MessageDisplayWindow {
         check(db.inTransaction())
-        val metadata = db.rawQuery("SELECT seq,id,run_id,role,status,created_at,error IS NOT NULL,EXISTS(SELECT 1 FROM message_display WHERE message_id=messages.id), ${ChatHistoryPayload.DISPLAY_BYTES_SQL} FROM messages WHERE conversation_id=? AND seq<? ORDER BY seq DESC LIMIT ?",
+        val comparison = if (newer) ">" else "<"
+        val order = if (newer) "ASC" else "DESC"
+        val metadata = db.rawQuery("SELECT seq,id,run_id,role,status,created_at,error IS NOT NULL,EXISTS(SELECT 1 FROM message_display WHERE message_id=messages.id), ${ChatHistoryPayload.DISPLAY_BYTES_SQL} FROM messages WHERE conversation_id=? AND seq$comparison? ORDER BY seq $order LIMIT ?",
             arrayOf(conversation.value, before.toString(), limit.toString())).use { c ->
             buildList { while (c.moveToNext()) add(Metadata(c.getLong(0), c.getString(1), c.getString(2),
-                c.getString(3), c.getString(4), if (c.isNull(5)) null else c.getLong(5), c.getInt(6) != 0, c.getInt(7) != 0, c.getLong(8))) }.reversed()
+                c.getString(3), c.getString(4), if (c.isNull(5)) null else c.getLong(5), c.getInt(6) != 0, c.getInt(7) != 0, c.getLong(8))) }.let { if (newer) it else it.asReversed() }
         }
         // Keep the newest answered run and every later user row, not the entire page for an unanswered tail.
         val inScope = if (!latestRunOnly) metadata else {
@@ -41,7 +43,8 @@ internal object MessageDisplayStore {
             }
         }
         var remaining = ChatHistoryPayload.pageBudget
-        val ids = inScope.asReversed().takeWhile { remaining -= it.bytes; remaining >= 0 }.asReversed()
+        val nearest = if (newer) inScope else inScope.asReversed()
+        val ids = nearest.takeWhile { remaining -= it.bytes; remaining >= 0 }.let { if (newer) it else it.asReversed() }
         check(ids.isNotEmpty() || inScope.isEmpty()) { "单条消息超出历史页面读取上限" }
         val rows = ids.map { row ->
             fun decodePayload(value: JSONObject): MessageDisplayRow {
@@ -122,7 +125,7 @@ internal object MessageDisplayStore {
         return try { MessageDisplayWindow(rows, deferredRows = metadata.size - ids.size) } catch (invalid: IllegalArgumentException) {
             if (!rebuildWindow) throw invalid
             ids.forEach { db.delete("message_display", "message_id=?", arrayOf(it.id)) }
-            read(db, conversation, before, limit, rebuildWindow = false, latestRunOnly = latestRunOnly, minimumTailRows = minimumTailRows)
+            read(db, conversation, before, limit, rebuildWindow = false, latestRunOnly = latestRunOnly, minimumTailRows = minimumTailRows, newer = newer)
         }
     }
 

@@ -240,8 +240,13 @@ private fun rememberMessageImageResult(image: MessageImageUi, loader: MessageIma
     // (and accidentally enable a click for an asset which has not yet passed validation).
     return key(image, loader) {
         produceState<MessageImageLoadResult>(initialValue = initial, image, loader) {
+            // Lazy lookahead can compose the row before a shared prefetch completes.
+            loader?.cached(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)?.let {
+                value = MessageImageLoadResult.Ready(it)
+            }
             value = traceInlineMediaLoad("image", initial) {
-                withContext(Dispatchers.IO) { loadMessageImage(image, loader, CHAT_INLINE_IMAGE_EDGE) }
+                loader?.verifiedInlineImage(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)
+                    ?.let(MessageImageLoadResult::Ready) ?: withContext(Dispatchers.IO) { loadMessageImage(image, loader, CHAT_INLINE_IMAGE_EDGE) }
             }
         }
     }
@@ -254,8 +259,12 @@ private fun rememberMessageVideoResult(video: MessageVideoUi, loader: MessageIma
             ?.let(MessageImageLoadResult::Ready) ?: MessageImageLoadResult.Loading
     return key(video, loader) {
         produceState<MessageImageLoadResult>(initialValue = initial, video, loader) {
+            loader?.cachedVideo(video.expectedOwner, video.reference, 1024)?.let {
+                value = MessageImageLoadResult.Ready(it)
+            }
             value = traceInlineMediaLoad("video", initial) {
-                withContext(Dispatchers.IO) { loadMessageVideo(video, loader, 1024) }
+                loader?.verifiedInlineVideo(video.expectedOwner, video.reference, 1024)
+                    ?.let(MessageImageLoadResult::Ready) ?: withContext(Dispatchers.IO) { loadMessageVideo(video, loader, 1024) }
             }
         }
     }

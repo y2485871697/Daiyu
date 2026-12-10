@@ -73,10 +73,11 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         reuse = (APP / "storage/CommitMessageDecodeReuse.kt").read_text()
         self.assertIn("internal val historyReceipts = ScreenHistoryReceiptReuse()", reuse)
         self.assertIn("historyReceipts.clear()", reuse.split("fun clear()", 1)[1])
-        for call in ["MessageHistoryCodec.decode(JSONArray(columns.history), decodeReuse?.historyReceipts)",
+        for call in ["MessageHistoryCodec.decode(JSONArray(columns.history), receipts)",
                      "MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)",
                      "MessageHistoryCodec.encode(message.historySegments, decodeReuse?.historyReceipts)"]:
             self.assertIn(call, database)
+        self.assertIn('verified?.segments ?: history?.value, decodeReuse?.historyReceipts)', database)
         for call in ["buildArray(messages, historyReceipts)", "MessageHistoryCodec.validate(message, historyReceipts)",
                      "MessageHistoryCodec.encode(message.historySegments, historyReceipts)"]:
             self.assertIn(call, archive)

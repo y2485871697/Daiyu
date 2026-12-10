@@ -23,7 +23,8 @@ data class ChatEditPreviewMedia(
 
 /** An uncommitted user bubble never transfers or resets the previous reply's playback. */
 internal fun presentationReply(turns: List<ChatTurnUi>): ChatTurnUi.Assistant? =
-    turns.lastOrNull { it !is ChatTurnUi.User || !it.pending } as? ChatTurnUi.Assistant
+    (turns.lastOrNull { it !is ChatTurnUi.User || !it.pending } as? ChatTurnUi.Assistant)
+        ?.takeUnless { it.workflowPrefixSealed }
 
 internal fun submissionTurns(turns: List<ChatTurnUi>, preview: ChatSubmissionPreview?): List<ChatTurnUi> {
     if (preview == null) return turns

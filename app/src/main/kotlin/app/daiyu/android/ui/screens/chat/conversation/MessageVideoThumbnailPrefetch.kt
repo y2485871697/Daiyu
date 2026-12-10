@@ -12,9 +12,9 @@ internal class MessageThumbnailPrefetch<T>(
     private val load: suspend (T) -> Unit,
 ) {
     private val jobs = mutableMapOf<T, Job>()
-    private val permits = Semaphore(2)
+    private val permits = Semaphore(3)
 
-    companion object { const val MAX_PENDING = 4 }
+    companion object { const val MAX_PENDING = 8 }
 
     fun update(items: List<T>, visible: Set<T> = emptySet()) {
         // Let an already scheduled thumbnail finish when its row crosses into the viewport.

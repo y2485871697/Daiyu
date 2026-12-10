@@ -2314,6 +2314,11 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
         WorkflowEntrances(if (reasoningReady) ordered.body.mapIndexed { index, item -> item.workflowKey(index) } else emptyList())
     }
     val observedLive = remember(turn.listKey) { turn.status == RunStatus.RUNNING }
+    val bodyTextEntries = remember(ordered.body) {
+        ordered.body.mapIndexedNotNull { index, item ->
+            (item as? MessageContentUi.Text)?.workflowKey(index)
+        }.toSet()
+    }
     val leadingText = remember(ordered.leading) { ordered.leading.filterIsInstance<MessageContentUi.Text>() }
     val textBody = rememberAssistantTextBody(emptySet(), bodySources, projection, reveal, generationComplete,
         streamAnswer = true, reportNarrationDraw = leadingText.isNotEmpty(), streamingPart = streamingPart)
@@ -2364,8 +2369,12 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
         SideEffect { scope?.rememberReleasedBody(turn.listKey) }
         MessageContent(ordered.body, actions, imageLoader, markdown = true,
             imageOffset = (ordered.leading + ordered.steps).count { it is MessageContentUi.Image },
-            entryBody = { key, body -> WorkflowEntry(key, bodyEntrances, observedLive,
-                stopped = turn.reasoningStopped, content = body) }, textBody = textBody)
+            entryBody = { key, body ->
+                // Text already reveals through its glyph cursor. A second height animation can
+                // uncover fully spent background text line by line when the foreground mounts it.
+                WorkflowEntry(key, bodyEntrances, animate = observedLive && key !in bodyTextEntries,
+                    stopped = turn.reasoningStopped, content = body)
+            }, textBody = textBody)
     }
 }
 

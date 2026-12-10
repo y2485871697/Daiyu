@@ -1432,6 +1432,61 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
         verifyTerminalPacedToolAnswer()
     }
 
+    fun testBackgroundCompletedBodyDoesNotReplayAnExpandingEntryOnResume() {
+        val preface = MessageContentUi.Text("preface", "回复开始。")
+        val answer = MessageContentUi.Text("finished", "第一段已经输出完毕。\n\n第二段也已经输出完毕。")
+        val answerSource = MarkdownTypingSource(answer.itemId, answer.text)
+        val running = ChatTurnUi.Assistant("completed-in-background", finalText = preface.text,
+            status = RunStatus.RUNNING, isStreaming = true)
+        var turn by mutableStateOf(running)
+        val control = ReplyPresentationControl(running.listKey, initiallyLive = true)
+        val playback = ReplyPlayback(control, runtimePaused = false)
+        var active by mutableStateOf(true)
+        val projection = kotlinx.coroutines.runBlocking { projectMarkdown(listOf(preface.text, answer.text)) }
+        mainThread {
+            activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        LocalChatPresentationActive provides active,
+                        LocalReplyPlayback provides playback,
+                        LocalWorkflowVisualScope provides control.workflowScope,
+                    ) {
+                        AssistantTurn(turn, ChatScreenActions(), workflowContent = AssistantWorkflowContent(
+                            null, emptyList(), if (turn.status == RunStatus.COMPLETED) listOf(answer) else emptyList(),
+                            leading = listOf(preface)))
+                    }
+                }
+            }
+        }
+        ui.waitForIdle()
+        val entry = ui.onAllNodesWithTag("workflow-entry:text:${answer.itemId}", useUnmergedTree = true)
+        assertTrue(entry.fetchSemanticsNodes().isEmpty())
+        val autoAdvance = ui.mainClock.autoAdvance
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnUiThread { active = false }
+            frame()
+            ui.runOnUiThread {
+                val lane = control.lane("body:${running.listKey}", MarkdownParserIdentity(defaultMarkdownParser), 0L) { emptyList() }
+                val part = backgroundInkPart(lane, answerSource, projection.displayTextAt(1), DetachedLane.BODY)
+                part.ink.detached = true
+                repeat(120) { if (part.hasRemaining()) part.ink.advanceDetachedGraphemes(part.text, part.boundaries, .016) }
+                assertFalse("The stored cursor must already cover the whole answer before resume", part.hasRemaining())
+                part.ink.detached = false
+                turn = running.copy(status = RunStatus.COMPLETED, isStreaming = false)
+                active = true
+            }
+            repeat(20) {
+                frame()
+                val mounted = entry.fetchSemanticsNodes().singleOrNull() ?: return@repeat
+                assertFalse("Completed ink must not be clipped by a second entrance on its first foreground frame",
+                    checkNotNull(mounted.config.getOrNull(WorkflowEntryEntering)).invoke())
+                return
+            }
+            fail("The completed answer never mounted after returning")
+        } finally { ui.mainClock.autoAdvance = autoAdvance }
+    }
+
     fun testTerminalPacedToolAnswerKeepsItsPaintedEndAcrossResume() {
         verifyTerminalPacedToolAnswer(resumeAtFrame = 180)
     }

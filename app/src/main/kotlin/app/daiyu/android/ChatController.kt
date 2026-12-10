@@ -487,6 +487,7 @@ class ChatController internal constructor(private val application:Application,
         var submitted = false
         var cleanupDeadline = 0L
         @Volatile var videoRequired = false
+        @Volatile var videoCommitted = false
         var videoEditor: ControllerVideoEditor? = null
         var videoRouteEpoch = 0L
         var videoReceipt: VideoDraftReceipt? = null
@@ -869,7 +870,9 @@ class ChatController internal constructor(private val application:Application,
     private val videoJournal by lazy { ControllerVideoJournal(application.getSharedPreferences("video-send-identities", 0)) }
     private val messageVideoFiles by lazy { ControllerVideoFiles(database, videoAttachments.store, messageImages) }
     private val messageVideos by lazy { ControllerMessageVideos(database, videoAttachments.store, messageImages) }
-    @Volatile private var videoSession: ControllerVideoSession? = null
+    // The editor owns one unaccepted preparation; accepted upload authority follows the run.
+    // Like mainRuns, this map is accessed only under the Controller monitor.
+    private val videoSessions = linkedMapOf<RunId, ControllerVideoSession>()
     @Volatile private var videoUi: ControllerVideoUi? = null
     internal data class VideoSendState(val request: VideoDraftRequest, val editor: ControllerVideoEditor,
         val receipt: VideoDraftReceipt? = null, val conversation: Conversation? = null)
@@ -888,20 +891,28 @@ class ChatController internal constructor(private val application:Application,
     internal fun ownsVideoUi(ui: ControllerVideoUi): Boolean = videoUi === ui
     internal fun invalidateVideo(expectedUi: ControllerVideoUi? = null) {
         if (expectedUi != null && videoUi !== expectedUi) return
-        val (token, lifetime) = synchronized(this) {
-            videoSession?.revoke() // Close POST permits before publishing a changed route authority.
+        val token = synchronized(this) {
             videoRouteEpoch.incrementAndGet()
-            val token = preparation?.takeIf { it.videoRequired }?.also { it.revoked = true }
-            token to videoSession?.assistant?.let(::runFor)
+            preparation?.takeIf { it.videoRequired && !it.videoCommitted }?.also {
+                it.revoked = true
+                it.video?.revoke()
+            }
         }
         token?.cancellation?.cancel()
-        // Do not clear the owner: preparation / RunResources retain it until actual worker drain.
-        lifetime?.let(::stopRun)
     }
     private fun invalidateVideoConfiguration() {
+        // Configuration invalidates real POST permits. In contrast, opening the sidebar,
+        // replacing an editor or detaching its UI does not revoke an accepted run.
+        val lifetimes = synchronized(this) {
+            preparation?.video?.revoke()
+            videoSessions.values.mapNotNull { session ->
+                session.revoke()
+                runFor(session.assistant)
+            }.also { videoConfigurationEpoch.incrementAndGet() }
+        }
         invalidateVideo()
+        lifetimes.forEach(::stopRun)
         revokeImageProvider()
-        videoConfigurationEpoch.incrementAndGet()
     }
     private var videoReaders = 0
     internal fun recoverVideos(complete: () -> Unit = {}) {
@@ -930,7 +941,7 @@ class ChatController internal constructor(private val application:Application,
             editor.conversation != request.conversation || editor.text != request.text ||
             conversation?.id?.value != request.conversation) return false
         val token = synchronized(this) {
-            if (!idleAvailable() || pendingVideoState != null) return false
+            if (!parallelTextAvailable(conversation?.id) || pendingTextState != null || pendingVideoState != null) return false
             reservePreparation(conversation?.id).also {
                 it.videoRequired = true; it.videoEditor = editor
                 pendingVideoState = VideoSendState(request, editor)
@@ -2361,6 +2372,8 @@ class ChatController internal constructor(private val application:Application,
     @Synchronized internal fun parallelTextAvailable(conversation: ConversationId?): Boolean =
         !closed && ready && !recoveryFailed && !conversationConfigurations.occupied && !preparing && !dataBusy &&
             catalogDeletionReaders == 0 && activeFor(conversation) == null &&
+            pendingVideoState?.let { it.editor.conversation == conversation?.value ||
+                (it.conversation != null && it.conversation.id == conversation) } != true &&
             mainRuns.values.all { it.parallelText || it.parallelToolRun } &&
             generationEntry == null && virtualDisplayEntry == null && !guiBlocksConversation(conversation) && generationReaders == 0 &&
             pendingShizuku == null && pendingPlatformAction == null && unacceptedTools.isEmpty() &&
@@ -2632,7 +2645,7 @@ class ChatController internal constructor(private val application:Application,
             it.conversationId == lifetime.initial.conversationId }?.let { it.revoked = true; it.session?.close() }
         virtualDisplayEntry?.takeIf { it.assistantId == lifetime.initial.id && it.runId == lifetime.initial.runId &&
             it.conversationId == lifetime.initial.conversationId }?.let { it.revoked = true; it.session?.close() }
-        videoSession?.takeIf { it.assistant.runId == lifetime.initial.runId }?.revoke()
+        videoSessions[lifetime.initial.runId]?.revoke()
         generationEntry?.takeIf { it.runner === lifetime.runner }?.session?.revokeAdmission()
         runRevocationListeners.toList().forEach { listener ->
             try {listener(lifetime.initial)} catch (_:Exception) { /* Optional feedback only. */ }
@@ -3056,10 +3069,7 @@ class ChatController internal constructor(private val application:Application,
             } }
         }
         val installed = synchronized(this) { token.video?.assistant?.let(::runFor) != null }
-        if (!installed) {
-            token.video?.revoke()
-            if (videoSession === token.video) videoSession = null
-        }
+        if (!installed) token.video?.revoke()
         val job = token.terminalJob
         if (job != null && token.terminalCatalog == null) {
             val start = synchronized(this) {
@@ -4427,16 +4437,16 @@ class ChatController internal constructor(private val application:Application,
                         created = ControllerVideoSession(handler, database, requestProvider, epoch, videoRunEpoch.incrementAndGet(), videoConfigurationEpoch::get,
                             { projectVideoSettings(frozenProvider.settings) }, ui, editor, physicalVideoHistory, assistant, frozen,
                             isParentCurrent = { synchronized(this) {
-                                !closed && token.videoRouteEpoch == videoRouteEpoch.get() && videoSession === token.video &&
-                                    (preparation === token && !token.revoked || runFor(assistant)?.let {
-                                        !it.fenced
-                                    } == true)
+                                !closed && token.video != null && (runFor(assistant)?.let { lifetime ->
+                                    !lifetime.fenced && videoSessions[assistant.runId] === token.video
+                                } ?: (preparation === token && !token.revoked &&
+                                    token.videoRouteEpoch == videoRouteEpoch.get()))
                             } }, currentAssistant = { synchronized(this) { runFor(assistant)?.presented } }, cancelTransport = {
                                 token.cancellation.cancel()
                                 val owned = synchronized(this) { runFor(assistant) }
                                 owned?.let(::stopRun)
                             }, retainedSnapshot = retainedVideoHistory, resubmission = actionRevision != null)
-                            .also { token.video = it; videoSession = it }
+                            .also { token.video = it }
                     } catch (_: Exception) { } finally { ready.countDown() }
                 }
                 while (!ready.await(50, TimeUnit.MILLISECONDS)) check(!preparationCancelled(token))
@@ -5116,6 +5126,7 @@ class ChatController internal constructor(private val application:Application,
                     })
                 token.videoReceipt = receipt
                 check(receipt.outcome == VideoDraftOutcome.ACCEPTED) { "video_acceptance_unconfirmed" }
+                token.videoCommitted = true
                 checkNotNull(videoAttempt.acceptedConversation)
             } else {
             val commit: () -> Conversation? = {
@@ -5166,6 +5177,7 @@ class ChatController internal constructor(private val application:Application,
             notifyChanged();return null
         }
         // database.send returns only after its real two-row transaction receipt succeeds.
+        if (token.videoRequired) token.videoCommitted = true
         token.admittedUserId = user.id.value
         acceptedTitle.set(saved.title)
         // Explicit New chat already has a durable row. Admit only its first accepted turn,
@@ -5191,7 +5203,8 @@ class ChatController internal constructor(private val application:Application,
         generation?.session?.recordPersistence(generation.identity, GenerationPersistenceReceipt.Accepted(saved))
         val lifetime=RunResources(assistant,owned,tools,auxiliaryPort,token.summaryPreparation, requestProvider,
             frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it }, auxiliaryFrozen?.provider ?: provider, token.parallelText,
-            parallelToolRun = token.video == null && (gui != null || browserPreparation != null || mcpPreparation != null || imageAttempt != null))
+            parallelToolRun = gui != null || browserPreparation != null || mcpPreparation != null ||
+                imageAttempt != null || videoAttempt != null || token.video != null)
         if (browserBinding?.visibleSupported == true) {
             lifetime.browserVisual = ControllerBrowserVisual(assistant, browserBinding,
                 ownerCurrent = { isRunUnfenced(assistant) },
@@ -5208,6 +5221,7 @@ class ChatController internal constructor(private val application:Application,
                 if(imageAttempt!=null) { imageProvider=provider; imageProviderConfiguration=frozenProvider }
                 if (cleanupProblemRevisions.values.none { it == problemRevision }) problem=null
                 check(mainRuns.putIfAbsent(conversationId, lifetime) == null)
+                token.video?.let { check(videoSessions.putIfAbsent(run, it) == null) }
                 failedPresentation.remove(conversationId)
                 retainExecution(token, assistant)
                 if (token.revisionKey != null && regenerationPreview?.key == token.revisionKey) {
@@ -5445,7 +5459,7 @@ class ChatController internal constructor(private val application:Application,
             return
         }
         lifetime.writer.shutdown();lifetime.waiter.shutdown()
-        if (videoSession?.assistant?.runId == lifetime.initial.runId) videoSession = null
+        videoSessions.remove(lifetime.initial.runId)?.revoke()
         mainRuns.remove(lifetime.initial.conversationId)
         runtimeStore?.releaseRunBindings(lifetime.initial)
         pruneExecutionLeases()
@@ -6586,7 +6600,7 @@ class ChatController internal constructor(private val application:Application,
 
     @Synchronized internal fun canSupplement(owner: Message): Boolean = runFor(owner)?.let {
         !it.fenced && !isMainContextCompressing(owner.conversationId) && it.runner === ownedRunner(owner) && it.browserVisual?.automationHeld != true &&
-            videoSession?.assistant?.runId != owner.runId
+            owner.runId !in videoSessions
     } == true
 
     /** Live-run text admission. The Boolean is queueing, never a durable receipt.

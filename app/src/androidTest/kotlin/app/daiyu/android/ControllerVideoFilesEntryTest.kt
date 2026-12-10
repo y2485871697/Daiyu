@@ -220,6 +220,61 @@ class ControllerVideoFilesEntryTest : InstrumentationTestCase() {
         }
     }
 
+    fun testVideoSendsInDifferentConversationsRunAndStopIndependently() {
+        val fixture = RunControlFixture(instrumentation.targetContext)
+        val controller = fixture.controller
+        val editor = AtomicReference<ControllerVideoEditor>()
+        val ui = object : ControllerVideoUi { override fun editor() = checkNotNull(editor.get()) }
+        try {
+            awaitControl("controller ready") { controller.ready }
+            val clip = File(fixture.application.filesDir, "parallel-video-fixture.mp4")
+            encodeOfflineBackupMp4(clip)
+            val first = fixture.database.create("default")
+            val second = fixture.database.create("default")
+            controlMain { controller.attachVideoUi(ui) }
+            fun start(conversation: Conversation, revision: Long): RunControlFixture.Session {
+                val owner = VideoAttachmentOwner(conversation.id.value, UUID.randomUUID().toString())
+                val video = controller.videoAttachments.store.import(owner, clip.inputStream())
+                val text = "video $revision"
+                fixture.database.draft(conversation.id, text)
+                val request = VideoDraftRequest(conversation.id.value, owner, revision, text, listOf(video))
+                val visit = ControllerVideoEditor(conversation.id.value, revision, revision, text, true)
+                val receipt = AtomicReference<VideoDraftReceipt>()
+                val model = fixture.session(holdSeconds = 60)
+                controlMain {
+                    controller.invalidateVideo(ui)
+                    editor.set(visit)
+                    assertTrue(controller.sendVideos(conversation, request, visit) { result, _ ->
+                        controller.acknowledgeVideoSend(request)
+                        receipt.set(result)
+                    })
+                }
+                awaitControl("video $revision committed and model entered") {
+                    receipt.get() != null && model.entered.count == 0L
+                }
+                assertEquals(VideoDraftOutcome.ACCEPTED, receipt.get().outcome)
+                return model
+            }
+            val firstModel = start(first, 1)
+            val firstRun = checkNotNull(controller.activeFor(first.id))
+            val secondModel = start(second, 2)
+            val secondRun = checkNotNull(controller.activeFor(second.id))
+            assertEquals(firstRun.runId, controller.activeFor(first.id)?.runId)
+            assertFalse(controller.parallelTextAvailable(second.id))
+            controlMain { assertTrue(controller.stop(firstRun)) }
+            awaitControl("first video stops, second remains") {
+                firstModel.cancelled.count == 0L && controller.activeFor(first.id) == null
+            }
+            assertEquals(1L, secondModel.cancelled.count)
+            assertEquals(secondRun.runId, controller.activeFor(second.id)?.runId)
+            secondModel.release.countDown()
+            awaitControl("second video drains") { controller.activeFor(second.id) == null }
+        } finally {
+            controlMain { controller.detachVideoUi(ui) }
+            fixture.close()
+        }
+    }
+
     fun testQueuedTextOnVideoRunReopensOnlyAtBoundaryAndKeepsOriginalPaths() {
         val fixture = RunControlFixture(instrumentation.targetContext)
         val clip = File(fixture.application.filesDir, "queued-video-fixture.mp4")

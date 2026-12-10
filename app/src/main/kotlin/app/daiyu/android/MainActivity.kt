@@ -963,7 +963,7 @@ class MainActivity : ComponentActivity() {
 
     private fun fenceVideoRoute(detachHost: Boolean = true) {
         videoPickEntry = null
-        controller.invalidateVideo(videoUi) // Gate and real session first; dismiss is not revocation.
+        controller.invalidateVideo(videoUi) // Fence the unaccepted editor before dismissing; accepted runs keep their owner.
         videoDialog?.dismiss(); videoDialog = null
         if (detachHost && controller.ownsVideoUi(videoUi)) videoHost.detach()
     }
@@ -981,7 +981,7 @@ class MainActivity : ComponentActivity() {
                 handoffVideo(request, ControllerVideoEditor(request.conversation, text.editorGeneration,
                     text.revision, text.text, true), settle)
             }, enabled = videoComposerAvailable(),
-            parentBusy = videoSending || controller.active != null || !controller.ready || controller.dataBusy,
+            parentBusy = videoSending || !controller.parallelTextAvailable(selected?.id),
             selectionBusy = videoSending || !controller.ready || controller.dataBusy,
             compact = true, manageLifecycle = false, pickerBinding = picker, pickRequest = pick, hideDraft = hideDraft, onControls = { controls ->
                 videoComposerControls = controls

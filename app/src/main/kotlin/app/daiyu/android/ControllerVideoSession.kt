@@ -85,9 +85,9 @@ internal class ControllerVideoSession(
         checkMain()
         if (isRevoked() || !isParentCurrent() || currentEpoch() != epoch ||
             settings() != provider.asModelSettings()) return false
-        val now = ui.editor()
-        return now.visible && if (!accepted.get()) now == editor else
-            (now.conversation == editor.conversation || now.conversation == snapshot.conversation.value)
+        // Before acceptance the upload grant requires the exact editor. After acceptance
+        // only the run, frozen capability and history witness can authorize its own POSTs.
+        return accepted.get() || ui.editor().let { it.visible && it == editor }
     }
 
     /** Wait only on the existing worker, without the controller monitor. */
@@ -97,12 +97,12 @@ internal class ControllerVideoSession(
         var result: OpenRouterVideoCapability? = null
         main.post {
             try {
-                check(current())
+                check(!accepted.get() && current())
                 check(snapshot.same(ControllerVideoHistory(database).capture(snapshot.conversation)))
                 val prompt = approval.present(request, proof)
                 val decide: (Boolean) -> Unit = { yes ->
                     try {
-                        if (yes && current() && snapshot.same(ControllerVideoHistory(database).capture(snapshot.conversation))) {
+                        if (yes && !accepted.get() && current() && snapshot.same(ControllerVideoHistory(database).capture(snapshot.conversation))) {
                             val ticket = approval.confirm(prompt, request)
                             run = approval.activate(ticket, request)
                             result = approval.capabilityFor(checkNotNull(run), request)

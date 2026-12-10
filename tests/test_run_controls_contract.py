@@ -113,7 +113,7 @@ class RunControlsContractTest(unittest.TestCase):
         controller = (APP / 'ChatController.kt').read_text()
         self.assertIn('!it.fenced && !isMainContextCompressing(owner.conversationId) && it.runner === ownedRunner(owner)', controller)
         self.assertIn('it.browserVisual?.automationHeld != true', controller)
-        self.assertIn('videoSession?.assistant?.runId != owner.runId', controller)
+        self.assertIn('owner.runId !in videoSessions', controller)
         activity = (APP / 'MainActivity.kt').read_text()
         self.assertIn('editorMatches() && currentChatControlAvailable() && renderedOwner != null', activity)
         self.assertIn('!supplementMediaBlocked()', activity)

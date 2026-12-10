@@ -85,7 +85,7 @@ class ControllerVideoSessionTest : InstrumentationTestCase() {
             "https://openrouter.ai/api/v1/models", settings.requestEndpoint(), setOf("text", "video"),
             { epoch.get() == revision }) as OpenRouterVideoEvidence
     }
-    private fun newSession(resubmission: Boolean = false): ControllerVideoSession {
+    private fun newSession(resubmission: Boolean = false, parentCurrent: () -> Boolean = { true }): ControllerVideoSession {
         val snapshot = ControllerVideoHistory(db).capture(conversation)
         val run = RunId(UUID.randomUUID().toString())
         val assistant = Message(MessageId("active-${run.value}"), conversation, run, Message.ASSISTANT_ROLE,
@@ -94,7 +94,7 @@ class ControllerVideoSessionTest : InstrumentationTestCase() {
             ui.editor.revision, ui.editor.text, provider, epoch.get(), MessageHistory.expand(snapshot.rows), snapshot.inputs)
         return main {
             ControllerVideoSession(Handler(Looper.getMainLooper()), db, provider, epoch.get(), sessions.size.toLong(), epoch::get,
-                { settings }, ui, ui.editor, snapshot, assistant, request, { true }, { null }, {}, resubmission = resubmission).also { sessions += it }
+                { settings }, ui, ui.editor, snapshot, assistant, request, parentCurrent, { null }, {}, resubmission = resubmission).also { sessions += it }
         }
     }
     private class Wait(val done: CountDownLatch, val result: AtomicReference<Any?>)
@@ -210,6 +210,31 @@ class ControllerVideoSessionTest : InstrumentationTestCase() {
         assertFalse(replacement.isRevoked())
         main { replacement.revoke() }
         assertTrue(replacement.isRevoked())
+    }
+
+    fun testAcceptedNativeVideoAuthorityFollowsParentInsteadOfEditor() {
+        seed(1)
+        main { ui.useDefaultPermission = true }
+        var parentCurrent = true
+        val session = newSession(parentCurrent = { parentCurrent })
+        val waiting = authorize(session)
+        assertTrue(waiting.done.await(5, TimeUnit.SECONDS))
+        assertTrue(waiting.result.get() is OpenRouterVideoCapability)
+        val user = session.assistant.copy(id = MessageId("accepted-native-user"), role = Message.USER_ROLE,
+            blocks = listOf(MessageBlock.Text("text", "accepted")), status = RunStatus.COMPLETED)
+        db.send(user, session.assistant)
+        session.accepted(user, emptyList())
+        // Check the common authority predicate used by both per-POST witness and exact approval.
+        val current = ControllerVideoSession::class.java.getDeclaredMethod("current").apply { isAccessible = true }
+        main {
+            ui.editor = ui.editor.copy(conversation = "other", visible = false)
+            assertEquals(true, current.invoke(session))
+            parentCurrent = false
+            assertEquals(false, current.invoke(session))
+            parentCurrent = true
+            epoch.incrementAndGet()
+            assertEquals(false, current.invoke(session))
+        }
     }
 
     fun testAcceptedOriginalIdentityRecoversOnlyReceiptAndCannotConsumeNewEditor() {

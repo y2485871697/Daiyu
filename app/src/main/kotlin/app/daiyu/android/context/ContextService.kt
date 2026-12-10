@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
+import app.daiyu.android.storage.CheckpointJsonWriter
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.ConversationModelSelections
 import app.daiyu.android.storage.MessageHistoryCodec
@@ -40,10 +41,11 @@ class ContextCapacityExceededException(val estimatedTokens: Long, val budgetToke
     IllegalStateException("上下文超出发送预算；保留原文，未准备发送")
 
 /** Real entry points: displayHistory and prepareSend share the authoritative messages table. */
-class ContextService(private val store: ConversationDatabase, private val blobs: PrivateBlobs,
+class ContextService internal constructor(private val store: ConversationDatabase, private val blobs: PrivateBlobs,
     private val transactions: DatabaseTransactions = DatabaseTransactions { store.writableDatabase },
     /** Adapt the CompressionBoundary policy here without coupling storage and model. */
-    private val compressionBoundary: (List<Message>, Int) -> Int = ::compressiblePrefix) {
+    private val compressionBoundary: (List<Message>, Int) -> Int = ::compressiblePrefix,
+    private val runArchiveByteLimit: Int = ArchiveCodec.MAX_ARCHIVE_BYTES.toInt()) {
     constructor(context: Context) : this(ConversationDatabase(context), PrivateBlobs(context))
     constructor(context: Context, store: ConversationDatabase) : this(store, PrivateBlobs(context))
 
@@ -412,8 +414,17 @@ class ContextService(private val store: ConversationDatabase, private val blobs:
         val count = (minimum..original.size).firstOrNull { isHistoryClosedPrefix(original, it) } ?: return
         val prefix = original.take(count)
         val archive = summary.id.value.removePrefix("summary-")
+        // The live summary and authoritative rows already exist. An oversized duplicate
+        // must not roll back the terminal checkpoint or replace the last usable archive.
+        val encoded = try {
+            ArchiveCodec.encodeDocument(prefix, cut, maxBytes = runArchiveByteLimit)
+        } catch (_: CheckpointJsonWriter.ByteLimitExceeded) {
+            RuntimeDiagnostics.event(Stage.SUMMARY_ARCHIVE, RuntimeDiagnostics.Code.REJECTED,
+                size = runArchiveByteLimit.toLong(), count = count.toLong())
+            return
+        }
         val revision = ContextRevision.digest(prefix)
-        val hash = blobs.forConversation(summary.conversationId.value).put(ArchiveCodec.encodeDocument(prefix, cut))
+        val hash = blobs.forConversation(summary.conversationId.value).put(encoded)
         db.execSQL("UPDATE context_archives SET active=0 WHERE conversation_id=?", arrayOf(summary.conversationId.value))
         check(db.insertOrThrow("context_archives", null, ContentValues().apply {
             put("id", archive); put("conversation_id", summary.conversationId.value); put("prefix_count", count)

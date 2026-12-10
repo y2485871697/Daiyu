@@ -53,7 +53,7 @@ class CheckpointEncodingHotpathContract(unittest.TestCase):
     def test_utf8_sqlite_path_has_exact_output_and_bounded_platform_quoting(self):
         writer = (APP / 'storage/CheckpointJsonWriter.kt').read_text()
         utf8 = writer.split('fun writeUtf8(root: JSONObject, maxBytes: Int)', 1)[1].split('private fun appendValue', 1)[0]
-        self.assertIn('require(length <= maxBytes - size)', utf8)
+        self.assertIn('if (length > maxBytes - size) throw ByteLimitExceeded()', utf8)
         self.assertIn('val result = ByteArray(size)', utf8)
         self.assertIn('check(offset == result.size)', utf8)
         self.assertNotIn('source.substring(', utf8)

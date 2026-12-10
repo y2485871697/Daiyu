@@ -219,7 +219,8 @@ object ArchiveCodec {
 
     /** Physical evidence stays intact; only the envelope records an intra-owner logical cut. */
     fun encodeDocument(messages: List<Message>, logicalPrefixCount: Int,
-        videoSidecars: Map<String, String> = emptyMap()): ByteArray {
+        videoSidecars: Map<String, String> = emptyMap(), maxBytes: Int = MAX_ARCHIVE_BYTES.toInt()): ByteArray {
+        require(maxBytes in 1..MAX_ARCHIVE_BYTES.toInt())
         val expanded = MessageHistory.expand(messages)
         require(logicalPrefixCount in 1..expanded.size)
         validateVideoSidecars(messages, videoSidecars)
@@ -227,9 +228,7 @@ object ArchiveCodec {
             .put("logical_prefix_count", logicalPrefixCount)
             .put("messages", checkpointArray(messages))
         if (videoSidecars.isNotEmpty()) root.put("video_sidecars", JSONObject(videoSidecars))
-        return app.daiyu.android.storage.CheckpointJsonWriter(retainUtf8Fragments = false).writeJsonUtf8(root, MAX_ARCHIVE_BYTES.toInt()).also {
-                require(it.size.toLong() <= MAX_ARCHIVE_BYTES) { "归档超过大小上限" }
-            }
+        return app.daiyu.android.storage.CheckpointJsonWriter(retainUtf8Fragments = false).writeJsonUtf8(root, maxBytes)
     }
 
     /** Array facade is retained for paging, backup manifests and branch integrity checks. */

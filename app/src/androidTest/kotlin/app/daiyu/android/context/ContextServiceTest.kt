@@ -5,6 +5,12 @@ import android.content.ContextWrapper
 import android.test.InstrumentationTestCase
 import app.daiyu.android.testContext
 import app.daiyu.android.storage.ConversationDatabase
+import app.daiyu.android.storage.SQLiteRuntimeStore
+import app.daiyu.android.domain.runtime.ExecutionPhase
+import app.daiyu.android.domain.runtime.RequestCheckpoint
+import app.daiyu.android.domain.runtime.RequestOperation
+import app.daiyu.android.domain.runtime.RunCheckpoint
+import app.daiyu.android.domain.runtime.RunContextCheckpoint
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.context.*
 import java.io.File
@@ -112,6 +118,57 @@ class ContextServiceTest : InstrumentationTestCase() {
         assertTrue(prepared.messages.last().blocks.any { it is MessageBlock.Text && it.text == "finished" })
         assertEquals(original.take(4), service.archivePage("live").messages)
         assertEquals(MessageHistory.expand(original).drop(4), prepared.messages.drop(1))
+    }
+
+    fun testOversizedRunArchiveDoesNotRollBackTerminalReply() = assertOversizedRunArchive(reopen = false)
+
+    fun testOversizedRunArchiveDoesNotPreventStartupRecovery() = assertOversizedRunArchive(reopen = true)
+
+    private fun assertOversizedRunArchive(reopen: Boolean) {
+        val owner = seed(4)
+        val oldArchive = checkNotNull(service.compress(owner, CompressionPolicy(keepTurns = 2),
+            ContextSummarizer { "previous summary" }))
+        val previousArchives = compressionRows(owner)
+        val originals = service.displayHistory(owner)
+        val archived = service.archivePage(oldArchive).messages
+        val oversized = ContextService(db, PrivateBlobs(context), runArchiveByteLimit = 1024)
+        try {
+            ArchiveCodec.encodeDocument(originals, originals.size, maxBytes = 1024)
+            fail("fixture must exceed the run archive byte limit")
+        } catch (_: app.daiyu.android.storage.CheckpointJsonWriter.ByteLimitExceeded) { }
+        val run = RunId("oversize-run")
+        val user = Message(MessageId("oversize-user"), owner, run, Message.USER_ROLE,
+            listOf(MessageBlock.Text("input", "new request")), RunStatus.COMPLETED)
+        val reply = user.copy(id = MessageId("oversize-reply"), role = Message.ASSISTANT_ROLE,
+            blocks = listOf(MessageBlock.Text("answer", "persisted reply")), status = RunStatus.RUNNING)
+        val summary = user.copy(id = MessageId("summary-oversize"), runId = RunId("summary-oversize"),
+            blocks = listOf(MessageBlock.Text("summary", SummaryCheckpoint.frame("new summary"))))
+        val checkpoint = RunCheckpoint(reply, listOf(summary, user, reply), ExecutionPhase.BOUNDARY,
+            owner = "oversize-owner", revision = 1, context = RunContextCheckpoint(compactions = 1,
+                summaries = listOf(RequestCheckpoint("summary-request", "attempt", "oversize-owner", RequestOperation.NEXT))))
+        val terminal = checkpoint.copy(message = reply.copy(status = RunStatus.COMPLETED),
+            phase = ExecutionPhase.TERMINAL, revision = 2)
+        SQLiteRuntimeStore.acquire(db, oversized).use { runtime ->
+            runtime.recoverPending()
+            db.send(user, reply)
+            runtime.commitCheckpoint(checkpoint)
+            if (!reopen) runtime.commitCheckpoint(terminal)
+        }
+        db.close()
+        db = ConversationDatabase(context)
+        service = ContextService(context, db)
+        val recovery = ContextService(db, PrivateBlobs(context), runArchiveByteLimit = 1024)
+        SQLiteRuntimeStore.acquire(db, recovery).use { it.recoverPending() }
+        val saved = checkNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(db.readableDatabase, reply.id.value))
+        assertEquals(ExecutionPhase.TERMINAL, saved.phase)
+        assertEquals(2L, saved.revision)
+        assertEquals(if (reopen) RunStatus.INTERRUPTED else RunStatus.COMPLETED, saved.message.status)
+        assertEquals(reply.blocks, saved.message.blocks)
+        assertEquals(checkpoint.history, saved.history)
+        assertEquals(originals + user + saved.message, service.displayHistory(owner))
+        assertEquals(previousArchives, compressionRows(owner))
+        assertEquals(archived, service.archivePage(oldArchive).messages)
+        assertEquals(oldArchive, service.prepareSend(owner).archiveId)
     }
 
     fun testTokenTailArchivesLogicalPrefixAndReopensWithoutLosingOriginalRows() {

@@ -80,11 +80,13 @@ internal class CheckpointJsonWriter(
         return result
     }
 
+    internal class ByteLimitExceeded : IllegalArgumentException("检查点超过字节上限")
+
     fun measureUtf8(root: Any, maxBytes: Int): Int {
         require(maxBytes >= 0)
         var size = 0
         appendUtf8(root, countOnly = true) { _, _, length ->
-            require(length <= maxBytes - size) { "检查点超过字节上限" }
+            if (length > maxBytes - size) throw ByteLimitExceeded()
             size += length
         }
         return size

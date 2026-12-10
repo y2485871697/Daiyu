@@ -171,7 +171,7 @@ class ToolEnabledChildRun(
                 }
             }
             val childRunner = ChatRunner(selected, memory, assembly.tools,
-                RunnerOptions(receiptBatchExecutor = receipts, runtimeStore = runtimeStore, contextRuntime = contextRuntime, diagnostics = diagnostics)) { message ->
+                RunnerOptions(receiptBatchExecutor = receipts, runtimeStore = runtimeStore, contextRuntime = contextRuntime, diagnostics = diagnostics, compactBeforeCompletion = false)) { message ->
                     scope.requireOwner(message)
                     progress = message.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }.take(16 * 1024)
                     changed()

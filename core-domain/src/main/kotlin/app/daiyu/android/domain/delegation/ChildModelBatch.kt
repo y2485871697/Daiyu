@@ -685,7 +685,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                     }
                                 } }
                                 val runner = ChatRunner(selected, memory, tools, RunnerOptions(
-                                    receiptBatchExecutor = receipts, diagnostics = diagnostics, contextRuntime = childContext,
+                                    receiptBatchExecutor = receipts, diagnostics = diagnostics, contextRuntime = childContext, compactBeforeCompletion = false,
                                     onRequestCompletedBoundary = {
                                         trace(activeChild, ChildTaskDiagnosticPhase.REQUEST_COMPLETED)
                                         lease?.enterBoundary(); currentDefinition(honorUserPause = false)

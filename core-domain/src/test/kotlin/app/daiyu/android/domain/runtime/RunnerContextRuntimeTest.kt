@@ -241,6 +241,9 @@ class RunnerContextRuntimeTest {
             val store = Store(); var compact = 0; var failures = 0; var opens = 0
             val runtime = object : RunContextRuntime {
                 override val windowTokens = 1000L
+                override fun failed(reason: String) {
+                    assertTrue(reason.contains("保留原文")); failures++
+                }
                 override fun localTokens(history: List<Message>, tools: List<ToolDefinition>) = 100L
                 override fun compact(history: List<Message>, billedTokens: Long?, localTokens: Long,
                     request: RequestCheckpoint, observe: (ModelEvent.Usage) -> Unit,
@@ -410,7 +413,9 @@ class RunnerContextRuntimeTest {
         assertEquals(RequestOperation.RESUME, request.operation)
         assertEquals(RequestInputCheckpoint(request, 100L, 100L, 70L), last.context!!.calibration)
         assertNull(last.context!!.pressure)
-        assertEquals(0, summaries)
+        assertEquals(1, summaries) // Accepted pressure survives resume and is handled once at completion.
+        assertTrue(last.context!!.meter!!.cloudCompactionAttempted)
+        assertNull(last.context!!.meter!!.pressureTokens)
         assertEquals(RequestUsageCheckpoint(request, ModelEvent.Usage(100, 12)), last.usage.single())
     }
     @Test fun manualCompressionIsDeferredPastToolsAndBeforeReopenEvenWithSupplementAndAutoDisabled() {

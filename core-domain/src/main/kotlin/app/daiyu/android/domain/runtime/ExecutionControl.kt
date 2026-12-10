@@ -175,6 +175,8 @@ class RunnerOptions(
     val onTerminalTargetChanged: (RunExecutionOwner) -> Unit = {},
     val replyAdmission: ReplyAdmissionGate? = null,
     val onWorkflowClosureRequested: () -> Unit = {},
+    // A completed child has no future conversation that can reuse a terminal summary.
+    val compactBeforeCompletion: Boolean = true,
 ) {
     init {
         require(batchExecutor == null || receiptBatchExecutor == null)

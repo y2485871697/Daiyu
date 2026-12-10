@@ -1452,7 +1452,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                         // The last provider receipt can cross the threshold even when there
                         // is no tool continuation. Honor it before reserving the terminal row,
                         // without opening another main-model request.
-                        if (contextState?.meter?.pressureTokens != null) awaitContextCapacity(beforeCompletion = true)
+                        if (options.compactBeforeCompletion && contextState?.meter?.pressureTokens != null)
+                            awaitContextCapacity(beforeCompletion = true)
                         val decision = synchronized(terminalLock) {
                             if (stopped.get() || terminalReserved) throw InterruptedException()
                             when {

@@ -96,7 +96,12 @@ class StopDisclosureContractTest(unittest.TestCase):
         before_map = source[begin:end]
         self.assertIn('withStoppedDisplayRows(it, savedTimeline)', before_map)
         self.assertIn('withStoppedRuns(shown.map { it.second }, savedTimeline)', before_map)
-        self.assertIn('val workflowBoundaries = visibleTimeline.filterNot', before_map)
+        self.assertIn('val workflowBoundaries = app.daiyu.android.timeline.workflowBoundaries(visibleTimeline)', before_map)
+        placement = (ROOT / 'app/src/main/kotlin/app/daiyu/android/timeline/CompressionPlacement.kt').read_text()
+        projection = placement.split('fun workflowBoundaries(', 1)[1].split('internal fun compressionActivitiesByAnchor', 1)[0]
+        self.assertIn('timeline.filterNot { it is ChatTimelineEntry.Stopped', projection)
+        self.assertIn('it.anchor.listKey', projection)
+        self.assertIn('boundariesAfter = workflowBoundaries', source[end:])
         self.assertIn('timeline = visibleTimeline', before_map)
 
 if __name__ == '__main__': unittest.main()

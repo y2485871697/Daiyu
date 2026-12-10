@@ -84,7 +84,12 @@ class ContextUsageWiringContractTest(unittest.TestCase):
         service = text('context/ContextService.kt')
         self.assertEqual(2, service.count('CloudContextUsageStore.invalidate(db, id)'))
         self.assertIn('CloudContextUsageStore.invalidate(db, id)', text('storage/MessageActionStore.kt'))
-        self.assertLess(service.index('check(inserted != -1L)'), service.index('CloudContextUsageStore.invalidate(db, id)'))
+        commit = service.split('RuntimeDiagnostics.measure(Stage.SUMMARY_COMMIT)', 1)[1].split('terminal = terminal.copy(succeeded = true)', 1)[0]
+        self.assertLess(commit.index('transactions.run { db ->'), commit.index('insertSummary(db, id,'))
+        self.assertLess(commit.index('insertSummary(db, id,'), commit.index('CloudContextUsageStore.invalidate(db, id)'))
+        insert = service.split('private fun insertSummary(', 1)[1].split('internal fun <T> readQuery', 1)[0]
+        self.assertIn('check(db.insertOrThrow("context_archives"', insert)
+        self.assertIn('!= -1L)', insert)
 
     def test_all_request_sources_update_the_conversation_ledger(self):
         for path in ('storage/SQLiteRuntimeStore.kt', 'model/usage/SQLiteAdditionalUsageStore.kt',

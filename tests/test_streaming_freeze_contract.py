@@ -66,9 +66,9 @@ class StreamingFreezeContract(unittest.TestCase):
         self.assertLess(encode.index('val size = measureUtf8(root, maxBytes)'),
                         encode.index('val result = ByteArray(size)'))
         measure = writer.split('fun measureUtf8(root: Any, maxBytes: Int)', 1)[1].split('private fun appendUtf8', 1)[0]
-        self.assertIn('require(length <= maxBytes - size)', measure)
+        self.assertIn('if (length > maxBytes - size) throw ByteLimitExceeded()', measure)
         self.assertIn('appendUtf8(root, countOnly = true)', measure)
-        self.assertLess(measure.index('require(length <= maxBytes - size)'), measure.index('size += length'))
+        self.assertLess(measure.index('if (length > maxBytes - size) throw ByteLimitExceeded()'), measure.index('size += length'))
         self.assertIn('return size', measure)
         self.assertNotIn('encoded.toByteArray(Charsets.UTF_8).size', store)
         self.assertNotIn('it.toByteArray(Charsets.UTF_8).size', codec)

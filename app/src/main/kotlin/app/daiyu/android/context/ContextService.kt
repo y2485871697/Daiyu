@@ -123,20 +123,21 @@ class ContextService internal constructor(private val store: ConversationDatabas
 
     internal fun prepareSendWithRevision(id: ConversationId, policy: CompressionPolicy,
         summarizer: ContextSummarizer?, pendingMessages: List<Message>,
-        cancelled: () -> Boolean): Pair<PreparedContext, String> {
+        cancelled: () -> Boolean, captureOriginals: (List<Message>) -> Unit = {}): Pair<PreparedContext, String> {
         val (prepared, revision) = prepareSendInternal(id, policy, summarizer, pendingMessages, cancelled,
-            includeRevision = true)
+            includeRevision = true, captureOriginals = captureOriginals)
         return prepared to checkNotNull(revision)
     }
 
     private fun prepareSendInternal(id: ConversationId, policy: CompressionPolicy,
         summarizer: ContextSummarizer?, pendingMessages: List<Message>, cancelled: () -> Boolean,
-        includeRevision: Boolean): Pair<PreparedContext, String?> {
+        includeRevision: Boolean, captureOriginals: (List<Message>) -> Unit = {}): Pair<PreparedContext, String?> {
         checkCancellation(cancelled)
         val pending = pendingMessages.toList()
         require(pending.all { it.conversationId == id }) { "待发送消息不属于当前会话" }
         val (before, revision) = RuntimeDiagnostics.measure(Stage.CONTEXT_READ) { transactions.run { db ->
             val originals = readHistory(db, id, null)
+            captureOriginals(originals)
             val revision = if (includeRevision) RuntimeDiagnostics.measure(Stage.CONTEXT_REVISION) {
                 ContextRevision.digest(originals)
             } else null
@@ -522,11 +523,12 @@ class ContextService internal constructor(private val store: ConversationDatabas
     private fun branchInternal(id: ConversationId, through: MessageId,
         videos: app.daiyu.android.backup.BackupVideoAssets?,
         copyAssets: ((List<Message>, List<Message>) -> List<Message>)?): ConversationId = transactions.run { db ->
-        ensureIdle(db, id); verifyArchives(db, id)
+        ensureIdle(db, id)
         check(videos != null || !app.daiyu.android.storage.SQLiteMessageVideoStore.hasVideos(db, id.value)) {
             "此操作尚不能重新绑定原视频，未修改会话"
         }
         val original = read(db, id)
+        verifyArchives(db, id, original)
         val originalVideos = original.map { it.inlineVideoInputs() }
         val index = original.indexOfFirst { it.id == through }
         require(index >= 0 && original[index].status == RunStatus.COMPLETED) { "只能从已完成消息分支" }
@@ -627,8 +629,10 @@ class ContextService internal constructor(private val store: ConversationDatabas
     }
     /** Physical truncation makes paged UI and next model context agree. Optional user correction invalidates every summary. */
     fun revise(id: ConversationId, through: MessageId, replacementUserText: String? = null) = transactions.run { db ->
-        ensureIdle(db, id); verifyArchives(db, id)
-        val original = read(db, id); val selected = original.firstOrNull { it.id == through } ?: error("消息不存在")
+        ensureIdle(db, id)
+        val original = read(db, id)
+        verifyArchives(db, id, original)
+        val selected = original.firstOrNull { it.id == through } ?: error("消息不存在")
         require(selected.status == RunStatus.COMPLETED)
         if (replacementUserText != null) require(selected.role == "user" && replacementUserText.isNotBlank())
         val cutoff = original.indexOf(selected) + 1
@@ -658,14 +662,14 @@ class ContextService internal constructor(private val store: ConversationDatabas
     internal fun prepareActionSend(id: ConversationId, retained: List<Message>, policy: CompressionPolicy,
         pending: List<Message>, pendingVideos: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList(),
         keepUser: MessageId? = null): PreparedContext = transactions.run { db ->
-        validateActionArchives(db, id)
+        validateActionArchives(db, id, retained)
         val inputs = MessageHistory.expand(retained).flatMap { it.inlineVideoInputs() }
         effective(db, id, retained, suppliedVideos = inputs, keepUser = keepUser).also {
             requireCapacity(policy, it.messages + pending, it.videoTokens + DaiyuCompaction.videoTokens(pendingVideos))
         }
     }
 
-    internal fun validateActionArchives(db: SQLiteDatabase, id: ConversationId) = verifyArchives(db, id)
+    internal fun validateActionArchives(db: SQLiteDatabase, id: ConversationId, current: List<Message> = emptyList()) = verifyArchives(db, id, current)
 
     /** Remove invalid summary references, not immutable original blobs. Unchanged prefixes survive. */
     internal fun retainActionArchives(db: SQLiteDatabase, id: ConversationId, retained: List<Message>,
@@ -718,11 +722,11 @@ class ContextService internal constructor(private val store: ConversationDatabas
         }
     }
 
-    private fun verifyArchives(db: SQLiteDatabase, id: ConversationId) {
+    private fun verifyArchives(db: SQLiteDatabase, id: ConversationId, current: List<Message> = emptyList()) {
         val ownerBlobs = blobs.forConversation(id.value)
         db.rawQuery("SELECT blob_hash,revision,prefix_count FROM context_archives WHERE conversation_id=?", arrayOf(id.value)).use { c -> while (c.moveToNext()) {
             if (SummaryReference.from(c.getString(0)) != null) continue
-            val archived = ownerBlobs.readArchive(c.getString(0), emptyList()).messages.also { MessageHistory.expand(it) }
+            val archived = ownerBlobs.readArchive(c.getString(0), current).messages.also { MessageHistory.validate(it) }
             require(archived.all { it.conversationId == id } && archived.size == c.getInt(2) &&
                 ContextRevision.digest(archived) == c.getString(1)) { "缺档或原文身份不符；拒绝修订" }
         } }

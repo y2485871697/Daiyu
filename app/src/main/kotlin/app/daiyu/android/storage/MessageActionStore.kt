@@ -134,7 +134,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     fun deleteTurn(target: MessageActionTarget) = transactions.run { db ->
         val history = authorize(db, target)
         val retained = MessageHistoryCut.prefix(history, MessageHistoryCut.index(history, target))
-        context.validateActionArchives(db, target.conversationId)
+        context.validateActionArchives(db, target.conversationId, history)
         commitPrefix(db, target.conversationId, history, retained)
     }
 
@@ -187,7 +187,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         val prefix = MessageHistoryCut.prefix(history, userIndex)
         // Historical tool results stay data. No prior tool session, approval or attempt is resumed.
         ModelHistory.requireResolvedTools(prefix)
-        context.validateActionArchives(db, target.conversationId)
+        context.validateActionArchives(db, target.conversationId, history)
         val edited = selected.copy(blocks = blocks, protocolItems = emptyList(),
             historySegments = emptyList(), status = RunStatus.COMPLETED, error = null)
         val user = if (addedImages.isEmpty()) edited else appendEditImages(edited, addedImages)
@@ -240,7 +240,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     fun commitRegenerationCut(revision: MessageRevision) = transactions.run { db ->
         val retained = checkNotNull(revision.regenerationRetained)
         val history = authorizeRevision(db, revision)
-        context.validateActionArchives(db, revision.target.conversationId)
+        context.validateActionArchives(db, revision.target.conversationId, history)
         commitPrefix(db, revision.target.conversationId, history, retained)
     }
 

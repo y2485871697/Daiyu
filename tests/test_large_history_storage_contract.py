@@ -29,7 +29,7 @@ class LargeHistoryStorageContractTest(unittest.TestCase):
         context = ROOT / "app/src/main/kotlin/app/daiyu/android/context"
         revise = (context / "ContextService.kt").read_text().split("private fun verifyArchives", 1)[1].split("private fun ensureIdle", 1)[0]
         branch = (context / "ProductionConversationBranch.kt").read_text().split("snapshot.archives.forEach", 1)[1].split("snapshot.attachments", 1)[0]
-        self.assertIn('ownerBlobs.readArchive(c.getString(0), emptyList()).messages', revise)
+        self.assertIn('ownerBlobs.readArchive(c.getString(0), current).messages', revise)
         self.assertIn('blobs.readArchive(row.getString("blob_hash"), snapshot.history).messages', branch)
         for path in (revise, branch):
             self.assertIn("ContextRevision.digest(archived)", path)

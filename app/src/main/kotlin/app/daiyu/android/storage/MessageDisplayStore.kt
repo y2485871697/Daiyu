@@ -40,7 +40,7 @@ internal object MessageDisplayStore {
                 metadata.subList(first, metadata.size)
             }
         }
-        var remaining = ChatHistoryPayload.PAGE_BYTES
+        var remaining = ChatHistoryPayload.pageBudget
         val ids = inScope.asReversed().takeWhile { remaining -= it.bytes; remaining >= 0 }.asReversed()
         check(ids.isNotEmpty() || inScope.isEmpty()) { "单条消息超出历史页面读取上限" }
         val rows = ids.map { row ->

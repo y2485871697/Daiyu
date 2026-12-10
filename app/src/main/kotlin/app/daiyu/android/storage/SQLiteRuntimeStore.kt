@@ -280,14 +280,14 @@ internal class SQLiteRuntimeStore private constructor(
         val encoded = RunCheckpointCodec.encodeUtf8(result, checkpointJsonWriter, saved.owner)
         if (actual.status == RunStatus.RUNNING) database.writeRuntimeMessage(db, result.message)
         contextService?.publishRunArchive(db, result)
-        writeCheckpoint(db, result, encoded, RuntimeCheckpointStamp.of(saved, prior.processOwner))
+        writeCheckpoint(db, result, encoded, RuntimeCheckpointStamp.of(saved, prior.processOwner), saved.owner)
         return result
     }
     private fun sameIdentity(a: Message, b: Message) {
         require(a.id == b.id && a.conversationId == b.conversationId && a.runId == b.runId)
     }
     private fun writeCheckpoint(db: SQLiteDatabase, checkpoint: RunCheckpoint, encoded: ByteArray,
-        prior: RuntimeCheckpointStamp?) {
+        prior: RuntimeCheckpointStamp?, recoveryOwner: String? = null) {
         val columns = "message_id,conversation_id,run_id,owner,revision,phase,process_owner,payload"
         val sql = if (prior == null) "INSERT INTO runtime_checkpoints($columns) VALUES(?,?,?,?,?,?,?,CAST(? AS TEXT))"
             else "UPDATE runtime_checkpoints SET message_id=?,conversation_id=?,run_id=?,owner=?,revision=?,phase=?,process_owner=?,payload=CAST(? AS TEXT) " +
@@ -310,6 +310,11 @@ internal class SQLiteRuntimeStore private constructor(
                 check(statement.executeUpdateDelete() == 1)
             }
         }
+        // The projection must never confirm a checkpoint modified by a SQL trigger.
+        check(db.compileStatement("SELECT CAST(payload AS BLOB)=? FROM runtime_checkpoints WHERE message_id=?").use {
+            it.bindBlob(1, encoded); it.bindString(2, checkpoint.message.id.value); it.simpleQueryForLong() == 1L
+        }) { "检查点写入回执不一致" }
+        CheckpointDisplayEvidence.write(db, checkpoint, recoveryOwner)
     }
     @Synchronized override fun close() {
         if (!closed) {

@@ -118,6 +118,24 @@ class RetainedToolOutcomesTest : android.test.AndroidTestCase() {
         assertEquals(done, database.messages(done.conversationId).last().second)
     }
 
+    fun testCompactEvidenceDoesNotDecodeAgainAndInvalidatesOnPayloadChange() {
+        val done = run(listOf(DispatchOutcome.Confirmed("ok", false)), "compact-evidence")
+        val source = RetainedToolOutcomes.sources(listOf(done)).single()
+        val sql = database.writableDatabase
+        val id = done.id.value
+        val original = checkNotNull(SQLiteText.read(sql, "runtime_checkpoints", "payload", "message_id", id))
+        fun read(budget: Long) = CheckpointDisplayEvidence.read(sql, source, CheckpointDisplayEvidence.LegacyBudget(budget))
+        assertEquals(ToolDisposition.SUCCEEDED, read(0)!!.outcomes.values.single())
+        sql.execSQL("DELETE FROM checkpoint_display_header WHERE message_id=?", arrayOf(id))
+        assertNull(read(0))
+        assertEquals(ToolDisposition.SUCCEEDED, read(16L * 1024 * 1024)!!.outcomes.values.single())
+        assertEquals(ToolDisposition.SUCCEEDED, read(0)!!.outcomes.values.single())
+        sql.execSQL("UPDATE runtime_checkpoints SET payload='{}' WHERE message_id=?", arrayOf(id))
+        assertNull(read(0))
+        sql.execSQL("UPDATE runtime_checkpoints SET payload=? WHERE message_id=?", arrayOf(original, id))
+        assertEquals(ToolDisposition.SUCCEEDED, read(16L * 1024 * 1024)!!.outcomes.values.single())
+    }
+
     fun testUnknownIsNotTurnedIntoConfirmedErrorOrSuccess() {
         val stopped = run(listOf(DispatchOutcome.Unknown("lost_receipt")), "unknown")
         val tool = stopped.blocks.filterIsInstance<MessageBlock.Tool>().single()

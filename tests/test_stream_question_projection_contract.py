@@ -14,8 +14,10 @@ class StreamQuestionProjectionContract(unittest.TestCase):
         self.assertIn('current.offer?.pending?.callId==call.id', projection)
     def test_worker_snapshot_shares_one_checkpoint_decode_for_receipts_and_questions(self):
         text = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/RetainedToolOutcomes.kt').read_text()
-        self.assertEqual(1, text.count('SQLiteRuntimeStore.readQuestionCheckpoint('))
-        self.assertIn('QuestionCheckpointEvidence.from(snapshot, recoveryOwner)', text)
+        self.assertEqual(1, text.count('CheckpointDisplayEvidence.read('))
+        evidence = (ROOT / 'app/src/main/kotlin/app/daiyu/android/storage/CheckpointDisplayEvidence.kt').read_text()
+        self.assertEqual(1, evidence.count('SQLiteRuntimeStore.readQuestionCheckpoint('))
+        self.assertIn('QuestionCheckpointEvidence.from(', evidence)
         host = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()
         self.assertIn('controller.questionWaiting(message)', host)
         self.assertIn('toolReceiptSnapshot?.questionEvidence(conversation.value, run.value, message.value)', host)

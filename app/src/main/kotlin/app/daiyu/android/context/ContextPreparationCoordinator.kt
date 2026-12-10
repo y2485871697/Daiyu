@@ -81,6 +81,7 @@ class PreparedSendContext internal constructor(
     history: PreparedContext,
     /** Compare against authoritative raw history under the host's send transaction/owner lock. */
     val expectedHistoryRevision: String,
+    internal val physicalHistory: List<Message>? = null,
 ) {
     val history: PreparedContext = history.copy(messages = freezeContextMessages(history.messages))
     val messages: List<Message> = freezeContextMessages(this.history.messages + frozen.pendingMessages)
@@ -172,19 +173,21 @@ class ContextPreparationCoordinator(
         check(frozen.consumed.compareAndSet(false, true)) { "准备快照只能消费一次；不得自动重发" }
         frozen.cancellation.check()
         // Read the revision and effective history from the same originals, then CAS on acceptance.
+        var physical: List<Message>? = null
         val (history, revision) = service.prepareSendWithRevision(frozen.conversationId, frozen.policy, frozen.summarizer,
-            pendingMessages = frozen.pendingMessages, cancelled = { frozen.cancellation.isCancelled })
+            pendingMessages = frozen.pendingMessages, cancelled = { frozen.cancellation.isCancelled },
+            captureOriginals = { physical = freezeContextMessages(it) })
         // Do not add a fallible post-publication phase: cancellation/commit fencing belongs to
         // the parent. Service has already checked cancellation in its publication transaction.
-        return PreparedSendContext(frozen, history, revision)
+        return PreparedSendContext(frozen, history, revision, physical)
     }
 }
 
 /** 复制消息及历史片段中的列表并设为不可修改，避免后续修改影响已冻结的上下文。 */
 internal fun freezeContextMessages(messages: List<Message>): List<Message> = immutable(messages.map { message ->
-    message.copy(blocks = immutable(message.blocks), protocolItems = immutable(message.protocolItems),
+    message.copy(blocks = immutable(message.blocks), protocolItems = immutable(message.protocolItems), reportedReasoning = immutable(message.reportedReasoning),
         historySegments = immutable(message.historySegments.map { segment ->
-            segment.copy(blocks = immutable(segment.blocks), protocolItems = immutable(segment.protocolItems))
+            segment.copy(blocks = immutable(segment.blocks), protocolItems = immutable(segment.protocolItems), reportedReasoning = immutable(segment.reportedReasoning))
         }))
 })
 

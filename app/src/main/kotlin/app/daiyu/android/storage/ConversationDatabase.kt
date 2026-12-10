@@ -43,9 +43,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
         }
     }
     private val initialDisplay = RetainedDisplayWindow()
+    private val chatRows = ChatRowRevision()
+
+    internal fun trimChatCaches() { initialDisplay.clear(); chatRows.clear() }
 
     @Synchronized override fun close() {
         initialDisplay.clear()
+        chatRows.clear()
         super.close()
     }
 
@@ -53,6 +57,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
         super.onOpen(db)
         app.daiyu.android.context.DatabaseTransactions { db }.run { transaction ->
             RetainedDisplayWindow.install(transaction)
+            CheckpointDisplayEvidence.install(transaction)
+            ChatRowRevision.install(transaction)
             ConversationOutputTimes.install(transaction)
             SQLiteChildTaskStore.installAssignmentSchema(transaction)
             app.daiyu.android.model.usage.SQLiteChildUsageStore.installSchema(transaction)
@@ -1077,7 +1083,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         } finally { db.endTransaction() }
     }
     internal fun chatMessages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50): List<Pair<Long, Message>> =
-        readMessages(id, before, limit, bounded = true)
+        ChatHistoryPayload.readOne { readMessages(id, before, limit, bounded = true) }
 
     fun messages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50): List<Pair<Long, Message>> =
         readMessages(id, before, limit, bounded = false)
@@ -1085,13 +1091,16 @@ class ConversationDatabase internal constructor(context: Context, private val af
     private fun readMessages(id: ConversationId, before: Long, limit: Int, bounded: Boolean): List<Pair<Long,Message>> {
         require(limit in 1..200) {"分页数量须为1至200"}
         val db=readableDatabase
+        val cacheable = bounded && !db.inTransaction()
+        val previous = if (cacheable) chatRows.snapshot(id) else emptyMap()
+        val next = linkedMapOf<String, ChatRowRevision.Entry>()
         db.beginTransaction()
         val result = try {
-            val sizeColumn = if (bounded) ",${ChatHistoryPayload.RAW_BYTES_SQL}" else ""
+            val sizeColumn = if (bounded) ",${ChatHistoryPayload.RAW_BYTES_SQL},coalesce((SELECT revision FROM chat_row_revision WHERE message_id=messages.id),0)" else ""
             val ids=db.rawQuery("SELECT seq,id$sizeColumn FROM messages WHERE conversation_id=? AND seq<? ORDER BY seq DESC LIMIT ?",
                 arrayOf(id.value,before.toString(),limit.toString())).use { c ->
                 buildList {
-                    var remaining = ChatHistoryPayload.PAGE_BYTES
+                    var remaining = ChatHistoryPayload.pageBudget
                     while (c.moveToNext()) {
                         if (bounded) {
                             remaining -= c.getLong(2)
@@ -1100,14 +1109,20 @@ class ConversationDatabase internal constructor(context: Context, private val af
                                 break // The following page starts immediately before our oldest row.
                             }
                         }
-                        add(c.getLong(0) to c.getString(1))
+                        add(Triple(c.getLong(0), c.getString(1), if (bounded) c.getLong(3) else -1L))
                     }
                 }.reversed()
             }
-            val result=ids.map { (seq,key) -> seq to storedMessage(db,id,key) }
+            val result=ids.map { (seq,key,revision) ->
+                if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                val message = previous[key]?.takeIf { it.revision == revision }?.message ?: storedMessage(db,id,key).let { if (cacheable) app.daiyu.android.context.freezeContextMessages(listOf(it)).single() else it }
+                if (cacheable) next[key] = ChatRowRevision.Entry(revision, message)
+                seq to message
+            }
             db.setTransactionSuccessful()
             result
         } finally { db.endTransaction() }
+        if (cacheable) chatRows.put(id, next)
         result.forEach { (_, message) ->
             val candidates = (message.blocks + message.historySegments.flatMap { it.blocks }).any {
                 it is MessageBlock.Text && app.daiyu.android.model.LegacySearchDisplay.candidate(it.text)

@@ -7,7 +7,7 @@ import app.daiyu.android.domain.runtime.ExecutionPhase
 import app.daiyu.android.domain.runtime.ToolDisposition
 import app.daiyu.android.domain.ToolInvocation
 import app.daiyu.android.storage.ConversationDatabase
-import app.daiyu.android.storage.SQLiteRuntimeStore
+import app.daiyu.android.storage.CheckpointDisplayEvidence
 import app.daiyu.android.storage.SQLiteChildTaskStore
 import app.daiyu.android.domain.delegation.ChildRunOwner
 import app.daiyu.android.ui.screens.chat.conversation.childTaskReceiptOwners
@@ -25,7 +25,7 @@ import java.util.IdentityHashMap
 /** 从 Runner 持久化回执读取工具结果状态。 */
 internal object RetainedToolOutcomes {
     private data class Owner(val conversation: String, val run: String, val message: String)
-    private data class Result(val invocation: ToolInvocation, val text: String?, val position: Int)
+    internal data class Result(val invocation: ToolInvocation, val text: String?, val position: Int)
 
     internal data class Source(val conversation: String, val run: String, val message: String,
         val status: RunStatus, val tools: List<MessageBlock.Tool>)
@@ -72,7 +72,7 @@ internal object RetainedToolOutcomes {
             }
         }
 
-    private fun outcomes(message: Message, tools: List<ToolRecord>): Map<Result, ToolDisposition> {
+    internal fun outcomes(message: Message, tools: List<ToolRecord>): Map<Result, ToolDisposition> {
         val projected = sourceBlocks(message)
         val visibleUnreturned = projected.filterIsInstance<MessageBlock.Tool>()
             .filter { it.result == null }.toSet()
@@ -206,6 +206,7 @@ internal object RetainedToolOutcomes {
                 val childAgentNames = mutableMapOf<ChildRunOwner, String>()
                 val children = SQLiteChildTaskStore(database)
                 val lookedUp = mutableSetOf<ChildRunOwner>()
+                val budget = CheckpointDisplayEvidence.LegacyBudget()
                 val records = buildMap {
                     for (source in sources(messages, display)) {
                         source.tools.forEach { block ->
@@ -215,19 +216,16 @@ internal object RetainedToolOutcomes {
                                     .getOrNull()?.let { childAgentNames[owner] = it }
                             }
                         }
-                        val (snapshot, recoveryOwner) = runCatching {
-                            SQLiteRuntimeStore.readQuestionCheckpoint(database.readableDatabase, source.message)
-                        }.getOrNull() ?: continue
-                        if (snapshot.message.id.value != source.message || snapshot.message.runId.value != source.run ||
-                            snapshot.message.conversationId.value != source.conversation) continue
+                        val evidence = try {
+                            CheckpointDisplayEvidence.read(database.readableDatabase, source, budget)
+                        } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
+                        catch (_: Exception) { null } ?: continue
                         val owner = Owner(source.conversation, source.run, source.message)
                         blockPositions.getOrPut(owner) { IdentityHashMap() }.also { positions ->
                             source.tools.forEachIndexed { position, block -> positions[block] = position }
                         }
-                        if (snapshot.tools.any { it.invocation.name == app.daiyu.android.domain.question.ASK_USER_TOOL_NAME }) {
-                            questions[owner] = QuestionCheckpointEvidence.from(snapshot, recoveryOwner)
-                        }
-                        put(owner, outcomes(snapshot.message, snapshot.tools))
+                        evidence.question?.let { questions[owner] = it }
+                        put(owner, evidence.outcomes)
                     }
                 }
                 return Snapshot(records, questions.toMap(), blockPositions, childAgentNames.toMap())

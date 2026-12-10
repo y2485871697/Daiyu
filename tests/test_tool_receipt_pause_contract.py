@@ -85,7 +85,7 @@ class ToolReceiptPauseContract(unittest.TestCase):
         self.assertIn('if (message.historySegments.isEmpty()) message.blocks else message.historySegments', blocks)
         self.assertIn('filter { it.role == Message.ASSISTANT_ROLE }', blocks)
         self.assertNotIn('message.blocks +', source)
-        outcomes = source.split('private fun outcomes(', 1)[1].split('fun committedReader(', 1)[0]
+        outcomes = source.split('internal fun outcomes(', 1)[1].split('fun committedReader(', 1)[0]
         self.assertIn('if (tailStart < 0 || projected.subList(tailStart, projected.size) != physical) return emptyMap()', outcomes)
         self.assertIn('it.invocation == block.invocation && it.result == block.result', outcomes)
         self.assertIn('projected.take(tailStart).count { it is MessageBlock.Tool }', outcomes)
@@ -93,7 +93,9 @@ class ToolReceiptPauseContract(unittest.TestCase):
         self.assertIn('occurrences[block.invocation.id] == 1', outcomes)
         self.assertIn('Result(block.invocation, block.result, position) to record.disposition', outcomes)
         read = source.split('fun read(database:', 1)[1].split('fun pendingProjection(', 1)[0]
-        self.assertIn('put(owner, outcomes(snapshot.message, snapshot.tools))', read)
+        self.assertIn('put(owner, evidence.outcomes)', read)
+        projection = (ROOT / 'app/src/main/kotlin/app/daiyu/android/storage/CheckpointDisplayEvidence.kt').read_text()
+        self.assertIn('RetainedToolOutcomes.outcomes(m, checkpoint.tools)', projection)
         reader = source.split('fun committedReader(', 1)[1].split('internal class Snapshot', 1)[0]
         self.assertIn('val committed = outcomes(message, receipts.tools)', reader)
 

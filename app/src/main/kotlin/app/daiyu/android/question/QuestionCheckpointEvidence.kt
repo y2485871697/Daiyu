@@ -27,8 +27,12 @@ internal class QuestionCheckpointEvidence private constructor(
 
     companion object {
         fun from(snapshot: RunCheckpoint, recoveryOwner: String?): QuestionCheckpointEvidence =
-            QuestionCheckpointEvidence(snapshot.message.id, snapshot.message.conversationId, snapshot.message.runId,
-                snapshot.owner, recoveryOwner,
-                snapshot.tools.map { it.invocation }.filter { it.name == ASK_USER_TOOL_NAME }.toSet())
+            from(snapshot.message.id, snapshot.message.conversationId, snapshot.message.runId, snapshot.owner,
+                recoveryOwner, snapshot.tools.map { it.invocation })
+
+        internal fun from(message: MessageId, conversation: ConversationId, run: RunId, owner: String,
+            recoveryOwner: String?, calls: List<ToolInvocation>): QuestionCheckpointEvidence =
+            QuestionCheckpointEvidence(message, conversation, run, owner, recoveryOwner,
+                calls.filter { it.name == ASK_USER_TOOL_NAME }.toSet())
     }
 }

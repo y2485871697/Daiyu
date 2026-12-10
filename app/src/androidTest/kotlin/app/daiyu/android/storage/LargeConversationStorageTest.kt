@@ -106,6 +106,25 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
         assertEquals(db.messages(pending.conversationId), earlier + latest)
     }
 
+    fun testChatRowsReuseUnchangedGraphsAndInvalidateOnSqlUpdate() {
+        val db = open(fresh())
+        val pending = seed(db)
+        val text = "x".repeat(2_200_000)
+        db.save(pending.copy(status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Text("large", text))))
+        val first = db.chatMessages(pending.conversationId)
+        repeat(8) {
+            val next = db.chatMessages(pending.conversationId)
+            assertSame(first.last().second, next.last().second)
+        }
+        db.writableDatabase.execSQL("UPDATE messages SET error='changed' WHERE id=?", arrayOf(pending.id.value))
+        val changed = db.chatMessages(pending.conversationId)
+        assertNotSame(first.last().second, changed.last().second)
+        assertEquals("changed", changed.last().second.error)
+        assertEquals(text, (changed.last().second.blocks.single() as MessageBlock.Text).text)
+        db.trimChatCaches()
+        assertNotSame(changed.last().second, db.chatMessages(pending.conversationId).last().second)
+    }
+
     fun testDisplayHistoryStreamsPastLargeProtocolAndLeavesItUnchanged() {
         val db = open(fresh())
         val pending = seed(db)

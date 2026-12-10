@@ -99,6 +99,10 @@ class ChatApplication:Application() {
     lateinit var hapticsRuntime: app.daiyu.android.haptics.HapticsRuntime
         private set
     private var touchHaptics: AutoCloseable? = null
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::controller.isInitialized) controller.database.trimChatCaches()
+    }
     override fun onCreate() {
         super.onCreate()
         try { RuntimeDiagnostics.install(java.io.File(noBackupFilesDir, "diagnostics-v1/runtime-trace")) } catch (_: Throwable) { }
@@ -4337,7 +4341,8 @@ class ChatController internal constructor(private val application:Application,
         }
         if(preparationCancelled(token)) return null
         val physicalVideoHistory = try {
-            if (actionRevision == null) ControllerVideoHistory(database).capture(conversationId)
+            if (actionRevision == null) ControllerVideoHistorySnapshot(conversationId, conversation != null,
+                checkNotNull(preparedContext.physicalHistory))
             else ControllerVideoHistorySnapshot(conversationId, true, regenerationCut ?: actionRevision.original)
         }
         catch (_: Exception) {

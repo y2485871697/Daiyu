@@ -5,9 +5,16 @@ import app.daiyu.android.domain.*
 
 /** Budget the encoded inputs before decoding. A row limit alone does not bound protocol history. */
 internal object ChatHistoryPayload {
+    private val reads = java.util.concurrent.locks.ReentrantLock(true)
+    fun <T> readOne(block: () -> T): T {
+        try { reads.lockInterruptibly() } catch (_: InterruptedException) { throw java.util.concurrent.CancellationException() }
+        try { return block() } finally { reads.unlock() }
+    }
+
     const val MAX_ROWS = 200
     const val PAGE_BYTES = 16L * 1024 * 1024
-    private const val RETAINED_BYTES = 32L * 1024 * 1024
+    val pageBudget: Long get() = minOf(PAGE_BYTES, Runtime.getRuntime().maxMemory() / 16)
+    private val RETAINED_BYTES: Long get() = pageBudget * 2
     private const val ROW_OVERHEAD = 256L
     const val DISPLAY_BYTES_SQL = "length(CAST(blocks AS BLOB)) + length(CAST(history_segments AS BLOB)) + " +
         "coalesce(length(CAST(error AS BLOB)),0) + $ROW_OVERHEAD"

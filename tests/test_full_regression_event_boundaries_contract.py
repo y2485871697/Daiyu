@@ -9,7 +9,7 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
         controller = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ChatController.kt').read_text()
         send = controller.split('val preparedContext = try {', 1)[1]
         self.assertLess(send.index('coordinator.prepare(frozen)'),
-                        send.index('ControllerVideoHistory(database).capture(conversationId)'))
+                        send.index('checkNotNull(preparedContext.physicalHistory)'))
         case = (ANDROID / 'ControllerLifecycleTest.kt').read_text().split(
             'fun testCredentialHistoryAndTransactionFailuresPreserveDraftWithoutModelOpen()', 1)[1].split('    fun ', 1)[0]
         for token in ('assertEquals("上下文或摘要准备失败",f.controller.problem)',

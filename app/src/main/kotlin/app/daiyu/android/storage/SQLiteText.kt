@@ -19,7 +19,10 @@ internal object SQLiteText {
     private fun readInternal(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
         maxBytes: Long, cancellationSignal: CancellationSignal?): String? {
         val initial = firstChunk(db, table, column, key, id, maxBytes, cancellationSignal) ?: return null
-        fun decode() = decodeChunks(initial.first, initial.second, { cancellationSignal?.throwIfCanceled() }) { consumed ->
+        fun decode() = decodeChunks(initial.first, initial.second, {
+            cancellationSignal?.throwIfCanceled()
+            if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+        }) { consumed ->
             nextChunk(db, table, column, key, id, cancellationSignal, consumed)
         }
         // Only large fields need a dedicated before/after heap sample. Fixed numeric source

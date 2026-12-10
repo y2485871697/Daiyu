@@ -80,6 +80,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
@@ -6204,10 +6205,10 @@ class MainActivity : ComponentActivity() {
             try {
                 val prepared = try {
                     withContext(Dispatchers.IO) {
-                        val rows = if (reloadTail) readAcceptedWindow(id, first)
+                        val rows = runInterruptible { if (reloadTail) readAcceptedWindow(id, first)
                         else read(id, if (newOwner || last == null) Long.MAX_VALUE else last + 1,
                             if (count == 0) 50 else count + if (newOwner) 2 else 0)
-                            .filter { first == null || it.first >= first }
+                            .filter { first == null || it.first >= first } }
                         val context = coroutineContext
                         val presentations = if (capturedDisplay == null) null else try {
                             app.daiyu.android.ui.screens.chat.conversation.prepareHistoryPresentations(
@@ -6280,7 +6281,7 @@ class MainActivity : ComponentActivity() {
         val owner = loadedHistoryOwner(conversation.id)
         lifecycleScope.launch {
             val rows = try {
-                withContext(Dispatchers.IO) { readAcceptedWindow(conversation.id, first) }
+                withContext(Dispatchers.IO) { runInterruptible { readAcceptedWindow(conversation.id, first) } }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) { null }
@@ -8089,7 +8090,7 @@ class MainActivity : ComponentActivity() {
         val task = lifecycleScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val snapshot = withContext(Dispatchers.IO) {
-                    RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PREPARE) { read(rows, display) }
+                    runInterruptible { ChatHistoryPayload.readOne { RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PREPARE) { read(rows, display) } } }
                 }
                 completeToolReceipts(request, key, snapshot)
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }

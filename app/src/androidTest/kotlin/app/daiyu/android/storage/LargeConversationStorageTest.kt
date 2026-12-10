@@ -81,10 +81,6 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
         val pending = seed(db)
         db.save(pending.copy(status = RunStatus.COMPLETED))
         val sql = db.writableDatabase
-        // This deliberately invalid protocol stands in for raw payload that must not be decoded
-        // on the first page. Its byte cost is greater than the remaining budget.
-        sql.execSQL("UPDATE messages SET protocol=CAST(zeroblob(?) AS TEXT) WHERE id=?",
-            arrayOf<Any>(ChatHistoryPayload.PAGE_BYTES, pending.id.value))
         val newer = (1..5).map { index ->
             val user = pending.copy(id = MessageId("budget-user-$index"), runId = RunId("budget-run-$index"),
                 role = Message.USER_ROLE, blocks = listOf(MessageBlock.Text("question", "question $index")),
@@ -95,6 +91,10 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
             db.save(reply.copy(status = RunStatus.COMPLETED))
             listOf(user.id, reply.id)
         }.flatten()
+        // This deliberately invalid protocol stands in for raw payload that must not be decoded
+        // on the first page. Its byte cost is greater than the remaining budget.
+        sql.execSQL("UPDATE messages SET protocol=CAST(zeroblob(?) AS TEXT) WHERE id=?",
+            arrayOf<Any>(ChatHistoryPayload.PAGE_BYTES, pending.id.value))
         val latest = db.chatMessages(pending.conversationId, limit = 200)
         assertEquals(newer, latest.map { it.second.id })
         assertEquals(newer, db.displayMessages(pending.conversationId).rows.map { it.second.id }.takeLast(newer.size))

@@ -49,11 +49,10 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     private val transactions = DatabaseTransactions { database.writableDatabase }
 
     fun snapshot(id: ConversationId, branchOnly: Boolean = false): MessageActionSnapshot = transactions.run { db ->
-        ChatHistoryPayload.requireActionSnapshotFits(db, id)
         val binding = binding(db, id)
-        val all = ContextService.read(db, id)
-        val history = if (branchOnly) all.takeWhile { it.status != RunStatus.RUNNING } else all
-        val revision = ContextRevision.digest(history)
+        val projection = readActionProjection(db, id, branchOnly)
+        val history = projection.rows
+        val revision = projection.revision
         val targets = linkedMapOf<String, MessageActionTarget>()
         history.forEach { owner ->
             fun add(id: MessageId, role: String) {
@@ -84,29 +83,93 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         }
         val steps = linkedMapOf<String, MessageActionTarget>()
         val ambiguousSteps = mutableSetOf<String>()
-        history.filter { it.role == Message.ASSISTANT_ROLE }.forEach { owner ->
-            val blocks = if (owner.historySegments.isEmpty()) owner.blocks else
-                owner.historySegments.filter { it.role == Message.ASSISTANT_ROLE }.flatMap { it.blocks }
-            blocks.filterIsInstance<MessageBlock.Tool>().forEach { tool ->
-                val key = tool.invocation.id.value
+        projection.calls.forEach { (owner, calls) ->
+            calls.forEach { call ->
+                val key = call.value
                 if (key in steps) { steps.remove(key); ambiguousSteps.add(key) }
-                else if (key !in ambiguousSteps) steps[key] = targets.getValue(owner.id.value).copy(toolCallId = tool.invocation.id)
+                else if (key !in ambiguousSteps) steps[key] = targets.getValue(owner.value).copy(toolCallId = call)
             }
         }
-        val rowRevisions = history.associate { it.id.value to ContextRevision.digest(listOf(it)) }
-        MessageActionSnapshot(id, revision, targets.toMap(), steps.toMap(), rowRevisions,
-            renderedTargets.toMap(), if (branchOnly) null else MessageEditBaseline.capture(history, rowRevisions))
+        MessageActionSnapshot(id, revision, targets.toMap(), steps.toMap(), projection.rowRevisions,
+            renderedTargets.toMap(), projection.baseline)
     }
 
-    fun validate(target: MessageActionTarget) { transactions.run { authorize(it, target) } }
+    private data class ActionProjection(val rows: List<Message>, val revision: String,
+        val rowRevisions: Map<String, String>, val calls: Map<MessageId, List<ToolCallId>>,
+        val baseline: MessageEditBaseline?)
+
+    // Decode one physical owner at a time. Keep only identities, segment topology and digests.
+    private fun readActionProjection(db: SQLiteDatabase, id: ConversationId, branchOnly: Boolean): ActionProjection {
+        check(db.inTransaction())
+        val ids = db.rawQuery("SELECT id,status FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    if (branchOnly && c.getString(1) == RunStatus.RUNNING.name) break
+                    add(c.getString(0))
+                }
+            }
+        }
+        val included = ids.toHashSet()
+        val rows = ArrayList<Message>(ids.size)
+        val rowRevisions = linkedMapOf<String, String>()
+        val calls = linkedMapOf<MessageId, List<ToolCallId>>()
+        val baseline = ArrayList<MessageEditBaseline.Row>(ids.size)
+        fun read(key: String) = database.storedMessage(db, id, key, strictBlocks = true)
+        val revision = ContextRevision.digest(ids.asSequence().map { key ->
+            if (cancelled() || Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+            val row = read(key)
+            val digest = ContextRevision.digest(listOf(row))
+            rowRevisions[key] = digest
+            if (!branchOnly) baseline.add(MessageEditBaseline.captureRow(row, digest))
+            if (row.role == Message.ASSISTANT_ROLE) {
+                val blocks = if (row.historySegments.isEmpty()) row.blocks else
+                    row.historySegments.filter { it.role == Message.ASSISTANT_ROLE }.flatMap { it.blocks }
+                calls[row.id] = blocks.filterIsInstance<MessageBlock.Tool>().map { it.invocation.id }
+            }
+            // Verify standalone supplements against their actual payload before discarding text.
+            row.historySegments.filter { it.role == Message.USER_ROLE && it.messageId.value in included }.forEach { segment ->
+                val standalone = read(segment.messageId.value)
+                if (standalone.runId == row.runId) {
+                    require(standalone.role == Message.USER_ROLE && standalone.historySegments.isEmpty() &&
+                        standalone.status == RunStatus.COMPLETED && standalone.error == null &&
+                        standalone.blocks == segment.blocks && standalone.protocolItems == segment.protocolItems &&
+                        (standalone.createdAt == null || segment.createdAt == null || standalone.createdAt == segment.createdAt)) {
+                        "补充消息与历史片段不一致"
+                    }
+                }
+            }
+            rows.add(row.copy(blocks = emptyList(), protocolItems = emptyList(), reportedReasoning = emptyList(),
+                error = row.error?.let { "error" }, historySegments = row.historySegments.map {
+                    it.copy(blocks = emptyList(), protocolItems = emptyList(), reportedReasoning = emptyList())
+                }))
+            row
+        })
+        MessageHistory.validate(rows)
+        return ActionProjection(rows, revision, rowRevisions, calls,
+            if (branchOnly) null else MessageEditBaseline.fromRows(baseline, rows.none { it.status == RunStatus.RUNNING }))
+    }
+
+    private fun authorizeProjection(db: SQLiteDatabase, target: MessageActionTarget): List<Message> {
+        validateTargetBinding(db, target)
+        val projection = readActionProjection(db, target.conversationId, false)
+        require(projection.revision == target.revision) { "消息或历史版本已变化；请刷新后重试" }
+        validateIdentity(target, projection.rows)
+        return projection.rows
+    }
+
+    fun validate(target: MessageActionTarget) { transactions.run { authorizeProjection(it, target) } }
 
     data class UserEdit(val text: String, val videos: List<app.daiyu.android.media.video.MessageVideoReference>)
 
     fun originalUserText(target: MessageActionTarget): String = originalUserEdit(target).text
 
     fun originalUserEdit(target: MessageActionTarget): UserEdit = transactions.run { db ->
-        val history = authorize(db, target)
-        val selected = displayed(history, target)
+        val history = authorizeProjection(db, target)
+        val selectedIdentity = displayed(history, target)
+        val owner = database.storedMessage(db, target.conversationId, target.ownerId.value, strictBlocks = true)
+        val selected = MessageHistory.expand(listOf(owner)).single {
+            it.id == selectedIdentity.id && it.role == Message.USER_ROLE
+        }
         require(selected.role == Message.USER_ROLE) { "只能回填原用户文本" }
         val videos = selected.blocks.videoAssets()
         UserEdit(selected.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }, videos)
@@ -289,9 +352,9 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     }
 
     fun rejectRetry(target: MessageActionTarget): Nothing = transactions.run { db ->
-        val history = authorize(db, target)
+        authorizeProjection(db, target)
         val call = requireNotNull(target.toolCallId) { "工具步骤身份缺失" }
-        val owner = history.single { it.id == target.ownerId && it.runId == target.runId }
+        val owner = database.storedMessage(db, target.conversationId, target.ownerId.value, strictBlocks = true)
         val blocks = if (owner.historySegments.isEmpty()) owner.blocks else
             owner.historySegments.filter { it.role == Message.ASSISTANT_ROLE }.flatMap { it.blocks }
         require(blocks.filterIsInstance<MessageBlock.Tool>().count { it.invocation.id == call } == 1) { "工具步骤所有者不匹配" }
@@ -301,7 +364,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     private fun authorizeBranch(db: SQLiteDatabase, target: MessageActionTarget): List<Message> {
         val count = target.branchPrefixSize ?: return authorize(db, target)
         require(binding(db, target.conversationId) == target.assistantId) { "助手所有者已变化；请刷新" }
-        ChatHistoryPayload.requireActionSnapshotFits(db, target.conversationId)
+        ChatHistoryPayload.requireMutationFits(db, target.conversationId)
         val history = ContextService.read(db, target.conversationId)
         require(count > 0 && count <= history.size)
         val prefix = history.take(count)
@@ -315,7 +378,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
 
     private fun authorize(db: SQLiteDatabase, target: MessageActionTarget): List<Message> {
         validateTargetBinding(db, target)
-        ChatHistoryPayload.requireActionSnapshotFits(db, target.conversationId)
+        ChatHistoryPayload.requireMutationFits(db, target.conversationId)
         val history = ContextService.read(db, target.conversationId)
         validateTarget(target, history)
         return history
@@ -328,10 +391,15 @@ internal class MessageActionStore(private val database: ConversationDatabase,
 
     private fun validateTarget(target: MessageActionTarget, history: List<Message>) {
         require(ContextRevision.digest(history) == target.revision) { "消息或历史版本已变化；请刷新后重试" }
+        validateIdentity(target, history)
+    }
+
+    private fun validateIdentity(target: MessageActionTarget, history: List<Message>) {
         require(history.none { it.status == RunStatus.RUNNING }) { "运行中不能操作历史" }
         val owner = history.singleOrNull { it.id == target.ownerId && it.runId == target.runId && it.conversationId == target.conversationId }
         require(owner != null) { "消息所有者不匹配" }
-        require(displayed(history, target).role == target.role) { "消息角色已变化" }
+        val entry = MessageHistory.expandWithSources(history)[MessageHistoryCut.index(history, target)]
+        require(entry.message.role == target.role && history[entry.sourcePhysicalIndex].id == owner.id) { "消息角色或所有者已变化" }
     }
 
     private fun displayed(history: List<Message>, target: MessageActionTarget): Message =

@@ -772,6 +772,27 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(before, history(f, owner.id)); assertEquals(0, f.opens.get())
     }
 
+    fun testLargeActionSnapshotReadsOriginalUserAndRejectsChangedOffscreenHistory() {
+        val f = fresh(); val owner = seed(f, n = 6)
+        val db = f.db.writableDatabase
+        val before = history(f, owner.id)
+        before.filter { it.role == Message.ASSISTANT_ROLE }.forEach { row ->
+            val block = MessageBlock.Text("large", "x".repeat(1_500_000))
+            val large = row.copy(blocks = listOf(block), historySegments = listOf(
+                MessageHistorySegment(row.id, row.role, listOf(block))))
+            check(db.update("messages", ContextService.messageValues(large), "id=?", arrayOf(row.id.value)) == 1)
+        }
+        val store = MessageActionStore(f.db, ContextService(f.app, f.db),
+            MessageImageAssetStore(File(f.app.filesDir, "large-snapshot-images")))
+        val snapshot = store.snapshot(owner.id)
+        val target = snapshot.targets.getValue(before[before.size - 2].id.value)
+        assertEquals("original user 5", store.originalUserText(target))
+        assertEquals(app.daiyu.android.domain.context.ContextRevision.digest(history(f, owner.id)), snapshot.revision)
+        db.execSQL("UPDATE messages SET error='changed' WHERE id=?", arrayOf(before[1].id.value))
+        assertTrue(runCatching { store.originalUserText(target) }.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(before.size, store.snapshot(owner.id).targets.size)
+    }
+
     fun testEditWithLargeSegmentedHistoryChecksExactRowsAndRollsBackMutatingCut() {
         val f = fresh(); val owner = seed(f, n = 2)
         val db = f.db.writableDatabase

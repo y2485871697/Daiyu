@@ -53,8 +53,9 @@ class MessageComposerEditContract(unittest.TestCase):
         for forbidden in ('discard', 'import(', 'remove(', 'VideoChatHost', 'ImageAttachmentStore'):
             self.assertNotIn(forbidden, media)
         store = (SRC / 'storage/MessageActionStore.kt').read_text().split('fun originalUserEdit(', 1)[1].split('fun branch(', 1)[0]
-        self.assertIn('authorize(db, target)', store)
-        self.assertIn('val selected = displayed(history, target)', store)
+        self.assertIn('authorizeProjection(db, target)', store)
+        self.assertIn('val selectedIdentity = displayed(history, target)', store)
+        self.assertIn('database.storedMessage(db, target.conversationId, target.ownerId.value, strictBlocks = true)', store)
         self.assertIn('selected.blocks.videoAssets()', store)
 
     def test_original_bubble_is_not_replaced_by_a_second_editor(self):

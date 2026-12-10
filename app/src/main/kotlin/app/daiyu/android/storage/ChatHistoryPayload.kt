@@ -20,13 +20,17 @@ internal object ChatHistoryPayload {
         "coalesce(length(CAST(error AS BLOB)),0) + $ROW_OVERHEAD"
     const val RAW_BYTES_SQL = "$DISPLAY_BYTES_SQL + length(CAST(protocol AS BLOB))"
 
-    fun requireActionSnapshotFits(db: SQLiteDatabase, id: ConversationId) {
+    /** Full mutation paths still materialize originals, unlike the lightweight action projection. */
+    fun requireMutationFits(db: SQLiteDatabase, id: ConversationId) {
         check(db.inTransaction())
+        val heap = Runtime.getRuntime()
+        val headroom = heap.maxMemory() - (heap.totalMemory() - heap.freeMemory())
+        val budget = minOf(heap.maxMemory() / 6, (headroom - heap.maxMemory() / 8).coerceAtLeast(0) / 3)
         db.rawQuery("SELECT $RAW_BYTES_SQL FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { cursor ->
-            var remaining = PAGE_BYTES
+            var remaining = budget
             while (cursor.moveToNext()) {
                 remaining -= cursor.getLong(0)
-                require(remaining >= 0) { "会话历史过大，暂时无法核对消息操作" }
+                require(remaining >= 0) { "当前可用内存不足以安全修改完整历史；原消息未变更" }
             }
         }
     }

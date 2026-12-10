@@ -58,7 +58,7 @@ class MessageGenerationActionsContract(unittest.TestCase):
     def test_branch_capability_is_prefix_scoped_and_not_mutation_authority(self):
         store = (SRC / "storage/MessageActionStore.kt").read_text()
         self.assertIn("branchPrefixSize: Int? = null", store)
-        self.assertIn("all.takeWhile { it.status != RunStatus.RUNNING }", store)
+        self.assertIn("if (branchOnly && c.getString(1) == RunStatus.RUNNING.name) break", store)
         self.assertIn("ContextRevision.digest(prefix) == target.revision", store)
         self.assertIn('require(target.branchPrefixSize == null)', store)
         branch = (SRC / "context/ProductionConversationBranch.kt").read_text()

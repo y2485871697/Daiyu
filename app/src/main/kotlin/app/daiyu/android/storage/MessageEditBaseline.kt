@@ -5,7 +5,7 @@ import app.daiyu.android.domain.context.ContextRevision
 
 /** Recheck an open edit after its existing assistant finishes settling, without admitting new history. */
 internal class MessageEditBaseline private constructor(private val rows: List<Row>, val settled: Boolean) {
-    private data class Row(val id: MessageId, val run: RunId, val role: String,
+    internal data class Row(val id: MessageId, val run: RunId, val role: String,
         val revision: String, val tailRevision: String?)
 
     fun canRefresh(next: MessageEditBaseline?, target: MessageActionTarget): Boolean {
@@ -25,15 +25,20 @@ internal class MessageEditBaseline private constructor(private val rows: List<Ro
 
     companion object {
         fun capture(history: List<Message>, revisions: Map<String, String>): MessageEditBaseline =
-            MessageEditBaseline(history.map { row ->
-                val tail = if (row.role != Message.ASSISTANT_ROLE) null else ContextRevision.digest(listOf(row.copy(
-                    blocks = emptyList(), protocolItems = emptyList(), reportedReasoning = emptyList(),
-                    status = RunStatus.COMPLETED, error = null,
-                    historySegments = row.historySegments.map { segment ->
-                        if (segment.role != Message.ASSISTANT_ROLE) segment else segment.copy(
-                            blocks = emptyList(), protocolItems = emptyList(), reportedReasoning = emptyList())
-                    })))
-                Row(row.id, row.runId, row.role, revisions.getValue(row.id.value), tail)
-            }, history.none { it.status == RunStatus.RUNNING })
+            fromRows(history.map { row -> captureRow(row, revisions.getValue(row.id.value)) },
+                history.none { it.status == RunStatus.RUNNING })
+
+        fun fromRows(rows: List<Row>, settled: Boolean) = MessageEditBaseline(rows.toList(), settled)
+
+        fun captureRow(row: Message, revision: String): Row {
+            val tail = if (row.role != Message.ASSISTANT_ROLE) null else ContextRevision.digest(listOf(row.copy(
+                blocks = emptyList(), protocolItems = emptyList(), reportedReasoning = emptyList(),
+                status = RunStatus.COMPLETED, error = null,
+                historySegments = row.historySegments.map { segment ->
+                    if (segment.role != Message.ASSISTANT_ROLE) segment else segment.copy(
+                        blocks = emptyList(), protocolItems = emptyList(), reportedReasoning = emptyList())
+                })))
+            return Row(row.id, row.runId, row.role, revision, tail)
+        }
     }
 }

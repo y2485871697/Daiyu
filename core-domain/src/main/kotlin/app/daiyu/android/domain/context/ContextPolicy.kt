@@ -5,7 +5,9 @@ import java.security.MessageDigest
 
 /** A revision includes content and protocol, not just IDs: corrections invalidate summaries. */
 object ContextRevision {
-    fun digest(messages: List<Message>): String {
+    fun digest(messages: List<Message>): String = digest(messages.asSequence())
+
+    fun digest(messages: Sequence<Message>): String {
         val hash = MessageDigest.getInstance("SHA-256")
         val lengthPrefix = java.nio.ByteBuffer.allocate(4)
         fun field(value: String) {

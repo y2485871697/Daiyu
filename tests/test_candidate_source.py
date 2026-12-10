@@ -56,6 +56,9 @@ class CandidateSourceTests(unittest.TestCase):
              'pre-emulator-launch-script: bash scripts/prepare_smoke_emulator.sh'),
             ('      - name: 安装模拟器宿主依赖\n        timeout-minutes: 4\n',
              '      - name: 安装模拟器宿主依赖\n'),
+            ('          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update\n'
+             '          sudo apt-get install --no-install-recommends -y libpulse0 -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20\n',
+             '          sudo apt-get update\n          sudo apt-get install --no-install-recommends -y libpulse0\n'),
         ]:
             self.assertEqual(historical.count(old), 1)
             historical = self.replace_present(historical, old, new)

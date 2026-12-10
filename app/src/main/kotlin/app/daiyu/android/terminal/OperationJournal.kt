@@ -12,11 +12,11 @@ import java.util.concurrent.locks.ReentrantLock
 /** Durable at-most-once ledger. Pending entries are never evicted or executed again.
  * Reservation and commit locks are short: command execution is outside the ledger lock. */
 class OperationJournal internal constructor(
-    directory: File, scope: String, private val limit: Int, binding: JSONObject?,
+    directory: File, scope: String, binding: JSONObject?,
     private val directorySync: (File) -> Unit,
 ) {
-    constructor(directory: File, scope: String, limit: Int = 256, binding: JSONObject? = null) :
-        this(directory, scope, limit, binding, TerminalDurability::syncDirectory)
+    constructor(directory: File, scope: String, binding: JSONObject? = null) :
+        this(directory, scope, binding, TerminalDurability::syncDirectory)
 
     private val bindingDigest = binding?.let { digest(canonical(it)) }
     private val file: File
@@ -28,7 +28,6 @@ class OperationJournal internal constructor(
 
     init {
         require(scope.matches(Regex("[A-Za-z0-9_-]{1,128}")))
-        require(limit in 1..256)
         TerminalDurability.ensureDirectory(directory, directorySync)
         file = File(directory, "$scope.json")
         lockFile = File(directory, "$scope.lock")
@@ -76,7 +75,6 @@ class OperationJournal internal constructor(
                         }
                     }
                 }
-                if (entries.length() >= limit) return@withFileLock failure("operation_ledger_full")
                 entries.put(id, JSONObject().put("fingerprint", fingerprint).put("state", "pending").put("fingerprint_version", 3).put("event_identity", eventIdentity ?: JSONObject.NULL))
                 save(entries) // No side effect until this durable reservation succeeds.
                 null
@@ -160,7 +158,6 @@ class OperationJournal internal constructor(
     private class JournalRejected(val code: String) : IOException(code)
 
     private fun readState(): State {
-        check(!file.exists() || file.length() <= MAX_BYTES) { "Journal size limit" }
         if (!file.exists()) return State(JSONObject(), false)
         val value = JSONObject(file.readText())
         // Legacy entries are objects, so a numeric format cannot collide with a valid request ID.
@@ -190,7 +187,6 @@ class OperationJournal internal constructor(
         val envelope = JSONObject().put("format", 4).put("binding", bindingDigest ?: JSONObject.NULL)
             .put("lifecycle", if (retired) "retired" else "active").put("entries", value)
         val bytes = envelope.toString().toByteArray(Charsets.UTF_8)
-        check(bytes.size <= MAX_BYTES) { "Journal size limit" }
         TerminalDurability.replace(file, bytes, beforeDirectorySync, directorySync)
     }
 
@@ -229,7 +225,6 @@ class OperationJournal internal constructor(
     }
 
     companion object {
-        private const val MAX_BYTES = 4 * 1024 * 1024
         private class ScopeLock(val lock: ReentrantLock = ReentrantLock(), var users: Int = 0)
         private val locks = mutableMapOf<String, ScopeLock>()
 

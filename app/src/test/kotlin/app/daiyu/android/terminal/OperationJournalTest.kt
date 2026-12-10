@@ -20,7 +20,7 @@ class OperationJournalTest : TestCase() {
         return journal.once(args.getString("request_id"), "terminal_exec", TerminalArguments.identity(effective), action)
     }
     fun testNewScopesDoNotStopAtTheOldLifetimeQuotaOrLosePendingEvidence() = fixture { root ->
-        val old = OperationJournal(root, "old", 256, null, {})
+        val old = OperationJournal(root, "old", null, {})
         assertEquals("unknown", run(old, args("pending")) {
             JSONObject().put("ok", false).put("execution", "unknown")
         }.optString("execution"))
@@ -31,13 +31,39 @@ class OperationJournalTest : TestCase() {
         }
         assertEquals(2046, root.list()!!.size)
         repeat(1030) { index ->
-            val next = OperationJournal(root, "new-$index", 256, null, {})
+            val next = OperationJournal(root, "new-$index", null, {})
             assertTrue(next.verifyBinding().getBoolean("ok"))
         }
         assertTrue(File(root, "old-1021.json").isFile)
-        assertTrue(run(OperationJournal(root, "old", 256, null, {}), args("pending")) {
+        assertTrue(run(OperationJournal(root, "old", null, {}), args("pending")) {
             error("old unknown command must not be replayed")
         }.getBoolean("replayed_execution"))
+    }
+
+    fun testSameScopeExceedsTheFormerCountAndByteLimitsWithoutLosingReceipts() = fixture { root ->
+        val journal = OperationJournal(root, "long", null, {})
+        val unknown = run(journal, args("uncertain")) { JSONObject().put("execution", "unknown") }
+        assertEquals("unknown", unknown.getString("execution"))
+        repeat(257) { index ->
+            val result = run(journal, args("step-$index").put("command", "echo $index")) {
+                JSONObject().put("execution", "executed")
+            }
+            assertEquals("executed", result.getString("execution"))
+        }
+        val large = "x".repeat(4 * 1024 * 1024)
+        assertEquals("executed", run(journal, args("large").put("command", "printf large")) {
+            JSONObject().put("execution", "executed").put("stdout", large)
+        }.getString("execution"))
+        assertEquals("executed", run(journal, args("next").put("command", "printf next")) {
+            JSONObject().put("execution", "executed")
+        }.getString("execution"))
+        val reopened = hostJournal(root, "long")
+        assertTrue(run(reopened, args("step-0").put("command", "echo 0")) {
+            error("first request must not be replayed")
+        }.getBoolean("replayed_execution"))
+        assertEquals("equivalent_outcome_unknown_not_replayed", run(reopened, args("alias")) {
+            error("uncertain command must not be replayed")
+        }.getString("error"))
     }
 
     fun testDirectoryAdapterFailuresPreserveReservationAndCommitFences() = fixture { root ->
@@ -45,7 +71,7 @@ class OperationJournalTest : TestCase() {
             var syncs = 0
             var enabled = false
             var starts = 0
-            val journal = OperationJournal(root, "adapter-$failAt", 256, null) { directory ->
+            val journal = OperationJournal(root, "adapter-$failAt", null) { directory ->
                 if (enabled && ++syncs == failAt) throw java.io.IOException("injected directory adapter failure")
                 hostDirectorySync(directory)
             }
@@ -61,11 +87,11 @@ class OperationJournalTest : TestCase() {
     }
     fun testDirectoryAdapterConstructorAndExistingBindingFailuresStayClosed() = fixture { root ->
         try {
-            OperationJournal(root, "constructor", 256, null) { throw java.io.IOException("directory unavailable") }
+            OperationJournal(root, "constructor", null) { throw java.io.IOException("directory unavailable") }
             fail("constructor must require directory sync")
         } catch (expected: java.io.IOException) { }
         var unavailable = false
-        val journal = OperationJournal(root, "binding-adapter", 256, JSONObject().put("owner", "same")) {
+        val journal = OperationJournal(root, "binding-adapter", JSONObject().put("owner", "same")) {
             if (unavailable) throw java.io.IOException("directory unavailable")
             hostDirectorySync(it)
         }
@@ -207,11 +233,10 @@ class OperationJournalTest : TestCase() {
         assertEquals("legacy_scope_binding_unavailable", hostJournal(root, "legacy", binding=JSONObject()).verifyBinding().getString("error"))
     }
     fun testRetirementCompactsWithoutReactivatingOldOrNewInstances() = fixture { root ->
-        val journal = hostJournal(root, "run", limit=1)
+        val journal = hostJournal(root, "run")
         var starts = 0
         val action = { starts++; JSONObject().put("execution", "executed").put("stdout", "x".repeat(10000)) }
         run(journal, args("one"), action)
-        assertEquals("operation_ledger_full", run(journal, args("two").put("command", "different"), action).getString("error"))
         assertTrue(run(journal, args("alias"), action).getBoolean("equivalent_request"))
         assertTrue(journal.retireScope().getBoolean("ok"))
         assertTrue(File(root, "run.json").length() < 200)

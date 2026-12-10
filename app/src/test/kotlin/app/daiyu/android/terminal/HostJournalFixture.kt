@@ -12,8 +12,8 @@ internal fun hostDirectorySync(directory: File) {
     }
 }
 
-internal fun hostJournal(directory: File, scope: String, limit: Int = 256, binding: JSONObject? = null) =
-    OperationJournal(directory, scope, limit, binding, ::hostDirectorySync)
+internal fun hostJournal(directory: File, scope: String, binding: JSONObject? = null) =
+    OperationJournal(directory, scope, binding, ::hostDirectorySync)
 
 
 internal fun hostLinuxStore(directory: File) = LinuxEnvironmentStore(directory, ::hostDirectorySync, ::hostLinuxFileKey)

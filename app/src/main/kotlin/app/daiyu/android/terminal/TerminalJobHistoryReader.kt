@@ -257,6 +257,7 @@ internal class TerminalJobHistoryReader(
     companion object {
         private const val LINUX_O_CLOEXEC = 0x80000
         private const val LINUX_F_DUPFD_CLOEXEC = 1030
+        // Bounds only the legacy fallback read; never consulted for command admission.
         const val MAX_JOURNAL_BYTES = 4 * 1024 * 1024
         const val MAX_METADATA_BYTES = 16384
         const val MAX_LOG_BYTES = 262144

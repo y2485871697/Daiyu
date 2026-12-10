@@ -49,7 +49,6 @@ internal object TerminalJobCompletionEvidence {
         require(journal.opt("format") == 4 && journal.opt("lifecycle") == "active")
         require((journal.opt("binding") as? String)?.matches(Regex("[a-f0-9]{64}")) == true)
         val entries = journal.getJSONObject("entries")
-        require(entries.length() <= 256)
         val matches = entries.keys().asSequence().mapNotNull { key ->
             entries.optJSONObject(key)?.takeIf { it.opt("state") == "committed" }
                 ?.optJSONObject("result")?.takeIf { it.opt("job_id") == record.jobId }

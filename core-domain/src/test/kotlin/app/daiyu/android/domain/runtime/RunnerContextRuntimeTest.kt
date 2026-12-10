@@ -236,9 +236,9 @@ class RunnerContextRuntimeTest {
         assertEquals(RunStatus.COMPLETED, result.status); assertEquals(0, compact)
         assertNull(store.snapshots.last().context!!.calibration)
     }
-    @Test fun latestCloudCorrectionUpdatesOccupancyButKeepsPendingMaintenance() {
+    @Test fun latestCloudCorrectionUpdatesOccupancyButRunsPendingMaintenanceAtCompletion() {
         for (correction in listOf<Long?>(900L, 100L, null)) {
-            val store = Store(); var compact = 0
+            val store = Store(); var compact = 0; var failures = 0; var opens = 0
             val runtime = object : RunContextRuntime {
                 override val windowTokens = 1000L
                 override fun localTokens(history: List<Message>, tools: List<ToolDefinition>) = 100L
@@ -246,7 +246,7 @@ class RunnerContextRuntimeTest {
                     request: RequestCheckpoint, observe: (ModelEvent.Usage) -> Unit,
                     admit: () -> Unit, cancelled: () -> Boolean): List<Message>? { compact++; return null }
             }
-            val model = ModelPort { object : ModelSession {
+            val model = ModelPort { opens++; object : ModelSession {
                 override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
                     sink(ModelEvent.InputEstimate(100)); sink(ModelEvent.Usage(900, 10)); sink(ModelEvent.Usage(correction, 10))
                     sink(ModelEvent.TextFinal("t", "answer"))
@@ -255,12 +255,44 @@ class RunnerContextRuntimeTest {
             } }
             val result = ChatRunner(model, object : ConversationStore { override fun save(message: Message) {} },
                 BatteryTool { "unused" }, RunnerOptions(runtimeStore = store, contextRuntime = runtime)) {}.run(initial, emptyList())
-            assertEquals(RunStatus.COMPLETED, result.status); assertEquals(0, compact)
+            assertEquals(RunStatus.COMPLETED, result.status); assertEquals(1, compact)
+            assertEquals(1, failures); assertEquals(1, opens)
             assertEquals(correction, store.snapshots.last().usage.single().snapshot.inputTokens)
             assertEquals(correction ?: 900L, store.snapshots.last().context!!.meter!!.cloudInputTokens)
-            assertEquals(900L, store.snapshots.last().context!!.meter!!.pressureTokens)
+            assertNull(store.snapshots.last().context!!.meter!!.pressureTokens)
             assertNull(store.snapshots.last().context!!.pressure)
         }
+    }
+
+    @Test fun finalReplyCompactsAndCommitsWithoutAnotherMainModelRequest() {
+        val store = Store(); var opens = 0; var summaries = 0
+        val marker = user("summary", "short")
+        val runtime = object : RunContextRuntime {
+            override val windowTokens = 1000L
+            override val pressureThresholdTokens = 800L
+            override fun localTokens(history: List<Message>, tools: List<ToolDefinition>) = 100L
+            override fun compact(history: List<Message>, billedTokens: Long?, localTokens: Long,
+                request: RequestCheckpoint, observe: (ModelEvent.Usage) -> Unit,
+                admit: () -> Unit, cancelled: () -> Boolean): List<Message> {
+                summaries++
+                assertTrue(history.last().blocks.any { it is MessageBlock.Text && it.text == "answer" })
+                admit(); observe(ModelEvent.Usage(30, 4))
+                return listOf(marker) + history.takeLast(1)
+            }
+        }
+        val model = ModelPort { opens++; object : ModelSession {
+            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                sink(ModelEvent.TextFinal("t", "answer")); sink(ModelEvent.Usage(800, 10))
+            }
+            override fun cancel() {}
+        } }
+        val result = ChatRunner(model, object : ConversationStore { override fun save(message: Message) {} },
+            BatteryTool { error("unexpected tool") }, RunnerOptions(runtimeStore = store, contextRuntime = runtime)) {}
+            .run(initial, listOf(user("source", "original")))
+        assertEquals(RunStatus.COMPLETED, result.status)
+        assertEquals(1, summaries); assertEquals(1, opens)
+        assertEquals(1, store.snapshots.last().context!!.compactions)
+        assertEquals(marker, store.snapshots.last().history.first())
     }
 
     @Test fun belowThresholdAndImplausibleCloudReceiptsNeverCreatePressure() {

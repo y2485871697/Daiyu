@@ -144,6 +144,19 @@ internal fun reconnectPartsForTurns(turns: List<ChatTurnUi>, events: List<ChatTi
     return result
 }
 
+internal fun compressionNoticesForTurns(turns: List<ChatTurnUi>,
+    activities: List<app.daiyu.android.timeline.CompressionActivity>, timeline: List<ChatTimelineEntry>,
+): Map<String?, List<app.daiyu.android.timeline.CompressionActivity>> {
+    val byAnchor = app.daiyu.android.timeline.compressionActivitiesByAnchor(activities, timeline)
+    return buildMap<String?, MutableList<app.daiyu.android.timeline.CompressionActivity>> {
+        for ((sourceKey, notices) in byAnchor) {
+            val rowKey = if (sourceKey == null) null
+                else turns.lastOrNull { it.matchesKey(sourceKey) }?.listKey ?: continue
+            getOrPut(rowKey) { ArrayList() }.addAll(notices)
+        }
+    }
+}
+
 internal fun reconnectFallbackEntriesForTurns(turns: List<ChatTurnUi>, timeline: List<ChatTimelineEntry>,
     placedIds: Set<String>): Map<String, List<ChatTimelineEntry>> {
     val rowsBySourceKey = hashMapOf<String, MutableList<Int>>()

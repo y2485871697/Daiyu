@@ -99,8 +99,10 @@ class ReasoningFlowStabilityContractTest(unittest.TestCase):
                             'workflowBoundaries != oldBoundaries ||',
                             'reconnects.map { it.id to it.position } != oldReconnects.map { it.id to it.position }',
                             'boundariesAfter = workflowBoundaries',
-                            'compressionActivitiesByAnchor(visibleCompressions, visibleTimeline)'):
+                            'workflowBoundaries(visibleTimeline)'):
             self.assertIn(requirement, main)
+        self.assertNotIn('compressionActivitiesByAnchor(visibleCompressions, visibleTimeline)', main)
+        self.assertIn('compressionNoticesForTurns(turns, allCompressions, timeline)', self.read('ChatMessageList.kt'))
         models = self.read('ChatScreenModels.kt')
         self.assertIn('listKey in it.sourceListKeys', models)
         self.assertIn('segmentIndex in it.sourceSegmentIndices', models)

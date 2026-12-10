@@ -8195,14 +8195,10 @@ class MainActivity : ComponentActivity() {
                 app.daiyu.android.timeline.withStoppedDisplayRows(it, savedTimeline)
             } ?: app.daiyu.android.timeline.withStoppedRuns(shown.map { it.second }, savedTimeline)
             val visibleCompressions = controller.compressionActivities.filter { it.conversationId == selected?.id?.value }
-            val workflowBoundaries = visibleTimeline.filterNot { it is app.daiyu.android.timeline.ChatTimelineEntry.Stopped ||
-                it is app.daiyu.android.timeline.ChatTimelineEntry.Reconnect && it.position != null }
-                .map { it.anchor.listKey }.toSet() +
-                app.daiyu.android.timeline.compressionActivitiesByAnchor(visibleCompressions, visibleTimeline).keys.filterNotNull()
-            val oldBoundaries = chatState.timeline.filterNot { it is app.daiyu.android.timeline.ChatTimelineEntry.Stopped ||
-                it is app.daiyu.android.timeline.ChatTimelineEntry.Reconnect && it.position != null }
-                .map { it.anchor.listKey }.toSet() +
-                app.daiyu.android.timeline.compressionActivitiesByAnchor(chatState.compressionActivities, chatState.timeline).keys.filterNotNull()
+            // A temporary notice decorates the existing workflow. Only durable timeline entries
+            // can establish a new workflow boundary.
+            val workflowBoundaries = app.daiyu.android.timeline.workflowBoundaries(visibleTimeline)
+            val oldBoundaries = app.daiyu.android.timeline.workflowBoundaries(chatState.timeline)
             val sendPreview = pendingTextSend?.takeIf {
                 it.editorOwner == ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision)
             }?.takeUnless { pending -> controller.textSendState()?.let {

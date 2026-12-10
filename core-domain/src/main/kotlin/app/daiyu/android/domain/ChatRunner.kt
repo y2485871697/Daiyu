@@ -641,7 +641,12 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 }
                 val candidate = selectedRuntime.compactRequests(before, billed, local, summaryRequests, cancelled)
                 persistenceFailure?.let { throw it }
-                if (candidate == null || cancelled()) return false
+                if (cancelled()) return false
+                if (candidate == null) {
+                    error = "没有可安全压缩的历史范围，已保留原文"
+                    try { selectedRuntime.failed(checkNotNull(error)) } catch (_: Exception) { }
+                    return false
+                }
                 require(candidate.all { it.conversationId == initial.conversationId })
                 val sealed = segmentHistory.sealSession(current, emptyList())
                 segmentHistory = RunnerHistorySegments(sealed) { reasoningInterruptedAtNanos ?: System.nanoTime() }
@@ -710,11 +715,12 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             preparedContextHeader = header
             contextHeaderPrepared = true
         }
-        fun awaitContextCapacity() {
+        fun awaitContextCapacity(beforeCompletion: Boolean = false) {
             if (stopped.get() || terminalReserved) throw InterruptedException()
             val controls = synchronized(terminalLock) {
                 pauseRequested || breakStream || supplements.isNotEmpty() || pendingSupplements.isNotEmpty()
             }
+            if (controls && beforeCompletion) return
             if (controls && boundary()) { reopenAfterCompaction = true; pressureChecked = false }
             val runtime = contextRuntime?.compressionSnapshot() ?: return
             if (synchronized(terminalLock) { pendingCompact != null }) compactAtBoundary(boundaryRuntime = runtime)
@@ -1443,6 +1449,10 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     var completed = false
                     while (true) {
                         compactAtBoundary()
+                        // The last provider receipt can cross the threshold even when there
+                        // is no tool continuation. Honor it before reserving the terminal row,
+                        // without opening another main-model request.
+                        if (contextState?.meter?.pressureTokens != null) awaitContextCapacity(beforeCompletion = true)
                         val decision = synchronized(terminalLock) {
                             if (stopped.get() || terminalReserved) throw InterruptedException()
                             when {

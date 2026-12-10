@@ -1,5 +1,11 @@
 package app.daiyu.android.timeline
 
+internal fun workflowBoundaries(timeline: List<ChatTimelineEntry>): Set<String> =
+    timeline.filterNot { it is ChatTimelineEntry.Stopped ||
+        it is ChatTimelineEntry.Reconnect && it.position != null ||
+        it is ChatTimelineEntry.Compression && it.failure != null }
+        .mapTo(hashSetOf()) { it.anchor.listKey }
+
 internal fun compressionActivitiesByAnchor(
     activities: List<CompressionActivity>,
     timeline: List<ChatTimelineEntry>,

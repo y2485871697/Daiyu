@@ -408,6 +408,28 @@ class ChatTurnMapperTest {
         MessageHistorySegment(MessageId("assistant"), Message.ASSISTANT_ROLE, listOf(text("final", "Final"))),
     ))
 
+    @Test fun compressionProgressDecoratesAMergedWorkflowWithoutCreatingAnotherRow() {
+        val owner = segmentedOwner()
+        val timeline = emptyList<app.daiyu.android.timeline.ChatTimelineEntry>()
+        val turns = ChatTurnMapper.map(listOf(owner), boundariesAfter = app.daiyu.android.timeline.workflowBoundaries(timeline))
+        val last = turns.last() as ChatTurnUi.Assistant
+        val anchor = app.daiyu.android.timeline.TimelineAnchor(owner.conversationId.value, owner.runId.value, owner.id.value, 2)
+        assertNotEquals(last.listKey, anchor.listKey)
+        assertTrue(anchor.listKey in last.sourceListKeys)
+        val waiting = app.daiyu.android.timeline.CompressionActivity("compression", owner.conversationId.value,
+            0, null, waiting = true, anchor = anchor)
+        val running = waiting.copy(waiting = false, messages = 4)
+        for (activity in listOf(waiting, running)) {
+            assertEquals(mapOf(last.listKey to listOf(activity)), compressionNoticesForTurns(turns, listOf(activity), timeline))
+        }
+        val completed = app.daiyu.android.timeline.ChatTimelineEntry.Compression(waiting.id, anchor,
+            1, "summary", null, 4, null, null)
+        val failed = completed.copy(failure = "no safe range")
+        assertTrue(app.daiyu.android.timeline.workflowBoundaries(listOf(failed)).isEmpty())
+        assertEquals(setOf(anchor.listKey), app.daiyu.android.timeline.workflowBoundaries(listOf(completed)))
+        assertTrue(compressionNoticesForTurns(turns, listOf(running), listOf(completed)).isEmpty())
+    }
+
     @Test fun prependingEarlierOwnersKeepsExistingSegmentKeysStable() {
         val visible = listOf(segmentedOwner(), message().copy(id = MessageId("later")))
         val before = ChatTurnMapper.map(visible)

@@ -532,8 +532,10 @@ internal fun ChatMessageList(
     val fallbackAfter = remember(turns, timeline, placedReconnectIds) {
         if (timeline.isEmpty()) emptyMap() else reconnectFallbackEntriesForTurns(turns, timeline, placedReconnectIds)
     }
-    val compressionAfter = app.daiyu.android.timeline.compressionActivitiesByAnchor(
-        compressionActivities + listOfNotNull(compressionActivity), timeline)
+    val allCompressions = compressionActivities + listOfNotNull(compressionActivity)
+    val compressionAfter = if (allCompressions.isEmpty()) emptyMap() else remember(turns, allCompressions, timeline) {
+        compressionNoticesForTurns(turns, allCompressions, timeline)
+    }
     val tailCompressions = compressionAfter[null].orEmpty()
     val compressionVisible = compressionAfter.isNotEmpty()
     // Accepted adds an empty reply item and its spacing. Reserve that same gap before it exists.

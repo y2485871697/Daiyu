@@ -153,18 +153,18 @@ class ActivityTest : WiredActivityTestCase() {
                     history.last().second.id == owner.id && history.last().second.status == RunStatus.RUNNING
             }
             assertEquals("prepend preserves visible key offset", top, node(tag).fetchSemanticsNode().positionInRoot.y, 1f)
-            var choice = -1
-            mainThread {
-                choice = shown().map { it.second }.filter { it.role == Message.USER_ROLE }
-                    .indexOfFirst { it.id == MessageId("su-21") }
-                assertTrue("the requested historical user is loaded", choice >= 0)
+            controlMain {
+                assertTrue("the requested historical user is loaded", shown().any { it.second.id == MessageId("su-21") })
                 retainedControls(activity).onMenuAction(ChatMenuAction.LOCATE_USER)
             }
+            val choiceList = ui.onNodeWithTag("prompt-choice-list", useUnmergedTree = true)
             awaitUniqueTag("prompt-choice-list")
-            awaitNodeWindowFocus(node("prompt-choice-list"))
-            node("prompt-choice-list").performScrollToIndex(choice)
-            awaitNodeTouchReady(node("prompt-choice:$choice"))
-            node("prompt-choice:$choice").performClick()
+            awaitDialogTouchReady(choiceList)
+            val option = hasText("历史用户 21", substring = false)
+            choiceList.performScrollToNode(option)
+            val target = ui.onNode(option and hasClickAction())
+            awaitNodeTouchReady(target)
+            target.performClick()
             val located = ui.onNodeWithTag("chat-turn:su-21")
             ui.waitUntil(5_000) { located.isDisplayed() }
             assertTrue(located.fetchSemanticsNode().positionInRoot.y >= viewport.top - 2f)

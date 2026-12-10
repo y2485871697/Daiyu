@@ -7,6 +7,8 @@ import app.daiyu.android.model.catalog.CatalogLocalEditResult
 import app.daiyu.android.model.catalog.selectionFor
 import app.daiyu.android.ui.components.DialogActionLease
 import app.daiyu.android.ui.components.RetainedWorkspaceAction
+import app.daiyu.android.ui.screens.chat.conversation.ChatListMeasurePosition
+import app.daiyu.android.ui.screens.chat.conversation.ChatListReadingPosition
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -164,28 +166,13 @@ class OrdinaryDialogLifecycleActivityTest : WiredActivityTestCase(object : andro
         awaitUniqueTag("chat-turn:dialog-fling-answer-69")
         dismissIme(); ui.waitForIdle()
         val originalListId = node("chat-messages").fetchSemanticsNode().id
-        data class ReadingPosition(val index: Int, val offset: Int, val tailVisible: Boolean) {
-            fun follows(other: ReadingPosition): Boolean = index > other.index ||
-                index == other.index && offset > other.offset
-        }
-        val latest = java.util.concurrent.atomic.AtomicReference<ReadingPosition>()
-        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
-            if (row.optString("event") == "chat_list_draw" && row.optInt("first_index", -1) >= 0) {
-                latest.set(ReadingPosition(row.getInt("first_index"), -row.getInt("first_offset_px"),
-                    row.getInt("last_visible_index") == row.getInt("total_layout_items") - 1))
-            }
-        }
         val oldAutoAdvance = ui.mainClock.autoAdvance
-        fun drawPosition(): ReadingPosition {
-            awaitNativeWindowDraw(activity.window.decorView)
-            assertEquals("Opening a picker must not remount chat", originalListId,
-                node("chat-messages").fetchSemanticsNode().id)
-            return checkNotNull(latest.get())
-        }
-        fun frame(): ReadingPosition {
+        fun frame(): ChatListReadingPosition {
             ui.mainClock.advanceTimeByFrame()
             ui.waitForIdle()
-            return drawPosition()
+            val list = node("chat-messages").fetchSemanticsNode()
+            assertEquals("Opening a picker must not remount chat", originalListId, list.id)
+            return ui.runOnUiThread { list.config[ChatListMeasurePosition]() }
         }
         try {
             node("chat-messages").performTouchInput { click(center) }
@@ -243,7 +230,6 @@ class OrdinaryDialogLifecycleActivityTest : WiredActivityTestCase(object : andro
             assertEquals(0, fixture.opens.get())
         } finally {
             ui.mainClock.autoAdvance = oldAutoAdvance
-            trace.close()
         }
     }
 

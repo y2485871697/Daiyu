@@ -612,12 +612,16 @@ private fun MarkdownBlocks(blocks: List<MarkdownBlock>, openLink: (String) -> Un
     generationComplete: Boolean = true,
     paintOffset: Int = 0,
 ) {
-    val lengths = remember(blocks) { blocks.map(::markdownBlockLength) }
-    var offset = 0
-    for ((index, block) in blocks.withIndex()) {
-        val budget = rememberMarkdownVisibility(visibility, offset, lengths[index])
+    val slots = remember(blocks) {
+        var offset = 0
+        blocks.map { block ->
+            val length = markdownBlockLength(block)
+            Triple(block, offset, length).also { offset += length }
+        }
+    }
+    for ((block, offset, length) in slots) {
+        val budget = rememberMarkdownVisibility(visibility, offset, length)
         MarkdownBlockBody(block, openLink, budget, generationComplete, paintOffset + offset)
-        offset += lengths[index]
     }
 }
 

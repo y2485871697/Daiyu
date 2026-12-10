@@ -165,7 +165,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
         blocks = ui.split('private fun MarkdownBlocks(', 1)[1].split('private fun MarkdownBlockBody(', 1)[0]
         self.assertNotIn('visibility.value', blocks)
-        self.assertIn('rememberMarkdownVisibility(visibility, offset, lengths[index])', blocks)
+        self.assertIn('rememberMarkdownVisibility(visibility, offset, length)', blocks)
         self.assertIn('MarkdownBlockBody(block, openLink, budget, generationComplete, paintOffset + offset)', blocks)
         leaf = ui.split('private fun MarkdownBlockBody(', 1)[1].split('private fun MarkdownListItem(', 1)[0]
         self.assertIn('derivedStateOf { visibility.value > 0 }', leaf)

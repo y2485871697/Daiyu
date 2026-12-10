@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
 import kotlin.math.abs
 import androidx.compose.ui.semantics.ScrollAxisRange
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.semantics.verticalScrollAxisRange
@@ -473,6 +474,12 @@ internal fun StreamingTailContainer(
         }
     }
 }
+
+internal data class ChatListReadingPosition(val index: Int, val offset: Int, val tailVisible: Boolean) {
+    fun follows(other: ChatListReadingPosition) = index > other.index || index == other.index && offset > other.offset
+}
+
+internal val ChatListMeasurePosition = SemanticsPropertyKey<() -> ChatListReadingPosition>("ChatListMeasurePosition")
 
 @Composable
 internal fun ChatMessageList(
@@ -1789,7 +1796,13 @@ internal fun ChatMessageList(
                     }
                 }
                 .then(if (initialPositionPending) Modifier.clearAndSetSemantics {} else Modifier)
-                .then(if (exposeSemantics) Modifier else Modifier.clearAndSetSemantics {})
+                .then(if (exposeSemantics) Modifier.semantics {
+                    this[ChatListMeasurePosition] = {
+                        val layout = listState.layoutInfo
+                        ChatListReadingPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset,
+                            layout.visibleItemsInfo.lastOrNull()?.index == layout.totalItemsCount - 1)
+                    }
+                } else Modifier.clearAndSetSemantics {})
                 .pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)

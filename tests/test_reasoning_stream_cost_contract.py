@@ -57,9 +57,10 @@ class ReasoningStreamCostContract(unittest.TestCase):
     def test_reveal_traversal_stays_at_active_leaf_and_preserves_node_budgets(self):
         source = (SRC / 'ui/screens/chat/conversation/MessageMarkdown.kt').read_text()
         host = source.split('private fun MarkdownBlocks(', 1)[1].split('private fun MarkdownBlockBody(', 1)[0]
-        self.assertIn('for ((index, block) in blocks.withIndex())', host)
+        self.assertIn('val slots = remember(blocks)', host)
+        self.assertIn('for ((block, offset, length) in slots)', host)
         self.assertNotIn('visibility.value', host)
-        self.assertIn('rememberMarkdownVisibility(visibility, offset, lengths[index])', host)
+        self.assertIn('rememberMarkdownVisibility(visibility, offset, length)', host)
         self.assertIn('for ((index, item) in block.items.withIndex())', source)
         self.assertIn('derivedStateOf { visibility.value > 0 }', source)
         self.assertIn('if (!shown.value) return', source)

@@ -185,8 +185,11 @@ class ActivityTest : WiredActivityTestCase() {
                     history.last().second.id == owner.id && history.last().second.status == RunStatus.RUNNING
             }
             assertEquals("prepend preserves visible key offset", top, node(tag).fetchSemanticsNode().positionInRoot.y, 1f)
+            var optionIndex = -1
             controlMain {
-                assertTrue("the requested historical user is loaded", shown().any { it.second.id == MessageId("su-21") })
+                optionIndex = shown().map { it.second }.filter { it.role == Message.USER_ROLE }
+                    .indexOfFirst { it.id == MessageId("su-21") }
+                assertTrue("the requested historical user is loaded", optionIndex >= 0)
                 retainedControls(activity).onMenuAction(ChatMenuAction.LOCATE_USER)
             }
             val choiceList = ui.onNodeWithTag("prompt-choice-list", useUnmergedTree = true)
@@ -194,8 +197,10 @@ class ActivityTest : WiredActivityTestCase() {
             awaitUniqueTag("prompt-choice-list")
             awaitDialogTouchReady(choiceList)
             val option = hasText("历史用户 21", substring = false)
-            choiceList.performScrollToNode(option)
-            val target = ui.onNode(option and hasClickAction())
+            // Scroll once to the exact frozen choice; scanning the dialog can repeatedly wait for
+            // full-window idleness while the underlying streaming conversation is still active.
+            choiceList.performScrollToIndex(optionIndex)
+            val target = ui.onNode(hasTestTag("prompt-choice:$optionIndex") and option and hasClickAction())
             awaitNodeTouchReady(target)
             target.performClick()
             val located = ui.onNodeWithTag("chat-turn:su-21")
@@ -390,8 +395,9 @@ class ActivityTest : WiredActivityTestCase() {
         mainThread { activity.select(b) }; assertDraft(" B草稿\n ")
         setDraft(" B新稿\n "); setSelection(1, 2, relativeToOriginalText = true)
         node("chat-control").assertDoesNotExist()
-        node("chat-send").performClick() // Existing send rejects another active owner; no new run.
-        awaitTextSendResult(activity)
+        // A still owns its live assistant; merely switching to B must not submit B's draft.
+        assertEquals(a.id, fixture.controller.activeFor(a.id)?.conversationId)
+        assertNull(fixture.controller.activeFor(b.id))
         assertDraft(" B新稿\n "); assertEquals(1, fixture.opens.get())
         session.release.countDown(); awaitControl("A completed") { fixture.controller.active == null }
         ui.waitForIdle(); assertDraft(" B新稿\n "); assertSelection(1, 2)

@@ -49,9 +49,9 @@ class PickerEmptyStateContractTest(unittest.TestCase):
 
     def test_assistant_empty_item_uses_full_viewport_without_asymmetric_padding(self):
         text = source('ui/screens/assistants/AssistantPickerDialogs.kt')
-        self.assertIn('contentPadding = if (filtered.isEmpty()) PaddingValues(0.dp)', text)
-        self.assertIn('else PaddingValues(start = 2.dp * s, end = 2.dp * s, top = 2.dp * s, bottom = 7.dp * s)', text)
-        self.assertIn('Box(Modifier.fillParentMaxSize().testTag("assistant-picker-empty"), contentAlignment = Alignment.Center)', text)
+        self.assertIn('val viewport = Modifier.fillMaxWidth().weight(1f).testTag("assistant-list")', text)
+        self.assertIn('Box(viewport, contentAlignment = Alignment.Center)', text)
+        self.assertIn('else LazyColumn(viewport,', text)
         self.assertIn('lineHeight = (20f * s).sp, textAlign = TextAlign.Center', text)
         self.assertIn('items(filtered, key = { it.id })', text)
 

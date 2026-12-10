@@ -109,22 +109,22 @@ fun AssistantPickerDialog(
             Text(stringResource(R.string.assistant_list_hint), color = colors.muted,
                 modifier = Modifier.alignByBaseline(), fontSize = (11f * s).sp, lineHeight = (16f * s).sp)
         }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("assistant-list"),
-            contentPadding = if (filtered.isEmpty()) PaddingValues(0.dp)
-                else PaddingValues(start = 2.dp * s, end = 2.dp * s, top = 2.dp * s, bottom = 7.dp * s),
+        val viewport = Modifier.fillMaxWidth().weight(1f).testTag("assistant-list")
+        if (filtered.isEmpty()) {
+            Box(viewport, contentAlignment = Alignment.Center) {
+                Text(stringResource(R.string.assistant_empty), color = colors.muted, fontSize = (13f * s).sp,
+                    lineHeight = (20f * s).sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("assistant-picker-empty").fillMaxWidth()
+                        .padding(horizontal = 8.dp * s, vertical = 22.dp * s))
+            }
+        } else LazyColumn(viewport,
+            contentPadding = PaddingValues(start = 2.dp * s, end = 2.dp * s, top = 2.dp * s, bottom = 7.dp * s),
             verticalArrangement = Arrangement.spacedBy(5.dp * s)) {
             items(filtered, key = { it.id }) { profile ->
                 AssistantProfileCard(profile, profile.id == selectedId,
                     onClick = { if (canSelect()) onSelect(profile.id) },
                     onLongClick = { if (canInteract()) finishSelection { if (canInteract()) actionProfileId = profile.id } }, assets = assets,
                     modifier = Modifier.testTag("assistant-item-${profile.id}"))
-            }
-            if (filtered.isEmpty()) item {
-                Box(Modifier.fillParentMaxSize().testTag("assistant-picker-empty"), contentAlignment = Alignment.Center) {
-                    Text(stringResource(R.string.assistant_empty), color = colors.muted, fontSize = (13f * s).sp,
-                        lineHeight = (20f * s).sp, textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp * s, vertical = 22.dp * s))
-                }
             }
         }
     }

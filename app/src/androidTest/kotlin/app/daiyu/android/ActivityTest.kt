@@ -196,11 +196,12 @@ class ActivityTest : WiredActivityTestCase() {
             scrollPhase("locate-dialog")
             awaitUniqueTag("prompt-choice-list")
             awaitDialogTouchReady(choiceList)
-            val option = hasText("历史用户 21", substring = false)
             // Scroll once to the exact frozen choice; scanning the dialog can repeatedly wait for
             // full-window idleness while the underlying streaming conversation is still active.
             choiceList.performScrollToIndex(optionIndex)
-            val target = ui.onNode(hasTestTag("prompt-choice:$optionIndex") and option and hasClickAction())
+            val choiceTag = "prompt-choice:$optionIndex"
+            awaitUniqueTag(choiceTag)
+            val target = ui.onNodeWithTag(choiceTag).assertHasClickAction()
             awaitNodeTouchReady(target)
             target.performClick()
             val located = ui.onNodeWithTag("chat-turn:su-21")

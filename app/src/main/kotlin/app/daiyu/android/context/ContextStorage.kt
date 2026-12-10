@@ -4,14 +4,16 @@ import app.daiyu.android.storage.withVideoInputs
 import app.daiyu.android.storage.MessageVideoBlockCodec
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import android.util.JsonReader
-import android.util.JsonToken
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.MessageHistoryCodec
 import app.daiyu.android.storage.MessageTimeCodec
 import app.daiyu.android.storage.MessageImageReferenceCodec
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
@@ -236,12 +238,7 @@ object ArchiveCodec {
 
     fun decodeDocument(bytes: ByteArray): Document {
         require(bytes.size.toLong() <= MAX_ARCHIVE_BYTES) { "归档超过大小上限" }
-        val parser = org.json.JSONTokener(strictUtf8(bytes))
-        val parsed = parser.nextValue()
-        require(parser.nextClean() == '\u0000') { "归档须为完整JSON" }
-        if (parsed is JSONArray) return Document(decodeArray(parsed))
-        require(parsed is JSONObject) { "归档格式无效" }
-        return decodeEnvelope(parsed, decodeArray(parsed.getJSONArray("messages")))
+        return readDocument(ByteArrayInputStream(bytes), emptyList())
     }
 
     /** Stream one physical row at a time; do not retain a second copy of unchanged history. */
@@ -258,39 +255,47 @@ object ArchiveCodec {
         }
         val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
-        return JsonReader(InputStreamReader(bounded, decoder)).use { reader ->
-            fun readRows(): List<Message> {
-                val identities = HashSet<ArchiveIdentity>()
-                reader.beginArray()
-                val rows = buildList {
-                    while (reader.hasNext()) {
-                        require(size < MAX_MESSAGES) { "归档消息数量超限" }
-                        val decoded = decodeMessage(readValue(reader, 0) as? JSONObject ?: error("归档消息格式无效"), identities)
-                        add(current.getOrNull(size)?.takeIf { it == decoded } ?: decoded)
-                    }
-                }
-                reader.endArray()
-                MessageHistory.validate(rows)
-                return rows
-            }
-            val document = if (reader.peek() == JsonToken.BEGIN_ARRAY) Document(readRows()) else {
-                val header = JSONObject()
-                var messages: List<Message>? = null
-                reader.beginObject()
-                while (reader.hasNext()) {
-                    val name = reader.nextName()
-                    require(!header.has(name) && name in ENVELOPE_FIELDS) { "归档字段重复或未知" }
-                    if (name == "messages") {
-                        messages = readRows()
-                        header.put(name, true)
-                    } else header.put(name, readValue(reader, 0))
-                }
-                reader.endObject()
-                decodeEnvelope(header, checkNotNull(messages))
-            }
-            require(reader.peek() == JsonToken.END_DOCUMENT) { "归档须为完整JSON" }
-            document
+        return try {
+            JsonReader(InputStreamReader(bounded, decoder)).use { readDocumentRows(it, current) }
+        } catch (failure: java.io.IOException) {
+            throw IllegalArgumentException("归档 JSON 或 UTF-8 内容无法读取", failure)
         }
+    }
+
+    private fun readDocumentRows(reader: JsonReader, current: List<Message>): Document {
+        reader.strictness = Strictness.STRICT
+        fun readRows(): List<Message> {
+            val identities = HashSet<ArchiveIdentity>()
+            reader.beginArray()
+            val rows = buildList {
+                while (reader.hasNext()) {
+                    if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                    require(size < MAX_MESSAGES) { "归档消息数量超限" }
+                    val decoded = decodeMessage(readValue(reader, 0) as? JSONObject ?: error("归档消息格式无效"), identities)
+                    add(current.getOrNull(size)?.takeIf { it == decoded } ?: decoded)
+                }
+            }
+            reader.endArray()
+            MessageHistory.validate(rows)
+            return rows
+        }
+        val document = if (reader.peek() == JsonToken.BEGIN_ARRAY) Document(readRows()) else {
+            val header = JSONObject()
+            var messages: List<Message>? = null
+            reader.beginObject()
+            while (reader.hasNext()) {
+                val name = reader.nextName()
+                require(!header.has(name) && name in ENVELOPE_FIELDS) { "归档字段重复或未知" }
+                if (name == "messages") {
+                    messages = readRows()
+                    header.put(name, true)
+                } else header.put(name, readValue(reader, 0))
+            }
+            reader.endObject()
+            decodeEnvelope(header, checkNotNull(messages))
+        }
+        require(reader.peek() == JsonToken.END_DOCUMENT) { "归档须为完整JSON" }
+        return document
     }
 
     private fun readValue(reader: JsonReader, depth: Int): Any {
@@ -468,15 +473,6 @@ object ArchiveCodec {
     private fun checkSize(value: String?, field: String) {
         if (value != null) require(Utf8Payload.byteCount(value, Long.MAX_VALUE) <= MAX_FIELD_BYTES) { "$field 超过大小上限" }
     }
-    private fun strictUtf8(bytes: ByteArray): String = try {
-        Charsets.UTF_8.newDecoder()
-            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-            .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-    } catch (_: java.nio.charset.CharacterCodingException) {
-        error("归档不是合法 UTF-8")
-    }
-
     /** Digest helper for callers which have a separately persisted blob hash. */
     fun digest(bytes: ByteArray): String = PrivateBlobs.digest(bytes)
     fun decode(bytes: ByteArray, expectedDigest: String): List<Message> {

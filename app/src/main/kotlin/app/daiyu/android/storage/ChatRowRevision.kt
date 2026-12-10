@@ -6,14 +6,14 @@ import app.daiyu.android.domain.ConversationId
 
 /** A transactional change witness for each row, including direct SQL writers. */
 internal class ChatRowRevision {
-    data class Entry(val revision: Long, val message: Message)
+    data class Entry(val revision: Long, val message: Message, val wireBytes: Long)
     private var owner: ConversationId? = null
     private var entries = emptyMap<String, Entry>()
     @Synchronized fun snapshot(id: ConversationId): Map<String, Entry> = if (owner == id) entries else emptyMap()
     @Synchronized fun put(id: ConversationId, rows: Map<String, Entry>) {
         owner = id
-        var remaining = ChatHistoryPayload.pageBudget
-        entries = rows.entries.toList().asReversed().filter { remaining -= ChatHistoryPayload.retained(it.value.message); remaining >= 0 }
+        var remaining = HistoryMemoryBudget.current().retainedRowBytes
+        entries = rows.entries.filter { remaining -= ChatHistoryPayload.retained(it.value.message); remaining >= 0 }
             .associate { it.key to it.value }
     }
     @Synchronized fun clear() { owner = null; entries = emptyMap() }

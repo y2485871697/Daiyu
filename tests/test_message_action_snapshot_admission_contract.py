@@ -29,6 +29,18 @@ class MessageActionSnapshotAdmissionContract(unittest.TestCase):
         self.assertIn('ChoicePrompt("消息操作快照不可用"', rejection)
         self.assertNotIn('onRegenerate', rejection)
 
+    def test_snapshot_uses_settled_window_and_explicit_retry_reloads_it(self):
+        source = ACTIVITY.read_text()
+        refresh = source.split('private fun refresh()', 1)[1].split('private fun consumeOpenedAttachments()', 1)[0]
+        self.assertLess(refresh.index('if (needsRead) loadRefreshedHistory(conversation)'),
+                        refresh.index('if (!refreshHistoryLoading && !refreshHistoryPending) prepareMessageActionSnapshot()'))
+        reload = source.split('private fun loadRefreshedHistory(', 1)[1].split('private fun loadAcceptedHistory(', 1)[0]
+        self.assertLess(reload.index('shown = refreshed.toMutableList()'), reload.index('prepareMessageActionSnapshot()'))
+        retry = source.split('listOf("重新获取消息操作", "取消")', 1)[1].split('is MessageActionResult.Unknown', 1)[0]
+        self.assertIn('refreshMessageActionHistory()', retry)
+        self.assertNotIn('onSaveEdit', retry)
+        self.assertIn('testSnapshotWaitsForDurableHistoryDuringStoppedReplyRefresh', ANDROID.read_text())
+
     def test_activity_regressions_cover_admission_loading_and_real_read_failure(self):
         source = ANDROID.read_text()
         for name in [

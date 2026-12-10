@@ -118,6 +118,7 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
         }
         db.writableDatabase.execSQL("UPDATE messages SET error='changed' WHERE id=?", arrayOf(pending.id.value))
         val changed = db.chatMessages(pending.conversationId)
+        assertSame(first.first().second, changed.first().second)
         assertNotSame(first.last().second, changed.last().second)
         assertEquals("changed", changed.last().second.error)
         assertEquals(text, (changed.last().second.blocks.single() as MessageBlock.Text).text)

@@ -12,7 +12,6 @@ import java.security.MessageDigest
 internal object CheckpointDisplayEvidence {
     private const val HEADER = "checkpoint_display_header"
     private const val TOOLS = "checkpoint_display_tools"
-    private const val LEGACY_LIMIT = 16L * 1024 * 1024
     data class Evidence(val outcomes: Map<RetainedToolOutcomes.Result, ToolDisposition>, val question: QuestionCheckpointEvidence?)
 
     fun install(db: SQLiteDatabase) {
@@ -61,7 +60,7 @@ internal object CheckpointDisplayEvidence {
             .forEach { insert(-1, it.invocation, null, null) }
     }
 
-    class LegacyBudget(var remaining: Long = minOf(LEGACY_LIMIT, ChatHistoryPayload.pageBudget))
+    class LegacyBudget(var remaining: Long = HistoryMemoryBudget.current().legacyCheckpointBytes)
 
     fun read(db: SQLiteDatabase, source: RetainedToolOutcomes.Source, budget: LegacyBudget): Evidence? {
         // Lazy backfill of legacy rows; all metadata and payload reads share one transaction.

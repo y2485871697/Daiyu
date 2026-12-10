@@ -3648,7 +3648,7 @@ class MainActivity : ComponentActivity() {
                                 if (choice == 0 && editorMatches() && draftRevision == renderedDraftRevision &&
                                     retainedPage == "chat" && !sidebarVisible && messageActionLoading == null) guard {
                                     messageActionSnapshot = null; messageActionKey = null; messageActionAttempted = null
-                                    prepareMessageActionSnapshot(); publishChat()
+                                    refreshMessageActionHistory()
                                 }
                             })
                         } else toast(outcome.reason)
@@ -6252,7 +6252,8 @@ class MainActivity : ComponentActivity() {
                     if (active != null && Triple(entry.second.conversationId, entry.second.id, entry.second.runId) == currentOwner)
                         entry.first to active else entry
                 }
-                if (!historyWindowReady || capturedDisplay != null || refreshed != shown || cutPreview != null) {
+                val changed = !historyWindowReady || capturedDisplay != null || refreshed != shown || cutPreview != null
+                if (changed) {
                     displayWindow = null
                     if (reloadTail || newOwner || last == null) historyNewerDeferred = false
                     if (presentations != null) toolPresentations = presentations
@@ -6260,9 +6261,10 @@ class MainActivity : ComponentActivity() {
                     shown = refreshed.toMutableList()
                     RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_APPLY,
                         count = request, size = refreshed.size.toLong())
-                    prepareMessageActionSnapshot()
-                    publishChat()
                 }
+                // The durable window has settled, including an unchanged reload after explicit retry.
+                prepareMessageActionSnapshot()
+                if (changed) publishChat()
             } finally {
                 refreshHistoryLoading = false
                 if (refreshHistoryPending && activityUsable()) selected?.let(::loadRefreshedHistory)
@@ -7889,7 +7891,6 @@ class MainActivity : ComponentActivity() {
                         entry.first to active else entry
                 }.toMutableList()
             }
-            prepareMessageActionSnapshot()
             publishChat()
             selected?.let { conversation ->
                 val loaded = displayWindow == null && (active == null || shown.any { (_, message) ->
@@ -7913,6 +7914,8 @@ class MainActivity : ComponentActivity() {
                     if (needsRead) loadRefreshedHistory(conversation)
                 }
             }
+            // Match against the durable rows after a stop receipt, never the previous live overlay.
+            if (!refreshHistoryLoading && !refreshHistoryPending) prepareMessageActionSnapshot()
             if (sidebarVisible || retainedPage == "manage" || paneSnapshotRevision != currentPaneRevision())
                 requestPaneRefresh(invalidate = false)
         }

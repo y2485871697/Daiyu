@@ -14,8 +14,8 @@ import java.util.concurrent.CancellationException
 
 internal data class RecordedUsageBudget(
     val maxMessages: Int = 500,
-    val maxPayloadBytes: Long = 2L * 1024 * 1024,
-    val maxTotalPayloadBytes: Long = 8L * 1024 * 1024,
+    val maxPayloadBytes: Long = HistoryMemoryBudget.current().usageCheckpointBytes,
+    val maxTotalPayloadBytes: Long = HistoryMemoryBudget.current().usageBytes,
     val maxUsageRecords: Int = 20_000,
 ) {
     init {

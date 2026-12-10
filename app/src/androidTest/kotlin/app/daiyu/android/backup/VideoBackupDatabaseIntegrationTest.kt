@@ -438,10 +438,18 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
         assets.originals[key] = ref to ByteArray(original.size) // same length, wrong digest
         rejectedWithoutRepair()
         assets.originals[key] = saved
-        // Only the three explicit fixture UPDATEs advance the display revision.
+        // Only the fixture UPDATEs advance the display and row witnesses; all other tables are exact.
+        val rowTable = "chat_row_revision"
+        val rowId = "3:$physicalId"
         val restored = state(to)
-        assertEquals(expected - revisionTable, restored - revisionTable)
-        assertEquals(listOf(listOf("1:1", "1:${initialRevision + 3}")), restored.getValue(revisionTable))
+        assertEquals(expected - revisionTable - rowTable, restored - revisionTable - rowTable)
+        val beforeRows = expected.getValue(rowTable)
+        val afterRows = restored.getValue(rowTable)
+        assertEquals(beforeRows.filterNot { it[0] == rowId }, afterRows.filterNot { it[0] == rowId })
+        val rowRevision = afterRows.single { it[0] == rowId }[1]!!.substringAfter(':').toLong()
+        // Two triggers advance the shared clock per UPDATE. Their relative order is immaterial.
+        assertEquals(listOf(listOf("1:1", "1:${initialRevision + 6}")), restored.getValue(revisionTable))
+        assertTrue(rowRevision in initialRevision + 5..initialRevision + 6)
         assertTrue(importer.importPackage(text).alreadyImported)
         assertEquals(calls, assets.restoreCalls)
     }

@@ -160,6 +160,7 @@ dependencies {
     // Bounded RFC6455 decoding + one-shot HTTPS; licenses/API26 evidence in docs/P32-voice-network.md.
     implementation("org.java-websocket:Java-WebSocket:1.6.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.code.gson:gson:2.13.2") // Strict, JVM/Android archive streaming reader.
     // Java-WebSocket TRACE includes wire data. Never install a logging backend for this stack.
     runtimeOnly("org.slf4j:slf4j-nop:2.0.13")
     // Streaming rootfs extraction; XZ decoder memory is separately capped at 128 MiB.

@@ -5533,7 +5533,15 @@ class ChatController internal constructor(private val application:Application,
         }
         try { executor.execute {
             // Content verification hashes every rendered row; keep it on this worker, not main.
-            val snapshot = runCatching { messageActionStore.snapshot(owner).takeIf(accept) }.getOrNull()
+            val snapshot = try {
+                messageActionStore.snapshot(owner).takeIf(accept).also {
+                    if (it == null) android.util.Log.w("DaiyuMessageAction", "rendered history mismatch")
+                }
+            } catch (failure: Exception) {
+                if (failure !is java.util.concurrent.CancellationException)
+                    android.util.Log.w("DaiyuMessageAction", "snapshot read failed: ${failure.javaClass.simpleName}")
+                null
+            }
             handler.post {
                 val deliver = synchronized(this) {
                     messageActionReaders--

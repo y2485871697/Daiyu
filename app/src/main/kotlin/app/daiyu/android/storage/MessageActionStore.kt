@@ -101,20 +101,26 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     // Decode one physical owner at a time. Keep only identities, segment topology and digests.
     private fun readActionProjection(db: SQLiteDatabase, id: ConversationId, branchOnly: Boolean): ActionProjection {
         check(db.inTransaction())
-        val ids = db.rawQuery("SELECT id,status FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { c ->
+        val rowBudget = HistoryMemoryBudget.current().actionRowBytes
+        val sizes = linkedMapOf<String, Long>()
+        val ids = db.rawQuery("SELECT id,status,${ChatHistoryPayload.RAW_BYTES_SQL} FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { c ->
             buildList {
                 while (c.moveToNext()) {
                     if (branchOnly && c.getString(1) == RunStatus.RUNNING.name) break
-                    add(c.getString(0))
+                    val key = c.getString(0)
+                    sizes[key] = c.getLong(2)
+                    add(key)
                 }
             }
         }
-        val included = ids.toHashSet()
         val rows = ArrayList<Message>(ids.size)
         val rowRevisions = linkedMapOf<String, String>()
         val calls = linkedMapOf<MessageId, List<ToolCallId>>()
         val baseline = ArrayList<MessageEditBaseline.Row>(ids.size)
-        fun read(key: String) = database.storedMessage(db, id, key, strictBlocks = true)
+        fun read(key: String, occupied: Long = 0): Message {
+            require(sizes.getValue(key) <= rowBudget - occupied) { "单条消息超出安全核对上限" }
+            return database.storedMessage(db, id, key, strictBlocks = true)
+        }
         val revision = ContextRevision.digest(ids.asSequence().map { key ->
             if (cancelled() || Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
             val row = read(key)
@@ -127,8 +133,8 @@ internal class MessageActionStore(private val database: ConversationDatabase,
                 calls[row.id] = blocks.filterIsInstance<MessageBlock.Tool>().map { it.invocation.id }
             }
             // Verify standalone supplements against their actual payload before discarding text.
-            row.historySegments.filter { it.role == Message.USER_ROLE && it.messageId.value in included }.forEach { segment ->
-                val standalone = read(segment.messageId.value)
+            row.historySegments.filter { it.role == Message.USER_ROLE && it.messageId.value in sizes }.forEach { segment ->
+                val standalone = read(segment.messageId.value, sizes.getValue(key))
                 if (standalone.runId == row.runId) {
                     require(standalone.role == Message.USER_ROLE && standalone.historySegments.isEmpty() &&
                         standalone.status == RunStatus.COMPLETED && standalone.error == null &&

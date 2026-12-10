@@ -303,6 +303,51 @@ class MessageActionsActivityTest : WiredActivityTestCase() {
         assertEquals("separate ordinary draft", fixture.database.conversations().single { it.id == conversation.id }.draft)
     }
 
+    fun testSnapshotWaitsForDurableHistoryDuringStoppedReplyRefresh() {
+        val (conversation, user) = seed()
+        mainThread { activity.select(conversation) }; readySnapshot()
+        mainThread { retainedControls(activity).onEditUser(user.id.value) }
+        awaitControl("edit open") { !fixture.controller.dataBusy && call("getInlineMessageEditor") != null }
+        val requested = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val readerField = MainActivity::class.java.getDeclaredField("loadedWindowReader").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val original = readerField.get(activity) as (ConversationId, Long, Int) -> List<Pair<Long, Message>>
+        val delayed: (ConversationId, Long, Int) -> List<Pair<Long, Message>> = { id, before, limit ->
+            requested.countDown()
+            check(release.await(15, java.util.concurrent.TimeUnit.SECONDS))
+            original(id, before, limit)
+        }
+        try {
+            mainThread {
+                retainedControls(activity).onTextChange("keep edited text")
+                readerField.set(activity, delayed)
+                fixture.controller.dataTask(importing = true, work = {
+                    fixture.database.writableDatabase.execSQL(
+                        "UPDATE messages SET status='STOPPED',error='settled receipt' WHERE run_id=? AND role='assistant'",
+                        arrayOf(user.runId.value))
+                    "settled"
+                })
+            }
+            assertTrue(requested.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            mainThread {
+                assertNull(field("messageActionAttempted"))
+                val state = field("chatState") as app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
+                assertEquals("keep edited text", state.composer.text)
+                assertTrue(state.composer.editingMessageBlocked)
+            }
+        } finally {
+            release.countDown()
+            mainThread { readerField.set(activity, original) }
+        }
+        awaitControl("fresh durable snapshot revalidates edit") {
+            val state = field("chatState") as app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
+            field("messageActionSnapshot") != null && !state.composer.editingMessageBlocked &&
+                state.composer.text == "keep edited text"
+        }
+        assertEquals(0, fixture.opens.get())
+    }
+
     fun testSameConversationRevisionChangeKeepsUnsavedTextAndBlocksOldTarget() {
         val (conversation, user) = seed()
         mainThread { activity.select(conversation) }; readySnapshot()

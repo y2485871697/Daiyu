@@ -13,8 +13,7 @@ internal object ChatHistoryPayload {
 
     const val MAX_ROWS = 200
     const val PAGE_BYTES = 16L * 1024 * 1024
-    val pageBudget: Long get() = minOf(PAGE_BYTES, Runtime.getRuntime().maxMemory() / 16)
-    private val RETAINED_BYTES: Long get() = pageBudget * 2
+    val pageBudget: Long get() = HistoryMemoryBudget.current().pageBytes
     private const val ROW_OVERHEAD = 256L
     const val DISPLAY_BYTES_SQL = "length(CAST(blocks AS BLOB)) + length(CAST(history_segments AS BLOB)) + " +
         "coalesce(length(CAST(error AS BLOB)),0) + $ROW_OVERHEAD"
@@ -23,9 +22,7 @@ internal object ChatHistoryPayload {
     /** Full mutation paths still materialize originals, unlike the lightweight action projection. */
     fun requireMutationFits(db: SQLiteDatabase, id: ConversationId) {
         check(db.inTransaction())
-        val heap = Runtime.getRuntime()
-        val headroom = heap.maxMemory() - (heap.totalMemory() - heap.freeMemory())
-        val budget = minOf(heap.maxMemory() / 6, (headroom - heap.maxMemory() / 8).coerceAtLeast(0) / 3)
+        val budget = HistoryMemoryBudget.current().mutationBytes
         db.rawQuery("SELECT $RAW_BYTES_SQL FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { cursor ->
             var remaining = budget
             while (cursor.moveToNext()) {
@@ -37,7 +34,7 @@ internal object ChatHistoryPayload {
 
     /** Keep a contiguous page while moving toward earlier messages, evicting from the newer end. */
     fun <T> prepend(older: List<T>, current: List<T>, cost: (T) -> Long): List<T> {
-        var remaining = RETAINED_BYTES - older.sumOf(cost)
+        var remaining = HistoryMemoryBudget.current().retainedWindowBytes - older.sumOf(cost)
         val kept = current.take((MAX_ROWS - older.size).coerceAtLeast(0)).takeWhile {
             remaining -= cost(it)
             remaining >= 0

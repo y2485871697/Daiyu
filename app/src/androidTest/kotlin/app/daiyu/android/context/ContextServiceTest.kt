@@ -699,6 +699,23 @@ class ContextServiceTest : InstrumentationTestCase() {
         assertEquals(original, service.displayHistory(owner))
     }
 
+    fun testByteArrayArchiveFacadeStreamsLargeLegacyAndEnvelopeAndRejectsTrailingBytes() {
+        val owner = seed(turns = 6, repetitions = 150_000)
+        val prefix = service.displayHistory(owner).take(8)
+        val expected = app.daiyu.android.domain.context.ContextRevision.digest(prefix)
+        fun roundTrip(bytes: ByteArray, cut: Int?) {
+            assertTrue(bytes.size > 10_000_000)
+            val actual = ArchiveCodec.decodeDocument(bytes)
+            assertEquals(cut, actual.logicalPrefixCount)
+            assertEquals(expected, app.daiyu.android.domain.context.ContextRevision.digest(actual.messages))
+            assertEquals(prefix, actual.messages)
+        }
+        roundTrip(ArchiveCodec.encode(prefix), null)
+        roundTrip(ArchiveCodec.encodeDocument(prefix, 7), 7)
+        val small = ArchiveCodec.encode(prefix.take(1))
+        compressionFailure { ArchiveCodec.decodeDocument(small + byteArrayOf(0)) }
+    }
+
     fun testLargeArchiveBranchAndRevisionValidateExactBytesBeforeWriting() {
         val owner = seed(turns = 6, repetitions = 150_000)
         val original = service.displayHistory(owner)

@@ -57,9 +57,28 @@ class MessageEditRevalidationContract(unittest.TestCase):
 
     def test_final_storage_compare_and_swap_is_not_relaxed(self):
         source = (SRC / 'storage/MessageActionStore.kt').read_text()
-        self.assertIn('ContextRevision.digest(history) == target.revision', source)
-        self.assertIn('check(history == revision.original)', source)
-        self.assertIn('history.none { it.status == RunStatus.RUNNING }', source)
+        commit = source.split('fun commitRevision(', 1)[1].split('private fun authorizeRevision', 1)[0]
+        self.assertLess(commit.index('check(db.inTransaction()'), commit.index('authorizeRevision(db, revision)'))
+        self.assertLess(commit.index('authorizeRevision(db, revision)'), commit.index('commitPrefix(db,'))
+        authorize = source.split('private fun authorizeRevision(', 1)[1].split('private fun commitPrefix', 1)[0]
+        self.assertIn('validateTargetBinding(db, target)', authorize)
+        self.assertIn('validateTarget(target, original)', authorize)
+        self.assertIn('require(database.matchesStoredHistory(db, target.conversationId, original, strictBlocks = true))', authorize)
+        self.assertNotIn('ContextService.read(', authorize)
+        validate = source.split('private fun validateTarget(', 1)[1].split('private fun displayed', 1)[0]
+        self.assertIn('ContextRevision.digest(history) == target.revision', validate)
+        self.assertIn('history.none { it.status == RunStatus.RUNNING }', validate)
+        cut = source.split('private fun commitPrefix(', 1)[1].split('private fun authorizeBranch', 1)[0]
+        self.assertIn('check(database.matchesStoredHistory(db, id, retained, strictBlocks = true))', cut)
+        database = (SRC / 'storage/ConversationDatabase.kt').read_text()
+        compare = database.split('fun matchesStoredHistory(', 1)[1].split('internal fun videoInputs', 1)[0]
+        for guard in ('check(db.inTransaction())', 'WHERE conversation_id=? ORDER BY seq', 'for (row in expected)',
+                      '!cursor.moveToNext() || cursor.getString(0) != row.id.value',
+                      'storedMessage(db, id, row.id.value, strictBlocks = strictBlocks) != row',
+                      '!cursor.moveToNext()\n'):
+            self.assertIn(guard, compare)
+        tests = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ControllerMessageActionsTest.kt').read_text()
+        self.assertIn('testEditWithLargeSegmentedHistoryChecksExactRowsAndRollsBackMutatingCut', tests)
 
     def test_cloud_unit_filter_and_activity_regression_are_wired(self):
         workflow = (ROOT / '.github/workflows/media-inline-checks.yml').read_text()

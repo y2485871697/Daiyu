@@ -211,7 +211,7 @@ class MarkdownTypingContract(unittest.TestCase):
             "private val lanes = mutableMapOf<LaneKey, ReplyTypingLane>()",
             "fun lane(slot: Any, parser: MarkdownParserIdentity, epoch: Long, baseline: () -> List<MarkdownTypingSource>): ReplyTypingLane =\n"
             "        lanes.getOrPut(LaneKey(slot, parser, epoch)) { ReplyTypingLane(baseline().toList()) }",
-            "internal class ReplyTypingLane(val baseline: List<MarkdownTypingSource>) {\n"
+            "internal class ReplyTypingLane(val baseline: List<MarkdownTypingSource>) {",
             "    val inks = mutableStateMapOf<String, MarkdownInk>()\n"
             "    val answerPaint = mutableMapOf<String, AnswerPaint>()\n"
             "    val motion = MarkdownTypingState(baseline)\n"

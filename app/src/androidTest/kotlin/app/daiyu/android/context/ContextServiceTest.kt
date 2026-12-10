@@ -657,7 +657,12 @@ class ContextServiceTest : InstrumentationTestCase() {
             val expected = PreparedContext(expectedMessages, estimateTokens(expectedMessages),
                 if (changePrefix) null else prepared.archiveId)
             assertCompressionState(owner, after, expected, rows)
-            assertEquals(original.take(8), service.archivePage(prepared.archiveId!!).messages)
+            val archive = checkNotNull(prepared.archiveId)
+            if (changePrefix) {
+                assertEquals("摘要对应的历史已改变", compressionFailure { service.archivePage(archive) }.message)
+            } else {
+                assertEquals(original.take(8), service.archivePage(archive).messages)
+            }
         }
     }
 

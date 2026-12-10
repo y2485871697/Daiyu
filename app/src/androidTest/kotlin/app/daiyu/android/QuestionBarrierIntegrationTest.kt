@@ -372,8 +372,9 @@ class QuestionBarrierIntegrationTest : ComposeActivityTestCase() {
     }
     fun testCloseFromMainDrainsPendingBeforeReleasingStore() {
         val f=fresh(interactiveEnabled=true);launch(f);val owner=send(f);val id=waiting(f,owner)
-        main {f.c.close();assertFalse(f.c.ready);assertNull(f.c.active)}
+        main {f.c.close();assertFalse(f.c.ready);assertFalse(f.c.isRunUnfenced(owner))}
         f.c.close()
+        assertNull(f.c.active)
         val saved=checkpoint(f,owner)
         assertEquals(RunStatus.STOPPED,saved.message.status);assertNull(saved.pending)
         assertTrue(row(f,id).interrupted);assertNull(row(f,id).answer)

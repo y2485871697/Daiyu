@@ -172,7 +172,7 @@ class ChatController internal constructor(private val application:Application,
     shizukuAuthorizationOverride: app.daiyu.android.shizuku.ShizukuAuthorization? = null,
     private val acquireExecution: (() -> Unit) -> app.daiyu.android.execution.UserExecutionLeases.Lease? = { onStop ->
         app.daiyu.android.execution.UserExecutionService.acquire(application, onStop)
-    }) {
+    }, private val runExecutor: java.util.concurrent.ExecutorService = Executors.newCachedThreadPool()) {
     // Voice credentials remain independent from chat settings.
     internal val voiceAccounts by lazy { app.daiyu.android.voice.account.VoiceAccountResources.forContext(application) }
     internal val voiceRuntime by lazy {
@@ -437,7 +437,6 @@ class ChatController internal constructor(private val application:Application,
     private val supplementWorker = Executors.newSingleThreadExecutor()
     private var supplementReaders = 0
     private val executor=Executors.newSingleThreadExecutor()
-    private val runExecutor=Executors.newCachedThreadPool()
     private val screenshotExecutor=Executors.newSingleThreadExecutor()
     private val conversationConfigurationExecutor=Executors.newSingleThreadExecutor()
     private val handler=Handler(Looper.getMainLooper())

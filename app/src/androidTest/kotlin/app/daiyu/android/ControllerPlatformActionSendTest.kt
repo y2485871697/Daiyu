@@ -66,7 +66,7 @@ class ControllerPlatformActionSendTest : InstrumentationTestCase() {
             override fun open(history: List<Message>): ModelSession = error("catalog definitions required")
             override fun open(history: List<Message>, tools: List<ToolDefinition>): ModelSession {
                 opens.incrementAndGet(); definitions.set(tools)
-                val catalog = field(controller, "runTools") as RunCatalogTools
+                val catalog = controller.fixtureRunTools(history.last { it.role == Message.USER_ROLE }.conversationId) as RunCatalogTools
                 capturedRun.set(CapturedRun(catalog,
                     field(catalog, "owner") as RunExecutionOwner,
                     field(catalog, "boundAuthorization") as TaskAuthorization,

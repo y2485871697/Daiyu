@@ -18,6 +18,7 @@ import app.daiyu.android.storage.*
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -97,12 +98,13 @@ class QuestionBarrierIntegrationTest : ComposeActivityTestCase() {
         }
         fail("$description ${diagnostic()}")
     }
-    private fun fresh(interactiveEnabled:Boolean=false,seed:(Fixture)->Unit={}):Fixture {
+    private fun fresh(interactiveEnabled:Boolean=false, serialRunWorker:Boolean=false, seed:(Fixture)->Unit={}):Fixture {
         val f=Fixture(instrumentation.targetContext);fixtures.add(f)
         f.settings.save(ModelSettings("https://example.invalid","question-fixture","synthetic-question-key",false))
         if (interactiveEnabled) check(f.app.getSharedPreferences("conversation-ui",0).edit().putBoolean("interactive_mode",true).commit())
         seed(f)
-        f.c=ChatController(f.app,f.db,f.settings,f.app.getSharedPreferences("conversation-ui",0),{f.probe}, providerBalanceHost = { f.app.balances })
+        f.c=ChatController(f.app,f.db,f.settings,f.app.getSharedPreferences("conversation-ui",0),{f.probe}, providerBalanceHost = { f.app.balances },
+            runExecutor = if (serialRunWorker) Executors.newSingleThreadExecutor() else Executors.newCachedThreadPool())
         await(f,"recovery ready") {f.c.ready};assertNull(f.c.problem)
         val binding = checkNotNull(f.c.providers.selectedConversationModel()) { "fixture selected model missing" }
         assertTrue("fixture must bind the global composer model",
@@ -325,21 +327,21 @@ class QuestionBarrierIntegrationTest : ComposeActivityTestCase() {
         val saved=checkpoint(f,owner);assertEquals(RunStatus.STOPPED,saved.message.status);assertNull(saved.pending)
     }
     fun testStopAfterAnswerQueuedBeforeResumeDrainsOriginalContinuation() {
-        val f=fresh(interactiveEnabled=true);launch(f);val owner=send(f);val id=waiting(f,owner)
-        // Select while the question card is editable; blocking the controller worker first can
+        val f=fresh(interactiveEnabled=true, serialRunWorker=true);launch(f);val owner=send(f);val id=waiting(f,owner)
+        // Select while the question card is editable; blocking the Runner worker first can
         // make its fresh-answer projection temporarily disable option rows.
         ui.waitUntil(timeoutMillis=8_000) {
             ui.onAllNodes(hasTestTag("question-option:1") and isEnabled()).fetchSemanticsNodes().size==1
         }
         node("question-option:1").performClick().assertIsSelected()
-        val worker=ChatController::class.java.getDeclaredField("executor").apply {isAccessible=true}.get(f.c) as Executor
+        val worker=ChatController::class.java.getDeclaredField("runExecutor").apply {isAccessible=true}.get(f.c) as Executor
         val entered=CountDownLatch(1);val release=CountDownLatch(1)
         worker.execute {entered.countDown();check(release.await(10,TimeUnit.SECONDS))}
         assertTrue(entered.await(5,TimeUnit.SECONDS))
         try {
             node("question-submit").assertIsEnabled().performClick()
             await(f,"answer resume queued in same blocked slot") {
-                val current=ChatController::class.java.getDeclaredField("resources").apply {isAccessible=true}.get(f.c)
+                val current=f.c.fixtureRun(owner.conversationId)
                 current!=null && current.javaClass.getDeclaredField("busy").apply {isAccessible=true}.getBoolean(current)
             }
             assertEquals(QuestionAnswer.Selected("two"),row(f,id).answer)

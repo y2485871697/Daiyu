@@ -55,7 +55,7 @@ class ControllerDeviceResourcesTest : InstrumentationTestCase() {
             }, providerBalanceHost = { app.balances })
         }
         fun startRead() {
-            val tools = field(controller, "runTools") as RunCatalogTools
+            val tools = controller.fixtureRunTools() as RunCatalogTools
             val authorization = field(tools, "boundAuthorization") as TaskAuthorization
             val owner = field(tools, "owner") as RunExecutionOwner
             val devices = field(tools, "deviceResources") as RunDeviceResources
@@ -83,7 +83,7 @@ class ControllerDeviceResourcesTest : InstrumentationTestCase() {
         assertTrue(f.modelEntered.await(5, TimeUnit.SECONDS)); f.startRead(); assertTrue(f.app.entered.await(5, TimeUnit.SECONDS))
         f.modelRelease.countDown()
         awaitControl("Runner finished while device close is pending") {
-            val lifetime = Fixture.field(f.controller, "resources")
+            val lifetime = f.controller.fixtureRun()
             lifetime != null && Fixture.field(lifetime, "devicesClosing") == true && Fixture.field(lifetime, "busy") == false
         }
         return owner
@@ -105,7 +105,7 @@ class ControllerDeviceResourcesTest : InstrumentationTestCase() {
         f.controller.platformSettings.consentModel(selected, true)
         assertNotNull(f.controller.send(null, "synthetic platform settings freeze"))
         assertTrue(f.modelEntered.await(5, TimeUnit.SECONDS))
-        val tools = Fixture.field(f.controller, "runTools") as RunCatalogTools
+        val tools = f.controller.fixtureRunTools() as RunCatalogTools
         val devices = Fixture.field(tools, "deviceResources") as RunDeviceResources
         val grants = Fixture.field(tools, "capabilities") as SessionCapabilities
         val authorization = Fixture.field(tools, "boundAuthorization") as TaskAuthorization
@@ -132,17 +132,17 @@ class ControllerDeviceResourcesTest : InstrumentationTestCase() {
         // No Catalog call is executed: only production wiring and frozen values are inspected.
         f.modelRelease.countDown()
         awaitControl("platform run closes through existing resources") { f.controller.active == null }
-        assertNull(Fixture.field(f.controller, "resources"))
+        assertNull(f.controller.fixtureRun())
     }
     fun testCompletedRunnerRetainsRunUntilDeviceReadConfirmsClose() {
         val f = fresh(); val owner = start(f)
         controlMain {
-            assertNotNull(Fixture.field(f.controller, "resources")); assertEquals(RunStatus.COMPLETED, f.controller.active!!.status)
+            assertNotNull(f.controller.fixtureRun()); assertEquals(RunStatus.COMPLETED, f.controller.active!!.status)
         }
         assertNull(f.controller.send(null, "must remain fenced"))
         assertEquals(1, f.database.conversations().size); f.releaseRead()
         awaitControl("device confirmation releases completed run") { f.controller.active == null }
-        assertTrue(f.outcome.get() is DispatchOutcome.Confirmed); assertNull(Fixture.field(f.controller, "resources"))
+        assertTrue(f.outcome.get() is DispatchOutcome.Confirmed); assertNull(f.controller.fixtureRun())
         assertEquals(RunStatus.COMPLETED, f.database.messages(owner.conversationId).last().second.status)
         assertNotNull(f.controller.send(null, "next run"))
         awaitControl("next run completes independently") { f.controller.active == null }
@@ -160,7 +160,7 @@ class ControllerDeviceResourcesTest : InstrumentationTestCase() {
         mainRequester.start()
         try {
             assertTrue("main stop/close must not join a device read", mainReturned.await(2, TimeUnit.SECONDS)); failure.get()?.let { throw it }
-            assertNotNull(Fixture.field(f.controller, "resources")); assertEquals(1L, (Fixture.field(f.controller, "closeDone") as CountDownLatch).count)
+            assertNotNull(f.controller.fixtureRun()); assertEquals(1L, (Fixture.field(f.controller, "closeDone") as CountDownLatch).count)
             backgroundCloser.start()
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
             while (backgroundCloser.isAlive && backgroundCloser.state != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) Thread.yield()
@@ -170,6 +170,6 @@ class ControllerDeviceResourcesTest : InstrumentationTestCase() {
         } finally { f.releaseRead(); mainRequester.join(5000); if (backgroundCloser.state != Thread.State.NEW) backgroundCloser.join(5000) }
         assertFalse(mainRequester.isAlive); assertFalse(backgroundCloser.isAlive); failure.get()?.let { throw it }
         assertEquals(0L, backgroundReturned.count); assertTrue(f.outcome.get() is DispatchOutcome.Confirmed)
-        assertNull(Fixture.field(f.controller, "resources")); assertNull(Fixture.field(f.controller, "runtimeStore"))
+        assertNull(f.controller.fixtureRun()); assertNull(Fixture.field(f.controller, "runtimeStore"))
     }
 }

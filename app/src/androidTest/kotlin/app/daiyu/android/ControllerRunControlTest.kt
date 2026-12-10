@@ -22,7 +22,7 @@ class ControllerRunControlTest:InstrumentationTestCase() {
         it.isAccessible = true; it.get(target)
     }
     private fun targetContext(f: RunControlFixture, message: Message): app.daiyu.android.domain.tools.ToolExecutionContext {
-        val catalog = checkNotNull(targetField(f.controller, "runTools"))
+        val catalog = f.controller.fixtureRunTools(message.conversationId)
         val owner = targetField(catalog, "owner") as app.daiyu.android.domain.runtime.RunExecutionOwner
         val constructor = app.daiyu.android.domain.tools.ToolExecutionContext::class.java.declaredConstructors.single()
             .apply { isAccessible = true }

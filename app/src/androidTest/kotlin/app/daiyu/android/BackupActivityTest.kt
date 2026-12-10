@@ -205,7 +205,8 @@ class BackupActivityTest:ComposeActivityTestCase() {
         ui.waitForIdle()
     }
     private fun setField(name:String,value:Any?) {
-        ChatController::class.java.getDeclaredField(name).apply {isAccessible=true}.set(controller,value)
+        if (name == "active") controller.fixtureGatePresentation(value as Message?)
+        else ChatController::class.java.getDeclaredField(name).apply {isAccessible=true}.set(controller,value)
     }
     private fun gate(name:String?) {
         when(name) {

@@ -257,7 +257,7 @@ class ControllerGuiStorageRetentionTest : InstrumentationTestCase() {
         val controller = f.controller
         synchronized(controller) {
             check(controller.ready && controller.active == null && controller.guiEntry() === entry)
-            check(field(controller, "preparation") != null && field(controller, "resources") == null)
+            check(field(controller, "preparation") != null && controller.fixtureRun() == null)
             check(entry.session == null && entry.taskSurface.ready(TaskSurface.FOREGROUND) != null)
             val session = GuiRunSession(GuiLeaseGate.Lease(GuiOwner(entry.sessionId, entry.runId.value)))
             val observation = GuiObservation("confirmed-${f.id}", "test.external.application", 1,
@@ -294,7 +294,7 @@ class ControllerGuiStorageRetentionTest : InstrumentationTestCase() {
         }
         controlMain {
             assertNull(f.controller.active)
-            assertNull(field(f.controller, "resources"))
+            assertNull(f.controller.fixtureRun())
             assertTrue((field(f.controller, "unacceptedTools") as Map<*, *>).isEmpty())
         }
         assertEquals(entry.text, f.database.draft())
@@ -418,7 +418,7 @@ class ControllerGuiStorageRetentionTest : InstrumentationTestCase() {
             assertEquals(1, plain.chat.posts.get())
             assertEquals(0L, scalar(plain, "SELECT COUNT(*) FROM context_archives"))
             plain.modelRelease.countDown()
-            awaitControl("plain control Runner drained") { plain.controller.active == null && field(plain.controller, "resources") == null }
+            awaitControl("plain control Runner drained") { plain.controller.active == null && plain.controller.fixtureRun() == null }
             controlMain { plain.controller.close() }
             assertTrue(plain.closeDone.await(10, TimeUnit.SECONDS))
         } finally { plain.dispose() }
@@ -489,7 +489,7 @@ class ControllerGuiStorageRetentionTest : InstrumentationTestCase() {
 
             f.modelRelease.countDown()
             awaitControl("real Runner and original GUI catalog drain") {
-                f.controller.active == null && field(f.controller, "resources") == null && f.controller.guiEntry() == null
+                f.controller.active == null && f.controller.fixtureRun() == null && f.controller.guiEntry() == null
             }
             assertCatalogDrained(entry)
             val final = checkpoint(f, entry)
@@ -565,7 +565,7 @@ class ControllerGuiStorageRetentionTest : InstrumentationTestCase() {
             controlMain {
                 assertNull(f.controller.guiEntry())
                 assertNull(field(f.controller, "preparation"))
-                assertNull(field(f.controller, "resources"))
+                assertNull(f.controller.fixtureRun())
                 assertSame(session, entry.session)
                 assertTrue(session.releaseConfirmed)
             }
@@ -641,7 +641,7 @@ class ControllerGuiStorageRetentionTest : InstrumentationTestCase() {
                 assertSame(entry, f.controller.guiEntry())
                 assertSame(session, entry.session)
                 assertSame(catalog, entry.catalog)
-                assertNull(field(f.controller, "resources"))
+                assertNull(f.controller.fixtureRun())
                 assertTrue(f.controller.ready)
                 assertNull(f.controller.active)
                 // Acknowledging the UI receipt must not clear persistenceUnknown or its entry.
@@ -703,7 +703,7 @@ class ControllerGuiStorageRetentionTest : InstrumentationTestCase() {
             assertFalse(store.wasCleared(entry.conversationId.value, entry.runId.value))
             f.modelRelease.countDown()
             awaitControl("terminal Runner, catalog and operation images drained") {
-                field(f.controller, "resources") == null && f.controller.active == null
+                f.controller.fixtureRun() == null && f.controller.active == null
             }
             assertCatalogDrained(entry)
             assertNull(store.read(entry.conversationId.value, "capture", output, entry.runId.value))
@@ -721,13 +721,13 @@ class ControllerGuiStorageRetentionTest : InstrumentationTestCase() {
             val file = File(f.app.filesDir, "media-screen-images").walkTopDown().single { it.extension == "png" }
             blocked = file
             assertTrue(file.delete()); assertTrue(file.mkdir())
-            val owner = field(f.controller, "resources")
+            val owner = f.controller.fixtureRun()
             controlMain { f.controller.stop() }
             awaitControl("cleanup failure is visible without discarding original owner") {
                 f.controller.problem == "操作临时截图清理失败；请重试停止"
             }
             controlMain {
-                assertSame(owner, field(f.controller, "resources"))
+                assertSame(owner, f.controller.fixtureRun())
                 assertTrue(f.controller.canRetryQuestionCleanup(checkNotNull(f.controller.active)))
             }
             assertFalse(store.wasCleared(entry.conversationId.value, entry.runId.value))
@@ -735,7 +735,7 @@ class ControllerGuiStorageRetentionTest : InstrumentationTestCase() {
             assertTrue(file.delete())
             controlMain { f.controller.stop() }
             awaitControl("explicit retry completes original operation image cleanup") {
-                field(f.controller, "resources") == null && f.controller.active == null
+                f.controller.fixtureRun() == null && f.controller.active == null
             }
             assertTrue(store.wasCleared(entry.conversationId.value, entry.runId.value))
             assertNull(f.controller.problem)
@@ -764,7 +764,7 @@ class ControllerGuiStorageRetentionTest : InstrumentationTestCase() {
             controlMain {
                 assertNull(f.controller.guiEntry())
                 assertSame(session, entry.session)
-                assertNull(field(f.controller, "resources"))
+                assertNull(f.controller.fixtureRun())
                 assertTrue((field(f.controller, "unacceptedTools") as Map<*, *>).isEmpty())
                 assertNull(field(f.controller, "runtimeStore"))
             }

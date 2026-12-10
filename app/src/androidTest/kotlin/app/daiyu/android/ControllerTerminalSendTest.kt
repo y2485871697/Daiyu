@@ -87,7 +87,7 @@ class ControllerTerminalSendTest : InstrumentationTestCase() {
         }
         waitFor(done); waitFor(session.entered)
         assertTrue(result.get() is ChatController.TextSendResult.Accepted)
-        val catalog = checkNotNull(field(controller, "runTools"))
+        val catalog = controller.fixtureRunTools()
         val authorization = checkNotNull(field(p, "token"))
         assertSame(authorization, field(catalog, "initialAuthorization"))
         val leaf = checkNotNull(field(catalog, "terminalLeaf"))
@@ -130,7 +130,7 @@ class ControllerTerminalSendTest : InstrumentationTestCase() {
         assertEquals(p.identity.assistantMessageId, rows.single { it.role == "assistant" }.id)
         assertTrue(rows.all { it.runId == p.identity.runId })
         assertEquals(listOf(MessageBlock.Text("user", draft.text)), rows.single { it.role == "user" }.blocks)
-        val catalog = checkNotNull(field(controller, "runTools"))
+        val catalog = controller.fixtureRunTools()
         assertSame(authorization, field(catalog, "initialAuthorization"))
         val leaf = checkNotNull(field(catalog, "terminalLeaf"))
         assertSame(binding, field(checkNotNull(field(leaf, "tools")), "binding"))
@@ -141,7 +141,7 @@ class ControllerTerminalSendTest : InstrumentationTestCase() {
         assertEquals("", fixture.database.draft())
         controlMain { controller.acknowledgeTextSend(ticket) }
         session.release.countDown()
-        awaitControl("catalog drained") { controller.active == null && field(controller, "resources") == null }
+        awaitControl("catalog drained") { controller.active == null && controller.fixtureRun() == null }
         assertTrue(binding.awaitTermination(100))
         assertEquals(1, fixture.opens.get())
     }

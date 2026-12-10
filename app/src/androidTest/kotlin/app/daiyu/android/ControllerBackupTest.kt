@@ -165,7 +165,8 @@ class ControllerBackupTest:InstrumentationTestCase() {
         assertEquals(0,target.calls.get())
     }
     private fun field(f:Fixture,name:String,value:Any?) {
-        ChatController::class.java.getDeclaredField(name).apply {isAccessible=true}.set(f.controller,value)
+        if (name == "active") f.controller.fixtureGatePresentation(value as Message?)
+        else ChatController::class.java.getDeclaredField(name).apply {isAccessible=true}.set(f.controller,value)
     }
     private fun rejects(f:Fixture) {
         val poison=Uri.parse("content://controller-backup-no-provider/unread")

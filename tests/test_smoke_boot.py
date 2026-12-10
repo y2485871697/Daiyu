@@ -824,7 +824,7 @@ case "$*" in
   printf 'All broadcast queues are idle!\n' ;;
  'shell dumpsys jobscheduler')
   [ -f smoke/gmail-jobs-drained ] || exit 9
-  [ "$(cat smoke/gmail-stop-count)" -eq 2 ] || exit 9
+  [ "$(cat smoke/gmail-stop-count)" -ge 2 ] || exit 9
   [ "$CASE" != gmail-jobs-query-fail ] || exit 7
   [ "$CASE" != gmail-jobs-invalid ] || exit 0
   polls=$(cat smoke/gmail-job-polls 2>/dev/null || echo 0)
@@ -844,6 +844,9 @@ case "$*" in
   fi ;;
  'shell dumpsys package com.google.android.gm')
   [ "$CASE" != gmail-stop-query-fail ] || exit 7
+  if [ "$CASE" = gmail-provider-restart-race ] && [ "$(cat smoke/gmail-stop-count)" -eq 2 ]; then
+   rm -f smoke/gmail-stopped
+  fi
   if [ -f smoke/gmail-stopped ] && [ "$CASE" != gmail-stop-state-fail ] && [ "$CASE" != gmail-stop-wrong-user ]; then
    printf '    User 0: installed=true hidden=false stopped=true notLaunched=false enabled=0\n'
   elif [ "$CASE" = gmail-stop-wrong-user ]; then
@@ -1482,6 +1485,20 @@ esac
         self.assertEqual(calls.count('shell cmd activity wait-for-broadcast-idle'), 2)
         self.assertTrue(json.loads((self.root / 'smoke/instrumentation-result.json').read_text())['valid'])
 
+    def test_gmail_provider_restart_after_final_stop_retries_before_disable(self):
+        result = self.smoke(case='gmail-provider-restart-race')
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        calls = (self.root / 'smoke/adb-calls.txt').read_text().splitlines()
+        stop = 'shell cmd activity force-stop --user 0 com.google.android.gm'
+        drain = 'shell cmd activity wait-for-broadcast-idle'
+        jobs = 'shell dumpsys jobscheduler'
+        stopped = 'shell dumpsys package com.google.android.gm'
+        disable = 'shell service call package 91 s16 com.google.android.gm i32 3 i32 0 i32 0 s16 shell:2000'
+        first_check = calls.index(stopped)
+        self.assertEqual(calls[first_check:first_check + 6], [stopped, stop, drain, jobs, stopped, disable])
+        self.assertEqual(calls.count(stop), 3)
+        self.assertTrue(json.loads((self.root / 'smoke/instrumentation-result.json').read_text())['valid'])
+
     def test_gmail_stop_command_and_exact_user_readback_fail_closed(self):
         for case in ('gmail-stop-fail', 'gmail-stop-query-fail', 'gmail-stop-state-fail', 'gmail-stop-wrong-user'):
             with self.subTest(case=case):
@@ -1491,6 +1508,8 @@ esac
                 self.assertNotIn('shell service call package 91 s16 com.google.android.gm i32 3 i32 0 i32 0 s16 shell:2000', calls)
                 self.assertNotIn('reboot', calls)
                 self.assertFalse(any(call.startswith('install ') or 'am instrument' in call for call in calls))
+                if case in ('gmail-stop-state-fail', 'gmail-stop-wrong-user'):
+                    self.assertEqual(calls.count('shell cmd activity force-stop --user 0 com.google.android.gm'), 4)
 
     def test_gmail_first_boot_and_disable_interval_crashes_remain_fatal(self):
         for case in ('gmail-first-boot-crash', 'gmail-jobs-cancel-crash', 'gmail-stop-crash', 'gmail-disable-crash'):

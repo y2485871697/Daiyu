@@ -1037,7 +1037,7 @@ class ControllerGenerationIntegrationTest : InstrumentationTestCase() {
             }
             model.release.countDown()
             awaitControl("session physically retired") {
-                controller.currentGenerationEntry() == null && controller.active == null && field(controller, "resources") == null
+                controller.currentGenerationEntry() == null && controller.active == null && controller.fixtureRun() == null
             }
             assertReadable(output)
         }

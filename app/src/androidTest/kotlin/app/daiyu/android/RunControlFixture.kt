@@ -130,3 +130,29 @@ internal fun InstrumentationTestCase.awaitControl(description:String,predicate:(
     }
     junit.framework.Assert.assertTrue(description,done)
 }
+
+/** Instrumentation access to the live, conversation-keyed Controller registry. */
+@Suppress("UNCHECKED_CAST")
+internal fun ChatController.fixtureMainRuns(): MutableMap<ConversationId, Any> =
+    ChatController::class.java.getDeclaredField("mainRuns").apply { isAccessible = true }
+        .get(this) as MutableMap<ConversationId, Any>
+
+internal fun ChatController.fixtureRun(conversation: ConversationId? = null): Any? = synchronized(this) {
+    val runs = fixtureMainRuns()
+    if (conversation == null) runs.values.singleOrNull() else runs[conversation]
+}
+
+internal fun ChatController.fixtureRunTools(conversation: ConversationId? = null): Any =
+    checkNotNull(fixtureRun(conversation)).let { run ->
+        run.javaClass.getDeclaredField("tools").apply { isAccessible = true }.get(run)
+    }
+
+/** Feed the normal active-presentation gate without launching a provider or changing storage. */
+@Suppress("UNCHECKED_CAST")
+internal fun ChatController.fixtureGatePresentation(message: Message?): Unit = synchronized(this) {
+    check(fixtureMainRuns().isEmpty())
+    val presentations = ChatController::class.java.getDeclaredField("failedPresentation")
+        .apply { isAccessible = true }.get(this) as MutableMap<ConversationId, Message>
+    presentations.clear()
+    if (message != null) presentations[message.conversationId] = message
+}

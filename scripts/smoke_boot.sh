@@ -873,26 +873,36 @@ if test "$api" = 26; then
     adb_stage gmail-fixture-jobs-stop 15 shell cmd activity force-stop --user 0 com.google.android.gm > smoke/gmail-fixture-jobs-stop.txt
     adb_stage gmail-fixture-jobs-drained 180 shell cmd activity wait-for-broadcast-idle | tr -d '\r' > smoke/gmail-fixture-jobs-drained.txt
     grep -Fx 'All broadcast queues are idle!' smoke/gmail-fixture-jobs-drained.txt
-    adb_stage gmail-fixture-stop 15 shell cmd activity force-stop --user 0 com.google.android.gm > smoke/gmail-fixture-stop.txt
-    adb_stage gmail-fixture-stop-drained 180 shell cmd activity wait-for-broadcast-idle | tr -d '\r' > smoke/gmail-fixture-stop-drained.txt
-    grep -Fx 'All broadcast queues are idle!' smoke/gmail-fixture-stop-drained.txt
-    # Cancellation removes registered/pending jobs synchronously; active service
-    # teardown can finish later. Inspect live entries, not historical tracker rows.
-    gmail_jobs_clear=false
-    for gmail_job_poll in {1..10}; do
-      adb_stage gmail-fixture-jobs 15 shell dumpsys jobscheduler | tr -d '\r' > smoke/gmail-fixture-jobs.txt
-      grep -Eq '^Registered [0-9]+ jobs:' smoke/gmail-fixture-jobs.txt
-      grep -Fx 'Pending queue:' smoke/gmail-fixture-jobs.txt
-      grep -Fx 'Active jobs:' smoke/gmail-fixture-jobs.txt
-      if ! grep -Eq '^[[:space:]]*(JOB #[^:]+:|Pending #[0-9]+:|Slot #[0-9]+:).*[[:space:]]com\.google\.android\.gm/' smoke/gmail-fixture-jobs.txt; then
-        gmail_jobs_clear=true
+    # Content providers can also wake Gmail between the last stop and its readback.
+    # Retry that exact transient state only; unknown user state or live jobs still fail closed.
+    gmail_stopped=false
+    for gmail_stop_attempt in {1..3}; do
+      adb_stage gmail-fixture-stop 15 shell cmd activity force-stop --user 0 com.google.android.gm > smoke/gmail-fixture-stop.txt
+      adb_stage gmail-fixture-stop-drained 180 shell cmd activity wait-for-broadcast-idle | tr -d '\r' > smoke/gmail-fixture-stop-drained.txt
+      grep -Fx 'All broadcast queues are idle!' smoke/gmail-fixture-stop-drained.txt
+      # Cancellation removes registered/pending jobs synchronously; active service
+      # teardown can finish later. Inspect live entries, not historical tracker rows.
+      gmail_jobs_clear=false
+      for gmail_job_poll in {1..10}; do
+        adb_stage gmail-fixture-jobs 15 shell dumpsys jobscheduler | tr -d '\r' > smoke/gmail-fixture-jobs.txt
+        grep -Eq '^Registered [0-9]+ jobs:' smoke/gmail-fixture-jobs.txt
+        grep -Fx 'Pending queue:' smoke/gmail-fixture-jobs.txt
+        grep -Fx 'Active jobs:' smoke/gmail-fixture-jobs.txt
+        if ! grep -Eq '^[[:space:]]*(JOB #[^:]+:|Pending #[0-9]+:|Slot #[0-9]+:).*[[:space:]]com\.google\.android\.gm/' smoke/gmail-fixture-jobs.txt; then
+          gmail_jobs_clear=true
+          break
+        fi
+        if test "$gmail_job_poll" -lt 10; then sleep 1; fi
+      done
+      test "$gmail_jobs_clear" = true
+      adb_stage gmail-fixture-stopped 15 shell dumpsys package com.google.android.gm > smoke/gmail-fixture-stopped.txt
+      if grep -Eq '^[[:space:]]*User 0:.* stopped=true([[:space:]]|$)' smoke/gmail-fixture-stopped.txt; then
+        gmail_stopped=true
         break
       fi
-      if test "$gmail_job_poll" -lt 10; then sleep 1; fi
+      grep -Eq '^[[:space:]]*User 0:.* stopped=false([[:space:]]|$)' smoke/gmail-fixture-stopped.txt
     done
-    test "$gmail_jobs_clear" = true
-    adb_stage gmail-fixture-stopped 15 shell dumpsys package com.google.android.gm > smoke/gmail-fixture-stopped.txt
-    grep -Eq '^[[:space:]]*User 0:.* stopped=true([[:space:]]|$)' smoke/gmail-fixture-stopped.txt
+    test "$gmail_stopped" = true
     adb_stage gmail-fixture-disable 15 shell service call package 91 s16 com.google.android.gm i32 3 i32 0 i32 0 s16 shell:2000 > smoke/gmail-fixture-disable.txt
     adb_stage gmail-fixture-disabled 15 shell cmd package list packages -d --user 0 com.google.android.gm | tr -d '\r' > smoke/gmail-fixture-disabled.txt
     test "$(cat smoke/gmail-fixture-disabled.txt)" = 'package:com.google.android.gm'

@@ -64,7 +64,7 @@ class ControllerReconnectIntegrationTest : InstrumentationTestCase() {
         await(done)
         return result.get()
     }
-    private fun runner(f: Fixture): ChatRunner = field(f.controller, "runner") as ChatRunner
+    private fun runner(f: Fixture): ChatRunner = field(checkNotNull(f.controller.fixtureRun()), "runner") as ChatRunner
     private fun field(owner: Any, name: String): Any? = owner.javaClass.getDeclaredField(name)
         .apply { isAccessible = true }.get(owner)
     private fun set(owner: Any, name: String, value: Any?) = owner.javaClass.getDeclaredField(name)
@@ -394,8 +394,8 @@ class ControllerReconnectIntegrationTest : InstrumentationTestCase() {
             lateinit var owned: ChatRunner
             lateinit var observed: ModelPort
             controlMain {
-                original = checkNotNull(f.controller.active)
-                resources = checkNotNull(field(f.controller, "resources"))
+                resources = checkNotNull(f.controller.fixtureRun())
+                original = field(resources, "initial") as Message
                 owned = runner(f)
                 observed = field(owned, "model") as ModelPort
             }
@@ -408,13 +408,12 @@ class ControllerReconnectIntegrationTest : InstrumentationTestCase() {
                 ReconnectSettings(ReconnectDurationPreset.WINDOW_30S), ProviderProtocol.UNKNOWN
             ).observeFailures(CatalogFixturePort { throw ModelRequestException(ModelFailure.TIMEOUT) }, originalNotice)
             val faults: List<() -> Unit> = listOf(
-                { set(f.controller, "active", original.copy(id = MessageId("replacement-message"))) },
-                { set(f.controller, "active", original.copy(runId = RunId("replacement-run"))) },
-                { set(f.controller, "active", original.copy(conversationId = ConversationId("replacement-conversation"))) },
-                { set(f.controller, "resources", null) },
+                { set(resources, "initial", original.copy(id = MessageId("replacement-message"))) },
+                { set(resources, "initial", original.copy(runId = RunId("replacement-run"))) },
+                { set(resources, "initial", original.copy(conversationId = ConversationId("replacement-conversation"))) },
+                { f.controller.fixtureMainRuns().remove(original.conversationId) },
                 { set(resources, "fenced", true) },
                 { set(f.controller, "closed", true) },
-                { set(f.controller, "runner", null) },
             )
             for (fault in faults) {
                 controlMain {
@@ -427,9 +426,9 @@ class ControllerReconnectIntegrationTest : InstrumentationTestCase() {
                     instrumentation.waitForIdleSync()
                     assertNull("stale diagnostic must not reach another owner", f.controller.problem)
                 } finally { controlMain {
-                    set(f.controller, "active", original); set(f.controller, "resources", resources)
+                    f.controller.fixtureMainRuns()[original.conversationId] = resources
+                    set(resources, "initial", original)
                     set(resources, "fenced", false); set(f.controller, "closed", false)
-                    set(f.controller, "runner", owned)
                 } }
             }
             controlMain {

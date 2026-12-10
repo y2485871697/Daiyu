@@ -196,8 +196,7 @@ class ControllerModelPreparationTest : InstrumentationTestCase() {
                         assertEquals(expectedSideEffects, definitions.filter {it.sideEffect}.map {it.name}.toSet())
                         assertEquals("fixture-model", config.model)
                         assertEquals("fixture-key", config.apiKey)
-                        val runTools = ChatController::class.java.getDeclaredField("runTools").apply { isAccessible = true }
-                            .get(f.controller)
+                        val runTools = f.controller.fixtureRunTools(conversation.id)
                         val bound = runTools.javaClass.getDeclaredField("owner").apply { isAccessible = true }.get(runTools)
                             as app.daiyu.android.domain.runtime.RunExecutionOwner
                         val assistant = f.db.messages(conversation.id).last().second

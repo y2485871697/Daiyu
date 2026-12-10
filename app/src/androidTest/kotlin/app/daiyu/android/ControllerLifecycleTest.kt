@@ -290,9 +290,15 @@ class ControllerLifecycleTest:InstrumentationTestCase() {
         assertTrue(next.entered.await(5,TimeUnit.SECONDS));val active=f.controller.active
         old.sink.get()!!.invoke(ModelEvent.TextDelta("late","must not appear"))
         assertEquals(active,f.controller.active);assertEquals(2,f.db.messages(b.id).size)
-        main {f.controller.close()}
-        next.sink.get()!!.invoke(ModelEvent.TextDelta("late","closed"))
-        instrumentation.waitForIdleSync();assertNull(f.controller.active);assertFalse(f.controller.ready)
+        val closingOwner = checkNotNull(active)
+        main {
+            f.controller.close()
+            assertFalse(f.controller.ready)
+            assertFalse(f.controller.isRunUnfenced(closingOwner))
+            next.sink.get()!!.invoke(ModelEvent.TextDelta("late","closed"))
+        }
+        f.controller.close() // Off-main close waits for the already-fenced run to drain.
+        assertNull(f.controller.active)
         assertEquals(2,f.calls.get())
     }
     private fun awaitController(controller:ChatController) {

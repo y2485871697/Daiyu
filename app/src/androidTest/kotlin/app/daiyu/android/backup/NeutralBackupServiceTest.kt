@@ -676,7 +676,17 @@ class NeutralBackupServiceTest : InstrumentationTestCase() {
         assertEquals(2, inventory.conversations); assertEquals(24, inventory.messages)
         assertEquals(2, inventory.archives); assertEquals(2, inventory.attachments); assertEquals(0, inventory.configEntries)
         assertEquals(0, payload.getJSONObject("config").length())
-        assertEquals(3, payload.getJSONArray("blobs").length())
+        assertEquals(9, JSONObject(text).getInt("version"))
+        val archiveRows = payload.getJSONObject("tables").getJSONArray("context_archives")
+        assertEquals(2, archiveRows.length())
+        repeat(archiveRows.length()) {
+            assertEquals(SummaryReference.PHYSICAL.locator, archiveRows.getJSONObject(it).getString("blob_hash"))
+        }
+        val blobs = payload.getJSONArray("blobs")
+        assertEquals(1, blobs.length()) // Both attachments share one blob; summaries do not copy originals.
+        val blobHash = blobs.getJSONObject(0).getString("sha256")
+        val attachments = payload.getJSONObject("tables").getJSONArray("neutral_assets")
+        repeat(attachments.length()) { assertEquals(blobHash, attachments.getJSONObject(it).getString("blob_hash")) }
         assertEquals(2, payload.getJSONObject("statistics").getJSONArray("requests").length())
         assertEquals("", payloadOf(payload.getString("text_backup")).getString("draft"))
         for (marker in listOf("UNSELECTED_TITLE", "UNSELECTED_DRAFT", "GLOBAL_DRAFT", "GLOBAL_MODEL", "unselected-asset")) assertFalse(marker, text.contains(marker))

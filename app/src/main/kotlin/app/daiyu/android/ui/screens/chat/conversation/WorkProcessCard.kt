@@ -61,6 +61,11 @@ import app.daiyu.android.ui.icons.DaiyuIcons
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+private class WorkflowSurfaceTrace {
+    val id = app.daiyu.android.diagnostics.ChatGeometryTrace.newId()
+    var kinds = 0
+}
+
 @Composable
 internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Modifier = Modifier, allowLiveTiming: Boolean = false, generationComplete: Boolean = !work.running, stopped: Boolean = false, revealResetEpoch: Long = 0L, onVisibleAdvance: () -> Unit = {}, handoff: ReasoningHandoff? = null, onDisclosureHandoffReady: (Boolean) -> Unit = {}, onExpandedChange: (Boolean) -> Unit = {}, answerPending: Boolean = false, workflowTextSettled: Boolean = true, requireClose: Boolean = false, content: (@Composable (Boolean) -> Unit)? = null, nodeMotions: WorkflowNodeMotions? = null, motionItems: List<MessageContentUi>? = null, toolContent: @Composable (WorkStepUi) -> Unit = {}) {
     val displayedWork = remember(work) { work.withResolvedTerminalCards() } ?: return
@@ -121,6 +126,7 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     androidx.compose.runtime.SideEffect { if (!expanded || stopped) motions.suppress(items) }
     val colors = conversationColors()
     val headerHeight = remember(ownerKey) { androidx.compose.runtime.mutableIntStateOf(0) }
+    val surfaceTrace = remember(ownerKey) { WorkflowSurfaceTrace() }
     val title = work.title
     val progressSummary = displayedWork.progressSummary
     CompositionLocalProvider(LocalWorkflowDisclosureParent provides disclosure,
@@ -134,7 +140,19 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
         }
         .streamingWorkflowSurface(colors.surface, colors.line, 12.dp,
             if (colors.dark) Color(0x05FFFFFF) else Color(0x40FFFFFF), headerHeight = { headerHeight.intValue },
-            diagnosticMotion = disclosure)
+            diagnosticMotion = disclosure,
+            surfaceDiagnostic = { kind, layout, header, painted, available ->
+                val idle = detailExtent.idle(expanded)
+                // A normal closed card, or a narrow detail during its opening animation, isn't an anomaly.
+                if (kind != 3 || expanded && idle && motionItems.orEmpty().isNotEmpty()) {
+                    val token = 1 shl ((kind - 1) + if (stopped) 3 else 0)
+                    if ((surfaceTrace.kinds and token) == 0) {
+                        surfaceTrace.kinds = surfaceTrace.kinds or token
+                        app.daiyu.android.diagnostics.RuntimeDiagnostics.workflowSurfaceGeometry(surfaceTrace.id,
+                            kind, layout, header, painted, available, detailExtent.fullHeight, expanded, stopped, idle)
+                    }
+                }
+            })
         .testTag("work-process-surface")) {
         BoxWithConstraints(Modifier.fillMaxWidth().onSizeChanged { headerHeight.intValue = it.height }) {
             val summaryWidth = maxWidth * .56f

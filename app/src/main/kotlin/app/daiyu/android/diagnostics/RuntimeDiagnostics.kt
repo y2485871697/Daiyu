@@ -35,7 +35,7 @@ internal object RuntimeDiagnostics {
         INPUT_TEXT_DELTA, INPUT_TEXT_FINAL, INPUT_REASON_DELTA, INPUT_REASON_FINAL, INPUT_OTHER,
         BODY_NO_SOURCE, BODY_WAIT_WORK, BODY_WAIT_REASON, BODY_WAIT_PARSE, BODY_NO_CURSOR, BODY_NO_PAINT,
         BODY_SOURCE_CHANGED, BODY_TAKEOVER, BODY_CAUGHT_UP, DETACHED_REASON, DETACHED_BODY,
-        REPLY_CONTROL_PROJECTION, COMPRESSION_PROJECTION, BACKGROUND_CURSOR, BACKGROUND_MOTOR_SUBMITTED,
+        REPLY_CONTROL_PROJECTION, COMPRESSION_PROJECTION, WORKFLOW_SURFACE_GEOMETRY, BACKGROUND_CURSOR, BACKGROUND_MOTOR_SUBMITTED,
         BACKGROUND_NOT_PACED, BACKGROUND_FOREGROUND, BACKGROUND_READ_REJECTED, BACKGROUND_WAIT, BACKGROUND_NO_PENDING,
         BACKGROUND_HOST_REJECTED, BACKGROUND_RINGER_MODE, BACKGROUND_FILTER, BACKGROUND_PULSE_MS,
         INK_DRAW, INK_NO_LISTENER, DOCUMENT_DRAW, DETACHED_ADVANCE, TICK_OFFER,
@@ -467,6 +467,18 @@ internal object RuntimeDiagnostics {
                 .put("rows_before", beforeRows).put("rows_after", afterRows).put("same_row_keys", sameRowKeys)
                 .put("same_tail_key", sameTail).put("same_tail_source", sameTailSource).put("remapped", remapped)
             emit(Stage.CHAT_PRESENTATION, Code.COMPRESSION_PROJECTION, 0, 0, -1, -1, presentation = detail)
+        } catch (_: Throwable) { dropped.incrementAndGet() }
+    }
+
+    /** Retain rare card anomalies independently of the high-volume frame trace. */
+    internal fun workflowSurfaceGeometry(card: Long, kind: Int, layout: Int, header: Int, painted: Int,
+        available: Int, detail: Int, expanded: Boolean, stopped: Boolean, idle: Boolean) {
+        if (!enabled) return
+        try {
+            val metrics = JSONObject().put("card", card).put("kind", kind).put("layout_px", layout)
+                .put("header_px", header).put("painted_px", painted).put("available_px", available)
+                .put("full_detail_px", detail).put("expanded", expanded).put("stopped", stopped).put("idle", idle)
+            emit(Stage.CHAT_PRESENTATION, Code.WORKFLOW_SURFACE_GEOMETRY, 0, 0, card, painted.toLong(), presentation = metrics)
         } catch (_: Throwable) { dropped.incrementAndGet() }
     }
 

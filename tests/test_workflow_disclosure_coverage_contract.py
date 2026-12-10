@@ -326,6 +326,17 @@ class WorkflowSurfaceLiveClipContractTest(unittest.TestCase):
         self.assertIn('else clearance.availableHeight(frame.coordinates)', draw)
         self.assertNotIn('frame.availableHeight', draw)
 
+    def test_surface_anomaly_diagnostics_separate_layout_clip_and_settled_detail(self):
+        layout = (CHAT / 'WorkflowTimelineLayout.kt').read_text()
+        card = (CHAT / 'WorkProcessCard.kt').read_text()
+        diagnostics = (CHAT.parents[3] / 'diagnostics' / 'RuntimeDiagnostics.kt').read_text()
+        self.assertIn('size.height + .01f < header -> 1', layout)
+        self.assertIn('frame.admitted && paint && height + .01f < header -> 2', layout)
+        self.assertIn('kind != 3 || expanded && idle', card)
+        self.assertIn('surfaceTrace.kinds = surfaceTrace.kinds or token', card)
+        self.assertIn('Code.WORKFLOW_SURFACE_GEOMETRY', diagnostics)
+
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -209,7 +209,8 @@ private class WorkflowSurfaceOutline {
 /** Keep the measured extent while closing the visible surface inside the safe edge. */
 @Composable
 internal fun Modifier.streamingWorkflowSurface(background: Color, border: Color, radius: Dp,
-    highlight: Color? = null, headerHeight: (() -> Int)? = null, diagnosticMotion: WorkflowDisclosureMotion? = null): Modifier {
+    highlight: Color? = null, headerHeight: (() -> Int)? = null, diagnosticMotion: WorkflowDisclosureMotion? = null,
+    surfaceDiagnostic: ((Int, Int, Int, Int, Int) -> Unit)? = null): Modifier {
     val clearance = LocalStreamingTextClearance.current
     val frame = remember(clearance) { WorkflowPaintFrame() }
     val outline = remember { WorkflowSurfaceOutline() }
@@ -225,6 +226,22 @@ internal fun Modifier.streamingWorkflowSurface(background: Color, border: Color,
         val header = headerHeight?.invoke()
         val paint = height > 0f && (frame.admitted || header == null || header > 0 && height + .01f >= header)
         diagnosticMotion?.tracePaint(frame.coordinates, size.height, available, height, header, frame.admitted, paint)
+        if (header != null && header > 0 && surfaceDiagnostic != null &&
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.enabled) {
+            val kind = when {
+                size.height + .01f < header -> 1 // Layout itself became shorter than the header.
+                frame.admitted && paint && height + .01f < header -> 2 // Clearance clipped an admitted header.
+                paint && height < header + 8.dp.toPx() -> 3 // Header with little or no visible detail.
+                else -> 0
+            }
+            if (kind != 0) {
+                val observed = surfaceDiagnostic
+                androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                    observed(kind, size.height.toInt(), header,
+                        if (paint) height.toInt() else 0, if (available.isFinite()) available.toInt() else -1)
+                }
+            }
+        }
         if (paint) {
             frame.admitted = true
             val surfaceSize = Size(size.width, height)

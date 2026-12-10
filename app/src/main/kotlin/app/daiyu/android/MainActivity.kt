@@ -6165,12 +6165,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun settleImageReceipt(receipt: ImageSendResult.Accepted, text: String) {
+    private fun settleImageReceipt(receipt: ImageSendResult.Accepted, text: String): (() -> Unit)? {
         // Host withholds this callback if the editor was replaced while UNKNOWN (durably,
         // even across numeric revision reuse). Reconcile only the exact unchanged current view.
         if (!activityUsable() || !selectionReady || imageHost.session.owner != receipt.owner ||
             imageHost.session.attachments.state.value.draft.revision != receipt.revision || draftRevision != receipt.revision ||
-            (selected != null && selected?.id != receipt.conversation.id) || draft != text) return
+            (selected != null && selected?.id != receipt.conversation.id) || draft != text) return null
         selected = receipt.conversation; editorGeneration++; draftRevision++
         draft = ""; selectionStart = 0; selectionEnd = 0
         controller.preferences.edit().putString("selected", receipt.conversation.id.value).apply()
@@ -6179,8 +6179,8 @@ class MainActivity : ComponentActivity() {
         if (userMessageEntrance?.messageId != receipt.userId.value && shown.none { it.second.id == receipt.userId }) {
             userMessageEntrance = UserMessageEntrance(receipt.userId.value)
         }
-        publishChat()
-        loadAcceptedHistory(receipt.conversation, animateUserMessage = true, mediaRevision = receipt.revision)
+        // ImageChatHost publishes this state after releasing the exact submission fence.
+        return { loadAcceptedHistory(receipt.conversation, animateUserMessage = true, mediaRevision = receipt.revision) }
     }
 
     private val streamingHistoryRefresh = app.daiyu.android.ui.screens.chat.conversation.StreamingHistoryRefresh()

@@ -147,7 +147,7 @@ class ControllerImageSendingTest : InstrumentationTestCase() {
             listOf(first, second), true, frozen))))
         lateinit var oldHost: ImageChatHost
         main {
-            oldHost = ImageChatHost.obtain(f.controller, {}, {}, { _, _ -> fail("lost callback") })
+            oldHost = ImageChatHost.obtain(f.controller, {}, {}, { _, _ -> fail("lost callback"); null })
             oldHost.enter(conversation.id.value)
             assertTrue(oldHost.fenced)
             oldHost.close()
@@ -181,6 +181,7 @@ class ControllerImageSendingTest : InstrumentationTestCase() {
                 assertEquals(identity.userId, receipt.userId)
                 assertEquals(frozen.text, text)
                 done.countDown()
+                null
             })
             host.enter(conversation.id.value)
             assertTrue(host !== oldHost)
@@ -246,7 +247,7 @@ class ControllerImageSendingTest : InstrumentationTestCase() {
         lateinit var host: ImageChatHost
         main {
             host = ImageChatHost.obtain(f.controller, { if (!host.sending) lookedUp.countDown() }, {},
-                { _, _ -> fail("missing receipt is not acceptance") })
+                { _, _ -> fail("missing receipt is not acceptance"); null })
             host.enter(conversation.id.value)
             host.send(conversation, 999, "must not enqueue", { true }) // busy UNKNOWN rejects send
             assertEquals(frozen, host.session.frozen)

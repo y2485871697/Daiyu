@@ -178,7 +178,11 @@ class MediaSubmissionHandoffContract(unittest.TestCase):
         self.assertLess(finish.index('outstanding--'), finish.index('target.submissionVisualKey = null'))
         self.assertLess(finish.index('settled(result, attempt.text)'), finish.index('target.submissionVisualKey = null'))
         image = main.split('private fun settleImageReceipt(', 1)[1].split('private val streamingHistoryRefresh', 1)[0]
-        self.assertLess(image.index('controlOwner = controller.activeFor('), image.index('publishChat()'))
+        self.assertLess(image.index('controlOwner = controller.activeFor('), image.index('return { loadAcceptedHistory'))
+        self.assertNotIn('publishChat()', image)
+        published = finish.index('changed()')
+        self.assertLess(finish.index('target.submissionVisualKey = null'), published)
+        self.assertLess(published, finish.index('afterPublish?.invoke()'))
         video = main.split('private fun settleRetainedVideoReceipt()', 1)[1].split('// A mount', 1)[0]
         self.assertLess(video.index('controlOwner = controller.activeFor('), video.index('publishChat(); loadAcceptedHistory'))
 

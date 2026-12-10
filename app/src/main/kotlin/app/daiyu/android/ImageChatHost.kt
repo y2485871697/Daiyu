@@ -37,7 +37,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
     private val controller: ChatController get() = checkNotNull(controllerRef.get())
     private var changed: () -> Unit = {}
     private var notice: (String) -> Unit = {}
-    private var settled: (ImageSendResult.Accepted, String) -> Unit = { _, _ -> }
+    private var settled: (ImageSendResult.Accepted, String) -> (() -> Unit)? = { _, _ -> null }
     private val store = ImageHostDraftStore(controller.preferences)
     internal class Session(conversation: String?, restored: ImageHostDraftStore.Draft? = null) {
         var generation = restored?.generation ?: 0L
@@ -450,6 +450,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         if (!target.uncertain) { target.frozen = null; target.editorReplaced = false }
         target.attachments.finishSubmission(attempt.submission, acceptance)
         target.attempt = null
+        var afterPublish: (() -> Unit)? = null
         if (exact && result is ImageSendResult.Accepted) {
             if (!closed && target === session && !target.abandoned && thumbnailsVisible) {
                 val thumbnails = lease.acceptedThumbnails(result)
@@ -475,16 +476,13 @@ internal class ImageChatHost private constructor(controller: ChatController) {
             // Keep the original owner/revision just for Main's existing exact receipt check.
             // Regardless of whether it clears text/navigates, open a fresh owned generation.
             try {
-                if (retiredSaved && !closed && editorUnchanged) settled(result, attempt.text)
+                if (retiredSaved && !closed && editorUnchanged) afterPublish = settled(result, attempt.text)
             } finally {
                 if (retiredSaved) {
                     target.replaceRetiredOwner()
                     persist()
                 }
             }
-            // Reconcile the still-selected slot before the global write gate opens. Never
-            // replace the currently selected Session, clear its text, or touch another owner.
-            if (!closed) changed()
         } else {
             persist()
             if (!closed && target === session && !target.abandoned) {
@@ -493,7 +491,11 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         }
         outstanding--
         target.submissionVisualKey = null
-        if (!closed) changed()
+        if (!closed) {
+            // The accepted editor and run are published with the send fence already released.
+            changed()
+            afterPublish?.invoke()
+        }
     }
 
     private fun cancelTransient(target: Session) {
@@ -528,11 +530,11 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         closed = true; visible = false; thumbnailsVisible = false; visit++
         abandon(session); lease.close(); mediaPreviews?.close(); historyLoader = null; mediaPreviews = null
         controller.revokeImageProvider()
-        changed = {}; notice = {}; settled = { _, _ -> }
+        changed = {}; notice = {}; settled = { _, _ -> null }
     }
 
     private fun attach(changed: () -> Unit, notice: (String) -> Unit,
-        settled: (ImageSendResult.Accepted, String) -> Unit): ImageChatHost {
+        settled: (ImageSendResult.Accepted, String) -> (() -> Unit)?): ImageChatHost {
         this.changed = changed; this.notice = notice; this.settled = settled
         closed = false; visible = true; thumbnailsVisible = true; visit++
         session.abandoned = false
@@ -546,7 +548,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
             retained.getOrPut(controller) { ImageChatHost(controller) }.acceptMixed(conversation, key)
 
         fun obtain(controller: ChatController, changed: () -> Unit, notice: (String) -> Unit,
-            settled: (ImageSendResult.Accepted, String) -> Unit): ImageChatHost =
+            settled: (ImageSendResult.Accepted, String) -> (() -> Unit)?): ImageChatHost =
             retained.getOrPut(controller) { ImageChatHost(controller) }.attach(changed, notice, settled)
     }
 }

@@ -28,6 +28,7 @@ import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.storage.ModelSettingsStore
 import app.daiyu.android.ui.screens.chat.conversation.ChatMenuAction
+import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
 import app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapper
 import app.daiyu.android.ui.screens.chat.conversation.MessageImageUi
 import java.io.File
@@ -485,7 +486,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         val handlerField = ChatController::class.java.getDeclaredField("imageReceiptHandler").apply { isAccessible = true }
         val originalHandler = handlerField.get(controller)
         val settledField = ImageChatHost::class.java.getDeclaredField("settled").apply { isAccessible = true }
-        val delegate = settledField.get(currentHost) as (ImageSendResult.Accepted, String) -> Unit
+        val delegate = settledField.get(currentHost) as (ImageSendResult.Accepted, String) -> (() -> Unit)?
         val observed = CountDownLatch(1)
         val observations = AtomicInteger()
         val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
@@ -502,7 +503,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             }
             val thumbnail = checkNotNull(draftCache.get(attachment))
             mainThread {
-                val observer: (ImageSendResult.Accepted, String) -> Unit = { receipt, text ->
+                val observer: (ImageSendResult.Accepted, String) -> (() -> Unit)? = { receipt, text ->
                     try {
                         try {
                             assertEquals(Looper.getMainLooper(), Looper.myLooper())
@@ -520,15 +521,29 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
                             // Before Activity settlement: a separate persisted decode cannot supply this bitmap identity.
                             assertSame(thumbnail, loader.cached(owner, reference, 1024))
                         } catch (error: Throwable) { failure.compareAndSet(null, error) }
-                        delegate(receipt, text)
+                        val afterPublish = delegate(receipt, text)
+                        val checkAfterPublish: () -> Unit = {
+                            try {
+                                assertFalse(currentHost.sending)
+                                assertNull(currentHost.submissionVisualKey)
+                                assertFalse(currentHost.fenced)
+                                val composer = (invokeHost(activity, "getChatState") as ChatScreenState).composer
+                                assertTrue(composer.enabled)
+                                assertNull(composer.mediaSubmissionKey)
+                                assertEquals("", composer.text)
+                            } catch (error: Throwable) { failure.compareAndSet(null, error) }
+                            afterPublish?.invoke()
+                            Unit
+                        }
+                        checkAfterPublish
                     } finally { observed.countDown() }
                 }
                 settledField.set(currentHost, observer)
                 queue.release()
             }
             assertTrue("real Accepted settlement observed", observed.await(10, TimeUnit.SECONDS))
-            failure.get()?.let { throw it }
             ui.waitUntil(10_000) { !currentHost.sending && controller.active == null }
+            failure.get()?.let { throw it }
             assertEquals(1, observations.get())
             assertFalse(currentHost.fenced)
             assertTrue(currentHost.session.attachments.state.value.items.isEmpty())

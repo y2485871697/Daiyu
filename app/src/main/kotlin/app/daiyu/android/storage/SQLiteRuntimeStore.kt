@@ -84,15 +84,18 @@ internal class SQLiteRuntimeStore private constructor(
         available(); check(recovered)
         return transactions.run { db -> preparations.seed(db, initial) }
     }
-    private val compressionModels = mutableMapOf<ConversationId, Pair<Message, app.daiyu.android.timeline.SummaryModelIdentity?>>()
-    @Synchronized internal fun bindCompressionModel(initial: Message, model: app.daiyu.android.timeline.SummaryModelIdentity?) {
-        available(); check(recovered); compressionModels[initial.conversationId] = initial to model
+    private data class CompressionBinding(val owner: Message, val model: app.daiyu.android.timeline.SummaryModelIdentity?,
+        val activity: app.daiyu.android.timeline.CompressionActivity?)
+    private val compressionModels = mutableMapOf<ConversationId, CompressionBinding>()
+    @Synchronized internal fun bindCompressionModel(initial: Message, model: app.daiyu.android.timeline.SummaryModelIdentity?,
+        activity: app.daiyu.android.timeline.CompressionActivity? = null) {
+        available(); check(recovered); compressionModels[initial.conversationId] = CompressionBinding(initial, model, activity)
     }
     @Synchronized internal fun releaseRunBindings(initial: Message) {
         fun matches(owner: Message) = owner.id == initial.id && owner.runId == initial.runId
         val id = initial.conversationId
         contextUsageBindings[id]?.let { if (matches(it.first)) contextUsageBindings.remove(id, it) }
-        if (compressionModels[id]?.first?.let(::matches) == true) compressionModels.remove(id)
+        if (compressionModels[id]?.owner?.let(::matches) == true) compressionModels.remove(id)
     }
     private var recovered = false
     @Volatile private var closed = false
@@ -200,9 +203,8 @@ internal class SQLiteRuntimeStore private constructor(
                 boundContext?.let { (_, model) ->
                     contextChanged = CloudContextUsageStore.record(db, checkpoint, model)
                 }
-                val summaryIdentity = compressionModels[m.conversationId]?.takeIf { it.first.id == m.id && it.first.runId == m.runId &&
-                    it.first.conversationId == m.conversationId }?.second
-                contextService?.publishRunCompression(db, checkpoint, summaryIdentity)
+                val compression = compressionModels[m.conversationId]?.takeIf { it.owner.id == m.id && it.owner.runId == m.runId }
+                contextService?.publishRunCompression(db, checkpoint, compression?.model, compression?.activity)
                 if (checkpoint.phase == ExecutionPhase.TERMINAL) contextService?.publishRunArchive(db, checkpoint)
             }
             }

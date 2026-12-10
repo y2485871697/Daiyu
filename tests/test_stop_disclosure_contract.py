@@ -79,7 +79,8 @@ class StopDisclosureContractTest(unittest.TestCase):
         source = (ROOT / 'app/src/main/kotlin/app/daiyu/android/timeline/StoppedTimeline.kt').read_text()
         self.assertEqual(2, source.count('entry.takeIf { it.position != null }?.copy(status = "stopped", noticeVisible = false)'))
         divider = (CHAT / 'ChatTimelineDivider.kt').read_text()
-        guard = 'if (entry is ChatTimelineEntry.Reconnect && !entry.noticeVisible) return'
+        self.assertIn('is ChatTimelineEntry.Reconnect -> noticeVisible', divider)
+        guard = 'if (!entry.showsDivider()) return'
         self.assertLess(divider.index(guard), divider.index('LaunchedEffect(entry.id, status, supplied)'))
         store = (ROOT / 'app/src/main/kotlin/app/daiyu/android/timeline/ChatTimelineStore.kt').read_text()
         self.assertNotIn('noticeVisible', store.split('fun encode(', 1)[1])

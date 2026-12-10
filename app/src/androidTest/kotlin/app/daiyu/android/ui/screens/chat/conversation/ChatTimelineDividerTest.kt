@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.Modifier
@@ -39,6 +41,25 @@ import kotlin.math.abs
 
 class ChatTimelineDividerTest : WiredActivityTestCase() {
     private val anchor = TimelineAnchor("conversation", "run", "message", 0)
+    fun testCompressionLineCentersInGapWithExternalSpacing() {
+        val entry = ChatTimelineEntry.Compression("center-compression", anchor, 1L, "summary", null, 4, null, null)
+        for (gap in listOf(ChatTurnSpacing, ChatTailClearance + ChatComposerVisualTopInset)) {
+            mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Column(Modifier.fillMaxWidth().statusBarsPadding()) {
+                    Box(Modifier.fillMaxWidth().height(24.dp).testTag("before-compression"))
+                    ChatTimelineDivider(entry, trailingGap = gap)
+                    Spacer(Modifier.height(gap))
+                    Box(Modifier.fillMaxWidth().height(24.dp).testTag("after-compression"))
+                }
+            } } }
+            fun bounds(tag: String) = ui.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val before = bounds("before-compression").bottom
+            val after = bounds("after-compression").top
+            val line = bounds("timeline-line-left:${entry.id}")
+            assertEquals((before + after) / 2f, line.center.y, 2f)
+        }
+    }
+
     fun testStatusDividerEndpointsMatchTheToolCardAtNarrowAndWideWidths() {
         val entries = listOf(
             ChatTimelineEntry.Stopped("width-stop", anchor, 1L),
@@ -302,7 +323,10 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
             ChatTimelineDivider(entry)
         } } }
         ui.onNodeWithTag("timeline:legacy").assertDoesNotExist()
-        mainThread { entry = entry.copy(messages = 2) }
+        mainThread { entry = entry.copy(messages = 8, countIsPerCompression = false) }
+        ui.onNodeWithText("主代理 · 压缩完成").assertIsDisplayed()
+        ui.onNodeWithText("主代理 · 已压缩 8 条消息").assertDoesNotExist()
+        mainThread { entry = entry.copy(messages = 2, countIsPerCompression = true) }
         ui.onNodeWithText("主代理 · 已压缩 2 条消息").performClick()
         ui.onNodeWithText("压缩模型：未记录").assertIsDisplayed()
     }

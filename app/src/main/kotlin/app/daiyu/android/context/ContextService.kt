@@ -79,7 +79,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
                 }
                 if (cut > 0 && c.getString(1).isNotBlank()) add(app.daiyu.android.timeline.ChatTimelineEntry.Compression(
                     c.getString(0), app.daiyu.android.timeline.TimelineAnchor.at(logical, cut - 1), c.getLong(3),
-                    c.getString(1), null, cut, null, null))
+                    c.getString(1), null, cut, null, null, countIsPerCompression = false))
             } }
         }
         (saved + legacy).filter { it.anchor.listKey in anchors }.map { entry ->
@@ -311,7 +311,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
         checkCancellation(cancelled)
         val logicalHistory = MessageHistory.expand(snapshot)
         val activity = app.daiyu.android.timeline.CompressionActivity(activityId ?: UUID.randomUUID().toString(), id.value,
-            summaryInput.size, summarizer.displayIdentity,
+            SummaryCheckpoint.newlyCompressedMessages(summaryInput), summarizer.displayIdentity,
             anchor = app.daiyu.android.timeline.TimelineAnchor.at(logicalHistory, logicalHistory.lastIndex))
         var terminal = activity.copy(running = false)
         try {
@@ -346,10 +346,9 @@ class ContextService internal constructor(private val store: ConversationDatabas
                 checkCancellation(cancelled)
                 ensureIdle(db, id); require(read(db, id) == snapshot) { "历史已改变；摘要未应用" }
                 insertSummary(db, id, archive, summary, reference, coveredCount, revision)
-                val cut = logicalCut ?: MessageHistory.expand(snapshot.take(count)).size
                 app.daiyu.android.timeline.ChatTimelineStore.write(db, app.daiyu.android.timeline.ChatTimelineEntry.Compression(
                     archive, checkNotNull(activity.anchor), System.currentTimeMillis(),
-                    summary, summarizer.displayIdentity, cut, if (policy.tokenTail) originalTokens else estimateTokens(summaryInput),
+                    summary, summarizer.displayIdentity, activity.messages, if (policy.tokenTail) originalTokens else estimateTokens(summaryInput),
                     if (policy.tokenTail) candidateTokens else estimateTokens(listOf(summaryMessage(id, archive, summary)))))
                 app.daiyu.android.storage.CloudContextUsageStore.invalidate(db, id)
                 checkCancellation(cancelled) // Throwing here rolls back both insert and deactivation.
@@ -364,7 +363,8 @@ class ContextService internal constructor(private val store: ConversationDatabas
         } finally { onCompression(terminal) }
     }
     internal fun publishRunCompression(db: SQLiteDatabase, checkpoint: app.daiyu.android.domain.runtime.RunCheckpoint,
-        model: app.daiyu.android.timeline.SummaryModelIdentity?) {
+        model: app.daiyu.android.timeline.SummaryModelIdentity?,
+        activity: app.daiyu.android.timeline.CompressionActivity? = null) {
         if ((checkpoint.context?.compactions ?: 0) == 0) return
         val effective = checkpoint.history
         val summaryIndex = effective.takeWhile { it.role == "system" }.size
@@ -381,11 +381,14 @@ class ContextService internal constructor(private val store: ConversationDatabas
                 original.conversationId != projected.conversationId || original.runId != projected.runId ||
                     original.id != projected.id || original.role != projected.role
             }) return
+        val attempt = activity?.takeIf { it.id == archiveId &&
+            it.conversationId == checkpoint.message.conversationId.value && it.runId == checkpoint.message.runId.value &&
+            it.taskId == null && !it.waiting && it.failure == null }
         val boundary = MessageHistory.expand(listOf(checkpoint.message))
         app.daiyu.android.timeline.ChatTimelineStore.write(db, app.daiyu.android.timeline.ChatTimelineEntry.Compression(
             archiveId, app.daiyu.android.timeline.TimelineAnchor.at(boundary, boundary.lastIndex),
-            System.currentTimeMillis(), SummaryCheckpoint.body(text, archiveId), model, cut,
-            estimateTokens(originals.take(cut)), estimateTokens(listOf(summary))))
+            System.currentTimeMillis(), SummaryCheckpoint.body(text, archiveId), attempt?.model ?: model, attempt?.messages ?: 0,
+            estimateTokens(originals.take(cut)), estimateTokens(listOf(summary)), countIsPerCompression = attempt != null))
     }
 
     /** Publish the accepted run projection in its terminal checkpoint transaction. Originals stay intact. */

@@ -196,7 +196,7 @@ class ContextServiceTest : InstrumentationTestCase() {
     fun testManualTokenTailArchivesPastAnInterruptedToolAndReusesTheArchive() {
         val owner = seed(2)
         val policy = CompressionPolicy(contextTokens = 272_000, reserveTokens = 0, tokenTail = true)
-        assertNotNull(service.compress(owner, policy, ContextSummarizer { "initial checkpoint" }, retainTail = false))
+        val firstArchive = checkNotNull(service.compress(owner, policy, ContextSummarizer { "initial checkpoint" }, retainTail = false))
         fun append(name: String, status: RunStatus, blocks: List<MessageBlock>) {
             val user = Message(MessageId("user-$name"), owner, RunId("run-$name"), Message.USER_ROLE,
                 listOf(MessageBlock.Text("user", name)), RunStatus.COMPLETED)
@@ -224,6 +224,13 @@ class ContextServiceTest : InstrumentationTestCase() {
         assertTrue(after.estimatedTokens < before.estimatedTokens)
         assertEquals(original, reopened.displayHistory(owner))
         assertEquals(original, reopened.archivePage(archive).messages)
+        val receipts = reopened.timeline(owner).filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Compression>()
+            .associateBy { it.id }
+        assertEquals(setOf(firstArchive, archive), receipts.keys)
+        for (receipt in receipts.values) {
+            assertTrue(receipt.countIsPerCompression)
+            assertEquals(4, receipt.messages)
+        }
         assertNull(reopened.compress(owner, policy, ContextSummarizer { error("must not rewrite the same checkpoint") },
             retainTail = false))
     }

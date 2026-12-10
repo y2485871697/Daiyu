@@ -6,6 +6,18 @@ import org.junit.Test
 
 class SummaryCheckpointTest {
     private fun checkpoint() = SummaryCheckpoint.sections.joinToString("\n") { "## $it\n- factual evidence" }
+    @Test fun countOnlyOriginalMessagesInTheSelectedPrefix() {
+        val answer = Message(MessageId("answer"), ConversationId("c"), RunId("r"),
+            Message.ASSISTANT_ROLE, emptyList(), RunStatus.COMPLETED)
+        val oldSummary = answer.copy(id = MessageId("summary-old"), role = Message.USER_ROLE,
+            blocks = listOf(MessageBlock.Text("summary", SummaryCheckpoint.frame(checkpoint()))))
+        val system = answer.copy(id = MessageId("system"), role = "system")
+        val user = answer.copy(id = MessageId("summary-is-only-an-id"), role = Message.USER_ROLE)
+        val anotherSegment = answer.copy(blocks = listOf(MessageBlock.Text("more", "more text")))
+        assertEquals(2, SummaryCheckpoint.newlyCompressedMessages(listOf(system, oldSummary, user, answer, anotherSegment)))
+        assertEquals(0, SummaryCheckpoint.newlyCompressedMessages(listOf(system, oldSummary)))
+    }
+
     @Test fun exactEightSectionsAndNestedOrFencedHeadings() {
         val text = checkpoint()
         assertEquals(text, SummaryCheckpoint.validate(text))

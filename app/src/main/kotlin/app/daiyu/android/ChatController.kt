@@ -632,7 +632,7 @@ class ChatController internal constructor(private val application:Application,
                 val backend = contextManagementBackend(owner.conversationId)
                 val snapshot = expected ?: backend.snapshotForCompression(lease)
                 backend.runCompression(lease, snapshot, selection, original, capacity.windowTokens, capacity.sendBudgetTokens, currentProvider, systemPrompt = capacity.systemPrompt) { activity ->
-                    if (activity.running) runtimeStore?.bindCompressionModel(original, activity.model)
+                    if (activity.running && !activity.waiting) runtimeStore?.bindCompressionModel(original, activity.model, activity)
                     postCompressionActivity(activity)
                 }
             }, completed = { applied, reason ->
@@ -4923,13 +4923,13 @@ class ChatController internal constructor(private val application:Application,
                             val summaryText = wrapped?.let(app.daiyu.android.context.SummaryCheckpoint::unframe)
                             if ((checkpoint.context?.compactions ?: 0) > 0 && summary?.id?.value?.startsWith("summary-") == true &&
                                 summaryText != null) {
-                                val activity = childActivity
-                                val entry = app.daiyu.android.timeline.ChatTimelineEntry.Compression(
-                                    summary.id.value.removePrefix("summary-"), parentAnchor, System.currentTimeMillis(),
-                                    summaryText,
-                                    activity?.model, activity?.messages ?: 1, null,
-                                    app.daiyu.android.context.TokenTailCompression.messageTokens(summary), agentLabel = childLabel)
-                                synchronized(this) { if (!closed) persistReconnect(entry) }
+                                val archiveId = summary.id.value.removePrefix("summary-")
+                                childActivity?.takeIf { it.id == archiveId && !it.waiting && it.failure == null }?.let { activity ->
+                                    val entry = app.daiyu.android.timeline.ChatTimelineEntry.Compression(
+                                        archiveId, parentAnchor, System.currentTimeMillis(), summaryText, activity.model, activity.messages,
+                                        null, app.daiyu.android.context.TokenTailCompression.messageTokens(summary), agentLabel = childLabel)
+                                    synchronized(this) { if (!closed) persistReconnect(entry) }
+                                }
                             }
                         })
                 } },
@@ -5065,7 +5065,7 @@ class ChatController internal constructor(private val application:Application,
                             synchronized(this) {
                                 val original = reconnectResources
                                 if (original != null && installed(original) && !original.fenced) {
-                                    if (activity.running) runtimeStore?.bindCompressionModel(assistant, activity.model)
+                                    if (activity.running && !activity.waiting) runtimeStore?.bindCompressionModel(assistant, activity.model, activity)
                                     postCompressionActivity(activity)
                                 } else if (!activity.running) {
                                     // A revoked operation may release its row, never publish late success/failure.

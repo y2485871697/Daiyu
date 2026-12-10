@@ -14,6 +14,14 @@ class ChatTimelineCodecTest {
         val entry = compression()
         assertEquals(entry, ChatTimelineStore.decode(entry.id, entry.created, ChatTimelineStore.encode(entry)))
     }
+    @Test fun legacyCountIsNotTreatedAsAnExactCountForTheOperation() {
+        val entry = compression()
+        val row = ChatTimelineStore.encode(entry)
+        row.remove("countIsPerCompression")
+        assertEquals(entry.copy(countIsPerCompression = false), ChatTimelineStore.decode(entry.id, entry.created, row))
+        rejects { ChatTimelineStore.decode(entry.id, entry.created, row.put("countIsPerCompression", "true")) }
+    }
+
     @Test fun failedCompressionKeepsItsOriginalAnchorAndSafeDetailsAcrossRoundTrip() {
         val entry = compression().copy(anchor = anchor.copy(segment = 2), messages = 0,
             failure = "模型网络连接失败（HTTP 503）", summary = "not the failure details")

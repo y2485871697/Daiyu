@@ -45,7 +45,8 @@ sealed interface ChatTimelineEntry {
     data class Compression(override val id: String, override val anchor: TimelineAnchor,
         override val created: Long, val summary: String, val model: SummaryModelIdentity?,
         val messages: Int, val beforeTokens: Long?, val afterTokens: Long?,
-        val agentLabel: String = "主代理", val failure: String? = null) : ChatTimelineEntry
+        val agentLabel: String = "主代理", val failure: String? = null,
+        val countIsPerCompression: Boolean = true) : ChatTimelineEntry
     data class ContextLimit(override val id: String, override val anchor: TimelineAnchor,
         override val created: Long, val estimatedTokens: Long, val windowTokens: Long,
         val budgetTokens: Long, val agentLabel: String = "主代理") : ChatTimelineEntry
@@ -118,6 +119,7 @@ internal object ChatTimelineStore {
             is ChatTimelineEntry.Compression -> {
                 put("kind", "compression"); put("summary", entry.summary); put("messages", entry.messages)
                 put("agentLabel", entry.agentLabel); put("failure", entry.failure ?: JSONObject.NULL)
+                if (entry.countIsPerCompression) put("countIsPerCompression", true)
                 put("before", entry.beforeTokens ?: JSONObject.NULL); put("after", entry.afterTokens ?: JSONObject.NULL)
                 put("model", entry.model?.let { JSONObject().put("provider", it.providerId).put("model", it.model).put("protocol", it.protocol).put("providerName", it.providerName ?: JSONObject.NULL) } ?: JSONObject.NULL)
             }
@@ -144,7 +146,8 @@ internal object ChatTimelineStore {
             else -> error("unknown_timeline_kind")
         }
         val keys = row.keys().asSequence().toSet()
-        require(keys == common + detail || (kind == "compression" && keys == common + detail + setOf("agentLabel", "failure")) ||
+        require(keys == common + detail || (kind == "compression" && (keys == common + detail + setOf("agentLabel", "failure") ||
+            keys == common + detail + setOf("agentLabel", "failure", "countIsPerCompression"))) ||
             (kind == "reconnect" && keys == common + detail + "offset"))
         val anchor = TimelineAnchor(text("conversation"), text("run"), text("message"), number("segment").also { require(it <= Int.MAX_VALUE) }.toInt())
         return when (kind) {
@@ -160,7 +163,10 @@ internal object ChatTimelineStore {
                     number("messages").also { require(it in 0..50000) }.toInt(),
                     if (row.isNull("before")) null else number("before"), if (row.isNull("after")) null else number("after"),
                     if (row.has("agentLabel")) text("agentLabel") else "主代理",
-                    if (row.has("failure") && !row.isNull("failure")) text("failure") else null)
+                    if (row.has("failure") && !row.isNull("failure")) text("failure") else null,
+                    countIsPerCompression = row.has("countIsPerCompression").also { present ->
+                        if (present) require(row.get("countIsPerCompression") == true)
+                    })
             }
             "context_limit" -> {
                 val estimated = number("estimated"); val window = number("window"); val budget = number("budget")

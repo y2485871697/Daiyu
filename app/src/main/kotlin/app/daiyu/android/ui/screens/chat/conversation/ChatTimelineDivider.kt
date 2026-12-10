@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.ui.haptics.clickable
@@ -57,10 +58,16 @@ internal fun reconnectLabel(status: String, elapsedMs: Long): String = when (sta
     else -> "重连失败"
 }
 
+internal fun ChatTimelineEntry.showsDivider(): Boolean = when (this) {
+    is ChatTimelineEntry.Reconnect -> noticeVisible
+    is ChatTimelineEntry.Compression -> !countIsPerCompression || messages > 0 || failure != null
+    else -> true
+}
+
 @Composable
-internal fun ChatTimelineDivider(entry: ChatTimelineEntry, nowMs: () -> Long = SystemClock::elapsedRealtime) {
-    if (entry is ChatTimelineEntry.Reconnect && !entry.noticeVisible) return
-    if (entry is ChatTimelineEntry.Compression && entry.messages <= 0 && entry.failure == null) return
+internal fun ChatTimelineDivider(entry: ChatTimelineEntry, trailingGap: Dp = 0.dp,
+    nowMs: () -> Long = SystemClock::elapsedRealtime) {
+    if (!entry.showsDivider()) return
     val supplied = (entry as? ChatTimelineEntry.Reconnect)?.elapsedMs ?: 0L
     var elapsed by remember(entry.id) { mutableLongStateOf(supplied) }
     val status = (entry as? ChatTimelineEntry.Reconnect)?.status
@@ -77,8 +84,11 @@ internal fun ChatTimelineDivider(entry: ChatTimelineEntry, nowMs: () -> Long = S
         }
     }
     val label = when (entry) {
-        is ChatTimelineEntry.Compression -> if (entry.failure != null) "${entry.agentLabel} · 压缩失败"
-            else "${entry.agentLabel} · 已压缩 ${entry.messages} 条消息"
+        is ChatTimelineEntry.Compression -> when {
+            entry.failure != null -> "${entry.agentLabel} · 压缩失败"
+            entry.countIsPerCompression -> "${entry.agentLabel} · 已压缩 ${entry.messages} 条消息"
+            else -> "${entry.agentLabel} · 压缩完成"
+        }
         is ChatTimelineEntry.Reconnect -> reconnectLabel(entry.status, elapsed)
         is ChatTimelineEntry.ContextLimit -> "上下文超限"
         is ChatTimelineEntry.Stopped -> "已停止"
@@ -98,7 +108,7 @@ internal fun ChatTimelineDivider(entry: ChatTimelineEntry, nowMs: () -> Long = S
     }
     val model = (entry as? ChatTimelineEntry.Compression)?.model
     TimelineNotice(entry.id, label, title, hasDetails, entry is ChatTimelineEntry.Compression, summary,
-        if (entry is ChatTimelineEntry.Compression) model?.displayLabel ?: "压缩模型：未记录" else "")
+        if (entry is ChatTimelineEntry.Compression) model?.displayLabel ?: "压缩模型：未记录" else "", trailingGap)
 }
 
 @Composable
@@ -109,12 +119,16 @@ internal fun ChatFailureDivider(id: String, details: String) {
 
 @Composable
 private fun TimelineNotice(id: String, label: String, title: String, hasDetails: Boolean,
-    compression: Boolean, summary: () -> String, compressorLabel: String = "") {
+    compression: Boolean, summary: () -> String, compressorLabel: String = "", trailingGap: Dp = 0.dp) {
     var showDetails by remember(id) { mutableStateOf(false) }
     val line = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .5f)
     val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val traceOwner = remember(id) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
     val coordinates = remember(id) { arrayOfNulls<LayoutCoordinates>(1) }
+    // The following list spacing (or composer clearance) is already outside this row.
+    // Rebalance it without shrinking the existing gap or moving the click target independently.
+    val bottom = (10.dp - trailingGap / 2f).coerceAtLeast(0.dp)
+    val top = bottom + trailingGap
     Row(Modifier.fillMaxWidth().onGloballyPositioned { coordinates[0] = it }
         .drawWithContent {
             drawContent()
@@ -126,7 +140,7 @@ private fun TimelineNotice(id: String, label: String, title: String, hasDetails:
                     "visible_top_px" to placed?.boundsInWindow()?.top,
                     "visible_bottom_px" to placed?.boundsInWindow()?.bottom)
             }
-        }.testTag("timeline:$id").padding(vertical = 10.dp),
+        }.testTag("timeline:$id").padding(top = top, bottom = bottom),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-left:$id"))
         Row(Modifier.clip(RoundedCornerShape(8.dp)).then(if (!hasDetails) Modifier else Modifier.clickable(

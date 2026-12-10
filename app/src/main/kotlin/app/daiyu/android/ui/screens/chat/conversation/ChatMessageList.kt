@@ -99,6 +99,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.daiyu.android.domain.RunStatus
+import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.domain.BottomFollowMotion
 import app.daiyu.android.domain.BottomFollowViewport
 import kotlinx.coroutines.flow.collect
@@ -111,7 +112,7 @@ private val DefaultChatBottomFollowIntent: State<Boolean> = mutableStateOf(true)
 internal val LocalChatBottomFollowIntent = staticCompositionLocalOf { DefaultChatBottomFollowIntent }
 
 internal val ChatTailClearance = 8.dp
-private val ChatTurnSpacing = 26.dp
+internal val ChatTurnSpacing = 26.dp
 private data class ReplyAdmissionFrame(val revision: Long, val turns: List<ChatTurnUi.Assistant>, val hidden: Boolean)
 
 
@@ -1957,10 +1958,18 @@ internal fun ChatMessageList(
                         } }
                         }
                     }
-                    fallbackAfter[turn.listKey].orEmpty().forEach { entry ->
-                        key(entry.id) { ChatTimelineDivider(entry) }
+                    val entries = fallbackAfter[turn.listKey].orEmpty()
+                    val activeNotices = compressionAfter[turn.listKey].orEmpty()
+                    val lastDivider = entries.lastOrNull { it.showsDivider() }
+                    entries.forEach { entry ->
+                        val trailingGap = if (entry is ChatTimelineEntry.Compression && entry === lastDivider && activeNotices.isEmpty()) {
+                            if (turn.listKey != currentTailKey || replacementSpace.placeholderKey != null) ChatTurnSpacing
+                            else tailClearance + pendingReplyGap +
+                                (if (composerBottomInset > 0.dp) ChatComposerVisualTopInset else 0.dp)
+                        } else 0.dp
+                        key(entry.id) { ChatTimelineDivider(entry, trailingGap = trailingGap) }
                     }
-                    compressionAfter[turn.listKey].orEmpty().forEach { activity ->
+                    activeNotices.forEach { activity ->
                         key(activity.id) { CompressionProgressNotice(activity.agentLabel,
                             label = "${activity.agentLabel} • ${if (activity.waiting) "等待压缩" else "正在压缩上下文"}") }
                     }

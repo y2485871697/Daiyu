@@ -161,7 +161,8 @@ internal class ProductionRunContext(
             val prefix = logical.subList(systemCount, cut)
             val activity = app.daiyu.android.timeline.CompressionActivity(
                 activityState.lastActivity?.takeIf { it.waiting }?.id ?: UUID.randomUUID().toString(),
-                parent.conversationId.value, prefix.size, model.displayIdentity, agentLabel = agentLabel, runId = parent.runId.value, taskId = taskId,
+                parent.conversationId.value, SummaryCheckpoint.newlyCompressedMessages(prefix), model.displayIdentity,
+                agentLabel = agentLabel, runId = parent.runId.value, taskId = taskId,
                 anchor = activityState.boundary ?: app.daiyu.android.timeline.TimelineAnchor.at(logical, logical.lastIndex))
             activityState.lastActivity = activity
             progress(activity)

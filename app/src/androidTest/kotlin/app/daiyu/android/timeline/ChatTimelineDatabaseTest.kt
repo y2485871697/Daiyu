@@ -149,10 +149,14 @@ class ChatTimelineDatabaseTest : InstrumentationTestCase() {
             app.daiyu.android.domain.runtime.ExecutionPhase.BOUNDARY,
             context = app.daiyu.android.domain.runtime.RunContextCheckpoint(compactions = 1))
         val service = ContextService(context, db)
-        service.publishRunCompression(db.writableDatabase, checkpoint, model)
-        service.publishRunCompression(db.writableDatabase, checkpoint, model)
+        val attempt = CompressionActivity("runtime-evidence", owner.value, 2, model,
+            runId = checkpoint.message.runId.value)
+        service.publishRunCompression(db.writableDatabase, checkpoint, null, attempt)
+        service.publishRunCompression(db.writableDatabase, checkpoint, model, attempt.copy(id = "next-attempt", messages = 4))
         val entry = ChatTimelineStore.read(db.readableDatabase, owner.value).single() as ChatTimelineEntry.Compression
         assertEquals("完整运行摘要", entry.summary); assertEquals(model, entry.model)
+        assertTrue(entry.countIsPerCompression)
+        assertEquals(2, entry.messages)
         assertEquals(TimelineAnchor.at(originals, originals.lastIndex), entry.anchor)
     }
     fun testVersionSevenFullAndConversationBackupRoundTripAndRepeatReceipt() {

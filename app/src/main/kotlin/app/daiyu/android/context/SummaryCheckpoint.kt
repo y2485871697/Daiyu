@@ -50,6 +50,17 @@ internal object SummaryCheckpoint {
         }?.takeIf { it.isNotBlank() }
     }
 
+    fun isReplayMessage(message: Message): Boolean =
+        message.role == Message.USER_ROLE && message.id.value.startsWith("summary-") &&
+            (message.blocks.singleOrNull() as? MessageBlock.Text)?.let {
+                it.itemId == "summary" && unframe(it.text) != null
+            } == true
+
+    /** Count original message identities, not preserved system rows, old summaries or split segments. */
+    fun newlyCompressedMessages(prefix: List<Message>): Int = prefix.asSequence()
+        .filter { it.role != "system" && !isReplayMessage(it) }
+        .distinctBy { Triple(it.conversationId, it.runId, it.id) }.count()
+
     fun withoutLegacyMarker(text: String): String {
         val start = text.trimStart()
         val prefix = listOf(marker, "[对话摘要]", "[Conversation summary]", "[Summary of previous conversation]")

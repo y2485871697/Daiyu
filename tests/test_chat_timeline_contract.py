@@ -105,7 +105,8 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertIn('val index = currentTailIndex', listing)
         self.assertIn('fadeInSpec = androidx.compose.animation.core.tween(180)', listing)
         divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')
-        self.assertIn('entry.messages <= 0 && entry.failure == null) return', divider)
+        self.assertIn('!countIsPerCompression || messages > 0 || failure != null', divider)
+        self.assertIn('if (!entry.showsDivider()) return', divider)
         self.assertIn('indication = null', divider)
 
     def test_timeline_lines_use_readable_theme_foreground_at_the_existing_half_dp_height(self):
@@ -115,7 +116,8 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertEqual(2, divider.count('Modifier.weight(1f).height(.5.dp).background(line)'))
         self.assertIn('val color = MiuixTheme.colorScheme.onSurfaceVariantSummary', divider)
         status_divider = divider.split('internal fun ChatTimelineDivider(', 1)[1]
-        self.assertIn('.testTag("timeline:$id").padding(vertical = 10.dp)', status_divider)
+        self.assertIn('.testTag("timeline:$id").padding(top = top, bottom = bottom)', status_divider)
+        self.assertIn('val top = bottom + trailingGap', status_divider)
         self.assertNotIn('.padding(horizontal = 20.dp', status_divider)
         self.assertIn('style = MiuixTheme.textStyles.footnote2, color = color', divider)
 

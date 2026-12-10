@@ -2679,8 +2679,7 @@ class MainActivity : ComponentActivity() {
                             }
                                     val mediaLease = imageHost.mediaPreviews
                                     val mediaGallery = remember(chatState.turns, mediaLease, messageMediaSnapshot, displayWindow, pageImageLoader) {
-                                        chatMediaPreviewGallery(if (displayWindow == null) chatState.turns else emptyList(),
-                                            mediaLease.takeIf { displayWindow == null },
+                                        chatMediaPreviewGallery(chatState.turns, mediaLease,
                                             messageMediaSnapshot.takeIf { displayWindow == null }, pageImageLoader)
                                     }
                             val pageUserMessageEntrance = app.daiyu.android.ui.screens.chat.conversation.rememberUserMessageEntrance(
@@ -8532,12 +8531,11 @@ class MainActivity : ComponentActivity() {
                     earlierHistoryExhausted = cursor
                     return@launch
                 }
-                // A prepend leaves the stable lazy row key and offset in place. No auto-scroll on prefetch.
+                // Slide the bounded window if needed. Lazy rows that remain keep their key and offset.
                 if (display != null && projected != null) {
                     val rows = ChatHistoryPayload.prepend(projected.rows, display.rows) {
                         ChatHistoryPayload.retained(it.second)
                     }
-                    if (automatic && rows.size < added + display.rows.size) { earlierHistoryExhausted = cursor; return@launch }
                     historyNewerDeferred = historyNewerDeferred || rows.size < added + display.rows.size
                     val owners = rows.mapTo(hashSetOf()) { it.second.runId to it.second.id }
                     displayWindow = display.copy(rows = rows,
@@ -8547,7 +8545,6 @@ class MainActivity : ComponentActivity() {
                     val rows = ChatHistoryPayload.prepend(earlier, shown) {
                         ChatHistoryPayload.retained(it.second)
                     }
-                    if (automatic && rows.size < added + shown.size) { earlierHistoryExhausted = cursor; return@launch }
                     historyNewerDeferred = historyNewerDeferred || rows.size < added + shown.size
                     shown = rows.toMutableList()
                     prepareMessageActionSnapshot()

@@ -133,7 +133,12 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         controller = (SRC / 'ChatController.kt').read_text()
         self.assertIn('ControllerMessageMedia(database, videoAttachments.store).capture(conversation, cancelled)', controller)
         viewer = (SRC / 'ChatMediaPreviewBridge.kt').read_text()
-        self.assertIn('snapshot?.containsImage(image) != true', viewer)
+        image_entry = viewer.split('is MessageContentUi.Image -> {', 1)[1].split('is MessageContentUi.Video', 1)[0]
+        self.assertNotIn('snapshot', image_entry)
+        self.assertIn('image.expectedOwner != image.reference.owner', image_entry)
+        self.assertIn('image.expectedOwner.conversationId != lease.conversation', image_entry)
+        activity = (SRC / 'MainActivity.kt').read_text()
+        self.assertIn('chatMediaPreviewGallery(chatState.turns, mediaLease,', activity)
         self.assertIn('lease.loadDisplay(image, edge.coerceIn(1, 4096))', viewer)
         self.assertIn('lease.openImageOriginal(image)', viewer)
         host = (SRC / 'ImageChatHost.kt').read_text()

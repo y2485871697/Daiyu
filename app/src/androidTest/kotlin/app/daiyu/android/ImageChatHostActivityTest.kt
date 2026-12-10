@@ -405,6 +405,18 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         assertNull(loader.cached(image.expectedOwner, image.reference, 1024))
     }
 
+    fun testSavedImageUsesVerifiedOriginalWithoutWaitingForTheGalleryIndex() {
+        val image = sendImageToHistory()
+        val conversation = ConversationId(image.expectedOwner.conversationId)
+        val turns = app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapper.mapDisplay(
+            controller.database.initialChatDisplay(conversation))
+        val lease = checkNotNull(host().mediaPreviews)
+        val entry = chatMediaPreviewGallery(turns, lease, snapshot = null).single()
+        kotlinx.coroutines.runBlocking {
+            checkNotNull(entry.openOriginal()).use { assertTrue(it.stream.read() >= 0) }
+        }
+    }
+
     fun testRevisitingHistoryReusesVerifiedImagePixels() = checkRevisitedHistoryImage()
 
     private fun checkRevisitedHistoryImage() {

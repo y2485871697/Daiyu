@@ -1725,20 +1725,28 @@ internal fun ChatMessageList(
         val entrance = userMessageEntrance ?: return@LaunchedEffect
         snapshotFlow {
             val layout = listState.layoutInfo
-            presentationActive && pageActive && scrollResumed && !initialPositionPending && !currentRetainingRows &&
-                (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) &&
-                (!followBottom || !listState.canScrollForward) &&
-                layout.visibleItemsInfo.any { item ->
-                    val row = currentTurns.getOrNull(item.index) as? ChatTurnUi.User
-                    row != null && item.key == row.listKey &&
-                        (row.matchesKey(entrance.request.key) || row.matchesKey(entrance.request.messageId)) &&
-                        item.size > 0 && item.offset < layout.viewportEndOffset - currentOcclusionPx &&
-                        item.offset + item.size > layout.viewportStartOffset &&
-                        item.offset + item.size <= layout.viewportEndOffset - currentOcclusionPx - currentFollowClearancePx + 1
-                }
-        }.collect { positioned ->
+            val item = layout.visibleItemsInfo.firstOrNull { item ->
+                val row = currentTurns.getOrNull(item.index) as? ChatTurnUi.User
+                row != null && item.key == row.listKey &&
+                    (row.matchesKey(entrance.request.key) || row.matchesKey(entrance.request.messageId))
+            }
+            val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
+            when {
+                !presentationActive || !pageActive || !scrollResumed -> "inactive"
+                initialPositionPending || currentRetainingRows -> "initial_layout"
+                currentScrollSerial != null && currentScrollSerial != consumedScrollSerial -> "pending_scroll"
+                item == null -> "row_not_measured"
+                item.size <= 0 || item.offset >= visibleBottom || item.offset + item.size <= layout.viewportStartOffset -> "row_outside_viewport"
+                followBottom && listState.canScrollForward -> "tail_not_aligned"
+                item.offset + item.size > visibleBottom - currentFollowClearancePx + 1 -> "row_below_clearance"
+                else -> "ready"
+            }
+        }.collect { placement ->
+            val positioned = placement == "ready"
             entrance.updatePlacement(listState, positioned)
-            entrance.request.trace("placement", "ready" to positioned)
+            entrance.request.trace("placement", "ready" to positioned, "reason" to placement,
+                "edit" to (submissionPreview?.isEdit == true), "revision_exit" to (currentRevisionExit != null),
+                "replacement_space" to holdingReplacement)
         }
     }
 

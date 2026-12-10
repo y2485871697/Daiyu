@@ -68,9 +68,9 @@ internal fun chatMediaPreviewGallery(turns: List<ChatTurnUi>, lease: PreviewLeas
             is MessageContentUi.Image -> {
                 val image = item.image
                 if (image.expectedOwner != image.reference.owner ||
-                    image.expectedOwner.conversationId != lease.conversation ||
-                    snapshot?.containsImage(image) != true) null
-                // The gallery indexes persisted bindings; opening pixels or originals still uses the verified resolver.
+                    image.expectedOwner.conversationId != lease.conversation) null
+                // The visible reference is only a candidate. Both reads recheck the current
+                // persisted binding through the route-scoped resolver before opening pixels.
                 else ChatMediaPreviewItem(messageImagePreviewKey(image), image.reference.mime,
                     messageMediaDisplayName("image", image.reference.mime),
                     loadImage = { edge -> lease.loadDisplay(image, edge.coerceIn(1, 4096)) },

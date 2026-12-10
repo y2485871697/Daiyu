@@ -354,6 +354,19 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
         assertEquals(40, fixture.database.messages(conversation.id, first, 200).size)
     }
 
+    fun testAutomaticHistoryContinuesWhenRetainedWindowReachesItsRowLimit() {
+        val conversation = seedHistory("bounded-history", 120)
+        mainThread { activity.select(conversation) }
+        awaitShown { it.size == 50 }
+        for (size in listOf(100, 150, 200)) {
+            mainThread { call("loadEarlier", true) }
+            awaitShown { it.size == size && field("earlierHistoryRead") == null }
+        }
+        mainThread { call("loadEarlier", true) }
+        awaitShown { it.size == 200 && it.first().second.id == MessageId("bounded-history-user-0") }
+        mainThread { assertEquals(true, field("historyNewerDeferred")) }
+    }
+
     fun testLateHistoryForAnotherEditorCannotReplaceCurrentConversation() {
         val old = fixture.database.create()
         val current = fixture.database.create()

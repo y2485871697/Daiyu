@@ -155,7 +155,7 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertLess(motion.rindex('snapshotFlow { request.revisionReady && (!awaitPlacement || motion.positioned) }.first { it }'), motion.index('if (request.claim())'))
         self.assertEqual(2, motion.count('snapshotFlow { request.revisionReady && (!awaitPlacement || motion.positioned) }.first { it }'))
         self.assertIn('withTimeoutOrNull(240)', motion)
-        self.assertIn('item.offset < layout.viewportEndOffset - currentOcclusionPx', rows)
+        self.assertIn('item.offset >= visibleBottom', rows)
         self.assertIn('alpha = userMessageActionEntranceAlpha(entering.progress.value)', rows)
         self.assertIn('interactionEnabled = actionsAvailable', rows)
 
@@ -171,8 +171,8 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
                       'composerBottomInset + tailClearance + pendingReplyGap',
                       'Arrangement.spacedBy(ChatTurnSpacing)',
                       'initialPositionPending || userMessageEntrance?.request?.claimed == false',
-                      '(!followBottom || !listState.canScrollForward)',
-                      'item.offset + item.size <= layout.viewportEndOffset - currentOcclusionPx - currentFollowClearancePx + 1',
+                      'followBottom && listState.canScrollForward -> "tail_not_aligned"',
+                      'item.offset + item.size > visibleBottom - currentFollowClearancePx + 1 -> "row_below_clearance"',
                       'entrance.updatePlacement(listState, positioned)'):
             self.assertIn(token, rows)
         motion = (CHAT / 'UserMessageEntrance.kt').read_text()
@@ -186,7 +186,7 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertIn('val text = preview.text.orEmpty()', preview)
         self.assertNotIn('preview.text ?: return turns', preview)
         readiness = rows.split('val entrance = userMessageEntrance ?: return@LaunchedEffect', 1)[1].split(
-            '.collect { positioned -> entrance.updatePlacement(listState, positioned) }', 1)[0]
+            '}.collect { placement ->', 1)[0]
         for token in ('currentTurns.getOrNull(item.index) as? ChatTurnUi.User',
                       'row.matchesKey(entrance.request.key) || row.matchesKey(entrance.request.messageId)',
                       'item.key == row.listKey'):

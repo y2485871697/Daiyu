@@ -25,14 +25,18 @@ internal object Utf8Payload {
     fun byteCount(text: String, limit: Long): Long {
         require(limit >= 0)
         var count = 0L
-        fun add(length: Int) {
-            count += length
+        var index = 0
+        while (index < text.length) {
+            val char = text[index++]
+            count += when {
+                char < '\u0080' -> 1
+                char < '\u0800' -> 2
+                char.isHighSurrogate() && index < text.length && text[index].isLowSurrogate() -> { index++; 4 }
+                char.isSurrogate() -> 1 // UTF-8 encoder replaces an unpaired surrogate with '?'.
+                else -> 3
+            }
             require(count <= limit) { "备份超过字节上限" }
         }
-        encode(text, object : OutputStream() {
-            override fun write(value: Int) = add(1)
-            override fun write(bytes: ByteArray, offset: Int, length: Int) = add(length)
-        })
         return count
     }
 

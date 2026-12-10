@@ -17,7 +17,7 @@ class AttachmentRevisionContract(unittest.TestCase):
         self.assertIn('physicalVideoHistory.retaining(actionRevision.prefix)', send)
         self.assertIn('val modelVideoInputs = modelVideoHistory.inputs + if (reuseStoredUser) emptyList() else revisionVideos', send)
         self.assertIn('val videoInventory = modelVideoInputs.flatMap', send)
-        self.assertIn('ControllerVideoHistory(database).assertCurrent(db, physicalVideoHistory)', send)
+        self.assertIn('ControllerVideoHistory(database).assertCurrent(db, physicalVideoHistory, strictBlocks = true)', send)
         self.assertLess(send.index('messageActionStore.commitRevision(db, actionRevision)'),
                         send.index('preserveDraft = actionRevision != null'))
         self.assertIn('videoInputs = revisionVideos', send)
@@ -26,6 +26,20 @@ class AttachmentRevisionContract(unittest.TestCase):
         self.assertEqual(2, send.count('messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, user,'))
         self.assertEqual(2, send.count('messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, null,'))
         self.assertIn('messageVideos.preflightRevision(modelVideoHistory', send)
+
+    def test_send_and_edit_reuse_prepared_rows_without_dropping_sql_receipts(self):
+        store = (SRC / 'storage/MessageActionStore.kt').read_text()
+        commit = store.split('fun commitRegenerationCut', 1)[1].split('fun rejectRetry', 1)[0]
+        self.assertNotIn('ContextService.read(', commit)
+        self.assertIn('matchesStoredHistory(db, target.conversationId, original, strictBlocks = true)', commit)
+        self.assertIn('matchesStoredHistory(db, id, retained, strictBlocks = true)', commit)
+        database = (SRC / 'storage/ConversationDatabase.kt').read_text()
+        proof = database.split('fun matchesStoredHistory', 1)[1].split('fun videoInputs', 1)[0]
+        self.assertIn('ORDER BY seq', proof)
+        self.assertIn('storedMessage(db, id, row.id.value, strictBlocks = strictBlocks) != row', proof)
+        self.assertIn('!cursor.moveToNext()', proof)
+        self.assertIn('verifiedHistory == null || writableDatabase.inTransaction()', database)
+        self.assertIn('assertAppended(db, videoHistory,', database)
 
     def test_original_video_blocks_survive_identity_change_without_reusing_upload_permission(self):
         store = (SRC / 'storage/MessageActionStore.kt').read_text()

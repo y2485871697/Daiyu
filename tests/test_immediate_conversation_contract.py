@@ -46,7 +46,7 @@ class ImmediateConversationContractTest(unittest.TestCase):
         self.assertIn('if (!voiceConversation && physicalVideoHistory.rows.isEmpty() && actionRevision == null)', title)
         self.assertIn('coordinator.prepare(saved.id, run, requestProvider)', title)
         self.assertNotIn('if (conversation == null)', title)
-        self.assertIn('ControllerVideoHistory(database).assertCurrent(db, physicalVideoHistory)', controller)
+        self.assertIn('ControllerVideoHistory(database).assertCurrent(db, physicalVideoHistory, strictBlocks = true)', controller)
 
     def test_empty_conversations_remain_independent_storage_rows(self):
         database = (SRC / 'storage/ConversationDatabase.kt').read_text()

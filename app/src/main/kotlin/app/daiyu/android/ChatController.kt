@@ -4336,7 +4336,10 @@ class ChatController internal constructor(private val application:Application,
             notifyChanged(); return null
         }
         if(preparationCancelled(token)) return null
-        val physicalVideoHistory = try { ControllerVideoHistory(database).capture(conversationId) }
+        val physicalVideoHistory = try {
+            if (actionRevision == null) ControllerVideoHistory(database).capture(conversationId)
+            else ControllerVideoHistorySnapshot(conversationId, true, regenerationCut ?: actionRevision.original)
+        }
         catch (_: Exception) {
             problem="原视频来源无法确认";notifyChanged();return null
         }
@@ -5078,7 +5081,8 @@ class ChatController internal constructor(private val application:Application,
                             check(it.moveToFirst()); if (it.isNull(0)) null else it.getString(0)
                         }
                         check(binding == token.workspaceBinding) { "send_workspace_changed" }
-                        check(contextService.matchesHistoryRevision(db, conversationId, preparedContext.expectedHistoryRevision))
+                        check(app.daiyu.android.domain.context.ContextRevision.digest(physicalVideoHistory.rows) ==
+                            preparedContext.expectedHistoryRevision)
                     })
                 token.videoReceipt = receipt
                 check(receipt.outcome == VideoDraftOutcome.ACCEPTED) { "video_acceptance_unconfirmed" }
@@ -5096,17 +5100,18 @@ class ChatController internal constructor(private val application:Application,
                     arrayOf(conversationId.value,frozenDraft)
                 ).use {it.moveToFirst()}
                 check(sameDraft) { "send_draft_changed" }
-                check(contextService.matchesHistoryRevision(db,conversationId,preparedContext.expectedHistoryRevision)) {
+                check(app.daiyu.android.domain.context.ContextRevision.digest(physicalVideoHistory.rows) == preparedContext.expectedHistoryRevision) {
                     "send_history_changed"
                 }
-                ControllerVideoHistory(database).assertCurrent(db, physicalVideoHistory)
+                ControllerVideoHistory(database).assertCurrent(db, physicalVideoHistory, strictBlocks = true)
                 databaseSendEntered=true
                 if (actionRevision != null && !reuseStoredUser) messageActionStore.commitRevision(db, actionRevision)
                 database.send(user,assistant,conversation==null,assistantContext.assistantId,
                     preserveDraft = actionRevision != null, replyIdentity = replyIdentity,
                     videoInputs = revisionVideos, reuseStoredUser = reuseStoredUser,
                     expectedWorkspaceBinding = token.workspaceBinding,
-                    expectedModelBinding = frozenProvider.editor.slotId to checkNotNull(frozenProvider.localModelIdentity))
+                    expectedModelBinding = frozenProvider.editor.slotId to checkNotNull(frozenProvider.localModelIdentity),
+                    verifiedHistory = retainedVideoHistory)
                 } } catch (failure: Exception) {
                     // A failed pre-write CAS is definitely rejected, not an ambiguous commit.
                     if (browserPreparation != null && !databaseSendEntered) null else throw failure

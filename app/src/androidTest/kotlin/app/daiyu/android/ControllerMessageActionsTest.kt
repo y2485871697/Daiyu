@@ -772,6 +772,33 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(before, history(f, owner.id)); assertEquals(0, f.opens.get())
     }
 
+    fun testEditWithLargeSegmentedHistoryChecksExactRowsAndRollsBackMutatingCut() {
+        val f = fresh(); val owner = seed(f, n = 2)
+        val db = f.db.writableDatabase
+        val firstAnswer = history(f, owner.id)[1]
+        val block = MessageBlock.Text("large", "多".repeat(740_000))
+        val large = firstAnswer.copy(blocks = listOf(block), historySegments = listOf(
+            MessageHistorySegment(firstAnswer.id, Message.ASSISTANT_ROLE, listOf(block))))
+        check(db.update("messages", ContextService.messageValues(large), "id=?", arrayOf(large.id.value)) == 1)
+        val store = MessageActionStore(f.db, ContextService(f.app, f.db),
+            MessageImageAssetStore(File(f.app.filesDir, "large-edit-images")))
+        val before = history(f, owner.id)
+        val target = store.snapshot(owner.id).targets.getValue(before[2].id.value)
+        val revision = store.prepareRegeneration(target, "edited reply input")
+        fun commit() = DatabaseTransactions { db }.run { store.commitRevision(it, revision) }
+        // This change is not in the legacy history digest, but the exact CAS still rejects it.
+        db.execSQL("UPDATE messages SET created_at=123 WHERE id=?", arrayOf(large.id.value))
+        assertTrue(runCatching { commit() }.exceptionOrNull() is IllegalArgumentException)
+        db.execSQL("UPDATE messages SET created_at=? WHERE id=?", arrayOf<Any?>(large.createdAt, large.id.value))
+        db.execSQL("CREATE TRIGGER mutate_retained_history AFTER DELETE ON messages " +
+            "BEGIN UPDATE messages SET created_at=456 WHERE id=(SELECT id FROM messages ORDER BY seq LIMIT 1); END")
+        assertTrue(runCatching { commit() }.exceptionOrNull() is IllegalStateException)
+        assertEquals(before, history(f, owner.id))
+        db.execSQL("DROP TRIGGER mutate_retained_history")
+        commit()
+        assertEquals(before.take(2), history(f, owner.id))
+    }
+
     fun testDeleteRollsBackWhenArchiveRemovalIsIgnored() {
         val f = fresh(); val owner = seed(f, n = 2)
         val before = history(f, owner.id)

@@ -238,17 +238,26 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     /** Called inside the existing send transaction after provider preflight and original-history CAS. */
     fun commitRegenerationCut(revision: MessageRevision) = transactions.run { db ->
         val retained = checkNotNull(revision.regenerationRetained)
-        val history = authorize(db, revision.target)
-        check(history == revision.original)
+        val history = authorizeRevision(db, revision)
         context.validateActionArchives(db, revision.target.conversationId)
         commitPrefix(db, revision.target.conversationId, history, retained)
     }
 
     fun commitRevision(db: SQLiteDatabase, revision: MessageRevision) {
         check(db.inTransaction() && revision.regenerationRetained == null)
-        val history = authorize(db, revision.target)
-        check(history == revision.original)
+        val history = authorizeRevision(db, revision)
         commitPrefix(db, revision.target.conversationId, history, revision.prefix, revision.user.id)
+    }
+
+    private fun authorizeRevision(db: SQLiteDatabase, revision: MessageRevision): List<Message> {
+        val target = revision.target
+        val original = revision.original
+        validateTargetBinding(db, target)
+        validateTarget(target, original)
+        require(database.matchesStoredHistory(db, target.conversationId, original, strictBlocks = true)) {
+            "消息或历史版本已变化；请刷新后重试"
+        }
+        return original
     }
 
     private fun commitPrefix(db: SQLiteDatabase, id: ConversationId, history: List<Message>, retained: List<Message>,
@@ -270,7 +279,8 @@ internal class MessageActionStore(private val database: ConversationDatabase,
             }
         }
         context.retainActionArchives(db, id, retained)
-        check(ContextService.read(db, id) == retained) { "修订后历史回执不一致" }
+        MessageHistory.validate(retained)
+        check(database.matchesStoredHistory(db, id, retained, strictBlocks = true)) { "修订后历史回执不一致" }
         app.daiyu.android.backup.MessageGenerationCut.verify(db, id, retained)
         check(db.update("conversations", android.content.ContentValues().apply { put("updated", System.currentTimeMillis()) },
             "id=?", arrayOf(id.value)) == 1)
@@ -302,15 +312,23 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     }
 
     private fun authorize(db: SQLiteDatabase, target: MessageActionTarget): List<Message> {
+        validateTargetBinding(db, target)
+        val history = ContextService.read(db, target.conversationId)
+        validateTarget(target, history)
+        return history
+    }
+
+    private fun validateTargetBinding(db: SQLiteDatabase, target: MessageActionTarget) {
         require(target.branchPrefixSize == null) { "分支快照不能修改消息" }
         require(binding(db, target.conversationId) == target.assistantId) { "助手所有者已变化；请刷新" }
-        val history = ContextService.read(db, target.conversationId)
+    }
+
+    private fun validateTarget(target: MessageActionTarget, history: List<Message>) {
         require(ContextRevision.digest(history) == target.revision) { "消息或历史版本已变化；请刷新后重试" }
         require(history.none { it.status == RunStatus.RUNNING }) { "运行中不能操作历史" }
         val owner = history.singleOrNull { it.id == target.ownerId && it.runId == target.runId && it.conversationId == target.conversationId }
         require(owner != null) { "消息所有者不匹配" }
         require(displayed(history, target).role == target.role) { "消息角色已变化" }
-        return history
     }
 
     private fun displayed(history: List<Message>, target: MessageActionTarget): Message =

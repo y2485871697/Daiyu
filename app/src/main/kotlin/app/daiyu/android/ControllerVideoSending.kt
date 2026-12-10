@@ -256,7 +256,7 @@ internal class ControllerVideoAttempt(
             val saved = DatabaseTransactions { database.writableDatabase }.run { db ->
                 if (cancelled()) throw InterruptedException("video_send_cancelled")
                 beforeSend(db)
-                ControllerVideoHistory(database).assertCurrent(db, snapshot)
+                ControllerVideoHistory(database).assertCurrent(db, snapshot, strictBlocks = true)
                 val draft = if (request.conversation == null) SQLiteText.read(db, "composer", "draft", "id", "1")
                     else SQLiteText.read(db, "conversations", "draft", "id", conversationId.value)
                 check(draft == expectedDraftText) { "video_draft_changed" }
@@ -266,7 +266,7 @@ internal class ControllerVideoAttempt(
                 databaseEntered = true
                 val conversation = database.send(prepared.user, prepared.assistant, request.conversation == null,
                     expectedAssistantId, videoInputs = prepared.inputs, replyIdentity = replyIdentity,
-                    expectedWorkspaceBinding = expectedWorkspaceBinding)
+                    expectedWorkspaceBinding = expectedWorkspaceBinding, verifiedHistory = snapshot)
                 conversation
             }
             acceptedConversation = saved

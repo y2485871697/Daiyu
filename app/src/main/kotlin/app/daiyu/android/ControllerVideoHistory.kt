@@ -59,8 +59,8 @@ internal class ControllerVideoHistory(private val database: ConversationDatabase
         return ControllerVideoHistorySnapshot(conversation, exists, rows)
     }
 
-    fun assertCurrent(db: SQLiteDatabase, expected: ControllerVideoHistorySnapshot) {
-        check(matches(db, expected)) { "video_history_changed" }
+    fun assertCurrent(db: SQLiteDatabase, expected: ControllerVideoHistorySnapshot, strictBlocks: Boolean = false) {
+        check(matches(db, expected, strictBlocks)) { "video_history_changed" }
     }
 
     fun assertAppended(db: SQLiteDatabase, expected: ControllerVideoHistorySnapshot,
@@ -70,20 +70,12 @@ internal class ControllerVideoHistory(private val database: ConversationDatabase
 
     // Keep the exact comparison inside the transaction, but do not materialize a second
     // decoded history alongside the frozen snapshot. Only one fresh row is live at a time.
-    private fun matches(db: SQLiteDatabase, expected: ControllerVideoHistorySnapshot): Boolean {
+    private fun matches(db: SQLiteDatabase, expected: ControllerVideoHistorySnapshot, strictBlocks: Boolean = false): Boolean {
         check(db.inTransaction())
         val id = expected.conversation
         val args = arrayOf(id.value)
         val exists = db.rawQuery("SELECT 1 FROM conversations WHERE id=?", args).use { it.moveToFirst() }
-        if (exists != expected.exists) return false
-        return db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq", args).use { cursor ->
-            for (row in expected.rows) {
-                if (!cursor.moveToNext() || cursor.getString(0) != row.id.value) return false
-                val actual = database.storedMessage(db, id, row.id.value)
-                if (actual != row) return false
-            }
-            !cursor.moveToNext()
-        }
+        return exists == expected.exists && database.matchesStoredHistory(db, id, expected.rows, strictBlocks)
     }
 }
 

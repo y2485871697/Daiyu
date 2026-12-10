@@ -9,6 +9,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.os.Build
 import app.daiyu.android.domain.*
 import app.daiyu.android.context.Utf8Payload
+import app.daiyu.android.context.ArchiveCodec
 import app.daiyu.android.context.ContextStorage
 import app.daiyu.android.model.MessagesRequest
 import org.json.JSONArray
@@ -489,7 +490,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         return db.delete("conversations","id=?",arrayOf(id.value))
     }
     internal fun storedMessage(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
-        decodeReuse: CommitMessageDecodeReuse? = null): Message {
+        decodeReuse: CommitMessageDecodeReuse? = null, strictBlocks: Boolean = false): Message {
         val metadata = db.rawQuery("SELECT run_id,role,status FROM messages WHERE id=? AND conversation_id=?",
             arrayOf(messageId, conversation.value)).use { c ->
             check(c.moveToFirst()) { "消息不存在" }; Triple(c.getString(0), c.getString(1), c.getString(2))
@@ -505,7 +506,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
             metadata.third, createdAt, requireNotNull(text("blocks")), text("error"),
             requireNotNull(text("protocol")), requireNotNull(text(historyColumn)))
         fun decodeColumns() = Message(MessageId(messageId), conversation, RunId(columns.runId), columns.role,
-            decode(JSONArray(columns.blocks)), RunStatus.valueOf(columns.status), columns.error,
+            JSONArray(columns.blocks).let { if (strictBlocks) ArchiveCodec.decodeBlocks(it) else decode(it) },
+            RunStatus.valueOf(columns.status), columns.error,
             jsonStrings(JSONArray(columns.protocol)), MessageHistoryCodec.decode(JSONArray(columns.history), decodeReuse?.historyReceipts),
             createdAt = columns.createdAt)
         fun validateRead(message: Message) {
@@ -518,6 +520,18 @@ class ConversationDatabase internal constructor(context: Context, private val af
             decodeReuse.read(columns, ::decodeColumns, ::validateRead)
         }
     }
+    internal fun matchesStoredHistory(db: SQLiteDatabase, id: ConversationId, expected: List<Message>,
+        strictBlocks: Boolean = false): Boolean {
+        check(db.inTransaction())
+        return db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { cursor ->
+            for (row in expected) {
+                if (!cursor.moveToNext() || cursor.getString(0) != row.id.value ||
+                    storedMessage(db, id, row.id.value, strictBlocks = strictBlocks) != row) return@use false
+            }
+            !cursor.moveToNext()
+        }
+    }
+
     internal fun videoInputs(messages: List<Message>): List<app.daiyu.android.model.videos.MessageVideoInput> {
         val db = readableDatabase
         db.beginTransaction()
@@ -537,8 +551,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
             arrayOf(id.value,run.value)).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
         MessageHistory.validate(ids.map { storedMessage(db, id, it, decodeReuse = decodeReuse) })
     }
-    /** Preserve the independent composer for child receipts and historical-message revisions. */
-    fun send(user:Message,assistant:Message,newConversation:Boolean=false,
+    /** Preserve the independent composer for child receipts and historical-message revisions.
+     * A supplied history must already be verified in the enclosing write transaction. */
+    internal fun send(user:Message,assistant:Message,newConversation:Boolean=false,
         expectedAssistantId:String? = if(newConversation) selectedAssistantId() else assistantId(user.conversationId),
         videoInputs: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList(),
         preserveDraft: Boolean = false,
@@ -546,7 +561,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
         expectedWorkspaceBinding: String? = null,
         expectedModelBinding: Pair<String, String>? = modelBinding(if (newConversation) null else user.conversationId)?.let {
             it.providerSlotId to it.localModelIdentity
-        }, reuseStoredUser: Boolean = false):Conversation {
+        }, reuseStoredUser: Boolean = false,
+        verifiedHistory: app.daiyu.android.ControllerVideoHistorySnapshot? = null):Conversation {
+        check(verifiedHistory == null || writableDatabase.inTransaction())
         val savedUser = user.withVideoInputs(videoInputs)
         require(savedUser.conversationId == assistant.conversationId && (reuseStoredUser || savedUser.runId == assistant.runId))
         require(!reuseStoredUser || preserveDraft && !newConversation)
@@ -559,7 +576,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val expectedModel = expectedModelBinding?.let { ConversationModelBinding(it.first, it.second) }
             check(ConversationModelSelections.read(db, modelOwner) == expectedModel) { "会话模型已变化；草稿保留" }
             val composerModel = ConversationModelSelections.read(db, null)
-            val videoHistory = app.daiyu.android.ControllerVideoHistory(this).capture(db, savedUser.conversationId)
+            val videoHistory = verifiedHistory ?: app.daiyu.android.ControllerVideoHistory(this).capture(db, savedUser.conversationId)
+            check(videoHistory.conversation == savedUser.conversationId && videoHistory.exists != newConversation)
             requireAssistant(db, expectedAssistantId)
             if (!newConversation) check(db.rawQuery("SELECT 1 FROM conversations WHERE id=? AND assistant_id=?",
                 arrayOf(savedUser.conversationId.value, expectedAssistantId)).use { it.moveToFirst() }) { "会话助手绑定已变化；草稿保留" }

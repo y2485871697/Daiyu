@@ -105,6 +105,31 @@ class ModelCatalogServiceTest {
             assertEquals(expected, remoteModelsEndpoint(request.baseUrl, request.protocol))
         }
     }
+    @Test fun arkPlanCatalogUsesTheMatchingSubscriptionPrefixAndCredential() {
+        val origin = "https://ark.cn-beijing.volces.com"
+        var connection: Connection? = null
+        val service = ModelCatalogService({ error("no fallback") }, RemoteModelFetcher { url ->
+            Connection(url).also { connection = it }
+        })
+        for ((protocol, path, modelPath) in listOf(
+            Triple(ProviderProtocol.MESSAGES, "/api/plan", "/api/plan/v1/models"),
+            Triple(ProviderProtocol.MESSAGES, "/api/plan/v1/messages", "/api/plan/v1/models"),
+            Triple(ProviderProtocol.RESPONSES, "/api/plan/v3", "/api/plan/v3/models"),
+            Triple(ProviderProtocol.RESPONSES, "/api/plan/v3/responses", "/api/plan/v3/models"),
+            Triple(ProviderProtocol.CHAT_COMPLETIONS, "/api/plan/v3", "/api/plan/v3/models"),
+        )) {
+            val draft = settings().copy(endpoint = origin + path, protocol = protocol)
+            connection = null
+            assertEquals(ModelConnectionResult.Connected(1), service.testDraft(draft) { false })
+            val captured = checkNotNull(connection)
+            assertEquals(origin + modelPath, captured.url.toString())
+            assertEquals("GET", captured.requestMethod)
+            assertEquals("Bearer saved-key", captured.getRequestProperty("Authorization"))
+            assertNull(captured.getRequestProperty("x-api-key"))
+            assertTrue(captured.closed)
+        }
+    }
+
     @Test fun invalidDraftCannotConnectOrFallBackToSaved() {
         var attempts = 0
         val service = ModelCatalogService({ error("no fallback") }, RemoteModelFetcher { attempts++; error("no connect") })

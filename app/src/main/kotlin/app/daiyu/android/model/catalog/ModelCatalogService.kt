@@ -1,5 +1,6 @@
 package app.daiyu.android.model.catalog
 
+import app.daiyu.android.domain.ArkAgentPlanEndpoint
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderSnapshot
 import app.daiyu.android.storage.ModelSettings
@@ -105,8 +106,18 @@ internal fun catalogRequest(settings: ModelSettings): RemoteModelRequest {
                 val suffix = if (settings.protocol == ProviderProtocol.RESPONSES) "/v1/responses" else "/v1/messages"
                 val inferenceSuffix = if (settings.protocol == ProviderProtocol.RESPONSES) "/responses" else "/messages"
                 val looksLikeInference = path.endsWith("/responses") || path.endsWith("/messages")
-                require(!looksLikeInference || path.endsWith(suffix))
-                if (path.endsWith(suffix)) path.removeSuffix(inferenceSuffix) else path
+                when {
+                    settings.protocol == ProviderProtocol.MESSAGES &&
+                        ArkAgentPlanEndpoint.matches(uri, ArkAgentPlanEndpoint.MESSAGES_BASE_PATH) ->
+                        ArkAgentPlanEndpoint.MESSAGES_PREFIX
+                    settings.protocol == ProviderProtocol.RESPONSES &&
+                        ArkAgentPlanEndpoint.matches(uri, "${ArkAgentPlanEndpoint.OPENAI_BASE_PATH}/responses") ->
+                        ArkAgentPlanEndpoint.OPENAI_BASE_PATH
+                    else -> {
+                        require(!looksLikeInference || path.endsWith(suffix))
+                        if (path.endsWith(suffix)) path.removeSuffix(inferenceSuffix) else path
+                    }
+                }
             }
             ProviderProtocol.CHAT_COMPLETIONS -> {
                 require(!path.endsWith("/responses") && !path.endsWith("/messages"))

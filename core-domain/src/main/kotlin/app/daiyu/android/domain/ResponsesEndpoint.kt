@@ -20,10 +20,14 @@ fun responsesEndpoint(address: String, responsesPath: String = ""): String {
         "Responses 路径须以单个 / 开始，且不含查询参数"
     }
     val baseUrl = address.trimEnd('/')
-    val endpoint = if (responsesPath.isNotEmpty()) "$baseUrl$responsesPath" else when (path) {
-        "" -> "$baseUrl/v1/responses"
-        "/v1" -> "$baseUrl/responses"
-        else -> address
+    val endpoint = when {
+        responsesPath.isNotEmpty() -> "$baseUrl$responsesPath"
+        ArkAgentPlanEndpoint.matches(uri, ArkAgentPlanEndpoint.OPENAI_BASE_PATH) -> "$baseUrl/responses"
+        else -> when (path) {
+            "" -> "$baseUrl/v1/responses"
+            "/v1" -> "$baseUrl/responses"
+            else -> address
+        }
     }
     require(!parse(endpoint).path.trimEnd('/').endsWith("/chat/completions")) {
         "当前使用 Responses 协议，不能填写 Chat Completions 地址"

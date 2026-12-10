@@ -14,6 +14,18 @@ class ResponsesEndpointTest {
         assertEquals("https://example.invalid/api/responses", responsesEndpoint("https://example.invalid/api/", "/responses"))
         assertEquals("https://example.invalid/responses", responsesEndpoint("https://example.invalid", "/responses"))
     }
+    @Test fun arkPlanUsesResponsesOnTheSameSubscriptionPrefix() {
+        val base = "https://ark.cn-beijing.volces.com/api/plan/v3"
+        assertEquals("$base/responses", responsesEndpoint(base))
+        assertEquals("$base/responses", responsesEndpoint("$base/"))
+        assertEquals("$base/responses", responsesEndpoint("$base/responses"))
+        assertEquals("$base/custom", responsesEndpoint(base, "/custom"))
+        // Don't change explicit URLs or the independent metered route.
+        val metered = "https://ark.cn-beijing.volces.com/api/v3"
+        assertEquals(metered, responsesEndpoint(metered))
+        val other = "https://example.invalid/api/plan/v3"
+        assertEquals(other, responsesEndpoint(other))
+    }
     @Test fun unsafeAddressesAndWrongProtocolAreRejected() {
         for (address in listOf("http://example.invalid", "https://key@example.invalid", "https://example.invalid?key=secret",
             "https://example.invalid/#key", "https://example.invalid/v1/chat/completions")) {

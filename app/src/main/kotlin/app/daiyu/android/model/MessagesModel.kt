@@ -7,6 +7,7 @@ import app.daiyu.android.model.sessiongateway.SessionGateway
 import app.daiyu.android.model.sessiongateway.SessionGatewayContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
@@ -170,7 +171,7 @@ class MessagesModel internal constructor(
                 checkCancelled()
                 conn.requestMethod = "POST"; conn.doOutput = true; conn.instanceFollowRedirects = false
                 conn.connectTimeout = 20_000; conn.readTimeout = if (summaryRequest) 0 else 600_000
-                conn.setRequestProperty("x-api-key", settings.apiKey)
+                setMessagesCredential(URI(endpoint), settings.apiKey, conn::setRequestProperty)
                 conn.setRequestProperty("anthropic-version", settings.requestOptions.anthropicVersion ?: "2023-06-01")
                 settings.customHeaders.applyTo(conn)
                 conn.setRequestProperty("Content-Type", "application/json")

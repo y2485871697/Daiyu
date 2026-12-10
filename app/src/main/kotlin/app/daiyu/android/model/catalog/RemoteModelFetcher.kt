@@ -1,5 +1,6 @@
 package app.daiyu.android.model.catalog
 
+import app.daiyu.android.model.setMessagesCredential
 import app.daiyu.android.model.ProviderHeaders
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderRequestOptions
@@ -159,7 +160,7 @@ class RemoteModelFetcher(
             connection.setRequestProperty("Accept", "application/json")
             if (apiKey.isNotEmpty()) when (protocol) {
                 RemoteModelProtocol.ANTHROPIC -> {
-                    connection.setRequestProperty("x-api-key", apiKey)
+                    setMessagesCredential(URI(endpoint), apiKey, connection::setRequestProperty)
                     connection.setRequestProperty("anthropic-version", request.anthropicVersion ?: ANTHROPIC_VERSION)
                 }
                 RemoteModelProtocol.GEMINI, RemoteModelProtocol.GOOGLE ->

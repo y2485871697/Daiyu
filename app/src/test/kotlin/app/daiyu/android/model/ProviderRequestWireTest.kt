@@ -96,6 +96,46 @@ class ProviderRequestWireTest {
         }
     }
 
+    @Test fun arkPlanMessagesPostsToThePlanPathWithBearer() {
+        val base = "https://ark.cn-beijing.volces.com/api/plan"
+        val config = versionMessagesSettings(null).copy(endpoint = base, model = "ark-code-latest")
+        val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
+            listOf(MessageBlock.Text("u", "hi")), RunStatus.COMPLETED)
+        val events = listOf(
+            JSONObject().put("type", "message_start").put("message", JSONObject().put("id", "msg")
+                .put("role", "assistant").put("content", JSONArray())),
+            JSONObject().put("type", "content_block_start").put("index", 0)
+                .put("content_block", JSONObject().put("type", "text").put("text", "ok")),
+            JSONObject().put("type", "content_block_stop").put("index", 0),
+            JSONObject().put("type", "message_delta").put("delta", JSONObject().put("stop_reason", "end_turn")),
+            JSONObject().put("type", "message_stop"))
+        for (origin in listOf(base, "https://example.invalid/api/plan/v1/messages")) {
+            val expected = if (origin == base) "$base/v1/messages" else origin
+            val conn = Connection(events.joinToString("") { "event: ${it.getString("type")}\ndata: $it\n\n" })
+            var requestedUrl: URL? = null
+            MessagesModel(config.copy(endpoint = origin)) { url -> requestedUrl = url; conn }
+                .open(listOf(user)).next(emptyList()) {}
+            assertEquals(expected, requestedUrl.toString())
+            assertEquals("POST", conn.requestMethod)
+            assertEquals("2023-06-01", conn.getRequestProperty("anthropic-version"))
+            assertEquals(if (origin == base) "Bearer synthetic-key" else null, conn.getRequestProperty("Authorization"))
+            assertEquals(if (origin == base) null else "synthetic-key", conn.getRequestProperty("x-api-key"))
+            assertEquals("ark-code-latest", conn.body().getString("model"))
+            assertFalse(conn.instanceFollowRedirects)
+        }
+    }
+
+    @Test fun arkPlanOpenAiFormatsUseDifferentPathsOnTheSameSubscriptionBase() {
+        val config = settings.copy(endpoint = "https://ark.cn-beijing.volces.com/api/plan/v3", model = "ark-code-latest")
+        val conn = Connection(response())
+        var requestedUrl: URL? = null
+        ResponsesModel(config) { url -> requestedUrl = url; conn }.open(emptyList()).next(emptyList()) {}
+        assertEquals("${config.endpoint}/responses", requestedUrl.toString())
+        assertEquals("Bearer synthetic-key", conn.getRequestProperty("Authorization"))
+        assertEquals("${config.endpoint}/chat/completions",
+            config.copy(protocol = ProviderProtocol.CHAT_COMPLETIONS).requestEndpoint())
+    }
+
     @Test fun invalidMessagesVersionFailsBeforeConnectionFactory() {
         for (version in listOf("", " ", "2023-6-01", "2023-02-29", "2023-13-01", "2023-06-31",
             "2023-06-01\r\nX-Injected: yes")) {

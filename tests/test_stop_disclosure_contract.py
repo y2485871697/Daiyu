@@ -24,12 +24,12 @@ class StopDisclosureContractTest(unittest.TestCase):
         self.assertIn("val detailItems = reported.map { it.itemId }", card)
         chat = (CHAT / 'ChatMessageList.kt').read_text()
         assistant = chat.split('internal fun AssistantTurn(', 1)[1].split('private fun AssistantTextContent', 1)[0]
-        self.assertIn('reportedReasoning.filter { turn.reasoningStopped ||', assistant)
+        self.assertIn('reportedReasoning.filter { turn.workflowPrefixSealed || turn.reasoningStopped ||', assistant)
         self.assertNotIn('requestComplete || turn.reasoningStopped', assistant)
         self.assertIn('.forEach(handoff::complete)', assistant)
-        self.assertIn('val reasoningReady = turn.reasoningStopped || handoff.ready(reportedReasoning)', assistant)
+        self.assertIn('val reasoningReady = turn.workflowPrefixSealed || turn.reasoningStopped || handoff.ready(reportedReasoning)', assistant)
         ordered = chat.split('private fun AssistantTextContent', 1)[1]
-        self.assertIn('val reasoningReady = turn.reasoningStopped || handoff.ready(workReasoning)', ordered)
+        self.assertIn('val reasoningReady = turn.workflowPrefixSealed || turn.reasoningStopped || handoff.ready(workReasoning)', ordered)
         self.assertIn('stopped = turn.reasoningStopped', ordered)
         self.assertIn('reasoningReady = { stopped || handoff.ready(it) }', ordered)
         self.assertIn('onHandoffReady = { if (it) handoff.complete(reported) }', ordered)

@@ -89,7 +89,7 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
         var acceptedScroll = 0L
         mainThread {
             acceptedScroll = field("scrollSerial") as Long
-            call("loadAcceptedHistory", fixture.database.conversations().single { it.id == owner.conversationId }, false)
+            call("loadAcceptedHistory", fixture.database.conversations().single { it.id == owner.conversationId }, false, null)
         }
         ui.waitUntil(5_000) {
             var applied = false
@@ -292,9 +292,9 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
             rows
         }
         try {
-            mainThread { setField("loadedWindowReader", reader); call("loadAcceptedHistory", conversation, true) }
+            mainThread { setField("loadedWindowReader", reader); call("loadAcceptedHistory", conversation, true, null) }
             assertTrue(entered.await(5, TimeUnit.SECONDS))
-            mainThread { repeat(8) { call("publishChat") } }
+            mainThread { repeat(8) { call("publishChat", false, (field("chatState\$delegate") as State<*>).value.let { (it as ChatScreenState).scrollRequest }) } }
             release.countDown()
             awaitShown { rows -> rows.any { it.second.id == user.id } }
             // This window is smaller than one page: redraws must not restart the acceptance read.

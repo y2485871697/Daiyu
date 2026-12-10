@@ -112,7 +112,12 @@ class P32ProductionEntryActivityTest : WiredActivityTestCase() {
                 fence.accept(receipt)
             }
             // Exercise the production sender after admission, without opening the microphone or service.
-            mainThread { invokeHost(activity, "submitAdmittedVoiceTurn", target, turn, text, callback) }
+            mainThread {
+                // Stand in for the call entry that normally owns this temporary conversation.
+                // Without it the production late-acceptance fence rightly stops the run.
+                MainActivity::class.java.getDeclaredField("voiceCallConversation").apply { isAccessible = true }.set(activity, target)
+                invokeHost(activity, "submitAdmittedVoiceTurn", target, turn, text, callback)
+            }
             awaitControl("durable voice business delivery") { deliveries.isNotEmpty() }
             val received = deliveries.single()
             assertTrue("Expected Accepted, received $received (model opens: ${fixture.opens.get()})",

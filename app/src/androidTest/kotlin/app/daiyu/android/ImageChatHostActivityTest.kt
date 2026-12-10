@@ -545,7 +545,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             ui.waitUntil(10_000) { !currentHost.sending && controller.active == null }
             failure.get()?.let { throw it }
             assertEquals(1, observations.get())
-            assertFalse(currentHost.fenced)
+            controlMain { assertFalse(currentHost.fenced) }
             assertTrue(currentHost.session.attachments.state.value.items.isEmpty())
             assertDraft("")
         } finally {
@@ -867,7 +867,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             assertTrue(host() !== oldHost)
             assertEquals(owner, host().session.owner)
             assertEquals(originalIdentity, checkNotNull(host().session.frozen).identity)
-            assertTrue(host().fenced)
+            controlMain { assertTrue(host().fenced) }
             setDraft("原进程正文")
             assertTrue(host().session.editorReplaced)
             assertTrue(ImageHostDraftStore(controller.preferences).read().single { it.owner == owner }.editorReplaced)
@@ -904,7 +904,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
                         editorBeforeRecovery.onSelectionChange(4, 4)
                     }
             } else node("image-host-recover").assertIsEnabled().performClick()
-            ui.waitUntil(10_000) { !host().sending && !host().fenced }
+            awaitControl("image recovery clears the send fence") { !host().sending && !host().fenced }
             assertDraft("原进程正文")
             assertSelection(1, 4)
             if (injectDisabledSelection) setSelection(4, 1)
@@ -975,10 +975,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             val revisionField = MainActivity::class.java.getDeclaredField("draftRevision").apply { isAccessible = true }
             assertEquals(frozen.revision, revisionField.getLong(activity))
             node("image-host-recover").assertIsDisplayed().assertIsEnabled().performClick()
-            ui.waitUntil(10_000) {
-                ui.mainClock.advanceTimeByFrame()
-                !host().sending && !host().fenced
-            }
+            awaitControl("recovery clears the image send fence") { !host().sending && !host().fenced }
             ui.mainClock.advanceTimeByFrame()
             assertDraft("")
             assertEquals(frozen.revision, revisionField.getLong(activity)) // Main did NOT clear/increment it.
@@ -1031,7 +1028,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
                 !host().sending && controller.active == null && calls.get() == 2
             }
             ui.mainClock.advanceTimeByFrame()
-            assertFalse(host().fenced)
+            controlMain { assertFalse(host().fenced) }
             assertDraft("")
             val rows = controller.database.messages(conversation.id)
             assertEquals(4, rows.size)
@@ -1085,7 +1082,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             assertNull(controller.preferences.getString("selected", null))
             assertDraft("")
             assertTrue(host().session.attachments.state.value.items.isEmpty())
-            assertFalse(host().fenced)
+            controlMain { assertFalse(host().fenced) }
             val newOwner = host().session.owner
             assertFalse(acceptedOwner.conversationId == newOwner.conversationId)
             assertFalse(acceptedOwner.draftId == newOwner.draftId)
@@ -1099,7 +1096,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             assertTrue(newImages.all { it.owner == newOwner })
             node("chat-send").performClick()
             ui.waitUntil(10_000) { !host().sending && controller.active == null && calls.get() == 2 }
-            assertFalse(host().fenced)
+            controlMain { assertFalse(host().fenced) }
             assertDraft("")
             assertTrue(host().session.attachments.state.value.items.isEmpty())
             assertEquals(2, controller.database.conversations().size)

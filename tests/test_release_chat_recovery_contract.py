@@ -80,7 +80,7 @@ class ReleaseChatRecoveryContract(unittest.TestCase):
         source = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertIn('val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)', source)
         self.assertIn('val reportedReasoning = remember(ordered.steps) {\n        ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported }', source)
-        self.assertIn('val reasoningReady = turn.reasoningStopped || handoff.ready(reportedReasoning)', source)
+        self.assertIn('val reasoningReady = turn.workflowPrefixSealed || turn.reasoningStopped || handoff.ready(reportedReasoning)', source)
         self.assertIn('var answerReleased by rememberSaveable(turn.listKey, ordered.work != null)', source)
         self.assertIn('mutableStateOf(ordered.work == null && reasoningReady && ordered.body.isNotEmpty())', source)
         self.assertIn('val answerPending = ordered.body.isNotEmpty()', source)

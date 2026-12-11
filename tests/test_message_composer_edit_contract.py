@@ -28,7 +28,7 @@ class MessageComposerEditContract(unittest.TestCase):
 
     def test_send_routes_to_original_revision_before_normal_media_send(self):
         main = (SRC / 'MainActivity.kt').read_text().split('onSend = send@{ text ->', 1)[1].split('onSupplement =', 1)[0]
-        self.assertLess(main.index('messageCallbacks.onSaveEdit'), main.index('sendImageDraft'))
+        self.assertLess(main.index('messageCallbacks.onSaveEdit'), main.index('startComposerMedia(text)'))
         self.assertLess(main.index('return@send'), main.index('text == draft'))
         self.assertIn('text == editor.text && editor.canSubmit', main)
         store = (SRC / 'storage/MessageActionStore.kt').read_text()
@@ -69,7 +69,7 @@ class MessageComposerEditContract(unittest.TestCase):
         composer = (UI / 'ChatComposer.kt').read_text()
         head = composer.split('.testTag("chat-composer-header")', 1)[1].split('.testTag("chat-composer-divider")', 1)[0]
         self.assertIn('Modifier.weight(1f).testTag("chat-model")', head)
-        self.assertIn('if (editing) ComposerCancelEdit(pageActive && state.enabled, actions.onCancelMessageEdit)', head)
+        self.assertIn('ComposerHeaderAction.CANCEL_EDIT -> ComposerCancelEdit(active && state.enabled)', head)
         self.assertIn('Modifier.weight(1f).wrapContentWidth(Alignment.End)', head)
         self.assertNotIn('.offset(', head)
         source = (UI / 'ComposerMessageEdit.kt').read_text()
@@ -82,9 +82,14 @@ class MessageComposerEditContract(unittest.TestCase):
 
     def test_queue_requires_rows_and_shares_the_centered_header_slot(self):
         composer = (UI / 'ChatComposer.kt').read_text()
-        self.assertIn('val headerActionVisible = editing || state.queuedMessages.isNotEmpty()', composer)
+        self.assertIn('state.queuedMessages.isNotEmpty() -> ComposerHeaderAction.QUEUE', composer)
+        self.assertIn('headerTransition.currentState != ComposerHeaderAction.NONE', composer)
         head = composer.split('.testTag("chat-composer-header")', 1)[1].split('.testTag("chat-composer-divider")', 1)[0]
-        self.assertIn('else if (state.queuedMessages.isNotEmpty())', head)
+        self.assertIn('headerTransition.AnimatedContent(', head)
+        self.assertIn('contentAlignment = Alignment.Center', head)
+        self.assertIn('pageActive && shown == headerAction', head)
+        for motion in ('fadeIn(', 'fadeOut(', 'scaleIn(', 'scaleOut(', 'SizeTransform('):
+            self.assertIn(motion, head)
         self.assertNotIn('state.phase != ComposerPhase.IDLE', head)
         self.assertIn('if (headerActionVisible) Modifier.weight(1f).wrapContentWidth(Alignment.End)', head)
         runtime = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/QueuedMessagesDialogTest.kt').read_text()

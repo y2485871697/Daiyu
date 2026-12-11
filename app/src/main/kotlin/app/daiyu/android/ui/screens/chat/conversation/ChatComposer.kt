@@ -18,11 +18,14 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
@@ -94,6 +97,8 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal val ChatComposerVisualTopInset = 10.dp
+
+private enum class ComposerHeaderAction { NONE, QUEUE, CANCEL_EDIT }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -203,7 +208,15 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
             "video_available" to state.videoSendAvailable, "compression_blocked" to compressionBlocked,
             "presentation_only" to state.presentationOnly)
     }
-    val headerActionVisible = editing || state.queuedMessages.isNotEmpty()
+    val headerAction = when {
+        editing -> ComposerHeaderAction.CANCEL_EDIT
+        state.queuedMessages.isNotEmpty() -> ComposerHeaderAction.QUEUE
+        else -> ComposerHeaderAction.NONE
+    }
+    val headerTransition = updateTransition(headerAction, label = "composer-header-action")
+    // Keep both side slots balanced while the outgoing button is still visible.
+    val headerActionVisible = headerAction != ComposerHeaderAction.NONE ||
+        headerTransition.currentState != ComposerHeaderAction.NONE
     val workspaceGestureEnabled = state.text.isEmpty()
     val workspacePointers = remember(state.editorGeneration) { WorkspacePullUpPointers() }
     Column(modifier.observeWorkspacePointers(workspacePointers).managedInput().fillMaxWidth().padding(start = 9.dp, end = 9.dp, top = ChatComposerVisualTopInset, bottom = 16.dp)) {
@@ -222,9 +235,29 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
             ComposerChip(state.modelLabel.ifBlank { "模型" }, toolEntriesEnabled, actions.onModelClick,
                 Modifier.weight(1f).testTag("chat-model"),
                 onLongClick = if (editing) null else ({ actions.onMenuAction(ChatMenuAction.COLLABORATION) }), visualEnabled = visualEnabled)
-            if (editing) ComposerCancelEdit(pageActive && state.enabled, actions.onCancelMessageEdit)
-            else if (state.queuedMessages.isNotEmpty())
-                ComposerHeaderButton("排队消息", "queued-messages-open", pageActive) { queueOpened = true }
+            if (headerActionVisible) headerTransition.AnimatedContent(
+                contentAlignment = Alignment.Center,
+                transitionSpec = {
+                    val enterDelay = if (initialState != ComposerHeaderAction.NONE &&
+                        targetState != ComposerHeaderAction.NONE) 70 else 0
+                    ((fadeIn(tween(150, delayMillis = enterDelay)) +
+                        scaleIn(tween(180, delayMillis = enterDelay, easing = FastOutSlowInEasing), initialScale = .9f))
+                        togetherWith (fadeOut(tween(100)) +
+                            scaleOut(tween(140, easing = FastOutSlowInEasing), targetScale = .9f)))
+                        .using(SizeTransform(clip = false) { _, _ -> tween(180, easing = FastOutSlowInEasing) })
+                },
+            ) { shown ->
+                val active = pageActive && shown == headerAction
+                when (shown) {
+                    ComposerHeaderAction.CANCEL_EDIT -> ComposerCancelEdit(active && state.enabled) {
+                        if (active && state.enabled) actions.onCancelMessageEdit()
+                    }
+                    ComposerHeaderAction.QUEUE -> ComposerHeaderButton("排队消息", "queued-messages-open", active) {
+                        if (active) queueOpened = true
+                    }
+                    ComposerHeaderAction.NONE -> Unit
+                }
+            }
             Row(Modifier.then(if (headerActionVisible) Modifier.weight(1f).wrapContentWidth(Alignment.End) else Modifier)
                 .widthIn(max = 120.dp).heightIn(min = 22.dp).testTag("chat-context").clip(RoundedCornerShape(11.dp))
                 .border(1.dp, chrome.line, RoundedCornerShape(11.dp))

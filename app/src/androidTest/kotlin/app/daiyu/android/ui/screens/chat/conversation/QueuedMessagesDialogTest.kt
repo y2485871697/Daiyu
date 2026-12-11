@@ -51,6 +51,57 @@ class QueuedMessagesDialogTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
+    fun testCenteredHeaderActionAnimatesAndDisablesTheOutgoingButton() {
+        var rows by mutableStateOf(emptyList<QueuedMessageUi>())
+        var editing by mutableStateOf(false)
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                DaiyuChatScreen(ChatScreenState("Queue", composer = ComposerUi(queuedMessages = rows)),
+                    ChatScreenActions(editingMessageKey = "edit".takeIf { editing }))
+            }
+        } }
+        val header = ui.onNodeWithTag("chat-composer-header")
+        val queue = ui.onNodeWithTag("queued-messages-open")
+        val edit = ui.onNodeWithTag("message-edit-cancel")
+        fun assertCentered(button: SemanticsNodeInteraction) = assertEquals(
+            header.fetchSemanticsNode().boundsInRoot.center.x, button.fetchSemanticsNode().boundsInRoot.center.x, 1f)
+        fun advance(ms: Long) { ui.mainClock.advanceTimeBy(ms); ui.waitForIdle() }
+        queue.assertDoesNotExist()
+        edit.assertDoesNotExist()
+        val clock = ui.mainClock
+        val automatic = clock.autoAdvance
+        clock.autoAdvance = false
+        try {
+            mainThread { rows = listOf(QueuedMessageUi("one", "追加")) }
+            advance(80)
+            queue.assertIsEnabled()
+            advance(260)
+            assertCentered(queue)
+
+            mainThread { editing = true }
+            advance(48)
+            queue.assertIsNotEnabled()
+            advance(300)
+            queue.assertDoesNotExist()
+            edit.assertIsEnabled()
+            assertCentered(edit)
+
+            mainThread { editing = false }
+            advance(48)
+            edit.assertIsNotEnabled()
+            advance(300)
+            edit.assertDoesNotExist()
+            queue.assertIsEnabled()
+            assertCentered(queue)
+
+            mainThread { rows = emptyList() }
+            advance(48)
+            queue.assertIsNotEnabled()
+            advance(260)
+            queue.assertDoesNotExist()
+        } finally { clock.autoAdvance = automatic }
+    }
+
     fun testHeaderOpensThemedQueueWithMediaAndReferencesAndCancelsOnlyChosenCard() {
         var rows by mutableStateOf(listOf(
             QueuedMessageUi("one", "追加一", listOf("图片 1 · 8 × 8", "视频 1 · 8 × 8 · 1 秒", "文件 · a.txt", "目录 · src")),

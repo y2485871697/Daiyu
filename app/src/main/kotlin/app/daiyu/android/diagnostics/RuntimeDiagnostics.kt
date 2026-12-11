@@ -509,12 +509,14 @@ internal object RuntimeDiagnostics {
 
     /** Retain rare card anomalies independently of the high-volume frame trace. */
     internal fun workflowSurfaceGeometry(card: Long, kind: Int, layout: Int, header: Int, painted: Int,
-        available: Int, detail: Int, expanded: Boolean, stopped: Boolean, idle: Boolean) {
+        available: Int, detail: Int, expanded: Boolean, stopped: Boolean, idle: Boolean,
+        expectedItems: Int, contentMounted: Boolean, running: Boolean) {
         if (!enabled) return
         try {
             val metrics = JSONObject().put("card", card).put("kind", kind).put("layout_px", layout)
                 .put("header_px", header).put("painted_px", painted).put("available_px", available)
                 .put("full_detail_px", detail).put("expanded", expanded).put("stopped", stopped).put("idle", idle)
+                .put("expected_items", expectedItems).put("content_mounted", contentMounted).put("running", running)
             emit(Stage.CHAT_PRESENTATION, Code.WORKFLOW_SURFACE_GEOMETRY, 0, 0, card, painted.toLong(), presentation = metrics)
         } catch (_: Throwable) { dropped.incrementAndGet() }
     }
@@ -628,6 +630,7 @@ internal object RuntimeDiagnostics {
                     if (retainProtocol) appendRetainedRow(PROTOCOL_FAILURES, row)
                     if (stage == Stage.RUN_SLICE_FAILURE) appendRetainedRow(RUN_SLICE_FAILURES, row)
                     if (imageSendTimings != null) appendRetainedRow(IMAGE_SEND_TIMINGS, row)
+                    if (code == Code.WORKFLOW_SURFACE_GEOMETRY) appendRetainedRow(WORKFLOW_GEOMETRY, row)
                     val missing = dropped.getAndSet(0)
                     if (missing > 0) append(JSONObject().put("code", Code.DROPPED.name).put("count", missing).toString())
                     append(row)
@@ -844,6 +847,7 @@ internal object RuntimeDiagnostics {
     private const val PROTOCOL_FAILURES = "tool-unconfirmed.jsonl"
     private const val RUN_SLICE_FAILURES = "run-slice-failures.jsonl"
     private const val IMAGE_SEND_TIMINGS = "image-send-timings.jsonl"
-    private val retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, IMAGE_SEND_TIMINGS)
+    private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"
+    private val retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, IMAGE_SEND_TIMINGS, WORKFLOW_GEOMETRY)
     internal const val FILE_BYTES = 512 * 1024
 }

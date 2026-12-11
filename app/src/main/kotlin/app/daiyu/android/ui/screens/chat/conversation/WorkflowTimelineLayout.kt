@@ -228,10 +228,12 @@ internal fun Modifier.streamingWorkflowSurface(background: Color, border: Color,
         diagnosticMotion?.tracePaint(frame.coordinates, size.height, available, height, header, frame.admitted, paint)
         if (header != null && header > 0 && surfaceDiagnostic != null &&
             app.daiyu.android.diagnostics.RuntimeDiagnostics.enabled) {
+            val minDetailBottom = header + 8.dp.toPx()
             val kind = when {
                 size.height + .01f < header -> 1 // Layout itself became shorter than the header.
                 frame.admitted && paint && height + .01f < header -> 2 // Clearance clipped an admitted header.
-                paint && height < header + 8.dp.toPx() -> 3 // Header with little or no visible detail.
+                paint && height < minDetailBottom && size.height >= minDetailBottom -> 4 // Detail exists in layout, but is clipped.
+                paint && height < minDetailBottom -> 3 // The measured card itself has little or no detail.
                 else -> 0
             }
             if (kind != 0) {

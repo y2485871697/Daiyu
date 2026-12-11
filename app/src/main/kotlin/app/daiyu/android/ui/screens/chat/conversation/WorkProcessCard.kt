@@ -143,13 +143,15 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
             diagnosticMotion = disclosure,
             surfaceDiagnostic = { kind, layout, header, painted, available ->
                 val idle = detailExtent.idle(expanded)
-                // A normal closed card, or a narrow detail during its opening animation, isn't an anomaly.
-                if (kind != 3 || expanded && idle && motionItems.orEmpty().isNotEmpty()) {
-                    val token = 1 shl ((kind - 1) + if (stopped) 3 else 0)
+                // A normal closed card or a short opening extent is not an anomaly. A detail
+                // that already exists in layout but is clipped is useful even during an animation.
+                if (kind <= 2 || expanded && items.isNotEmpty() && (idle || kind == 4)) {
+                    val token = 1 shl ((kind - 1) + if (stopped) 4 else 0)
                     if ((surfaceTrace.kinds and token) == 0) {
                         surfaceTrace.kinds = surfaceTrace.kinds or token
                         app.daiyu.android.diagnostics.RuntimeDiagnostics.workflowSurfaceGeometry(surfaceTrace.id,
-                            kind, layout, header, painted, available, detailExtent.fullHeight, expanded, stopped, idle)
+                            kind, layout, header, painted, available, detailExtent.fullHeight, expanded, stopped, idle,
+                            items.size, contentMounted, work.running)
                     }
                 }
             })

@@ -343,9 +343,15 @@ class WorkflowSurfaceLiveClipContractTest(unittest.TestCase):
         diagnostics = (CHAT.parents[3] / 'diagnostics' / 'RuntimeDiagnostics.kt').read_text()
         self.assertIn('size.height + .01f < header -> 1', layout)
         self.assertIn('frame.admitted && paint && height + .01f < header -> 2', layout)
-        self.assertIn('kind != 3 || expanded && idle', card)
+        self.assertIn('paint && height < minDetailBottom && size.height >= minDetailBottom -> 4', layout)
+        self.assertIn('paint && height < minDetailBottom -> 3', layout)
+        self.assertIn('kind <= 2 || expanded && items.isNotEmpty() && (idle || kind == 4)', card)
         self.assertIn('surfaceTrace.kinds = surfaceTrace.kinds or token', card)
-        self.assertIn('Code.WORKFLOW_SURFACE_GEOMETRY', diagnostics)
+        for token in ('"expected_items"', '"content_mounted"', '"full_detail_px"',
+                      'if (code == Code.WORKFLOW_SURFACE_GEOMETRY) appendRetainedRow(WORKFLOW_GEOMETRY, row)',
+                      'private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"',
+                      'retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, IMAGE_SEND_TIMINGS, WORKFLOW_GEOMETRY)'):
+            self.assertIn(token, diagnostics)
 
 
 

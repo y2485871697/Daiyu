@@ -71,6 +71,7 @@ import app.daiyu.android.voice.SpeechPhase
 import app.daiyu.android.voice.SpeechPlaybackState
 import app.daiyu.android.diagnostics.DiagnosticEvent
 import app.daiyu.android.diagnostics.DiagnosticLogStore
+import app.daiyu.android.diagnostics.SidebarSwitchTrace
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -1604,6 +1605,7 @@ class MainActivity : ComponentActivity() {
             id, snapshot.messages.map { it.second }, snapshot.display, checkActive = checkActive)
     }
     private var paneSelectionJob: Job? = null
+    private var sidebarSwitchTrace: SidebarSwitchTrace? = null
     private var paneSelectionRequest: Any? = null
     private var pendingPaneConversationId: String? = null
     private var paneRefreshSerial = 0L
@@ -2764,6 +2766,10 @@ class MainActivity : ComponentActivity() {
                                 automaticCompression, automaticCompressionPending)
                             val pageActions = chatActions(completionReadAction())
                             val pageGeneration = editorGeneration
+                            val switchDrawOwner = pageState.conversationKey
+                            val reportSwitchDraw: () -> Unit = remember(switchDrawOwner, pageGeneration) {
+                                { reportSidebarSwitchDraw(switchDrawOwner, pageGeneration) }
+                            }
                             val pageImageLoader = imageHost.historyLoader
                             val pageAssistant = projectedAssistants.firstOrNull {
                                 it.id == (if (selected == null) activeAssistant else selected?.assistantId)
@@ -2795,6 +2801,7 @@ class MainActivity : ComponentActivity() {
                                 owner = pageState.conversationKey, modifier = Modifier.fillMaxSize(), routeVisible = routeActive && retainedPage == "chat",
                                 activityVisit = lifecycleTraceId,
                                 exposeInitialChrome = !pageState.historyReady && pageState.conversationKey == null,
+                                onPresentedDraw = reportSwitchDraw,
                                 content = remember(
                                     chatPageState, pageState, pageCompression, pageActions, pageGeneration,
                                     pageImageLoader, pageAssistant, pageUserMessageEntrance,
@@ -7082,6 +7089,8 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
     override fun onDestroy() {
+        sidebarSwitchTrace?.finish("destroyed")
+        sidebarSwitchTrace = null
         logChatRestore("destroy", "selectionReady=$selectionReady changingConfigurations=$isChangingConfigurations finishing=$isFinishing")
         controller.replyAdmission.detach(this)
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.ACTIVITY_DESTROY, RuntimeDiagnostics.Code.BEGIN,
@@ -7456,7 +7465,13 @@ class MainActivity : ComponentActivity() {
     private fun paneDisplayPreparationPending(id: ConversationId) =
         paneSelectionRequest != null && pendingPaneConversationId == id.value
 
+    private fun reportSidebarSwitchDraw(owner: String?, generation: Long) {
+        if (sidebarSwitchTrace?.firstDraw(owner, generation, sidebarVisible) == true) sidebarSwitchTrace = null
+    }
+
     private fun cancelPaneConversationSelection() {
+        sidebarSwitchTrace?.finish("cancelled")
+        sidebarSwitchTrace = null
         val job = paneSelectionJob
         paneSelectionRequest = null
         pendingPaneConversationId = null
@@ -7475,6 +7490,8 @@ class MainActivity : ComponentActivity() {
         val owner = selected?.id
         val editor = editorGeneration
         val initial = !selectionReady
+        val switchTrace = if (!initial && sidebarVisible && target == null) SidebarSwitchTrace(id, lifecycleTraceId) else null
+        sidebarSwitchTrace = switchTrace
         if (initial) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE, RuntimeDiagnostics.Code.BEGIN,
             count = lifecycleTraceId)
         val read = paneConversationReader
@@ -7490,10 +7507,14 @@ class MainActivity : ComponentActivity() {
             if (initial) logChatRestore("read")
             try {
                 while (paneSelectionRequest === request) {
+                    val attempt = revisionRetries
+                    switchTrace?.stage("read", attempt)
                     val revision = currentPaneRevision()
                     val timestamps = appearance.messageTimestampsEnabled
                     val snapshot = withContext(Dispatchers.IO) {
                         val readSnapshot = read(id) ?: return@withContext null
+                        switchTrace?.stage("recent_read", attempt,
+                            "rows=${readSnapshot.display?.rows?.size ?: readSnapshot.messages.size}")
                         phase = "prepare"
                         if (initial && revisionRetries == 0) logChatRestore("prepare",
                             "rows=${readSnapshot.display?.rows?.size ?: readSnapshot.messages.size}")
@@ -7501,14 +7522,20 @@ class MainActivity : ComponentActivity() {
                         // Activity recreation should show the recent window before reading older rows.
                         // Explicit navigation may need its target's archived position on the first frame.
                         val indexed = if (initial && target == null && readSnapshot.display != null) null else {
+                            switchTrace?.stage("old_history_begin", attempt)
                             val before = (readSnapshot.display?.rows ?: readSnapshot.messages).firstOrNull()?.first
                             runInterruptible { createHistoryIndex(readSnapshot.conversation.id, before, timestamps) }
                         }
+                        switchTrace?.stage("old_history_ready", attempt, "rows=${indexed?.index?.rows?.size ?: 0}")
                         val snapshot = readSnapshot.copy(indexedHistory = indexed, scrollTarget = target)
                         val prepared = preparePaneSnapshot(id, snapshot, prepare, revision.data) { context.ensureActive() }
-                        if (!initial && prepared.display != null && !controller.isMainContextCompressing(prepared.conversation.id))
-                            prepared.copy(preparedThumbnails = prepareHistoryThumbnails(prepared.display, prepared.conversation.id) { !context.isActive })
-                        else prepared
+                        switchTrace?.stage("recent_prepared", attempt)
+                        if (!initial && prepared.display != null && !controller.isMainContextCompressing(prepared.conversation.id)) {
+                            switchTrace?.stage("thumbnails_begin", attempt)
+                            val thumbnails = prepareHistoryThumbnails(prepared.display, prepared.conversation.id) { !context.isActive }
+                            switchTrace?.stage("thumbnails_ready", attempt)
+                            prepared.copy(preparedThumbnails = thumbnails)
+                        } else prepared
                     }
                     if (paneSelectionRequest !== request || !activityUsable() ||
                         (!initial && retainedPage != "chat") || selected?.id != owner || editorGeneration != editor ||
@@ -7530,10 +7557,12 @@ class MainActivity : ComponentActivity() {
                         continue
                     }
                     phase = "publish"
+                    switchTrace?.stage("publish_begin", attempt)
                     dataRevision = revision.data
                     titleRevision = revision.title
                     select(snapshot.conversation, snapshot)
                     published = true
+                    switchTrace?.published(editorGeneration, attempt)
                     if (initial) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE, RuntimeDiagnostics.Code.END,
                         count = lifecycleTraceId, size = snapshot.display?.rows?.size?.toLong() ?: snapshot.messages.size.toLong())
                     val firstWindow = snapshot.display
@@ -7572,6 +7601,7 @@ class MainActivity : ComponentActivity() {
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                switchTrace?.stage("failed", revisionRetries, "type=${failure.javaClass.simpleName}")
                 if (initial) logChatRestore("failed", "stage=$phase type=${failure.javaClass.simpleName}")
                 if (paneSelectionRequest === request && activityUsable()) {
                     if (initial && !published && !selectionReady) {
@@ -7582,6 +7612,7 @@ class MainActivity : ComponentActivity() {
                     } else toast("操作或保存失败")
                 }
             } finally {
+                if (!published) switchTrace?.finish("not_published", "retries=$revisionRetries")
                 if (initial) logChatRestore("end",
                     "stage=$phase published=$published retries=$revisionRetries ms=${android.os.SystemClock.elapsedRealtime() - started}")
                 if (paneSelectionRequest === request) {

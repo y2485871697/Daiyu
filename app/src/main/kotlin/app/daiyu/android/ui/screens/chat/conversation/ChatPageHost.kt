@@ -75,6 +75,7 @@ internal fun ChatPageHost(
     routeVisible: Boolean = true,
     activityVisit: Long = 0,
     exposeInitialChrome: Boolean = false,
+    onPresentedDraw: (() -> Unit)? = null,
     content: PageContent,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -155,6 +156,9 @@ internal fun ChatPageHost(
                             }
                             if (frame.recorded) {
                                 drawLayer(layer)
+                                if (authorized && routeVisible && resumed && size.width > 0f && size.height > 0f) {
+                                    onPresentedDraw?.invoke()
+                                }
                                 ChatPageHostProbe.observer?.onDraw?.invoke(visit.owner, rootToken, visit)
                             }
                         }

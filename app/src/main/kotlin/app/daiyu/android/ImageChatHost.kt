@@ -135,7 +135,6 @@ internal class ImageChatHost private constructor(controller: ChatController) {
     val submissionVisualKey: String? get() = session.submissionVisualKey.takeIf {
         visible && !closed && !session.abandoned && !session.editorReplaced
     }
-    fun cachedDraftThumbnail(image: ImageAttachment) = lease.cachedDraftThumbnail(image)
 
     val hasAttachments: Boolean get() = session.attachments.state.value.items.isNotEmpty()
     val selecting: Boolean get() = picker != null

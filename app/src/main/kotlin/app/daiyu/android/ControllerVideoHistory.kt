@@ -12,6 +12,7 @@ import app.daiyu.android.model.reconnect.FrozenResponsesBackground
 import app.daiyu.android.model.reconnect.guardModelSession
 import app.daiyu.android.model.videos.*
 import app.daiyu.android.storage.ConversationDatabase
+import app.daiyu.android.storage.CommitMessageDecodeReuse
 import app.daiyu.android.media.video.MessageVideoOwner
 import app.daiyu.android.storage.withVideoInputs
 import java.util.Collections
@@ -64,18 +65,19 @@ internal class ControllerVideoHistory(private val database: ConversationDatabase
     }
 
     fun assertAppended(db: SQLiteDatabase, expected: ControllerVideoHistorySnapshot,
-        user: Message?, assistant: Message, inputs: List<MessageVideoInput>) {
-        check(matches(db, expected.appended(user, assistant, inputs))) { "video_history_append_unconfirmed" }
+        user: Message?, assistant: Message, inputs: List<MessageVideoInput>, decodeReuse: CommitMessageDecodeReuse? = null) {
+        check(matches(db, expected.appended(user, assistant, inputs), decodeReuse = decodeReuse)) { "video_history_append_unconfirmed" }
     }
 
     // Keep the exact comparison inside the transaction, but do not materialize a second
     // decoded history alongside the frozen snapshot. Only one fresh row is live at a time.
-    private fun matches(db: SQLiteDatabase, expected: ControllerVideoHistorySnapshot, strictBlocks: Boolean = false): Boolean {
+    private fun matches(db: SQLiteDatabase, expected: ControllerVideoHistorySnapshot, strictBlocks: Boolean = false,
+        decodeReuse: CommitMessageDecodeReuse? = null): Boolean {
         check(db.inTransaction())
         val id = expected.conversation
         val args = arrayOf(id.value)
         val exists = db.rawQuery("SELECT 1 FROM conversations WHERE id=?", args).use { it.moveToFirst() }
-        return exists == expected.exists && database.matchesStoredHistory(db, id, expected.rows, strictBlocks)
+        return exists == expected.exists && database.matchesStoredHistory(db, id, expected.rows, strictBlocks, decodeReuse)
     }
 }
 

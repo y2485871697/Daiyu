@@ -55,18 +55,18 @@ class TextSendActivityTest private constructor(
     private fun awaitPreparing() {
         assertTrue("send must reach the worker preparation gate", preparing.await(5, TimeUnit.SECONDS))
         assertFalse("model preparation must not run on main", preparationOnMain.get())
-        node("chat-draft").assertIsNotEnabled()
+        node("chat-draft").assertIsEnabled()
         assertDraft("")
         assertSelection(0, 0)
         node("chat-send").assertDoesNotExist()
-        node("text-send-cancel").assertIsEnabled()
+        node("chat-control").assertIsEnabled()
         assertEquals(0, fixture.opens.get())
         assertEquals(1, preparationCalls.get())
         node("chat-send-preview").assertIsDisplayed()
         ui.onNodeWithText("正在准备发送…").assertDoesNotExist()
         ui.onNodeWithText("正在准备上下文并核实发送结果").assertDoesNotExist()
         ui.onNodeWithText("取消发送准备").assertDoesNotExist()
-        node("text-send-cancel").assertContentDescriptionEquals("取消发送")
+        node("chat-control").assertContentDescriptionEquals("暂停")
         mainThread {
             val getter = MainActivity::class.java.declaredMethods.single { it.name == "getChatState" && it.parameterCount == 0 }
                 .apply { isAccessible = true }
@@ -158,6 +158,30 @@ class TextSendActivityTest private constructor(
         assertEquals(text, fixture.database.conversations().single().draft)
         assertUserText(owner.conversationId, text)
         assertEquals(1, fixture.opens.get()); assertEquals(1, preparationCalls.get())
+    }
+
+    fun testPendingSendCanPauseBeforeModelOpenAndKeepsTheNextDraft() {
+        val original = "待发消息"
+        val next = "下一条草稿"
+        val session = fixture.session(holdSeconds = 120)
+        setDraft(original)
+        node("chat-send").performClick()
+        awaitPreparing()
+        node("chat-draft").performTextInput(next)
+        assertDraft(next)
+        node("chat-control").assertContentDescriptionEquals("暂停").performClick()
+        node("chat-control").assertContentDescriptionEquals("继续")
+        releasePreparation.countDown()
+        awaitTextSendResult(activity)
+        val owner = checkNotNull(fixture.controller.active)
+        assertEquals(true, fixture.controller.runState(owner)?.pauseRequested)
+        assertEquals(0, fixture.opens.get())
+        assertUserText(owner.conversationId, original)
+        assertDraft(next)
+        assertEquals(next, fixture.database.conversations().single().draft)
+        mainThread { assertTrue(fixture.controller.resume(owner)) }
+        assertTrue(session.entered.await(5, TimeUnit.SECONDS))
+        finish(session)
     }
 
     fun testSuccessfulVideoPickerResultsSurvivePausedComposerDisposal() {
@@ -400,12 +424,12 @@ class TextSendActivityTest private constructor(
                 assertEquals(0, projected.composer.selectionEnd)
                 val retainedDraft = MainActivity::class.java.getDeclaredMethod("getDraft").apply { isAccessible = true }
                 assertEquals("The exact source draft remains available for rejection", text, retainedDraft.invoke(activity))
-                assertFalse(projected.composer.enabled)
+                assertTrue(projected.composer.enabled)
             }
             ui.waitForIdle()
             node("chat-send").assertDoesNotExist()
-            node("chat-control").assertDoesNotExist()
-            node("text-send-cancel").assertIsEnabled().performClick()
+            node("chat-control").assertIsEnabled()
+            mainThread { retainedControls(activity).onCancelSend() }
             mainThread {
                 assertSame(submission.ticket, checkNotNull(fixture.controller.textSendState()).ticket)
                 assertNotNull("late cancel cannot discard the unconsumed receipt", fixture.controller.textSendState()?.result)
@@ -446,14 +470,14 @@ class TextSendActivityTest private constructor(
         assertEquals(0, fixture.opens.get()); assertEquals(1, preparationCalls.get())
     }
 
-    fun testCancelButtonKeepsPendingDraftFrozenUntilWorkerExitsAndStaleButtonCannotCancelNextTicket() {
+    fun testInternalCancellationKeepsSourceFrozenAndStaleCapabilityCannotCancelNextTicket() {
         val text = "  取消准备保留\n尾部  "
         node("text-send-cancel").assertDoesNotExist()
         setDraft(text); setSelection(2, 6)
         val oldEditor = retainedControls(activity)
         node("chat-send").performClick()
         awaitPreparing()
-        node("text-send-cancel").assertIsEnabled()
+        node("chat-control").assertIsEnabled()
         lateinit var submission: ChatController.TextSendState
         lateinit var pending: Any
         lateinit var staleCancel: () -> Unit
@@ -466,10 +490,10 @@ class TextSendActivityTest private constructor(
             staleCancel = retainedCancel(activity, pending)
             staleComposerCancel = retainedControls(activity).onCancelSend
         }
-        // Invoke the attached button, not controller.stop() or a synthetic UI callback.
-        node("text-send-cancel").performTouchInput { click(center) }
+        // Cancellation remains an exact-ticket internal capability, not the Pause button.
+        mainThread { staleComposerCancel() }
         mainThread {
-            assertSame("button must not clear the UI pending send", pending, pendingSend(activity))
+            assertSame("cancellation must not clear the UI pending send", pending, pendingSend(activity))
             val retained = checkNotNull(fixture.controller.textSendState())
             assertSame(submission.ticket, retained.ticket)
             assertNull("cancel is not a completed rejection", retained.result)
@@ -478,10 +502,10 @@ class TextSendActivityTest private constructor(
             oldEditor.onTextChange("must not unfreeze the pending revision")
             assertFalse(fixture.controller.sendText(null, 90, 91, "duplicate") { fail("not admitted") })
         }
-        node("chat-draft").assertIsNotEnabled()
+        node("chat-draft").assertIsEnabled()
         node("chat-send").assertDoesNotExist()
-        node("text-send-cancel").assertIsEnabled()
-        node("text-send-cancel").assertExists()
+        node("chat-control").assertIsEnabled()
+        node("chat-control").assertExists()
         assertPendingDraftRetained(text, 2, 6)
         assertEquals(text, fixture.database.draft())
         assertTrue(fixture.database.conversations().isEmpty())
@@ -518,9 +542,9 @@ class TextSendActivityTest private constructor(
             assertSame(nextPending, pendingSend(activity))
             assertSame(nextSubmission, fixture.controller.textSendState())
         }
-        node("chat-draft").assertIsNotEnabled()
+        node("chat-draft").assertIsEnabled()
         node("chat-send").assertDoesNotExist()
-        node("text-send-cancel").assertIsEnabled()
+        node("chat-control").assertIsEnabled()
         assertPendingDraftRetained(nextText, nextText.length, nextText.length)
         assertEquals(0, fixture.opens.get())
         nextGate.countDown()
@@ -596,9 +620,9 @@ class TextSendActivityTest private constructor(
         activity = recreateActivity(oldActivity)
         rejectPreparation.set(true)
         // The replacement adopts the same retained ticket, not a fresh editable draft.
-        node("chat-draft").assertIsNotEnabled()
+        node("chat-draft").assertIsEnabled()
         node("chat-send").assertDoesNotExist()
-        node("text-send-cancel").assertIsEnabled()
+        node("chat-control").assertIsEnabled()
         mainThread {
             oldEditor.onTextChange("destroyed editor"); oldEditor.onSend(text)
             try {
@@ -762,7 +786,7 @@ class TextSendActivityTest private constructor(
             assertUserText(source.id, text)
             assertEquals("", fixture.database.conversations().single().draft)
             assertPendingDraftRetained(text, 2, 5)
-            node("chat-draft").assertIsNotEnabled()
+            node("chat-draft").assertIsEnabled()
 
             // Framework onDestroy runs while the SAME committed ticket is still UI-pending;
             // detaching the old UI must not downgrade or lose Accepted.

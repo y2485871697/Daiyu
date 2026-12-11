@@ -1048,7 +1048,7 @@ class MainActivity : ComponentActivity() {
                 userMessageEntrance?.takeIf { it.key == previewKey || it.key == optimistic?.preview?.key }?.messageId = userId.value
                 publishChat(rowsChanged = false)
             }
-        }) { receipt, _ ->
+        }, pauseControl = optimistic?.pauseControl) { receipt, _ ->
             // Settle the retained host even when the originating Activity has been destroyed.
             settle(receipt)
             if (activityUsable()) { settleRetainedVideoReceipt(); publishChat() }
@@ -1077,7 +1077,8 @@ class MainActivity : ComponentActivity() {
             // departure in this Activity keeps its old captured editor and cannot re-adopt it.
             videoReceiptRequest = request
             if (now.conversation == request.conversation &&
-                (now.text == request.text || sending.receipt?.outcome == VideoDraftOutcome.ACCEPTED && now.text.isEmpty())) {
+                (now.text == request.text || now.text == sending.pauseControl?.draft?.text ||
+                    sending.receipt?.outcome == VideoDraftOutcome.ACCEPTED && now.text.isEmpty())) {
                 videoReceiptEditor = now
             } else videoReceiptEditor = null
         }
@@ -1089,7 +1090,7 @@ class MainActivity : ComponentActivity() {
         val accepted = original != null && (
             videoEditorReceiptMatches(original, now, request, receipt) ||
                 // The recreated editor may have loaded the already-consumed empty DB draft.
-                original == now && original.visible && original.text.isEmpty() &&
+                original == now && original.visible && (original.text.isEmpty() || original.text == sending.pauseControl?.draft?.text) &&
                 original.conversation == request.conversation && videoReceiptMatches(request, receipt) &&
                 receipt.outcome == VideoDraftOutcome.ACCEPTED)
         val conversation = sending.conversation
@@ -1114,8 +1115,9 @@ class MainActivity : ComponentActivity() {
                         video.sha256, video.durationMs, video.width, video.height)
                 }
             }
+            val source = selected?.id
             selected = conversation; editorGeneration++; draftRevision++
-            draft = ""; selectionStart = 0; selectionEnd = 0
+            finishComposerSuccessor(sending.pauseControl?.draft, conversation, source)
             controller.preferences.edit().putString("selected", conversation.id.value).apply()
             controlOwner = controller.activeFor(conversation.id)?.takeIf { it.status == RunStatus.RUNNING }
             publishChat(); loadAcceptedHistory(conversation, animateUserMessage = liveSubmission, mediaRevision = request.revision)
@@ -1750,10 +1752,41 @@ class MainActivity : ComponentActivity() {
     private class PendingComposerMedia(val editor: ChatController.TextSendOwner, val text: String,
         val imageSession: ImageChatHost.Session, val slots: ComposerMediaSlots, val appendTo: Message?,
         val data: Long, var preview: ChatSubmissionPreview) {
+        val pauseControl = if (appendTo == null) ChatController.ComposerSendPause() else null
+        val successor = pauseControl?.draft ?: ComposerSuccessorDraft()
         var videoRequest: VideoDraftRequest? = null
         var imageUserId: String? = null
     }
     private var pendingComposerMedia by mutableStateOf<PendingComposerMedia?>(null)
+    private var queuedComposerSuccessor: Pair<MessageId, PendingComposerMedia>? = null
+
+    private fun currentComposerSuccessor(): ComposerSuccessorDraft? {
+        if (inlineMessageEditor != null) return null
+        val owner = composerMediaOwner()
+        return pendingComposerMedia?.takeIf { it.editor == owner }?.successor
+            ?: queuedComposerSuccessor?.second?.takeIf { it.editor == owner }?.successor
+            ?: pendingTextSend?.takeIf { it.editorOwner == owner }?.ticket?.pauseControl?.draft
+    }
+
+    private fun finishComposerSuccessor(successor: ComposerSuccessorDraft?, accepted: Conversation? = null,
+        source: ConversationId? = selected?.id) {
+        val next = successor?.text
+        if (next != null || accepted != null) {
+            // The successor is already on disk. For provisional chats move it only if both
+            // draft slots still match; otherwise leave it in its original durable slot.
+            if (next != null && next.isNotEmpty() && source == null && accepted != null) {
+                if (!runCatching { controller.database.moveComposerSuccessor(accepted.id, next) }.getOrDefault(false)) {
+                    draft = accepted.draft
+                    selectionStart = 0; selectionEnd = 0
+                    return
+                }
+            }
+            draft = next.orEmpty()
+            if (next == null) { selectionStart = 0; selectionEnd = 0 }
+            else { selectionStart = selectionStart.coerceIn(0, next.length); selectionEnd = selectionEnd.coerceIn(0, next.length) }
+        }
+    }
+
     private val acceptedMediaPreviews = linkedMapOf<String, Pair<ConversationId, ChatSubmissionPreview>>()
     private val queuedMediaPreviews = linkedMapOf<String, Pair<ConversationId, ChatSubmissionPreview>>()
     private var acceptedTextPreview: Pair<ConversationId, app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview>? = null
@@ -3630,6 +3663,10 @@ class MainActivity : ComponentActivity() {
         val dictationProjection = currentDictationProjection()
         val renderedOwner = controlOwner
         val renderedTextSend = pendingTextSend
+        val renderedMediaSend = pendingComposerMedia
+        val renderedSendPause = renderedMediaSend?.pauseControl ?: renderedTextSend?.ticket?.pauseControl
+        val renderedPendingSendPaused = chatState.composer.pendingSendPaused
+        val renderedSuccessor = currentComposerSuccessor()
         val renderedConversation = chatState.conversationKey
         val renderedMessageOwner = selected?.id?.takeIf { it.value == renderedConversation }
         val renderedRegeneration = controller.regenerationPreview(renderedMessageOwner)
@@ -3641,11 +3678,13 @@ class MainActivity : ComponentActivity() {
         val renderedInlineVisit = inlineMessageEditor?.visit
         val renderedActionVisit = messageActionVisit
         val renderedSpeechOwner = speechHost.owner
-        fun editorOwnerMatches() = activityUsable() && voiceForeground && messageActionVisit === renderedActionVisit &&
-            selectionReady && pendingTextSend == null && controller.textSendState() == null &&
-            selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
+        fun mountedEditorMatches() = activityUsable() && voiceForeground && messageActionVisit === renderedActionVisit &&
+            selectionReady && selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
             inlineMessageEditor?.visit === renderedInlineVisit
+        fun editorOwnerMatches() = mountedEditorMatches() && pendingTextSend == null && controller.textSendState() == null
         fun editorMatches() = editorOwnerMatches() && dataRevision == controller.dataRevision
+        fun inputEditorMatches() = if (renderedSuccessor == null) editorMatches() && currentComposerSuccessor() == null
+            else mountedEditorMatches() && dataRevision == controller.dataRevision && currentComposerSuccessor() === renderedSuccessor
         fun gestureOwner() = currentControlOwner()?.takeIf {
             editorMatches() && currentChatControlAvailable() && renderedOwner != null && it.id == renderedOwner.id && it.runId == renderedOwner.runId && it.conversationId == renderedOwner.conversationId
         }
@@ -4000,16 +4039,21 @@ class MainActivity : ComponentActivity() {
             prompt = ConfirmPrompt("删除这条消息及后面的内容？", "", "删除", true,
                 action = { messageCallbacks.onDeleteTurn(firstSourceKey) }, showCloseButton = false, deletionAppearance = true)
         }, onRetryStep = messageCallbacks.onRetryStep,
-        onOpenSidebar = { openSidebar() }, onTextChange = { text -> if (editorMatches() && currentDictationProjection() == null) {
+        onOpenSidebar = { openSidebar() }, onTextChange = { text -> if (inputEditorMatches() && currentDictationProjection() == null) {
             val editor = inlineMessageEditor
-            if (editor == null) updateDraft(text)
+            if (renderedSuccessor != null) {
+                editComposerSuccessor(renderedSuccessor, text, text.length, text.length)
+            } else if (editor == null) updateDraft(text)
             else if (!controller.dataBusy) {
                 inlineMessageEditor = editor.copy(text = text); publishChat(rowsChanged = false)
             }
         } },
         onProjectedDraftEdit = { expected, next, start, end ->
             val editor = inlineMessageEditor
-            if (!editorMatches() || controller.dataBusy || renderedDraftRevision != draftRevision ||
+            if (renderedSuccessor != null) {
+                inputEditorMatches() && renderedSuccessor.text.orEmpty() == expected &&
+                    editComposerSuccessor(renderedSuccessor, next, start, end)
+            } else if (!inputEditorMatches() || controller.dataBusy || renderedDraftRevision != draftRevision ||
                 currentDictationProjection() != dictationProjection ||
                 (dictationProjection?.text ?: editor?.text ?: draft) != expected) false
             else if (dictationProjection != null) {
@@ -4053,11 +4097,13 @@ class MainActivity : ComponentActivity() {
         },
         onSelectionChange = { start, end ->
             val editor = inlineMessageEditor
-            if (editorMatches() && currentDictationProjection() == null && editor != null && !controller.dataBusy) {
+            if (renderedSuccessor != null && inputEditorMatches()) {
+                editComposerSuccessor(renderedSuccessor, renderedSuccessor.text.orEmpty(), start, end)
+            } else if (editorMatches() && currentDictationProjection() == null && editor != null && !controller.dataBusy) {
                 inlineMessageEditor = editor.copy(selectionStart = start.coerceIn(0, editor.text.length),
                     selectionEnd = end.coerceIn(0, editor.text.length))
                 publishChat(rowsChanged = false)
-            } else if (editorMatches() && currentDictationProjection() == null && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
+            } else if (inputEditorMatches() && currentDictationProjection() == null && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
                 chatState.composer.enabled && !imageHost.sending && (selectionStart != start || selectionEnd != end)) {
                 offlineHost.invalidate()
                 if (dictationDraft != null) { dictationHost.invalidate(); invalidateEditorVoice() }
@@ -4137,6 +4183,22 @@ class MainActivity : ComponentActivity() {
             queued
         },
         onCancelSend = { renderedTextSend?.let(::cancelPendingTextSend) },
+        onTogglePendingSend = {
+            if (renderedPendingSendPaused != null && currentChatControlAvailable() && activityUsable() &&
+                selectionReady && !controller.dataBusy && dataRevision == controller.dataRevision &&
+                selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
+                pendingTextSend === renderedTextSend && pendingComposerMedia === renderedMediaSend &&
+                chatState.composer.pendingSendPaused == renderedPendingSendPaused) {
+                val paused = !renderedPendingSendPaused
+                if (renderedSendPause != null) {
+                    if (controller.setComposerSendPaused(renderedSendPause, paused)) publishChat(rowsChanged = false)
+                } else if (renderedMediaSend?.appendTo != null || chatState.composer.supplementPending) {
+                    gestureOwner()?.let { owner ->
+                        if (if (paused) controller.pause(owner) else controller.resume(owner)) refresh()
+                    }
+                }
+            }
+        },
         onPauseRegeneration = {
             if (renderedRegeneration != null && editorOwnerMatches() && currentChatControlAvailable()) {
                 if (controller.pauseRegeneration(renderedRegeneration)) publishChat(rowsChanged = false)
@@ -6228,7 +6290,7 @@ class MainActivity : ComponentActivity() {
         val attemptBefore = owner.attempt
         val conversation = selected
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.IMAGE_SEND_UI, RuntimeDiagnostics.Code.IMAGE_SEND_TAP, count = revision)
-        imageHost.send(conversation, revision, text, stillCurrent = {
+        imageHost.send(conversation, revision, text, pauseControl = pending.pauseControl, stillCurrent = {
             activityUsable() && imageHost.session === owner && editorGeneration == generation &&
                 draftRevision == revision && selected?.id == conversation?.id && draft == text
         })
@@ -6246,11 +6308,11 @@ class MainActivity : ComponentActivity() {
         if (!activityUsable() || !selectionReady || imageHost.session.owner != receipt.owner ||
             imageHost.session.attachments.state.value.draft.revision != receipt.revision || draftRevision != receipt.revision ||
             (selected != null && selected?.id != receipt.conversation.id) || draft != text) return null
-        pendingComposerMedia?.takeIf { it.imageUserId == receipt.userId.value }?.let {
-            acceptComposerMedia(it, receipt.conversation.id, receipt.userId.value)
-        }
+        val media = pendingComposerMedia?.takeIf { it.imageUserId == receipt.userId.value }
+        val source = selected?.id
+        media?.let { acceptComposerMedia(it, receipt.conversation.id, receipt.userId.value) }
         selected = receipt.conversation; editorGeneration++; draftRevision++
-        draft = ""; selectionStart = 0; selectionEnd = 0
+        finishComposerSuccessor(media?.successor, receipt.conversation, source)
         controller.preferences.edit().putString("selected", receipt.conversation.id.value).apply()
         controlOwner = controller.activeFor(receipt.conversation.id)?.takeIf { it.status == RunStatus.RUNNING }
         messageMediaCommitRevision++
@@ -7699,6 +7761,22 @@ class MainActivity : ComponentActivity() {
         try { requireActivityUsable(); check(!controller.dataBusy); action() }
         catch (_: Exception) { toast("操作或保存失败") }
     }
+    private fun editComposerSuccessor(successor: ComposerSuccessorDraft, value: String, start: Int, end: Int): Boolean {
+        if (currentComposerSuccessor() !== successor || !currentChatControlAvailable() ||
+            !composerPageAvailable() || controller.dataBusy || dataRevision != controller.dataRevision) return false
+        val changed = successor.text.orEmpty() != value
+        val from = start.coerceIn(0, value.length)
+        val to = end.coerceIn(0, value.length)
+        if (changed) {
+            if (!runCatching { controller.database.writeSuccessorDraft(selected?.id, successor, value) }.isSuccess) return false
+        }
+        if (successor.text != null && (changed || selectionStart != from || selectionEnd != to)) {
+            selectionStart = from; selectionEnd = to
+            publishChat(rowsChanged = false)
+        }
+        return true
+    }
+
     private fun updateDraft(value: String) = updateDraft(value, ownedRecognition = false)
 
     private fun updateDraft(value: String, ownedRecognition: Boolean) {
@@ -7875,7 +7953,8 @@ class MainActivity : ComponentActivity() {
         }
         val owner = ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision)
         // Changes have already persisted this exact draft; the send transaction will compare it again.
-        val pending = PendingTextSend(owner, text)
+        val pending = PendingTextSend(owner, text, ChatController.TextSendTicket(
+            if (universal == null) ChatController.ComposerSendPause() else null))
         if (universal != null) {
             check(universal.expected == owner)
             universalTickets[pending.ticket] = universal
@@ -7954,9 +8033,10 @@ class MainActivity : ComponentActivity() {
         if (!activityUsable()) return
         pendingTextSend = null
         controller.acknowledgeTextSend(pending.ticket)
+        val successor = pending.ticket.pauseControl?.draft
         val matches = result.owner == pending.owner && selected?.id == pending.editorOwner.conversationId &&
             editorGeneration == pending.editorOwner.editorGeneration && draftRevision == pending.editorOwner.draftRevision &&
-            draft == pending.text
+            (draft == pending.text || successor?.text == draft)
         if (!matches) { cascadeVoice.rejected(pending.ticket); refresh(); return }
         when (result) {
             is ChatController.TextSendResult.Accepted -> {
@@ -7972,7 +8052,7 @@ class MainActivity : ComponentActivity() {
                 if (selected?.id != saved.id) shown = mutableListOf()
                 selected = saved; selectionReady = true
                 controlOwner = controller.activeFor(saved.id)?.takeIf { it.status == RunStatus.RUNNING }
-                draft = ""; selectionStart = 0; selectionEnd = 0
+                finishComposerSuccessor(successor, saved, pending.owner.conversationId)
                 try { cascadeVoice.accepted(pending.ticket, result.assistant) }
                 catch (_: Exception) { stopCascadeVoice(); toast("语音级联启动失败") }
                 val savedSelection = runCatching {
@@ -7984,11 +8064,13 @@ class MainActivity : ComponentActivity() {
             }
             is ChatController.TextSendResult.Rejected -> {
                 cascadeVoice.rejected(pending.ticket)
+                if (successor?.text != null) { finishComposerSuccessor(successor); draftRevision++ }
                 toast(controller.problem ?: "本次发送未受理")
                 publishChat()
             }
             is ChatController.TextSendResult.Unknown -> {
                 cascadeVoice.rejected(pending.ticket)
+                if (successor?.text != null) { finishComposerSuccessor(successor); draftRevision++ }
                 toast("发送结果未确认")
                 publishChat()
             }
@@ -8006,11 +8088,18 @@ class MainActivity : ComponentActivity() {
             val current = receiptSupplementEditor()
             if (ticket.editor == current && (sidebarVisible || controller.dataBusy || !controller.ready ||
                     imageHost.sending || pendingTextSend != null || shizukuWritesBlocked)) return
-            if (queued && ticket.editor == current) {
-                updateDraft("")
-                if (draft.isNotEmpty()) return
-                selectionStart = 0; selectionEnd = 0; editorGeneration++
+            val successor = queuedComposerSuccessor?.takeIf { it.first == ticket.messageId }?.second?.successor
+            if (ticket.editor == current) {
+                if (successor?.text != null) {
+                    finishComposerSuccessor(successor); draftRevision++
+                    if (queued) editorGeneration++
+                } else if (queued) {
+                    updateDraft("")
+                    if (draft.isNotEmpty()) return
+                    selectionStart = 0; selectionEnd = 0; editorGeneration++
+                }
             }
+            if (queuedComposerSuccessor?.first == ticket.messageId) queuedComposerSuccessor = null
             supplementDraft.finishQueued(ticket)
             restoredSupplementEditor = null; supplementMountEditor = null
             if (!queued) toast(controller.problem ?: "排队消息未受理，原草稿已保留")
@@ -8125,6 +8214,9 @@ class MainActivity : ComponentActivity() {
     private fun discardComposerMedia(pending: PendingComposerMedia) {
         if (pendingComposerMedia !== pending) return
         pendingComposerMedia = null
+        if (pending.editor == composerMediaOwner() && pending.successor.text != null) {
+            finishComposerSuccessor(pending.successor); draftRevision++
+        }
         if (userMessageEntrance?.key == pending.preview.key) userMessageEntrance = null
         if (activityUsable()) publishChat(rowsChanged = false)
     }
@@ -8187,7 +8279,10 @@ class MainActivity : ComponentActivity() {
         }
         val submitted = try { controller.queueSupplement(owner, ticket.messageId, text, images, videos, ::settle) }
             catch (_: Exception) { false }
-        if (pendingComposerMedia === media && media != null) pendingComposerMedia = null
+        if (pendingComposerMedia === media && media != null) {
+            queuedComposerSuccessor = ticket.messageId to media
+            pendingComposerMedia = null
+        }
         if (!submitted) settle(false)
         publishChat()
         return submitted
@@ -8285,7 +8380,8 @@ class MainActivity : ComponentActivity() {
                     if (pending == null) {
                         // Adopt the same application-owned submission after Activity recreation.
                         // An accepted transaction has already cleared its DB draft; never write it back.
-                        if (sending.result is ChatController.TextSendResult.Accepted && draft.isEmpty()) draft = sending.text
+                        if (sending.result is ChatController.TextSendResult.Accepted && draft.isEmpty() &&
+                            sending.ticket.pauseControl?.draft?.text == null) draft = sending.text
                         pending = PendingTextSend(sending.owner, sending.text, sending.ticket,
                             ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision))
                         pendingTextSend = pending
@@ -8554,7 +8650,8 @@ class MainActivity : ComponentActivity() {
     private fun withComposerAdmission(composer: ComposerUi): ComposerUi {
         val pageAvailable = composerPageAvailable()
         val currentPage = !controller.dataBusy && dataRevision == controller.dataRevision && composer.editorGeneration == editorGeneration
-        val composerAvailable = pageAvailable && controller.textSendState() == null && pendingTextSend == null && !imageHost.sending && pendingComposerMedia == null
+        val composerAvailable = pageAvailable && controller.textSendState() == null && pendingTextSend == null &&
+            !imageHost.sending && pendingComposerMedia == null && currentComposerSuccessor() == null
         val allowed = composerAvailable && currentPage
         // Opening a tool does not write or resend the frozen draft. Each tool retains its own admission.
         val submitting = composer.preparingSendKey != null || composer.mediaSubmissionKey != null
@@ -8562,7 +8659,7 @@ class MainActivity : ComponentActivity() {
         // The drawer owns input and IME, but is not a reason to dim the revealed chat.
         val drawerKeepsComposerAppearance = sidebarVisible && currentPage && composerPageAvailable(ignoreSidebar = true) &&
             (submitting || controller.textSendState() == null && pendingTextSend == null && !imageHost.sending)
-        return composer.copy(enabled = allowed, toolsAvailableDuringSend = toolsAvailable,
+        return composer.copy(enabled = allowed || (pageAvailable && currentPage && currentComposerSuccessor() != null), toolsAvailableDuringSend = toolsAvailable,
             drawerKeepsComposerAppearance = drawerKeepsComposerAppearance,
             gptSpeedSaving = composerAvailable && gptSpeedSaveOwner != null,
             gptSpeedEnabled = allowed && controller.active == null && !controller.hasLiveChildTasks() &&
@@ -8640,6 +8737,9 @@ class MainActivity : ComponentActivity() {
             }
             pendingComposerMedia?.takeIf { it.imageUserId != null && !imageHost.sending }?.let { rejected ->
                 pendingComposerMedia = null
+                if (rejected.editor == composerMediaOwner() && rejected.successor.text != null) {
+                    finishComposerSuccessor(rejected.successor); draftRevision++
+                }
                 if (userMessageEntrance?.key == rejected.preview.key) userMessageEntrance = null
             }
             val pendingMedia = pendingComposerMedia?.takeIf { it.editor == composerMediaOwner() }
@@ -8652,6 +8752,7 @@ class MainActivity : ComponentActivity() {
             val queuedMediaDraftKey = supplementDraft.pending?.takeIf {
                 it.editor == supplementEditor() && it.messageId.value in queuedMediaPreviews
             }?.messageId?.value
+            val successor = currentComposerSuccessor()
             val hideSubmittedDraft = hideTextSubmission || regeneration?.editedText != null || imageSubmitting ||
                 hideVideoSubmission || pendingMedia != null || queuedMediaDraftKey != null
             regeneration?.takeIf { it.editedText != null }?.let { preview ->
@@ -8832,9 +8933,12 @@ class MainActivity : ComponentActivity() {
                         else -> "原消息或会话结构已变化；编辑已保留，请复制后重新编辑"
                     };
                     else -> null },
-                composer = ComposerUi(text = if (hideSubmittedDraft) "" else inlineMessageEditor?.text ?: draft,
-                    selectionStart = if (hideSubmittedDraft) 0 else inlineMessageEditor?.selectionStart ?: selectionStart,
-                    selectionEnd = if (hideSubmittedDraft) 0 else inlineMessageEditor?.selectionEnd ?: selectionEnd,
+                composer = ComposerUi(text = if (successor != null) successor.text.orEmpty()
+                    else if (hideSubmittedDraft) "" else inlineMessageEditor?.text ?: draft,
+                    selectionStart = if (successor?.text != null) selectionStart else if (hideSubmittedDraft || successor != null) 0
+                    else inlineMessageEditor?.selectionStart ?: selectionStart,
+                    selectionEnd = if (successor?.text != null) selectionEnd else if (hideSubmittedDraft || successor != null) 0
+                    else inlineMessageEditor?.selectionEnd ?: selectionEnd,
                     editingMessageCanSubmit = inlineMessageEditor?.let { it.canSubmit && !editReferencePending(it) } == true,
                     editingMessageBlocked = messageEditBlocked,
                     mainContextCompressing = controller.isMainContextCompressing(selected?.id),
@@ -8846,6 +8950,11 @@ class MainActivity : ComponentActivity() {
                     waitingForPresentation = controller.textSendState()?.let { sending ->
                         sending.owner.conversationId == selected?.id && sending.waitingForPresentation
                     } == true,
+                    pendingSendPaused = pendingMedia?.pauseControl?.let(controller::composerSendPaused)
+                        ?: pendingTextSend?.takeIf { pending -> controller.textSendState()?.let {
+                            it.ticket === pending.ticket && !it.waitingForPresentation
+                        } == true }?.ticket?.pauseControl?.let(controller::composerSendPaused)
+                        ?: state?.pauseRequested?.takeIf { pendingMedia?.appendTo != null || queuedMediaDraftKey != null },
                     mediaSubmissionKey = pendingMedia?.preview?.key ?: queuedMediaDraftKey ?: imageHost.submissionVisualKey ?: videoReceiptRequest?.takeIf {
                         videoSending && videoReceiptEditor == videoUi.editor() &&
                             videoReceiptEditor?.conversation == selected?.id?.value

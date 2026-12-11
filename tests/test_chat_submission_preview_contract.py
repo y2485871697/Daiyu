@@ -98,9 +98,9 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
                       'pending.text == draft', 'controller.textSendState()?.ticket === pending.ticket'):
             self.assertIn(guard, pending)
         self.assertIn('val hideSubmittedDraft = hideTextSubmission || regeneration?.editedText != null', main)
-        self.assertIn('ComposerUi(text = if (hideSubmittedDraft) "" else inlineMessageEditor?.text ?: draft', main)
-        self.assertIn('selectionStart = if (hideSubmittedDraft) 0 else', main)
-        self.assertIn('selectionEnd = if (hideSubmittedDraft) 0 else', main)
+        self.assertIn('else if (hideSubmittedDraft) "" else inlineMessageEditor?.text ?: draft', main)
+        self.assertIn('selectionStart = if (successor?.text != null) selectionStart else if (hideSubmittedDraft || successor != null) 0', main)
+        self.assertIn('selectionEnd = if (successor?.text != null) selectionEnd else if (hideSubmittedDraft || successor != null) 0', main)
         self.assertNotIn('draft =', pending)
         composer = (CHAT / 'ChatComposer.kt').read_text()
         self.assertIn('preparingSend -> ChatPreviewIcons.Pause', composer)

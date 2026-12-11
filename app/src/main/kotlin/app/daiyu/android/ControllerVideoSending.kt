@@ -298,7 +298,8 @@ internal class ControllerVideoAttempt(
         cancelled: () -> Boolean, beforeSend: (SQLiteDatabase) -> Unit = {},
         replyIdentity: app.daiyu.android.assistants.AssistantReplyIdentity? = null,
         expectedWorkspaceBinding: String? = null,
-        modelSnapshot: ControllerVideoHistorySnapshot = snapshot): VideoDraftReceipt {
+        modelSnapshot: ControllerVideoHistorySnapshot = snapshot,
+        successorDraft: ComposerSuccessorDraft? = null): VideoDraftReceipt {
         check(reserved && !settled && !databaseEntered)
         check(!database.writableDatabase.inTransaction()) { "video_outer_transaction_forbidden" }
         return try {
@@ -316,14 +317,17 @@ internal class ControllerVideoAttempt(
                 ControllerVideoHistory(database).assertCurrent(db, snapshot, strictBlocks = true)
                 val draft = if (request.conversation == null) SQLiteText.read(db, "composer", "draft", "id", "1")
                     else SQLiteText.read(db, "conversations", "draft", "id", conversationId.value)
-                check(draft == expectedDraftText) { "video_draft_changed" }
+                val successor = successorDraft?.text
+                check(draft == (successor ?: expectedDraftText)) { "video_draft_changed" }
                 if (cancelled()) throw InterruptedException("video_send_cancelled")
                 // Durable uncertainty BEFORE database.send. A crash here cannot become a replay.
                 journal.phase(this, "DB_ENTERED")
                 databaseEntered = true
                 val conversation = database.send(prepared.user, prepared.assistant, request.conversation == null,
                     expectedAssistantId, videoInputs = prepared.inputs, replyIdentity = replyIdentity,
-                    expectedWorkspaceBinding = expectedWorkspaceBinding, verifiedHistory = snapshot)
+                    expectedWorkspaceBinding = expectedWorkspaceBinding, verifiedHistory = snapshot,
+                    preserveDraft = request.conversation != null && successor != null,
+                    preserveComposerDraft = request.conversation == null && successor != null)
                 conversation
             }
             acceptedConversation = saved

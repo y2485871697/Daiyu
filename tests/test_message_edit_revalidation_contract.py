@@ -34,7 +34,7 @@ class MessageEditRevalidationContract(unittest.TestCase):
 
     def test_admitted_receipt_keeps_owner_fences_without_requiring_the_pre_save_data_revision(self):
         source = (SRC / 'MainActivity.kt').read_text()
-        owner = source.split('fun editorOwnerMatches() =', 1)[1].split('fun editorMatches()', 1)[0]
+        owner = source.split('fun mountedEditorMatches() =', 1)[1].split('fun editorMatches()', 1)[0]
         for required in ('activityUsable()', 'voiceForeground', 'messageActionVisit === renderedActionVisit',
                          'selectionReady', 'selected?.id?.value == renderedConversation',
                          'editorGeneration == renderedEditorGeneration', 'inlineMessageEditor?.visit === renderedInlineVisit'):
@@ -74,7 +74,7 @@ class MessageEditRevalidationContract(unittest.TestCase):
         compare = database.split('fun matchesStoredHistory(', 1)[1].split('internal fun videoInputs', 1)[0]
         for guard in ('check(db.inTransaction())', 'WHERE conversation_id=? ORDER BY seq', 'for (row in expected)',
                       '!cursor.moveToNext() || cursor.getString(0) != row.id.value',
-                      'storedMessage(db, id, row.id.value, strictBlocks = strictBlocks) != row',
+                      'storedMessage(db, id, row.id.value, decodeReuse, strictBlocks, compactRead = true) != row',
                       '!cursor.moveToNext()\n'):
             self.assertIn(guard, compare)
         tests = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ControllerMessageActionsTest.kt').read_text()

@@ -341,6 +341,26 @@ class ConversationDatabase internal constructor(context: Context, private val af
             .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
             .decode(java.nio.ByteBuffer.wrap(bytes.toByteArray())).toString()
     }
+    internal fun writeSuccessorDraft(owner: ConversationId?, successor: app.daiyu.android.ComposerSuccessorDraft,
+        text: String) = transaction { db ->
+        val table = if (owner == null) "composer" else "conversations"
+        val id = owner?.value ?: "1"
+        check(db.update(table, ContentValues().apply { put("draft", text) }, "id=?", arrayOf(id)) == 1)
+        successor.text = text
+    }
+
+    internal fun moveComposerSuccessor(id: ConversationId, text: String): Boolean {
+        var moved = false
+        transaction { db ->
+            if (composerDraft(db) != text) return@transaction
+            if (db.update("conversations", ContentValues().apply { put("draft", text) },
+                    "id=? AND draft=''", arrayOf(id.value)) != 1) return@transaction
+            check(db.update("composer", ContentValues().apply { put("draft", "") }, "id=1", null) == 1)
+            moved = true
+        }
+        return moved
+    }
+
     fun draft(text:String) {check(writableDatabase.update("composer",ContentValues().apply {put("draft",text)},"id=1",null)==1)}
     fun recover() { SQLiteRuntimeStore.acquire(this).use { it.recoverPending() } }
     internal fun recoverUncheckpointed(db: SQLiteDatabase) {
@@ -500,7 +520,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
     internal fun storedMessage(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
         decodeReuse: CommitMessageDecodeReuse? = null, strictBlocks: Boolean = false,
         compactRead: Boolean = false): Message {
-        val compact = if (compactRead && decodeReuse == null && db.inTransaction()) db.rawQuery(
+        val compact = if (compactRead && db.inTransaction()) db.rawQuery(
             "SELECT run_id,role,status,created_at,blocks,error,protocol,history_segments FROM messages " +
                 "WHERE id=? AND conversation_id=? AND ${ChatHistoryPayload.RAW_BYTES_SQL} < ?",
             arrayOf(messageId, conversation.value, (SQLiteText.CHUNK_BYTES / 2).toString())).use { c ->
@@ -508,9 +528,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 c.getString(1), c.getString(2), if (c.isNull(3)) null else c.getLong(3), c.getString(4),
                 c.getString(5), c.getString(6), c.getString(7))
         } else null
-        if (compact != null) return decodeStoredMessage(compact, strictBlocks).also {
-            MessageHistoryCodec.validate(it)
-            MessageImages.validate(it)
+        if (compact != null) {
+            fun decode() = decodeStoredMessage(compact, strictBlocks, receipts = decodeReuse?.historyReceipts)
+            fun validate(message: Message) {
+                MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)
+                MessageImages.validate(message)
+            }
+            return decodeReuse?.read(compact, ::decode, ::validate) ?: decode().also(::validate)
         }
         val metadata = db.rawQuery("SELECT run_id,role,status,created_at," +
             "length(CAST(history_segments AS BLOB)) FROM messages WHERE id=? AND conversation_id=?",
@@ -554,12 +578,12 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val createdAt: Long?, val historyBytes: Long)
 
     internal fun matchesStoredHistory(db: SQLiteDatabase, id: ConversationId, expected: List<Message>,
-        strictBlocks: Boolean = false): Boolean {
+        strictBlocks: Boolean = false, decodeReuse: CommitMessageDecodeReuse? = null): Boolean {
         check(db.inTransaction())
         return db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { cursor ->
             for (row in expected) {
                 if (!cursor.moveToNext() || cursor.getString(0) != row.id.value ||
-                    storedMessage(db, id, row.id.value, strictBlocks = strictBlocks) != row) return@use false
+                    storedMessage(db, id, row.id.value, decodeReuse, strictBlocks, compactRead = true) != row) return@use false
             }
             !cursor.moveToNext()
         }
@@ -595,12 +619,14 @@ class ConversationDatabase internal constructor(context: Context, private val af
         expectedModelBinding: Pair<String, String>? = modelBinding(if (newConversation) null else user.conversationId)?.let {
             it.providerSlotId to it.localModelIdentity
         }, reuseStoredUser: Boolean = false,
-        verifiedHistory: app.daiyu.android.ControllerVideoHistorySnapshot? = null):Conversation {
+        verifiedHistory: app.daiyu.android.ControllerVideoHistorySnapshot? = null,
+        preserveComposerDraft: Boolean = false):Conversation {
         check(verifiedHistory == null || writableDatabase.inTransaction())
         val savedUser = user.withVideoInputs(videoInputs)
         require(savedUser.conversationId == assistant.conversationId && (reuseStoredUser || savedUser.runId == assistant.runId))
         require(!reuseStoredUser || preserveDraft && !newConversation)
         require(!preserveDraft || !newConversation)
+        require(!preserveComposerDraft || newConversation && writableDatabase.inTransaction())
         require(replyIdentity == null || replyIdentity.assistantId == expectedAssistantId)
         require(savedUser.role=="user" && savedUser.status==RunStatus.COMPLETED && assistant.role=="assistant" && assistant.status==RunStatus.RUNNING)
         var conversation:Conversation?=null
@@ -618,7 +644,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             validateWorkspaceBinding(currentWorkspace)
             check(currentWorkspace == expectedWorkspaceBinding) { "工作区绑定已变化；草稿保留" }
             val expectedComposerWorkspace = if (newConversation) null else workspaceBinding(db, null)
-            val expectedComposer=if(newConversation) "" else composerDraft(db)
+            val expectedComposer=if(newConversation && !preserveComposerDraft) "" else composerDraft(db)
             val retainedDraft = if (preserveDraft) db.rawQuery("SELECT draft FROM conversations WHERE id=?", arrayOf(savedUser.conversationId.value)).use {
                 check(it.moveToFirst()); it.getString(0)
             } else ""
@@ -631,7 +657,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 ConversationModelSelections.inherit(db, null, value.id)
                 val composerPredicate = if (currentWorkspace == null) "workspace_binding IS NULL" else "workspace_binding=?"
                 val composerArgs = currentWorkspace?.let { arrayOf(it) }
-                check(db.update("composer",ContentValues().apply {put("draft","");putNull("workspace_binding")},
+                check(db.update("composer",ContentValues().apply {if (!preserveComposerDraft) put("draft","");putNull("workspace_binding")},
                     "id=1 AND $composerPredicate",composerArgs)==1) { "新聊天工作区绑定已变化；草稿保留" }
             }
             check(db.update("conversations",ContentValues().apply {if (!preserveDraft) put("draft","");put("updated",System.currentTimeMillis())},"id=?",arrayOf(savedUser.conversationId.value))==1) {"会话不存在"}
@@ -649,16 +675,18 @@ class ConversationDatabase internal constructor(context: Context, private val af
             if (replyIdentity != null) AssistantReplyIdentities.insert(db, assistant, replyIdentity)
             afterSendRowsWritten()
             // Verify both receipts after all inserts, so trigger side effects cannot leave a half-run.
-            for((rowId,message) in listOfNotNull(userRowId?.let { it to savedUser }, assistantRowId to assistant)) {
-                check(db.rawQuery("SELECT 1 FROM messages WHERE seq=? AND id=? AND conversation_id=? AND run_id=? AND role=? AND status=?",
-                    arrayOf(rowId.toString(),message.id.value,message.conversationId.value,message.runId.value,message.role,message.status.name)).use {it.moveToFirst()}) {"发送消息身份不匹配"}
-                // Reuse the chunked reader rather than putting large blocks in one CursorWindow.
-                check(storedMessage(db,message.conversationId,message.id.value)==message) {"发送消息内容不匹配"}
+            CommitMessageDecodeReuse().use { decodeReuse ->
+                for((rowId,message) in listOfNotNull(userRowId?.let { it to savedUser }, assistantRowId to assistant)) {
+                    check(db.rawQuery("SELECT 1 FROM messages WHERE seq=? AND id=? AND conversation_id=? AND run_id=? AND role=? AND status=?",
+                        arrayOf(rowId.toString(),message.id.value,message.conversationId.value,message.runId.value,message.role,message.status.name)).use {it.moveToFirst()}) {"发送消息身份不匹配"}
+                    // Reuse the chunked reader rather than putting large blocks in one CursorWindow.
+                    check(storedMessage(db, message.conversationId, message.id.value, decodeReuse, compactRead = true) == message) {"发送消息内容不匹配"}
+                }
+                check(AssistantReplyIdentities.read(db, assistant) == replyIdentity) { "发送回复身份回执不一致" }
+                validateRunHistory(db, assistant.conversationId, assistant.runId, decodeReuse)
+                app.daiyu.android.ControllerVideoHistory(this).assertAppended(db, videoHistory,
+                    savedUser.takeUnless { reuseStoredUser }, assistant, if (reuseStoredUser) emptyList() else videoInputs, decodeReuse)
             }
-            check(AssistantReplyIdentities.read(db, assistant) == replyIdentity) { "发送回复身份回执不一致" }
-            validateRunHistory(db, assistant.conversationId, assistant.runId)
-            app.daiyu.android.ControllerVideoHistory(this).assertAppended(db, videoHistory,
-                savedUser.takeUnless { reuseStoredUser }, assistant, if (reuseStoredUser) emptyList() else videoInputs)
             conversation=db.rawQuery("SELECT title,updated,folder,pinned,rowid,length(CAST(draft AS BLOB))=0,assistant_id,workspace_binding,sidebar_date FROM conversations WHERE id=?",arrayOf(savedUser.conversationId.value)).use {
                 check(it.moveToFirst() && (newConversationRowId==null || it.getLong(4)==newConversationRowId)) {"发送会话身份不匹配"}
                 val nextDraft = if (preserveDraft) db.rawQuery("SELECT draft FROM conversations WHERE id=?", arrayOf(savedUser.conversationId.value)).use { c ->

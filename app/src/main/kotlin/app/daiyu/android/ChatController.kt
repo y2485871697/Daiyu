@@ -372,7 +372,30 @@ class ChatController internal constructor(private val application:Application,
     }
     private val contextPreparation by lazy { contextPreparationFactory(application, contextService) }
 
-    internal class TextSendTicket { val previewKey = "pending-send:${UUID.randomUUID()}" }
+    internal class TextSendTicket(val pauseControl: ComposerSendPause? = null) {
+        val previewKey = "pending-send:${UUID.randomUUID()}"
+    }
+
+    /** One pending composer submission, including the time before a preparation token exists.
+     * Access under the controller monitor; installation transfers to exactly this run. */
+    internal class ComposerSendPause {
+        val draft = ComposerSuccessorDraft()
+        internal var requested = false
+        internal var installedOwner: Message? = null
+    }
+
+    @Synchronized internal fun composerSendPaused(control: ComposerSendPause): Boolean? {
+        val owner = control.installedOwner ?: return control.requested
+        return ownedRunner(owner)?.state()?.pauseRequested
+    }
+
+    internal fun setComposerSendPaused(control: ComposerSendPause, paused: Boolean): Boolean {
+        val owner = synchronized(this) {
+            if (closed) return false
+            control.installedOwner ?: run { control.requested = paused; return true }
+        }
+        return if (paused) pause(owner) else resume(owner)
+    }
     internal data class TextSendOwner(val conversationId: ConversationId?, val editorGeneration: Long,
         val draftRevision: Long)
     internal data class TextSendState(val ticket: TextSendTicket, val owner: TextSendOwner,
@@ -476,6 +499,7 @@ class ChatController internal constructor(private val application:Application,
         var replyIdentity: AssistantReplyIdentity? = null
         var revisionKey: String? = null
         var pauseAfterCommit = false
+        var composerSendPause: ComposerSendPause? = textTicket?.pauseControl
         var admittedUserId: String? = null
         val cancellation = ContextPreparationCancellation()
         var revoked = false
@@ -886,7 +910,8 @@ class ChatController internal constructor(private val application:Application,
     private val videoSessions = linkedMapOf<RunId, ControllerVideoSession>()
     @Volatile private var videoUi: ControllerVideoUi? = null
     internal data class VideoSendState(val request: VideoDraftRequest, val editor: ControllerVideoEditor,
-        val receipt: VideoDraftReceipt? = null, val conversation: Conversation? = null)
+        val receipt: VideoDraftReceipt? = null, val conversation: Conversation? = null,
+        val pauseControl: ComposerSendPause? = null)
     @Volatile private var pendingVideoState: VideoSendState? = null
     internal fun videoSendState(): VideoSendState? = pendingVideoState
     @Synchronized internal fun acknowledgeVideoSend(request: VideoDraftRequest) {
@@ -942,11 +967,11 @@ class ChatController internal constructor(private val application:Application,
     }
     internal fun sendVideos(conversation: Conversation?, request: VideoDraftRequest,
         editor: ControllerVideoEditor, complete: (VideoDraftReceipt, Conversation?) -> Unit): Boolean =
-        sendVideos(conversation, request, editor, {}, complete)
+        sendVideos(conversation, request, editor, {}, complete = complete)
 
     internal fun sendVideos(conversation: Conversation?, request: VideoDraftRequest,
         editor: ControllerVideoEditor, onPreparedUser: (MessageId) -> Unit,
-        complete: (VideoDraftReceipt, Conversation?) -> Unit): Boolean {
+        pauseControl: ComposerSendPause? = null, complete: (VideoDraftReceipt, Conversation?) -> Unit): Boolean {
         val ui = videoUi ?: return false
         if (Looper.myLooper() != Looper.getMainLooper() || ui.editor() != editor || !editor.visible ||
             editor.conversation != request.conversation || editor.text != request.text ||
@@ -954,8 +979,8 @@ class ChatController internal constructor(private val application:Application,
         val token = synchronized(this) {
             if (!parallelTextAvailable(conversation?.id) || pendingTextState != null || pendingVideoState != null) return false
             reservePreparation(conversation?.id).also {
-                it.videoRequired = true; it.videoEditor = editor
-                pendingVideoState = VideoSendState(request, editor)
+                it.videoRequired = true; it.videoEditor = editor; it.composerSendPause = pauseControl
+                pendingVideoState = VideoSendState(request, editor, pauseControl = pauseControl)
             }
         }
         val attempt = try {
@@ -4173,12 +4198,16 @@ class ChatController internal constructor(private val application:Application,
         route: ImageRoute = ImageRoute(provider, null),
         identity: ImageSendIdentity? = null,
         configuration: ProviderRunConfiguration? = null,
+        pauseControl: ComposerSendPause? = null,
         complete:(ImageSendResult)->Unit):ImageSendHandle? {
         val snapshot=parts.toList()
         val (token, handle)=synchronized(this) {
             if(!parallelTextAvailable(conversation?.id) || pendingTextState != null || draftRevision<0 || snapshot.none {it is ImageSendPart.Image} ||
                 conversation!=null && conversation.id.value!=owner.conversationId) return null
-            val token=reservePreparation(conversation?.id).also { it.providerConfiguration = configuration }
+            val token=reservePreparation(conversation?.id).also {
+                it.providerConfiguration = configuration
+                it.composerSendPause = pauseControl
+            }
             val handle=ImageSendHandle(owner,draftRevision) { token.cancellation.cancel() }
             pendingImage=handle
             token to handle
@@ -5184,6 +5213,7 @@ class ChatController internal constructor(private val application:Application,
                 val receipt = videoAttempt.commit(database, physicalVideoHistory, checkNotNull(videoPrepared),
                     checkNotNull(videoPlan), assistantContext.assistantId, frozenDraft, replyIdentity = replyIdentity,
                     expectedWorkspaceBinding = token.workspaceBinding, modelSnapshot = modelVideoHistory,
+                    successorDraft = token.composerSendPause?.draft,
                     cancelled = { preparationCancelled(token) || (hasVideoFiles && token.videoRouteEpoch != videoRouteEpoch.get()) },
                     beforeSend = { db ->
                         check(database.modelBinding(conversation?.id) == ConversationModelBinding(
@@ -5207,11 +5237,13 @@ class ChatController internal constructor(private val application:Application,
                 val ownerExists=db.rawQuery("SELECT 1 FROM conversations WHERE id=?",
                     arrayOf(conversationId.value)).use {it.moveToFirst()}
                 check(ownerExists == (conversation != null)) { "send_owner_changed" }
+                val successor = token.composerSendPause?.draft?.text
+                val expectedDraft = successor ?: frozenDraft
                 val sameDraft=if(conversation==null) db.rawQuery(
-                    "SELECT 1 FROM composer WHERE id=1 AND draft=?", arrayOf(frozenDraft)
+                    "SELECT 1 FROM composer WHERE id=1 AND draft=?", arrayOf(expectedDraft)
                 ).use {it.moveToFirst()} else db.rawQuery(
                     "SELECT 1 FROM conversations WHERE id=? AND draft=?",
-                    arrayOf(conversationId.value,frozenDraft)
+                    arrayOf(conversationId.value,expectedDraft)
                 ).use {it.moveToFirst()}
                 check(sameDraft) { "send_draft_changed" }
                 imageSendTimings?.reached(ImageSendMilestone.HISTORY_VERIFY_START)
@@ -5223,7 +5255,8 @@ class ChatController internal constructor(private val application:Application,
                 databaseSendEntered=true
                 if (actionRevision != null && !reuseStoredUser) messageActionStore.commitRevision(db, actionRevision)
                 database.send(user,assistant,conversation==null,assistantContext.assistantId,
-                    preserveDraft = actionRevision != null, replyIdentity = replyIdentity,
+                    preserveDraft = actionRevision != null || conversation != null && successor != null,
+                    preserveComposerDraft = conversation == null && successor != null, replyIdentity = replyIdentity,
                     videoInputs = revisionVideos, reuseStoredUser = reuseStoredUser,
                     expectedWorkspaceBinding = token.workspaceBinding,
                     expectedModelBinding = frozenProvider.editor.slotId to checkNotNull(frozenProvider.localModelIdentity),
@@ -5306,6 +5339,10 @@ class ChatController internal constructor(private val application:Application,
                     regenerationPreviews[conversationId] = preview.copy(assistantId = assistant.id.value,
                         userId = user.id.value, replyIdentity = replyIdentity, pausing = token.pauseAfterCommit)
                     if (token.pauseAfterCommit) owned.pause()
+                }
+                token.composerSendPause?.let { control ->
+                    if (control.requested) owned.pause()
+                    control.installedOwner = assistant
                 }
                 token.summaryTransferred = true
                 reconnectResources=lifetime

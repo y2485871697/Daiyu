@@ -36,7 +36,7 @@ class AttachmentRevisionContract(unittest.TestCase):
         database = (SRC / 'storage/ConversationDatabase.kt').read_text()
         proof = database.split('fun matchesStoredHistory', 1)[1].split('fun videoInputs', 1)[0]
         self.assertIn('ORDER BY seq', proof)
-        self.assertIn('storedMessage(db, id, row.id.value, strictBlocks = strictBlocks) != row', proof)
+        self.assertIn('storedMessage(db, id, row.id.value, decodeReuse, strictBlocks, compactRead = true) != row', proof)
         self.assertIn('!cursor.moveToNext()', proof)
         self.assertIn('verifiedHistory == null || writableDatabase.inTransaction()', database)
         self.assertIn('assertAppended(db, videoHistory,', database)

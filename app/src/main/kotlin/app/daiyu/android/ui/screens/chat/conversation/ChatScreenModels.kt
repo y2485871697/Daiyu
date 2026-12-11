@@ -244,6 +244,7 @@ data class ComposerUi(
     val toolsAvailableDuringSend: Boolean = false,
     val drawerKeepsComposerAppearance: Boolean = false,
     val preparingSendKey: String? = null,
+    val pendingSendPaused: Boolean? = null,
     val regenerationPreparingKey: String? = null,
     val regenerationPausing: Boolean = false,
     val waitingForPresentation: Boolean = false,

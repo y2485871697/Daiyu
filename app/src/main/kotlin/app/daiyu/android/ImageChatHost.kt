@@ -299,7 +299,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
     }
 
     fun send(conversation: Conversation?, revision: Long, text: String,
-        stillCurrent: () -> Boolean) {
+        pauseControl: ChatController.ComposerSendPause? = null, stillCurrent: () -> Boolean) {
         val target = session
         if (closed || !visible || busy || !target.attachments.state.value.canSubmit) return
         // Text is displayed before the ordered attachment strip, and sent in exactly that order.
@@ -342,7 +342,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
                     return@withContext
                 }
                 attempt.handle = controller.sendImages(conversation, target.owner, revision, frozen.parts,
-                    provider, text, checkNotNull(route), frozen.identity, checkNotNull(request).first) {
+                    provider, text, checkNotNull(route), frozen.identity, checkNotNull(request).first, pauseControl) {
                     finish(target, attempt, it)
                 }
                 if (attempt.handle == null) finish(target, attempt,

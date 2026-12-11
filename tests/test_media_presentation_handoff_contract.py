@@ -188,7 +188,7 @@ class MediaSubmissionHandoffContract(unittest.TestCase):
         host = (root / 'ImageChatHost.kt').read_text()
         main = (root / 'MainActivity.kt').read_text()
         self.assertIn('val mediaSubmitting = state.mediaSubmissionKey != null', composer)
-        self.assertIn('val primaryEnabled = !mediaSubmitting &&', composer)
+        self.assertIn('val primaryEnabled = pendingSendControl || !mediaSubmitting &&', composer)
         self.assertIn('mediaSubmitting -> "发送"', composer)
         self.assertNotIn('mediaSubmitting -> "正在发送"', composer)
         self.assertNotIn('media-send-pending', composer)

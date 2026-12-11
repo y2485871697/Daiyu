@@ -56,8 +56,22 @@ class CandidateSourceTests(unittest.TestCase):
              'pre-emulator-launch-script: bash scripts/prepare_smoke_emulator.sh'),
             ('      - name: 安装模拟器宿主依赖\n        timeout-minutes: 4\n',
              '      - name: 安装模拟器宿主依赖\n'),
-            ('          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update\n'
-             '          sudo apt-get install --no-install-recommends -y libpulse0 -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20\n',
+            ("          if ldconfig -p | grep -F 'libpulse.so.0' >/dev/null; then exit 0; fi\n"
+             '          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)\n'
+             '          sudo apt-get "${apt_options[@]}" update\n'
+             '          if ! apt-cache show libpulse0 >/dev/null 2>&1; then\n'
+             '            # Some hosted images have only the Microsoft APT source configured.\n'
+             '            . /etc/os-release\n'
+             '            test "$ID" = ubuntu && test "$VERSION_CODENAME" = resolute\n'
+             '            source_file=$(mktemp --suffix=.list)\n'
+             '            trap \'rm -f -- "$source_file"\' EXIT\n'
+             '            printf \'%s\\n\' \'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu resolute main\' > "$source_file"\n'
+             '            chmod 0644 "$source_file"\n'
+             '            apt_options+=(-o "Dir::Etc::sourcelist=$source_file" -o \'Dir::Etc::sourceparts=-\')\n'
+             '            sudo apt-get "${apt_options[@]}" update\n'
+             '          fi\n'
+             '          sudo apt-get "${apt_options[@]}" install --no-install-recommends -y libpulse0\n'
+             "          ldconfig -p | grep -F 'libpulse.so.0' >/dev/null\n",
              '          sudo apt-get update\n          sudo apt-get install --no-install-recommends -y libpulse0\n'),
         ]:
             self.assertEqual(historical.count(old), 1)

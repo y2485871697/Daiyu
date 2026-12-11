@@ -649,8 +649,22 @@ jobs:
       - name: 安装模拟器宿主依赖
         timeout-minutes: 4
         run: |
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
-          sudo apt-get install --no-install-recommends -y libpulse0 -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
+          if ldconfig -p | grep -F 'libpulse.so.0' >/dev/null; then exit 0; fi
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+          sudo apt-get "${apt_options[@]}" update
+          if ! apt-cache show libpulse0 >/dev/null 2>&1; then
+            # Some hosted images have only the Microsoft APT source configured.
+            . /etc/os-release
+            test "$ID" = ubuntu && test "$VERSION_CODENAME" = resolute
+            source_file=$(mktemp --suffix=.list)
+            trap 'rm -f -- "$source_file"' EXIT
+            printf '%s\n' 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu resolute main' > "$source_file"
+            chmod 0644 "$source_file"
+            apt_options+=(-o "Dir::Etc::sourcelist=$source_file" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_options[@]}" update
+          fi
+          sudo apt-get "${apt_options[@]}" install --no-install-recommends -y libpulse0
+          ldconfig -p | grep -F 'libpulse.so.0' >/dev/null
       - name: 预启动 ADB
         run: timeout --kill-after=5 30 adb start-server
       - name: 安装并检查启动

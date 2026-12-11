@@ -8,9 +8,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import androidx.compose.runtime.State
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeDown
-import androidx.compose.ui.test.swipeUp
 import app.daiyu.android.domain.*
 import app.daiyu.android.ui.screens.chat.conversation.ChatMenuAction
 import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
@@ -156,7 +153,7 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
                 repeat(12) { call("refresh") }
                 retainedControls(activity).onMenuAction(ChatMenuAction.LOAD_EARLIER)
             }
-            awaitShown { it.size == 100 }
+            awaitShown { it.size == 50 }
             mainThread { expanded = shown().map { it.second.id } }
             val tail = fixture.database.messages(conversation.id).last().second
             fixture.database.save(tail.copy(status = RunStatus.COMPLETED,
@@ -327,10 +324,10 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
             content = contentRevision()
             retainedControls(activity).onMenuAction(ChatMenuAction.LOAD_EARLIER)
         }
-        awaitShown { it.size > snapshot.size }
+        awaitShown { it.isNotEmpty() && field("refreshHistoryLoading") == false }
         var expanded = emptyList<MessageId>()
         mainThread { expanded = shown().map { it.second.id } }
-        assertTrue(expanded.size > snapshot.size)
+        assertEquals(50, expanded.size)
         val tail = fixture.database.messages(conversation.id).last().second
         fixture.database.save(tail.copy(status = RunStatus.COMPLETED,
             blocks = listOf(MessageBlock.Text("body", "new final answer"))))
@@ -342,80 +339,31 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
             rows.last().second.blocks.filterIsInstance<MessageBlock.Text>().single().text == "new final answer" }
     }
 
-    fun testScrollingNearTheOldestRowSilentlyPrependsThePreviousPage() {
-        val conversation = seedHistory("automatic-history", 70)
+    fun testIndexedHistoryReachesBothEndsWithoutReplacingTheTail() {
+        val conversation = seedHistory("indexed-history", 120)
         mainThread { activity.select(conversation) }
         awaitShown { it.size == 50 }
-        val list = ui.onNodeWithTag("chat-messages")
-        list.performScrollToIndex(6)
-        list.performTouchInput { swipeDown() }
-        awaitShown { it.size > 50 }
-        var first = Long.MAX_VALUE
-        var loaded = 0
-        mainThread { first = shown().first().first; loaded = shown().size }
-        assertEquals(140 - loaded, fixture.database.messages(conversation.id, first, 200).size)
-    }
-
-    fun testAutomaticHistoryContinuesWhenRetainedWindowReachesItsRowLimit() {
-        val conversation = seedHistory("bounded-history", 120)
-        mainThread { activity.select(conversation) }
-        awaitShown { it.size == 50 && (field("displayWindow\$delegate") as State<*>).value == null }
-        val persisted = fixture.database.messages(conversation.id, limit = 200).map { it.first }
-        val oldest = fixture.database.messages(conversation.id, before = persisted.first(), limit = 200).map { it.first }
-        val allSequences = oldest + persisted
-        assertEquals(240, allSequences.size)
-        var oldestIndex = allSequences.size - 50
-        while (oldestIndex > 0) {
-            val requestedFirst = allSequences[oldestIndex]
-            val expectedIndex = (oldestIndex - 24).coerceAtLeast(0)
-            mainThread {
-                assertEquals(requestedFirst, shown().first().first)
-                call("loadEarlier", true)
-            }
-            // A full window stays at 200 rows. Wait for the actual sequence to move,
-            // not for the row count, and ensure the single-flight reader has settled.
-            awaitShown { it.firstOrNull()?.first != requestedFirst && field("earlierHistoryRead") == null }
-            mainThread {
-                val expected = allSequences.drop(expectedIndex).take(200)
-                assertEquals(expected, shown().map { it.first })
-            }
-            oldestIndex = expectedIndex
-        }
-        mainThread { assertEquals(true, field("historyNewerDeferred")) }
-        val list = ui.onNodeWithTag("chat-messages")
-        list.performScrollToIndex(197)
-        list.performTouchInput { swipeUp(startY = height * .60f, endY = height * .20f) }
-        // One visit to the edge must chain both newer pages without a second gesture.
-        awaitShown { it.last().second.id == MessageId("bounded-history-answer-119") && field("historyNewerDeferred") == false }
-        list.performScrollToIndex(199)
-        list.performTouchInput { swipeUp(startY = height * .60f, endY = height * .20f) }
-        ui.waitForIdle()
+        lateinit var tail: List<Long>
+        lateinit var history: app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory
         mainThread {
-            assertEquals(MessageId("bounded-history-answer-119"), shown().last().second.id)
-            assertEquals(false, field("historyNewerDeferred"))
+            tail = shown().map { it.first }
+            val state = (field("chatState\$delegate") as State<*>).value as ChatScreenState
+            history = checkNotNull(state.indexedHistory)
+            assertEquals(240, history.index.rows.size)
+            assertEquals(190, state.indexedPrefixSize)
         }
-        mainThread { assertEquals(persisted, shown().map { it.first }) }
-    }
-
-    fun testOlderReadDoesNotReplaceLatestWindowAfterDirectionReversal() {
-        val conversation = seedHistory("reversed-history", 70)
-        mainThread { activity.select(conversation) }
-        awaitShown { it.size == 50 && (field("displayWindow\$delegate") as State<*>).value == null }
-        // Hold the real raw-history reader until the viewport withdraws its older-page demand.
-        app.daiyu.android.storage.ChatHistoryPayload.readOne {
-            mainThread {
-                val demand = retainedControls(activity).onHistoryPageDemand
-                val latest = shown().map { it.second.id }
-                demand(false)
-                assertNotNull(field("earlierHistoryRead"))
-                demand(null)
-                assertEquals(latest, shown().map { it.second.id })
-            }
-        }
-        awaitShown { it.size == 50 && field("earlierHistoryRead") == null }
+        val list = ui.onNodeWithTag("chat-messages")
+        list.performScrollToIndex(0)
+        awaitUniqueTag("chat-turn:indexed-history-user-0")
+        lateinit var first: app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content
+        mainThread { first = checkNotNull(history.content(0)) }
+        list.performScrollToIndex(239)
+        awaitUniqueTag("chat-turn:indexed-history-answer-119")
+        list.performScrollToIndex(0)
+        awaitUniqueTag("chat-turn:indexed-history-user-0")
         mainThread {
-            assertEquals(MessageId("reversed-history-answer-69"), shown().last().second.id)
-            assertEquals(false, field("historyNewerDeferred"))
+            assertSame(first, history.content(0))
+            assertEquals(tail, shown().map { it.first })
         }
     }
 

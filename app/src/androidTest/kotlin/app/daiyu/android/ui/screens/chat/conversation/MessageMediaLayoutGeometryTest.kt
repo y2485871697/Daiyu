@@ -300,9 +300,9 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         assertEquals(captionBefore, caption.unclippedBounds())
         assertEquals(stripBefore, strip.unclippedBounds())
 
-        strip.performScrollToIndex(19)
-        val z = final.unclippedBounds()
+        strip.performScrollToNode(hasTestTag("message-video:21"))
         final.assertIsDisplayed()
+        val z = final.unclippedBounds()
         nearDp(108f, z.width); nearDp(144f, z.height); nearDp(0f, z.top - a.top)
         assertTrue(z.right <= stripBefore.right + 2f)
         assertEquals(captionBefore, caption.unclippedBounds())

@@ -150,7 +150,6 @@ data class ChatScreenActions(
     val onDeleteTurn: (String) -> Unit = {},
     val onRetryStep: (String) -> Unit = {},
     val onMenuAction: (ChatMenuAction) -> Unit = {},
-    val onHistoryPageDemand: (Boolean?) -> Unit = {},
     val onInteractiveModeChange: (Boolean) -> Unit = {},
     /** Measured visible completed turn keys after a frame, not merely selected/loaded history. */
     val onVisibleCompleted: (Set<String>) -> Unit = {},
@@ -214,7 +213,6 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
         onDeleteTurn = { p0 -> latest.value.onDeleteTurn(p0) },
         onRetryStep = { p0 -> latest.value.onRetryStep(p0) },
         onMenuAction = { p0 -> latest.value.onMenuAction(p0) },
-        onHistoryPageDemand = { newer -> latest.value.onHistoryPageDemand(newer) },
         onInteractiveModeChange = { p0 -> latest.value.onInteractiveModeChange(p0) },
         onVisibleCompleted = { p0 -> latest.value.onVisibleCompleted(p0) },
         onOpenWorkspace = { latest.value.onOpenWorkspace() },
@@ -294,7 +292,7 @@ internal fun DaiyuChatScreen(
         state.submissionPreview?.isEdit == true -> state.turns
         else -> displayedTurns
     }
-    val reply = presentationReply(presentationTurns).takeUnless { state.historyNewerDeferred }
+    val reply = presentationReply(presentationTurns)
     val runtimePhase = state.composer.phase
     val presentation = remember(state.conversationKey, reply?.listKey, presentationRetention) {
         presentationRetention?.find(state.conversationKey, reply?.listKey) ?: ReplyPresentationControl(reply?.listKey,
@@ -309,11 +307,10 @@ internal fun DaiyuChatScreen(
     val conversationKey = state.conversationKey
     val previousKey = reply?.listKey
     val submittedSuccessor = rememberUpdatedState(conversationKey to displayedTurns)
-    val windowHasNewerRows = rememberUpdatedState(state.historyNewerDeferred)
     DisposableEffect(presentation) {
         onDispose {
             val (conversation, rows) = submittedSuccessor.value
-            if (!windowHasNewerRows.value && conversation == conversationKey && previousKey != null && presentationReply(rows)?.listKey != previousKey &&
+            if (conversation == conversationKey && previousKey != null && presentationReply(rows)?.listKey != previousKey &&
                 rows.any { it.listKey == previousKey }) presentation.finish()
         }
     }
@@ -439,8 +436,7 @@ internal fun DaiyuChatScreen(
                     state.scrollRequest, turnExtras, imageLoader, dedicatedTool, toolContent, bottomInset, state.timeline, state.compressionActivity,
                     speechMessageId = speechMessageId, speechPreparingMessageId = speechPreparingMessageId, compressionActivities = state.compressionActivities,
                     onPresentationReady = onPresentationReady, historyReady = state.historyReady,
-                    historyNewerDeferred = state.historyNewerDeferred,
-                    historyPageAnchor = state.historyPageAnchor, historyDataRevision = state.historyDataRevision,
+                    indexedHistory = state.indexedHistory, indexedPrefixSize = state.indexedPrefixSize,
                     retainUnconfirmedRows = !state.historyReady, userMessageEntrance = userMessageEntrance,
                     hasTurnExtras = hasTurnExtras, replyPlayback = playback, submissionPreview = state.submissionPreview,
                     revisionExit = revisionExit, regeneration = revision?.takeIf { it.regeneration })

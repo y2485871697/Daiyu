@@ -23,9 +23,8 @@ data class ChatScreenState(
     val submissionPreview: ChatSubmissionPreview? = null,
     val userMessageEntrance: UserMessageEntrance? = null,
     val historyReady: Boolean = true,
-    val historyNewerDeferred: Boolean = false,
-    val historyPageAnchor: Pair<Long?, Long?> = null to null,
-    val historyDataRevision: Long = 0,
+    val indexedHistory: IndexedChatHistory? = null,
+    val indexedPrefixSize: Int = 0,
 )
 
 /** A new serial consumes a host navigation request, never a model execution state. */
@@ -37,13 +36,14 @@ data class ChatScrollRequest(
     val segmentIndex: Int? = null,
     /** Optional exact projected key; never substitute a database owner id for messageId. */
     val listKey: String? = null,
+    val ownerMessageId: String? = null,
 )
 
 /** A missing exact target stays pending; it must never fall back to the owner's first segment. */
 internal fun ChatScrollRequest.targetIndex(turns: List<ChatTurnUi>): Int = when {
     listKey != null -> turns.indexOfFirst { it.listKey == listKey || it is ChatTurnUi.Assistant && listKey in it.sourceListKeys }
     messageId != null -> turns.indexOfFirst {
-        it.id == messageId && (segmentIndex == null || it.segmentIndex == segmentIndex ||
+        (ownerMessageId == null || it.ownerMessageId == ownerMessageId) && it.id == messageId && (segmentIndex == null || it.segmentIndex == segmentIndex ||
             it is ChatTurnUi.Assistant && segmentIndex in it.sourceSegmentIndices)
     }
     else -> -1

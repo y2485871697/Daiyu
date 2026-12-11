@@ -39,11 +39,12 @@ class MessageActionScrollActivityTest : WiredActivityTestCase() {
         awaitControl("initial snapshot") { field("messageActionSnapshot") != null && !fixture.controller.dataBusy }
         mainThread { retainedControls(activity).onMenuAction(ChatMenuAction.LOAD_EARLIER) }
         awaitControl("expanded snapshot") {
-            shown().size == 80 && field("messageActionSnapshot") != null && field("refreshHistoryLoading") == false
+            shown().size == 50 && field("messageActionSnapshot") != null && field("refreshHistoryLoading") == false
         }
         ui.onNodeWithTag("chat-messages").performTouchInput { swipeDown() }
         ui.waitForIdle()
-        ui.onNodeWithTag("chat-messages").scrollToDescendant(hasTestTag("chat-turn:scroll-user-8"))
+        ui.onNodeWithTag("chat-messages").performScrollToIndex(16)
+        awaitUniqueTag("chat-turn:scroll-user-8")
         ui.waitForIdle()
         ui.onNodeWithTag("chat-turn:scroll-user-8").assertIsDisplayed()
         return conversation
@@ -85,7 +86,7 @@ class MessageActionScrollActivityTest : WiredActivityTestCase() {
             assertEquals(beforeTop, top("scroll-user-8"), 1f)
             release.countDown()
             awaitControl("deleted history applied") {
-                shown().size == 60 && shown().none { it.second.id.value == "scroll-user-30" } &&
+                shown().size == 30 && shown().none { it.second.id.value == "scroll-user-30" } &&
                     field("refreshHistoryLoading") == false
             }
             ui.waitForIdle()
@@ -118,7 +119,7 @@ class MessageActionScrollActivityTest : WiredActivityTestCase() {
             assertEquals(before.scrollRequest, state().scrollRequest)
         }
         awaitControl("new terminal tail reconciled") {
-            shown().size == 82 && shown().last().second.id.value == "scroll-answer-40" &&
+            shown().size == 52 && shown().last().second.id.value == "scroll-answer-40" &&
                 field("refreshHistoryLoading") == false
         }
         ui.waitForIdle()
@@ -160,7 +161,7 @@ class MessageActionScrollActivityTest : WiredActivityTestCase() {
                 state().turns.any { it.id == answer.id.value } && field("refreshHistoryLoading") == false
             }
             assertEquals(1, fixture.opens.get())
-            assertEquals(persisted, shown())
+            assertEquals(persisted.takeLast(shown().size), shown())
             mainThread {
                 assertTrue(state().turns.filterIsInstance<app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi.Assistant>()
                     .any { it.id == answer.id.value && (it.finalText.contains("fast replacement reply") ||

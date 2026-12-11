@@ -1081,6 +1081,23 @@ class ConversationDatabase internal constructor(context: Context, private val af
     internal fun initialChatDisplay(id: ConversationId) =
         displayMessages(id, latestRunOnly = true, minimumTailRows = 12)
 
+    internal fun chatHistoryIndex(id: ConversationId): ChatHistoryIndex = ChatHistoryIndex.read(readableDatabase, id)
+
+    internal fun indexedHistoryDisplay(index: ChatHistoryIndex, row: ChatHistoryIndex.Row): MessageDisplayWindow? {
+        val db = writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val matches = db.rawQuery("SELECT coalesce(r.revision,0) FROM messages m LEFT JOIN chat_row_revision r " +
+                "ON r.message_id=m.id WHERE m.seq=? AND m.id=? AND m.conversation_id=?",
+                arrayOf(row.seq.toString(), row.id, index.conversation.value)).use {
+                it.moveToFirst() && it.getLong(0) == row.revision
+            }
+            val result = if (matches) MessageDisplayStore.read(db, index.conversation, row.seq + 1, 1) else null
+            db.setTransactionSuccessful()
+            return result
+        } finally { db.endTransaction() }
+    }
+
     /** Build the disk-backed projection in bounded, cancellable transactions. */
     internal fun prepareChatDisplay(id: ConversationId, checkActive: () -> Unit) {
         var before = Long.MAX_VALUE

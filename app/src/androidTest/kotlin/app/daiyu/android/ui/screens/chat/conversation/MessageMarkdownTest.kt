@@ -1957,7 +1957,7 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         awaitNodes(hasText("after"))
         ui.onNodeWithTag("work-process-header").performClick()
         ui.waitUntil(timeoutMillis = 5_000) { ui.onAllNodesWithContentDescription("消息图片 1").fetchSemanticsNodes().size == 1 }
-        assertEquals(listOf(Triple(owner, reference, 1024)), requests.toList())
+        assertEquals(listOf(Triple(owner, reference, CHAT_INLINE_IMAGE_EDGE)), requests.toList())
         awaitNodes(hasText("first"))
         awaitNodes((hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and hasText("before"))
         awaitNodes((hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and hasText("after"))

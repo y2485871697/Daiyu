@@ -20,7 +20,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('controller.database.draft(id, draft)', select)
         self.assertIn('selections[id] = selectionStart to selectionEnd', select)
         self.assertIn('selected = conversation; selectionReady = true; draft = targetDraft', select)
-        self.assertIn('publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))', select)
+        self.assertIn('publishChat(rowsChanged = false, scrollRequest = prepared?.scrollTarget?.copy(serial = ++scrollSerial) ?: ChatScrollRequest(++scrollSerial))', ' '.join(select.split()))
 
     def test_selection_feedback_precedes_async_history_and_keeps_pending_highlight(self):
         host = (SRC / 'MainActivity.kt').read_text()
@@ -48,7 +48,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('displayWindow = prepared?.display', selected)
         self.assertNotIn('database.messages(', selected)
         self.assertLess(selected.index('paneState = paneState.copy(selectedConversationId = conversation?.id?.value)'),
-                        selected.index('publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))'))
+                        selected.index('publishChat(rowsChanged = false, scrollRequest = prepared?.scrollTarget'))
         pane = (SRC / 'ui/components/ConversationSidePaneScaffold.kt').read_text()
         self.assertIn('val rowSelected = if (managing) checked else selected', pane)
         self.assertIn('this.selected = rowSelected', pane)
@@ -124,19 +124,15 @@ class SidebarSelectionContractTest(unittest.TestCase):
 
     def test_search_and_new_conversation_keep_explicit_chat_navigation(self):
         host = (SRC / 'MainActivity.kt').read_text()
-        helper = host.split('private fun openRetainedConversation(id: String) {', 1)[1].split('\n', 1)[0]
-        self.assertIn('val conversation = retainedConversation(id); dismissSidebar(); returnToChat(); select(conversation)', helper)
         normalized = ' '.join(host.split())
         ordinary_open = 'guard { dismissSidebar(); returnToChat(); selectPaneConversation(id) }'
         self.assertIn('onOpenConversation = { id -> ' + ordinary_open + ' }', normalized)
         self.assertIn('if (searchPage === page && retainedPage == page.route) ' + ordinary_open, normalized)
         self.assertIn('onNewConversation = { guard { createNewConversation(); dismissSidebar() } }', host)
         hit = host.split('private fun openHistoryHit(', 1)[1].split('private fun toast(', 1)[0]
-        self.assertIn('openRetainedConversation(hit.conversationId)', hit)
-        self.assertNotIn('selectPaneConversation(', hit)
-        self.assertLess(hit.index('val window = controller.database.chatMessages(conversation.id, sequence + 1, 50)'),
-                        hit.index('openRetainedConversation(hit.conversationId)'))
-        self.assertLess(hit.index('openRetainedConversation(hit.conversationId)'), hit.index('shown = window'))
+        self.assertLess(hit.index('dismissSidebar(); returnToChat()'), hit.index('selectPaneConversation(hit.conversationId,'))
+        self.assertIn('hit.segmentIndex, ownerMessageId = hit.ownerMessageId', hit)
+        self.assertNotIn('shown =', hit)
 
     def test_drawer_back_scrim_gestures_and_management_are_unchanged(self):
         pane = (SRC / 'ui/components/ConversationSidePaneScaffold.kt').read_text()

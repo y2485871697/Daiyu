@@ -32,6 +32,8 @@ internal class ControllerMessageMediaSnapshot internal constructor(
         it.runId == message.runId.value && it.video.expectedOwner ==
             MessageVideoOwner(message.conversationId.value, message.id.value)
     }.map { it.video }
+    fun withBindings(additions: List<MessageMediaVideoBinding>) =
+        ControllerMessageMediaSnapshot(conversation, (bindings + additions).distinct(), images)
     fun binding(video: MessageVideoUi): MessageMediaVideoBinding? =
         bindings.singleOrNull { it.video == video }
 }
@@ -41,9 +43,9 @@ internal class ControllerMessageMedia(
     private val database: ConversationDatabase,
     private val assets: VideoAssetStore,
 ) {
-    fun capture(conversation: ConversationId, cancelled: () -> Boolean): ControllerMessageMediaSnapshot =
+    fun capture(conversation: ConversationId, owners: Set<String>? = null, cancelled: () -> Boolean): ControllerMessageMediaSnapshot =
         DatabaseTransactions { database.readableDatabase }.run { db ->
-            val ids = db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq",
+            val ids = owners ?: db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq",
                 arrayOf(conversation.value)).use { cursor ->
                 buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
             }

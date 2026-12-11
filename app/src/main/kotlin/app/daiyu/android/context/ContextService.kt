@@ -49,7 +49,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
 
     internal var onCompression: (app.daiyu.android.timeline.CompressionActivity) -> Unit = {}
 
-    internal fun timeline(id: ConversationId, displayAnchors: Set<String>? = null) = transactions.run { db ->
+    internal fun timeline(id: ConversationId, displayAnchors: Set<String>? = null, includeLegacy: Boolean = true) = transactions.run { db ->
         // Most conversations have no timeline evidence. Do not decode their entire message
         // history merely to validate anchors for an empty display-only result. Keep this
         // probe in the same snapshot as the existing event/archive and anchor validation.
@@ -64,7 +64,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
         val events = app.daiyu.android.timeline.ChatTimelineStore.read(db, id.value)
         val saved = events.filter { it.anchor.listKey in anchors }
         val known = events.map { it.id }.toSet()
-        val legacy = db.rawQuery("SELECT id,summary,blob_hash,created,prefix_count,revision FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%' ORDER BY created,id", arrayOf(id.value)).use { c ->
+        val legacy = if (!includeLegacy) emptyList() else db.rawQuery("SELECT id,summary,blob_hash,created,prefix_count,revision FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%' ORDER BY created,id", arrayOf(id.value)).use { c ->
             buildList { while (c.moveToNext()) {
                 if (c.getString(0) in known) continue
                 val locator = c.getString(2)

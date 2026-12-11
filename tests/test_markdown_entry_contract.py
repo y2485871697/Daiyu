@@ -30,7 +30,9 @@ class MarkdownEntryContract(unittest.TestCase):
         self.assertNotIn('database.messages(', initial)
         selection = source.split('    private fun selectPaneConversation(id: String)', 1)[1].split('    private fun retainedConversation', 1)[0]
         io = selection.split('withContext(Dispatchers.IO) {', 1)[1].split('                    if (paneSelectionRequest', 1)[0]
-        self.assertIn('val snapshot = read(id)', io)
+        self.assertIn('val readSnapshot = read(id) ?: return@withContext null', io)
+        self.assertIn('runInterruptible { createHistoryIndex(readSnapshot.conversation.id) }', io)
+        self.assertIn('readSnapshot.copy(indexedHistory = indexed, scrollTarget = target)', io)
         self.assertIn('preparePaneSnapshot(id, snapshot, prepare, revision.data)', io)
         helper = selection.split('private fun preparePaneSnapshot(', 1)[1]
         self.assertIn('snapshot.messages.map { it.second }, checkActive = checkActive)', helper)

@@ -175,23 +175,14 @@ class ActivityTest : WiredActivityTestCase() {
             val preTapMarker = "触摸前正文完毕"
             append("post-swipe streaming revision published", "新正文\n".repeat(100) + "$preTapMarker\n")
             assertEquals("touch stops streaming follow", top, node(tag).fetchSemanticsNode().positionInRoot.y, 1f)
-            var beforePrepend: List<Pair<Long, Message>> = emptyList()
-            controlMain { beforePrepend = shown().toList() }
-            scrollPhase("prepend")
-            mainThread { retainedControls(activity).onMenuAction(ChatMenuAction.LOAD_EARLIER) }
-            awaitControl("earlier history is prepended around the live owner") {
-                val history = shown()
-                history.size > beforePrepend.size && history.first().first < beforePrepend.first().first &&
-                    history.last().second.id == owner.id && history.last().second.status == RunStatus.RUNNING
-            }
-            assertEquals("prepend preserves visible key offset", top, node(tag).fetchSemanticsNode().positionInRoot.y, 1f)
-            var optionIndex = -1
+            scrollPhase("indexed-history")
             controlMain {
-                optionIndex = shown().map { it.second }.filter { it.role == Message.USER_ROLE }
-                    .indexOfFirst { it.id == MessageId("su-21") }
-                assertTrue("the requested historical user is loaded", optionIndex >= 0)
+                val state = (stateField.get(activity) as androidx.compose.runtime.MutableState<*>).value as ChatScreenState
+                assertTrue(state.indexedPrefixSize > 0)
+                assertEquals(owner.id, shown().last().second.id)
                 retainedControls(activity).onMenuAction(ChatMenuAction.LOCATE_USER)
             }
+            val optionIndex = 21
             val choiceList = ui.onNodeWithTag("prompt-choice-list", useUnmergedTree = true)
             scrollPhase("locate-dialog")
             awaitUniqueTag("prompt-choice-list")

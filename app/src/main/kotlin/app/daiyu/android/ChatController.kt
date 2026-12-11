@@ -331,7 +331,7 @@ class ChatController internal constructor(private val application:Application,
             }
         }
     }
-    internal fun timelineHistory(id: ConversationId, displayAnchors: Set<String>? = null): List<app.daiyu.android.timeline.ChatTimelineEntry> {
+    internal fun timelineHistory(id: ConversationId, displayAnchors: Set<String>? = null, includeLegacy: Boolean = true): List<app.daiyu.android.timeline.ChatTimelineEntry> {
         check(Looper.myLooper() != Looper.getMainLooper())
         val live = synchronized(this) {
             val now = android.os.SystemClock.elapsedRealtime()
@@ -342,7 +342,7 @@ class ChatController internal constructor(private val application:Application,
             } + compressionFailureTimeline.values.filter { it.anchor.conversationId == id.value }
         }
         val liveIds = live.map { it.id }.toSet()
-        return (contextService.timeline(id, displayAnchors).filterNot { it.id in liveIds }.map { entry ->
+        return (contextService.timeline(id, displayAnchors, includeLegacy).filterNot { it.id in liveIds }.map { entry ->
             if (entry is app.daiyu.android.timeline.ChatTimelineEntry.Reconnect && entry.status == "running")
                 entry.copy(status = "stopped") else entry
         } + live).sortedWith(compareBy({ it.created }, { it.id }))
@@ -1695,8 +1695,8 @@ class ChatController internal constructor(private val application:Application,
         }
     }
     internal fun messageMediaProjection(conversation: ConversationId,
-        cancelled: () -> Boolean): ControllerMessageMediaSnapshot = imageRead {
-        ControllerMessageMedia(database, videoAttachments.store).capture(conversation, cancelled)
+        owners: Set<String>? = null, cancelled: () -> Boolean): ControllerMessageMediaSnapshot = imageRead {
+        ControllerMessageMedia(database, videoAttachments.store).capture(conversation, owners, cancelled)
     }
 
     internal fun openMessageVideoOriginal(conversation: ConversationId,

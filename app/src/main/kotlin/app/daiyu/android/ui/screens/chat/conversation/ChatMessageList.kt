@@ -485,15 +485,6 @@ internal data class ChatListReadingPosition(val index: Int, val offset: Int, val
 
 internal val ChatListMeasurePosition = SemanticsPropertyKey<() -> ChatListReadingPosition>("ChatListMeasurePosition")
 
-private const val HISTORY_LOOKAHEAD_ROWS = 64
-
-// null means the current direction does not need another page. A short window can
-// be inside both lookahead ranges; never move its opposite edge just for that.
-internal fun historyPageDirection(first: Int, fromEnd: Int, forward: Boolean, hasNewer: Boolean): Boolean? =
-    if (forward) true.takeIf { hasNewer && fromEnd < HISTORY_LOOKAHEAD_ROWS }
-    else false.takeIf { first < HISTORY_LOOKAHEAD_ROWS }
-
-private data class HistoryPageDemand(val newer: Boolean?, val boundary: Long? = null, val revision: Long = 0)
 private const val MEDIA_LOOKAHEAD_ROWS = 20
 
 @Composable
@@ -515,9 +506,8 @@ internal fun ChatMessageList(
     onViewportReady: (Boolean) -> Unit = {},
     onPresentationReady: (Boolean) -> Unit = {},
     historyReady: Boolean = true,
-    historyNewerDeferred: Boolean = false,
-    historyPageAnchor: Pair<Long?, Long?> = null to null,
-    historyDataRevision: Long = 0,
+    indexedHistory: IndexedChatHistory? = null,
+    indexedPrefixSize: Int = 0,
     retainUnconfirmedRows: Boolean = false,
     onTurnComposed: ((String) -> Unit)? = null,
     userMessageEntrance: UserMessageEntranceMotion? = null,
@@ -563,14 +553,19 @@ internal fun ChatMessageList(
         (pendingRegeneration || lastUser.pending || userMessageEntrance?.request?.let {
             lastUser.matchesKey(it.key) || lastUser.matchesKey(it.messageId)
         } == true)) ChatTurnSpacing else 0.dp
-    val tailIndex = turns.lastIndex + tailCompressions.size
+    val tailIndex = indexedPrefixSize + turns.lastIndex + tailCompressions.size
     val currentTailIndex by rememberUpdatedState(tailIndex)
     val currentTailKey by rememberUpdatedState(
         tailCompressions.lastOrNull()?.let { "chat-context-compressing:${it.id}" } ?: turns.lastOrNull()?.listKey)
     // Seed the first measure at the destination, not at the oldest loaded message.
     // LazyListState's saver still owns an existing reader position on restoration.
+    val archiveTarget = remember(indexedHistory, indexedPrefixSize, scrollRequest) {
+        indexedHistory?.target(scrollRequest, indexedPrefixSize) ?: -1
+    }
+    val liveTarget = scrollRequest?.targetIndex(turns)?.takeIf { it >= 0 }?.plus(indexedPrefixSize) ?: -1
+    val requestedIndex = if (liveTarget >= 0) liveTarget else archiveTarget
     val initialIndex = synchronousTrace("daiyu.chat.position-seed") {
-        initialChatListIndex(scrollRequest, scrollRequest?.targetIndex(turns) ?: -1, tailIndex)
+        initialChatListIndex(scrollRequest, requestedIndex, tailIndex)
     }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
     val dragging by listState.interactionSource.collectIsDraggedAsState()
@@ -588,9 +583,8 @@ internal fun ChatMessageList(
     val pageInputOwned by rememberUpdatedState(app.daiyu.android.ui.navigation.LocalPageInputOwned.current)
     val presentationActive by rememberUpdatedState(LocalChatPresentationActive.current)
     val currentHistoryReady by rememberUpdatedState(historyReady)
-    val newerHistoryDeferred by rememberUpdatedState(historyNewerDeferred)
-    val currentHistoryPageAnchor by rememberUpdatedState(historyPageAnchor)
-    val currentHistoryDataRevision by rememberUpdatedState(historyDataRevision)
+    val currentHistoryPrefix by rememberUpdatedState(indexedPrefixSize)
+    val currentIndexedHistory by rememberUpdatedState(indexedHistory)
     val currentPresentationReady by rememberUpdatedState(onPresentationReady)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var scrollResumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -655,7 +649,7 @@ internal fun ChatMessageList(
         val (key, offset) = replacementAnchor
         val anchor = turns.indexOfFirst { it.listKey == key }
         if (anchor >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.key == key })
-            listState.scrollToItem(anchor, -offset)
+            listState.scrollToItem(anchor + indexedPrefixSize, -offset)
     }
     val replacementClearancePx = replacementSpace.clearance(turns, anchoredReplacement, turnHeights,
         with(density) { ChatTurnSpacing.roundToPx() }, with(density) { pendingReplyGap.roundToPx() },
@@ -666,7 +660,7 @@ internal fun ChatMessageList(
     val occlusionPx = with(density) { composerBottomInset.roundToPx() }
     val currentDensity by rememberUpdatedState(density.density)
     val currentOcclusionPx by rememberUpdatedState(occlusionPx)
-    val tailAssistant = presentationReply(turns).takeUnless { historyNewerDeferred }
+    val tailAssistant = presentationReply(turns)
     // Transport pauses do not change the displayed document's bottom clearance.
     val bodyDocumentOwner = tailAssistant?.takeIf { tail ->
         tailCompressions.isEmpty() && tail.status == RunStatus.RUNNING && !tail.stopRequested && !tail.reasoningStopped &&
@@ -986,7 +980,7 @@ internal fun ChatMessageList(
             .collect { state -> if (state?.second == true) state.first.releaseForOutput() }
     }
     fun canFollowBottom(): Boolean =
-        currentRevisionExit == null && !newerHistoryDeferred && !currentRetainingRows && !holdingReplacement && !initialPositionPending && pageActive && scrollResumed && followBottom && !currentDragging && currentTailIndex >= 0 &&
+        currentRevisionExit == null && !currentRetainingRows && !holdingReplacement && !initialPositionPending && pageActive && scrollResumed && followBottom && !currentDragging && currentTailIndex >= 0 &&
             (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) && !currentNestedTail.migrating && disclosureViewport.active == null
 
     SideEffect {
@@ -1276,7 +1270,6 @@ internal fun ChatMessageList(
                     "accepted_reply" to landedReply, "tail_index" to tailIndex, "touch_epoch" to touchEpoch)
         }
     }
-    val requestedIndex = scrollRequest?.targetIndex(turns) ?: -1
     LaunchedEffect(scrollRequest, requestedIndex, turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows) {
         if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
         val request = scrollRequest?.takeIf { it.serial != consumedScrollSerial }
@@ -1290,9 +1283,13 @@ internal fun ChatMessageList(
             withFrameNanos { }
             if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
             if (request != null && (request.messageId != null || request.listKey != null)) {
-                val index = request.targetIndex(turns)
-                if (index >= 0) {
-                    val targetTurn = turns[index]
+                if (liveTarget < 0 && archiveTarget >= 0) {
+                    // Mount the exact owner's slot rather than animate through unrelated rows.
+                    listState.scrollToItem(archiveTarget)
+                    return@LaunchedEffect
+                }
+                if (liveTarget >= 0) {
+                    val targetTurn = turns[liveTarget - indexedPrefixSize]
                     nestedStates[targetTurn.listKey]?.let { nestedTail ->
                         nestedTail.scroller?.stopScroll(MutatePriority.PreventUserInput)
                         // Only the explicit destination relinquishes its inner
@@ -1302,7 +1299,7 @@ internal fun ChatMessageList(
                         nestedTail.viewportOffset = 0
                         nestedTail.scrollOffset = 0f
                     }
-                    listState.animateScrollToItem(index)
+                    listState.animateScrollToItem(liveTarget)
                     consumedScrollSerial = request.serial
                 }
             } else if (followBottom && tailIndex >= 0) {
@@ -1358,7 +1355,7 @@ internal fun ChatMessageList(
                 else if (dragged) { disclosureViewport.cancelAnchor(); followBottom = false; wasDragged = true }
                 else if (!scrolling && wasDragged) {
                     wasDragged = false
-                    followBottom = !newerHistoryDeferred && !listState.canScrollForward
+                    followBottom = !listState.canScrollForward
                 }
             }
     }
@@ -1376,38 +1373,26 @@ internal fun ChatMessageList(
             }
         }
     }
-    LaunchedEffect(listState) {
+    LaunchedEffect(indexedHistory, pageActive, scrollResumed) {
+        if (pageActive && scrollResumed) indexedHistory?.hydrate()
+    }
+    LaunchedEffect(indexedHistory, listState) {
+        val history = indexedHistory ?: return@LaunchedEffect
         snapshotFlow {
-            if (initialPositionPending || !currentHistoryReady || currentRetainingRows ||
-                !pageActive || !pageInputOwned || !presentationActive || !scrollResumed ||
-                (currentScrollSerial != null && currentScrollSerial != consumedScrollSerial) ||
-                (followBottom && !newerHistoryDeferred))
-                return@snapshotFlow HistoryPageDemand(null)
-            val window = currentTurns
+            if (!pageActive || !scrollResumed || currentRetainingRows || currentHistoryPrefix == 0)
+                return@snapshotFlow emptyList<Int>() to emptyList<Int>()
             val layout = listState.layoutInfo
-            val bottom = layout.viewportEndOffset - currentOcclusionPx
-            var first = -1
-            var last = -1
-            var measuredWindow = false
-            for (item in layout.visibleItemsInfo) {
-                if (window.getOrNull(item.index)?.listKey != item.key) continue
-                measuredWindow = true
-                if (item.offset >= bottom || item.offset + item.size <= layout.viewportStartOffset) continue
-                if (first == -1) first = item.index
-                last = item.index
+            val prefix = currentHistoryPrefix
+            val visible = layout.visibleItemsInfo.filter { it.index < prefix && history.index.rows[it.index].key == it.key }
+            val first = visible.firstOrNull()?.index ?: layout.visibleItemsInfo.firstOrNull()?.index ?: return@snapshotFlow emptyList<Int>() to emptyList<Int>()
+            val last = visible.lastOrNull()?.index ?: first
+            visible.map { it.index } to buildList {
+                for (distance in 1..8) {
+                    (first - distance).takeIf { it in 0 until prefix }?.let(::add)
+                    (last + distance).takeIf { it in 0 until prefix }?.let(::add)
+                }
             }
-            // Ignore an old layout after a window swap, but still page at a measured physical edge
-            // when the composer or a timeline card covers all real messages there.
-            if (!measuredWindow) return@snapshotFlow null
-            val forward = historyScrollForward ?: return@snapshotFlow HistoryPageDemand(null)
-            val newer = historyPageDirection(if (!listState.canScrollBackward) 0 else first.takeIf { it >= 0 } ?: Int.MAX_VALUE,
-                if (!listState.canScrollForward) 0 else if (last >= 0) window.lastIndex - last else Int.MAX_VALUE,
-                forward, newerHistoryDeferred) ?: return@snapshotFlow HistoryPageDemand(null)
-            val boundary = if (newer) currentHistoryPageAnchor.second else currentHistoryPageAnchor.first
-            HistoryPageDemand(newer, boundary, currentHistoryDataRevision)
-        }.collect { demand ->
-            if (demand != null) actions.onHistoryPageDemand(demand.newer)
-        }
+        }.collect { (visible, near) -> history.demand(visible, near) }
     }
     // Use a coarse timer only for opted-in scrolls; don't subscribe to viewport changes per frame.
     LaunchedEffect(listState) {
@@ -1426,7 +1411,8 @@ internal fun ChatMessageList(
                 for (item in layout.visibleItemsInfo) {
                     if (visible == 24) break
                     if (item.size <= 0 || item.offset >= bottom || item.offset + item.size <= layout.viewportStartOffset) continue
-                    val turn = window.getOrNull(item.index) ?: continue
+                    val turn = window.getOrNull(item.index - currentHistoryPrefix)
+                        ?: currentIndexedHistory?.content(item.index)?.turns?.firstOrNull() ?: continue
                     if (turn.listKey != item.key) continue
                     visible++
                     val content = when (turn) {
@@ -1683,9 +1669,9 @@ internal fun ChatMessageList(
                 val bottom = layout.viewportEndOffset - currentOcclusionPx
                 for (item in layout.visibleItemsInfo) {
                     if (item.size <= 0 || item.offset >= bottom || item.offset + item.size <= layout.viewportStartOffset ||
-                        current.getOrNull(item.index)?.listKey != item.key) continue
-                    if (first == -1) first = item.index
-                    last = item.index
+                        current.getOrNull(item.index - currentHistoryPrefix)?.listKey != item.key) continue
+                    if (first == -1) first = item.index - currentHistoryPrefix
+                    last = item.index - currentHistoryPrefix
                 }
             }
             if (first == -1) IntRange.EMPTY else first..last
@@ -1843,7 +1829,7 @@ internal fun ChatMessageList(
         snapshotFlow {
             val layout = listState.layoutInfo
             val item = layout.visibleItemsInfo.firstOrNull { item ->
-                val row = currentTurns.getOrNull(item.index) as? ChatTurnUi.User
+                val row = currentTurns.getOrNull(item.index - currentHistoryPrefix) as? ChatTurnUi.User
                 row != null && item.key == row.listKey &&
                     (row.matchesKey(entrance.request.key) || row.matchesKey(entrance.request.messageId))
             }
@@ -1964,6 +1950,15 @@ internal fun ChatMessageList(
         },
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 11.dp, bottom = composerBottomInset + tailClearance + pendingReplyGap),
             verticalArrangement = Arrangement.spacedBy(ChatTurnSpacing)) {
+            if (indexedHistory != null && indexedPrefixSize > 0) {
+                items(indexedPrefixSize, key = { indexedHistory.index.rows[it].key }, contentType = { "indexed-history" }) { index ->
+                    val exact = scrollRequest?.takeIf { index == archiveTarget && it.serial != consumedScrollSerial && liveTarget < 0 }
+                    IndexedHistoryRow(indexedHistory, index, actions, imageLoader, toolContent,
+                        exact, speechMessageId, speechPreparingMessageId, onTurnComposed) {
+                        if (scrollRequest?.serial == it) consumedScrollSerial = it
+                    }
+                }
+            }
             items(turns, key = { it.listKey }, contentType = { if (it is ChatTurnUi.User) "user" else "assistant" }) { turn ->
                 val viewportState = nestedStates[turn.listKey]
                 val turnContent: @Composable () -> Unit = {

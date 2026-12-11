@@ -67,10 +67,9 @@ class PageFrameLoggingContract(unittest.TestCase):
         self.assertIn("delay(250)", probe)
         for counter in ("plain_rows", "image_rows", "video_rows", "workflow_rows", "reasoning_rows"):
             self.assertIn(f'"{counter}"', probe)
-        activity = (APP / "MainActivity.kt").read_text()
-        paging = activity.split("private fun loadEarlier", 1)[1].split("private fun copyMessage", 1)[0]
-        for counter in ("history_scroll_page", "read_and_dispatch_us", "apply_us", "added_rows"):
-            self.assertIn(f'"{counter}"', paging)
+        hydration = (APP / 'ui/screens/chat/conversation/IndexedChatHistory.kt').read_text()
+        for counter in ('history_index_hydrate', 'read_and_dispatch_us', 'cached_rows', 'cached_bytes'):
+            self.assertIn(f'"{counter}"', hydration)
 
     def test_writer_is_bounded_and_capture_does_not_take_file_lock(self):
         source = (APP / "diagnostics/FramePerformanceLog.kt").read_text()

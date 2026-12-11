@@ -1566,6 +1566,8 @@ class MainActivity : ComponentActivity() {
         val toolReceipts: app.daiyu.android.ui.RetainedToolOutcomes.Snapshot? = null,
         val receiptKey: ToolReceiptKey? = null,
         val preparedThumbnails: ImageChatHost.QueuedThumbnails? = null,
+        val indexedHistory: app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory? = null,
+        val scrollTarget: ChatScrollRequest? = null,
     )
     internal var paneConversationReader: (String) -> PaneConversationSnapshot? = { id ->
         controller.database.visibleConversation(ConversationId(id))?.let { conversation ->
@@ -1706,7 +1708,6 @@ class MainActivity : ComponentActivity() {
     }
     @Volatile private var editorGeneration = 0L
         set(value) {
-            if (field != value) historyReturnPages.fill(null)
             if (field != value) { chatReturnRefresh = null; closeBrowserVisualVisit() }
             if (field != value) { revokeChatReferencePick(); revokePlatformActionVisit(); cancelBrowserDownloadVisit(); cancelStaticGenerationVisit(); revokeTerminalJobsVisit(); revokeContextManagementEntry(); cancelGenerationEditor(); invalidateMessageActionEditor(); pauseNonCallVoice(); dictationHost.invalidate(); offlineHost.invalidate() }
             field = value
@@ -2698,10 +2699,18 @@ class MainActivity : ComponentActivity() {
                                 it.id == (if (selected == null) activeAssistant else selected?.assistantId)
                             }
                                     val mediaLease = imageHost.mediaPreviews
-                                    val mediaGallery = remember(chatState.turns, mediaLease, messageMediaSnapshot, displayWindow, pageImageLoader) {
-                                        chatMediaPreviewGallery(chatState.turns, mediaLease,
-                                            messageMediaSnapshot.takeIf { displayWindow == null }, pageImageLoader)
-                                    }
+                                    val archive = chatState.indexedHistory
+                                    val prefix = chatState.indexedPrefixSize
+                                    val mediaGallery = remember(chatState.turns, mediaLease, messageMediaSnapshot, displayWindow, pageImageLoader,
+                                        archive, prefix) { derivedStateOf {
+                                        val tailMedia = messageMediaSnapshot.takeIf { displayWindow == null }
+                                        val indexedBindings = archive?.mediaBindings(prefix).orEmpty()
+                                        val bindings = tailMedia?.withBindings(indexedBindings) ?: archive?.let {
+                                            ControllerMessageMediaSnapshot(it.index.conversation, indexedBindings)
+                                        }
+                                        chatMediaPreviewGallery(archive?.mediaTurns(prefix).orEmpty() + chatState.turns,
+                                            mediaLease, bindings, pageImageLoader)
+                                    } }.value
                             val pageUserMessageEntrance = app.daiyu.android.ui.screens.chat.conversation.rememberUserMessageEntrance(
                                 pageState.userMessageEntrance, routeActive && !sidebarVisible, awaitPlacement = true)
                             app.daiyu.android.ui.screens.chat.conversation.ChatPageHost(
@@ -3622,7 +3631,8 @@ class MainActivity : ComponentActivity() {
                         outcome.target?.let { target ->
                             val key = app.daiyu.android.timeline.TimelineAnchor(target.conversationId.value,
                                 target.runId.value, target.messageId.value, target.segmentIndex).listKey
-                            val turn = chatState.turns.filterIsInstance<ChatTurnUi.User>().single { it.listKey == key }
+                            val turn = (chatState.turns.firstOrNull { it.listKey == key }
+                                ?: chatState.indexedHistory?.findTurn(key)) as? ChatTurnUi.User ?: return@guard
                             invalidateEditorVoice(); dictationHost.invalidate(); offlineHost.invalidate()
                             composerShortcutPick = null
                             clearInlineMessageEditor()
@@ -3894,7 +3904,7 @@ class MainActivity : ComponentActivity() {
                 speechHost.stop(renderedSpeechOwner, id)
             } else if (editorMatches() && controller.ready && !controller.dataBusy) {
                 // Resolve the current reply prose, never a captured stream/tool payload.
-                voiceHostText(chatState.turns, id)?.let { text ->
+                (voiceHostText(chatState.turns, id) ?: chatState.indexedHistory?.findTurn(id)?.let { voiceHostText(listOf(it), id) })?.let { text ->
                     requestConfiguredSpeech(renderedSpeechOwner, id, text)
                 }
             }
@@ -4112,17 +4122,6 @@ class MainActivity : ComponentActivity() {
         onModelClick = { guard { if (currentComposerTools()) openChatModels() } },
         onReasoningClick = { if (currentComposerTools()) thinkingPicker = true },
         onAssistantClick = { if (currentComposerTools()) openAssistantPicker() }, onCopy = { id -> copyMessage(id) },
-        onHistoryPageDemand = { newer ->
-            if (selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration) {
-                if (historyViewportDirection != newer) {
-                    historyViewportDirection = newer
-                    historyViewportEpoch++
-                }
-                if (newer != null && historyPageCurrent(renderedConversation, renderedEditorGeneration))
-                    loadHistoryPage(automatic = true, newer = newer, viewportEpoch = historyViewportEpoch)
-                if (earlierHistoryViewportEpoch?.let { it != historyViewportEpoch } == true) earlierHistoryRead?.cancel()
-            }
-        },
         onMenuAction = { action -> guard {
             if (inlineMessageEditor != null) {
                 if (currentChat()) when (action) {
@@ -4169,7 +4168,7 @@ class MainActivity : ComponentActivity() {
             }
             ChatMenuAction.SUB_AGENT -> if (currentChat()) childStatusVisit = Any() to selected?.id?.value
             ChatMenuAction.COLLABORATION -> { collaborationOwner = selected?.id?.value; collaborationVisible = true }
-            ChatMenuAction.LOAD_EARLIER -> if (currentChat()) loadEarlier(automatic = false)
+            ChatMenuAction.LOAD_EARLIER -> if (currentChat()) jumpToHistoryStart()
             ChatMenuAction.LOCATE_USER -> chooseUserMessage()
             ChatMenuAction.BOTTOM -> jumpToBottom()
             ChatMenuAction.SEARCH -> if (currentChat()) openSearch("history-search")
@@ -6234,7 +6233,73 @@ class MainActivity : ComponentActivity() {
 
     private val streamingHistoryRefresh = app.daiyu.android.ui.screens.chat.conversation.StreamingHistoryRefresh()
     private var historyWindowReady = false
-    private var historyNewerDeferred = false
+    private var indexedHistory: app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory? = null
+    private var historyIndexJob: Job? = null
+    private var indexedHistoryData: Long = -1L
+    private var historyIndexRequest: Triple<ConversationId, Long, Long?>? = null
+
+    private fun createHistoryIndex(id: ConversationId, timestamps: Boolean = appearance.messageTimestampsEnabled): app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory {
+        val database = controller.database
+        val index = database.chatHistoryIndex(id)
+        return app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory(index) { row ->
+            val display = database.indexedHistoryDisplay(index, row) ?: return@IndexedChatHistory null
+            val anchors = app.daiyu.android.timeline.displayTimelineAnchors(display)
+            val timeline = app.daiyu.android.timeline.withStoppedDisplayRows(display, controller.timelineHistory(id, anchors, includeLegacy = false))
+            val checkActive = { if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException() }
+            val presentations = app.daiyu.android.ui.screens.chat.conversation.prepareHistoryPresentations(
+                id.value, emptyList(), display, checkActive = checkActive)
+            val reconnects = timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
+            val source = app.daiyu.android.ui.RetainedToolOutcomes.sources(emptyList(), display)
+            val key = ToolReceiptKey(id, 0L, 0L, source, null)
+            val storedReceipts = app.daiyu.android.ui.RetainedToolOutcomes.Snapshot.read(database, emptyList(), display)
+            val receipt = storedReceipts.displayRowReader(key, key, liveState = { null }, stopping = { false })
+            val turns = ChatTurnMapper.mapDisplay(display, toolReceipt = receipt, presentations = presentations,
+                timestamp = { time -> MessageTimestampFormatter.timestamp(time, timestamps) }, reconnects = reconnects,
+                boundariesAfter = app.daiyu.android.timeline.workflowBoundaries(timeline), childTaskNames = storedReceipts.childAgentNames)
+            val copyText = turns.associate { turn -> turn.listKey to when (turn) {
+                is ChatTurnUi.User -> turn.text
+                is ChatTurnUi.Assistant -> turn.finalText
+            } }
+            val videoBindings = messageMediaSequence(turns).filterIsInstance<MessageContentUi.Video>().map {
+                MessageMediaVideoBinding(row.id, row.run, it.video)
+            }
+            app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content(turns, timeline,
+                copyText, videoBindings, display.rows.sumOf { ChatHistoryPayload.retained(it.second) } * 2)
+        }
+    }
+
+    private fun ensureHistoryIndex() {
+        val id = selected?.id ?: return
+        val tail = displayWindow?.rows ?: shown
+        val before = tail.firstOrNull()?.first ?: return
+        val existing = indexedHistory
+        val last = existing?.index?.rows?.lastOrNull()?.seq
+        if (existing?.index?.conversation == id && indexedHistoryData == controller.dataRevision &&
+            (last == null || before <= last)) return
+        val request = Triple(id, controller.dataRevision, tail.lastOrNull()?.first)
+        if (historyIndexRequest == request || historyIndexJob?.isActive == true) return
+        historyIndexRequest = request
+        val generation = editorGeneration
+        historyIndexJob = lifecycleScope.launch {
+            val next = try { runInterruptible(Dispatchers.IO) { createHistoryIndex(id) } }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+            historyIndexJob = null
+            if (next != null && activityUsable() && selected?.id == id && editorGeneration == generation &&
+                request.second == controller.dataRevision) {
+                existing?.let(next::inherit)
+                indexedHistory = next
+                indexedHistoryData = request.second
+                publishChat(rowsChanged = false)
+            }
+        }
+    }
+
+    private fun clearHistoryIndex(next: app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory? = null) {
+        historyIndexJob?.cancel(); historyIndexJob = null; historyIndexRequest = null
+        indexedHistory = next
+        indexedHistoryData = if (next == null) -1 else controller.dataRevision
+    }
     private var refreshHistoryLoading = false
     private var refreshHistoryPending = false
     private var refreshHistoryRequestSerial = 0L
@@ -6331,9 +6396,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val changed = !historyWindowReady || capturedDisplay != null || refreshed != shown || cutPreview != null
                 if (changed) {
-                    historyReturnPages.fill(null)
                     displayWindow = null
-                    if (reloadTail || newOwner || last == null) historyNewerDeferred = false
                     if (presentations != null) toolPresentations = presentations
                     historyWindowReady = true
                     shown = refreshed.toMutableList()
@@ -6343,6 +6406,7 @@ class MainActivity : ComponentActivity() {
                 // The durable window has settled, including an unchanged reload after explicit retry.
                 prepareMessageActionSnapshot()
                 if (changed) publishChat()
+                else ensureHistoryIndex()
             } finally {
                 refreshHistoryLoading = false
                 if (refreshHistoryPending && activityUsable()) selected?.let(::loadRefreshedHistory)
@@ -6357,7 +6421,7 @@ class MainActivity : ComponentActivity() {
         val content = chatState.contentRevision
         val capturedWindow = shown.toList()
         val capturedDisplay = displayWindow
-        val first = if (historyNewerDeferred) null else shown.firstOrNull()?.first
+        val first = shown.firstOrNull()?.first
         val data = controller.dataRevision
         val owner = loadedHistoryOwner(conversation.id)
         lifecycleScope.launch {
@@ -6413,9 +6477,7 @@ class MainActivity : ComponentActivity() {
         if (rows == null) { toast("消息已保存，但历史加载失败"); return }
         val active = controller.activeFor(conversation.id)
         val owner = loadedHistoryOwner(conversation.id)
-        historyReturnPages.fill(null)
         displayWindow = null
-        historyNewerDeferred = false
         shown = rows.map {
             if (active != null && Triple(it.second.conversationId, it.second.id, it.second.runId) == owner)
                 it.first to active else it
@@ -7199,7 +7261,9 @@ class MainActivity : ComponentActivity() {
         paneState = paneState.copy(selectedConversationId = selected?.id?.value)
     }
 
-    private fun selectPaneConversation(id: String) { guard {
+    private fun selectPaneConversation(id: String) = selectPaneConversation(id, null)
+
+    private fun selectPaneConversation(id: String, target: ChatScrollRequest?) { guard {
         check(!selectionReady || (pendingTextSend == null && controller.textSendState() == null))
         check(controller.ready && !controller.dataBusy && controller.problem?.startsWith("会话恢复失败") != true)
         cancelPaneConversationSelection()
@@ -7220,19 +7284,12 @@ class MainActivity : ComponentActivity() {
                 while (paneSelectionRequest === request) {
                     val revision = currentPaneRevision()
                     val snapshot = withContext(Dispatchers.IO) {
-                        val snapshot = read(id) ?: return@withContext null
+                        val readSnapshot = read(id) ?: return@withContext null
                         val context = coroutineContext
-                        if (snapshot.display != null && controller.activeFor(snapshot.conversation.id) == null &&
-                            !controller.isMainContextCompressing(snapshot.conversation.id)) {
-                            try {
-                                runInterruptible { controller.database.prepareChatDisplay(snapshot.conversation.id) {
-                                    context.ensureActive()
-                                    if (controller.isMainContextCompressing(snapshot.conversation.id))
-                                        throw IllegalStateException("compression owns history preparation")
-                                } }
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                            catch (_: Exception) { /* An unprojectable older row must not hide the prepared tail. */ }
-                        }
+                        val indexed = try { runInterruptible { createHistoryIndex(readSnapshot.conversation.id) } }
+                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { null }
+                        val snapshot = readSnapshot.copy(indexedHistory = indexed, scrollTarget = target)
                         val prepared = preparePaneSnapshot(id, snapshot, prepare, revision.data) { context.ensureActive() }
                         if (prepared.display != null && !controller.isMainContextCompressing(prepared.conversation.id))
                             prepared.copy(preparedThumbnails = prepareHistoryThumbnails(prepared.display, prepared.conversation.id) { !context.isActive })
@@ -7259,6 +7316,7 @@ class MainActivity : ComponentActivity() {
                         count = lifecycleTraceId, size = snapshot.display?.rows?.size?.toLong() ?: snapshot.messages.size.toLong())
                     val firstWindow = snapshot.display
                     if (firstWindow != null && firstWindow.rows.isNotEmpty() &&
+                        (snapshot.indexedHistory?.index?.rows?.size ?: 0) <= 50 &&
                         (firstWindow.deferredRows > 0 || firstWindow.rows.size >= 50)) {
                         val generation = editorGeneration
                         // The latest run is already published. Older rows cannot delay first content.
@@ -7393,7 +7451,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun retainedConversation(id: String) = controller.database.conversations().single { it.id.value == id }
-    private fun openRetainedConversation(id: String) { val conversation = retainedConversation(id); dismissSidebar(); returnToChat(); select(conversation) }
     private fun toggleRetainedPin(id: String) {
         val conversation = retainedConversation(id)
         controller.database.organize(conversation.id, conversation.folder, !conversation.pinned); updatePane()
@@ -7508,16 +7565,8 @@ class MainActivity : ComponentActivity() {
             } })
     }
     private fun openHistoryHit(hit: MessageSearchHit) {
-        val conversation = retainedConversation(hit.conversationId)
-        val sequence = controller.database.readableDatabase.rawQuery("SELECT seq FROM messages WHERE conversation_id=? AND id=?",
-            arrayOf(conversation.id.value, hit.ownerMessageId)).use { cursor -> check(cursor.moveToFirst()) { "命中消息已不存在" }; cursor.getLong(0) }
-        val window = controller.database.chatMessages(conversation.id, sequence + 1, 50).toMutableList()
-        // Resolve the owner/window before leaving search, so a deleted hit keeps its source page.
-        openRetainedConversation(hit.conversationId)
-        displayWindow = null
-        shown = window
-        historyNewerDeferred = true // Search opens a window ending at the hit, not at the newest row.
-        prepareMessageActionSnapshot(); publishChat(); requestScroll(hit.messageId, false, hit.segmentIndex)
+        dismissSidebar(); returnToChat()
+        selectPaneConversation(hit.conversationId, ChatScrollRequest(0, hit.messageId, false, hit.segmentIndex, ownerMessageId = hit.ownerMessageId))
     }
     private fun toast(text: String) { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
     private fun guard(action: () -> Unit) {
@@ -7581,7 +7630,8 @@ class MainActivity : ComponentActivity() {
         val revision = currentPaneRevision()
         val prepared = conversation?.let {
             val current = checkNotNull(controller.database.visibleConversation(it.id)) { "会话不存在" }
-            PaneConversationSnapshot(current, emptyList(), controller.database.displayMessages(current.id))
+            PaneConversationSnapshot(current, emptyList(), controller.database.displayMessages(current.id),
+                indexedHistory = createHistoryIndex(current.id))
         }
         if (revision != currentPaneRevision() && conversation != null) { selectPaneConversation(conversation.id.value); return }
         dataRevision = revision.data
@@ -7661,7 +7711,7 @@ class MainActivity : ComponentActivity() {
         selectionStart = (range?.first ?: draft.length).coerceIn(0, draft.length)
         selectionEnd = (range?.second ?: draft.length).coerceIn(0, draft.length)
         displayWindow = prepared?.display
-        historyNewerDeferred = false
+        clearHistoryIndex(prepared?.indexedHistory)
         historyWindowReady = conversation == null || prepared != null
         timelineRead?.cancel(); timelineRead = null
         timelineConversation = conversation?.id
@@ -7679,7 +7729,8 @@ class MainActivity : ComponentActivity() {
             controller.activeFor(conversation?.id), true, controller.dataRevision, editorGeneration, false)
         childStatusVisit = null; usageVisit = null; revokeWorkspaceVisit(); collaborationOwner = null; collaborationVisible = false
         refresh()
-        publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))
+        publishChat(rowsChanged = false, scrollRequest = prepared?.scrollTarget?.copy(serial = ++scrollSerial)
+            ?: ChatScrollRequest(++scrollSerial))
         refreshConfirmedModelLabel()
     }
     private fun compressionSendBlocked(conversationId: ConversationId? = selected?.id): Boolean {
@@ -8136,14 +8187,14 @@ class MainActivity : ComponentActivity() {
     }
     private var messageMediaCommitRevision = 0L
     private data class MessageMediaKey(val conversation: ConversationId?, val data: Long, val generation: Long,
-        val mediaCommit: Long)
+        val mediaCommit: Long, val owners: List<MessageId>)
     private var messageMediaKey: MessageMediaKey? = null
     private var messageMediaSnapshot by mutableStateOf<ControllerMessageMediaSnapshot?>(null)
     private var messageMediaRead: kotlinx.coroutines.Job? = null
     private var messageMediaRequested: MessageMediaKey? = null
     private var messageMediaPreparedLoader: app.daiyu.android.ui.screens.chat.conversation.MessageImageLoader? = null
     private var messageMediaRequestedLoader: app.daiyu.android.ui.screens.chat.conversation.MessageImageLoader? = null
-    private fun currentMessageMediaKey() = MessageMediaKey(selected?.id, controller.dataRevision, editorGeneration, messageMediaCommitRevision)
+    private fun currentMessageMediaKey() = MessageMediaKey(selected?.id, controller.dataRevision, editorGeneration, messageMediaCommitRevision, shown.map { it.second.id })
 
     /** SQLite/asset reads occur in this host IO projection, never during composition. */
     private fun prepareMessageMedia() {
@@ -8160,12 +8211,13 @@ class MainActivity : ComponentActivity() {
         if (messageMediaSnapshot?.conversation != key.conversation || messageMediaKey?.data != key.data)
             messageMediaSnapshot = null
         val id = key.conversation
+        val owners = key.owners.mapTo(hashSetOf()) { it.value }
         if (id == null) { messageMediaKey = key; messageMediaPreparedLoader = loader; return }
         messageMediaRead = lifecycleScope.launch {
             val context = kotlinx.coroutines.currentCoroutineContext()
             try {
                 val snapshot = try {
-                    withContext(Dispatchers.IO) { RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PREPARE) { controller.messageMediaProjection(id) { !context.isActive } } }
+                    withContext(Dispatchers.IO) { RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PREPARE) { controller.messageMediaProjection(id, owners) { !context.isActive } } }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                   catch (_: Exception) { null } // Damaged/missing witnesses never become grants.
                 if (!activityUsable() || currentMessageMediaKey() != key || messageMediaRequested != key) return@launch
@@ -8291,7 +8343,7 @@ class MainActivity : ComponentActivity() {
 
     private fun publishChat(rowsChanged: Boolean, scrollRequest: ChatScrollRequest? = chatState.scrollRequest) { app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.publish") {
         RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PUBLISH) {
-            if (rowsChanged) refreshTimeline()
+            if (rowsChanged) { refreshTimeline(); ensureHistoryIndex() }
             contextReceiptRevision = controller.contextUsageRevision
             conversationUsageRevision = controller.usageRevision
             taskLocationVisit?.takeIf { !taskLocationCurrent(it) }?.let(::cancelTaskLocation)
@@ -8467,10 +8519,9 @@ class MainActivity : ComponentActivity() {
                     Triple(chatState, oldReceipts.size, receipts.size) else null
             } else null
             chatState = chatState.copy(title = selected?.title ?: "代鱼", conversationKey = selected?.id?.value,
-                historyNewerDeferred = historyNewerDeferred,
-                historyPageAnchor = displayWindow?.rows?.let { it.firstOrNull()?.first to it.lastOrNull()?.first }
-                    ?: (shown.firstOrNull()?.first to shown.lastOrNull()?.first),
-                historyDataRevision = controller.dataRevision,
+                indexedHistory = indexedHistory?.takeIf { it.index.conversation == selected?.id },
+                indexedPrefixSize = indexedHistory?.takeIf { it.index.conversation == selected?.id }?.index
+                    ?.prefixSize((displayWindow?.rows ?: shown).firstOrNull()?.first) ?: 0,
                 historyReady = historyWindowReady || initialChatReadFailed ||
                     !selectionReady && controller.problem?.startsWith("会话恢复失败") == true,
                 scrollRequest = scrollRequest,
@@ -8640,187 +8691,28 @@ class MainActivity : ComponentActivity() {
     private fun requestScroll(id: String? = null, follow: Boolean = true, segmentIndex: Int? = null) {
         chatState = chatState.copy(scrollRequest = ChatScrollRequest(++scrollSerial, id, follow, segmentIndex))
     }
-    private fun jumpToBottom() {
-        if (historyNewerDeferred) selected?.let { loadAcceptedHistory(it); return }
-        requestScroll()
+    private fun jumpToBottom() = requestScroll()
+    private fun jumpToHistoryStart() {
+        val first = chatState.indexedHistory?.index?.rows?.firstOrNull()
+        if (first != null) chatState = chatState.copy(scrollRequest = ChatScrollRequest(++scrollSerial,
+            followBottom = false, listKey = first.key))
+        else chatState.turns.firstOrNull()?.let { requestScroll(it.id, false, it.segmentIndex) }
     }
     internal fun jumpToMessage(id: MessageId) {
-        check(shown.any { it.second.id == id && it.second.role == "user" })
+        val indexed = chatState.indexedHistory?.index?.rows?.any { it.role == Message.USER_ROLE && it.id == id.value } == true
+        check(indexed || shown.any { it.second.id == id && it.second.role == Message.USER_ROLE })
         requestScroll(id.value, false)
     }
     private fun chooseUserMessage() {
-        val messages = shown.map { it.second }.filter { it.role == "user" }
-        if (messages.isEmpty()) return
-        prompt = ChoicePrompt("定位用户消息", messages.map { it.blocks.filterIsInstance<MessageBlock.Text>().joinToString(" ") { block -> block.text }.take(100) },
-            { index -> guard { jumpToMessage(messages[index].id) } })
+        val tail = shown.map { it.second }.filter { it.role == Message.USER_ROLE }
+        val snippets = tail.associate { row -> row.id.value to row.blocks.filterIsInstance<MessageBlock.Text>()
+            .joinToString(" ") { it.text }.take(100) }
+        val ids = (chatState.indexedHistory?.index?.rows.orEmpty().filter { it.role == Message.USER_ROLE }.map { it.id } +
+            tail.map { it.id.value }).distinct()
+        if (ids.isEmpty()) return
+        prompt = ChoicePrompt("定位用户消息", ids.mapIndexed { index, id -> snippets[id] ?: "用户消息 ${index + 1}" },
+            { index -> guard { jumpToMessage(MessageId(ids[index])) } })
     }
-    private data class HistoryPageCursor(val conversation: ConversationId, val editor: Long,
-        val dataRevision: Long, val edge: Long, val newer: Boolean)
-    private var earlierHistoryRead: kotlinx.coroutines.Job? = null
-    private var earlierHistoryViewportEpoch: Long? = null
-    private val exhaustedHistoryEdges = arrayOfNulls<HistoryPageCursor>(2)
-    private var historyViewportDirection: Boolean? = null
-    private var historyViewportEpoch = 0L
-    private data class HistoryReturnPage(val cursor: HistoryPageCursor, val page: HistoryScrollPage)
-    private val historyReturnPages = arrayOfNulls<HistoryReturnPage>(2)
-
-    private fun historyPageCurrent(conversation: String?, generation: Long): Boolean =
-        activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
-            selected?.id?.value == conversation && editorGeneration == generation
-
-    private fun loadEarlier(automatic: Boolean) = loadHistoryPage(automatic, newer = false)
-
-    private fun loadHistoryPage(automatic: Boolean, newer: Boolean, viewportEpoch: Long? = null) {
-        val id = selected?.id ?: return
-        if (!historyWindowReady || !controller.ready || controller.dataBusy || newer && !historyNewerDeferred) return
-        val display = displayWindow
-        fun edge(): Long? {
-            val rows = displayWindow?.rows ?: shown
-            return (if (newer) rows.lastOrNull() else rows.firstOrNull())?.first
-        }
-        val boundary = edge() ?: return
-        val cursor = HistoryPageCursor(id, editorGeneration, controller.dataRevision, boundary, newer)
-        val edgeIndex = if (newer) 1 else 0
-        if (automatic && exhaustedHistoryEdges[edgeIndex] == cursor) return
-        val demand = HistoryPageRequest(cursor, automatic, viewportEpoch)
-        if (earlierHistoryRead != null) {
-            // Keep a single replacement demand. Background prefetch cannot replace a menu action.
-            if (!automatic || pendingHistoryPage?.automatic != false) pendingHistoryPage = demand
-            return
-        }
-        earlierHistoryViewportEpoch = viewportEpoch
-        earlierHistoryRead = lifecycleScope.launch(start = CoroutineStart.LAZY) {
-            val trace = app.daiyu.android.diagnostics.ChatGeometryTrace.active
-            val started = if (trace) System.nanoTime() else 0L
-            var resumedAfterRead = 0L
-            var outcome = "stale"
-            var added = 0
-            try {
-                val limit = if (automatic) 24 else 50
-                val returnPage = historyReturnPages[edgeIndex]?.takeIf {
-                    automatic && it.cursor == cursor && (it.page.projected != null) == (display != null) && controller.activeFor(id) == null
-                }
-                historyReturnPages[edgeIndex] = null
-                val (page, projected, moreAfterPage, prepared) = (returnPage?.page ?: withContext(Dispatchers.IO) {
-                    val raw = runInterruptible {
-                        if (display != null) emptyList() else if (newer) controller.database.chatMessagesAfter(id, boundary, limit)
-                        else controller.database.chatMessages(id, boundary, limit)
-                    }
-                    val rows = runInterruptible {
-                        if (display == null) null else if (newer) controller.database.displayMessagesAfter(id, boundary, limit)
-                        else controller.database.displayMessages(id, boundary, limit)
-                    }
-                    val pageTail = rows?.rows?.lastOrNull()?.first ?: raw.lastOrNull()?.first ?: boundary
-                    val more = newer && controller.database.hasChatMessagesAfter(id, pageTail)
-                    val context = coroutineContext
-                    try {
-                        if (rows != null) app.daiyu.android.ui.screens.chat.conversation.prepareRestoredMarkdown(rows,
-                            checkActive = { context.ensureActive() })
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { /* An optional projection cannot block paging. */ }
-                    val presentations = app.daiyu.android.ui.screens.chat.conversation.prepareHistoryPresentations(
-                        id.value, raw.map { it.second }, rows, checkActive = { context.ensureActive() })
-                    HistoryScrollPage(raw, rows, more, presentations)
-                })
-                if (trace) resumedAfterRead = System.nanoTime()
-                if (!historyPageCurrent(id.value, cursor.editor) || !controller.ready || controller.dataBusy ||
-                    controller.dataRevision != cursor.dataRevision || displayWindow !== display || edge() != boundary) return@launch
-                if (viewportEpoch != null && viewportEpoch != historyViewportEpoch) return@launch
-                added = projected?.rows?.size ?: page.size
-                if (added == 0) {
-                    outcome = "empty"
-                    exhaustedHistoryEdges[edgeIndex] = cursor
-                    if (newer && !moreAfterPage) {
-                        historyNewerDeferred = false
-                        publishChat(rowsChanged = false)
-                    }
-                    return@launch
-                }
-                // Keep a contiguous range and preserve LazyColumn's surviving keyed rows.
-                val wasNewerDeferred = historyNewerDeferred
-                if (display != null && projected != null) {
-                    val cost: (Pair<Long, app.daiyu.android.storage.MessageDisplayRow>) -> Long = { ChatHistoryPayload.retained(it.second) }
-                    val rows = if (newer) ChatHistoryPayload.append(display.rows, projected.rows, cost)
-                        else ChatHistoryPayload.prepend(projected.rows, display.rows, cost)
-                    historyNewerDeferred = if (newer) moreAfterPage else wasNewerDeferred || rows.size < added + display.rows.size
-                    val owners = rows.mapTo(hashSetOf()) { it.second.runId to it.second.id }
-                    rows.forEach { (_, row) -> row.segments.forEach { owners += row.runId to it.messageId } }
-                    val evicted = if (newer) display.rows.takeWhile { it.first < rows.first().first }
-                        else display.rows.takeLastWhile { it.first > rows.last().first }
-                    val returnRows = if (newer) evicted.takeLast(24) else evicted.take(24)
-                    val returnEdge = if (newer) rows.first().first else rows.last().first
-                    if (returnRows.isNotEmpty() && returnRows.sumOf(cost) <= ChatHistoryPayload.pageBudget / 4 && controller.activeFor(id) == null) {
-                        val returnOwners = returnRows.flatMap { (_, row) ->
-                            listOf(row.runId to row.id) + row.segments.map { row.runId to it.messageId }
-                        }.toSet()
-                        val cached = display.copy(rows = returnRows, deferredRows = 0,
-                            videosByOwner = display.videosByOwner.filterKeys { it in returnOwners })
-                        historyReturnPages[1 - edgeIndex] = HistoryReturnPage(cursor.copy(edge = returnEdge, newer = !newer),
-                            HistoryScrollPage(emptyList(), cached, !newer && (evicted.size > returnRows.size || wasNewerDeferred),
-                                toolPresentations.copyForHistoryPage(cached)))
-                    }
-                    displayWindow = display.copy(rows = rows,
-                        deferredRows = if (newer) 0 else (display.deferredRows - added).coerceAtLeast(0),
-                        videosByOwner = (projected.videosByOwner + display.videosByOwner).filterKeys { it in owners })
-                } else {
-                    val cost: (Pair<Long, Message>) -> Long = { ChatHistoryPayload.retained(it.second) }
-                    val rows = if (newer) ChatHistoryPayload.append(shown, page, cost)
-                        else ChatHistoryPayload.prepend(page, shown, cost)
-                    historyNewerDeferred = if (newer) moreAfterPage else wasNewerDeferred || rows.size < added + shown.size
-                    val evicted = if (newer) shown.takeWhile { it.first < rows.first().first }
-                        else shown.takeLastWhile { it.first > rows.last().first }
-                    val returnRows = if (newer) evicted.takeLast(24) else evicted.take(24)
-                    if (returnRows.isNotEmpty() && returnRows.sumOf(cost) <= ChatHistoryPayload.pageBudget / 4 && controller.activeFor(id) == null) {
-                        val returnEdge = if (newer) rows.first().first else rows.last().first
-                        val blocks = returnRows.asSequence().flatMap { (_, message) ->
-                            if (message.historySegments.isEmpty()) message.blocks.asSequence()
-                            else message.historySegments.asSequence().flatMap { it.blocks.asSequence() }
-                        }
-                        historyReturnPages[1 - edgeIndex] = HistoryReturnPage(cursor.copy(edge = returnEdge, newer = !newer),
-                            HistoryScrollPage(returnRows, null, !newer && (evicted.size > returnRows.size || wasNewerDeferred),
-                                toolPresentations.copyForHistoryPage(blocks)))
-                    }
-                    shown = rows.toMutableList()
-                }
-                toolPresentations.adoptPrepared(prepared)
-                if (!automatic) requestScroll(follow = false)
-                publishChat()
-                if (display == null) prepareMessageActionSnapshot()
-                outcome = "published"
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                outcome = "cancelled"
-                throw cancelled
-            } catch (_: Exception) {
-                outcome = "failed"
-                RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_ERROR)
-            } finally {
-                earlierHistoryRead = null
-                earlierHistoryViewportEpoch = null
-                if (trace) {
-                    val end = System.nanoTime()
-                    app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_scroll_page",
-                        "automatic" to automatic, "display_window" to (display != null), "newer" to newer,
-                        "outcome" to outcome, "added_rows" to added,
-                        "read_and_dispatch_us" to (((if (resumedAfterRead == 0L) end else resumedAfterRead) - started) / 1000),
-                        "apply_us" to (if (resumedAfterRead == 0L) 0L else (end - resumedAfterRead) / 1000))
-                }
-                val next = pendingHistoryPage
-                pendingHistoryPage = null
-                if (next != null && (next != demand || outcome == "stale") &&
-                    (next.viewportEpoch == null || next.viewportEpoch == historyViewportEpoch) &&
-                    historyPageCurrent(next.cursor.conversation.value, next.cursor.editor))
-                    loadHistoryPage(next.automatic, next.cursor.newer, next.viewportEpoch)
-            }
-        }
-        earlierHistoryRead?.start()
-    }
-
-    private data class HistoryPageRequest(val cursor: HistoryPageCursor, val automatic: Boolean, val viewportEpoch: Long?)
-    private var pendingHistoryPage: HistoryPageRequest? = null
-    private data class HistoryScrollPage(val raw: List<Pair<Long, Message>>,
-        val projected: app.daiyu.android.storage.MessageDisplayWindow?, val moreAfterPage: Boolean,
-        val presentations: app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache)
-
     private fun copyMessage(id: String) {
         submissionTurns(chatState.turns, chatState.submissionPreview).filterIsInstance<ChatTurnUi.User>()
             .firstOrNull { it.pending && it.listKey == id }?.let { preview ->
@@ -8828,7 +8720,13 @@ class MainActivity : ComponentActivity() {
                 return
             }
         val turns = chatState.turns
-        val turn = turns.firstOrNull { it.matchesKey(id) } ?: return
+        val turn = turns.firstOrNull { it.matchesKey(id) }
+        if (turn == null) {
+            chatState.indexedHistory?.copyText(id)?.takeIf { it.isNotEmpty() }?.let {
+                (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("代鱼消息", it))
+            }
+            return
+        }
         val sources = ChatTurnMapper.sourceMessages(turn, shown.map { it.second })
         val first = sources.firstOrNull() ?: return
         val text = copyableImageHostText(first.copy(blocks = sources.flatMap { it.blocks })) ?: return

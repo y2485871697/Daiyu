@@ -204,6 +204,25 @@ class RuntimeDiagnosticsTest {
         } finally { RuntimeDiagnostics.clear() }
     }
 
+    @Test fun videoRemoveGateSeparatesCleanupAndPickerFromAnEnabledRemoveButton() {
+        RuntimeDiagnostics.install(Files.createTempDirectory("video-remove-gate").toFile())
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false
+        try {
+            for ((recovering, pickerOpen) in listOf(true to false, false to true, false to false)) {
+                RuntimeDiagnostics.videoRemoveGate(17, 2, routeEnabled = true, selectionBusy = false,
+                    visible = true, fenced = false, storageFailed = false, recovering = recovering, pickerOpen = pickerOpen)
+            }
+            RuntimeDiagnostics.awaitWrites()
+            val rows = RuntimeDiagnostics.export()
+            assertEquals(3, rows.length())
+            val gates = (0 until rows.length()).map { rows.getJSONObject(it).getJSONObject("attachment") }
+            assertTrue(gates.all { it.getString("kind") == "VIDEO" && it.getString("phase") == "REMOVE_GATE" })
+            assertTrue(gates[0].getBoolean("recovering_or_cleaning"))
+            assertTrue(gates[1].getBoolean("picker_open"))
+            assertEquals(listOf(false, false, true), gates.map { it.getBoolean("remove_enabled") })
+        } finally { RuntimeDiagnostics.clear() }
+    }
+
     @Test fun traceIsBoundedPairsFailuresAndNeverRecordsExceptionOrBusinessText() {
         RuntimeDiagnostics.install(Files.createTempDirectory("runtime-trace").toFile())
         RuntimeDiagnostics.awaitWrites()

@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +57,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.daiyu.android.VideoChatHost
 import app.daiyu.android.VideoDraftReceipt
 import app.daiyu.android.VideoDraftRequest
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.media.video.VideoAttachmentFailure
 import app.daiyu.android.videoReceiptMatches
 import kotlinx.coroutines.Dispatchers
@@ -119,6 +121,13 @@ internal fun VideoAttachments(
     // Never display previous route's items before the lifecycle effect has entered the new slot.
     if (state.conversation != conversation) return
     key(host, state.owner, state.visit) {
+        if (!hideDraft && state.items.isNotEmpty()) {
+            val pickerOpen = picker.selecting
+            LaunchedEffect(enabled, selectionBusy, state.visible, state.fenced, state.storageFailed, state.recovering, pickerOpen) {
+                RuntimeDiagnostics.videoRemoveGate(state.revision, state.items.size, enabled, selectionBusy,
+                    state.visible, state.fenced, state.storageFailed, state.recovering, pickerOpen)
+            }
+        }
         VideoAttachmentsContent(host, state, text, onHandoff, picker, modifier,
             enabled && !selectionBusy, enabled && !parentBusy, compact, pickRequest, onControls, onControlsDisposed, hideDraft)
     }

@@ -10,6 +10,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentKind
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentPhase
 import app.daiyu.android.media.video.*
 import java.util.Collections
 import java.util.UUID
@@ -421,9 +424,18 @@ internal class VideoChatHost internal constructor(
     /** Failed/cancelled imports keep their quota slot until the user explicitly removes them. */
     fun remove(key: String, expected: Snapshot = state): Boolean {
         checkThread()
-        if (!current(expected)) return false
         val target = selected
-        val item = target.items.firstOrNull { it.key == key } ?: return false
+        if (!current(expected)) {
+            RuntimeDiagnostics.composerAttachments(AttachmentKind.VIDEO, AttachmentPhase.REMOVE_REJECTED,
+                expected.owner.draftId, expected.revision, target = key, accepted = false, visible = visible)
+            return false
+        }
+        val item = target.items.firstOrNull { it.key == key }
+        if (item == null) {
+            RuntimeDiagnostics.composerAttachments(AttachmentKind.VIDEO, AttachmentPhase.REMOVE_REJECTED,
+                target.owner.draftId, target.revision, target = key, accepted = false, visible = visible)
+            return false
+        }
         target.items.remove(item)
         val signal = target.imports.remove(key)
         advance(target)
@@ -432,6 +444,8 @@ internal class VideoChatHost internal constructor(
         signal?.let { runCatching { it.cancel() } }
         if (saved) cleanup(target.owner)
         publish()
+        RuntimeDiagnostics.composerAttachments(AttachmentKind.VIDEO, AttachmentPhase.REMOVE_APPLIED,
+            target.owner.draftId, target.revision, target = key, accepted = saved, persisted = saved, visible = visible)
         return saved
     }
 

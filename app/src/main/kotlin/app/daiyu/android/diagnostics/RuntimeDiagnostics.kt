@@ -529,8 +529,23 @@ internal object RuntimeDiagnostics {
         } catch (_: Throwable) { dropped.incrementAndGet() }
     }
 
-    enum class AttachmentKind { REFERENCE, IMAGE, RASTER }
+    enum class AttachmentKind { REFERENCE, IMAGE, RASTER, VIDEO }
     enum class AttachmentPhase { REMOVE_REQUEST, REMOVE_APPLIED, REMOVE_REJECTED, PERSISTED, PERSIST_FAILED, PUBLISHED }
+
+    /** Emitted on UI gate changes, not per frame or per video. No media identifiers or content. */
+    fun videoRemoveGate(revision: Long, items: Int, routeEnabled: Boolean, selectionBusy: Boolean,
+        visible: Boolean, fenced: Boolean, storageFailed: Boolean, recovering: Boolean, pickerOpen: Boolean) {
+        if (directory == null) return
+        try {
+            val detail = JSONObject().put("kind", AttachmentKind.VIDEO.name).put("phase", "REMOVE_GATE")
+                .put("route_enabled", routeEnabled).put("selection_busy", selectionBusy).put("visible", visible)
+                .put("fenced", fenced).put("storage_failed", storageFailed).put("recovering_or_cleaning", recovering)
+                .put("picker_open", pickerOpen)
+                .put("remove_enabled", routeEnabled && !selectionBusy && visible && !fenced &&
+                    !storageFailed && !recovering && !pickerOpen)
+            emit(Stage.COMPOSER_ATTACHMENT, Code.END, 0, 0, revision, items.toLong(), attachment = detail)
+        } catch (_: Throwable) { dropped.incrementAndGet() }
+    }
 
     /** Bounded identity-only breadcrumbs survive without enabling verbose runtime tracing. */
     fun composerAttachments(kind: AttachmentKind, phase: AttachmentPhase, owner: String, revision: Long,

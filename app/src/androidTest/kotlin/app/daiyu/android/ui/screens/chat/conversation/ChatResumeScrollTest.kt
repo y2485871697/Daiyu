@@ -763,14 +763,17 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             navigation = ChatScrollRequest(2)
         }
         val list = ui.onNodeWithTag("chat-messages")
+        ui.waitForIdle()
         list.performScrollToIndex(49)
-        ui.waitForIdle()
-        assertFalse(mounted.get())
+        ui.onNodeWithTag("chat-turn:sealed-history-47").assertIsDisplayed()
+        ui.waitUntil(5_000) { !mounted.get() }
         val advanceCount = advances.get()
-        list.performScrollToIndex(1)
-        ui.waitForIdle()
-        assertTrue(mounted.get())
-        ui.onNodeWithText(prefixText).assertExists()
+        // Route the return through the real keyed navigation owner. A raw index scroll
+        // leaves tail-follow armed and can be undone by the next native layout pass.
+        mainThread { navigation = ChatScrollRequest(3, followBottom = false, listKey = prefixKey) }
+        ui.waitUntil(5_000) { mounted.get() }
+        ui.onNodeWithTag("chat-turn:$prefixKey").assertIsDisplayed()
+        ui.onNodeWithText(prefixText).assertIsDisplayed()
         ui.onNodeWithTag("work-process-header").assert(SemanticsMatcher.expectValue(
             androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "已折叠"))
         assertEquals(advanceCount, advances.get())

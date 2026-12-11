@@ -65,10 +65,13 @@ class ChatComposerActionMotionTest private constructor(private val scale: Compos
         ui.mainClock.autoAdvance = false
     }
 
-    private fun frame() = captureScreenNode(node("motion-button"))
+    private fun frame() = frameWithoutClockAdvance()
     private fun frameWithoutClockAdvance(tag: String = "motion-button"): ImageBitmap {
         val before = ui.mainClock.currentTime
-        val image = captureScreenNode(node(tag), advanceAnimationClock = false)
+        val target = node(tag)
+        // Copy from the activity window, not the screen compositor's previous buffer.
+        val image = if (tag == "motion-button" || tag == "attachment-motion-scene")
+            target.captureToImage() else captureScreenNode(target, advanceAnimationClock = false)
         assertEquals("capture must not advance the animation clock", before, ui.mainClock.currentTime)
         return image
     }
@@ -292,7 +295,7 @@ class ChatComposerActionMotionTest private constructor(private val scale: Compos
         } }
         val tags = listOf("chat-send", "chat-model", "chat-attach", "chat-reasoning", "chat-context")
         awaitVisualIdle()
-        val before = tags.associateWith { captureScreenNode(node(it)) }
+        val before = tags.associateWith { node(it).captureToImage() }
         ui.runOnIdle { state = state.copy(enabled = false, drawerKeepsComposerAppearance = true) }
         listOf("chat-send", "chat-model", "chat-attach", "chat-reasoning", "chat-draft").forEach {
             node(it).assertIsNotEnabled()
@@ -300,7 +303,7 @@ class ChatComposerActionMotionTest private constructor(private val scale: Compos
         awaitVisualIdle()
         tags.forEach { tag ->
             assertEquals("drawer must not dim $tag", 0,
-                differentPixels(before.getValue(tag), captureScreenNode(node(tag))))
+                differentPixels(before.getValue(tag), node(tag).captureToImage()))
         }
         node("chat-send").performTouchInput { click() }
         assertEquals(0, sends)

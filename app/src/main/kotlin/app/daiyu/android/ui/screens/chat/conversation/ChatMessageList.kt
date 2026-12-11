@@ -861,6 +861,12 @@ internal fun ChatMessageList(
                 }
             },
             outputPending = { itemKey -> nestedStates[itemKey]?.textClearance?.typingPending == true },
+            protectsTerminalReveal = { itemKey ->
+                val turn = currentAssistants[itemKey]
+                itemKey == currentTailKey && followBottom && turn != null &&
+                    turn.status != RunStatus.RUNNING && !turn.isStreaming && projectionReady(turn) &&
+                    !revealSettled(turn) && nestedStates[itemKey]?.textClearance?.typingPending == true
+            },
             detachFollow = { followBottom = false; wasDragged = false },
             correctAnchor = { itemKey, remaining ->
                 var consumed = 0f

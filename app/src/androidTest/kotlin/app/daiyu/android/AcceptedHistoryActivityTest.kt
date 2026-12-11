@@ -360,12 +360,27 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
         val conversation = seedHistory("bounded-history", 120)
         mainThread { activity.select(conversation) }
         awaitShown { it.size == 50 }
-        for (size in listOf(74, 98, 122, 146, 170, 194, 200)) {
-            mainThread { call("loadEarlier", true) }
-            awaitShown { it.size == size && field("earlierHistoryRead") == null }
+        val persisted = fixture.database.messages(conversation.id, limit = 200).map { it.first }
+        val oldest = fixture.database.messages(conversation.id, before = persisted.first(), limit = 200).map { it.first }
+        val allSequences = oldest + persisted
+        assertEquals(240, allSequences.size)
+        var oldestIndex = allSequences.size - 50
+        while (oldestIndex > 0) {
+            val requestedFirst = allSequences[oldestIndex]
+            val expectedIndex = (oldestIndex - 24).coerceAtLeast(0)
+            mainThread {
+                assertEquals(requestedFirst, shown().first().first)
+                call("loadEarlier", true)
+            }
+            // A full window stays at 200 rows. Wait for the actual sequence to move,
+            // not for the row count, and ensure the single-flight reader has settled.
+            awaitShown { it.firstOrNull()?.first != requestedFirst && field("earlierHistoryRead") == null }
+            mainThread {
+                val expected = allSequences.drop(expectedIndex).take(200)
+                assertEquals(expected, shown().map { it.first })
+            }
+            oldestIndex = expectedIndex
         }
-        mainThread { call("loadEarlier", true) }
-        awaitShown { it.size == 200 && it.first().second.id == MessageId("bounded-history-user-0") }
         mainThread { assertEquals(true, field("historyNewerDeferred")) }
         val list = ui.onNodeWithTag("chat-messages")
         list.performScrollToIndex(197)
@@ -379,10 +394,7 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
             assertEquals(MessageId("bounded-history-answer-119"), shown().last().second.id)
             assertEquals(false, field("historyNewerDeferred"))
         }
-        val all = fixture.database.messages(conversation.id, limit = 200).map { it.first }
-        val restored = mutableListOf<Long>()
-        mainThread { restored.addAll(shown().map { it.first }) }
-        assertEquals(all, restored)
+        mainThread { assertEquals(persisted, shown().map { it.first }) }
     }
 
     fun testOlderReadDoesNotReplaceLatestWindowAfterDirectionReversal() {

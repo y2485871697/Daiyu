@@ -59,6 +59,7 @@ internal class WorkflowDisclosureViewport(
     val output: (String) -> Any? = { null },
     val outputPending: (String) -> Boolean = { false },
     val detachFollow: () -> Unit = {},
+    val protectsTerminalReveal: (String) -> Boolean = { false },
 ) {
     var followingOnPress = false
     var diagnostics: () -> String = { "" }
@@ -222,7 +223,8 @@ internal class WorkflowDisclosureMotion(
         val refreshGeometry = pendingHeight != null && pendingHeight != lastRefreshedHeight
         lastRefreshedHeight = pendingHeight
         val safeBottomChanged = viewport.bounds()?.bottom != anchoredSafeBottom
-        if (!anchorCorrectionPosted && !refreshGeometry && !safeBottomChanged) return
+        val terminalOverflow = viewport.protectsTerminalReveal(context.itemKey) && (anchorClearance() ?: 0f) > .5f
+        if (!anchorCorrectionPosted && !refreshGeometry && !safeBottomChanged && !terminalOverflow) return
         anchorCorrectionPosted = false
         correctAnchor(refreshGeometry = refreshGeometry)
         requester.finishIfSettled()
@@ -282,7 +284,8 @@ internal class WorkflowDisclosureMotion(
         val placed = container?.takeIf { it.isAttached } ?: return null
         // Content appended below the anchored card stays with the paced list follower.
         val cardBottom = placed.positionInWindow().y + placed.size.height
-        val overflow = workflowDisclosureCardClearance(turnClearance, cardBottom, safe.bottom)
+        val overflow = if (context.viewport.protectsTerminalReveal(context.itemKey) && turnClearance > 0f)
+            turnClearance else workflowDisclosureCardClearance(turnClearance, cardBottom, safe.bottom)
         return overflow.takeIf { !animating && anchorAtTop || it > 0f }
     }
 

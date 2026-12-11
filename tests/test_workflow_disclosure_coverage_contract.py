@@ -151,11 +151,22 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         self.assertIn('val pixels = layoutHeight(expanded, settledExpanded)', extent)
         work = (CHAT / 'WorkProcessCard.kt').read_text()
         self.assertIn('detailExtent::pendingHeight', work)
-        self.assertIn('if (!anchorCorrectionPosted && !refreshGeometry && !safeBottomChanged) return', pre_draw)
+        self.assertIn('if (!anchorCorrectionPosted && !refreshGeometry && !safeBottomChanged && !terminalOverflow) return', pre_draw)
         self.assertIn('correctAnchor(refreshGeometry = refreshGeometry)', pre_draw)
         anchor = motion.split('private fun correctAnchor(', 1)[1].split('private fun chooseDirection()', 1)[0]
         self.assertIn('if (refreshGeometry || settling || abs(anchorDelta()) > .5f', anchor)
         self.assertLess(anchor.index('Snapshot.sendApplyNotifications()'), anchor.index('viewport.correctAnchor('))
+
+    def test_terminal_reveal_keeps_the_tail_clear_while_a_disclosure_owns_scroll(self):
+        motion = (CHAT / 'WorkflowDisclosureMotion.kt').read_text()
+        self.assertIn('val terminalOverflow = viewport.protectsTerminalReveal(context.itemKey)', motion)
+        self.assertIn('protectsTerminalReveal(context.itemKey) && turnClearance > 0f', motion)
+        self.assertIn('turnClearance else workflowDisclosureCardClearance', motion)
+        chat = (CHAT / 'ChatMessageList.kt').read_text()
+        guard = chat.split('protectsTerminalReveal = { itemKey ->', 1)[1].split('},', 1)[0]
+        for condition in ('itemKey == currentTailKey', 'followBottom', 'turn.status != RunStatus.RUNNING',
+                          'projectionReady(turn)', '!revealSettled(turn)', 'typingPending == true'):
+            self.assertIn(condition, guard)
 
     def test_full_extent_is_a_parent_measure_dependency_even_when_the_viewport_is_fixed(self):
         source = (CHAT / 'ChatMessageList.kt').read_text()

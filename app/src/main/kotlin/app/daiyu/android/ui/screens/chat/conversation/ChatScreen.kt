@@ -312,10 +312,25 @@ internal fun DaiyuChatScreen(
     val conversationKey = state.conversationKey
     val previousKey = reply?.listKey
     val submittedSuccessor = rememberUpdatedState(conversationKey to displayedTurns)
+    val replayScreenId = remember { ChatGeometryTrace.newId() }
+    if (ChatGeometryTrace.active) {
+        // The same control can survive the candidate becoming the owning page. Mount-only
+        // flags cannot tell when its already-mounted workflow was allowed to play.
+        DisposableEffect(presentation, presentationActive, state.historyReady, reply?.status) {
+            if (ChatGeometryTrace.active) ChatGeometryTrace.sample("reply_presentation_state",
+                "screen" to replayScreenId,
+                "conversation" to ChatGeometryTrace.replayOwnerId(conversationKey),
+                "row" to ChatGeometryTrace.replayOwnerId(previousKey), "reply" to presentation.diagnosticId,
+                "scope" to presentation.workflowScope.diagnosticId, "status" to reply?.status?.name,
+                "active" to presentationActive, "history_ready" to state.historyReady)
+            onDispose { }
+        }
+    }
     DisposableEffect(presentation) {
         fun traceBinding(phase: String) {
             if (ChatGeometryTrace.active) ChatGeometryTrace.sample("reply_presentation_binding",
-                "phase" to phase, "conversation" to ChatGeometryTrace.replayOwnerId(conversationKey),
+                "phase" to phase, "screen" to replayScreenId, "retention" to presentationRetention?.diagnosticId,
+                "conversation" to ChatGeometryTrace.replayOwnerId(conversationKey),
                 "row" to ChatGeometryTrace.replayOwnerId(previousKey), "reply" to presentation.diagnosticId,
                 "scope" to presentation.workflowScope.diagnosticId, "retention_hit" to reusedPresentation,
                 "status_at_mount" to reply?.status?.name, "runtime_phase_at_mount" to runtimePhase.name,

@@ -124,13 +124,36 @@ internal class ChatReplyPresentationRetention {
     private var owner: Pair<String, String>? = null
     private var control: ReplyPresentationControl? = null
 
-    fun find(conversation: String?, row: String?): ReplyPresentationControl? =
-        control.takeIf { conversation != null && row != null && owner == (conversation to row) }
+    val diagnosticId by lazy(LazyThreadSafetyMode.NONE) { ChatGeometryTrace.newId() }
+
+    fun find(conversation: String?, row: String?): ReplyPresentationControl? {
+        val storedOwner = owner
+        val storedControl = control
+        val retained = storedControl.takeIf { conversation != null && row != null && storedOwner == (conversation to row) }
+        // Read at lookup time: a SideEffect from the incoming page can overwrite the slot later.
+        // This is a candidate lookup, not a commit; pair it with reply_presentation_binding.
+        if (ChatGeometryTrace.active) ChatGeometryTrace.sample("reply_retention_lookup",
+            "retention" to diagnosticId,
+            "conversation" to ChatGeometryTrace.replayOwnerId(conversation),
+            "row" to ChatGeometryTrace.replayOwnerId(row),
+            "stored_conversation" to ChatGeometryTrace.replayOwnerId(storedOwner?.first),
+            "stored_row" to ChatGeometryTrace.replayOwnerId(storedOwner?.second),
+            "stored_reply" to storedControl?.diagnosticId,
+            "result" to when {
+                conversation == null || row == null -> "missing_key"
+                storedControl == null -> "empty"
+                retained != null -> "hit"
+                storedOwner?.first != conversation -> "other_conversation"
+                else -> "other_row"
+            })
+        return retained
+    }
 
     fun retain(conversation: String, row: String, presentation: ReplyPresentationControl) {
         val nextOwner = conversation to row
         if (ChatGeometryTrace.active && (owner != nextOwner || control !== presentation)) {
             ChatGeometryTrace.sample("reply_retention_write",
+                "retention" to diagnosticId,
                 "conversation" to ChatGeometryTrace.replayOwnerId(conversation),
                 "row" to ChatGeometryTrace.replayOwnerId(row), "reply" to presentation.diagnosticId,
                 "previous_conversation" to ChatGeometryTrace.replayOwnerId(owner?.first),

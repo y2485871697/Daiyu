@@ -78,6 +78,38 @@ class WorkflowNarrationCompositionTest {
         assertFalse(writes.toString().contains("private"))
     }
 
+    @Test fun retentionLookupDistinguishesMissingRowFromCrossConversationReplacement() {
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        val events = mutableListOf<org.json.JSONObject>()
+        val retention = ChatReplyPresentationRetention()
+        val first = ReplyPresentationControl("private-row-a", true)
+        val second = ReplyPresentationControl("private-row-b", true)
+        trace.observe { if (it.optString("event").startsWith("reply_retention_")) events.add(it) }.use {
+            assertNull(retention.find("private-conversation-a", "private-row-a"))
+            retention.retain("private-conversation-a", "private-row-a", first)
+            assertNull(retention.find("private-conversation-a", null))
+            assertNull(retention.find("private-conversation-a", "private-row-other"))
+            assertSame(first, retention.find("private-conversation-a", "private-row-a"))
+            retention.retain("private-conversation-b", "private-row-b", second)
+            assertNull(retention.find("private-conversation-a", "private-row-a"))
+        }
+        val lookups = events.filter { it.getString("event") == "reply_retention_lookup" }
+        assertEquals(listOf("empty", "missing_key", "other_row", "hit", "other_conversation"),
+            lookups.map { it.getString("result") })
+        assertTrue(events.all { it.getLong("retention") == retention.diagnosticId })
+        assertTrue(lookups.first().isNull("stored_reply"))
+        assertTrue(lookups[1].isNull("row"))
+        assertEquals(first.diagnosticId, lookups[1].getLong("stored_reply"))
+        assertEquals(first.diagnosticId, lookups[3].getLong("stored_reply"))
+        val replacement = events.last { it.getString("event") == "reply_retention_write" }
+        val returned = lookups.last()
+        assertEquals(replacement.getLong("previous_conversation"), returned.getLong("conversation"))
+        assertEquals(replacement.getLong("conversation"), returned.getLong("stored_conversation"))
+        assertEquals(replacement.getLong("row"), returned.getLong("stored_row"))
+        assertEquals(second.diagnosticId, returned.getLong("stored_reply"))
+        assertFalse(events.toString().contains("private"))
+    }
+
     private class NoNodes : AbstractApplier<Unit>(Unit) {
         override fun insertBottomUp(index: Int, instance: Unit) = Unit
         override fun insertTopDown(index: Int, instance: Unit) = Unit

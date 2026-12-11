@@ -6246,6 +6246,7 @@ class MainActivity : ComponentActivity() {
             val anchors = app.daiyu.android.timeline.displayTimelineAnchors(display)
             val timeline = app.daiyu.android.timeline.withStoppedDisplayRows(display, controller.timelineHistory(id, anchors, includeLegacy = false))
             val checkActive = { if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException() }
+            prepareRestoredMarkdown(display, checkActive = checkActive)
             val presentations = app.daiyu.android.ui.screens.chat.conversation.prepareHistoryPresentations(
                 id.value, emptyList(), display, checkActive = checkActive)
             val reconnects = timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
@@ -6256,6 +6257,10 @@ class MainActivity : ComponentActivity() {
             val turns = ChatTurnMapper.mapDisplay(display, toolReceipt = receipt, presentations = presentations,
                 timestamp = { time -> MessageTimestampFormatter.timestamp(time, timestamps) }, reconnects = reconnects,
                 boundariesAfter = app.daiyu.android.timeline.workflowBoundaries(timeline), childTaskNames = storedReceipts.childAgentNames)
+                .map { turn ->
+                    if (turn is ChatTurnUi.Assistant && turn.status != RunStatus.RUNNING)
+                        turn.copy(workflowPrefixSealed = true) else turn
+                }
             val copyText = turns.associate { turn -> turn.listKey to when (turn) {
                 is ChatTurnUi.User -> turn.text
                 is ChatTurnUi.Assistant -> turn.finalText
@@ -6264,7 +6269,7 @@ class MainActivity : ComponentActivity() {
                 MessageMediaVideoBinding(row.id, row.run, it.video)
             }
             app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content(turns, timeline,
-                copyText, videoBindings, display.rows.sumOf { ChatHistoryPayload.retained(it.second) } * 2)
+                copyText, videoBindings, indexedHistoryRenderBytes(turns, timeline, copyText, videoBindings))
         }
     }
 

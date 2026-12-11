@@ -89,11 +89,12 @@ class IndexedChatHistory internal constructor(
             val near = demand.near.toSet()
             demand.visible.forEach { lru[it] } // Recency follows actual reading, not prefetch order.
             val eligible: (Int) -> Boolean = { it in index.rows.indices && it !in content && it !in failed && it !in attempted }
-            val next = demand.visible.firstOrNull(eligible) ?: demand.near.firstOrNull { position ->
+            val admissible: (Int) -> Boolean = { position ->
                 eligible(position) && knownCosts[position]?.let { cost ->
                     historyCacheEvictions(lru, bytes, position, cost, keep, near, budget, visibleBudget) != null
                 } != false
             }
+            val next = demand.visible.firstOrNull(admissible) ?: demand.near.firstOrNull(admissible)
             if (next == null) { demand = requests.receive(); attempted = hashSetOf(); continue }
             attempted += next
             val started = System.nanoTime()

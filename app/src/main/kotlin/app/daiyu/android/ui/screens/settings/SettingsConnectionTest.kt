@@ -4,8 +4,10 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.daiyu.android.domain.ArkAgentPlanEndpoint
 import app.daiyu.android.model.catalog.ModelConnectionResult
 import app.daiyu.android.model.catalog.RemoteModelFailure
+import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal typealias ModelConnectionTester =
@@ -50,13 +52,13 @@ internal fun rememberSettingsConnectionTest(draft: ModelSettingsDraftUi, enabled
                 invoke(frozen.draft, original::get) { result ->
                     if (visit.get() && request === original && !original.get() && currentEnabled && currentDraftOwner == frozen &&
                         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                        request = null; original.set(true); status = connectionTestMessage(result, app.daiyu.android.voice.providers.DoubaoSpeech.isOpenspeech(frozen.draft.endpoint))
+                        request = null; original.set(true); status = connectionTestMessageForEndpoint(result, frozen.draft.endpoint)
                     }
                 }
             } catch (_: Exception) { false }
             if (!accepted && request === original) {
-                original.set(true); request = null; status = connectionTestMessage(ModelConnectionResult.Failed(RemoteModelFailure.REQUEST),
-                    app.daiyu.android.voice.providers.DoubaoSpeech.isOpenspeech(frozen.draft.endpoint))
+                original.set(true); request = null; status = connectionTestMessageForEndpoint(
+                    ModelConnectionResult.Failed(RemoteModelFailure.REQUEST), frozen.draft.endpoint)
             }
         }
     }, cancel = ::cancel)
@@ -66,4 +68,34 @@ internal fun connectionTestMessage(result: ModelConnectionResult, speechOnly: Bo
     ModelConnectionResult.SpeechConnected -> "语音合成成功"
     is ModelConnectionResult.Connected -> "连接成功，返回 ${result.modelCount} 个模型"
     is ModelConnectionResult.Failed -> if (speechOnly) "语音合成失败" else "连接失败"
+}
+
+/** Only surface classified diagnostics, never upstream bodies, headers or URLs. */
+internal fun connectionTestMessageForEndpoint(result: ModelConnectionResult, endpoint: String): String {
+    if (result is ModelConnectionResult.Failed) {
+        val uri = try { URI(endpoint.trim()) } catch (_: java.net.URISyntaxException) { null }
+        val plan = ArkAgentPlanEndpoint.MESSAGES_PREFIX
+        val openAi = ArkAgentPlanEndpoint.OPENAI_BASE_PATH
+        if (uri != null && ArkAgentPlanEndpoint.matches(uri, ArkAgentPlanEndpoint.MESSAGES_BASE_PATH,
+                plan, "$plan/messages", openAi, "$openAi/responses", "$openAi/chat/completions")) {
+            val reason = when (result.reason) {
+                RemoteModelFailure.AUTHENTICATION -> "鉴权失败，请检查 Agent Plan 的 API Key"
+                RemoteModelFailure.PERMISSION -> "无权访问模型列表，请检查套餐和 Key 权限"
+                RemoteModelFailure.ENDPOINT -> "模型列表接口不可用，请核对地址与上游格式"
+                RemoteModelFailure.INVALID_ENDPOINT -> "地址与上游格式不匹配或地址无效"
+                RemoteModelFailure.PROTOCOL -> "上游返回的模型列表格式不兼容"
+                RemoteModelFailure.RATE_LIMIT -> "上游限流"
+                RemoteModelFailure.SERVER -> "上游服务异常"
+                RemoteModelFailure.REDIRECT -> "上游返回重定向，未继续请求"
+                RemoteModelFailure.TIMEOUT -> "请求超时"
+                RemoteModelFailure.NETWORK -> "无法连接上游，请检查网络"
+                RemoteModelFailure.TLS -> "TLS 连接失败"
+                RemoteModelFailure.CANCELLED -> "测试已取消"
+                RemoteModelFailure.REQUEST -> "模型列表请求失败"
+            }
+            val http = result.httpStatus?.takeIf { it in 300..599 }?.let { "（HTTP $it）" }.orEmpty()
+            return "$reason$http"
+        }
+    }
+    return connectionTestMessage(result, app.daiyu.android.voice.providers.DoubaoSpeech.isOpenspeech(endpoint))
 }

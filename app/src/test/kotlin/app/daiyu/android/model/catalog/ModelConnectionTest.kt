@@ -51,7 +51,7 @@ class ModelConnectionTest {
             500 to RemoteModelFailure.SERVER, 302 to RemoteModelFailure.REDIRECT)) {
             val service = ModelCatalogService({ error("saved source") }, RemoteModelFetcher { url -> Connection(url, status, "secret-body-canary") })
             val result = service.testDraft(draft()) { false }
-            assertEquals(ModelConnectionResult.Failed(reason), result)
+            assertEquals(ModelConnectionResult.Failed(reason, status), result)
             assertFalse(result.toString().contains("secret")); assertFalse(result.toString().contains("draft.invalid"))
         }
     }

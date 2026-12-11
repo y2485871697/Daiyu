@@ -23,4 +23,27 @@ class SettingsConnectionMessageTest {
             assertEquals("语音合成失败", connectionTestMessage(result, speechOnly = true))
         }
     }
+
+    @Test fun officialArkPlanShowsDistinctSafeDiagnosticsForBothBaseUrls() {
+        val origin = "https://ark.cn-beijing.volces.com"
+        for (path in listOf("/api/plan", "/api/plan/v3/")) {
+            val endpoint = origin + path
+            assertEquals("鉴权失败，请检查 Agent Plan 的 API Key（HTTP 401）", connectionTestMessageForEndpoint(
+                ModelConnectionResult.Failed(RemoteModelFailure.AUTHENTICATION, 401), endpoint))
+            assertEquals("模型列表接口不可用，请核对地址与上游格式（HTTP 404）", connectionTestMessageForEndpoint(
+                ModelConnectionResult.Failed(RemoteModelFailure.ENDPOINT, 404), endpoint))
+            assertEquals("无法连接上游，请检查网络", connectionTestMessageForEndpoint(
+                ModelConnectionResult.Failed(RemoteModelFailure.NETWORK), endpoint))
+            assertEquals("连接成功，返回 2 个模型", connectionTestMessageForEndpoint(ModelConnectionResult.Connected(2), endpoint))
+        }
+    }
+
+    @Test fun diagnosticsDoNotApplyToMeteredArkOrLookalikeOrigins() {
+        val failure = ModelConnectionResult.Failed(RemoteModelFailure.AUTHENTICATION, 401)
+        for (endpoint in listOf("https://ark.cn-beijing.volces.com/api/v3",
+            "https://ark.cn-beijing.volces.com.example.invalid/api/plan/v3", "not a URI")) {
+            assertEquals("连接失败", connectionTestMessageForEndpoint(failure, endpoint))
+        }
+    }
+
 }

@@ -64,8 +64,8 @@ class ModelCatalogService(
     } catch (_: CancellationException) {
         ModelConnectionResult.Failed(RemoteModelFailure.CANCELLED)
     } catch (failure: RemoteModelException) {
-        ModelConnectionResult.Failed(if (isCancelled() || Thread.currentThread().isInterrupted)
-            RemoteModelFailure.CANCELLED else failure.failure)
+        if (isCancelled() || Thread.currentThread().isInterrupted) ModelConnectionResult.Failed(RemoteModelFailure.CANCELLED)
+        else ModelConnectionResult.Failed(failure.failure, failure.statusCode)
     } catch (_: Exception) {
         ModelConnectionResult.Failed(if (isCancelled() || Thread.currentThread().isInterrupted)
             RemoteModelFailure.CANCELLED else RemoteModelFailure.REQUEST)

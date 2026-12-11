@@ -113,6 +113,32 @@ class RemoteModelFetcher(
         }
     }
 
+    /** This public source never receives Provider credentials, headers, or overrides. */
+    internal fun fetchArkPlanCatalog(protocol: ProviderProtocol, isCancelled: () -> Boolean): List<RemoteModel> {
+        checkCancelled(isCancelled)
+        var connection: HttpURLConnection? = null
+        try {
+            connection = connect(URL(ArkPlanPublicCatalog.SOURCE))
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = DEFAULT_TIMEOUT_MILLIS
+            connection.readTimeout = DEFAULT_TIMEOUT_MILLIS
+            connection.requestMethod = "GET"
+            connection.setRequestProperty("Accept", "text/markdown")
+            checkCancelled(isCancelled)
+            val status = connection.responseCode
+            checkCancelled(isCancelled)
+            if (status != 200) {
+                val failure = if (status in 300..399) RemoteModelFailure.REDIRECT else statusFailure(status)
+                throw RemoteModelException(failure, status)
+            }
+            val body = readBody(connection.inputStream, isCancelled, MAX_PLAN_DOC_BYTES)
+            checkCancelled(isCancelled)
+            return ArkPlanPublicCatalog.parse(body, protocol).also { checkCancelled(isCancelled) }
+        } finally {
+            try { connection?.disconnect() } catch (_: Exception) { /* preserve read outcome */ }
+        }
+    }
+
     /** The Plan catalog can reject a valid Plan key. An empty request on the actual route
      * reaches model validation only after authentication; there is no model, input or inference. */
     internal fun testArkPlan(request: RemoteModelRequest, endpoint: String, isCancelled: () -> Boolean): ModelConnectionResult {
@@ -352,6 +378,7 @@ class RemoteModelFetcher(
         const val DEFAULT_TIMEOUT_MILLIS: Int = 20_000
         const val MAX_TIMEOUT_MILLIS: Int = 120_000
         private const val MAX_BODY_BYTES: Int = 2 * 1024 * 1024
+        private const val MAX_PLAN_DOC_BYTES: Int = 256 * 1024
         private const val MAX_PROBE_BODY_BYTES: Int = 16 * 1024
         private const val ANTHROPIC_VERSION = "2023-06-01"
     }

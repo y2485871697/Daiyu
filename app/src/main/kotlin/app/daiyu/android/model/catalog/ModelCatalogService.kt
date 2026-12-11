@@ -81,8 +81,8 @@ class ModelCatalogService(
             settings.validateConnection()
             return app.daiyu.android.voice.providers.DoubaoSpeech.catalogModels.map { (id, label) -> RemoteModel(id, label) }
         }
-        val request = catalogRequest(settings)
-        val models = fetcher.fetch(request, isCancelled)
+        val models = if (arkPlanConnectionEndpoint(settings) != null) fetcher.fetchArkPlanCatalog(settings.protocol, isCancelled)
+            else fetcher.fetch(catalogRequest(settings), isCancelled)
         if (Thread.currentThread().isInterrupted || isCancelled()) throw InterruptedException()
         return models
     }

@@ -304,7 +304,7 @@ internal fun <T> LocalCatalogModelsScreen(
             item("catalog-state") {
                 val add = if (actions.add != null && editorEnabled && editingEnabled && selection == null && loaded && snapshot != null)
                     ({ notice = null; editorStale = false; addingBase = snapshot; adding = Any() }) else null
-                if (managementEndpoint != null) ProviderModelManagementCard(managementEndpoint, fetchingModels, onFetchModels.takeIf { editorEnabled && selection == null }, add)
+                if (managementEndpoint != null) ProviderModelManagementCard(fetchingModels, onFetchModels.takeIf { editorEnabled && selection == null }, add)
                 else if (actions.add != null) SettingsCard {
                     SettingsRow("添加自定义模型", summary = "手动填写展示名称与 Model ID", tag = "local-model-add",
                         leading = { DaiyuIcon(DaiyuIcons.Add, null) }, showChevron = true, onClick = add)

@@ -10,13 +10,14 @@ import java.net.URL
 
 class ModelCatalogServiceTest {
     private fun settings() = ModelSettings("https://example.invalid/v1/responses", "", "saved-key", false)
-    private class Connection(url: URL) : HttpURLConnection(url) {
+    private class Connection(url: URL,
+        private val body: String = """{"data":[{"id":"fixture"}]}""", private val status: Int = 200) : HttpURLConnection(url) {
         var closed = false
         override fun connect() {}
         override fun disconnect() { closed = true }
         override fun usingProxy() = false
-        override fun getResponseCode() = 200
-        override fun getInputStream() = """{"data":[{"id":"fixture"}]}""".byteInputStream()
+        override fun getResponseCode() = status
+        override fun getInputStream() = body.byteInputStream()
     }
     @Test fun savedAndDraftCataloguesAndConnectionTestUseTheConfiguredMessagesVersion() {
         val connections = mutableListOf<Connection>()
@@ -105,29 +106,77 @@ class ModelCatalogServiceTest {
             assertEquals(expected, remoteModelsEndpoint(request.baseUrl, request.protocol))
         }
     }
-    @Test fun arkPlanCatalogUsesTheMatchingSubscriptionPrefixAndCredential() {
+    private fun documentedPlanExample(kind: String, path: String, id: String) = """
+        ${"```"}JSON
+        { "provider": {
+        ...
+          "volcengine-agent-plan": {
+            "kind": "$kind",
+            "options": { "baseURL": "https://ark.cn-beijing.volces.com$path" },
+            "models": { "$id": { "limit": { "context": 256000 } } }
+          }
+        ...
+        }}
+        ${"```"}
+    """.trimIndent()
+
+    @Test fun arkPlanCatalogReadsTheMatchingPublishedProtocolWithoutSendingProviderCredentials() {
         val origin = "https://ark.cn-beijing.volces.com"
-        var connection: Connection? = null
+        val docs = listOf(
+            documentedPlanExample("anthropic", "/api/plan", "messages-model"),
+            documentedPlanExample("openai-compatible", "/api/plan/v3", "chat-model"),
+            documentedPlanExample("openai", "/api/plan/v3", "responses-model"),
+        ).joinToString("\n\n").replace("\n", "\r\n")
+        val connections = mutableListOf<Connection>()
         val service = ModelCatalogService({ error("no fallback") }, RemoteModelFetcher { url ->
-            Connection(url).also { connection = it }
+            Connection(url, docs).also { connections.add(it) }
         })
-        for ((protocol, path, modelPath) in listOf(
-            Triple(ProviderProtocol.MESSAGES, "/api/plan", "/api/plan/v1/models"),
-            Triple(ProviderProtocol.MESSAGES, "/api/plan/v1/messages", "/api/plan/v1/models"),
-            Triple(ProviderProtocol.RESPONSES, "/api/plan/v3", "/api/plan/v3/models"),
-            Triple(ProviderProtocol.RESPONSES, "/api/plan/v3/responses", "/api/plan/v3/models"),
-            Triple(ProviderProtocol.CHAT_COMPLETIONS, "/api/plan/v3", "/api/plan/v3/models"),
+        val customHeaders = app.daiyu.android.model.ProviderHeaders.parse("""{"x-tenant":"private"}""")
+        for ((protocol, path, id) in listOf(
+            Triple(ProviderProtocol.MESSAGES, "/api/plan", "messages-model"),
+            Triple(ProviderProtocol.MESSAGES, "/api/plan/v1/messages", "messages-model"),
+            Triple(ProviderProtocol.RESPONSES, "/api/plan/v3", "responses-model"),
+            Triple(ProviderProtocol.RESPONSES, "/api/plan/v3/responses", "responses-model"),
+            Triple(ProviderProtocol.CHAT_COMPLETIONS, "/api/plan/v3", "chat-model"),
         )) {
-            val draft = settings().copy(endpoint = origin + path, protocol = protocol)
-            connection = null
-            assertEquals(1, service.fetchDraft(draft).size)
-            val captured = checkNotNull(connection)
-            assertEquals(origin + modelPath, captured.url.toString())
+            val draft = settings().copy(endpoint = origin + path, protocol = protocol, customHeaders = customHeaders)
+            assertEquals(listOf(RemoteModel(id, id)), service.fetchDraft(draft))
+        }
+        assertEquals(5, connections.size)
+        for (captured in connections) {
+            assertEquals("https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-zcode.md", captured.url.toString())
             assertEquals("GET", captured.requestMethod)
-            assertEquals("Bearer saved-key", captured.getRequestProperty("Authorization"))
-            assertNull(captured.getRequestProperty("x-api-key"))
+            assertEquals("text/markdown", captured.getRequestProperty("Accept"))
+            for (header in listOf("Authorization", "x-api-key", "x-tenant", "anthropic-version")) {
+                assertNull(captured.getRequestProperty(header))
+            }
+            assertFalse(captured.instanceFollowRedirects)
             assertTrue(captured.closed)
         }
+    }
+
+    @Test fun arkPlanCatalogDoesNotSubstituteAnUnmatchedOrAmbiguousModelList() {
+        val example = documentedPlanExample("openai", "/api/plan/v3", "responses-model")
+        for (markdown in listOf(example.replace("/api/plan/v3", "/api/v3"), "$example\n$example",
+            example.replace("responses-model", "invalid model"), "<html>no catalogue</html>")) {
+            try { ArkPlanPublicCatalog.parse(markdown, ProviderProtocol.RESPONSES); fail("must reject") }
+            catch (failure: RemoteModelException) { assertEquals(RemoteModelFailure.PROTOCOL, failure.failure) }
+        }
+    }
+
+    @Test fun arkPlanCatalogDoesNotFollowRedirectsOrConnectAfterCancellation() {
+        val draft = settings().copy(endpoint = "https://ark.cn-beijing.volces.com/api/plan/v3")
+        val connections = mutableListOf<Connection>()
+        val service = ModelCatalogService({ error("no fallback") }, RemoteModelFetcher { url ->
+            Connection(url, status = 307).also { connections.add(it) }
+        })
+        try { service.fetchDraft(draft) { true }; fail("must cancel") }
+        catch (_: InterruptedException) {}
+        assertTrue(connections.isEmpty())
+        try { service.fetchDraft(draft); fail("must reject redirect") }
+        catch (failure: RemoteModelException) { assertEquals(RemoteModelFailure.REDIRECT, failure.failure) }
+        assertFalse(connections.single().instanceFollowRedirects)
+        assertTrue(connections.single().closed)
     }
 
     @Test fun invalidDraftCannotConnectOrFallBackToSaved() {

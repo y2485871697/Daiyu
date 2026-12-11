@@ -13,12 +13,12 @@ import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
 
 @Composable
-internal fun ProviderModelManagementCard(endpoint: String, loading: Boolean = false,
+internal fun ProviderModelManagementCard(loading: Boolean = false,
     onFetch: (() -> Unit)? = null, onAdd: (() -> Unit)? = null) {
     SettingsSectionTitle("模型管理")
     SettingsCard {
         SettingsRow(if (loading) "正在拉取模型" else "从远端自动拉取",
-            summary = if (endpoint.isBlank()) "读取供应商的 /models 列表" else "读取当前供应商的 /models 列表",
+            summary = "读取当前供应商的模型列表",
             tag = "model-catalog-fetch", leading = { DaiyuIcon(DaiyuIcons.Import, null) },
             onClick = onFetch, trailing = {})
         SettingsRow("添加自定义模型", summary = "手动填写展示名称与 Model ID",
@@ -36,7 +36,7 @@ internal fun ProviderEmptyModelsPage(title: String, onBack: () -> Unit,
     var query by queryState
     SettingsScaffoldPage(title, onBack, listState = listState) {
         tabs()
-        item("model-management") { ProviderModelManagementCard("") }
+        item("model-management") { ProviderModelManagementCard() }
         item("model-search") {
             SettingsSectionTitle("模型列表（共 0 个）")
             SettingsSearch(query, { query = it }, "搜索模型", "local-model-search")

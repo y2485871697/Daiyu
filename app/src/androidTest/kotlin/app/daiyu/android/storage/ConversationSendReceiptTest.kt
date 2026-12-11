@@ -2,11 +2,14 @@ package app.daiyu.android.storage
 
 import android.content.Context
 import android.database.sqlite.SQLiteException
+import app.daiyu.android.ControllerVideoHistory
+import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.domain.Conversation
 import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.MessageId
+import app.daiyu.android.domain.MessageHistorySegment
 import app.daiyu.android.domain.RunId
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.testContext
@@ -226,6 +229,29 @@ class ConversationSendReceiptTest : android.test.AndroidTestCase() {
         for (newConversation in listOf(true, false)) failureAndRetry(newConversation,
             "AFTER INSERT ON messages WHEN NEW.role='assistant' BEGIN " +
                 "UPDATE composer SET draft='rewritten composer draft' WHERE id=1; END")
+    }
+
+    fun testSecondSendAfterLargeFirstReplyKeepsCompleteHistory() {
+        val id = database.create("default").id
+        val (firstUser, firstAssistant) = messages(id)
+        database.send(firstUser, firstAssistant)
+        // Combined row exceeds CursorWindow even though both fields are legal individually.
+        val header = MessageBlock.Text("body", "x".repeat(1_300_000) + "正文末尾")
+        val firstReply = firstAssistant.copy(status = RunStatus.COMPLETED, blocks = listOf(header),
+            historySegments = listOf(MessageHistorySegment(firstAssistant.id, "assistant", listOf(header))))
+        database.save(firstReply)
+        val history = ControllerVideoHistory(database)
+        val expected = history.capture(id)
+        assertEquals(listOf(firstUser, firstReply), expected.rows)
+        database.draft(id, "new draft")
+        val (user, assistant) = messages(id)
+        val receipt = DatabaseTransactions { database.writableDatabase }.run { db ->
+            history.assertCurrent(db, expected, strictBlocks = true)
+            database.send(user, assistant, verifiedHistory = expected)
+        }
+        assertEquals("", receipt.draft)
+        reopen()
+        assertEquals(listOf(firstUser, firstReply, user, assistant), ControllerVideoHistory(database).capture(id).rows)
     }
 
     fun testLargeComposerDoesNotBreakSmallSendInExistingConversation() {

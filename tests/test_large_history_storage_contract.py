@@ -25,6 +25,16 @@ class LargeHistoryStorageContractTest(unittest.TestCase):
         initial, continuation = (query.replace("$CHUNK_BYTES", str(chunk_bytes)) for query in queries)
         return chunk_bytes, initial, continuation
 
+    def test_compact_transaction_read_uses_numeric_byte_limit_for_string_binding(self):
+        source = DATABASE.read_text()
+        gate = re.search(r'\$\{ChatHistoryPayload\.RAW_BYTES_SQL\} ([^"\n]+)', source)
+        self.assertIsNotNone(gate)
+        query = "SELECT length(CAST(? AS BLOB)) + 256 " + gate.group(1)
+        with sqlite3.connect(":memory:") as db:
+            for size, expected in [(524_031, 1), (524_032, 0), (2_600_000, 0)]:
+                with self.subTest(size=size):
+                    self.assertEqual(expected, db.execute(query, ("a" * size, "524288")).fetchone()[0])
+
     def test_branch_and_revision_stream_archives_before_mutating_history(self):
         context = ROOT / "app/src/main/kotlin/app/daiyu/android/context"
         revise = (context / "ContextService.kt").read_text().split("private fun verifyArchives", 1)[1].split("private fun ensureIdle", 1)[0]

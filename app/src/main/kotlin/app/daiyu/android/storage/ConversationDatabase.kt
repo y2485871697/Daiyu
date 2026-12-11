@@ -520,9 +520,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
     internal fun storedMessage(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
         decodeReuse: CommitMessageDecodeReuse? = null, strictBlocks: Boolean = false,
         compactRead: Boolean = false): Message {
+        // rawQuery binds strings; only a numeric comparison can exclude oversized rows.
         val compact = if (compactRead && db.inTransaction()) db.rawQuery(
             "SELECT run_id,role,status,created_at,blocks,error,protocol,history_segments FROM messages " +
-                "WHERE id=? AND conversation_id=? AND ${ChatHistoryPayload.RAW_BYTES_SQL} < ?",
+                "WHERE id=? AND conversation_id=? AND ${ChatHistoryPayload.RAW_BYTES_SQL} < CAST(? AS INTEGER)",
             arrayOf(messageId, conversation.value, (SQLiteText.CHUNK_BYTES / 2).toString())).use { c ->
             if (!c.moveToFirst()) null else StoredMessageColumns(messageId, conversation.value, c.getString(0),
                 c.getString(1), c.getString(2), if (c.isNull(3)) null else c.getLong(3), c.getString(4),

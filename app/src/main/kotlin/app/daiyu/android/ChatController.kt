@@ -5280,11 +5280,20 @@ class ChatController internal constructor(private val application:Application,
                 virtualDisplay?.persistenceUnknown = token.persistenceUnconfirmed
                 gui?.persistenceUnknown = token.persistenceUnconfirmed
             }
-            if(databaseSendEntered) imageAttempt?.unknown() else imageAttempt?.draftChanged()
+            val storageFailure = failure is android.database.sqlite.SQLiteException
+            val storageNotice = "会话存储读取失败，草稿已保留"
+            when {
+                databaseSendEntered -> imageAttempt?.unknown()
+                storageFailure -> imageAttempt?.rejected(storageNotice)
+                else -> imageAttempt?.draftChanged()
+            }
             auxiliaryPort?.close()
             closeUnacceptedTools(token, tools, conversation?.id, conversationId)
-            problem=if(!token.persistenceUnconfirmed) "会话或编辑内容已变化"
-                else "发送结果未确认"
+            problem = when {
+                token.persistenceUnconfirmed -> "发送结果未确认"
+                storageFailure -> storageNotice
+                else -> "会话或编辑内容已变化"
+            }
             notifyChanged();return null
         }
         imageSendTimings?.reached(ImageSendMilestone.COMMITTED)

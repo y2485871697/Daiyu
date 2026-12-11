@@ -1383,13 +1383,19 @@ internal fun ChatMessageList(
                 return@snapshotFlow emptyList<Int>() to emptyList<Int>()
             val layout = listState.layoutInfo
             val prefix = currentHistoryPrefix
-            val visible = layout.visibleItemsInfo.filter { it.index < prefix && history.index.rows[it.index].key == it.key }
-            val first = visible.firstOrNull()?.index ?: layout.visibleItemsInfo.firstOrNull()?.index ?: return@snapshotFlow emptyList<Int>() to emptyList<Int>()
+            val bottom = layout.viewportEndOffset - currentOcclusionPx
+            val window = layout.visibleItemsInfo.filter { it.size > 0 && it.offset < bottom &&
+                it.offset + it.size > layout.viewportStartOffset }
+            val visible = window.filter { it.index < prefix && history.index.rows.getOrNull(it.index)?.key == it.key }
+            val first = visible.firstOrNull()?.index ?: window.firstOrNull()?.index ?: return@snapshotFlow emptyList<Int>() to emptyList<Int>()
             val last = visible.lastOrNull()?.index ?: first
+            val forward = historyScrollForward ?: listState.lastScrolledForward
             visible.map { it.index } to buildList {
-                for (distance in 1..8) {
-                    (first - distance).takeIf { it in 0 until prefix }?.let(::add)
-                    (last + distance).takeIf { it in 0 until prefix }?.let(::add)
+                for (distance in 1..4) {
+                    val ahead = if (forward) last + distance else first - distance
+                    val behind = if (forward) first - distance else last + distance
+                    ahead.takeIf { it in 0 until prefix }?.let(::add)
+                    if (distance <= 2) behind.takeIf { it in 0 until prefix }?.let(::add)
                 }
             }
         }.collect { (visible, near) -> history.demand(visible, near) }

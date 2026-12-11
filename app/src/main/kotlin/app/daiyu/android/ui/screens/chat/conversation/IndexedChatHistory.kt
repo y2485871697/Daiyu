@@ -1,9 +1,10 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.snapshots.Snapshot
 import app.daiyu.android.MessageMediaVideoBinding
 import app.daiyu.android.storage.ChatHistoryIndex
-import app.daiyu.android.storage.ChatHistoryPayload
+import app.daiyu.android.storage.HistoryMemoryBudget
 import app.daiyu.android.timeline.ChatTimelineEntry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +24,7 @@ class IndexedChatHistory internal constructor(
     private val content = mutableStateMapOf<Int, Content>()
     private val failed = mutableStateMapOf<Int, Boolean>()
     private val lru = LinkedHashMap<Int, Long>(16, .75f, true)
+    private val knownCosts = HashMap<Int, Long>()
     private val heights = HashMap<Int, Int>()
     private var measurementKey: Triple<Int, Float, Float>? = null
     internal fun height(position: Int, key: Triple<Int, Float, Float>): Int? = heights[position].takeIf { measurementKey == key }
@@ -45,6 +47,7 @@ class IndexedChatHistory internal constructor(
             val next = index.rows.binarySearchBy(old.seq) { it.seq }
             if (next < 0 || index.rows[next] != old) continue
             previous.heights[position]?.let { heights[next] = it }
+            previous.knownCosts[position]?.let { knownCosts[next] = it }
             previous.content[position]?.let { item ->
                 content[next] = item
                 lru[next] = item.bytes
@@ -53,7 +56,9 @@ class IndexedChatHistory internal constructor(
         }
     }
     private var bytes = 0L
-    private val budget = ChatHistoryPayload.pageBudget
+    private val memory = HistoryMemoryBudget.current()
+    private val budget = memory.pageBytes
+    private val visibleBudget = memory.retainedWindowBytes
 
     internal fun content(position: Int): Content? = content[position]
     internal fun failed(position: Int): Boolean = failed[position] == true
@@ -80,8 +85,14 @@ class IndexedChatHistory internal constructor(
         var attempted = hashSetOf<Int>()
         while (true) {
             requests.tryReceive().getOrNull()?.let { incoming -> demand = incoming; attempted = hashSetOf() }
-            val next = (demand.visible.asSequence() + demand.near.asSequence()).firstOrNull {
-                it in index.rows.indices && it !in content && it !in failed && it !in attempted
+            val keep = demand.visible.toSet()
+            val near = demand.near.toSet()
+            demand.visible.forEach { lru[it] } // Recency follows actual reading, not prefetch order.
+            val eligible: (Int) -> Boolean = { it in index.rows.indices && it !in content && it !in failed && it !in attempted }
+            val next = demand.visible.firstOrNull(eligible) ?: demand.near.firstOrNull { position ->
+                eligible(position) && knownCosts[position]?.let { cost ->
+                    historyCacheEvictions(lru, bytes, position, cost, keep, near, budget, visibleBudget) != null
+                } != false
             }
             if (next == null) { demand = requests.receive(); attempted = hashSetOf(); continue }
             attempted += next
@@ -89,29 +100,48 @@ class IndexedChatHistory internal constructor(
             val loaded = try { runInterruptible(Dispatchers.IO) { load(index.rows[next]) } }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { null }
-            var admitted = loaded != null
+            requests.tryReceive().getOrNull()?.let { incoming -> demand = incoming; attempted = hashSetOf(next) }
+            var admitted = false
             if (loaded == null) failed[next] = true else {
-                val protected = (requests.tryReceive().getOrNull()?.also { incoming ->
-                    demand = incoming
-                    attempted = hashSetOf(next)
-                } ?: demand).visible.toSet()
-                while (lru.isNotEmpty() && (bytes + loaded.bytes > budget || lru.size >= 160)) {
-                    val evicted = lru.keys.firstOrNull { it !in protected }
-                    if (evicted == null && next !in protected) { admitted = false; break }
-                    val position = evicted ?: lru.keys.first()
-                    bytes -= lru.remove(position) ?: 0
-                    content.remove(position)
-                }
-                if (admitted) {
-                    content[next] = loaded
+                knownCosts[next] = loaded.bytes
+                val evictions = historyCacheEvictions(lru, bytes, next, loaded.bytes, demand.visible.toSet(),
+                    demand.near.toSet(), budget, visibleBudget)
+                if (evictions != null) {
+                    Snapshot.withMutableSnapshot {
+                        evictions.forEach { content.remove(it) }
+                        content[next] = loaded
+                    }
+                    for (position in evictions) bytes -= checkNotNull(lru.remove(position))
                     lru[next] = loaded.bytes
                     bytes += loaded.bytes
+                    admitted = true
                 }
             }
             app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_hydrate",
                 "outcome" to when { loaded == null -> "failed"; admitted -> "ready"; else -> "not_cached" },
                 "read_and_dispatch_us" to ((System.nanoTime() - started) / 1000),
-                "cached_rows" to lru.size, "cached_bytes" to bytes)
+                "cached_rows" to lru.size, "cached_bytes" to bytes,
+                "position" to next, "visible" to (next in demand.visible), "row_bytes" to loaded?.bytes)
         }
     }
+}
+
+/** Plan before mutating: a rejected speculative read must not evict anything. */
+internal fun historyCacheEvictions(entries: Map<Int, Long>, bytes: Long, position: Int, cost: Long,
+    visible: Set<Int>, near: Set<Int>, prefetchBudget: Long, visibleBudget: Long): List<Int>? {
+    val onScreen = position in visible
+    if (!onScreen && position !in near) return null
+    val limit = if (onScreen) maxOf(visibleBudget, cost) else prefetchBudget
+    var remaining = bytes
+    val victims = mutableListOf<Int>()
+    for ((candidate, size) in entries) {
+        if (remaining + cost <= limit && entries.size - victims.size < 160) break
+        if (candidate in visible || !onScreen && candidate in near) continue
+        victims += candidate
+        remaining -= size
+    }
+    if (remaining + cost <= limit && entries.size - victims.size < 160) return victims
+    // Unusually dense visible content can exceed the budget. Do not alternate two rows
+    // between content and placeholders: retry once the visible set changes instead.
+    return null
 }

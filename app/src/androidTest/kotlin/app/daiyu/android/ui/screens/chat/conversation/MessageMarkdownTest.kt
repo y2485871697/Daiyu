@@ -72,7 +72,8 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             name == "testRequestDisplayAdmissionWaitsForCurrentParsePauseAndNativeFinalDraw" ||
             name == "testRequestDisplayReceiptWaitsForOpenWorkflowNarrationWithoutCollapsing" ||
             name == "testQueuedUserReceiptWaitsUntilOldWorkCardHasActuallyClosedWithoutAnswer" ||
-            name == "testStoppedPresentationAdmitsOnlyItsCurrentParsedPrefixAfterNativeDraw"
+            name == "testStoppedPresentationAdmitsOnlyItsCurrentParsedPrefixAfterNativeDraw" ||
+            name == "testStreamingInkDrawsPastAsciiCodeAndItsHiddenFinalNewline"
     private val opened = CopyOnWriteArrayList<String>()
     private val uriHandler = object : UriHandler {
         override fun openUri(uri: String) { opened += uri }
@@ -2046,6 +2047,40 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             }
         }
         assertTrue(opened.isEmpty())
+    }
+
+    fun testStreamingInkDrawsPastAsciiCodeAndItsHiddenFinalNewline() {
+        val code = MarkdownBlock.Code("val count = 1\n", "kotlin", closed = true, windowEnd = true)
+        val tail = "After code"
+        val blocks = listOf(code, MarkdownBlock.Paragraph(listOf(app.daiyu.android.MarkdownInline.Text(tail))))
+        val text = markdownBlocksDisplayText(blocks)
+        val bounds = MarkdownTextBoundaries(text)
+        val clearance = StreamingTextClearance()
+        val ink = MarkdownInk(0)
+        show {
+            SideEffect { clearance.update(null, null, 0, 0, 0, protect = false, clampToViewport = false) }
+            CompositionLocalProvider(LocalMarkdownInk provides ink, LocalStreamingTextClearance provides clearance) {
+                ParsedMessageMarkdown(text, blocks, visibleCharacters = text.length, generationComplete = false)
+            }
+        }
+        repeat(40) {
+            ui.waitForIdle()
+            awaitNativeWindowDraw(activity.window.decorView)
+            var done = false
+            mainThread {
+                done = ink.position >= text.length
+                if (!done) {
+                    assertTrue("Draw receipt missing at cursor ${ink.position}", ink.canStep(text, text.length))
+                    ink.advance(text, bounds, text.length, .05)
+                }
+            }
+            if (done) {
+                ui.onNodeWithTag("markdown-code-text", useUnmergedTree = true).assertTextEquals(code.text.removeSuffix("\n"))
+                ui.onNodeWithText(tail).assertIsDisplayed()
+                return
+            }
+        }
+        fail("The reply did not reach the prose after the code block")
     }
 
     fun testCodeRevealSemanticsAndLayoutContainOnlyItsGraphemeSafePrefix() {

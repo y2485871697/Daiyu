@@ -33,7 +33,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
         leaf = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun markdownLineSpace', 1)[0]
         draw = leaf.split('}.onGloballyPositioned(::placed).drawWithContent {', 1)[1].split('}.graphicsLayer(), style, softWrap = softWrap, onTextLayout = {', 1)[0]
-        inputs, feedback = draw.split('drawMarkdownInk(actual, ink, inkOffset, inkBounds, inkControl?.stopped == true)', 1)
+        inputs, feedback = draw.split('drawMarkdownInk(actual, ink, inkOffset, inkBounds, inkControl?.stopped == true,\n                    trailingHiddenChars = if (actual.layoutInput.text == text) trailingHiddenChars else 0)', 1)
         self.assertNotIn('withoutReadObservation', inputs)
         for token in ('minOf(frame.availableHeight, clearance.availableHeight(frame.coordinates))',
                       'val frozen = playback?.paused == true',
@@ -74,7 +74,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
             ' '.join(measure.split()))
         self.assertIn('val drawn = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.drawn }', measure)
         draw = leaf.split('}.onGloballyPositioned(::placed).drawWithContent {', 1)[1]
-        self.assertIn('drawMarkdownInk(actual, ink, inkOffset, inkBounds, inkControl?.stopped == true)\n                androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {\n                    frame.drawn = actual\n                    prepareNextLine()', draw)
+        self.assertIn('drawMarkdownInk(actual, ink, inkOffset, inkBounds, inkControl?.stopped == true,\n                    trailingHiddenChars = if (actual.layoutInput.text == text) trailingHiddenChars else 0)\n                androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {\n                    frame.drawn = actual\n                    prepareNextLine()', draw)
         self.assertIn('inkHeight(actual) <= available + .01f', draw)
         self.assertIn('publication?.setPending(owner, !published(available))', draw)
 

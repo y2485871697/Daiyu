@@ -34,16 +34,20 @@ import kotlin.math.ceil
 /** Code is already non-selectable. Keep interactive Markdown on its visible-prefix text path. */
 @Composable
 internal fun MarkdownCodeText(block: MarkdownBlock.Code, visibleCharacters: Int, modifier: Modifier, style: TextStyle) {
-    if (visibleCharacters >= block.text.length) {
-        ClearanceText(AnnotatedString(markdownCodeDisplayText(block, block.text)), null, modifier, style, softWrap = false)
-        return
+    val end = if (visibleCharacters >= block.text.length) block.text.length else {
+        val boundaries = remember(block.text) { MarkdownTextBoundaries(block.text) }
+        boundaries.end(visibleCharacters)
     }
-    val boundaries = remember(block.text) { MarkdownTextBoundaries(block.text) }
-    val end = boundaries.end(visibleCharacters)
     val visible = remember(block.text, end) { block.text.substring(0, end) }
-    val simpleShaping = remember(block.text) { block.text.all { it.code < 128 } }
-    if (end >= block.text.length || !simpleShaping || LocalStreamingTextClearance.current != null) {
-        ClearanceText(AnnotatedString(markdownCodeDisplayText(block, visible)), null, modifier, style, softWrap = false)
+    val usesInk = LocalMarkdownInk.current != null && LocalInkOffset.current >= 0
+    // The clip-only Canvas does not acknowledge fractional ink draws. For live ink use
+    // the native text draw path inside the same viewport gate, just as for other text leaves.
+    val useClip = if (usesInk || end >= block.text.length || LocalStreamingTextClearance.current != null) false
+        else remember(block.text) { block.text.all { it.code < 128 } }
+    if (!useClip) {
+        val display = markdownCodeDisplayText(block, visible)
+        ClearanceText(AnnotatedString(display), null, modifier, style, softWrap = false,
+            trailingHiddenChars = visible.length - display.length)
         return
     }
     val measurer = rememberTextMeasurer(cacheSize = 1)

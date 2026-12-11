@@ -36,7 +36,8 @@ class MarkdownCodeBlockContract(unittest.TestCase):
     def test_body_uses_compact_vertical_padding_and_display_only_newline_projection(self):
         self.assertIn(".padding(horizontal = 12.dp, vertical = 4.dp)", self.code)
         self.assertIn('MarkdownCodeText(block, visibleCharacters, Modifier.testTag("markdown-code-text")', self.code)
-        self.assertIn('ClearanceText(AnnotatedString(markdownCodeDisplayText(block, visible)), null, modifier, style, softWrap = false)', self.reveal)
+        self.assertIn('val display = markdownCodeDisplayText(block, visible)', self.reveal)
+        self.assertIn('trailingHiddenChars = visible.length - display.length', self.reveal)
         policy = (BASE / "MarkdownCodePolicy.kt").read_text()
         self.assertIn("block.windowEnd && visibleText.length == block.text.length", policy)
         self.assertIn('visibleText.removeSuffix("\\n")', policy)

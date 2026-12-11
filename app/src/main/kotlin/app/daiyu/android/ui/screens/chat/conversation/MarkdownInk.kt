@@ -43,9 +43,12 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     fun paintPosition(offset: Int, length: Int, stopped: Boolean): Double {
         val visible = (position - offset).coerceIn(0.0, length.toDouble())
         if (stopped) return (paintedEnds[offset] ?: 0.0).coerceAtMost(visible)
-        if (position >= offset && position <= offset.toDouble() + length) lastDrawnProgress = position
+        acknowledgeDraw(offset, length)
         paintedEnds[offset] = visible
         return visible
+    }
+    fun acknowledgeDraw(offset: Int, length: Int) {
+        if (position >= offset && position <= offset.toDouble() + length) lastDrawnProgress = position
     }
     fun paintPositionForWrap(offset: Int): Double = paintedEnds[offset] ?: 0.0
     fun paintedLength(offset: Int): Int = (paintedEnds[offset] ?: 0.0).toInt()
@@ -266,12 +269,20 @@ internal fun rememberPartInk(reveal: MarkdownReveal, id: String, bodyPaintFeedba
 }
 
 internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: MarkdownInk?, offset: Int,
-    boundaries: MarkdownTextBoundaries?, stopped: Boolean) {
+    boundaries: MarkdownTextBoundaries?, stopped: Boolean, trailingHiddenChars: Int = 0) {
     if (ink == null || boundaries == null) { drawContent(); return }
     if (layout == null) return
     val end = layout.layoutInput.text.length
     val p = ink.paintPosition(offset, end, stopped)
-    if (p >= end) { drawContent(); if (!stopped && end > 0) ink.reportDraw(offset, end, boundaries); return }
+    if (p >= end) {
+        drawContent()
+        if (!stopped) {
+            // A compact code window can omit its final newline without dropping its cursor slot.
+            if (trailingHiddenChars > 0) ink.acknowledgeDraw(offset + end, trailingHiddenChars)
+            if (end > 0) ink.reportDraw(offset, end, boundaries)
+        }
+        return
+    }
     val whole = boundaries.floor(p.toInt())
     val scope = this
     if (whole > 0) clipPath(layout.getPathForRange(0, whole)) { scope.drawContent() }

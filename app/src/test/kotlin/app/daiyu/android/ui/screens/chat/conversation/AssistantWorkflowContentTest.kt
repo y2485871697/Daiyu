@@ -14,7 +14,7 @@ class AssistantWorkflowContentTest {
     private val thought = ReportedReasoning("r1", "first summary", 0L, 1L, blockOffset = 0)
     private fun keys(content: List<MessageContentUi>) = content.mapIndexed { index, item -> item.workflowKey(index) }
 
-    @Test fun leadingBodyNeverBecomesNarrationAcrossStatesAndContentPaths() {
+    @Test fun proseNeverEntersTheWorkflowAcrossStatesAndContentPaths() {
         for (status in RunStatus.entries) for (dedicated in listOf(false, true)) {
             for (reasoning in listOf(emptyList(), listOf(thought.copy(blockOffset = 1)))) {
                 val message = source(listOf(MessageBlock.Text("intro", "正文"), tool("t1"),
@@ -28,11 +28,10 @@ class AssistantWorkflowContentTest {
                     val ordered = turn.workflowContent()
                     assertEquals(listOf("text:intro"), keys(ordered.leading))
                     assertEquals(listOf("正文"), ordered.leading.filterIsInstance<MessageContentUi.Text>().map { it.text })
-                    assertFalse(ordered.steps.any { it is MessageContentUi.Text && it.itemId == "intro" })
-                    assertFalse(turn.workProcess!!.segments.any { it.narration == "正文" })
-                    assertEquals(listOf("流程叙述"), ordered.steps.filterIsInstance<MessageContentUi.Text>().map { it.text })
+                    assertTrue(ordered.steps.none { it is MessageContentUi.Text })
+                    assertTrue(turn.workProcess!!.segments.none { it.narration != null })
                     assertEquals(listOf("t1", "t2"), ordered.steps.filterIsInstance<MessageContentUi.Tool>().map { it.step.id })
-                    assertEquals(listOf("结论"), (ordered.body + ordered.pending).filterIsInstance<MessageContentUi.Text>().map { it.text })
+                    assertEquals(listOf("流程叙述", "结论"), (ordered.body + ordered.pending).filterIsInstance<MessageContentUi.Text>().map { it.text })
                     assertEquals(status == RunStatus.RUNNING, ordered.body.isEmpty())
                 }
             }
@@ -105,15 +104,15 @@ class AssistantWorkflowContentTest {
         assertEquals(owner, (ordered.steps[2] as MessageContentUi.Image).image.expectedOwner)
         assertEquals(2, ordered.steps.filterIsInstance<MessageContentUi.Tool>().size)
     }
-    @Test fun narrationBeforeLaterStepsIsPreservedAndOnlyTheTrailingAnswerIsOutside() {
+    @Test fun interleavedProseAndFinalAnswerShareTheBodyInSourceOrder() {
         val turn = map(source(listOf(MessageBlock.Text("n", "narration"), tool("t1"), MessageBlock.Text("a", "answer")), listOf(thought), status = RunStatus.COMPLETED))
         val ordered = turn.workflowContent()
-        assertEquals(listOf("first summary", "narration", "t1"), ordered.steps.map {
+        assertEquals(listOf("first summary", "t1"), ordered.steps.map {
             when (it) { is MessageContentUi.Reasoning -> it.reported.text; is MessageContentUi.Text -> it.text
                 is MessageContentUi.Tool -> it.step.id; else -> "image" }
         })
-        assertEquals(listOf("answer"), ordered.body.filterIsInstance<MessageContentUi.Text>().map { it.text })
-        assertTrue(ordered.plainNarration.isEmpty())
+        assertEquals(listOf("narration", "answer"), ordered.body.filterIsInstance<MessageContentUi.Text>().map { it.text })
+        assertEquals("narration\n\nanswer", turn.messageActionText())
     }
     @Test fun plainAnswersAndImagesWithoutAnyStepsNeverCreateAnEmptyWorkflow() {
         val turn = map(source(listOf(MessageBlock.Text("a", "answer"))))
@@ -153,7 +152,7 @@ class AssistantWorkflowContentTest {
         assertFalse(entrances.enter("reasoning:r1", true))
         assertTrue(entrances.enter("tool:later", true))
     }
-    @Test fun unclassifiedTailWaitsForItsRealOwnerAndKeepsTheSameItemId() {
+    @Test fun proseStaysPendingWithItsOriginalIdWhenAnotherToolArrives() {
         for (dedicated in listOf(false, true)) {
             for (value in listOf("c", "checking", "checking now")) {
                 val ordered = map(source(listOf(tool("t1"), MessageBlock.Text("n", value))), dedicated).workflowContent()
@@ -164,13 +163,11 @@ class AssistantWorkflowContentTest {
             }
             val after = map(source(listOf(tool("t1"), MessageBlock.Text("n", "checking now"), tool("t2"))), dedicated).workflowContent()
             val afterKeys = keys(after.steps)
-            assertEquals(3, afterKeys.size)
-            assertTrue(afterKeys[0].startsWith("tool:"))
-            assertEquals("text:n", afterKeys[1])
-            assertTrue(afterKeys[2].startsWith("tool:"))
-            assertNotEquals(afterKeys[0], afterKeys[2])
+            assertEquals(2, afterKeys.size)
+            assertTrue(afterKeys.all { it.startsWith("tool:") })
+            assertNotEquals(afterKeys[0], afterKeys[1])
             assertTrue(after.body.isEmpty())
-            assertTrue(after.pending.isEmpty())
+            assertEquals(listOf("text:n"), keys(after.pending))
         }
     }
 
@@ -201,15 +198,15 @@ class AssistantWorkflowContentTest {
         }
     }
 
-    @Test fun terminalSnapshotsReleaseOnlyTheFinalTailWithoutLosingProcessNarration() {
+    @Test fun terminalSnapshotsReleaseAllProseWithoutDroppingAny() {
         for (dedicated in listOf(false, true)) {
             val running = source(listOf(tool("t1"), MessageBlock.Text("n", "checking"), tool("t2"),
                 MessageBlock.Text("a", "complete answer")))
             assertTrue(map(running, dedicated).workflowContent().body.isEmpty())
             for (status in listOf(RunStatus.COMPLETED, RunStatus.STOPPED, RunStatus.FAILED, RunStatus.INTERRUPTED)) {
                 val result = map(running.copy(status = status), dedicated).workflowContent()
-                assertEquals(listOf("checking"), result.steps.filterIsInstance<MessageContentUi.Text>().map { it.text })
-                assertEquals(listOf("complete answer"), result.body.filterIsInstance<MessageContentUi.Text>().map { it.text })
+                assertTrue(result.steps.none { it is MessageContentUi.Text })
+                assertEquals(listOf("checking", "complete answer"), result.body.filterIsInstance<MessageContentUi.Text>().map { it.text })
             }
         }
     }

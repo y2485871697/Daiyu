@@ -15,16 +15,16 @@ class WorkflowBodySmokeScopeTests(unittest.TestCase):
     def test_leading_body_is_rendered_before_the_workflow_and_reconnect_preserves_its_role(self):
         chat_dir = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
         content = (chat_dir / 'AssistantWorkflowContent.kt').read_text()
-        self.assertIn('val leading = content.take(firstStep)', content)
-        self.assertIn('val steps = content.subList(firstStep, split)', content)
+        self.assertIn('index < firstStep -> AssistantContentRole.LEADING', content)
+        self.assertIn('val steps = items(AssistantContentRole.WORKFLOW)', content)
         self.assertIn('ordered.pending, ordered.leading)', content)
         renderer = (chat_dir / 'ChatMessageList.kt').read_text().split('private fun AssistantTextContent(', 1)[1]
         self.assertLess(renderer.index('MessageContent(ordered.leading,'), renderer.index('AssistantWorkflow(it, ordered.steps,'))
         self.assertIn('(ordered.leading + ordered.body).filterIsInstance', (chat_dir / 'ChatMessageList.kt').read_text())
         reconnect = (chat_dir / 'ReconnectParts.kt').read_text()
-        self.assertIn('index < sourceWorkflow.leading.size -> ReconnectContentRole.LEADING', reconnect)
-        self.assertIn('sourceWorkflow.leading.size + sourceWorkflow.steps.size', reconnect)
-        self.assertIn('items(ReconnectContentRole.LEADING)', reconnect)
+        self.assertIn('source.content.assistantContentRoles(sourceWorkflow.work?.running == true)', reconnect)
+        self.assertIn('ReconnectContent(windowed, roles[index])', reconnect)
+        self.assertIn('items(AssistantContentRole.LEADING)', reconnect)
 
     def test_recorder_requires_exact_scope_and_accepts_reverse_order(self):
         self.assertEqual(CLASSES, recorder.WORKFLOW_BODY_PLATFORM_CLASSES)

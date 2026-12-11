@@ -42,14 +42,30 @@ internal fun WorkProcessUi.withResolvedTerminalCards(): WorkProcessUi? {
     return if (visibleSegments.isEmpty()) null else copy(segments = visibleSegments)
 }
 
+internal enum class AssistantContentRole { LEADING, WORKFLOW, BODY, PENDING }
+
+/** Classify in source order so reconnect offsets still refer to the unmodified stream. */
+internal fun List<MessageContentUi>.assistantContentRoles(running: Boolean): List<AssistantContentRole> {
+    fun MessageContentUi.isStep() = this is MessageContentUi.Reasoning || this is MessageContentUi.Tool
+    val firstStep = indexOfFirst { it.isStep() }
+    val lastStep = indexOfLast { it.isStep() }
+    return mapIndexed { index, item ->
+        when {
+            firstStep < 0 -> AssistantContentRole.BODY
+            index < firstStep -> AssistantContentRole.LEADING
+            index <= lastStep && item !is MessageContentUi.Text -> AssistantContentRole.WORKFLOW
+            running -> AssistantContentRole.PENDING
+            else -> AssistantContentRole.BODY
+        }
+    }
+}
+
 internal fun ChatTurnUi.Assistant.workflowContent(): AssistantWorkflowContent {
     if (content.isNotEmpty()) {
-        val lastStep = content.indexOfLast { it is MessageContentUi.Reasoning || it is MessageContentUi.Tool }
-        if (lastStep < 0) return AssistantWorkflowContent(null, emptyList(), content)
-        val firstStep = content.indexOfFirst { it is MessageContentUi.Reasoning || it is MessageContentUi.Tool }
-        val leading = content.take(firstStep)
-        val split = lastStep + 1
-        val steps = content.subList(firstStep, split)
+        val roles = content.assistantContentRoles(workProcess?.running ?: (status == RunStatus.RUNNING))
+        fun items(role: AssistantContentRole) = content.filterIndexed { index, _ -> roles[index] == role }
+        val steps = items(AssistantContentRole.WORKFLOW)
+        if (steps.isEmpty()) return AssistantWorkflowContent(null, emptyList(), content)
         val work = workProcess ?: WorkProcessUi(steps.mapNotNull {
             when (it) {
                 is MessageContentUi.Reasoning -> WorkSegmentUi(reasoning = it.reported)
@@ -57,9 +73,8 @@ internal fun ChatTurnUi.Assistant.workflowContent(): AssistantWorkflowContent {
                 else -> null
             }
         }, summary = if (status == RunStatus.RUNNING) "进行中" else "已完成", running = status == RunStatus.RUNNING)
-        val tail = content.drop(split)
-        return if (work.running) AssistantWorkflowContent(work, steps, emptyList(), pending = tail, leading = leading)
-        else AssistantWorkflowContent(work, steps, tail, leading = leading)
+        return AssistantWorkflowContent(work, steps, items(AssistantContentRole.BODY),
+            pending = items(AssistantContentRole.PENDING), leading = items(AssistantContentRole.LEADING))
     }
     val work = workProcess ?: reportedReasoning.filter {
         hasReportedReasoningText(it.text) || it.activeSinceNanos != null
@@ -67,25 +82,23 @@ internal fun ChatTurnUi.Assistant.workflowContent(): AssistantWorkflowContent {
         WorkProcessUi(reasoning.map { WorkSegmentUi(reasoning = it) },
             summary = if (status == RunStatus.RUNNING) "思考中" else "已完成", running = status == RunStatus.RUNNING)
     }
-    val narration = mutableSetOf<String>()
-    val steps = work?.segments.orEmpty().flatMapIndexed { index, segment -> buildList {
-        if (!segment.narration.isNullOrBlank()) {
-            val id = segment.narrationId ?: "workflow-narration:$index"
-            // Narration uses the same Markdown projection as mixed-content replies.
-            add(MessageContentUi.Text(id, segment.narration, segment.narrationWindow))
-        }
+    val steps = work?.segments.orEmpty().flatMap { segment -> buildList {
         segment.reasoning?.let { add(MessageContentUi.Reasoning(it, segment.reasoningWindow)) }
         segment.steps.forEach { add(MessageContentUi.Tool(it)) }
     } }
-    val body = finalContent.ifEmpty {
+    val body = work?.segments.orEmpty().mapIndexedNotNull { index, segment ->
+        segment.narration?.takeIf { it.isNotBlank() }?.let { text ->
+            MessageContentUi.Text(segment.narrationId ?: "workflow-narration:$index", text, segment.narrationWindow)
+        }
+    } + finalContent.ifEmpty {
         if (finalText.isBlank()) emptyList() else listOf(MessageContentUi.Text("final", finalText))
     }
-    return if (work?.running == true) AssistantWorkflowContent(work, steps, emptyList(), narration, pending = body, leading = leadingContent)
-    else AssistantWorkflowContent(work, steps, body, narration, leading = leadingContent)
+    return if (work?.running == true) AssistantWorkflowContent(work, steps, emptyList(), pending = body, leading = leadingContent)
+    else AssistantWorkflowContent(work, steps, body, leading = leadingContent)
 }
 
-/** A quiet workflow can still gain another reasoning item or tool. Only the exact request
- * boundary can promote its ambiguous live tail; terminal and leading bodies already have a lane. */
+/** Keep prose after the workflow starts offscreen until the exact request boundary.
+ * A later tool does not move already received prose into the workflow. */
 internal fun AssistantWorkflowContent.admitAnswerTail(requestComplete: Boolean): AssistantWorkflowContent =
     if (!requestComplete || pending.isEmpty()) this else copy(body = body + pending, pending = emptyList())
 
@@ -98,7 +111,7 @@ internal fun ChatTurnUi.Assistant.hasBodyTextActions(): Boolean =
 /** Assistant prose in reading order, without protected workflow tail text, tool payloads or thinking. */
 private fun ChatTurnUi.Assistant.actionProse(): Sequence<String> {
     val workflow = workflowContent()
-    return (workflow.leading.asSequence() + workflow.steps.asSequence() + workflow.body.asSequence())
+    return (workflow.leading.asSequence() + workflow.body.asSequence())
         .filterIsInstance<MessageContentUi.Text>().map { it.text }.filter { it.isNotBlank() }
 }
 

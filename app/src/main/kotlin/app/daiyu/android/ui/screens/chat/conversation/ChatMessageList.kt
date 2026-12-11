@@ -2305,7 +2305,7 @@ internal fun AssistantTurn(
         mutableStateOf(ordered.work == null && reasoningReady && ordered.body.isNotEmpty())
     }
     val canReleaseWithoutWorkflow = ordered.work == null && reasoningReady
-    val bodyVisible = turn.workflowPrefixSealed || answerReleased || canReleaseWithoutWorkflow || visualScope?.bodyWasReleased(turn.listKey) == true
+    val bodyVisible = answerReleased || canReleaseWithoutWorkflow || visualScope?.bodyWasReleased(turn.listKey) == true
     val blockedSources = remember(ordered.body, bodyVisible) {
         if (bodyVisible) emptySet() else ordered.body.filterIsInstance<MessageContentUi.Text>().map { it.itemId }.toSet()
     }
@@ -2522,7 +2522,9 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
             generationComplete = generationComplete, stopped = turn.reasoningStopped,
             revealResetEpoch = revealResetEpoch, onVisibleAdvance = notifyVisibleAdvance, handoff = handoff,
             entrances = entrances, answerPending = answerPending,
-            requestComplete = requestComplete, requireWorkflowClose = requireWorkflowClose, onWorkflowSettled = onWorkflowSettled,
+            requestComplete = requestComplete,
+            requireWorkflowClose = requireWorkflowClose || (answerPending && !bodyVisible),
+            onWorkflowSettled = onWorkflowSettled,
             onAnswerReleased = { if (reasoningReady && answerPending) onAnswerReleased() },
             dedicatedTool = dedicatedTool, toolContent = toolContent, plainNarration = ordered.plainNarration, plainText = turn.content.isEmpty(),
             imageOffset = ordered.leading.count { it is MessageContentUi.Image })

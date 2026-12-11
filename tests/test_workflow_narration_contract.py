@@ -10,9 +10,11 @@ class WorkflowNarrationContract(unittest.TestCase):
     def test_pending_never_enters_either_reveal_owner(self):
         workflow = (BASE / 'AssistantWorkflowContent.kt').read_text()
         chat = (BASE / 'ChatMessageList.kt').read_text()
-        self.assertIn('val split = lastStep + 1', workflow)
-        self.assertIn('if (work.running) AssistantWorkflowContent(work, steps, emptyList(), pending = tail, leading = leading)', workflow)
-        self.assertIn('if (work?.running == true) AssistantWorkflowContent(work, steps, emptyList(), narration, pending = body, leading = leadingContent)', workflow)
+        self.assertIn('index <= lastStep && item !is MessageContentUi.Text -> AssistantContentRole.WORKFLOW', workflow)
+        self.assertIn('running -> AssistantContentRole.PENDING', workflow)
+        self.assertIn('pending = items(AssistantContentRole.PENDING)', workflow)
+        self.assertIn('pending = body, leading = leadingContent', workflow)
+        self.assertIn('requireWorkflowClose = requireWorkflowClose || (answerPending && !bodyVisible)', chat)
         self.assertIn('(ordered.leading + ordered.body).filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }', chat)
         self.assertIn('steps.filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }', chat)
         body_sources = chat.split('val bodySources = remember(ordered.leading, ordered.body)', 1)[1].split('val sources =', 1)[0]
@@ -43,11 +45,12 @@ class WorkflowNarrationContract(unittest.TestCase):
 
     def test_real_source_identity_and_all_trailing_text_items_are_retained(self):
         mapper = (BASE / 'ChatTurnMapper.kt').read_text()
-        self.assertIn('WorkSegmentUi(narration = block.text, narrationId = block.itemId)', mapper)
-        self.assertIn('val lastText = workflowFinalTextIndex(message)', mapper)
-        self.assertIn('lastText >= 0 && index >= lastText', mapper)
+        self.assertNotIn('WorkSegmentUi(narration = block.text', mapper)
+        self.assertIn('val finalContent = message.blocks.drop(if (hasWorkflow) firstStep else 0)', mapper)
+        self.assertIn('MessageContentUi.Text(it.itemId, it.text, app.daiyu.android.model.LegacySearchDisplay.window(it))', mapper)
         self.assertIn('finalContent = finalContent', mapper)
-        self.assertNotIn('if (hasWorkflow && message.status == RunStatus.RUNNING) -1', mapper)
+        reconnect = (BASE / 'ReconnectParts.kt').read_text()
+        self.assertIn('source.content.assistantContentRoles(sourceWorkflow.work?.running == true)', reconnect)
 
     def test_confirmed_narration_uses_existing_budget_and_actual_visible_callback(self):
         narration = (BASE / 'WorkflowNarration.kt').read_text()

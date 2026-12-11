@@ -9,8 +9,7 @@ data class ReconnectSourceUi(val owner: TimelineAnchor, val start: Long, val con
 internal data class ReconnectPart(val turn: ChatTurnUi.Assistant, val after: List<ChatTimelineEntry.Reconnect>,
     val workflow: AssistantWorkflowContent)
 
-private enum class ReconnectContentRole { LEADING, WORKFLOW, BODY, PENDING }
-private data class ReconnectContent(val item: MessageContentUi, val role: ReconnectContentRole)
+private data class ReconnectContent(val item: MessageContentUi, val role: AssistantContentRole)
 internal data class ReconnectParts(val parts: List<ReconnectPart>, val placedIds: Set<String>)
 
 private fun MessageContentUi.units(): Long = when (this) {
@@ -33,13 +32,8 @@ internal fun reconnectParts(turn: ChatTurnUi.Assistant, events: List<ChatTimelin
     if (cuts.isEmpty()) return ReconnectParts(emptyList(), emptySet())
     // Classify before cutting: freezing a slice cannot turn an answer into process narration.
     val sourceWorkflow = turn.copy(content = source.content).workflowContent()
+    val roles = source.content.assistantContentRoles(sourceWorkflow.work?.running == true)
     val pending = source.content.mapIndexed { index, item ->
-        val role = when {
-            index < sourceWorkflow.leading.size -> ReconnectContentRole.LEADING
-            index < sourceWorkflow.leading.size + sourceWorkflow.steps.size -> ReconnectContentRole.WORKFLOW
-            sourceWorkflow.pending.isNotEmpty() -> ReconnectContentRole.PENDING
-            else -> ReconnectContentRole.BODY
-        }
         val windowed = when (item) {
             is MessageContentUi.Text -> {
                 val window = (item.markdownWindow ?: app.daiyu.android.MarkdownSourceWindow(item.text, 0, item.text.length))
@@ -49,7 +43,7 @@ internal fun reconnectParts(turn: ChatTurnUi.Assistant, events: List<ChatTimelin
             is MessageContentUi.Reasoning -> item.copy(markdownWindow = app.daiyu.android.MarkdownSourceWindow(item.reported.text, 0, item.reported.text.length, turn.status == app.daiyu.android.domain.RunStatus.RUNNING))
             else -> item
         }
-        ReconnectContent(windowed, role)
+        ReconnectContent(windowed, roles[index])
     }.toMutableList()
     var headIndex = 0
     var consumed = source.start
@@ -102,18 +96,17 @@ internal fun reconnectParts(turn: ChatTurnUi.Assistant, events: List<ChatTimelin
             if (!live && item is MessageContentUi.Reasoning)
                 tagged.copy(item = item.copy(reported = item.reported.copy(activeSinceNanos = null))) else tagged
         }
-        fun items(role: ReconnectContentRole) = displayed.filter { it.role == role }.map { it.item }
-        val steps = items(ReconnectContentRole.WORKFLOW)
+        fun items(role: AssistantContentRole) = displayed.filter { it.role == role }.map { it.item }
+        val steps = items(AssistantContentRole.WORKFLOW)
         val work = sourceWorkflow.work?.takeIf { steps.isNotEmpty() }?.let { original -> original.copy(
             segments = steps.mapNotNull { item -> when (item) {
                 is MessageContentUi.Reasoning -> WorkSegmentUi(reasoning = item.reported, reasoningWindow = item.markdownWindow)
                 is MessageContentUi.Tool -> WorkSegmentUi(steps = listOf(item.step))
-                is MessageContentUi.Text -> WorkSegmentUi(narration = item.text, narrationId = item.itemId, narrationWindow = item.markdownWindow)
                 else -> null
             } }, summary = if (live) original.summary else "已完成", running = live && original.running,
             controlActivity = original.controlActivity.takeIf { live }) }
-        val workflow = AssistantWorkflowContent(work, steps, items(ReconnectContentRole.BODY),
-            sourceWorkflow.plainNarration, items(ReconnectContentRole.PENDING), items(ReconnectContentRole.LEADING))
+        val workflow = AssistantWorkflowContent(work, steps, items(AssistantContentRole.BODY),
+            sourceWorkflow.plainNarration, items(AssistantContentRole.PENDING), items(AssistantContentRole.LEADING))
         val reasoning = displayed.map { it.item }.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported }
         ReconnectPart(turn.copy(
             listKey = "${turn.listKey}:reconnect-part:$index", finalText = "", finalContent = emptyList(), leadingContent = emptyList(), content = displayed.map { it.item },

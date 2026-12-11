@@ -80,7 +80,7 @@ class CompletedReasoningProjectionTest {
             app.daiyu.android.timeline.ReconnectPosition(1))
         val turn = ChatTurnMapper.map(listOf(original), reconnects = listOf(reconnect)).single() as ChatTurnUi.Assistant
         assertEquals(2, turn.workProcess!!.segments.count { it.reasoning != null })
-        assertEquals("", turn.finalText)
+        assertEquals("answer", turn.finalText)
         assertEquals(2, turn.reconnectSource!!.content.count { it is MessageContentUi.Reasoning })
     }
 
@@ -128,7 +128,7 @@ class CompletedReasoningProjectionTest {
         assertSame(crossedTool, normalizeCompletedReasoning(crossedTool))
         val trailing = original.copy(reportedReasoning = listOf(ReportedReasoning("final", "thinking", blockOffset = 2)))
         assertSame(trailing, normalizeCompletedReasoning(trailing))
-        assertEquals("", (ChatTurnMapper.map(listOf(trailing)).single() as ChatTurnUi.Assistant).finalText)
+        assertEquals("answer", (ChatTurnMapper.map(listOf(trailing)).single() as ChatTurnUi.Assistant).finalText)
     }
 
     @Test fun sourceSegmentsAreNormalizedBeforeJoiningAndNeverAcrossSegments() {

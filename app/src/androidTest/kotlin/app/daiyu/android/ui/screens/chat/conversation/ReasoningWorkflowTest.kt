@@ -239,99 +239,6 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         } finally { ui.mainClock.autoAdvance = true }
     }
 
-    fun testReceivedToolDoesNotWaitForNewLiveNarrationBeforeAutomaticAnswerHandoff() {
-        val narration = "NARRATION " + "字".repeat(180)
-        val answer = "FINAL AFTER ADMISSION"
-        runBlocking {
-            projectMarkdown(listOf(narration))
-            projectMarkdown(listOf(narration), parser = streamingMarkdownParser)
-            projectMarkdown(listOf(answer))
-            projectMarkdown(listOf(answer), parser = streamingMarkdownParser)
-        }
-        val scope = WorkflowVisualScope(false)
-        var complete by mutableStateOf(false)
-        var received by mutableStateOf(false)
-        val advances = java.util.concurrent.atomic.AtomicInteger()
-        ui.mainClock.autoAdvance = false
-        try {
-            mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                val blocks = listOf(tool("start")) +
-                    (if (received) listOf(MessageBlock.Text("narration", narration), tool("admission")) else emptyList()) +
-                    if (complete) listOf(MessageBlock.Text("answer", answer)) else emptyList()
-                val turn = mapped(message(blocks, emptyList()).copy(
-                    status = if (complete) RunStatus.COMPLETED else RunStatus.RUNNING)).copy(isStreaming = !complete)
-                CompositionLocalProvider(LocalWorkflowVisualScope provides scope) {
-                    AssistantTurn(turn, ChatScreenActions(), onVisibleAdvance = { advances.incrementAndGet() })
-                }
-            } } }
-            ui.mainClock.advanceTimeBy(64)
-            val narrationMatcher = (hasTestTag("message-content-text:1") or hasAnyAncestor(hasTestTag("message-content-text:1"))) and
-                SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
-            val bodyMatcher = (hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and
-                SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
-            fun shown(matcher: SemanticsMatcher) = ui.onAllNodes(matcher, useUnmergedTree = true)
-                .fetchSemanticsNodes().flatMap { it.config[SemanticsProperties.Text] }.joinToString("") { it.text }
-            mainThread { received = true }
-            var typedNarration = false
-            var toolAdmitted = false
-            for (frame in 0 until narration.length * 4 + 24) {
-                ui.mainClock.advanceTimeByFrame()
-                awaitNativeWindowDraw(activity.window.decorView)
-                val current = shown(narrationMatcher)
-                assertTrue("Narration must stay a received prefix", narration.startsWith(current))
-                typedNarration = typedNarration || current.isNotEmpty() && current.length < narration.length
-                assertTrue("No answer prefix may overlap received narration", shown(bodyMatcher).isEmpty())
-                toolAdmitted = ui.onAllNodesWithTag("tool-step:admission").fetchSemanticsNodes().isNotEmpty()
-                if (toolAdmitted) break
-            }
-            assertTrue("The received narration must admit its following tool through real draw frames", toolAdmitted)
-            assertTrue("Newly received narration must expose a strict typed prefix", typedNarration)
-            mainThread { complete = true }
-            assertDisclosure("work-process-header", expanded = true)
-            ui.onNodeWithText(answer, useUnmergedTree = true).assertDoesNotExist()
-            ui.onNodeWithTag("tool-step:admission").assertExists()
-            assertTrue("The first live narration must actually advance", advances.get() > 0)
-            var narrationCompleted = false
-            val handoffFrames = ArrayDeque<String>()
-            fun checkHandoffFrame(current: String, body: String) {
-                val toolExists = ui.onAllNodesWithTag("tool-step:admission").fetchSemanticsNodes().isNotEmpty()
-                handoffFrames.addLast("clock=${ui.mainClock.currentTime} narration=${current.length}/${narration.length} " +
-                    "narrationCompleted=$narrationCompleted tool=$toolExists body=${body.length}/${answer.length} " +
-                    "feedback=${advances.get()}")
-                if (handoffFrames.size > 8) handoffFrames.removeFirst()
-                if (current.isNotEmpty() && current.length < narration.length) {
-                    assertDisclosure("work-process-header", expanded = true)
-                    assertTrue("The answer must wait until narration finishes", body.isEmpty())
-                }
-                if (toolExists) assertTrue("No answer prefix may overlap a closing tool", body.isEmpty())
-            }
-            try {
-                awaitActiveDrain(narration, { shown(narrationMatcher) }, advances::get) { current ->
-                    if (current == narration) narrationCompleted = true
-                    checkHandoffFrame(current, shown(bodyMatcher))
-                    narrationCompleted
-                }
-                ui.waitUntil(10_000) {
-                    ui.mainClock.advanceTimeByFrame()
-                    awaitNativeWindowDraw(activity.window.decorView)
-                    val body = shown(bodyMatcher)
-                    checkHandoffFrame(shown(narrationMatcher), body)
-                    body.isNotEmpty()
-                }
-                assertTrue("Answer admission must expose a strict prefix", shown(bodyMatcher).length in 1 until answer.length)
-                awaitActiveDrain(answer, { shown(bodyMatcher) }, advances::get) { body ->
-                    checkHandoffFrame(shown(narrationMatcher), body)
-                    body == answer
-                }
-            } catch (timeout: ComposeTimeoutException) {
-                throw AssertionError("Narration/tool/answer handoff timed out: frames=$handoffFrames", timeout)
-            }
-            assertTrue("The complete narration must be shown before answer handoff", narrationCompleted)
-            ui.onNodeWithTag("tool-step:admission").assertDoesNotExist()
-            ui.onNodeWithText(answer, useUnmergedTree = true).assertIsDisplayed()
-        } finally { ui.mainClock.autoAdvance = true }
-    }
-
     fun testLegacyTerminalAnswerStartsTypingOnlyAfterWorkflowDisposal() = verifyAnswerAdmission(mixed = false, terminal = true)
     fun testMixedTerminalAnswerStartsTypingOnlyAfterWorkflowDisposal() = verifyAnswerAdmission(mixed = true, terminal = true)
     fun testConfirmedRequestAnswerUsesReceivedPrefixBeforeTurnEndAfterWorkflowDisposal() = verifyAnswerAdmission(mixed = true, terminal = false)
@@ -359,7 +266,8 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         verifyAnswerAdmission(mixed = true, terminal = true, workflow = false, history = true, reconnect = true)
 
     private fun verifyAnswerAdmission(mixed: Boolean, terminal: Boolean, streamed: Boolean = true,
-        workflow: Boolean = true, history: Boolean = false, listEntry: Boolean = false, reconnect: Boolean = false) {
+        workflow: Boolean = true, history: Boolean = false, listEntry: Boolean = false, reconnect: Boolean = false,
+        interleaved: Boolean = false) {
         prepare()
         val paintSlots = MarkdownPaintSlotsProbe()
         fun paintDump(): String {
@@ -389,12 +297,16 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         try {
             mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                 if (!listEntry) paintSlots.Capture("body")
-                val source = message((if (workflow) listOf(tool("t1")) else emptyList()) + if (ready) listOf(MessageBlock.Text("body", delivered)) else emptyList(), emptyList())
+                val blocks = (if (workflow) listOf(tool("t1")) else emptyList()) +
+                    (if (ready) listOf(MessageBlock.Text("body", delivered)) else emptyList()) +
+                    (if (ready && interleaved) listOf(tool("t2")) else emptyList())
+                val source = message(blocks, emptyList())
                     .copy(status = if (done) RunStatus.COMPLETED else RunStatus.RUNNING)
                 val reconnects = if (reconnect) listOf(app.daiyu.android.timeline.ChatTimelineEntry.Reconnect(
                     "cut", app.daiyu.android.timeline.TimelineAnchor(source.conversationId.value, source.runId.value, source.id.value, 0),
                     1L, "running", 10L, "network", 0, "model", app.daiyu.android.timeline.ReconnectPosition(0))) else emptyList()
-                val turn = (ChatTurnMapper.map(listOf(source), reconnects = reconnects).single() as ChatTurnUi.Assistant)
+                val turn = (ChatTurnMapper.map(listOf(source), reconnects = reconnects,
+                    dedicatedTool = { _, _ -> if (mixed && interleaved) "probe" else null }).single() as ChatTurnUi.Assistant)
                     .let { if (mixed) it else it.copy(content = emptyList()) }
                 val displayed = turn.copy(isStreaming = streamed && !done)
                 val actions = ChatScreenActions(replyAdmissionKeys = if (ready && !terminal) setOf(turn.listKey) else emptySet())
@@ -527,70 +439,11 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         } finally { ui.mainClock.autoAdvance = true }
     }
 
-    fun testLegacyConfirmedNarrationUsesVisibleTypewriterFeedback() = verifyNarrationFeedback(false)
-    fun testMixedConfirmedNarrationUsesVisibleTypewriterFeedback() = verifyNarrationFeedback(true)
+    fun testLegacyInterleavedProseStartsTypingOnlyAfterWorkflowDisposal() =
+        verifyAnswerAdmission(mixed = false, terminal = true, interleaved = true)
 
-    private fun verifyNarrationFeedback(mixed: Boolean) {
-        val text = "过程输出".repeat(100)
-        val scope = WorkflowVisualScope(baseline = false)
-        var source by mutableStateOf(message(listOf(tool("t1").copy(result = null)), emptyList()).copy(status = RunStatus.RUNNING))
-        val advances = java.util.concurrent.atomic.AtomicInteger()
-        ui.mainClock.autoAdvance = false
-        try {
-            mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                val turn = ChatTurnMapper.map(listOf(source), dedicatedTool = { _, _ -> if (mixed) "probe" else null })
-                    .single() as ChatTurnUi.Assistant
-                CompositionLocalProvider(LocalWorkflowVisualScope provides scope) {
-                    AssistantTurn(turn, ChatScreenActions(), onVisibleAdvance = { advances.incrementAndGet() })
-                }
-            } } }
-            ui.mainClock.advanceTimeBy(400)
-            mainThread { source = source.copy(blocks = source.blocks + MessageBlock.Text("narration", text)) }
-            ui.mainClock.advanceTimeBy(500)
-            ui.onNodeWithTag("work-process-header").assertDoesNotExist()
-            ui.onNodeWithText(text, useUnmergedTree = true).assertDoesNotExist()
-            assertEquals(0, advances.get())
-            mainThread {
-                source = source.copy(blocks = listOf(tool("t1"), MessageBlock.Text("narration", text), tool("t2")))
-            }
-            var first: String? = null
-            val matcher = (hasTestTag("message-content-text:1") or hasAnyAncestor(hasTestTag("message-content-text:1"))) and
-                SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
-            ui.waitUntil(5_000) {
-                ui.mainClock.advanceTimeByFrame()
-                val value = ui.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes()
-                    .firstOrNull()?.config?.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
-                if (!value.isNullOrEmpty()) first = value
-                first != null
-            }
-            val prefix = checkNotNull(first)
-            assertTrue("Confirmed narration must actually type: first=${prefix.length}/${text.length}, mixed=$mixed",
-                prefix.length in 1 until text.length)
-            assertTrue(text.startsWith(prefix))
-            val drainFrames = ArrayDeque<String>()
-            try {
-                val readShown: () -> String = {
-                    ui.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes()
-                        .firstOrNull()?.config?.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty()
-                }
-                awaitActiveDrain(text, readShown, { advances.get() }) { shown ->
-                    assertTrue(text.startsWith(shown))
-                    drainFrames.addLast("clock=${ui.mainClock.currentTime} shown=${shown.length}/${text.length} feedback=${advances.get()}")
-                    if (drainFrames.size > 8) drainFrames.removeFirst()
-                    shown == text
-                }
-            } catch (timeout: androidx.compose.ui.test.ComposeTimeoutException) {
-                throw AssertionError("confirmed narration drain timed out: frames=$drainFrames", timeout)
-            }
-            assertTrue(advances.get() > 0)
-            ui.onNodeWithTag("tool-step:t1").assertExists()
-            mainThread { source = source.copy(status = RunStatus.COMPLETED) }
-            ui.waitUntil(5_000) {
-                ui.mainClock.advanceTimeByFrame()
-                ui.onNodeWithTag("work-process-header").fetchSemanticsNode().config[SemanticsProperties.StateDescription] == "已折叠"
-            }
-        } finally { ui.mainClock.autoAdvance = true }
-    }
+    fun testMixedInterleavedProseStartsTypingOnlyAfterWorkflowDisposal() =
+        verifyAnswerAdmission(mixed = true, terminal = false, interleaved = true)
 
     fun testFinalAnswerAppendsLeaveTheOpenedWorkflowIdleButUpdateTextLeaves() {
         prepare()
@@ -1193,8 +1046,9 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         assertDisclosure("work-process-header", expanded = true)
     }
 
-    fun testUnclassifiedTailFollowedByToolNeverClosesTheWorkflow() {
-        val narration = "仍在工作流程里的文字"
+    fun testInterleavedProseWaitsForTheRequestBoundaryAndWorkflowExit() {
+        prepare()
+        val narration = "工具之间的文字在卡片外显示"
         var source by mutableStateOf(message(listOf(tool("before")), emptyList()).copy(status = RunStatus.RUNNING))
         var confirmed by mutableStateOf(false)
         mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
@@ -1216,12 +1070,23 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
                 assertDisclosure("work-process-header", expanded = true)
+                ui.onNodeWithText(narration, substring = true, useUnmergedTree = true).assertDoesNotExist()
                 ui.onNodeWithTag("tool-step:after").isDisplayed()
             }
             mainThread { confirmed = true }
-            repeat(20) {
+            val body = (hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
+            ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
-                assertDisclosure("work-process-header", expanded = true)
+                awaitNativeWindowDraw(activity.window.decorView)
+                val textVisible = ui.onAllNodes(body, useUnmergedTree = true).fetchSemanticsNodes().any { node ->
+                    node.config[SemanticsProperties.Text].any { it.text.isNotEmpty() }
+                }
+                if (textVisible) {
+                    assertDisclosure("work-process-header", expanded = false)
+                    ui.onNodeWithTag("tool-step:after").assertDoesNotExist()
+                }
+                textVisible
             }
         } finally { ui.mainClock.autoAdvance = true }
     }

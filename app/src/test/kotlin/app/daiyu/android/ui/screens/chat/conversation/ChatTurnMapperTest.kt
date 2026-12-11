@@ -280,16 +280,15 @@ class ChatTurnMapperTest {
         assertEquals(RunStatus.COMPLETED, turn.status)
     }
 
-    @Test fun leadingBodyStaysOutsideTheCardWhileLaterNarrationAndAllToolsStayInside() {
+    @Test fun allProseStaysOutsideTheCardAndAllToolsStayInside() {
         val original = message(text("a", "First I search"), tool("one"), tool("two"),
             text("b", "Then I check"), tool("three"), text("c", "The answer"))
         val turn = mapped(original)
         val work = turn.workProcess!!
-        assertEquals("The answer", turn.finalText)
+        assertEquals("Then I check\n\nThe answer", turn.finalText)
         assertEquals(listOf("First I search"), turn.leadingContent.map { it.text })
-        assertEquals(listOf(null, "Then I check"), work.segments.map { it.narration })
+        assertTrue(work.segments.none { it.narration != null })
         assertEquals(listOf("one", "two", "three"), work.segments.flatMap { it.steps }.map { it.id })
-        assertEquals(listOf(2, 1), work.segments.map { it.steps.size })
         assertTrue(work.segments.flatMap { it.steps }.all { it.state == WorkStepState.UNKNOWN })
         assertEquals(6, original.blocks.size)
     }
@@ -366,8 +365,8 @@ class ChatTurnMapperTest {
 
     @Test fun retainsTrailingToolInsteadOfDroppingIt() {
         val turn = mapped(message(tool("one"), text("answer", "Partial answer"), tool("two", null), status = RunStatus.RUNNING))
-        assertEquals("", turn.finalText)
-        assertEquals("Partial answer", turn.workProcess!!.segments.firstNotNullOf { it.narration })
+        assertEquals("Partial answer", turn.finalText)
+        assertTrue(turn.workProcess!!.segments.none { it.narration != null })
         assertEquals(listOf("one", "two"), turn.workProcess!!.segments.flatMap { it.steps }.map { it.id })
         assertEquals(WorkStepState.PENDING, turn.workProcess.segments.last().steps.last().state)
     }

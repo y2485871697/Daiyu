@@ -219,9 +219,9 @@ class MarkdownTypingContract(unittest.TestCase):
         ]:
             self.assertIn(token, control)
         workflow = (BASE / "AssistantWorkflowContent.kt").read_text()
-        fallback = workflow.split('    val narration = mutableSetOf<String>()', 1)[1].split(
+        fallback = workflow.split('    val body = work?.segments.orEmpty().mapIndexedNotNull', 1)[1].split(
             '\ninternal fun MessageContentUi.workflowKey', 1)[0]
-        self.assertIn('val body = finalContent.ifEmpty {', fallback)
+        self.assertIn('} + finalContent.ifEmpty {', fallback)
         self.assertIn('segment.narrationId ?: "workflow-narration:$index"', fallback)
         self.assertIn('pending = body', fallback)
         self.assertIn('is MessageContentUi.Text -> "text:$itemId"', workflow)

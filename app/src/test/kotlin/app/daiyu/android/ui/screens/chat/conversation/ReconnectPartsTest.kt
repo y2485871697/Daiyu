@@ -251,7 +251,7 @@ class ReconnectPartsTest {
         }
     }
 
-    @Test fun onlyNewToolAndItsPrecedingNarrationEnterTheNewWorkflow() {
+    @Test fun onlyNewToolEntersTheNewWorkflowAndProseStaysInTheBody() {
         for (status in listOf(RunStatus.RUNNING, RunStatus.COMPLETED)) {
             val newTool = MessageBlock.Tool(ToolInvocation(ToolCallId("new"), "search", "{}"), "done")
             val owner = message("unused", status).copy(blocks = listOf(completedTool(),
@@ -261,11 +261,12 @@ class ReconnectPartsTest {
             val parts = reconnectParts(turn, listOf(event)).parts
             assertEquals(2, parts.count { it.workflow.work != null })
             val next = parts.last().workflow
-            assertEquals("process", texts(next.steps))
+            assertTrue(next.steps.none { it is MessageContentUi.Text })
             val tools = next.steps.filterIsInstance<MessageContentUi.Tool>()
             assertEquals(listOf("new"), tools.map { it.step.toolCallId })
             assertEquals(WorkStepOwnerUi("c", "r", "a"), tools.single().step.owner)
-            assertEquals("answer", texts(if (status == RunStatus.RUNNING) next.pending else next.body))
+            assertEquals(listOf("process", "answer"),
+                (if (status == RunStatus.RUNNING) next.pending else next.body).filterIsInstance<MessageContentUi.Text>().map { it.text })
             assertEquals(turn.actionKey, parts.last().turn.actionKey)
         }
     }

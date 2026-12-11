@@ -391,15 +391,6 @@ object ChatTurnMapper {
         }
     }
 
-    private fun workflowFinalTextIndex(message: RenderMessage): Int {
-        val lastTool = message.blocks.indexOfLast { it is MessageBlock.Tool }
-        val lastReasoning = message.reportedReasoning.filter {
-            hasReportedReasoningText(it.text) || it.activeSinceNanos != null
-        }.maxOfOrNull { it.blockOffset ?: 0 } ?: 0
-        val start = maxOf(lastTool + 1, lastReasoning)
-        return (start until message.blocks.size).firstOrNull { message.blocks[it] is MessageBlock.Text } ?: -1
-    }
-
     private fun reasoningAtBoundaries(message: RenderMessage) = message.reportedReasoning
         .filter { hasReportedReasoningText(it.text) || it.activeSinceNanos != null }
         .groupBy { it.blockOffset ?: 0 }
@@ -461,18 +452,14 @@ object ChatTurnMapper {
         childTaskNames: Map<ChildRunOwner, String>): ChatTurnUi.Assistant {
         val hasTools = message.blocks.any { it is MessageBlock.Tool }
         val hasWorkflow = hasTools || message.reportedReasoning.any { hasReportedReasoningText(it.text) || it.activeSinceNanos != null }
-        // Keep the unclassified tail out of process narration. The UI admits it only
-        // after a real successor step or a terminal reply resolves its ownership.
         val reasoning = reasoningAtBoundaries(message)
         val firstTool = message.blocks.indexOfFirst { it is MessageBlock.Tool }.takeIf { it >= 0 } ?: message.blocks.size
         val firstStep = minOf(firstTool, reasoning.keys.minOrNull() ?: message.blocks.size)
         val leadingContent = if (hasWorkflow) message.blocks.take(firstStep).filterIsInstance<MessageBlock.Text>()
             .map { MessageContentUi.Text(it.itemId, it.text, app.daiyu.android.model.LegacySearchDisplay.window(it)) } else emptyList()
-        val lastText = workflowFinalTextIndex(message)
-        val finalContent = message.blocks.mapIndexedNotNull { index, block ->
-            (block as? MessageBlock.Text)?.takeIf { !hasWorkflow || lastText >= 0 && index >= lastText }
-                ?.let { MessageContentUi.Text(it.itemId, it.text) }
-        }
+        val finalContent = message.blocks.drop(if (hasWorkflow) firstStep else 0)
+            .filterIsInstance<MessageBlock.Text>()
+            .map { MessageContentUi.Text(it.itemId, it.text, app.daiyu.android.model.LegacySearchDisplay.window(it)) }
         val finalText = finalContent.joinToString("\n\n") { it.text }
         val segments = mutableListOf<WorkSegmentUi>()
         if (hasWorkflow) {
@@ -480,14 +467,10 @@ object ChatTurnMapper {
                 reasoning[index].orEmpty().forEach { segments += WorkSegmentUi(reasoning = it) }
                 val block = message.blocks.getOrNull(index) ?: continue
                 when (block) {
-                    is MessageBlock.Video, is MessageBlock.Image -> Unit // Kept, in order, by mixedContent; never converted to narration.
-                    is MessageBlock.Text -> if (index >= firstStep && (lastText < 0 || index < lastText)) {
-                        segments += WorkSegmentUi(narration = block.text, narrationId = block.itemId)
-                    }
+                    is MessageBlock.Video, is MessageBlock.Image, is MessageBlock.Text -> Unit
                     is MessageBlock.Tool -> {
                         val step = workStep(message, block, confirmedToolError(message, block), toolState(message, block), dedicatedTool(message, block), activity(message, block), presentations,
                             toolOccurrence(message, block), childTaskNames)
-                        // Keep even trailing tools while reserving the last text for the final answer.
                         if (segments.isEmpty()) segments += WorkSegmentUi()
                         val previous = segments.last()
                         segments[segments.lastIndex] = previous.copy(steps = previous.steps + step)

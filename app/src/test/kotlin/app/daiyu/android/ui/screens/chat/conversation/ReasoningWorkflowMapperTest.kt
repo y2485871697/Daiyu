@@ -41,17 +41,17 @@ class ReasoningWorkflowMapperTest {
         assertEquals(listOf(null, "validated"), turn.content.filterIsInstance<MessageContentUi.Tool>().map { it.step.dedicatedKey })
         assertTrue(turn.content.filterIsInstance<MessageContentUi.Tool>().all { it.step.owner == WorkStepOwnerUi("c", "r", "a") })
     }
-    @Test fun answerAndTrailingEventsKeepOneOrderedWorkflowContainer() {
+    @Test fun trailingEventsKeepTheirOrderWithoutAbsorbingTheAnswer() {
         val turn = mapped(message(listOf(tool("t1"), MessageBlock.Text("a", "answer"), tool("t2")),
             listOf(ReportedReasoning("r", "after answer", blockOffset = 2))))
         assertTrue(turn.content.isEmpty())
-        assertEquals("", turn.finalText)
+        assertEquals("answer", turn.finalText)
         assertEquals(listOf("t1", "r", "t2"), sequence(turn))
-        assertEquals("answer", turn.workProcess!!.segments.firstNotNullOf { it.narration })
+        assertTrue(turn.workProcess!!.segments.none { it.narration != null })
         val thoughtAfterAnswer = mapped(message(listOf(tool("t1"), MessageBlock.Text("a", "answer")),
             listOf(ReportedReasoning("r", "tail", blockOffset = 2))))
         assertTrue(thoughtAfterAnswer.content.isEmpty())
-        assertEquals("", thoughtAfterAnswer.finalText)
+        assertEquals("answer", thoughtAfterAnswer.finalText)
         assertEquals(listOf("t1", "r"), sequence(thoughtAfterAnswer))
     }
     @Test fun stoppedReasoningWithoutToolsBelongsToTheWorkflowAndKeepsItsText() {
@@ -172,8 +172,8 @@ class ReasoningWorkflowMapperTest {
         val turn = mapped(message(listOf(MessageBlock.Text("n", "checking now"), tool("t1"), tool("t2")),
             listOf(ReportedReasoning("r1", "first", blockOffset = 0), ReportedReasoning("r2", "second", blockOffset = 2))))
         assertTrue(turn.content.isEmpty())
-        assertEquals("", turn.finalText)
-        assertEquals("checking now", turn.workProcess!!.segments.firstNotNullOf { it.narration })
+        assertEquals("checking now", turn.finalText)
+        assertTrue(turn.workProcess!!.segments.none { it.narration != null })
         assertEquals(listOf("r1", "t1", "r2", "t2"), sequence(turn))
     }
     @Test fun everyAnchoredSourceKeepsItsOwnVisibleListKey() {

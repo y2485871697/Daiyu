@@ -289,9 +289,9 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
 
     def test_single_thought_host_and_entrances_keep_order_and_do_not_replay(self):
         ordered = (CHAT / 'AssistantWorkflowContent.kt').read_text()
-        for token in ['content.indexOfLast { it is MessageContentUi.Reasoning || it is MessageContentUi.Tool }',
-                      'val split = lastStep + 1',
-                      'val leading = content.take(firstStep)', 'val steps = content.subList(firstStep, split)', 'content.drop(split)',
+        for token in ['val firstStep = indexOfFirst { it.isStep() }', 'val lastStep = indexOfLast { it.isStep() }',
+                      'index < firstStep -> AssistantContentRole.LEADING',
+                      'index <= lastStep && item !is MessageContentUi.Text -> AssistantContentRole.WORKFLOW',
                       'val work = workProcess ?: reportedReasoning.filter',
                       'WorkProcessUi(reasoning.map { WorkSegmentUi(reasoning = it) }',
                       'if (item is MessageContentUi.Reasoning && !handoff.ready(item.reported)) break',

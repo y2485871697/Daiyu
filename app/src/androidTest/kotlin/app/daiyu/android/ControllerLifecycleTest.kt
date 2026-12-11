@@ -178,7 +178,7 @@ class ControllerLifecycleTest:InstrumentationTestCase() {
         val s=session(f)
         val accepted = f.controller.send(c,"accepted")
         assertNotNull("post-rollback send denied: ready=${f.controller.ready} busy=${f.controller.dataBusy} " +
-            "run=${f.controller.active != null} mutationsAvailable=${f.controller.messageMutationsAvailable()} " +
+            "run=${f.controller.active != null} mutationsAvailable=${f.controller.messageMutationsAvailable(c.id)} " +
             "modelOpens=${f.calls.get()}", accepted)
         assertTrue(s.entered.await(5,TimeUnit.SECONDS));s.release.countDown();awaitState(f) {f.controller.active==null}
         f.db.draft(c.id,"history read failure");f.db.writableDatabase.execSQL("UPDATE messages SET blocks='not-json'")

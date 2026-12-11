@@ -123,13 +123,13 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
     def test_regeneration_preview_is_admission_scoped_and_rolls_back(self):
         controller = (APP / 'ChatController.kt').read_text()
         action = controller.split('internal fun messageAction(', 1)[1].split('internal fun skillManagement()', 1)[0]
-        self.assertLess(action.index('if (!idleAvailable()'), action.index('regenerationPreview = RegenerationPreview(target,'))
+        self.assertLess(action.index('if (!messageMutationsAvailable(target.conversationId))'), action.index('regenerationPreviews[target.conversationId] = preview'))
         self.assertIn('val actionExecutor = if (stableBranch) messageBranchExecutor else executor', action)
-        self.assertLess(action.index('regenerationPreview = RegenerationPreview(target,'), action.index('actionExecutor.execute'))
+        self.assertLess(action.index('regenerationPreviews[target.conversationId] = preview'), action.index('actionExecutor.execute'))
         self.assertIn('acceptedAssistantId = token.admittedVoiceOwner?.id?.value', action)
-        self.assertIn('regenerationPreview?.target === target', action)
+        self.assertIn('preview.key == revisionPreparation?.revisionKey', action)
         self.assertIn('RegenerationSendOutcome.ACCEPTED && acceptedAssistantId != null', action)
-        self.assertIn('regenerationPreview?.copy(assistantId = acceptedAssistantId, replyIdentity = acceptedReplyIdentity,', action)
+        self.assertIn('regenerationPreviews[conversation] = preview.copy(assistantId = acceptedAssistantId,', action)
         self.assertIn('userId = revisionPreparation?.admittedUserId)', action)
         self.assertIn('editedText = replacementText.takeIf { action == MessageAction.SAVE_EDIT }', action)
 

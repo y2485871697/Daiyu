@@ -18,31 +18,47 @@ class MessageGenerationActionsContract(unittest.TestCase):
 
     def test_host_projects_real_admission_and_blocks_old_mutation_gestures(self):
         activity = (SRC / "MainActivity.kt").read_text()
-        self.assertIn("messageActionsEnabled = controller.messageMutationsAvailable(behindCompressionDialog)", activity)
+        self.assertIn("messageActionsEnabled = controller.messageMutationsAvailable(renderedMessageOwner, behindCompressionDialog)", activity)
         self.assertIn("messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog)", activity)
         self.assertIn("messageActionsCovered = !chatRouteSelected || sidebarVisible", activity)
         self.assertIn("controller.loadMessageBranchSnapshot(owner)", activity)
-        self.assertIn("if (!controller.messageMutationsAvailable()) return@delete", activity)
+        self.assertIn("if (!messageActionOwnerCurrent() || !controller.messageMutationsAvailable(renderedMessageOwner)) return@delete", activity)
         regen = activity.split("onRegenerate = regenerate@{", 1)[1].split("}, onSpeak =", 1)[0]
         for token in ("messageCallbacks.onRegenerate(firstSourceKey)", "REGEN_TAP"):
             self.assertIn(token, regen)
-        self.assertLess(regen.index("if (!controller.messageMutationsAvailable())"),
+        self.assertLess(regen.index("if (!controller.messageMutationsAvailable(renderedMessageOwner))"),
                         regen.index("messageCallbacks.onRegenerate(firstSourceKey)"))
         self.assertIn("return@regenerate", regen)
         bar = (SRC / "ui/screens/chat/conversation/MessageActionBar.kt").read_text()
         self.assertIn("val canRegenerate = regenerationAvailable && acceptsInput", bar)
         self.assertIn("if (regenerationAvailable) 1f else .38f", bar)
         speech = activity.split("onSpeak = speak@{ id ->", 1)[1].split("onBranch = branch@", 1)[0]
-        self.assertNotIn("messageMutationsAvailable()", speech)
+        self.assertNotIn("messageMutationsAvailable(", speech)
         self.assertIn("speechHost.owner != renderedSpeechOwner", speech)
         host = (SRC / "ControllerMessageActions.kt").read_text()
-        self.assertIn("action != MessageAction.BRANCH && !controller.messageMutationsAvailable()", host)
+        self.assertIn("action != MessageAction.BRANCH && !controller.messageMutationsAvailable(owner)", host)
         self.assertIn("REGEN_BUSY", host)
+
+    def test_history_snapshot_and_mutation_gate_use_the_exact_conversation(self):
+        controller = (SRC / "ChatController.kt").read_text()
+        gate = controller.split("internal fun messageMutationsAvailable(", 1)[1].split("internal fun messageBranchAvailable", 1)[0]
+        for token in ("activeFor(conversation) == null", "!hasLiveChildTasks(conversation)",
+                      "messageBranchAvailable(behindCompressionDialog)"):
+            self.assertIn(token, gate)
+        self.assertNotIn("idleAvailable(", gate)
+        snapshot = controller.split("internal fun loadMessageActionSnapshot(", 1)[1].split("internal fun loadMessageBranchSnapshot", 1)[0]
+        self.assertIn("if (!messageMutationsAvailable(owner)) return false", snapshot)
+        action = controller.split("internal fun messageAction(action:", 1)[1].split("internal fun skillManagement", 1)[0]
+        self.assertIn("else if (!messageMutationsAvailable(target.conversationId)) return false", action)
+        activity = (SRC / "MainActivity.kt").read_text()
+        prepare = activity.split("private fun prepareMessageActionSnapshot()", 1)[1].split("\n    private fun ", 1)[0]
+        self.assertIn("!controller.messageMutationsAvailable(owner)", prepare)
+        self.assertNotIn("controller.active", prepare)
 
     def test_branch_distinguishes_missing_durable_target_from_snapshot_read_failure(self):
         activity = (SRC / "MainActivity.kt").read_text()
         branch = activity.split("onBranch = branch@{", 1)[1].split("}, onEditUser =", 1)[0]
-        self.assertIn("if (exactTarget != null && controller.messageMutationsAvailable())", branch)
+        self.assertIn("if (exactTarget != null && controller.messageMutationsAvailable(renderedMessageOwner))", branch)
         self.assertIn("if (!branchOwnerCurrent()) return@loadMessageBranchSnapshot", branch)
         self.assertIn("if (snapshot == null)", branch)
         self.assertIn("if (target == null)", branch)
@@ -88,9 +104,11 @@ class MessageGenerationActionsContract(unittest.TestCase):
         controller = (tests / "ControllerMessageActionsTest.kt").read_text()
         self.assertIn("fun testStableBranchCompletesWhileTheSourceModelIsStillHeld()", controller)
         self.assertIn("assertEquals(1L, release.count)", controller)
+        self.assertIn("fun testHistoryActionsAndRegenerationPreviewsAreConversationScoped()", controller)
         self.assertIn("fun testBranchOnlyCapabilityCannotBeUsedForIdleHistoryMutation()", controller)
         activity = (tests / "MessageActionsActivityTest.kt").read_text()
         self.assertIn("fun testGeneratingActivityOnlyAllowsCopyAndActualBranchWithoutTheSnapshotDialog()", activity)
+        self.assertIn("fun testIdleConversationCanRegenerateWhileAnotherConversationRuns()", activity)
         self.assertIn("clipboard.primaryClip", activity)
         self.assertIn("session.cancelled.count", activity)
         ui = (tests / "ui/screens/chat/conversation/MessageActionAvailabilityTest.kt").read_text()

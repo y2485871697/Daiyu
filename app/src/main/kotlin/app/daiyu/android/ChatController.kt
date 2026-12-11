@@ -2398,8 +2398,14 @@ class ChatController internal constructor(private val application:Application,
             pendingShizuku == null && pendingPlatformAction == null && unacceptedTools.isEmpty() &&
             problem?.startsWith("会话恢复失败") != true
 
-    @Synchronized internal fun messageMutationsAvailable(behindCompressionDialog: Boolean = false): Boolean =
-        idleAvailable(behindCompressionDialog) && !hasLiveChildTasks()
+    // History CAS is conversation-local. Keep shared preparation, storage and exclusive
+    // device entry fences, but don't wait for another conversation's installed reply or children.
+    @Synchronized internal fun messageMutationsAvailable(conversation: ConversationId?,
+        behindCompressionDialog: Boolean = false): Boolean =
+        conversation != null && messageBranchAvailable(behindCompressionDialog) &&
+            activeFor(conversation) == null && !hasLiveChildTasks(conversation) &&
+            generationEntry == null && virtualDisplayEntry == null && !guiBlocksConversation(conversation) &&
+            generationReaders == 0 && pendingShizuku == null && pendingPlatformAction == null && unacceptedTools.isEmpty()
     @Synchronized internal fun messageBranchAvailable(behindCompressionDialog: Boolean = false): Boolean = !closed && ready && !recoveryFailed &&
         !dataBusy && !messageActionPreparationBusy(behindCompressionDialog) && !conversationConfigurations.occupied && catalogDeletionReaders == 0 &&
         problem?.startsWith("会话恢复失败") != true
@@ -5282,8 +5288,9 @@ class ChatController internal constructor(private val application:Application,
                 token.video?.let { check(videoSessions.putIfAbsent(run, it) == null) }
                 failedPresentation.remove(conversationId)
                 retainExecution(token, assistant)
-                if (token.revisionKey != null && regenerationPreview?.key == token.revisionKey) {
-                    regenerationPreview = regenerationPreview?.copy(assistantId = assistant.id.value,
+                val preview = regenerationPreviews[conversationId]
+                if (preview != null && preview.key == token.revisionKey) {
+                    regenerationPreviews[conversationId] = preview.copy(assistantId = assistant.id.value,
                         userId = user.id.value, replyIdentity = replyIdentity, pausing = token.pauseAfterCommit)
                     if (token.pauseAfterCommit) owned.pause()
                 }
@@ -5626,7 +5633,7 @@ class ChatController internal constructor(private val application:Application,
         accept: (MessageActionSnapshot) -> Boolean = { true },
         complete: (MessageActionSnapshot?) -> Unit): Boolean {
         synchronized(this) {
-            if (!idleAvailable() || hasLiveChildTasks()) return false
+            if (!messageMutationsAvailable(owner)) return false
             messageActionReaders++
         }
         try { executor.execute {
@@ -5695,21 +5702,24 @@ class ChatController internal constructor(private val application:Application,
         val replyIdentity: AssistantReplyIdentity? = null,
         val editedText: String? = null, val userId: String? = null, val pausing: Boolean = false,
         val cutWithoutReply: Boolean = false, val key: String = UUID.randomUUID().toString())
-    private var regenerationPreview: RegenerationPreview? = null
-    @Synchronized internal fun regenerationPreview(): RegenerationPreview? = regenerationPreview
+    private val regenerationPreviews = mutableMapOf<ConversationId, RegenerationPreview>()
+    @Synchronized internal fun regenerationPreview(owner: ConversationId?): RegenerationPreview? =
+        owner?.let { regenerationPreviews[it] }
     @Synchronized internal fun acknowledgeRegenerationPreview(preview: RegenerationPreview) {
-        if (regenerationPreview === preview) regenerationPreview = null
+        val owner = preview.target.conversationId
+        if (regenerationPreviews[owner] === preview) regenerationPreviews.remove(owner)
     }
 
     internal fun pauseRegeneration(preview: RegenerationPreview): Boolean {
         val admitted = synchronized(this) {
-            val current = regenerationPreview?.takeIf { it.key == preview.key && !it.pausing } ?: return false
+            val conversation = preview.target.conversationId
+            val current = regenerationPreviews[conversation]?.takeIf { it.key == preview.key && !it.pausing } ?: return false
             if (closed) return false
             val token = preparation?.takeIf { it.revisionKey == preview.key }
             val owner = activeFor(current.target.conversationId)?.takeIf { it.id.value == current.assistantId }
             if (current.cutWithoutReply || owner == null && token == null) return false
             token?.pauseAfterCommit = true
-            regenerationPreview = current.copy(pausing = true)
+            regenerationPreviews[conversation] = current.copy(pausing = true)
             owner
         }
         admitted?.let(::pause)
@@ -5734,16 +5744,18 @@ class ChatController internal constructor(private val application:Application,
         var revisionPreparation: Preparation? = null
         synchronized(this) {
             if (stableBranch) { if (!messageBranchAvailable()) return false }
-            else if (!idleAvailable() || hasLiveChildTasks()) return false
+            else if (!messageMutationsAvailable(target.conversationId)) return false
             if ((action == MessageAction.RETRY_STEP) != (target.toolCallId != null)) return false
-            if (action == MessageAction.REGENERATE || action == MessageAction.SAVE_EDIT)
-                regenerationPreview = RegenerationPreview(target,
+            if (action == MessageAction.REGENERATE || action == MessageAction.SAVE_EDIT) {
+                val preview = RegenerationPreview(target,
                     editedText = replacementText.takeIf { action == MessageAction.SAVE_EDIT })
-            if (action == MessageAction.REGENERATE || action == MessageAction.SAVE_EDIT)
                 revisionPreparation = reservePreparation(target.conversationId).also {
-                    it.revisionKey = regenerationPreview?.key
+                    it.revisionKey = preview.key
                     it.videoEditor = revisionEditor
+                    it.parallelText = true
                 }
+                regenerationPreviews[target.conversationId] = preview
+            }
             if (stableBranch) messageActionReaders++
             dataBusy = true
         }
@@ -5855,12 +5867,16 @@ class ChatController internal constructor(private val application:Application,
             } finally { revisionPreparation?.let(::finishPreparation) }
             handler.post {
                 val deliver = synchronized(this) {
-                    if (regenerationPreview?.target === target) regenerationPreview =
+                    val conversation = target.conversationId
+                    val preview = regenerationPreviews[conversation]
+                    if (preview != null && preview.key == revisionPreparation?.revisionKey) {
                         if (result is MessageActionResult.Regenerated && result.outcome == RegenerationSendOutcome.ACCEPTED && acceptedAssistantId != null)
-                            regenerationPreview?.copy(assistantId = acceptedAssistantId, replyIdentity = acceptedReplyIdentity,
-                                userId = revisionPreparation?.admittedUserId)
+                            regenerationPreviews[conversation] = preview.copy(assistantId = acceptedAssistantId,
+                                replyIdentity = acceptedReplyIdentity, userId = revisionPreparation?.admittedUserId)
                         else if (result is MessageActionResult.Regenerated && result.tailCut)
-                            regenerationPreview?.copy(cutWithoutReply = true) else null
+                            regenerationPreviews[conversation] = preview.copy(cutWithoutReply = true)
+                        else regenerationPreviews.remove(conversation)
+                    }
                     if (changed) dataRevision++
                     dataBusy = false
                     if (stableBranch) messageActionReaders--
@@ -5871,7 +5887,9 @@ class ChatController internal constructor(private val application:Application,
         } } catch (_: java.util.concurrent.RejectedExecutionException) {
             revisionPreparation?.let(::finishPreparation)
             synchronized(this) {
-                if (regenerationPreview?.target === target) regenerationPreview = null
+                val conversation = target.conversationId
+                val preview = regenerationPreviews[conversation]
+                if (preview != null && preview.key == revisionPreparation?.revisionKey) regenerationPreviews.remove(conversation)
                 dataBusy = false
                 if (stableBranch) { messageActionReaders--; if (closed) closeStorageWhenIdle() }
             }; return false

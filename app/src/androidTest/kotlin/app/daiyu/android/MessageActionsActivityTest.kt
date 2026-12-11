@@ -84,6 +84,35 @@ class MessageActionsActivityTest : WiredActivityTestCase() {
     }
 
 
+    fun testIdleConversationCanRegenerateWhileAnotherConversationRuns() {
+        val (source, _) = seed()
+        val (idle, _) = seed()
+        mainThread { activity.select(source) }; readySnapshot()
+        val held = fixture.session("source answer", held = true, holdSeconds = 60)
+        try {
+            setDraft("held in source")
+            node("chat-send").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+            awaitTextSendResult(activity)
+            assertTrue(held.entered.await(15, java.util.concurrent.TimeUnit.SECONDS))
+            val running = checkNotNull(fixture.controller.activeFor(source.id))
+            awaitControl("source history controls disabled") { !retainedControls(activity).messageActionsEnabled }
+
+            mainThread { activity.select(idle) }; readySnapshot()
+            val state = field("chatState") as app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
+            assertEquals(idle.id.value, state.conversationKey)
+            val answer = state.turns.filterIsInstance<app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi.Assistant>().single()
+            val regenerateTag = "message-regenerate:${answer.actionKey}"
+            awaitUniqueTag(regenerateTag)
+            val replacement = fixture.session("independent replacement", held = false)
+            node(regenerateTag).assertIsEnabled().performClick()
+            assertTrue(replacement.entered.await(15, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(running.id, fixture.controller.activeFor(source.id)?.id)
+            assertEquals(1L, held.release.count)
+            assertEquals(1L, held.cancelled.count)
+        } finally { held.release.countDown() }
+        awaitControl("both runs drained") { fixture.controller.active == null }
+    }
+
     fun testNormalCopyProjectsTerminalOutputWithoutChangingStoredOrOtherBlocks() {
         val conversation = fixture.database.create("default")
         val user = Message(MessageId("terminal-copy-user"), conversation.id, RunId("terminal-copy-run"),

@@ -1669,7 +1669,8 @@ class MainActivity : ComponentActivity() {
     }
     private fun prepareMessageActionSnapshot() {
         val owner = selected?.id ?: run { invalidateMessageActionEditor(); return }
-        if (!activityUsable() || !voiceForeground || !selectionReady || displayWindow != null || !controller.ready || controller.dataBusy || controller.active != null) return
+        if (!activityUsable() || !voiceForeground || !selectionReady || displayWindow != null ||
+            !controller.messageMutationsAvailable(owner)) return
         // Keep hashing and verification on the action worker. Paging only freezes list structure.
         val requested = messageActionRenderedRevision.rows(owner, shown.map { it.second })
         val key = MessageActionRenderKey(owner, editorGeneration, requested, controller.dataRevision)
@@ -3596,8 +3597,9 @@ class MainActivity : ComponentActivity() {
         val dictationProjection = currentDictationProjection()
         val renderedOwner = controlOwner
         val renderedTextSend = pendingTextSend
-        val renderedRegeneration = controller.regenerationPreview()?.takeIf { it.target.conversationId == selected?.id }
         val renderedConversation = chatState.conversationKey
+        val renderedMessageOwner = selected?.id?.takeIf { it.value == renderedConversation }
+        val renderedRegeneration = controller.regenerationPreview(renderedMessageOwner)
         val renderedRevealOwner = controller.activeForKey(renderedConversation)
         val renderedRevealAdvance = hapticsHost?.revealAdvance(renderedConversation)
         val renderedEditorGeneration = editorGeneration
@@ -3622,7 +3624,7 @@ class MainActivity : ComponentActivity() {
             voiceForeground && retainedPage == "chat" && !sidebarVisible &&
             terminalEditor == null && virtualDisplayEditor == null && !videoSending &&
             !imageHost.sending && !shizukuWritesBlocked
-        val messageCallbacks = messageActionHost.bind(actionSnapshot,
+        val messageCallbacks = messageActionHost.bind(actionSnapshot, owner = renderedMessageOwner,
             isCurrent = { messageActionOwnerCurrent() && dataRevision == controller.dataRevision },
             isResultCurrent = ::messageActionOwnerCurrent,
             result = { outcome -> guard {
@@ -3761,7 +3763,7 @@ class MainActivity : ComponentActivity() {
                 shown.any { replyTarget.matches(it.second) } && controller.replyAdmission.complete(revision))
                 publishChat(rowsChanged = false)
         },
-        messageActionsEnabled = controller.messageMutationsAvailable(behindCompressionDialog),
+        messageActionsEnabled = controller.messageMutationsAvailable(renderedMessageOwner, behindCompressionDialog),
         regenerationTargetKeys = actionSnapshot?.let { snapshot ->
             (snapshot.targets.keys + snapshot.renderedTargets.keys).filterTo(mutableSetOf()) { key ->
                 (snapshot.renderedTargets[key] ?: snapshot.targets[key])?.let {
@@ -3886,13 +3888,13 @@ class MainActivity : ComponentActivity() {
         },
         onRegenerate = regenerate@{ id ->
             regenerationTrace(RuntimeDiagnostics.Code.REGEN_TAP)
-            if (!controller.messageMutationsAvailable()) {
+            if (!controller.messageMutationsAvailable(renderedMessageOwner)) {
                 regenerationTrace(RuntimeDiagnostics.Code.REGEN_BUSY)
                 return@regenerate
             }
             val firstSourceKey = chatState.turns.firstOrNull { it.matchesKey(id) }?.listKey ?: id
             messageCallbacks.onRegenerate(firstSourceKey)
-            if (controller.regenerationPreview()?.let { it.target.conversationId.value == renderedConversation } == true)
+            if (controller.regenerationPreview(renderedMessageOwner) != null)
                 publishChat(rowsChanged = false)
         }, onSpeak = speak@{ id ->
             if (displayWindow != null || !activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible ||
@@ -3913,7 +3915,7 @@ class MainActivity : ComponentActivity() {
             if (!controller.messageBranchAvailable() || !editorMatches() || !voiceForeground ||
                 retainedPage != "chat" || sidebarVisible || displayWindow != null) return@branch
             val exactTarget = actionSnapshot?.let { it.renderedTargets[id] ?: it.targets[id] }
-            if (exactTarget != null && controller.messageMutationsAvailable()) messageCallbacks.onBranch(id)
+            if (exactTarget != null && controller.messageMutationsAvailable(renderedMessageOwner)) messageCallbacks.onBranch(id)
             else {
                 val owner = selected?.id ?: return@branch
                 val rows = shown.map { it.second }
@@ -3960,7 +3962,7 @@ class MainActivity : ComponentActivity() {
             clearInlineMessageEditor(); publishChat(rowsChanged = false)
         } },
         onDeleteTurn = delete@{ id ->
-            if (!controller.messageMutationsAvailable()) return@delete
+            if (!messageActionOwnerCurrent() || !controller.messageMutationsAvailable(renderedMessageOwner)) return@delete
             val firstSourceKey = chatState.turns.firstOrNull { it.matchesKey(id) }?.listKey ?: id
             prompt = ConfirmPrompt("删除这条消息及后面的内容？", "", "删除", true,
                 action = { messageCallbacks.onDeleteTurn(firstSourceKey) }, showCloseButton = false, deletionAppearance = true)
@@ -4049,7 +4051,7 @@ class MainActivity : ComponentActivity() {
                     editor.target == (actionSnapshot?.renderedTargets?.get(editor.key) ?: actionSnapshot?.targets?.get(editor.key))) {
                     val added = editor.additions.ready
                     messageCallbacks.onSaveEditMedia(editor.key, text, added, editor.retainedImages, editor.videos)
-                    controller.regenerationPreview()?.takeIf { it.target == editor.target && it.editedText == text }?.let { preview ->
+                    controller.regenerationPreview(editor.target.conversationId)?.takeIf { it.target == editor.target && it.editedText == text }?.let { preview ->
                         val originals = editor.images + editor.videos.map { reference ->
                             MessageContentUi.Video(MessageVideoUi(
                                 app.daiyu.android.media.video.MessageVideoOwner(editor.target.conversationId.value, editor.target.messageId.value),
@@ -6431,7 +6433,7 @@ class MainActivity : ComponentActivity() {
         val last = capturedDisplay?.rows?.lastOrNull()?.first ?: shown.lastOrNull()?.first
         val count = capturedDisplay?.let { it.rows.size + it.deferredRows } ?: shown.size
         val reloadTail = refreshHistoryTailConversation == id ||
-            controller.regenerationPreview()?.target?.conversationId == id
+            controller.regenerationPreview(id) != null
         val newOwner = owner != null && shown.none {
             Triple(it.second.conversationId, it.second.id, it.second.runId) == owner
         }
@@ -6479,7 +6481,7 @@ class MainActivity : ComponentActivity() {
                     streamingHistoryRefresh.invalidate(); toast("历史读取失败"); return@launch
                 }
                 val (rows, presentations) = prepared
-                val cutPreview = controller.regenerationPreview()?.takeIf { reloadTail && it.target.conversationId == id && it.cutWithoutReply }
+                val cutPreview = controller.regenerationPreview(id)?.takeIf { reloadTail && it.cutWithoutReply }
                 if (reloadTail) refreshHistoryTailConversation = null
                 cutPreview?.let(controller::acknowledgeRegenerationPreview)
                 val currentOwner = loadedHistoryOwner(id)
@@ -8499,7 +8501,7 @@ class MainActivity : ComponentActivity() {
                 pending.editorOwner == ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision) &&
                     pending.text == draft && controller.textSendState()?.ticket === pending.ticket
             } == true
-            val regeneration = controller.regenerationPreview()?.takeIf { it.target.conversationId == selected?.id }
+            val regeneration = controller.regenerationPreview(selected?.id)
             if (submittedEditMedia?.first != regeneration?.key) submittedEditMedia = null
             regeneration?.assistantId?.let { id ->
                 regeneration.replyIdentity?.let { identity -> replyIdentities = replyIdentities + (id to identity) }

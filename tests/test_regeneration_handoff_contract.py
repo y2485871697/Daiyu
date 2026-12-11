@@ -12,7 +12,7 @@ class RegenerationHandoffContract(unittest.TestCase):
         action = source.split('internal fun messageAction(', 1)[1].split('internal fun skillManagement()', 1)[0]
         self.assertLess(action.index('reservePreparation(target.conversationId)'), action.index('actionExecutor.execute'))
         self.assertLess(action.index('messageActionStore.commitRegenerationCut(revision)'), action.index('sendPrepared(token, owner'))
-        self.assertIn('it.revisionKey = regenerationPreview?.key', action)
+        self.assertIn('it.revisionKey = preview.key', action)
         self.assertIn('finally { revisionPreparation?.let(::finishPreparation) }', action)
         pause = source.split('internal fun pauseRegeneration(', 1)[1].split('/** Explicit gestures only.', 1)[0]
         for token in ('it.key == preview.key && !it.pausing', 'it.revisionKey == preview.key',

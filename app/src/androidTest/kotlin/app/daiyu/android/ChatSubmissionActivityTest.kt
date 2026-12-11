@@ -95,7 +95,7 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         reject.set(true)
         val (conversation, original) = regenerateBeforeReceipt()
         release.countDown()
-        awaitControl("preparation rejection leaves cut in place") { !fixture.controller.dataBusy && fixture.controller.regenerationPreview() == null }
+        awaitControl("preparation rejection leaves cut in place") { !fixture.controller.dataBusy && fixture.controller.regenerationPreview(conversation.id) == null }
         ui.onNodeWithTag("chat-turn:preview-answer").assertDoesNotExist()
         assertEquals(original.dropLast(1), fixture.database.messages(conversation.id))
         assertEquals(0, fixture.opens.get())
@@ -129,9 +129,9 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
     fun testPauseBeforeModelPreparationDoesNotCancelOrRestoreTheCut() {
         val session = fixture.session(holdSeconds = 120)
         val (conversation, original) = regenerateBeforeReceipt()
-        val stale = checkNotNull(fixture.controller.regenerationPreview())
+        val stale = checkNotNull(fixture.controller.regenerationPreview(conversation.id))
         ui.onNodeWithTag("regeneration-pause").performClick()
-        awaitControl("pause recorded for exact replacement") { fixture.controller.regenerationPreview()?.pausing == true }
+        awaitControl("pause recorded for exact replacement") { fixture.controller.regenerationPreview(conversation.id)?.pausing == true }
         ui.onNodeWithTag("regeneration-pause").assertIsNotEnabled()
         assertEquals(original.dropLast(1), fixture.database.messages(conversation.id))
         release.countDown()
@@ -195,7 +195,7 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         val token = checkNotNull(tokenField.get(fixture.controller))
         val committing = token.javaClass.getDeclaredField("committing").apply { isAccessible = true }
         val paused = token.javaClass.getDeclaredField("pauseAfterCommit").apply { isAccessible = true }
-        val preview = checkNotNull(fixture.controller.regenerationPreview())
+        val preview = checkNotNull(fixture.controller.regenerationPreview(conversation.id))
         val pauseRecorded = CountDownLatch(1)
         afterSend.set {
             controlMain {
@@ -203,7 +203,7 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
                 assertNull(fixture.controller.active)
                 assertTrue(fixture.controller.pauseRegeneration(preview))
                 assertTrue(paused.getBoolean(token))
-                assertTrue(checkNotNull(fixture.controller.regenerationPreview()).pausing)
+                assertTrue(checkNotNull(fixture.controller.regenerationPreview(conversation.id)).pausing)
                 assertEquals(0, fixture.opens.get())
             }
             pauseRecorded.countDown()

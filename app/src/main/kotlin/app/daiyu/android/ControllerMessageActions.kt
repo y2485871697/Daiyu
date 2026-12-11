@@ -3,6 +3,7 @@ package app.daiyu.android
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.domain.Conversation
+import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.storage.MessageActionSnapshot
 import app.daiyu.android.storage.MessageActionTarget
 
@@ -33,7 +34,8 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
 
     // An admitted mutation changes history revision, not the originating editor owner.
     fun bind(snapshot: MessageActionSnapshot?, isCurrent: () -> Boolean,
-        isResultCurrent: () -> Boolean = isCurrent, result: (MessageActionResult) -> Unit): Callbacks {
+        isResultCurrent: () -> Boolean = isCurrent, owner: ConversationId? = snapshot?.conversationId,
+        result: (MessageActionResult) -> Unit): Callbacks {
         val token = Any().also { lease = it }
         val admittedOwner = ownerEpoch
         fun invoke(action: MessageAction, id: String, text: String? = null,
@@ -45,7 +47,7 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
                 if (regeneration) regenerationTrace(Code.REGEN_STALE)
                 return
             }
-            if (action != MessageAction.BRANCH && !controller.messageMutationsAvailable()) {
+            if (action != MessageAction.BRANCH && !controller.messageMutationsAvailable(owner)) {
                 if (regeneration) {
                     regenerationTrace(Code.REGEN_BUSY)
                     result(MessageActionResult.Rejected("请等待运行、恢复或数据操作结束后再重新生成"))
@@ -54,7 +56,7 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
             }
             val target: MessageActionTarget? = if (action == MessageAction.RETRY_STEP) snapshot?.steps?.get(id)
                 else (snapshot?.renderedTargets?.get(id) ?: snapshot?.targets?.get(id))
-            if (target == null) {
+            if (target == null || target.conversationId != owner) {
                 if (regeneration) regenerationTrace(Code.REGEN_NO_TARGET)
                 result(MessageActionResult.Rejected("消息操作快照不可用；请刷新后重试")); return
             }

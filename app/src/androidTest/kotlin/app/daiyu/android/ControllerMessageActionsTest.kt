@@ -865,7 +865,7 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
             val before = history(f, owner.id)
             val done = CountDownLatch(1); val captured = AtomicReference<MessageActionSnapshot?>()
             main {
-                assertFalse(f.controller.messageMutationsAvailable())
+                assertFalse(f.controller.messageMutationsAvailable(owner.id))
                 assertTrue(f.controller.messageBranchAvailable())
                 assertTrue(f.controller.loadMessageBranchSnapshot(owner.id) { captured.set(it); done.countDown() })
             }
@@ -910,6 +910,50 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         val before = history(f, owner.id)
         assertTrue(action(f, MessageAction.DELETE_TURN, target) is MessageActionResult.Rejected)
         assertEquals(before, history(f, owner.id)); assertEquals(0, f.opens.get())
+    }
+
+    fun testHistoryActionsAndRegenerationPreviewsAreConversationScoped() {
+        val firstEntered = CountDownLatch(1); val bothEntered = CountDownLatch(2); val release = CountDownLatch(1)
+        val f = fresh { _, sink ->
+            firstEntered.countDown(); bothEntered.countDown()
+            check(release.await(45, TimeUnit.SECONDS)); sink(ModelEvent.TextFinal("answer", "replacement"))
+        }
+        val first = seed(f); val second = seed(f); val idle = seed(f)
+        val firstTarget = snapshot(f, first.id).targets.values.single { it.role == Message.ASSISTANT_ROLE }
+        try {
+            val firstResult = action(f, MessageAction.REGENERATE, firstTarget) as MessageActionResult.Regenerated
+            assertEquals(RegenerationSendOutcome.ACCEPTED, firstResult.outcome)
+            await(firstEntered)
+            val firstPreview = checkNotNull(f.controller.regenerationPreview(first.id))
+            val firstHistory = history(f, first.id)
+            main {
+                assertFalse(f.controller.messageMutationsAvailable(first.id))
+                assertFalse(f.controller.loadMessageActionSnapshot(first.id) { fail("active conversation snapshot admitted") })
+                assertFalse(f.controller.messageAction(MessageAction.DELETE_TURN, firstTarget) { fail("active conversation mutation admitted") })
+                assertTrue(f.controller.messageMutationsAvailable(second.id))
+            }
+            val secondTarget = snapshot(f, second.id).targets.values.single { it.role == Message.ASSISTANT_ROLE }
+            val secondResult = action(f, MessageAction.REGENERATE, secondTarget) as MessageActionResult.Regenerated
+            assertEquals(RegenerationSendOutcome.ACCEPTED, secondResult.outcome)
+            await(bothEntered)
+            val secondPreview = checkNotNull(f.controller.regenerationPreview(second.id))
+            assertSame(firstPreview, f.controller.regenerationPreview(first.id))
+            assertEquals(firstPreview.assistantId, f.controller.activeFor(first.id)?.id?.value)
+            assertEquals(secondPreview.assistantId, f.controller.activeFor(second.id)?.id?.value)
+            assertTrue(f.controller.parallelTextAvailable(idle.id))
+            val secondHistory = history(f, second.id)
+            val idleTarget = snapshot(f, idle.id).targets.values.single { it.role == Message.USER_ROLE }
+            assertEquals(MessageActionResult.EditDraft("original user 0", idleTarget), action(f, MessageAction.EDIT_USER, idleTarget))
+            assertEquals(MessageActionResult.Deleted, action(f, MessageAction.DELETE_TURN, idleTarget))
+            assertTrue(history(f, idle.id).isEmpty())
+            assertEquals(firstHistory, history(f, first.id))
+            assertEquals(secondHistory, history(f, second.id))
+            assertEquals(1L, release.count)
+            main { f.controller.acknowledgeRegenerationPreview(firstPreview) }
+            assertNull(f.controller.regenerationPreview(first.id))
+            assertSame(secondPreview, f.controller.regenerationPreview(second.id))
+        } finally { release.countDown() }
+        awaitRunFinished(f)
     }
 
     fun testActiveRunRejectsHistoryMutationAdmission() {

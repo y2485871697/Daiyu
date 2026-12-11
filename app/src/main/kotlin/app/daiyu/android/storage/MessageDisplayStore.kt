@@ -47,6 +47,7 @@ internal object MessageDisplayStore {
         val ids = nearest.takeWhile { remaining -= it.bytes; remaining >= 0 }.let { if (newer) it else it.asReversed() }
         check(ids.isNotEmpty() || inScope.isEmpty()) { "单条消息超出历史页面读取上限" }
         val rows = ids.map { row ->
+            if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
             fun decodePayload(value: JSONObject): MessageDisplayRow {
                 require(value.keys().asSequence().toSet() == setOf("version", "id", "conversation", "run", "blocks", "history", "projections"))
                 val version = value.getInt("version")

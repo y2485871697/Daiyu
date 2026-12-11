@@ -150,8 +150,7 @@ data class ChatScreenActions(
     val onDeleteTurn: (String) -> Unit = {},
     val onRetryStep: (String) -> Unit = {},
     val onMenuAction: (ChatMenuAction) -> Unit = {},
-    val onApproachHistoryStart: () -> Unit = {},
-    val onApproachHistoryEnd: () -> Unit = {},
+    val onHistoryPageDemand: (Boolean?) -> Unit = {},
     val onInteractiveModeChange: (Boolean) -> Unit = {},
     /** Measured visible completed turn keys after a frame, not merely selected/loaded history. */
     val onVisibleCompleted: (Set<String>) -> Unit = {},
@@ -215,8 +214,7 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
         onDeleteTurn = { p0 -> latest.value.onDeleteTurn(p0) },
         onRetryStep = { p0 -> latest.value.onRetryStep(p0) },
         onMenuAction = { p0 -> latest.value.onMenuAction(p0) },
-        onApproachHistoryStart = { latest.value.onApproachHistoryStart() },
-        onApproachHistoryEnd = { latest.value.onApproachHistoryEnd() },
+        onHistoryPageDemand = { newer -> latest.value.onHistoryPageDemand(newer) },
         onInteractiveModeChange = { p0 -> latest.value.onInteractiveModeChange(p0) },
         onVisibleCompleted = { p0 -> latest.value.onVisibleCompleted(p0) },
         onOpenWorkspace = { latest.value.onOpenWorkspace() },
@@ -442,6 +440,7 @@ internal fun DaiyuChatScreen(
                     speechMessageId = speechMessageId, speechPreparingMessageId = speechPreparingMessageId, compressionActivities = state.compressionActivities,
                     onPresentationReady = onPresentationReady, historyReady = state.historyReady,
                     historyNewerDeferred = state.historyNewerDeferred,
+                    historyPageAnchor = state.historyPageAnchor, historyDataRevision = state.historyDataRevision,
                     retainUnconfirmedRows = !state.historyReady, userMessageEntrance = userMessageEntrance,
                     hasTurnExtras = hasTurnExtras, replyPlayback = playback, submissionPreview = state.submissionPreview,
                     revisionExit = revisionExit, regeneration = revision?.takeIf { it.regeneration })

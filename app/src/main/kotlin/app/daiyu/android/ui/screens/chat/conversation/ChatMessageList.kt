@@ -40,6 +40,9 @@ import androidx.compose.ui.unit.Constraints
 import kotlin.math.roundToInt
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
@@ -482,7 +485,15 @@ internal data class ChatListReadingPosition(val index: Int, val offset: Int, val
 
 internal val ChatListMeasurePosition = SemanticsPropertyKey<() -> ChatListReadingPosition>("ChatListMeasurePosition")
 
-private const val HISTORY_LOOKAHEAD_ROWS = 24
+private const val HISTORY_LOOKAHEAD_ROWS = 36
+
+// null means the current direction does not need another page. A short window can
+// be inside both lookahead ranges; never move its opposite edge just for that.
+internal fun historyPageDirection(first: Int, fromEnd: Int, forward: Boolean, hasNewer: Boolean): Boolean? =
+    if (forward) true.takeIf { hasNewer && fromEnd < HISTORY_LOOKAHEAD_ROWS }
+    else false.takeIf { first < HISTORY_LOOKAHEAD_ROWS }
+
+private data class HistoryPageDemand(val newer: Boolean?, val boundary: Long? = null, val revision: Long = 0)
 private const val MEDIA_LOOKAHEAD_ROWS = 20
 
 @Composable
@@ -505,6 +516,8 @@ internal fun ChatMessageList(
     onPresentationReady: (Boolean) -> Unit = {},
     historyReady: Boolean = true,
     historyNewerDeferred: Boolean = false,
+    historyPageAnchor: Pair<Long?, Long?> = null to null,
+    historyDataRevision: Long = 0,
     retainUnconfirmedRows: Boolean = false,
     onTurnComposed: ((String) -> Unit)? = null,
     userMessageEntrance: UserMessageEntranceMotion? = null,
@@ -576,6 +589,8 @@ internal fun ChatMessageList(
     val presentationActive by rememberUpdatedState(LocalChatPresentationActive.current)
     val currentHistoryReady by rememberUpdatedState(historyReady)
     val newerHistoryDeferred by rememberUpdatedState(historyNewerDeferred)
+    val currentHistoryPageAnchor by rememberUpdatedState(historyPageAnchor)
+    val currentHistoryDataRevision by rememberUpdatedState(historyDataRevision)
     val currentPresentationReady by rememberUpdatedState(onPresentationReady)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var scrollResumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -1341,30 +1356,43 @@ internal fun ChatMessageList(
                 }
             }
     }
+    var historyScrollForward by remember { mutableStateOf<Boolean?>(null) }
+    val historyGestures = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // Even a swipe that the list cannot consume at its edge has a direction.
+                if (source == NestedScrollSource.UserInput && abs(available.y) > abs(available.x))
+                    historyScrollForward = available.y < 0f
+                return Offset.Zero
+            }
+        }
+    }
     LaunchedEffect(listState) {
         snapshotFlow {
             if (initialPositionPending || !currentHistoryReady || currentRetainingRows ||
-                !pageActive || !pageInputOwned || !presentationActive || !scrollResumed || (followBottom && !newerHistoryDeferred)) return@snapshotFlow null
+                !pageActive || !pageInputOwned || !presentationActive || !scrollResumed ||
+                currentScrollSerial != consumedScrollSerial || (followBottom && !newerHistoryDeferred))
+                return@snapshotFlow HistoryPageDemand(null)
             val window = currentTurns
-            val measured = listState.layoutInfo.visibleItemsInfo.filter { window.getOrNull(it.index)?.listKey == it.key }
-            val first = measured.firstOrNull()?.index ?: return@snapshotFlow null
-            val last = measured.last().index
-            val fromEnd = window.lastIndex - last
-            // Prefer the edge the reader is closest to, but never count the temporary
-            // end of a bounded window as the actual newest message.
-            val older = first < HISTORY_LOOKAHEAD_ROWS
-            val newer = newerHistoryDeferred && fromEnd < HISTORY_LOOKAHEAD_ROWS
-            when {
-                newer && (!older || fromEnd < first) -> true to window.last().listKey
-                older -> false to window.first().listKey
-                else -> null
+            val layout = listState.layoutInfo
+            val bottom = layout.viewportEndOffset - currentOcclusionPx
+            var first = -1
+            var last = -1
+            for (item in layout.visibleItemsInfo) {
+                if (window.getOrNull(item.index)?.listKey != item.key || item.offset >= bottom ||
+                    item.offset + item.size <= layout.viewportStartOffset) continue
+                if (first == -1) first = item.index
+                last = item.index
             }
-        }.collect { edge ->
-            when (edge?.first) {
-                true -> actions.onApproachHistoryEnd()
-                false -> actions.onApproachHistoryStart()
-                null -> Unit
-            }
+            // A replaced window may be composed before LazyColumn measures its new keys.
+            if (first == -1) return@snapshotFlow null
+            val forward = historyScrollForward ?: return@snapshotFlow HistoryPageDemand(null)
+            val newer = historyPageDirection(first, window.lastIndex - last,
+                forward, newerHistoryDeferred) ?: return@snapshotFlow HistoryPageDemand(null)
+            val boundary = if (newer) currentHistoryPageAnchor.second else currentHistoryPageAnchor.first
+            HistoryPageDemand(newer, boundary, currentHistoryDataRevision)
+        }.collect { demand ->
+            if (demand != null) actions.onHistoryPageDemand(demand.newer)
         }
     }
     // Use a coarse timer only for opted-in scrolls; don't subscribe to viewport changes per frame.
@@ -1827,6 +1855,7 @@ internal fun ChatMessageList(
       Layout(modifier = Modifier.fillMaxSize(), content = {
         LazyColumn(state = listState, userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive,
             modifier = Modifier.testTag("chat-messages").fillMaxSize()
+                .nestedScroll(historyGestures)
                 .then(clearanceLayout)
                 .onPlaced { clearanceLayout.coordinates = it }
                 .onGloballyPositioned { coordinates ->

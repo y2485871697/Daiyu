@@ -4110,8 +4110,17 @@ class MainActivity : ComponentActivity() {
         onModelClick = { guard { if (currentComposerTools()) openChatModels() } },
         onReasoningClick = { if (currentComposerTools()) thinkingPicker = true },
         onAssistantClick = { if (currentComposerTools()) openAssistantPicker() }, onCopy = { id -> copyMessage(id) },
-        onApproachHistoryStart = { if (historyPageCurrent(renderedConversation, renderedEditorGeneration)) loadEarlier(automatic = true) },
-        onApproachHistoryEnd = { if (historyPageCurrent(renderedConversation, renderedEditorGeneration)) loadHistoryPage(automatic = true, newer = true) },
+        onHistoryPageDemand = { newer ->
+            if (selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration) {
+                if (historyViewportDirection != newer) {
+                    historyViewportDirection = newer
+                    historyViewportEpoch++
+                }
+                if (newer != null && historyPageCurrent(renderedConversation, renderedEditorGeneration))
+                    loadHistoryPage(automatic = true, newer = newer, viewportEpoch = historyViewportEpoch)
+                if (earlierHistoryViewportEpoch?.let { it != historyViewportEpoch } == true) earlierHistoryRead?.cancel()
+            }
+        },
         onMenuAction = { action -> guard {
             if (inlineMessageEditor != null) {
                 if (currentChat()) when (action) {
@@ -8410,6 +8419,9 @@ class MainActivity : ComponentActivity() {
             } else null
             chatState = chatState.copy(title = selected?.title ?: "代鱼", conversationKey = selected?.id?.value,
                 historyNewerDeferred = historyNewerDeferred,
+                historyPageAnchor = displayWindow?.rows?.let { it.firstOrNull()?.first to it.lastOrNull()?.first }
+                    ?: (shown.firstOrNull()?.first to shown.lastOrNull()?.first),
+                historyDataRevision = controller.dataRevision,
                 historyReady = historyWindowReady || initialChatReadFailed ||
                     !selectionReady && controller.problem?.startsWith("会话恢复失败") == true,
                 scrollRequest = scrollRequest,
@@ -8596,7 +8608,10 @@ class MainActivity : ComponentActivity() {
     private data class HistoryPageCursor(val conversation: ConversationId, val editor: Long,
         val dataRevision: Long, val edge: Long, val newer: Boolean)
     private var earlierHistoryRead: kotlinx.coroutines.Job? = null
-    private var earlierHistoryExhausted: HistoryPageCursor? = null
+    private var earlierHistoryViewportEpoch: Long? = null
+    private val exhaustedHistoryEdges = arrayOfNulls<HistoryPageCursor>(2)
+    private var historyViewportDirection: Boolean? = null
+    private var historyViewportEpoch = 0L
 
     private fun historyPageCurrent(conversation: String?, generation: Long): Boolean =
         activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
@@ -8604,7 +8619,7 @@ class MainActivity : ComponentActivity() {
 
     private fun loadEarlier(automatic: Boolean) = loadHistoryPage(automatic, newer = false)
 
-    private fun loadHistoryPage(automatic: Boolean, newer: Boolean) {
+    private fun loadHistoryPage(automatic: Boolean, newer: Boolean, viewportEpoch: Long? = null) {
         val id = selected?.id ?: return
         if (!historyWindowReady || !controller.ready || controller.dataBusy || newer && !historyNewerDeferred) return
         val display = displayWindow
@@ -8614,13 +8629,15 @@ class MainActivity : ComponentActivity() {
         }
         val boundary = edge() ?: return
         val cursor = HistoryPageCursor(id, editorGeneration, controller.dataRevision, boundary, newer)
-        if (automatic && earlierHistoryExhausted == cursor) return
-        if (earlierHistoryRead?.isActive == true) {
-            // A direction reversal can happen before the first SQLite read returns.
-            // Only the latest viewport request is retained, never a chain of queued pages.
-            pendingHistoryPage = cursor to automatic
+        val edgeIndex = if (newer) 1 else 0
+        if (automatic && exhaustedHistoryEdges[edgeIndex] == cursor) return
+        val demand = HistoryPageRequest(cursor, automatic, viewportEpoch)
+        if (earlierHistoryRead != null) {
+            // Keep a single replacement demand. Background prefetch cannot replace a menu action.
+            if (!automatic || pendingHistoryPage?.automatic != false) pendingHistoryPage = demand
             return
         }
+        earlierHistoryViewportEpoch = viewportEpoch
         earlierHistoryRead = lifecycleScope.launch(start = CoroutineStart.LAZY) {
             val trace = app.daiyu.android.diagnostics.ChatGeometryTrace.active
             val started = if (trace) System.nanoTime() else 0L
@@ -8648,12 +8665,11 @@ class MainActivity : ComponentActivity() {
                 if (trace) resumedAfterRead = System.nanoTime()
                 if (!historyPageCurrent(id.value, cursor.editor) || !controller.ready || controller.dataBusy ||
                     controller.dataRevision != cursor.dataRevision || displayWindow !== display || edge() != boundary) return@launch
-                val pending = pendingHistoryPage?.first
-                if (pending != null && pending.conversation == id && pending.editor == cursor.editor && pending.newer != newer) return@launch
+                if (viewportEpoch != null && viewportEpoch != historyViewportEpoch) return@launch
                 added = projected?.rows?.size ?: page.size
                 if (added == 0) {
                     outcome = "empty"
-                    earlierHistoryExhausted = cursor
+                    exhaustedHistoryEdges[edgeIndex] = cursor
                     if (newer && !moreAfterPage) {
                         historyNewerDeferred = false
                         publishChat(rowsChanged = false)
@@ -8690,6 +8706,7 @@ class MainActivity : ComponentActivity() {
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_ERROR)
             } finally {
                 earlierHistoryRead = null
+                earlierHistoryViewportEpoch = null
                 if (trace) {
                     val end = System.nanoTime()
                     app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_scroll_page",
@@ -8700,14 +8717,17 @@ class MainActivity : ComponentActivity() {
                 }
                 val next = pendingHistoryPage
                 pendingHistoryPage = null
-                if (next != null && next.first != cursor && historyPageCurrent(next.first.conversation.value, next.first.editor))
-                    loadHistoryPage(next.second, next.first.newer)
+                if (next != null && (next != demand || outcome == "stale") &&
+                    (next.viewportEpoch == null || next.viewportEpoch == historyViewportEpoch) &&
+                    historyPageCurrent(next.cursor.conversation.value, next.cursor.editor))
+                    loadHistoryPage(next.automatic, next.cursor.newer, next.viewportEpoch)
             }
         }
         earlierHistoryRead?.start()
     }
 
-    private var pendingHistoryPage: Pair<HistoryPageCursor, Boolean>? = null
+    private data class HistoryPageRequest(val cursor: HistoryPageCursor, val automatic: Boolean, val viewportEpoch: Long?)
+    private var pendingHistoryPage: HistoryPageRequest? = null
     private data class HistoryScrollPage(val raw: List<Pair<Long, Message>>,
         val projected: app.daiyu.android.storage.MessageDisplayWindow?, val moreAfterPage: Boolean,
         val presentations: app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache)

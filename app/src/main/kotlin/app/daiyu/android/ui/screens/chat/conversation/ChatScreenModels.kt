@@ -24,6 +24,8 @@ data class ChatScreenState(
     val userMessageEntrance: UserMessageEntrance? = null,
     val historyReady: Boolean = true,
     val historyNewerDeferred: Boolean = false,
+    val historyPageAnchor: Pair<Long?, Long?> = null to null,
+    val historyDataRevision: Long = 0,
 )
 
 /** A new serial consumes a host navigation request, never a model execution state. */

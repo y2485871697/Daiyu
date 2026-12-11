@@ -370,14 +370,41 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
         val list = ui.onNodeWithTag("chat-messages")
         list.performScrollToIndex(197)
         list.performTouchInput { swipeUp() }
-        awaitShown { it.last().second.id != MessageId("bounded-history-answer-99") }
-        list.performScrollToIndex(197)
-        list.performTouchInput { swipeUp() }
+        // One visit to the edge must chain both newer pages without a second gesture.
         awaitShown { it.last().second.id == MessageId("bounded-history-answer-119") && field("historyNewerDeferred") == false }
+        list.performScrollToIndex(199)
+        list.performTouchInput { swipeUp() }
+        ui.waitForIdle()
+        mainThread {
+            assertEquals(MessageId("bounded-history-answer-119"), shown().last().second.id)
+            assertEquals(false, field("historyNewerDeferred"))
+        }
         val all = fixture.database.messages(conversation.id, limit = 200).map { it.first }
         val restored = mutableListOf<Long>()
         mainThread { restored.addAll(shown().map { it.first }) }
         assertEquals(all, restored)
+    }
+
+    fun testOlderReadDoesNotReplaceLatestWindowAfterDirectionReversal() {
+        val conversation = seedHistory("reversed-history", 70)
+        mainThread { activity.select(conversation) }
+        awaitShown { it.size == 50 && (field("displayWindow\$delegate") as State<*>).value == null }
+        // Hold the real raw-history reader until the viewport withdraws its older-page demand.
+        app.daiyu.android.storage.ChatHistoryPayload.readOne {
+            mainThread {
+                val demand = retainedControls(activity).onHistoryPageDemand
+                val latest = shown().map { it.second.id }
+                demand(false)
+                assertNotNull(field("earlierHistoryRead"))
+                demand(null)
+                assertEquals(latest, shown().map { it.second.id })
+            }
+        }
+        awaitShown { it.size == 50 && field("earlierHistoryRead") == null }
+        mainThread {
+            assertEquals(MessageId("reversed-history-answer-69"), shown().last().second.id)
+            assertEquals(false, field("historyNewerDeferred"))
+        }
     }
 
     fun testLateHistoryForAnotherEditorCannotReplaceCurrentConversation() {

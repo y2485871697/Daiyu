@@ -793,29 +793,42 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(before.size, store.snapshot(owner.id).targets.size)
     }
 
-    fun testBranchBudgetsOnlySelectedPhysicalPrefixAndRejectsOversizeOrStaleSources() {
-        val f = fresh(); val owner = seed(f, n = 2)
+    fun testBranchCopiesPrefixLargerThanRowBudgetAndRejectsStaleOrMutatedSource() {
+        val f = fresh(); val owner = seed(f, n = 4)
         val db = f.db.writableDatabase
-        val tail = history(f, owner.id).last()
-        val large = tail.copy(blocks = listOf(MessageBlock.Text("large", "填".repeat(48_000))))
-        assertEquals(1, db.update("messages", ContextService.messageValues(large), "id=?", arrayOf(tail.id.value)))
+        history(f, owner.id).filter { it.role == Message.ASSISTANT_ROLE }.forEachIndexed { index, row ->
+            val text = "$index-" + "填".repeat(1_600)
+            val block = MessageBlock.Text("large", text)
+            val large = row.copy(blocks = listOf(block), protocolItems = listOf("protocol-$index"),
+                createdAt = 100L + index)
+            assertEquals(1, db.update("messages", ContextService.messageValues(large), "id=?", arrayOf(row.id.value)))
+        }
+        val rowBudget = 8L * 1024
+        db.rawQuery("SELECT SUM(${ChatHistoryPayload.RAW_BYTES_SQL}),MAX(${ChatHistoryPayload.RAW_BYTES_SQL}) " +
+            "FROM messages WHERE conversation_id=?", arrayOf(owner.id.value)).use {
+            assertTrue(it.moveToFirst()); assertTrue(it.getLong(0) > rowBudget); assertTrue(it.getLong(1) < rowBudget)
+        }
         val store = MessageActionStore(f.db, ContextService(f.app, f.db),
-            MessageImageAssetStore(File(f.app.filesDir, "branch-memory-images")), branchMemoryBudget = { 8L * 1024 })
+            MessageImageAssetStore(File(f.app.filesDir, "branch-memory-images")), actionRowBudget = { rowBudget })
         val before = history(f, owner.id)
-        val target = store.snapshot(owner.id).targets
         for (branchOnly in listOf(false, true)) {
-            val snapshot = store.snapshot(owner.id, branchOnly)
-            val copy = store.branch(snapshot.targets.getValue(before[1].id.value))
-            assertEquals(before.take(2).map { it.blocks }, history(f, copy.id).map { it.blocks })
+            val target = store.snapshot(owner.id, branchOnly).targets.getValue(before.last().id.value)
+            val copy = store.branch(target)
+            assertEquals(before.map { Triple(it.blocks, it.protocolItems, it.createdAt) },
+                history(f, copy.id).map { Triple(it.blocks, it.protocolItems, it.createdAt) })
             assertEquals(before, history(f, owner.id))
         }
         val count = f.db.conversations().size
-        val failure = runCatching { store.branch(target.getValue(tail.id.value)) }.exceptionOrNull()
-        assertTrue(failure?.message.orEmpty().contains("历史前缀超过安全内存预算"))
+        val target = store.snapshot(owner.id).targets.getValue(before.last().id.value)
+        db.execSQL("CREATE TRIGGER edit_source_while_forking AFTER INSERT ON messages " +
+            "WHEN NEW.conversation_id<>'${owner.id.value}' BEGIN UPDATE messages SET created_at=999 WHERE id='${before[1].id.value}'; END")
+        val failure = runCatching { store.branch(target) }.exceptionOrNull()
+        assertTrue(failure is app.daiyu.android.context.BranchRolledBack)
         assertEquals(count, f.db.conversations().size)
         assertEquals(before, history(f, owner.id))
-        db.execSQL("UPDATE messages SET error='changed' WHERE id=?", arrayOf(tail.id.value))
-        val stale = runCatching { store.branch(target.getValue(before[1].id.value)) }.exceptionOrNull()
+        db.execSQL("DROP TRIGGER edit_source_while_forking")
+        db.execSQL("UPDATE messages SET error='changed' WHERE id=?", arrayOf(before[1].id.value))
+        val stale = runCatching { store.branch(target) }.exceptionOrNull()
         assertTrue(stale?.message.orEmpty().contains("分支来源消息已变化"))
         assertEquals(count, f.db.conversations().size)
     }

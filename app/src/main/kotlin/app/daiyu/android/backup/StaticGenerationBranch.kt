@@ -90,7 +90,9 @@ internal class StaticGenerationBranch(
                 owner.conversationId.value, owner.id.value, owner.runId.value, call, selected.provenance.toolName))
         }
         StaticGenerationCodec.validateBatch(outputs)
-        outputs.forEach { StaticGenerationCodec.validateDestination(it, staticMessageRows(mapped)) }
+        val mappedById = mapped.associateBy { it.id.value }
+        outputs.forEach { StaticGenerationCodec.validateDestination(it,
+            staticMessageRows(listOf(mappedById.getValue(it.destination.assistantMessageId)))) }
         return Capture(conversation, generation.toString(), historical.keys.toSet(), static, sources, outputs, selectedCalls)
     }
     fun verifySource(db: SQLiteDatabase, capture: Capture) {
@@ -118,11 +120,15 @@ internal class StaticGenerationBranch(
     fun save(db: SQLiteDatabase, capture: Capture, messages: List<Message>) {
         check(db.inTransaction())
         if (capture.outputs.isNotEmpty()) check(BackupHistoryRows.exists(db, "neutral_backup_history"))
-        capture.outputs.forEach { StaticGenerationCodec.saveInTransaction(db, it, staticMessageRows(messages)) }
+        val byId = messages.associateBy { it.id.value }
+        capture.outputs.forEach { output -> StaticGenerationCodec.saveInTransaction(db, output,
+            staticMessageRows(listOf(byId.getValue(output.destination.assistantMessageId)))) }
     }
     fun verifyDestination(db: SQLiteDatabase, capture: Capture, messages: List<Message>) {
         check(StaticGenerationCodec.read(db, messages.first().conversationId.value).toSet() == capture.outputs.toSet())
-        capture.outputs.forEach { StaticGenerationCodec.verifyInTransaction(db, it, staticMessageRows(messages)) }
+        val byId = messages.associateBy { it.id.value }
+        capture.outputs.forEach { output -> StaticGenerationCodec.verifyInTransaction(db, output,
+            staticMessageRows(listOf(byId.getValue(output.destination.assistantMessageId)))) }
         for (table in listOf("generation_outputs", "generation_attempts")) check(!db.rawQuery(
             "SELECT 1 FROM $table WHERE conversation_id=? LIMIT 1", arrayOf(messages.first().conversationId.value))
             .use { it.moveToFirst() }) { "历史分支不能制造活动生成回执或尝试" }

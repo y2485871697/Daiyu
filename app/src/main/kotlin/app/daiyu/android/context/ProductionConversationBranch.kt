@@ -16,8 +16,8 @@ import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.CancellationException
 
-/** Tail payloads are checked by revision; exact scalar fields omitted by the legacy revision
- * have their own witness for the idle branch's full-source CAS. */
+/** Lightweight topologies plus media and tool identities, never retained message bodies.
+ * Scalar fields omitted by the message revision have a separate source witness. */
 internal data class AuthorizedBranchSource(val rows: List<Message>, val metadataRevision: String)
 
 internal data class BranchLocator(val conversationId: ConversationId, val staticIdentities: List<String>)
@@ -51,7 +51,7 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
         data class Snapshot(val through: MessageId, val history: List<Message>, val metadataRevision: String?, val prefix: List<Message>, val mapped: List<Message>,
             val sourceValues: List<JSONObject>, val attachments: List<JSONObject>, val archives: List<JSONObject>,
             val generation: StaticGenerationBranch.Capture?,
-            val replyIdentities: List<app.daiyu.android.assistants.AssistantReplyIdentity?>,
+            val replyIdentities: List<String?>,
             val modelBinding: ConversationModelBinding?)
         fun sourceValues(sql: SQLiteDatabase) = BackupHistoryRows.read(sql, "conversations",
             listOf("id", "title", "folder", "assistant_id", "workspace_binding", "pinned", "draft", "updated"), " WHERE id=?", arrayOf(id.value))
@@ -61,11 +61,22 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
         fun archives(sql: SQLiteDatabase) = BackupHistoryRows.read(sql, "context_archives",
             listOf("id", "conversation_id", "prefix_count", "revision", "summary", "blob_hash", "created", "active"),
             " WHERE conversation_id=?", arrayOf(id.value))
+        fun replyWitness(identity: app.daiyu.android.assistants.AssistantReplyIdentity?): String? = identity?.let {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            fun field(value: String?) {
+                val bytes = value?.toByteArray(Charsets.UTF_8)
+                digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes?.size ?: -1).array())
+                if (bytes != null) digest.update(bytes)
+            }
+            field(it.assistantId); field(it.name); field(it.avatarPng)
+            digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 255) }
+        }
         fun readSource(sql: SQLiteDatabase): Pair<List<Message>, String?> {
             checkCancelled(); authorize(sql)
             val authorized = loadAuthorizedSource?.invoke(sql)
             return if (authorized != null) authorized.rows to authorized.metadataRevision else ContextService.read(sql, id) to null
         }
+        val streamed = loadAuthorizedSource != null
         val accountScope = generation?.freezeAccount(db)
         val snapshot = transactions.run { sql ->
             val (original, metadataRevision) = readSource(sql)
@@ -88,19 +99,28 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
             val mapped = prefix.map { m -> m.copy(id = remap(m, m.id), conversationId = copy,
                 runId = runs.getOrPut(m.runId) { RunId(UUID.randomUUID().toString()) },
                 historySegments = m.historySegments.map { it.copy(messageId = remap(m, it.messageId)) }) }
+            val originalById = if (streamed) original.associateBy { it.id.value } else emptyMap()
             val capture = generation?.capture(sql, prefix, mapped, checkNotNull(accountScope), stablePrefixOnly) { owner ->
                 checkCancelled()
-                if (sql.rawQuery("SELECT 1 FROM messages WHERE conversation_id=? AND id=?", arrayOf(id.value, owner))
+                if (streamed) originalById[owner] else if (sql.rawQuery(
+                        "SELECT 1 FROM messages WHERE conversation_id=? AND id=?", arrayOf(id.value, owner))
                         .use { it.moveToFirst() }) store.storedMessage(sql, id, owner, strictBlocks = true) else null
             }
             if (generation == null) requireNoGenerationOriginals(sql, prefix)
-            val comparedHistory = if (stablePrefixOnly) prefix.map { selected -> original.single { it.id == selected.id } } else original
-            val assets = attachments(sql).filter { row -> !stablePrefixOnly || prefix.any { it.id.value == row.getString("message_id") } }
+            val comparedHistory = if (stablePrefixOnly) {
+                val byId = original.associateBy { it.id }
+                prefix.map { selected -> byId.getValue(selected.id) }
+            } else original
+            val prefixIds = prefix.mapTo(hashSetOf()) { it.id.value }
+            val assets = attachments(sql).filter { row -> !stablePrefixOnly || row.getString("message_id") in prefixIds }
             Snapshot(through, comparedHistory, metadataRevision, prefix, mapped, sourceValues(sql), assets, archives(sql),
                 capture,
-                prefix.map { AssistantReplyIdentities.read(sql, it) }, ConversationModelSelections.read(sql, id))
+                prefix.map { replyWitness(AssistantReplyIdentities.read(sql, it)) }, ConversationModelSelections.read(sql, id))
         }
         val through = snapshot.through
+        val prefixIds = snapshot.prefix.mapTo(hashSetOf()) { it.id.value }
+        val copiedAssets = snapshot.attachments.filter { it.getString("message_id") in prefixIds }
+        val assetsByOwner = copiedAssets.groupBy { it.getString("message_id") }
         val selectedVideoInputs = snapshot.prefix.map { it.inlineVideoInputs() }
         val locator = BranchLocator(copy, snapshot.generation?.outputs?.map { it.identity }.orEmpty())
         var settlement = StaticGenerationSettlement.UNKNOWN
@@ -119,9 +139,8 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                 .filterIsInstance<MessageBlock.Image>().forEach { reserve(it.reference.sha256, it.reference.bytes.toLong()) }
             selectedVideoInputs.flatten().flatMap { it.references }.forEach { reserve(it.sha256, it.bytes) }
             snapshot.generation?.outputs?.forEach { reserve(it.source.sha256, it.source.bytes) }
-            snapshot.attachments.filter { row -> snapshot.prefix.any { it.id.value == row.getString("message_id") } }
-                .forEach { reserve(it.getString("blob_hash"), it.getLong("bytes")) }
-            // Archives are not copied. Stream and verify all bytes, reusing only equal source rows.
+            copiedAssets.forEach { reserve(it.getString("blob_hash"), it.getLong("bytes")) }
+            // Archives are not copied. Verify each independently, with the archive file's own bound.
             snapshot.archives.forEach { row ->
                 checkCancelled()
                 if (SummaryReference.from(row.getString("blob_hash")) != null) return@forEach
@@ -129,7 +148,7 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                 MessageHistory.expand(archived)
                 require(archived.all { it.conversationId == id } && ContextRevision.digest(archived) == row.getString("revision"))
             }
-            snapshot.attachments.filter { row -> snapshot.prefix.any { it.id.value == row.getString("message_id") } }.forEach { row ->
+            copiedAssets.forEach { row ->
                 checkCancelled(); val bytes = blobs.read(row.getString("blob_hash"))
                 require(bytes.size.toLong() == row.getLong("bytes"))
             }
@@ -157,6 +176,26 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                 }
             }
             val copied = copiedImages.zip(copiedVideos).map { (row, inputs) -> row.rebindVideoBlocks(inputs) }
+            fun sourceRow(position: Int): Message {
+                checkCancelled()
+                check(db.inTransaction())
+                val shape = snapshot.prefix[position]
+                return if (!streamed) shape else MessageHistoryCut.retainSegments(
+                    store.storedMessage(db, id, shape.id.value, strictBlocks = true, compactRead = true), shape.historySegments.size)
+            }
+            fun destinationRow(position: Int): Message {
+                val shape = copied[position]
+                if (!streamed) return shape
+                val source = sourceRow(position)
+                fun remapBlocks(blocks: List<MessageBlock>) = blocks.map { block ->
+                    if (block is MessageBlock.Image) block.copy(reference = block.reference.copy(owner =
+                        MessageImageOwner(copy.value, ownerMap.getValue(block.reference.owner.messageId)))) else block
+                }
+                return source.copy(id = shape.id, conversationId = copy, runId = shape.runId,
+                    blocks = remapBlocks(source.blocks), historySegments = source.historySegments.mapIndexed { index, segment ->
+                        segment.copy(messageId = shape.historySegments[index].messageId, blocks = remapBlocks(segment.blocks))
+                    }).rebindVideoBlocks(copiedVideos[position])
+            }
             snapshot.generation?.let { generation!!.prepareAndPublish(it) }
             snapshot.generation?.let { generation!!.verifyAccountAndPrepareSchema(db, it) }
             check(!db.inTransaction()); attemptedT2 = true
@@ -165,7 +204,10 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
             try {
                 fun verifySource() {
                     val (currentHistory, currentMetadataRevision) = readSource(db)
-                    if (stablePrefixOnly) check(checkNotNull(selectPrefix).invoke(currentHistory) == snapshot.prefix) { "来源消息前缀已变化" }
+                    if (stablePrefixOnly) {
+                        check(checkNotNull(selectPrefix).invoke(currentHistory) == snapshot.prefix &&
+                            (!streamed || currentMetadataRevision == snapshot.metadataRevision)) { "来源消息前缀已变化" }
+                    }
                     else check(currentHistory == snapshot.history && currentMetadataRevision == snapshot.metadataRevision) { "来源历史已变化" }
                     check(ConversationModelSelections.read(db, id) == snapshot.modelBinding) { "来源模型绑定已变化" }
                     if (stablePrefixOnly) {
@@ -175,10 +217,10 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                             current.get(it) == frozen.get(it)
                         }) { "分支来源配置已变化" }
                     } else check(sourceValues(db).map { it.toString() } == snapshot.sourceValues.map { it.toString() })
-                    val currentAssets = attachments(db).filter { row -> !stablePrefixOnly || snapshot.prefix.any { it.id.value == row.getString("message_id") } }
+                    val currentAssets = attachments(db).filter { row -> !stablePrefixOnly || row.getString("message_id") in prefixIds }
                     check(currentAssets.map { it.toString() } == snapshot.attachments.map { it.toString() })
                     if (!stablePrefixOnly) check(archives(db).map { it.toString() } == snapshot.archives.map { it.toString() })
-                    check(snapshot.prefix.map { AssistantReplyIdentities.read(db, it) } == snapshot.replyIdentities) { "来源回复身份已变化" }
+                    check(snapshot.prefix.map { replyWitness(AssistantReplyIdentities.read(db, it)) } == snapshot.replyIdentities) { "来源回复身份已变化" }
                     if (generation == null) requireNoGenerationOriginals(db, snapshot.prefix)
                     else snapshot.generation?.let { generation.verifySource(db, it) }
                 }
@@ -194,10 +236,14 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                 check(db.insertOrThrow("conversations", null, values) != -1L)
                 ConversationModelSelections.write(db, copy, snapshot.modelBinding)
                 app.daiyu.android.storage.UsageStatisticsStore.created(db, copy.value, values.getAsLong("updated"))
-                copied.forEachIndexed { position, mapped ->
+                val parentRevision = ContextRevision.digest(copied.indices.asSequence().map(::sourceRow))
+                copied.indices.forEach { position ->
+                    val mapped = destinationRow(position)
                     check(db.insertOrThrow("messages", null, ContextService.messageValues(mapped)) != -1L)
-                    snapshot.replyIdentities[position]?.let { AssistantReplyIdentities.insert(db, mapped, it) }
-                    snapshot.attachments.filter { it.getString("message_id") == snapshot.prefix[position].id.value }.forEach { row ->
+                    val identity = AssistantReplyIdentities.read(db, snapshot.prefix[position])
+                    check(replyWitness(identity) == snapshot.replyIdentities[position]) { "来源回复身份已变化" }
+                    identity?.let { AssistantReplyIdentities.insert(db, mapped, it) }
+                    assetsByOwner[snapshot.prefix[position].id.value].orEmpty().forEach { row ->
                         check(db.insertOrThrow("neutral_assets", null, ContentValues().apply {
                             put("id", UUID.randomUUID().toString()); put("message_id", mapped.id.value); put("kind", row.getString("kind"))
                             put("mime", row.getString("mime")); put("bytes", row.getLong("bytes")); put("blob_hash", row.getString("blob_hash"))
@@ -206,17 +252,21 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                 }
                 check(db.insertOrThrow("context_branches", null, ContentValues().apply {
                     put("conversation_id", copy.value); put("parent_id", id.value); put("through_message", through.value)
-                    put("parent_revision", ContextRevision.digest(snapshot.prefix))
+                    put("parent_revision", parentRevision)
                 }) != -1L)
-                snapshot.generation?.let { generation!!.save(db, it, ContextService.read(db, copy)) }
-                // AFTER the last write: real physical messages and full source set,
-                // exact destination static collection and absence of fabricated live receipts.
-                val actual = ContextService.read(db, copy)
-                check(actual == copied)
-                check(ConversationModelSelections.read(db, copy) == snapshot.modelBinding) { "分支模型绑定读回不匹配" }
-                actual.forEachIndexed { index, message ->
-                    check(AssistantReplyIdentities.read(db, message) == snapshot.replyIdentities[index]) { "分支回复身份读回不匹配" }
+                snapshot.generation?.let { generation!!.save(db, it, copied) }
+                // Verify actual physical row order and contents after all writes, one owner at a time.
+                db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(copy.value)).use { cursor ->
+                    copied.indices.forEach { index ->
+                        val expected = destinationRow(index)
+                        check(cursor.moveToNext() && cursor.getString(0) == expected.id.value) { "分支消息顺序读回不匹配" }
+                        val actual = store.storedMessage(db, copy, expected.id.value, strictBlocks = true, compactRead = true)
+                        check(actual == expected) { "分支消息读回不匹配" }
+                        check(replyWitness(AssistantReplyIdentities.read(db, actual)) == snapshot.replyIdentities[index]) { "分支回复身份读回不匹配" }
+                    }
+                    check(!cursor.moveToNext()) { "分支含有多余消息" }
                 }
+                check(ConversationModelSelections.read(db, copy) == snapshot.modelBinding) { "分支模型绑定读回不匹配" }
                 values.keySet().forEach { key ->
                     val value = values.getAsString(key)
                     val predicate = if (value == null) "$key IS NULL" else "$key IS ?"
@@ -225,14 +275,14 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                         args).use { it.moveToFirst() })
                 }
                 check(db.rawQuery("SELECT 1 FROM context_branches WHERE conversation_id=? AND parent_id=? AND through_message=? AND parent_revision=?",
-                    arrayOf(copy.value, id.value, through.value, ContextRevision.digest(snapshot.prefix))).use { it.moveToFirst() })
-                val expectedAssets = snapshot.attachments.filter { row -> snapshot.prefix.any { it.id.value == row.getString("message_id") } }
+                    arrayOf(copy.value, id.value, through.value, parentRevision)).use { it.moveToFirst() })
+                val expectedAssets = copiedAssets
                     .map { row -> listOf(ownerMap.getValue(row.getString("message_id")), row.getString("kind"), row.getString("mime"), row.getLong("bytes").toString(), row.getString("blob_hash")) }
                 val actualAssets = BackupHistoryRows.read(db, "neutral_assets", listOf("message_id", "kind", "mime", "bytes", "blob_hash"),
                     " WHERE message_id IN (SELECT id FROM messages WHERE conversation_id=?)", arrayOf(copy.value))
                     .map { row -> listOf(row.getString("message_id"), row.getString("kind"), row.getString("mime"), row.getLong("bytes").toString(), row.getString("blob_hash")) }
                 check(actualAssets.groupingBy { it }.eachCount() == expectedAssets.groupingBy { it }.eachCount())
-                snapshot.generation?.let { generation!!.verifyDestination(db, it, actual) }
+                snapshot.generation?.let { generation!!.verifyDestination(db, it, copied) }
                 verifySource(); checkCancelled()
                 db.setTransactionSuccessful(); successful = true
             } finally {

@@ -49,6 +49,24 @@ class LargeHistoryStorageContractTest(unittest.TestCase):
         self.assertIn("DigestInputStream(input, sha)", archive)
         self.assertIn("== hash", archive)
 
+    def test_message_branch_retains_no_aggregate_original_payload(self):
+        root = ROOT / "app/src/main/kotlin/app/daiyu/android"
+        actions = (root / "storage/MessageActionStore.kt").read_text()
+        branch = actions.split("fun branch(target:", 1)[1].split("fun deleteTurn", 1)[0]
+        self.assertIn("loadAuthorizedSource = { db -> authorizeBranch(db, target) }", branch)
+        for forbidden in ("requireMutationFits", "mutationBytes", "remaining", "ContextService.read"):
+            self.assertNotIn(forbidden, branch)
+        self.assertIn("单条消息超出安全核对上限", actions)
+        self.assertIn("is MessageBlock.Text -> null", actions)
+        production = (root / "context/ProductionConversationBranch.kt").read_text()
+        self.assertIn("ContextRevision.digest(copied.indices.asSequence().map(::sourceRow))", production)
+        self.assertIn("val mapped = destinationRow(position)", production)
+        self.assertIn("val expected = destinationRow(index)", production)
+        self.assertIn("actual == expected", production)
+        self.assertNotIn("ContextService.read(db, copy)", production)
+        self.assertLess(production.rindex("verifySource(); checkCancelled()"),
+                        production.index("db.setTransactionSuccessful()"))
+
     def test_duplicate_receipt_compares_raw_fields_outside_metadata_cursor(self):
         source = DATABASE.read_text()
         fallback = source.split("if (count==0) {", 1)[1].split("check(identical)", 1)[0]

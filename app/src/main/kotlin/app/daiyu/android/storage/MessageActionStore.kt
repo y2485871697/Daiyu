@@ -47,7 +47,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     private val staticGeneration: app.daiyu.android.backup.StaticGenerationBranch? = null,
     private val cancelled: () -> Boolean = { false },
     private val draftImages: app.daiyu.android.media.ImageAttachmentStore? = null,
-    private val branchMemoryBudget: () -> Long = { HistoryMemoryBudget.current().mutationBytes }) {
+    private val actionRowBudget: () -> Long = { HistoryMemoryBudget.current().actionRowBytes }) {
     private val transactions = DatabaseTransactions { database.writableDatabase }
 
     fun snapshot(id: ConversationId, branchOnly: Boolean = false): MessageActionSnapshot = transactions.run { db ->
@@ -98,13 +98,13 @@ internal class MessageActionStore(private val database: ConversationDatabase,
 
     private data class ActionProjection(val rows: List<Message>, val revision: String,
         val rowRevisions: Map<String, String>, val calls: Map<MessageId, List<ToolCallId>>,
-        val baseline: MessageEditBaseline?, val encodedSizes: Map<String, Long>, val metadataRevision: String?)
+        val baseline: MessageEditBaseline?, val metadataRevision: String?)
 
     // Decode one physical owner at a time. Keep only identities, segment topology and digests.
     private fun readActionProjection(db: SQLiteDatabase, id: ConversationId, branchOnly: Boolean,
         branchPrefixSize: Int? = null, branchAuthorization: Boolean = false): ActionProjection {
         check(db.inTransaction())
-        val rowBudget = HistoryMemoryBudget.current().actionRowBytes
+        val rowBudget = actionRowBudget()
         val sizes = linkedMapOf<String, Long>()
         val ids = db.rawQuery("SELECT id,status,${ChatHistoryPayload.RAW_BYTES_SQL} FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { c ->
             buildList {
@@ -159,15 +159,21 @@ internal class MessageActionStore(private val database: ConversationDatabase,
                     }
                 }
             }
-            rows.add(row.copy(blocks = emptyList(), protocolItems = emptyList(), reportedReasoning = emptyList(),
+            fun project(blocks: List<MessageBlock>): List<MessageBlock> = if (!branchAuthorization) emptyList() else
+                blocks.mapNotNull { block -> when (block) {
+                    is MessageBlock.Text -> null
+                    is MessageBlock.Image, is MessageBlock.Video -> block
+                    is MessageBlock.Tool -> block.copy(invocation = block.invocation.copy(arguments = ""), result = block.result?.let { "" })
+                } }
+            rows.add(row.copy(blocks = project(row.blocks), protocolItems = emptyList(), reportedReasoning = emptyList(),
                 error = row.error?.let { "error" }, historySegments = row.historySegments.map {
-                    it.copy(blocks = emptyList(), protocolItems = emptyList(), reportedReasoning = emptyList())
+                    it.copy(blocks = project(it.blocks), protocolItems = emptyList(), reportedReasoning = emptyList())
                 }))
             row
         })
         MessageHistory.validate(rows)
         return ActionProjection(rows, revision, rowRevisions, calls,
-            if (branchOnly || branchAuthorization) null else MessageEditBaseline.fromRows(baseline, rows.none { it.status == RunStatus.RUNNING }), sizes,
+            if (branchOnly || branchAuthorization) null else MessageEditBaseline.fromRows(baseline, rows.none { it.status == RunStatus.RUNNING }),
             metadata?.digest()?.joinToString("") { "%02x".format(it.toInt() and 255) })
     }
 
@@ -204,19 +210,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
             authorize = {}, cancelled = cancelled, copyAssets = ::copyImages,
             selectPrefix = { history -> MessageHistoryCut.prefix(history, MessageHistoryCut.index(history, target) + 1) },
             stablePrefixOnly = target.branchPrefixSize != null,
-            loadAuthorizedSource = { db ->
-                val (owners, sizes, metadataRevision) = branchOwners(db, target)
-                var remaining = branchMemoryBudget()
-                owners.forEach { owner ->
-                    remaining -= sizes.getValue(owner.value)
-                    require(remaining >= 0L) { "所选分支的历史前缀超过安全内存预算；原会话未变更" }
-                }
-                val source = owners.map { owner ->
-                    if (cancelled() || Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
-                    database.storedMessage(db, target.conversationId, owner.value, strictBlocks = true)
-                }
-                AuthorizedBranchSource(source, metadataRevision)
-            })
+            loadAuthorizedSource = { db -> authorizeBranch(db, target) })
         // Post-COMMIT presentation must not lose the already allocated UNKNOWN locator.
         return try { transactions.run { conversation(it, locator.conversationId) } }
         catch (failure: Exception) { throw app.daiyu.android.context.BranchOutcomeUnknown(locator, failure) }
@@ -390,9 +384,8 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         throw IllegalArgumentException("此步骤不支持重试，请核实结果后新建请求")
     }
 
-    // Hash source rows one at a time for the same revision check used when binding the button.
-    // Retain only the physical owners of the logical cut, including any standalone supplements.
-    private fun branchOwners(db: SQLiteDatabase, target: MessageActionTarget): Triple<List<MessageId>, Map<String, Long>, String> {
+    // Hash source rows one at a time; keep only identities, tool names and media references.
+    private fun authorizeBranch(db: SQLiteDatabase, target: MessageActionTarget): AuthorizedBranchSource {
         val count = target.branchPrefixSize
         require(binding(db, target.conversationId) == target.assistantId) { "助手所有者已变化；请刷新" }
         val projection = readActionProjection(db, target.conversationId, count != null, count, branchAuthorization = true)
@@ -400,8 +393,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
             "分支来源消息已变化；请刷新后重试"
         }
         validateIdentity(target, projection.rows)
-        val prefix = MessageHistoryCut.prefix(projection.rows, MessageHistoryCut.index(projection.rows, target) + 1)
-        return Triple(prefix.map { it.id }, projection.encodedSizes, checkNotNull(projection.metadataRevision))
+        return AuthorizedBranchSource(projection.rows, checkNotNull(projection.metadataRevision))
     }
 
     private fun authorize(db: SQLiteDatabase, target: MessageActionTarget): List<Message> {

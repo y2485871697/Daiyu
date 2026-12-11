@@ -15,20 +15,26 @@ internal object MessageHistoryCut {
         require(count in 0..expanded.size)
         val selected = expanded.take(count)
         val identities = selected.map { it.message.id }.toSet()
+        val selectedCounts = selected.groupingBy { it.sourcePhysicalIndex }.eachCount()
         val result = history.mapIndexedNotNull { index, row ->
             if (row.historySegments.isEmpty()) row.takeIf { row.id in identities }
             else {
-                val size = selected.count { it.sourcePhysicalIndex == index }
-                if (size == 0) null else if (size == row.historySegments.size) row else {
-                    val segments = row.historySegments.take(size)
-                    val assistant = segments.filter { it.role == Message.ASSISTANT_ROLE }
-                    row.copy(blocks = assistant.flatMap { it.blocks }, protocolItems = assistant.flatMap { it.protocolItems },
-                        historySegments = segments)
-                }
+                val size = selectedCounts[index] ?: 0
+                if (size == 0) null else retainSegments(row, size)
             }
         }
         check(MessageHistory.expand(result) == expanded.take(count).map { it.message }) { "消息截点未闭合" }
         return result
+    }
+
+    fun retainSegments(row: Message, size: Int): Message {
+        require(size in 0..row.historySegments.size)
+        if (size == row.historySegments.size) return row
+        require(size > 0)
+        val segments = row.historySegments.take(size)
+        val assistant = segments.filter { it.role == Message.ASSISTANT_ROLE }
+        return row.copy(blocks = assistant.flatMap { it.blocks }, protocolItems = assistant.flatMap { it.protocolItems },
+            historySegments = segments)
     }
 }
 

@@ -143,7 +143,7 @@ internal fun ReportedReasoningCard(
             // Shrinking the disclosure must not invalidate text already fully drawn for this source.
             SideEffect { if (fullyDisplayed) displayedCompletion = true }
             val displaySettled = completedOffscreen || staticExpansion || displayedCompletion || reveal.settled
-            ReasoningSummaryDisplay(summary, projection, reveal, firstPresentation, displaySettled,
+            ReasoningSummaryDisplay(summary, projection, reveal, firstPresentation, displaySettled, completedOffscreen,
                 waitingForReveal = !staticExpansion && (firstPresentation && projection?.sources != listOf(text) ||
                     revealEnabled && (observedDisplayLive || firstPresentation) && !displaySettled))
         }
@@ -154,14 +154,20 @@ internal fun ReportedReasoningCard(
     val displayThinking = isThinking || (observedLive && !stopped && !paused && parentExpanded &&
         !manuallyCollapsed && arrived && waitingForReveal)
     val displayPaused = paused
-    val disclosureExpanded = currentOverride ?: (!stopped && (isThinking || presenting && (!settled || waitingForReveal)))
+    val backgroundCompletion = !isThinking && hasSummary && summaryDisplays.all {
+        !hasReportedReasoningText(it.reported.text) || it.completedOffscreen
+    }
+    val disclosureExpanded = currentOverride ?:
+        (!stopped && !backgroundCompletion && (isThinking || presenting && (!settled || waitingForReveal)))
     val expanded = hasSummary && disclosureExpanded && summaryDisplays.any { display ->
         display.projection?.sources?.any(::hasReportedReasoningText) == true
     } && arrived
     val detailItems = reported.map { it.itemId }
-    val visibility = remember(ownerKey, stopped, detailItems) { MutableTransitionState(expanded) }
+    // Background ink already settled. Discard any retained exit height before the resume alignment
+    // measures the row. Manual toggles keep the same transition for this background receipt.
+    val visibility = remember(ownerKey, stopped, detailItems, backgroundCompletion) { MutableTransitionState(expanded) }
     visibility.targetState = expanded
-    val detailPublication = remember(ownerKey, stopped, detailItems) { ReasoningDetailPublication() }
+    val detailPublication = remember(ownerKey, stopped, detailItems, backgroundCompletion) { ReasoningDetailPublication() }
     val currentDetail = ReasoningDetailSnapshot(summaryDisplays, staticExpansion)
     // Closing changes the reveal lane immediately, but its last body must finish the exit.
     val drawnDetail = if (expanded) currentDetail else detailPublication.body ?: currentDetail
@@ -271,6 +277,7 @@ private data class ReasoningSummaryDisplay(
     val reveal: MarkdownReveal,
     val firstPresentation: Boolean,
     val displaySettled: Boolean,
+    val completedOffscreen: Boolean,
     val waitingForReveal: Boolean,
 )
 

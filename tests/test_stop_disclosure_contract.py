@@ -17,9 +17,9 @@ class StopDisclosureContractTest(unittest.TestCase):
 
     def test_stop_resets_disclosure_and_visibility_without_waiting_for_reveal(self):
         card = (CHAT / 'ReportedReasoningCard.kt').read_text()
-        for marker in ('rememberSaveable(ownerKey, stopped)', 'remember(ownerKey, stopped, detailItems) { MutableTransitionState(expanded) }',
+        for marker in ('rememberSaveable(ownerKey, stopped)', 'remember(ownerKey, stopped, detailItems, backgroundCompletion) { MutableTransitionState(expanded) }',
                        '(!stopped || currentOverride == true)', 'val handoffReady = stopped ||',
-                       '?: (!stopped && (isThinking || presenting && (!settled || waitingForReveal)))'):
+                       '(!stopped && !backgroundCompletion && (isThinking || presenting && (!settled || waitingForReveal)))'):
             self.assertIn(marker, card)
         self.assertIn("val detailItems = reported.map { it.itemId }", card)
         chat = (CHAT / 'ChatMessageList.kt').read_text()

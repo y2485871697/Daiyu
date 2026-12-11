@@ -149,6 +149,43 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
         }
     }
 
+    fun testBackgroundCompletionRestoresCollapsedDetailWithoutReplayingExit() {
+        val text = "background summary"
+        prepareSummaries(text)
+        val active = ReportedReasoning("r", text, 1_000L, 0L)
+        val ended = active.copy(activeSinceNanos = null)
+        val scope = WorkflowVisualScope(baseline = false)
+        var reported by mutableStateOf(listOf(active))
+        var detached by mutableStateOf(false)
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread { activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    CompositionLocalProvider(LocalWorkflowVisualScope provides scope,
+                        LocalReplyCursorDetached provides detached) {
+                        ReportedReasoningCard("background", reported, generationComplete = false)
+                    }
+                }
+            } }
+            ui.mainClock.advanceTimeBy(64)
+            val detail = ui.onNodeWithTag("reported-reasoning-content:background", useUnmergedTree = true)
+            detail.assertExists()
+            mainThread { detached = true }
+            ui.mainClock.advanceTimeByFrame()
+            mainThread {
+                scope.handoff("background", reported).completeInBackground(ended, null, 0L)
+                reported = listOf(ended)
+                detached = false
+            }
+            // Resume before a normal disclosure animation could finish its exit.
+            ui.mainClock.advanceTimeBy(32)
+            detail.assertDoesNotExist()
+            ui.onNodeWithContentDescription("展开模型已报告的思考 / 摘要").performClick()
+            ui.mainClock.advanceTimeBy(300)
+            detail.assertIsDisplayed()
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
     fun testMixedReasoningHidesPlaceholdersAndKeepsTotalElapsed() {
         prepareSummaries("checked…")
         mainThread { activity.setContent {

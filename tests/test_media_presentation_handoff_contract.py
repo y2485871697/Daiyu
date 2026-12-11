@@ -10,8 +10,8 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         source = (SRC / 'MainActivity.kt').read_text()
         send = source.split('    private fun sendImageDraft(', 1)[1].split('    private fun settleImageReceipt', 1)[0]
         self.assertIn('owner.attempt !== attemptBefore', send)
-        self.assertIn('userMessageEntrance?.messageId != frozen.identity.userId.value', send)
-        self.assertIn('UserMessageEntrance(frozen.identity.userId.value, waitForIme = true)', send)
+        self.assertIn('pending.imageUserId = frozen.identity.userId.value', send)
+        self.assertIn('settledUserId = frozen.identity.userId.value', send)
         history = source.split('    private fun loadAcceptedHistory(', 1)[1].split('    private fun readAcceptedWindow', 1)[0]
         self.assertIn('userMessageEntrance?.messageId != user.id.value', history)
         self.assertIn('shown.none { it.second.id == user.id }', history)
@@ -58,11 +58,13 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         self.assertIn('onPreparedUser = { userId ->', activity)
         self.assertIn('userEntranceVideoRequest === request && videoUi.editor() == original', activity)
 
-    def test_media_submission_never_publishes_a_precommit_bubble_or_waits_for_gallery(self):
+    def test_media_submission_projects_a_normal_bubble_without_waiting_for_gallery(self):
         activity = (SRC / 'MainActivity.kt').read_text()
         self.assertIn('UserMessageEntrance(previewKey, waitForIme = true)', activity)
         self.assertIn('val hideVideoSubmission = videoReceiptRequest?.let', activity)
-        self.assertIn('mediaSubmissionKey = imageHost.submissionVisualKey ?: videoReceiptRequest', activity)
+        self.assertIn('mediaSubmissionKey = pendingMedia?.preview?.key ?: queuedMediaDraftKey ?: imageHost.submissionVisualKey', activity)
+        self.assertIn('PendingDraftMedia(turn.text, turn.draftMedia)', (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text())
+        self.assertIn('pendingMedia?.preview ?: sendPreview', activity)
         self.assertNotIn('val imagePreview', activity)
         self.assertNotIn('admitPreparedMessageMedia', activity)
         listing = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
@@ -72,10 +74,10 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         entrance = (SRC / 'ui/screens/chat/conversation/UserMessageEntrance.kt').read_text()
         self.assertNotIn('mediaReady', entrance)
 
-    def test_selected_images_are_warm_and_transferred_before_the_receipt_callback(self):
+    def test_image_readiness_does_not_wait_for_thumbnail_and_cached_pixels_still_transfer(self):
         host = (SRC / 'ImageChatHost.kt').read_text()
         picked = host.split('    fun picked(', 1)[1].split('    fun remove(', 1)[0]
-        self.assertLess(picked.index('previewLease.draftLoader(image, 384)'), picked.index('importSucceeded(key, image)'))
+        self.assertLess(picked.index('importSucceeded(key, image)'), picked.index('previewLease.draftLoader(image, 384)'))
         finish = host.split('    private fun finish(', 1)[1].split('    private fun cancelTransient', 1)[0]
         self.assertLess(finish.index('controller.confirmImageReceipt(frozen, result)'), finish.index('lease.installAcceptedThumbnails(thumbnails)'))
         self.assertLess(finish.index('lease.installAcceptedThumbnails(thumbnails)'), finish.index('settled(result, attempt.text)'))

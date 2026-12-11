@@ -135,6 +135,8 @@ internal class ImageChatHost private constructor(controller: ChatController) {
     val submissionVisualKey: String? get() = session.submissionVisualKey.takeIf {
         visible && !closed && !session.abandoned && !session.editorReplaced
     }
+    fun cachedDraftThumbnail(image: ImageAttachment) = lease.cachedDraftThumbnail(image)
+
     val hasAttachments: Boolean get() = session.attachments.state.value.items.isNotEmpty()
     val selecting: Boolean get() = picker != null
     private val mixedFenced: Boolean get() = controller.videoHost.mixedFenced(
@@ -239,11 +241,6 @@ internal class ImageChatHost private constructor(controller: ChatController) {
                 try { imported = controller.imageAttachments.import(target.owner, uri, signal) }
                 catch (error: ImageAttachmentException) { failure = error.failure }
                 catch (_: Exception) { /* Never surface source URIs or local file paths. */ }
-                imported?.let { image ->
-                    if (!signal.isCanceled) try { previewLease.draftLoader(image, 384) }
-                    catch (cancelled: CancellationException) { currentCoroutineContext().ensureActive() }
-                    catch (_: Exception) { /* A failed thumbnail does not invalidate the original. */ }
-                }
                 withContext(Dispatchers.Main) {
                     target.imports.remove(key)
                     val image = imported
@@ -251,6 +248,11 @@ internal class ImageChatHost private constructor(controller: ChatController) {
                     else if (!target.attachments.importSucceeded(key, image)) delete(listOf(image))
                     persist()
                     changed()
+                }
+                imported?.let { image ->
+                    if (!signal.isCanceled) try { previewLease.draftLoader(image, 384) }
+                    catch (cancelled: CancellationException) { currentCoroutineContext().ensureActive() }
+                    catch (_: Exception) { /* Thumbnail work never gates original readiness. */ }
                 }
             }
         }

@@ -143,6 +143,11 @@ internal class VideoChatHost internal constructor(
             draftCovers.put(video, cover)
     }
 
+    fun cachedDraftCover(video: VideoAttachment): ImageBitmap? {
+        checkThread()
+        return draftCovers.get(video)
+    }
+
     fun draftCoversFor(request: VideoDraftRequest): Map<VideoAttachment, ImageBitmap> {
         checkThread()
         if (!visible || selected.slot != request.conversation || selected.owner != request.owner ||

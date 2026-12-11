@@ -36,6 +36,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.ui.screens.chat.attachments.ImageAttachments
+import app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentItem
+import app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentsUiState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import app.daiyu.android.ui.components.dialogEnterMotion
@@ -77,6 +79,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -144,6 +147,7 @@ import app.daiyu.android.vdapproval.R08CleanupApprovalRequest
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.runtime.snapshotFlow
 
 internal val RetainedPausedResumeAction = androidx.compose.ui.semantics.SemanticsPropertyKey<() -> Unit>("RetainedPausedResumeAction")
 
@@ -1035,11 +1039,13 @@ class MainActivity : ComponentActivity() {
         submittedVideoCovers = request to videoHost.draftCoversFor(request)
         acceptedVideoCovers = null
         val previewKey = "video:${request.owner}:${request.revision}"
-        userMessageEntrance = UserMessageEntrance(previewKey, waitForIme = true)
-        publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))
+        val optimistic = pendingComposerMedia?.takeIf { it.videoRequest === request }
+        if (optimistic == null) userMessageEntrance = UserMessageEntrance(previewKey, waitForIme = true)
+        publishChat(rowsChanged = false, scrollRequest = if (optimistic == null) ChatScrollRequest(++scrollSerial) else chatState.scrollRequest)
         val queued = controller.sendVideos(selected, request, original, onPreparedUser = { userId ->
             if (activityUsable() && userEntranceVideoRequest === request && videoUi.editor() == original) {
-                userMessageEntrance?.takeIf { it.key == previewKey }?.messageId = userId.value
+                if (optimistic != null) optimistic.preview = optimistic.preview.copy(settledUserId = userId.value)
+                userMessageEntrance?.takeIf { it.key == previewKey || it.key == optimistic?.preview?.key }?.messageId = userId.value
                 publishChat(rowsChanged = false)
             }
         }) { receipt, _ ->
@@ -1093,8 +1099,14 @@ class MainActivity : ComponentActivity() {
         if (userEntranceVideoRequest === request) userEntranceVideoRequest = null
         videoSending = false
         if (accepted && conversation != null) {
-            val entry = userMessageEntrance?.takeIf { liveSubmission && it.key == "video:${request.owner}:${request.revision}" &&
+            val optimistic = pendingComposerMedia?.takeIf { it.videoRequest === request }
+            val entry = userMessageEntrance?.takeIf { liveSubmission &&
+                (it.key == "video:${request.owner}:${request.revision}" || it.key == optimistic?.preview?.key) &&
                 it.messageId != it.key }
+            if (optimistic != null) {
+                optimistic.preview.settledUserId?.let { acceptComposerMedia(optimistic, conversation.id, it) }
+                if (pendingComposerMedia === optimistic) pendingComposerMedia = null
+            }
             if (entry != null && covers.isNotEmpty()) {
                 val owner = app.daiyu.android.media.video.MessageVideoOwner(conversation.id.value, entry.messageId)
                 acceptedVideoCovers = entry.messageId to covers.mapKeys { (video, _) ->
@@ -1107,8 +1119,9 @@ class MainActivity : ComponentActivity() {
             controller.preferences.edit().putString("selected", conversation.id.value).apply()
             controlOwner = controller.activeFor(conversation.id)?.takeIf { it.status == RunStatus.RUNNING }
             publishChat(); loadAcceptedHistory(conversation, animateUserMessage = liveSubmission, mediaRevision = request.revision)
-        } else if (liveSubmission && userMessageEntrance?.key == "video:${request.owner}:${request.revision}") {
-            userMessageEntrance = null
+        } else {
+            if (liveSubmission && userMessageEntrance?.key == "video:${request.owner}:${request.revision}") userMessageEntrance = null
+            pendingComposerMedia?.takeIf { it.videoRequest === request }?.let(::discardComposerMedia)
         }
     }
     // A mount is an editor capability, never saved across Activity recreation or A -> A entry.
@@ -1734,6 +1747,15 @@ class MainActivity : ComponentActivity() {
         val ticket: ChatController.TextSendTicket = ChatController.TextSendTicket(),
         val editorOwner: ChatController.TextSendOwner = owner)
     private var pendingTextSend by mutableStateOf<PendingTextSend?>(null)
+    private class PendingComposerMedia(val editor: ChatController.TextSendOwner, val text: String,
+        val imageSession: ImageChatHost.Session, val slots: ComposerMediaSlots, val appendTo: Message?,
+        val data: Long, var preview: ChatSubmissionPreview) {
+        var videoRequest: VideoDraftRequest? = null
+        var imageUserId: String? = null
+    }
+    private var pendingComposerMedia by mutableStateOf<PendingComposerMedia?>(null)
+    private val acceptedMediaPreviews = linkedMapOf<String, Pair<ConversationId, ChatSubmissionPreview>>()
+    private val queuedMediaPreviews = linkedMapOf<String, Pair<ConversationId, ChatSubmissionPreview>>()
     private var acceptedTextPreview: Pair<ConversationId, app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview>? = null
     private var userMessageEntrance: UserMessageEntrance? = null
     private var userEntranceVideoRequest: VideoDraftRequest? = null
@@ -2679,6 +2701,9 @@ class MainActivity : ComponentActivity() {
                             val usageConfiguration = androidx.compose.ui.platform.LocalConfiguration.current
                             val usageLocale = remember(usageConfiguration) { java.util.Locale.getDefault() }
                             val contextUsageLabels = app.daiyu.android.ui.screens.chat.conversation.rememberChatContextUsageLabels(contextUsage, usageLocale)
+                            val images by imageHost.session.attachments.state.collectAsStateWithLifecycle()
+                            val videos = videoHost.state
+                            val canSendMedia = mediaCanSend(images, videos)
                             val pageState = chatState.copy(interactiveModeEnabled = interactiveModeEnabled, balanceState = balanceState,
                                         composer = projectedVoiceComposer().copy(voiceMode = voiceEntryMode, modelLabel = confirmedModelLabel,
                                             contextFraction = contextUsage.fraction, contextUsageText = contextUsageLabels.first,
@@ -2689,14 +2714,14 @@ class MainActivity : ComponentActivity() {
                                                 if (voiceSettings.enabled("conversation")) add(ChatMenuAction.VOICE_CHAT)
                                                 if (voiceSettings.enabled("realtime")) add(ChatMenuAction.VOICE_DOUBAO)
                                             },
-                                            videoSendAvailable = inlineMessageEditor == null &&
-                                                (if (controlOwner?.let(controller::canSupplement) == true) videoHost.state.canSubmit
-                                                else videoComposerControls?.canSubmit == true),
-                                            videoSendBlocked = inlineMessageEditor == null &&
-                                                (if (controlOwner?.let(controller::canSupplement) == true) videoSending ||
-                                                    videoHost.state.items.isNotEmpty() && !videoHost.state.canSubmit
-                                                else videoComposerControls?.blocked == true ||
-                                                    videoHost.state.items.isNotEmpty() && videoComposerControls?.canSubmit != true)))
+                                            imageSendAvailable = images.items.isNotEmpty() && canSendMedia,
+                                            imageSendBlocked = if (inlineMessageEditor != null) chatState.composer.imageSendBlocked
+                                                else imageHost.busy || images.items.isNotEmpty() && !canSendMedia,
+                                            videoSendAvailable = videos.items.isNotEmpty() && canSendMedia,
+                                            videoSendBlocked = inlineMessageEditor == null && (videoSending ||
+                                                if (videos.items.isNotEmpty()) !canSendMedia else videoComposerControls?.blocked == true),
+                                            supplementAvailable = if (canSendMedia) currentControlOwner()?.let(controller::canSupplement) == true
+                                                else chatState.composer.supplementAvailable))
                             val pageCompression = app.daiyu.android.ui.screens.chat.conversation.ChatAutomaticCompressionState(
                                 automaticCompression, automaticCompressionPending)
                             val pageActions = chatActions(completionReadAction())
@@ -4079,13 +4104,11 @@ class MainActivity : ComponentActivity() {
             offlineHost.invalidate()
             cancelShizukuEditor()
             cancelBrowserEditor()
-            if (videoHost.state.items.isNotEmpty()) {
+            if (pendingComposerMedia != null) return@guard
+            if (imageHost.hasAttachments || videoHost.state.items.isNotEmpty()) {
                 stopCascadeVoice()
-                if (imageHost.hasAttachments) sendMixedDraft(text) else videoComposerControls?.send?.invoke()
-            }
-            else if (videoComposerControls?.blocked == true) return@guard
-            else if (imageHost.hasAttachments) { stopCascadeVoice(); sendImageDraft(text) }
-            else if (!imageHost.busy && !videoSending) sendDraft(text)
+                startComposerMedia(text)
+            } else if (videoComposerControls?.blocked != true && !imageHost.busy && !videoSending) sendDraft(text)
         } },
         onCancelQueuedSupplement = { id ->
             if (currentChat()) guard {
@@ -4093,6 +4116,7 @@ class MainActivity : ComponentActivity() {
                     if (controller.cancelQueuedSupplement(conversation, MessageId(id))) {
                         queuedSupplementEntrances.remove(id)
                         queuedSupplementThumbnails.remove(id)
+                        queuedMediaPreviews.remove(id)
                     } else toast("该消息已进入请求边界或结果未确认，未取消")
                     publishChat()
                 }
@@ -4105,7 +4129,10 @@ class MainActivity : ComponentActivity() {
             var queued = false
             if (editorMatches() && text == draft && !imageHost.sending && !shizukuWritesBlocked) guard {
                 offlineHost.invalidate()
-                queued = gestureOwner()?.let { submitSupplement(it, text) } == true
+                queued = pendingComposerMedia == null && gestureOwner()?.let { owner ->
+                    if (imageHost.hasAttachments || videoHost.state.items.isNotEmpty()) startComposerMedia(text, owner)
+                    else submitSupplement(owner, text)
+                } == true
             }
             queued
         },
@@ -4148,7 +4175,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             ChatMenuAction.ATTACH_VIDEO -> {
-                if (currentChat() && renderedContextEntryEpoch == contextManagementEntryEpoch &&
+                if (currentChat() && pendingComposerMedia == null && renderedContextEntryEpoch == contextManagementEntryEpoch &&
                     videoComposerAvailable() && !videoSending && !videoHost.state.fenced) {
                     cancelShizukuEditor(); cancelBrowserEditor(); cancelGenerationEditor()
                     videoPickEntry = VideoPickEntry(ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision),
@@ -6183,26 +6210,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchImagePicker() { imagePicker.launch("image/*") }
-    private fun sendMixedDraft(text: String) {
-        if (videoComposerControls?.canSubmit != true || !videoComposerAvailable()) return
-        val snapshot = videoHost.state
-        val editor = videoUi.editor()
-        if (!editor.visible || editor.text != text || editor.conversation != snapshot.conversation) return
-        val images = imageHost.captureMixed(editor.conversation) ?: return
-        videoHost.submitWithImages(text, snapshot, images) { request ->
-            handoffVideo(request, editor) { receipt -> videoReceiptMatches(request, receipt) && videoHost.settle(receipt) }
-        }
-    }
-
     private fun pickImages() {
-        if (videoSending || videoHost.state.fenced || videoPickEntry != null || videoPickerBinding?.selecting == true) return
+        if (pendingComposerMedia != null || videoSending || videoHost.state.fenced || videoPickEntry != null || videoPickerBinding?.selecting == true) return
         if (!selectionReady || sidebarVisible || retainedPage != "chat" || imageHost.busy) return
         if (shizukuWritesBlocked) return
         cancelShizukuEditor()
         cancelBrowserEditor()
         imageHost.requestSelection(imageHost.session.attachments.state.value.draft, ::launchImagePicker)
     }
-    private fun sendImageDraft(text: String) {
+    private fun sendImageDraft(text: String, pending: PendingComposerMedia) {
         if (videoHost.state.items.isNotEmpty() || videoSending) return
         if (!selectionReady || retainedPage != "chat" || sidebarVisible ||
             !controller.parallelTextAvailable(selected?.id) || text != draft) return
@@ -6217,10 +6233,10 @@ class MainActivity : ComponentActivity() {
                 draftRevision == revision && selected?.id == conversation?.id && draft == text
         })
         owner.frozen?.takeIf { owner.attempt != null && owner.attempt !== attemptBefore }?.let { frozen ->
-            if (userMessageEntrance?.messageId != frozen.identity.userId.value) {
-                userMessageEntrance = UserMessageEntrance(frozen.identity.userId.value, waitForIme = true)
-                publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))
-            }
+            pending.imageUserId = frozen.identity.userId.value
+            pending.preview = pending.preview.copy(settledUserId = frozen.identity.userId.value,
+                settledAssistantId = frozen.identity.assistantId.value)
+            publishChat(rowsChanged = false)
         }
     }
 
@@ -6230,6 +6246,9 @@ class MainActivity : ComponentActivity() {
         if (!activityUsable() || !selectionReady || imageHost.session.owner != receipt.owner ||
             imageHost.session.attachments.state.value.draft.revision != receipt.revision || draftRevision != receipt.revision ||
             (selected != null && selected?.id != receipt.conversation.id) || draft != text) return null
+        pendingComposerMedia?.takeIf { it.imageUserId == receipt.userId.value }?.let {
+            acceptComposerMedia(it, receipt.conversation.id, receipt.userId.value)
+        }
         selected = receipt.conversation; editorGeneration++; draftRevision++
         draft = ""; selectionStart = 0; selectionEnd = 0
         controller.preferences.edit().putString("selected", receipt.conversation.id.value).apply()
@@ -7684,7 +7703,7 @@ class MainActivity : ComponentActivity() {
 
     private fun updateDraft(value: String, ownedRecognition: Boolean) {
         if (!activityUsable() || (sidebarVisible && !ownedRecognition) || controller.dataBusy || !controller.ready || controller.textSendState() != null || pendingTextSend != null || imageHost.sending || shizukuWritesBlocked) return
-        if (value == draft) return
+        if (value == draft || pendingComposerMedia != null || videoSending) return
         controller.invalidateVideo(videoUi)
         videoDialog?.dismiss(); videoDialog = null
         if (!applyingDictationDraft) { dictationHost.invalidate(); offlineHost.invalidate() }
@@ -7749,6 +7768,8 @@ class MainActivity : ComponentActivity() {
     private fun select(conversation: Conversation?, prepared: PaneConversationSnapshot?) {
         requireActivityUsable()
         acceptedTextPreview = null
+        pendingComposerMedia = null
+        acceptedMediaPreviews.clear()
         userMessageEntrance = null
         userEntranceVideoRequest = null
         queuedSupplementEntrances.clear()
@@ -8016,16 +8037,115 @@ class MainActivity : ComponentActivity() {
             is SupplementAdmission.Unconfirmed -> toast("追加结果未确认")
         }
     }
+    private fun composerMediaOwner() = ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision)
+
+    private fun mediaDraftReadyForTap(images: ImageAttachmentsUiState, videos: VideoChatHost.Snapshot): Boolean =
+        !imageHost.busy && !imageHost.selecting && !videoSending && videoPickerBinding?.selecting != true &&
+            (images.items.isNotEmpty() || videos.items.isNotEmpty()) &&
+            ComposerMediaSlots(images, videos).state(images, videos) != ComposerMediaSlots.State.INVALID
+
+    private fun mediaCanSend(images: ImageAttachmentsUiState, videos: VideoChatHost.Snapshot) =
+        inlineMessageEditor == null && pendingComposerMedia == null && supplementDraft.pending == null &&
+            mediaDraftReadyForTap(images, videos) &&
+            (currentControlOwner()?.let(controller::canSupplement) == true || controller.parallelTextAvailable(selected?.id))
+
+    private fun draftMediaTiles(images: ImageAttachmentsUiState, videos: VideoChatHost.Snapshot): List<ChatDraftMediaTile> {
+        val loader = imageHost.draftLoader
+        val host = videoHost
+        return images.items.map { item ->
+            val image = (item as? ImageAttachmentItem.Ready)?.attachment
+            ChatDraftMediaTile("image:${item.key.id}", image?.id, false, image?.let(imageHost::cachedDraftThumbnail)) {
+                image?.let { withContext(Dispatchers.IO) { loader(it, CHAT_INLINE_IMAGE_EDGE) } }
+            }
+        } + videos.items.map { item ->
+            val video = (item as? VideoChatHost.Item.Ready)?.video
+            ChatDraftMediaTile("video:${item.key}", video?.id, true, video?.let(host::cachedDraftCover)) {
+                video?.let { source ->
+                    host.preview(source, CHAT_INLINE_VIDEO_EDGE)?.let { preview ->
+                        withContext(Dispatchers.IO) {
+                            val bytes = preview.bytes()
+                            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startComposerMedia(text: String, appendTo: Message? = null): Boolean {
+        val session = imageHost.session
+        val images = session.attachments.state.value
+        val videos = videoHost.state
+        if (text != draft || !mediaCanSend(images, videos) || compressionSendBlocked() ||
+            (appendTo != null && !controller.canSupplement(appendTo))) return false
+        val key = java.util.UUID.randomUUID().toString()
+        val pending = PendingComposerMedia(composerMediaOwner(), text, session, ComposerMediaSlots(images, videos),
+            appendTo, controller.dataRevision, ChatSubmissionPreview(key, text, draftMedia = draftMediaTiles(images, videos)))
+        pendingComposerMedia = pending
+        userMessageEntrance = UserMessageEntrance(key)
+        publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))
+        lifecycleScope.launch {
+            fun current() = pendingComposerMedia === pending && activityUsable() &&
+                pending.editor == composerMediaOwner() && pending.data == controller.dataRevision &&
+                imageHost.session === session && pending.text == draft
+            val result = combine(session.attachments.state, snapshotFlow { videoHost.state }) { imageState, videoState ->
+                if (!current()) ComposerMediaSlots.State.INVALID else {
+                    pending.preview = pending.preview.copy(draftMedia = draftMediaTiles(imageState, videoState))
+                    publishChat(rowsChanged = false)
+                    pending.slots.state(imageState, videoState)
+                }
+            }.first { it != ComposerMediaSlots.State.WAITING }
+            if (!current()) { discardComposerMedia(pending); return@launch }
+            // Re-read both snapshots on the host thread before admitting any durable or network work.
+            if (result != ComposerMediaSlots.State.READY || pending.slots.state(session.attachments.state.value,
+                    videoHost.state) != ComposerMediaSlots.State.READY) {
+                discardComposerMedia(pending); return@launch
+            }
+            if (appendTo != null && controller.canSupplement(appendTo)) {
+                if (!submitSupplement(appendTo, text, pending)) discardComposerMedia(pending)
+            } else if (controller.parallelTextAvailable(selected?.id) && !compressionSendBlocked()) {
+                if (pending.slots.hasVideos) {
+                    val original = videoUi.editor()
+                    val owned = videoHost.state
+                    val mixed = if (pending.slots.hasImages) imageHost.captureMixed(original.conversation) else null
+                    if (!original.visible || !videoComposerAvailable() || pending.slots.hasImages && mixed == null ||
+                        videoHost.submitWithImages(text, owned, mixed) { request ->
+                            pending.videoRequest = request
+                            handoffVideo(request, original) { receipt -> videoHost.settle(receipt) }
+                        } == null || !videoSending) discardComposerMedia(pending)
+                } else {
+                    sendImageDraft(text, pending)
+                    if (pending.imageUserId == null || !imageHost.sending) discardComposerMedia(pending)
+                }
+            } else discardComposerMedia(pending)
+        }
+        return true
+    }
+
+    private fun discardComposerMedia(pending: PendingComposerMedia) {
+        if (pendingComposerMedia !== pending) return
+        pendingComposerMedia = null
+        if (userMessageEntrance?.key == pending.preview.key) userMessageEntrance = null
+        if (activityUsable()) publishChat(rowsChanged = false)
+    }
+
+    private fun acceptComposerMedia(pending: PendingComposerMedia, conversation: ConversationId, userId: String) {
+        if (pendingComposerMedia !== pending) return
+        acceptedMediaPreviews[userId] = conversation to pending.preview.copy(settledUserId = userId)
+        userMessageEntrance?.takeIf { it.key == pending.preview.key }?.messageId = userId
+        pendingComposerMedia = null
+    }
+
     private fun supplementMediaBlocked(): Boolean = imageHost.busy ||
         imageHost.hasAttachments && !imageHost.session.attachments.state.value.canSubmit ||
         videoSending || videoHost.state.items.isNotEmpty() && !videoHost.state.canSubmit
 
-    private fun submitSupplement(owner: Message, text: String): Boolean {
+    private fun submitSupplement(owner: Message, text: String, media: PendingComposerMedia? = null): Boolean {
         if (compressionSendBlocked(owner.conversationId) || text != draft || supplementMediaBlocked()) return false
         if (!controller.canSupplement(owner)) { toast("当前任务暂不能追加"); return false }
         val images = imageHost.session.attachments.state.value.ready.map { it.attachment }
         val videos = videoHost.state.items.filterIsInstance<VideoChatHost.Item.Ready>().map { it.video }
-        val ticket = supplementDraft.begin(MessageId(java.util.UUID.randomUUID().toString()), supplementEditor(),
+        val ticket = supplementDraft.begin(MessageId(media?.preview?.key ?: java.util.UUID.randomUUID().toString()), supplementEditor(),
             allowEmpty = images.isNotEmpty() || videos.isNotEmpty()) ?: return false
         val imageTicket = if (images.isEmpty()) null else imageHost.beginSupplement()
         if (images.isNotEmpty() && imageTicket == null) {
@@ -8044,7 +8164,8 @@ class MainActivity : ComponentActivity() {
         val retainedVideos = videoHost
         val retainedDraft = supplementDraft
         val frozenVideoTicket = videoTicket
-        queuedSupplementEntrances.add(ticket.messageId.value)
+        if (media == null) queuedSupplementEntrances.add(ticket.messageId.value)
+        else queuedMediaPreviews[ticket.messageId.value] = owner.conversationId to media.preview.copy(settledUserId = ticket.messageId.value)
         if (images.isNotEmpty() || frozenVideoTicket != null) {
             val covers = frozenVideoTicket?.let(retainedVideos::draftCoversFor).orEmpty()
             val thumbnails = retainedImages.prepareQueuedThumbnails(owner.conversationId.value, ticket.messageId.value, images, covers)
@@ -8056,6 +8177,8 @@ class MainActivity : ComponentActivity() {
             if (!queued) {
                 queuedSupplementEntrances.remove(ticket.messageId.value)
                 queuedSupplementThumbnails.remove(ticket.messageId.value)
+                queuedMediaPreviews.remove(ticket.messageId.value)
+                if (media != null && userMessageEntrance?.key == media.preview.key) userMessageEntrance = null
             }
             try {
                 imageTicket?.let { retainedImages.finishSupplement(it, queued) }
@@ -8064,6 +8187,7 @@ class MainActivity : ComponentActivity() {
         }
         val submitted = try { controller.queueSupplement(owner, ticket.messageId, text, images, videos, ::settle) }
             catch (_: Exception) { false }
+        if (pendingComposerMedia === media && media != null) pendingComposerMedia = null
         if (!submitted) settle(false)
         publishChat()
         return submitted
@@ -8430,7 +8554,7 @@ class MainActivity : ComponentActivity() {
     private fun withComposerAdmission(composer: ComposerUi): ComposerUi {
         val pageAvailable = composerPageAvailable()
         val currentPage = !controller.dataBusy && dataRevision == controller.dataRevision && composer.editorGeneration == editorGeneration
-        val composerAvailable = pageAvailable && controller.textSendState() == null && pendingTextSend == null && !imageHost.sending
+        val composerAvailable = pageAvailable && controller.textSendState() == null && pendingTextSend == null && !imageHost.sending && pendingComposerMedia == null
         val allowed = composerAvailable && currentPage
         // Opening a tool does not write or resend the frozen draft. Each tool retains its own admission.
         val submitting = composer.preparingSendKey != null || composer.mediaSubmissionKey != null
@@ -8514,14 +8638,22 @@ class MainActivity : ComponentActivity() {
             regeneration?.assistantId?.let { id ->
                 regeneration.replyIdentity?.let { identity -> replyIdentities = replyIdentities + (id to identity) }
             }
-            // Media sends do not publish a timeline preview. The saved message is the first bubble.
+            pendingComposerMedia?.takeIf { it.imageUserId != null && !imageHost.sending }?.let { rejected ->
+                pendingComposerMedia = null
+                if (userMessageEntrance?.key == rejected.preview.key) userMessageEntrance = null
+            }
+            val pendingMedia = pendingComposerMedia?.takeIf { it.editor == composerMediaOwner() }
             val imageSubmitting = imageHost.submissionVisualKey != null && imageHost.session.frozen?.let {
                 it.revision == draftRevision && it.text == draft && imageHost.session.attempt != null
             } == true
             val hideVideoSubmission = videoReceiptRequest?.let { request ->
                 videoSending && videoReceiptEditor == videoUi.editor() && request.conversation == selected?.id?.value
             } == true
-            val hideSubmittedDraft = hideTextSubmission || regeneration?.editedText != null || imageSubmitting || hideVideoSubmission
+            val queuedMediaDraftKey = supplementDraft.pending?.takeIf {
+                it.editor == supplementEditor() && it.messageId.value in queuedMediaPreviews
+            }?.messageId?.value
+            val hideSubmittedDraft = hideTextSubmission || regeneration?.editedText != null || imageSubmitting ||
+                hideVideoSubmission || pendingMedia != null || queuedMediaDraftKey != null
             regeneration?.takeIf { it.editedText != null }?.let { preview ->
                 val key = "pending-regeneration:${preview.key}"
                 if (submittedEditMedia?.first != preview.key) {
@@ -8539,7 +8671,7 @@ class MainActivity : ComponentActivity() {
                     text = preview.editedText, replaceFromKey = key, settledAssistantId = preview.assistantId,
                     settledUserId = preview.userId.takeIf { preview.editedText != null },
                     editMedia = submittedEditMedia?.takeIf { it.first == preview.key }?.second)
-            } ?: sendPreview
+            } ?: pendingMedia?.preview ?: sendPreview
             toolPresentations.scope(selected?.id?.value)
             val receiptsReady = prepareToolReceipts()
             prepareMessageMedia()
@@ -8661,6 +8793,12 @@ class MainActivity : ComponentActivity() {
                             acceptedVideoCovers = null
                         }
                     }
+                    if (acceptedMediaPreviews.isNotEmpty() || queuedMediaPreviews.isNotEmpty()) {
+                        projected.forEach { row -> if (row is ChatTurnUi.User && !row.pending) {
+                            acceptedMediaPreviews.remove(row.id)
+                            queuedMediaPreviews.remove(row.id)
+                        } }
+                    }
                     if (queuedSupplementEntrances.isNotEmpty() || queuedSupplementThumbnails.isNotEmpty()) {
                         var admitted: ChatTurnUi.User? = null
                         for (row in projected) if (row is ChatTurnUi.User && !row.pending) {
@@ -8674,6 +8812,15 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 submissionPreview = submissionPreview,
+                queuedMediaPreviews = run {
+                    val conversation = selected?.id
+                    if (conversation == null || acceptedMediaPreviews.isEmpty() && queuedMediaPreviews.isEmpty()) emptyList() else {
+                        val rejected = controller.queuedSupplements(conversation).filter { it.state != SupplementQueueStore.State.QUEUED }
+                        rejected.forEach { queuedMediaPreviews.remove(it.message.id.value) }
+                        (acceptedMediaPreviews.values + queuedMediaPreviews.values)
+                            .filter { it.first == conversation }.map { it.second }
+                    }
+                },
                 userMessageEntrance = userMessageEntrance,
                 statusText = controller.problem ?: when {
                     controller.dataBusy -> controller.dataStatus;
@@ -8699,7 +8846,7 @@ class MainActivity : ComponentActivity() {
                     waitingForPresentation = controller.textSendState()?.let { sending ->
                         sending.owner.conversationId == selected?.id && sending.waitingForPresentation
                     } == true,
-                    mediaSubmissionKey = imageHost.submissionVisualKey ?: videoReceiptRequest?.takeIf {
+                    mediaSubmissionKey = pendingMedia?.preview?.key ?: queuedMediaDraftKey ?: imageHost.submissionVisualKey ?: videoReceiptRequest?.takeIf {
                         videoSending && videoReceiptEditor == videoUi.editor() &&
                             videoReceiptEditor?.conversation == selected?.id?.value
                     }?.let { "video:${it.owner}:${it.revision}" },

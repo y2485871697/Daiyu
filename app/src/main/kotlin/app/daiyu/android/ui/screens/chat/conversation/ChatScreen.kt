@@ -284,7 +284,11 @@ internal fun DaiyuChatScreen(
         rememberMessageRevisionExit(state.turns, state.submissionPreview?.takeUnless { it.editMedia != null }, presentationActive)
     }
     val revisionExit = revision?.takeUnless { it.finished }
-    val projectedTurns = remember(state.turns, state.submissionPreview) { submissionTurns(state.turns, state.submissionPreview) }
+    val projectedTurns = remember(state.turns, state.submissionPreview, state.queuedMediaPreviews) {
+        val queued = state.queuedMediaPreviews.fold(state.turns, ::submissionTurns)
+        if (queued === state.turns) submissionTurns(state.turns, state.submissionPreview)
+        else submissionTurns(queued, state.submissionPreview)
+    }
     val displayedTurns = revisionExit?.original ?: projectedTurns
     val presentationTurns = when {
         revision?.regeneration == true -> projectedTurns

@@ -2212,6 +2212,8 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
                 .padding(horizontal = 12.dp, vertical = 9.dp)) {
                 if (turn.pending && turn.editMedia != null) {
                     PendingEditMedia(turn.text, turn.editMedia, actions, imageLoader)
+                } else if (turn.pending && turn.draftMedia.isNotEmpty()) {
+                    PendingDraftMedia(turn.text, turn.draftMedia)
                 } else if (turn.content.isNotEmpty()) {
                     MessageContent(turn.content, actions, imageLoader, markdown = false, fillWidth = false,
                         textBody = { text, modifier -> UserMessageText(text.text, modifier) })

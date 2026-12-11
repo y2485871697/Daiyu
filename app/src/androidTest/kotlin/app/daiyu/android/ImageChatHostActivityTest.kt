@@ -168,7 +168,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         assertEquals(text, saved.blocks.filterIsInstance<MessageBlock.Text>().single().text)
         assertEquals(frozen.parts.filterIsInstance<ImageSendPart.Image>().map { it.attachment.id },
             saved.blocks.filterIsInstance<MessageBlock.Image>().map { it.reference.id })
-        node("chat-send-preview").assertDoesNotExist()
+        // Until the saved row is projected, the preview keeps the same message visible.
         return frozen.identity.userId
     }
 
@@ -259,6 +259,32 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         assertTrue(controller.database.conversations().isEmpty())
     }
 
+    fun testSendWhileTheOriginalIsStillImportingShowsTheBubbleBeforeCommit() {
+        val caption = "原图还在导入时发送"
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        documents.entered = entered; documents.release = release
+        setImageCapability()
+        setDraft(caption)
+        try {
+            pick(1)
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            node("chat-send").assertIsEnabled().performClick()
+            node("chat-send-preview").assertIsDisplayed()
+            assertDraft("")
+            assertEquals(0, calls.get())
+            assertTrue(controller.database.conversations().isEmpty())
+            mainThread { retainedControls(activity).onSend(caption) }
+        } finally { release.countDown() }
+        ui.waitUntil(10_000) { calls.get() == 1 && !host().sending && controller.active == null }
+        val conversation = controller.database.conversations().single()
+        val user = controller.database.messages(conversation.id).map { it.second }.single { it.role == Message.USER_ROLE }
+        assertEquals(caption, user.blocks.filterIsInstance<MessageBlock.Text>().single().text)
+        assertEquals(1, user.blocks.filterIsInstance<MessageBlock.Image>().size)
+        ui.waitUntil(5_000) { node("chat-turn:${user.id.value}").isDisplayed() }
+        node("chat-send-preview").assertDoesNotExist()
+    }
+
     fun testPureImageMainSendUsesRealImageDraftAndAcceptsExactlyOnce() {
         assertDraft("")
         pick(1); waitImages(1); setImageCapability()
@@ -297,7 +323,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             assertEquals(listOf(ImageSendPart.Text(frozen.text), ImageSendPart.Image(attachment)), frozen.parts)
             assertTrue(controller.database.conversations().isEmpty())
             node("chat-turn:${frozen.identity.userId.value}").assertDoesNotExist()
-            node("chat-send-preview").assertDoesNotExist()
+            node("chat-send-preview").assertIsDisplayed()
             node("chat-send").assertIsNotEnabled()
             assertDraft("")
             node("image-host-cancel").assertDoesNotExist()

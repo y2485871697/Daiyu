@@ -9,9 +9,19 @@ data class ChatSubmissionPreview(
     val settledUserId: String? = null,
     val editMedia: ChatEditPreviewMedia? = null,
     val attachmentLabel: String? = null,
+    val draftMedia: List<ChatDraftMediaTile> = emptyList(),
 ) {
     internal val isEdit get() = replaceFromKey != null && text != null
 }
+
+/** Draft slot and preview pixels only. Never a message-owned reference or open-original action. */
+data class ChatDraftMediaTile(
+    val slotKey: String,
+    val sourceKey: String?,
+    val video: Boolean,
+    val cached: androidx.compose.ui.graphics.ImageBitmap?,
+    val load: suspend () -> androidx.compose.ui.graphics.ImageBitmap?,
+)
 
 /** Read-only upload previews; no message-owned identity is created for a draft image. */
 data class ChatEditPreviewMedia(
@@ -30,7 +40,7 @@ internal fun submissionTurns(turns: List<ChatTurnUi>, preview: ChatSubmissionPre
     if (preview == null) return turns
     val text = preview.text.orEmpty()
     fun pending() = ChatTurnUi.User(preview.key, text, pending = true, editMedia = preview.editMedia,
-        attachmentLabel = preview.attachmentLabel)
+        attachmentLabel = preview.attachmentLabel, draftMedia = preview.draftMedia)
     val settledId = preview.settledUserId ?: preview.settledAssistantId
     val settledUser = preview.replaceFromKey != null && preview.settledUserId?.let { id -> turns.any {
         it is ChatTurnUi.User && it.id == id && it.listKey != preview.replaceFromKey

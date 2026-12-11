@@ -377,3 +377,28 @@ internal fun PendingEditMedia(text: String, media: ChatEditPreviewMedia, actions
         }
     }
 }
+
+/** Match the settled bubble geometry; an unread thumbnail is only a theme-colored tile. */
+@Composable
+internal fun PendingDraftMedia(text: String, media: List<ChatDraftMediaTile>) {
+    if (text.isNotEmpty()) UserMessageText(text)
+    MessageMediaStrip(media.map { it.slotKey }, Modifier.padding(top = if (text.isEmpty()) 0.dp else 10.dp)) { index ->
+        val tile = media[index]
+        val bitmap = tile.cached ?: key(tile.sourceKey) {
+            produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
+                if (tile.sourceKey != null) value = try { tile.load() }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            }.value
+        }
+        Box(Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center) {
+            if (bitmap != null) {
+                Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                if (tile.video) Icon(Icons.Filled.PlayArrow, null,
+                    Modifier.size(44.dp).background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
+                        .padding(7.dp), tint = Color.White)
+            }
+        }
+    }
+}

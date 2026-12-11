@@ -21,6 +21,7 @@ data class ChatScreenState(
     val compressionActivity: app.daiyu.android.timeline.CompressionActivity? = null,
     val compressionActivities: List<app.daiyu.android.timeline.CompressionActivity> = emptyList(),
     val submissionPreview: ChatSubmissionPreview? = null,
+    val queuedMediaPreviews: List<ChatSubmissionPreview> = emptyList(),
     val userMessageEntrance: UserMessageEntrance? = null,
     val historyReady: Boolean = true,
     val indexedHistory: IndexedChatHistory? = null,
@@ -71,6 +72,7 @@ sealed interface ChatTurnUi {
         val pending: Boolean = false,
         val editMedia: ChatEditPreviewMedia? = null,
         val attachmentLabel: String? = null,
+        val draftMedia: List<ChatDraftMediaTile> = emptyList(),
     ) : ChatTurnUi
 
     data class Assistant(

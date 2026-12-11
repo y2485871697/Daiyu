@@ -19,6 +19,7 @@ import app.daiyu.android.media.ImageAttachmentFailure
 import app.daiyu.android.media.ImageAttachmentOwner
 import app.daiyu.android.model.ProviderSnapshot
 import app.daiyu.android.ui.screens.chat.attachments.*
+import app.daiyu.android.ui.screens.chat.conversation.CHAT_INLINE_IMAGE_EDGE
 import app.daiyu.android.ui.screens.chat.conversation.MessageImageLoader
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -621,7 +622,7 @@ internal class PreviewLease(private val controller: ChatController, val conversa
         val revision = controller.dataRevision
         prepared.images.forEach { (reference, bitmap) ->
             if (reference.owner.conversationId == conversation)
-                messageThumbnails.put(reference, ImageThumbnail(bitmap, 1024, verifiedDataRevision = revision))
+                messageThumbnails.put(reference, ImageThumbnail(bitmap, CHAT_INLINE_IMAGE_EDGE, verifiedDataRevision = revision))
         }
         prepared.videos.forEach { (reference, bitmap) ->
             if (reference.owner.conversationId == conversation)

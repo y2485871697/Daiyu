@@ -59,7 +59,7 @@ class MediaSendContract(unittest.TestCase):
         self.assertIn("draftThumbnails.evictAll(); messageThumbnails.evictAll()", host)
         conversation = SRC / "ui/screens/chat/conversation"
         loader = (conversation / "MessageImageLoader.kt").read_text()
-        self.assertIn("const val CHAT_INLINE_IMAGE_EDGE = 1024", loader)
+        self.assertIn("const val CHAT_INLINE_IMAGE_EDGE = 384", loader)
         ui = (conversation / "MessageContent.kt").read_text()
         self.assertIn("loader.cached(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)", ui)
         self.assertIn("loadMessageImage(image, loader, CHAT_INLINE_IMAGE_EDGE)", ui)

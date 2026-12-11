@@ -120,25 +120,25 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         assertEquals(listOf(messageVideoPreviewKey(video)), opened)
     }
 
-    fun testShortCaptionAndPortraitShrinkActualUserBubble() {
+    fun testShortCaptionAndStandalonePreviewShrinkActualUserBubble() {
         mountUser(listOf(MessageContentUi.Text("short", "一张图"), MessageContentUi.Image(image(1))))
         waitForImages(1)
         val caption = ui.onNodeWithTag("message-content-text:0", useUnmergedTree = true).unclippedBounds()
         val photo = bounds(1)
         assertTrue(caption.width < photo.width)
-        nearDp(180f, photo.width); nearDp(360f, photo.height)
+        nearDp(108f, photo.width); nearDp(144f, photo.height)
         assertBubbleWraps(caption, photo)
-        nearDp(204f, userBubble().width)
+        nearDp(132f, userBubble().width)
         assertTrue(photo.top >= caption.bottom)
     }
 
-    fun testCaptionWiderThanNarrowPortraitDeterminesActualUserBubbleWidth() {
+    fun testCaptionWiderThanFixedPreviewDeterminesActualUserBubbleWidth() {
         mountUser(listOf(MessageContentUi.Text("caption", "比图片更宽的说明"), MessageContentUi.Image(image(1, width = 50))),
             bitmapWidth = 50)
         waitForImages(1)
         val caption = ui.onNodeWithTag("message-content-text:0", useUnmergedTree = true).unclippedBounds()
         val photo = bounds(1)
-        nearDp(90f, photo.width); nearDp(360f, photo.height)
+        nearDp(108f, photo.width); nearDp(144f, photo.height)
         assertTrue(caption.width > photo.width)
         assertBubbleWraps(caption, photo)
         assertTrue(userBubble().width < 288f * density)
@@ -148,7 +148,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         mountUser(listOf(MessageContentUi.Image(image(1))))
         waitForImages(1)
         assertBubbleWraps(bounds(1))
-        nearDp(204f, userBubble().width)
+        nearDp(132f, userBubble().width)
     }
 
     fun testLongCaptionUsesNormalUserBubbleLimitWithoutStretchingPortrait() {
@@ -160,7 +160,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         val photo = bounds(1)
         nearDp(288f, userBubble().width)
         nearDp(264f, caption.width)
-        nearDp(180f, photo.width); nearDp(360f, photo.height)
+        nearDp(108f, photo.width); nearDp(144f, photo.height)
         assertTrue(caption.width > photo.width)
         assertBubbleWraps(caption, photo)
         val layouts = mutableListOf<TextLayoutResult>()
@@ -171,13 +171,17 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
     }
 
     fun testTwoPortraitUserBubbleWrapsGridAndPreservesItsGap() {
-        mountUser(listOf(MessageContentUi.Image(image(1)), MessageContentUi.Image(image(2))))
+        mountUser(listOf(MessageContentUi.Text("caption", "两张图"), MessageContentUi.Image(image(1)),
+            MessageContentUi.Image(image(2))))
         waitForImages(2)
         val a = bounds(1); val b = bounds(2)
-        val grid = ui.onNodeWithTag("message-media-group:0", useUnmergedTree = true).unclippedBounds()
+        val grid = ui.onNodeWithTag("message-media-group:1", useUnmergedTree = true).unclippedBounds()
+        val caption = ui.onNodeWithTag("message-content-text:0", useUnmergedTree = true).unclippedBounds()
+        nearDp(108f, a.width); nearDp(216f, a.height)
         nearDp(8f, b.left - a.right)
         assertTrue(abs(a.top - b.top) <= 1f)
-        assertBubbleWraps(grid)
+        assertTrue(caption.bottom <= grid.top)
+        assertBubbleWraps(caption, grid)
         nearDp(248f, userBubble().width)
     }
 
@@ -199,7 +203,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         }
     }
 
-    fun testLongTextExpandsIndependentlyAndSingleUsesReferenceDimensions() {
+    fun testLongTextExpandsIndependentlyOfFixedPreview() {
         val content = listOf(MessageContentUi.Text("long", "长文字保持正常宽度与完整行数，不受窄图约束。".repeat(12)),
             MessageContentUi.Image(image(1)), MessageContentUi.Text("after", "图片之后的文字"))
         mount {
@@ -210,7 +214,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         val text = ui.onNodeWithTag("message-content-text:0", useUnmergedTree = true)
         val textBounds = text.unclippedBounds()
         val photo = bounds(1)
-        nearDp(180f, photo.width); nearDp(360f, photo.height)
+        nearDp(108f, photo.width); nearDp(144f, photo.height)
         assertTrue(textBounds.width > photo.width)
         assertTrue(abs(textBounds.left - photo.left) <= 1f)
         assertTrue(photo.top >= textBounds.bottom)
@@ -259,6 +263,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         assertTrue(barrier.top >= maxOf(a.bottom, b.bottom))
         assertTrue(c.top >= barrier.bottom)
         assertTrue(abs(c.left - a.left) <= 1f)
+        nearDp(180f, c.width); nearDp(360f, c.height)
     }
 
     fun testFourImagesFormRowMajorTwoColumnGrid() {

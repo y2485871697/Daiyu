@@ -106,7 +106,7 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
         ui.waitUntil(timeoutMillis = 5_000) {
             ui.onAllNodesWithContentDescription("消息图片 1").fetchSemanticsNodes().size == 1
         }
-        assertEquals(listOf(Triple(owner, reference, 1024)), requests.toList())
+        assertEquals(listOf(Triple(owner, reference, CHAT_INLINE_IMAGE_EDGE)), requests.toList())
         ui.onNodeWithTag("message-image-unavailable:1", useUnmergedTree = true).assertDoesNotExist()
     }
     fun testWarmAcceptedThumbnailStaysReadyWhileFullValidationIsPendingAndFailureRevokesIt() {
@@ -234,7 +234,7 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
         }
     }
 
-    fun testColdHistoryImageShowsLoadingUntilReady() {
+    fun testColdHistoryImageKeepsQuietPreviewUntilReady() {
         val entered = AtomicInteger()
         val ready = CompletableDeferred<ImageBitmap>()
         val loader = MessageImageLoader { _, _, _ -> entered.incrementAndGet(); ready.await() }
@@ -242,12 +242,15 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             show { MessageContent(listOf(MessageContentUi.Image(image)), ChatScreenActions(), loader, markdown = false) }
             ui.waitUntil(5_000) { entered.get() == 1 }
             ui.onNodeWithTag("message-image:1", useUnmergedTree = true).assertExists()
-            ui.onNodeWithText("图片加载中…", useUnmergedTree = true).assertIsDisplayed()
+            val frame = ui.onNodeWithTag("message-image:1", useUnmergedTree = true)
+            val before = frame.fetchSemanticsNode().boundsInRoot
+            ui.onNodeWithText("图片加载中…", useUnmergedTree = true).assertDoesNotExist()
             ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true).assertDoesNotExist()
             ready.complete(ImageBitmap(2, 2))
             ui.waitUntil(5_000) {
                 ui.onAllNodesWithContentDescription("消息图片 1", useUnmergedTree = true).fetchSemanticsNodes().size == 1
             }
+            assertEquals(before, frame.fetchSemanticsNode().boundsInRoot)
             ui.onNodeWithText("图片加载中…", useUnmergedTree = true).assertDoesNotExist()
         } finally { ready.cancel() }
     }
@@ -344,7 +347,7 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             }
             ui.onNodeWithText("history row 20").assertIsDisplayed()
             ui.waitUntil(5_000) { warmPixels.get() === bitmap }
-            assertEquals(1024, firstEdge.get())
+            assertEquals(if (isVideo) 1024 else CHAT_INLINE_IMAGE_EDGE, firstEdge.get())
             val mediaNode = if (isVideo) ui.onNodeWithTag("message-video-thumbnail:1", useUnmergedTree = true)
                 else ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true)
             mediaNode.assertIsNotDisplayed()

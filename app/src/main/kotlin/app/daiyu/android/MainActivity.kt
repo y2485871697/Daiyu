@@ -7338,7 +7338,7 @@ class MainActivity : ComponentActivity() {
                         val ref = block.reference
                         val owner = app.daiyu.android.media.MessageImageOwner(ref.owner.conversationId, ref.owner.messageId)
                         retain(controller.messageImageThumbnail(id, owner, app.daiyu.android.media.MessageImageReference(owner,
-                            ref.id, ref.mime, ref.bytes, ref.sha256, ref.width, ref.height), 1024, cancelled)) { images[ref] = it }
+                            ref.id, ref.mime, ref.bytes, ref.sha256, ref.width, ref.height), CHAT_INLINE_IMAGE_EDGE, cancelled)) { images[ref] = it }
                     }
                     is MessageBlock.Video -> {
                         val ref = app.daiyu.android.storage.MessageVideoBlockCodec.toAsset(block)

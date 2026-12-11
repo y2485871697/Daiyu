@@ -3,12 +3,14 @@ package app.daiyu.android.ui.screens.chat.conversation
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
@@ -61,6 +63,7 @@ internal fun MessageContent(
     textBody: @Composable (MessageContentUi.Text, Modifier) -> Unit = { text, modifier -> MessageMarkdown(text.text, modifier, markdown) },
 ) {
     val ranges = remember(content) { messageContentRanges(content.map { it.isInlineMedia() }) }
+    val singleImage = remember(content) { content.count { it is MessageContentUi.Image } == 1 }
     val imageNumbers = remember(content, imageOffset) {
         var number = imageOffset
         content.map { if (it is MessageContentUi.Image) ++number else 0 }
@@ -106,7 +109,7 @@ internal fun MessageContent(
                                 .then(if (workflowTimeline) Modifier.padding(start = 18.dp) else Modifier))
                             is MessageContentUi.Reasoning -> reasoningBody(block.reported, (connectors[index] ?: WorkflowConnector(false, false, false)).after)
                             is MessageContentUi.Image, is MessageContentUi.Video -> MessageMediaGroup(
-                                content, range, imageNumbers, imageLoader, mediaInteractive,
+                                content, range, imageNumbers, imageLoader, mediaInteractive, singleImage,
                                 Modifier.then(if (workflowTimeline) Modifier.padding(start = 18.dp) else Modifier)
                                     .testTag("message-media-group:$index"),
                             )
@@ -153,7 +156,7 @@ private fun SpacedMessageEntry(
 @Composable
 private fun MessageMediaGroup(
     content: List<MessageContentUi>, range: IntRange, imageNumbers: List<Int>, loader: MessageImageLoader?, interactive: Boolean,
-    modifier: Modifier,
+    singleImage: Boolean, modifier: Modifier,
 ) {
     val items = range.map { content[it] }
     // The load state lives under the same source key as the thumbnail, not its grid position.
@@ -165,6 +168,14 @@ private fun MessageMediaGroup(
                 else -> null
             }
         }
+    }
+    val standalone = if (singleImage) items.singleOrNull() as? MessageContentUi.Image else null
+    if (standalone != null) {
+        Box(modifier.traceInlineMediaDraw(results)) {
+            MessageImageThumbnail(standalone.image, imageNumbers[range.first], checkNotNull(results.single()),
+                compact = false, modifier = Modifier.standaloneImageSize(), interactive = interactive, thumbnailCard = true)
+        }
+        return
     }
     val aspects = items.map {
         when (it) {
@@ -275,6 +286,8 @@ internal fun referenceAspectRatio(width: Int, height: Int): Float? =
 private fun imageAspect(image: MessageImageUi, loader: MessageImageLoader?): Float? =
     loader?.imageAspect(image) ?: referenceAspectRatio(image.reference.width, image.reference.height)
 
+private fun Modifier.standaloneImageSize() = width(108.dp).aspectRatio(3f / 4f)
+
 /** The editor's compact 72dp call remains independent from message media geometry. */
 @Composable
 internal fun MessageImage(image: MessageImageUi, number: Int, loader: MessageImageLoader?, compact: Boolean = false) {
@@ -283,28 +296,26 @@ internal fun MessageImage(image: MessageImageUi, number: Int, loader: MessageIma
         MessageImageThumbnail(image, number, result, compact = true,
             modifier = Modifier.fillMaxWidth().height(72.dp))
     } else {
-        MessageMediaGrid(listOf(imageAspect(image, loader)), listOf(messageImagePreviewKey(image))) {
-            MessageImageThumbnail(image, number, result, compact = false)
-        }
+        MessageImageThumbnail(image, number, result, compact = false,
+            modifier = Modifier.standaloneImageSize(), thumbnailCard = true)
     }
 }
 
 @Composable
 private fun MessageImageThumbnail(
     image: MessageImageUi, number: Int, result: MessageImageLoadResult, compact: Boolean, modifier: Modifier = Modifier,
-    interactive: Boolean = true,
+    interactive: Boolean = true, thumbnailCard: Boolean = false,
 ) {
     val openPreview = LocalOpenChatMediaPreview.current
     val ready = result is MessageImageLoadResult.Ready && image.expectedOwner == image.reference.owner
     Box(modifier.clip(RoundedCornerShape(8.dp))
-        // A ready image has no full-width pale backing plate: its box follows the persisted dimensions.
-        .then(if (ready) Modifier else Modifier.background(MiuixTheme.colorScheme.surfaceVariant))
+        .then(if (ready && !thumbnailCard) Modifier else Modifier.background(MiuixTheme.colorScheme.surfaceVariant))
         .testTag("message-image:$number")
         .clickable(enabled = interactive && ready, role = Role.Button, onClickLabel = "查看原始媒体") {
             if (interactive && ready) openPreview(messageImagePreviewKey(image))
         }, contentAlignment = Alignment.Center) {
         when (result) {
-            MessageImageLoadResult.Loading -> MessageImageStatus(if (compact) "…" else "图片加载中…", "图片加载中", compact)
+            MessageImageLoadResult.Loading -> if (compact) MessageImageStatus("…", "图片加载中", true) else Unit
             MessageImageLoadResult.Unavailable -> MessageImageStatus(if (compact) "!" else "图片不可用", "图片不可用", compact,
                 Modifier.testTag("message-image-unavailable:$number"))
             is MessageImageLoadResult.Ready -> Image(result.bitmap, contentDescription = "消息图片 $number",

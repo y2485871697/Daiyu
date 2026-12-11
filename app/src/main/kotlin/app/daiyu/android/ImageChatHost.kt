@@ -298,8 +298,11 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         )
     }
 
+    fun send(conversation: Conversation?, revision: Long, text: String, stillCurrent: () -> Boolean) =
+        send(conversation, revision, text, pauseControl = null, stillCurrent = stillCurrent)
+
     fun send(conversation: Conversation?, revision: Long, text: String,
-        pauseControl: ChatController.ComposerSendPause? = null, stillCurrent: () -> Boolean) {
+        pauseControl: ChatController.ComposerSendPause?, stillCurrent: () -> Boolean) {
         val target = session
         if (closed || !visible || busy || !target.attachments.state.value.canSubmit) return
         // Text is displayed before the ordered attachment strip, and sent in exactly that order.

@@ -161,7 +161,7 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
         self.assertIn('if (titleRevision != controller.titleRevision)', refresh)
         self.assertIn('private fun publishChat() = publishChat(rowsChanged = true)', self.main)
         self.assertIn('RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PUBLISH)', publish)
-        self.assertIn('if (rowsChanged) refreshTimeline()', publish)
+        self.assertIn('if (rowsChanged) { refreshTimeline(); ensureHistoryIndex() }', publish)
         for block in (refresh, publish):
             self.assertNotIn('@Composable', block)
             self.assertNotIn('withContext(', block)

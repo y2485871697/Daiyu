@@ -103,7 +103,7 @@ class StreamingFollowContract(unittest.TestCase):
         self.assertIn("scrollResumed && followBottom && !currentDragging", self.guard)
         self.assertIn("followBottom = false; wasDragged = false", self.source)
         self.assertIn("consumedScrollSerial = currentScrollSerial", self.source)
-        self.assertIn("listState.animateScrollToItem(index)", self.source)
+        self.assertIn("listState.animateScrollToItem(liveTarget)", self.source)
         self.assertIn("projectionReady(it)", self.source)
         resume = self.follow.split("val resumeReady =", 1)[1].split("Triple(canFollowBottom()", 1)[0]
         self.assertIn("projectionReady(tail)", resume)

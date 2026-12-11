@@ -187,7 +187,7 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertNotIn('preview.text ?: return turns', preview)
         readiness = rows.split('val entrance = userMessageEntrance ?: return@LaunchedEffect', 1)[1].split(
             '}.collect { placement ->', 1)[0]
-        for token in ('currentTurns.getOrNull(item.index) as? ChatTurnUi.User',
+        for token in ('currentTurns.getOrNull(item.index - currentHistoryPrefix) as? ChatTurnUi.User',
                       'row.matchesKey(entrance.request.key) || row.matchesKey(entrance.request.messageId)',
                       'item.key == row.listKey'):
             self.assertIn(token, readiness)

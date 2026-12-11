@@ -368,10 +368,10 @@ class StreamingOcclusionContract(unittest.TestCase):
                       "nestedTail.scrollOffset.roundToInt() - nestedTail.viewportOffset",
                       "listState.scrollToItem(index, offset + delta)"):
             self.assertIn(token, migration)
-        exact = source.split("val index = request.targetIndex(turns)", 1)[1].split("} else if (followBottom", 1)[0]
+        exact = source.split("if (liveTarget >= 0) {", 1)[1].split("} else if (followBottom", 1)[0]
         self.assertIn("nestedTail.viewportOffset = 0", exact)
         self.assertIn("nestedTail.scrollOffset = 0f", exact)
-        self.assertIn("listState.animateScrollToItem(index)", exact)
+        self.assertIn("listState.animateScrollToItem(liveTarget)", exact)
 
     def test_short_growth_does_not_use_partial_height_as_an_internal_follow_target(self):
         source = CHAT.read_text()

@@ -108,7 +108,7 @@ class PreviewDialogContract(unittest.TestCase):
         source = (SRC / 'MainActivity.kt').read_text()
         receipt = source.split('private fun settleRetainedVideoReceipt()', 1)[1].split('// A mount', 1)[0]
         self.assertLess(receipt.index('messageMediaCommitRevision++'), receipt.index('if (accepted && conversation != null)'))
-        self.assertIn('editorGeneration, messageMediaCommitRevision)', source)
+        self.assertIn('editorGeneration, messageMediaCommitRevision, shown.map { it.second.id })', source)
 
     def test_project_identity_guard_accepts_media_port(self):
         import runpy

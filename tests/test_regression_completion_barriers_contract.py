@@ -644,7 +644,11 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
         for token in tokens:
             position = body.index(token, cursor)
             cursor = position + len(token)
-        self.assertIn('assertEquals("prepend preserves visible key offset", top, node(tag).fetchSemanticsNode().positionInRoot.y, 1f)', body)
+        for token in ('assertTrue(state.indexedPrefixSize > 0)',
+                      'assertEquals(owner.id, shown().last().second.id)',
+                      'choiceList.performScrollToIndex(optionIndex)',
+                      'ui.waitUntil(5_000) { located.isDisplayed() }'):
+            self.assertIn(token, body)
         self.assertNotIn('messages.performScrollToKey(anchorTurn.id)', body)
         self.assertNotIn('messages.performScrollToKey(anchorKey)', body)
         for token in ('state.turns.filterIsInstance<ChatTurnUi.User>()',

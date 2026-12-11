@@ -22,7 +22,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.timeline.ChatTimelineEntry
-import top.yukonga.miuix.kmp.basic.Text
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -38,7 +37,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     if (content == null) {
         Box(Modifier.fillMaxWidth().height(history.height(index, measurementKey)?.let { with(density) { it.toDp() } }
             ?: if (row.role == "user") 72.dp else 120.dp).testTag("indexed-history-slot")) {
-            if (failed) androidx.compose.material3.TextButton(onClick = { history.retry(index) }) { Text("历史消息读取失败，重试") }
+            if (failed) ConversationTextButton("历史消息读取失败，重试", onClick = { history.retry(index) })
         }
         return@BoxWithConstraints
     }

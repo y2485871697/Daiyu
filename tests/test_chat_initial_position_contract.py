@@ -58,7 +58,7 @@ class ChatInitialPositionContract(unittest.TestCase):
     def test_selection_publishes_target_and_fresh_bottom_request_together(self):
         host = HOST.read_text()
         select = host.split('private fun select(conversation: Conversation?, prepared:', 1)[1].split('private fun sendDraft(', 1)[0]
-        self.assertIn('refresh()\n        publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))', select)
+        self.assertIn('refresh()\n        publishChat(rowsChanged = false, scrollRequest = prepared?.scrollTarget?.copy(serial = ++scrollSerial)\n            ?: ChatScrollRequest(++scrollSerial))', select)
         self.assertNotIn('publishChat(); jumpToBottom()', select)
         publish = host.split('private fun publishChat(rowsChanged:', 1)[1].split('private fun requestScroll(', 1)[0]
         self.assertIn('val remapTurns = rowsChanged || chatState.conversationKey != selected?.id?.value ||', publish)
@@ -99,7 +99,7 @@ class ChatInitialPositionContract(unittest.TestCase):
     def test_empty_snapshot_preserves_pending_and_first_measure_is_seeded(self):
         chat = CHAT.read_text()
         self.assertIn('rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)', chat)
-        self.assertIn('initialChatListIndex(scrollRequest, scrollRequest?.targetIndex(turns) ?: -1, tailIndex)', chat)
+        self.assertIn('initialChatListIndex(scrollRequest, requestedIndex, tailIndex)', chat)
         self.assertIn('initialPositionPending = retainInitialChatPosition(initialPositionPending, followBottom)', chat)
         self.assertNotIn('if (!followBottom || tailIndex < 0)', chat)
         self.assertIn('request != null || initialPositionPending && scrollRequest == null', chat)
@@ -146,7 +146,7 @@ class ChatInitialPositionContract(unittest.TestCase):
         request = chat.split('LaunchedEffect(scrollRequest,', 1)[1].split('// Keep a single motion', 1)[0]
         self.assertIn('turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows)', request)
         self.assertGreaterEqual(request.count('if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect'), 2)
-        self.assertIn('listState.animateScrollToItem(index)', request)
+        self.assertIn('listState.animateScrollToItem(liveTarget)', request)
         follow = chat.split('// Keep a single motion', 1)[1].split('// Read confirmation', 1)[0]
         self.assertIn('snapshotFlow {', follow)
         self.assertIn('Triple(canFollowBottom(),', follow)

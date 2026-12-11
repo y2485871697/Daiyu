@@ -87,7 +87,7 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows)', request)
         self.assertIn('if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect', request)
         self.assertIn('it.serial != consumedScrollSerial', request)
-        self.assertIn('listState.animateScrollToItem(index)', request)
+        self.assertIn('listState.animateScrollToItem(liveTarget)', request)
         resume = self.chat.split('Lifecycle.Event.ON_RESUME -> {', 1)[1].split('else -> Unit', 1)[0]
         self.assertNotIn('ChatScrollRequest(', resume)
         self.assertNotIn('consumedScrollSerial =', resume)
@@ -146,7 +146,7 @@ class ChatResumeScrollContract(unittest.TestCase):
         drag = self.chat.split('snapshotFlow { Triple(scrollResumed, currentDragging,', 1)[1].split('// Keep a single motion', 1)[0]
         self.assertNotIn('snapshotFlow { listState.canScrollForward', drag)
         settle = drag.split('else if (!scrolling && wasDragged) {', 1)[1]
-        self.assertLess(settle.index('wasDragged = false'), settle.index('followBottom = !newerHistoryDeferred && !listState.canScrollForward'))
+        self.assertLess(settle.index('wasDragged = false'), settle.index('followBottom = !listState.canScrollForward'))
 
     def test_resume_preserves_body_reveal_lane_and_formatted_body(self):
         self.assertIn('val revealResetEpoch = 0L', self.chat)

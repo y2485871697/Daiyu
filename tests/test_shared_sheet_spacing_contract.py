@@ -100,6 +100,13 @@ class SharedSheetSpacingContractTest(unittest.TestCase):
         self.assertIn("content = footer", footer)
         self.assertIn("Box(Modifier.size(40.dp * s)", assistant)
 
+    def test_queued_message_cards_use_a_distinct_layer_without_restyling_shared_sheet(self):
+        queue = source("ui/screens/chat/conversation/QueuedMessagesDialog.kt")
+        self.assertIn('AssistantPreviewDialog(true, "排队消息", onDismiss', queue)
+        self.assertIn('.background(colors.surfaceContainerHighest).testTag("queued-message:', queue)
+        device = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/QueuedMessagesDialogTest.kt").read_text()
+        self.assertIn('testQueueCardBackgroundStandsOutFromTheSheetInBothThemes', device)
+
     def test_usage_empty_state_has_content_padding_not_a_fake_work_area(self):
         usage = source("ui/screens/chat/conversation/ChatUsageDialog.kt")
         self.assertNotIn("heightIn(min = 100.dp)", usage)

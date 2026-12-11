@@ -33,7 +33,7 @@ internal fun QueuedMessagesDialog(messages: List<QueuedMessageUi>, onCancel: (St
             }
             items(messages, key = { it.id }) { message ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                    .background(colors.surfaceContainer).padding(12.dp).testTag("queued-message:${message.id}"),
+                    .background(colors.surfaceContainerHighest).testTag("queued-message:${message.id}").padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (message.text.isNotBlank()) Text(message.text, color = colors.onSurface,

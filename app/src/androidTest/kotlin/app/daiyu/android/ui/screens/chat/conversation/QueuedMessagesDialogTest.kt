@@ -4,9 +4,11 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import app.daiyu.android.WiredActivityTestCase
 import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.data.model.AppearanceThemeMode
 import app.daiyu.android.ui.app.AgentAppTheme
 
 class QueuedMessagesDialogTest : WiredActivityTestCase() {
@@ -131,6 +133,31 @@ class QueuedMessagesDialogTest : WiredActivityTestCase() {
         ui.onNodeWithTag("queued-message:two").assertExists()
         assertEquals(0, sends)
         assertEquals(0, fixture.opens.get())
+    }
+
+    fun testQueueCardBackgroundStandsOutFromTheSheetInBothThemes() {
+        var dark by mutableStateOf(false)
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT,
+                blurEnabled = false), applyInterfaceScale = false) {
+                QueuedMessagesDialog(listOf(QueuedMessageUi("contrast", "排队内容")), onCancel = {}, onDismiss = {})
+            }
+        } }
+        val sheet = ui.onNodeWithTag("assistant-sheet")
+        val card = ui.onNodeWithTag("queued-message:contrast")
+        for (isDark in listOf(false, true)) {
+            mainThread { dark = isDark }
+            val pixels = captureScreenNode(sheet).toPixelMap()
+            val sheetBounds = sheet.fetchSemanticsNode().boundsInRoot
+            val cardNode = card.fetchSemanticsNode()
+            val cardBounds = cardNode.boundsInRoot
+            val inset = 6f * cardNode.layoutInfo.density.density
+            val x = (cardBounds.center.x - sheetBounds.left).toInt()
+            val inside = pixels[x, (cardBounds.bottom - sheetBounds.top - inset).toInt()]
+            val outside = pixels[x, (cardBounds.bottom - sheetBounds.top + inset).toInt()]
+            val tintDifference = if (isDark) inside.green - outside.green else outside.green - inside.green
+            assertTrue("Queued card and sheet blend together in dark=$isDark: $inside vs $outside", tintDifference > .04f)
+        }
     }
 
     fun testMediaOnlyDraftDuringRunUsesAppendInsteadOfPauseAndUnknownReceiptCannotCancel() {

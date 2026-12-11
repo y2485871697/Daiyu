@@ -29,3 +29,4 @@ class ChatMediaPreviewOriginal(
 }
 
 internal val LocalOpenChatMediaPreview = staticCompositionLocalOf<(String) -> Unit> { {} }
+internal val LocalChatMediaPreviewKeys = androidx.compose.runtime.compositionLocalOf<Set<String>> { emptySet() }

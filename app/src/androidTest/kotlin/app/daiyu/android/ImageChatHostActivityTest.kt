@@ -271,6 +271,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             assertTrue(entered.await(10, TimeUnit.SECONDS))
             node("chat-send").assertIsEnabled().performClick()
             node("chat-send-preview").assertIsDisplayed()
+            node("pending-message-media:1").assertIsDisplayed().assertHasNoClickAction()
             assertDraft("")
             assertEquals(0, calls.get())
             assertTrue(controller.database.conversations().isEmpty())
@@ -283,6 +284,29 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         assertEquals(1, user.blocks.filterIsInstance<MessageBlock.Image>().size)
         ui.waitUntil(5_000) { node("chat-turn:${user.id.value}").isDisplayed() }
         node("chat-send-preview").assertDoesNotExist()
+    }
+
+    fun testReadyAttachmentOpensOriginalViewerBeforeSendIsCommitted() {
+        pick(1); waitImages(1); setImageCapability()
+        val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        beforeFactory = { entered.countDown(); check(release.await(15, TimeUnit.SECONDS)) }
+        val session = host().session
+        try {
+            node("chat-send").performClick()
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            val attempt = checkNotNull(session.attempt)
+            assertTrue(controller.database.conversations().isEmpty())
+            node("pending-message-media:1").assertIsDisplayed().assertIsEnabled().performClick()
+            node("chat-media-preview-viewport").assertIsDisplayed()
+            ui.waitUntil(5_000) { ui.onNodeWithContentDescription("image.png").isDisplayed() }
+            assertEquals(0, calls.get())
+            assertTrue(controller.database.conversations().isEmpty())
+            mainThread { assertEquals(true, host().cancelPreparation(session, attempt)) }
+        } finally { release.countDown() }
+        ui.waitUntil(10_000) { !host().sending }
+        node("chat-media-preview-viewport").assertDoesNotExist()
+        node("pending-message-media:1").assertDoesNotExist()
+        assertEquals(1, session.attachments.state.value.ready.size)
     }
 
     fun testPureImageMainSendUsesRealImageDraftAndAcceptsExactlyOnce() {

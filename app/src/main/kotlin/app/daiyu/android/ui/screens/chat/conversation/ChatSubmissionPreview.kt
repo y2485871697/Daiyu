@@ -1,6 +1,8 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
-/** Display only. A preparation preview is neither a saved message nor an action target. */
+import app.daiyu.android.ui.media.ChatMediaPreviewItem
+
+/** A preparation row is not a saved message and grants no message actions. */
 data class ChatSubmissionPreview(
     val key: String,
     val text: String? = null,
@@ -14,14 +16,17 @@ data class ChatSubmissionPreview(
     internal val isEdit get() = replaceFromKey != null && text != null
 }
 
-/** Draft slot and preview pixels only. Never a message-owned reference or open-original action. */
+/** The read-only local preview never creates a message-owned reference. */
 data class ChatDraftMediaTile(
     val slotKey: String,
     val sourceKey: String?,
     val video: Boolean,
     val cached: androidx.compose.ui.graphics.ImageBitmap?,
+    val preview: ChatDraftMediaPreview? = null,
     val load: suspend () -> androidx.compose.ui.graphics.ImageBitmap?,
 )
+
+data class ChatDraftMediaPreview(val item: ChatMediaPreviewItem, val available: () -> Boolean)
 
 /** Read-only upload previews; no message-owned identity is created for a draft image. */
 data class ChatEditPreviewMedia(

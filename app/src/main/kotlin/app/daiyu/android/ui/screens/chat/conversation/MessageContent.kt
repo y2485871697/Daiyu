@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.ui.haptics.clickable
+import app.daiyu.android.ui.media.LocalChatMediaPreviewKeys
 import app.daiyu.android.ui.media.LocalOpenChatMediaPreview
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -286,12 +287,14 @@ private fun MessageImageThumbnail(
     interactive: Boolean = true,
 ) {
     val openPreview = LocalOpenChatMediaPreview.current
-    val ready = result is MessageImageLoadResult.Ready && image.expectedOwner == image.reference.owner
+    val previewKey = messageImagePreviewKey(image)
+    val ready = image.expectedOwner == image.reference.owner && (result is MessageImageLoadResult.Ready ||
+        result === MessageImageLoadResult.Loading && previewKey in LocalChatMediaPreviewKeys.current)
     Box(modifier.clip(RoundedCornerShape(8.dp))
         .background(MiuixTheme.colorScheme.surfaceVariant)
         .testTag("message-image:$number")
         .clickable(enabled = interactive && ready, role = Role.Button, onClickLabel = "查看原始媒体") {
-            if (interactive && ready) openPreview(messageImagePreviewKey(image))
+            if (interactive && ready) openPreview(previewKey)
         }, contentAlignment = Alignment.Center) {
         when (result) {
             MessageImageLoadResult.Loading -> if (compact) MessageImageStatus("…", "图片加载中", true) else Unit
@@ -391,8 +394,14 @@ internal fun PendingDraftMedia(text: String, media: List<ChatDraftMediaTile>) {
                 catch (_: Exception) { null }
             }.value
         }
-        Box(Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center) {
+        val previewKey = tile.preview?.item?.key
+        val openPreview = LocalOpenChatMediaPreview.current
+        val available = previewKey != null && previewKey in LocalChatMediaPreviewKeys.current
+        Box(Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.surfaceVariant)
+            .testTag("pending-message-media:${index + 1}")
+            .then(if (available && previewKey != null) Modifier.clickable(role = Role.Button,
+                onClickLabel = if (tile.video) "播放视频" else "查看原始媒体") { openPreview(previewKey) }
+                else Modifier), contentAlignment = Alignment.Center) {
             if (bitmap != null) {
                 Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                 if (tile.video) Icon(Icons.Filled.PlayArrow, null,

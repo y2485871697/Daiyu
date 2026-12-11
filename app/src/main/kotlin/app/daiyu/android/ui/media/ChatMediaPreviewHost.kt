@@ -66,23 +66,36 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun ChatMediaPreviewHost(
     gallery: List<ChatMediaPreviewItem>,
     previewOwner: Any? = Unit,
+    pendingGalleries: List<List<ChatMediaPreviewItem>> = emptyList(),
     content: @Composable () -> Unit,
 ) {
     val pageActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
     val routeCurrent = app.daiyu.android.ui.navigation.LocalPageInputOwned.current
     var selection by remember(previewOwner) { mutableStateOf<ChatMediaPreviewSelection?>(null) }
+    var pendingSelection by remember(previewOwner) { mutableStateOf<ChatMediaPreviewSelection?>(null) }
     val currentGallery by rememberUpdatedState(gallery)
-    CompositionLocalProvider(LocalOpenChatMediaPreview provides { requestedKey ->
-        if (routeCurrent && pageActive) selection = chatMediaPreviewSelection(currentGallery, requestedKey)
+    val currentPendingGalleries by rememberUpdatedState(pendingGalleries)
+    val pendingKeys = remember(pendingGalleries) { pendingGalleries.flatten().mapTo(hashSetOf()) { it.key } }
+    val availableKeys = remember(gallery, pendingKeys) { gallery.mapTo(pendingKeys.toMutableSet()) { it.key } }
+    CompositionLocalProvider(LocalChatMediaPreviewKeys provides availableKeys, LocalOpenChatMediaPreview provides { requestedKey ->
+        if (routeCurrent && pageActive) {
+            val pending = currentPendingGalleries.firstOrNull { group -> group.any { it.key == requestedKey } }
+            pendingSelection = pending?.let { chatMediaPreviewSelection(it, requestedKey) }
+            selection = if (pendingSelection == null) chatMediaPreviewSelection(currentGallery, requestedKey) else null
+        }
     }) {
         // Deliberately no layout wrapper: the caller retains its parent layout scope.
         content()
     }
-    // Input ownership follows the route; page activity also drops during an ordinary background pause.
-    LaunchedEffect(routeCurrent) { if (!routeCurrent) selection = null }
-    selection?.takeIf { routeCurrent }?.let { opened ->
+    // Drop draft sources when the row is rejected, removed or replaced by the saved message.
+    val activePending = pendingSelection?.takeIf { opened -> opened.gallery.all { it.key in pendingKeys } }
+    LaunchedEffect(routeCurrent, activePending) {
+        if (!routeCurrent) selection = null
+        if (!routeCurrent || activePending == null) pendingSelection = null
+    }
+    (activePending ?: selection)?.takeIf { routeCurrent }?.let { opened ->
         key(opened) {
-            ChatMediaPreviewDialog(opened) { selection = null }
+            ChatMediaPreviewDialog(opened) { selection = null; pendingSelection = null }
         }
     }
 }

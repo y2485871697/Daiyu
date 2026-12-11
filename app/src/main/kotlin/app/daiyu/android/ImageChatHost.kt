@@ -698,6 +698,14 @@ internal class PreviewLease(private val controller: ChatController, val conversa
         }
     }
 
+    suspend fun openDraftVideoOriginal(video: app.daiyu.android.media.video.VideoAttachment):
+        app.daiyu.android.ui.media.ChatMediaPreviewOriginal {
+        check(conversation == null || video.owner.conversationId == conversation) { "media_video_owner_mismatch" }
+        return original(video.mime, messageMediaDisplayName("video", video.mime)) { context ->
+            controller.videoAttachments.store.openOriginal(video.owner, video) { !open.get() || !context.isActive }
+        }
+    }
+
     suspend fun openImageOriginal(image: app.daiyu.android.ui.screens.chat.conversation.MessageImageUi):
         app.daiyu.android.ui.media.ChatMediaPreviewOriginal {
         val (owner, reference) = imageAuthority(image)

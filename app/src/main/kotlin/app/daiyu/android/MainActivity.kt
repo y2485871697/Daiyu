@@ -2776,6 +2776,14 @@ class MainActivity : ComponentActivity() {
                                         chatMediaPreviewGallery(archive?.mediaTurns(prefix).orEmpty() + chatState.turns,
                                             mediaLease, bindings, pageImageLoader)
                                     } }.value
+                            val pendingMediaGalleries = remember(pageState.submissionPreview, pageState.queuedMediaPreviews,
+                                images, videos, mediaLease) {
+                                (listOfNotNull(pageState.submissionPreview) + pageState.queuedMediaPreviews).distinctBy { it.key }
+                                    .mapNotNull { row ->
+                                        row.draftMedia.mapNotNull { tile -> tile.preview?.takeIf { it.available() }?.item }
+                                            .takeIf { it.isNotEmpty() }
+                                    }
+                            }
                             val pageUserMessageEntrance = app.daiyu.android.ui.screens.chat.conversation.rememberUserMessageEntrance(
                                 pageState.userMessageEntrance, routeActive && !sidebarVisible, awaitPlacement = true)
                             app.daiyu.android.ui.screens.chat.conversation.ChatPageHost(
@@ -2785,7 +2793,7 @@ class MainActivity : ComponentActivity() {
                                 content = remember(
                                     chatPageState, pageState, pageCompression, pageActions, pageGeneration,
                                     pageImageLoader, pageAssistant, pageUserMessageEntrance,
-                                    mediaGallery, speechMessageId, speechPreparingMessageId, routeActive,
+                                    mediaGallery, pendingMediaGalleries, speechMessageId, speechPreparingMessageId, routeActive,
                                 ) {
                                 @Composable { presented, onReady ->
                             val pageCurrent = pageState.conversationKey == chatState.conversationKey && pageGeneration == editorGeneration
@@ -2793,7 +2801,8 @@ class MainActivity : ComponentActivity() {
                             BoxWithConstraints(Modifier.fillMaxSize()) {
                                 val extrasMaxHeight = minOf(200.dp, maxHeight * 0.35f)
                                 Column(Modifier.fillMaxSize()) {
-                                    app.daiyu.android.ui.media.ChatMediaPreviewHost(gallery = mediaGallery, previewOwner = mediaLease) {
+                                    app.daiyu.android.ui.media.ChatMediaPreviewHost(gallery = mediaGallery, previewOwner = mediaLease,
+                                        pendingGalleries = pendingMediaGalleries) {
                                     DaiyuChatScreen(pageState, pageActions, modifier = Modifier.weight(1f), turnExtras = { turn ->
                                         if (routeActive && pageCurrent && presented && turn.segmentIndex == 0) {
                                             QuestionCleanup(turn.id)
@@ -8142,26 +8151,65 @@ class MainActivity : ComponentActivity() {
             mediaDraftReadyForTap(images, videos) &&
             (currentControlOwner()?.let(controller::canSupplement) == true || controller.parallelTextAvailable(selected?.id))
 
-    private fun draftMediaTiles(images: ImageAttachmentsUiState, videos: VideoChatHost.Snapshot): List<ChatDraftMediaTile> {
+    private fun draftMediaTiles(key: String, images: ImageAttachmentsUiState, videos: VideoChatHost.Snapshot): List<ChatDraftMediaTile> {
+        val imageSession = imageHost.session
         val loader = imageHost.draftLoader
         val host = videoHost
+        val lease = imageHost.mediaPreviews
+        val dataRevision = controller.dataRevision
+        fun draftPreview(slot: String, mime: String, kind: String, ready: () -> Boolean,
+            thumbnail: androidx.compose.ui.graphics.ImageBitmap?,
+            load: suspend (PreviewLease, Int) -> androidx.compose.ui.graphics.ImageBitmap?,
+            open: suspend (PreviewLease) -> app.daiyu.android.ui.media.ChatMediaPreviewOriginal,
+        ): ChatDraftMediaPreview? {
+            val owner = lease ?: return null
+            // Read-only access through the current route and exact ready draft, even during a send fence.
+            fun available() = owner.isOpen() && imageHost.mediaPreviews === owner &&
+                controller.dataRevision == dataRevision && ready()
+            suspend fun authorized() = withContext(Dispatchers.Main.immediate) { available() }
+            return ChatDraftMediaPreview(app.daiyu.android.ui.media.ChatMediaPreviewItem(
+                key = "submission:$key:$slot", mimeType = mime, displayName = messageMediaDisplayName(kind, mime),
+                loadImage = { edge -> if (authorized()) load(owner, edge) else null },
+                openOriginal = { if (authorized()) open(owner) else null },
+                cachedImage = { if (available()) thumbnail else null },
+            ), ::available)
+        }
         return images.items.map { item ->
             val image = (item as? ImageAttachmentItem.Ready)?.attachment
-            ChatDraftMediaTile("image:${item.key.id}", image?.id, false, image?.let(imageHost::cachedDraftThumbnail)) {
+            val slot = "image:${item.key.id}"
+            val cached = image?.let(imageHost::cachedDraftThumbnail)
+            val preview = image?.let { source ->
+                draftPreview(slot, source.mime, "image", ready = {
+                    imageHost.session === imageSession && imageSession.attachments.state.value.ready.any {
+                        it.key == item.key && it.attachment == source
+                    }
+                }, thumbnail = cached, load = { owner, edge -> owner.draftLoader(source, edge.coerceIn(1, 2048)) },
+                    open = { owner -> owner.openDraftOriginal(imageSession.owner, source) })
+            }
+            ChatDraftMediaTile(slot, image?.id, false, cached, preview) {
                 image?.let { withContext(Dispatchers.IO) { loader(it, CHAT_INLINE_IMAGE_EDGE) } }
             }
         } + videos.items.map { item ->
             val video = (item as? VideoChatHost.Item.Ready)?.video
-            ChatDraftMediaTile("video:${item.key}", video?.id, true, video?.let(host::cachedDraftCover)) {
-                video?.let { source ->
-                    host.preview(source, CHAT_INLINE_VIDEO_EDGE)?.let { preview ->
-                        withContext(Dispatchers.IO) {
-                            val bytes = preview.bytes()
-                            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                        }
+            val slot = "video:${item.key}"
+            val cached = video?.let(host::cachedDraftCover)
+            suspend fun decodeCover(edge: Int) = video?.let { source ->
+                withContext(Dispatchers.Main.immediate) { host.preview(source, edge) }?.let { preview ->
+                    withContext(Dispatchers.IO) {
+                        val bytes = preview.bytes()
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                     }
                 }
             }
+            val preview = video?.let { source ->
+                draftPreview(slot, source.mime, "video", ready = {
+                    val current = host.state
+                    current.visible && !current.storageFailed && current.owner == videos.owner && current.visit == videos.visit &&
+                        current.items.any { it is VideoChatHost.Item.Ready && it.key == item.key && it.video == source }
+                }, thumbnail = cached, load = { _, edge -> cached ?: decodeCover(edge.coerceIn(1, 1024)) },
+                    open = { owner -> owner.openDraftVideoOriginal(source) })
+            }
+            ChatDraftMediaTile(slot, video?.id, true, cached, preview) { decodeCover(CHAT_INLINE_VIDEO_EDGE) }
         }
     }
 
@@ -8173,7 +8221,7 @@ class MainActivity : ComponentActivity() {
             (appendTo != null && !controller.canSupplement(appendTo))) return false
         val key = java.util.UUID.randomUUID().toString()
         val pending = PendingComposerMedia(composerMediaOwner(), text, session, ComposerMediaSlots(images, videos),
-            appendTo, controller.dataRevision, ChatSubmissionPreview(key, text, draftMedia = draftMediaTiles(images, videos)))
+            appendTo, controller.dataRevision, ChatSubmissionPreview(key, text, draftMedia = draftMediaTiles(key, images, videos)))
         pendingComposerMedia = pending
         userMessageEntrance = UserMessageEntrance(key)
         publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))
@@ -8183,7 +8231,7 @@ class MainActivity : ComponentActivity() {
                 imageHost.session === session && pending.text == draft
             val result = combine(session.attachments.state, snapshotFlow { videoHost.state }) { imageState, videoState ->
                 if (!current()) ComposerMediaSlots.State.INVALID else {
-                    pending.preview = pending.preview.copy(draftMedia = draftMediaTiles(imageState, videoState))
+                    pending.preview = pending.preview.copy(draftMedia = draftMediaTiles(key, imageState, videoState))
                     publishChat(rowsChanged = false)
                     pending.slots.state(imageState, videoState)
                 }

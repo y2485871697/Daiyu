@@ -324,6 +324,19 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         ui.onNodeWithTag("message-image-expanded:1").assertDoesNotExist()
     }
 
+    fun testAuthorizedImageOpensWhileInlineThumbnailIsLoading() {
+        val item = image(1)
+        val key = messageImagePreviewKey(item)
+        mount {
+            CompositionLocalProvider(app.daiyu.android.ui.media.LocalChatMediaPreviewKeys provides setOf(key)) {
+                MessageImage(item, 1, MessageImageLoader { _, _, _ -> kotlinx.coroutines.awaitCancellation() })
+            }
+        }
+        ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithTag("message-image:1", useUnmergedTree = true).assertIsEnabled().performClick()
+        ui.runOnIdle { assertEquals(listOf(key), opened) }
+    }
+
     fun testOwnerMismatchAndUnavailableNeverOpenViewerOrExposeResolverDetails() {
         var calls = 0
         mount {

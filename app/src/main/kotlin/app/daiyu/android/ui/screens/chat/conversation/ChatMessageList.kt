@@ -485,7 +485,7 @@ internal data class ChatListReadingPosition(val index: Int, val offset: Int, val
 
 internal val ChatListMeasurePosition = SemanticsPropertyKey<() -> ChatListReadingPosition>("ChatListMeasurePosition")
 
-private const val HISTORY_LOOKAHEAD_ROWS = 36
+private const val HISTORY_LOOKAHEAD_ROWS = 64
 
 // null means the current direction does not need another page. A short window can
 // be inside both lookahead ranges; never move its opposite edge just for that.
@@ -1697,7 +1697,7 @@ internal fun ChatMessageList(
             val nearby = buildList<MessageContentUi> {
                 if (!visible.isEmpty()) {
                     // Favor the next screen along the fling, retaining a smaller buffer behind.
-                    val newer = listState.lastScrolledForward
+                    val newer = historyScrollForward ?: listState.lastScrolledForward
                     fun at(distance: Int, forward: Boolean) =
                         if (forward) visible.last + distance else visible.first - distance
                     for (distance in 1..MEDIA_LOOKAHEAD_ROWS) {

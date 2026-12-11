@@ -57,15 +57,12 @@ internal object ChatPageHostProbe {
 }
 
 private typealias PageContent = @Composable (Boolean, (Boolean) -> Unit) -> Unit
-internal val LocalPendingChatThumbnails = compositionLocalOf<MutableMap<Any, Unit>?> { null }
 private class ChatPageVisit(val owner: Any?, var content: PageContent) {
     var ready by mutableStateOf(false)
-    val pendingThumbnails = androidx.compose.runtime.mutableStateMapOf<Any, Unit>()
     var placed by mutableStateOf(false)
 }
 private class PageFrame {
     var recorded = false
-    var returning = false
     var imeBottom = Int.MIN_VALUE
 }
 
@@ -94,13 +91,13 @@ internal fun ChatPageHost(
     val wanted = front?.takeIf { it.owner == owner } ?: candidate
     val currentWanted by rememberUpdatedState(wanted)
     SideEffect { wanted.content = content }
-    // The first visit has no settled page to hold. Publish chat before optional thumbnails.
-    val allowed = wanted.ready && (front == null || wanted.pendingThumbnails.isEmpty()) &&
+    // History and layout own the handoff; optional pixels never hold a page.
+    val allowed = wanted.ready &&
         (ChatPageHostProbe.observer?.allowReady?.invoke(owner) ?: true)
     LaunchedEffect(wanted, allowed, wanted.placed, active) {
         if (!active || !allowed || !wanted.placed || wanted === committed) return@LaunchedEffect
         withFrameNanos { }
-        if (currentWanted === wanted && wanted.ready && (committed == null || wanted.pendingThumbnails.isEmpty()) && wanted.placed &&
+        if (currentWanted === wanted && wanted.ready && wanted.placed &&
             (ChatPageHostProbe.observer?.allowReady?.invoke(owner) ?: true)) committed = wanted
     }
     val visits = if (front != null && front !== wanted) listOf(front, wanted) else listOf(wanted)
@@ -123,17 +120,16 @@ internal fun ChatPageHost(
                 lifecycle.addObserver(observer)
                 onDispose { lifecycle.removeObserver(observer) }
             }
-            // PAGE bits: drawn/requested/active/parent/input/ready/placed/thumbnails/route/resumed.
+            // PAGE bits: drawn/requested/active/parent/input/ready/placed/(reserved)/route/resumed.
             val presentationFlags = (if (drawn) 1L else 0L) or (if (requested) 2L else 0L) or
                 (if (active) 4L else 0L) or (if (parentAuthorized) 8L else 0L) or
                 (if (inputOwned) 16L else 0L) or (if (visit.ready) 32L else 0L) or
-                (if (visit.placed) 64L else 0L) or (if (visit.pendingThumbnails.isNotEmpty()) 128L else 0L) or
+                (if (visit.placed) 64L else 0L) or
                 (if (routeVisible) 256L else 0L) or (if (resumed) 512L else 0L)
             SideEffect { presentationTrace.record(ChatPresentationPhase.PAGE,
-                ChatPresentationSnapshot(presentationFlags, missing = visit.pendingThumbnails.size, parent = activityVisit, epoch = presentationTrace.epoch)) }
-            SideEffect { if (!routeVisible) frame.returning = true }
+                ChatPresentationSnapshot(presentationFlags, parent = activityVisit, epoch = presentationTrace.epoch)) }
             DisposableEffect(visit) { onDispose { ChatPageHostProbe.observer?.onDisposed?.invoke(visit) } }
-            CompositionLocalProvider(LocalPendingChatThumbnails provides visit.pendingThumbnails, LocalChatPresentationActive provides authorized, LocalPageInputOwned provides inputOwned) {
+            CompositionLocalProvider(LocalChatPresentationActive provides authorized, LocalPageInputOwned provides inputOwned) {
                 Box(Modifier.fillMaxSize().onPlaced {
                     visit.placed = true
                     ChatPageHostProbe.observer?.onPlaced?.invoke(visit.owner, it.size)
@@ -148,17 +144,14 @@ internal fun ChatPageHost(
                         if (drawn) {
                             val imeBottom = motionInsets.getBottom(density)
                             // Retain the old page, not a frozen keyboard position during its handoff.
-                            if (!routeVisible) frame.returning = true
-                            val restoring = frame.returning && (!routeVisible || visit.pendingThumbnails.isNotEmpty())
-                            if (!frame.recorded || !restoring && (requested || active && parentAuthorized && frame.imeBottom != imeBottom)) {
-                                if (routeVisible) frame.returning = false
+                            if (!frame.recorded || routeVisible && (requested || active && parentAuthorized && frame.imeBottom != imeBottom)) {
                                 layer.record { this@drawWithContent.drawContent() }
                                 frame.recorded = true
                                 frame.imeBottom = imeBottom
                                 presentationTrace.record(ChatPresentationPhase.RECORD,
                                     ChatPresentationSnapshot(presentationFlags or 1024L,
                                         width = size.width.toInt(), height = size.height.toInt(),
-                                        missing = visit.pendingThumbnails.size, parent = activityVisit, epoch = presentationTrace.epoch))
+                                        parent = activityVisit, epoch = presentationTrace.epoch))
                             }
                             if (frame.recorded) {
                                 drawLayer(layer)
@@ -167,7 +160,7 @@ internal fun ChatPageHost(
                         }
                         presentationTrace.record(ChatPresentationPhase.DRAW,
                             ChatPresentationSnapshot(presentationFlags or (if (frame.recorded) 1024L else 0L),
-                                width = size.width.toInt(), height = size.height.toInt(), missing = visit.pendingThumbnails.size, parent = activityVisit, epoch = presentationTrace.epoch))
+                                width = size.width.toInt(), height = size.height.toInt(), parent = activityVisit, epoch = presentationTrace.epoch))
                     }) { body(authorized, report) }
             }
         } }

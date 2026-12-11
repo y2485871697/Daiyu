@@ -166,13 +166,6 @@ private fun MessageMediaGroup(
             }
         }
     }
-    val pending = LocalPendingChatThumbnails.current
-    val token = remember { Any() }
-    val loading = results.any { it === MessageImageLoadResult.Loading }
-    androidx.compose.runtime.DisposableEffect(pending, token, loading) {
-        if (loading) pending?.put(token, Unit)
-        onDispose { pending?.remove(token) }
-    }
     val aspects = items.map {
         when (it) {
             is MessageContentUi.Image -> imageAspect(it.image, loader)
@@ -282,11 +275,6 @@ internal fun referenceAspectRatio(width: Int, height: Int): Float? =
 private fun imageAspect(image: MessageImageUi, loader: MessageImageLoader?): Float? =
     loader?.imageAspect(image) ?: referenceAspectRatio(image.reference.width, image.reference.height)
 
-private fun MessageImageLoadResult?.decodedAspectRatio(): Float? =
-    (this as? MessageImageLoadResult.Ready)?.bitmap?.let { bitmap ->
-        if (bitmap.width > 0 && bitmap.height > 0) bitmap.width.toFloat() / bitmap.height else null
-    }
-
 /** The editor's compact 72dp call remains independent from message media geometry. */
 @Composable
 internal fun MessageImage(image: MessageImageUi, number: Int, loader: MessageImageLoader?, compact: Boolean = false) {
@@ -381,7 +369,7 @@ internal fun PendingEditMedia(text: String, media: ChatEditPreviewMedia, actions
             }.value
         }
     }
-    if (previews.isNotEmpty()) MessageMediaGrid(previews.map { it.decodedAspectRatio() }, media.addedImages.map { it.id },
+    if (previews.isNotEmpty()) MessageMediaGrid(media.addedImages.map { referenceAspectRatio(it.width, it.height) }, media.addedImages.map { it.id },
         Modifier.padding(top = if (content.isEmpty()) 0.dp else 10.dp).testTag("pending-edit-added-images")) { index ->
         Box(Modifier.clip(RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
             when (val result = previews[index]) {

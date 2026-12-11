@@ -163,6 +163,77 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
         } finally { ready.cancel() }
     }
 
+    fun testHistoryPageAndReaderPositionDoNotWaitForLateImageOrVideo() {
+        val imageReady = CompletableDeferred<ImageBitmap>()
+        val videoReady = CompletableDeferred<ImageBitmap>()
+        val entered = AtomicInteger()
+        val loader = object : MessageImageLoader {
+            override suspend fun load(expectedOwner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int): ImageBitmap {
+                entered.incrementAndGet()
+                return imageReady.await()
+            }
+
+            override suspend fun loadVideo(expectedOwner: MessageVideoOwner, reference: MessageVideoReference, maxEdge: Int): ImageBitmap {
+                entered.incrementAndGet()
+                return videoReady.await()
+            }
+        }
+        var selected by mutableStateOf("first")
+        val mediaRow = ChatTurnUi.User(owner.messageId, "", content = listOf(MessageContentUi.Image(image), MessageContentUi.Video(video)))
+        val rows = List(52) { index ->
+            when (index) {
+                24 -> mediaRow
+                else -> ChatTurnUi.User("near-$index", "history near $index")
+            }
+        }
+        try {
+            mainThread {
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        val page = selected
+                        ChatPageHost(page) { _, report ->
+                            if (page == "first") {
+                                androidx.compose.runtime.SideEffect { report(true) }
+                                androidx.compose.foundation.text.BasicText("First conversation")
+                            } else {
+                                ChatMessageList(rows, ChatScreenActions(), imageLoader = loader,
+                                    scrollRequest = ChatScrollRequest(1, messageId = owner.messageId, followBottom = false),
+                                    onPresentationReady = report)
+                            }
+                        }
+                    }
+                }
+            }
+            ui.waitUntil(5_000) { ui.onNodeWithText("First conversation").isDisplayed() }
+            mainThread { selected = owner.conversationId }
+            val imageBox = ui.onNodeWithTag("message-image:1", useUnmergedTree = true)
+            val videoBox = ui.onNodeWithTag("message-video:2", useUnmergedTree = true)
+            val nextRow = ui.onNodeWithText("history near 25")
+            val list = ui.onNodeWithTag("chat-messages")
+            ui.waitUntil(5_000) { entered.get() >= 2 && imageBox.isDisplayed() && videoBox.isDisplayed() }
+            ui.onNodeWithText("First conversation").assertDoesNotExist()
+            val nodes = listOf(imageBox, videoBox, nextRow)
+            fun bounds() = nodes.map { it.fetchSemanticsNode().boundsInRoot }
+            fun position(): ChatListReadingPosition {
+                val measure = list.fetchSemanticsNode().config[ChatListMeasurePosition]
+                return ui.runOnUiThread { measure() }
+            }
+            val before = bounds()
+            val reader = position()
+            imageReady.complete(ImageBitmap(20, 40))
+            ui.waitUntil(5_000) { ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true).isDisplayed() }
+            assertEquals(before, bounds())
+            assertEquals(reader, position())
+            videoReady.complete(ImageBitmap(40, 20))
+            ui.waitUntil(5_000) { ui.onNodeWithTag("message-video-thumbnail:2", useUnmergedTree = true).isDisplayed() }
+            assertEquals(before, bounds())
+            assertEquals(reader, position())
+        } finally {
+            imageReady.cancel()
+            videoReady.cancel()
+        }
+    }
+
     fun testColdHistoryImageShowsLoadingUntilReady() {
         val entered = AtomicInteger()
         val ready = CompletableDeferred<ImageBitmap>()

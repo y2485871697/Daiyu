@@ -154,14 +154,14 @@ internal class ImageChatHost private constructor(controller: ChatController) {
 
     private var historyImageAspects = emptyMap<app.daiyu.android.domain.MessageImageReference, Float>()
 
-    fun enter(conversation: String?, imageAspects: Map<app.daiyu.android.domain.MessageImageReference, Float> = emptyMap()) {
-        historyImageAspects = imageAspects
+    fun enter(conversation: String?, prepared: QueuedThumbnails? = null) {
+        historyImageAspects = prepared?.images.orEmpty().mapValues { (_, bitmap) -> bitmap.width.toFloat() / bitmap.height }
         visit++
         abandon(session)
         session = sessions.getOrPut(conversation) { Session(conversation) }
         session.abandoned = false
         persist()
-        renewPreviews(conversation)
+        renewPreviews(conversation, prepared)
     }
 
     fun setVisible(value: Boolean, conversation: String?, keepThumbnails: Boolean = false) {
@@ -184,10 +184,11 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         }
     }
 
-    private fun renewPreviews(conversation: String?) {
+    private fun renewPreviews(conversation: String?, prepared: QueuedThumbnails? = null) {
         lease.close()
         lease = PreviewLease(controller, conversation, historyImageAspects)
         if (!thumbnailsVisible || closed) lease.close()
+        else if (prepared != null) lease.installPreparedThumbnails(prepared)
         draftLoader = lease.draftLoader
         historyLoader = if (thumbnailsVisible && !closed && conversation != null) lease.historyLoader else null
         renewMediaPreviews(conversation)
@@ -612,6 +613,19 @@ internal class PreviewLease(private val controller: ChatController, val conversa
         if (!open.get()) return
         thumbnails.forEach { (reference, bitmap) ->
             if (reference.owner.conversationId == conversation) messageThumbnails.put(reference, ImageThumbnail(bitmap, 0))
+        }
+    }
+
+    @Synchronized fun installPreparedThumbnails(prepared: ImageChatHost.QueuedThumbnails) {
+        if (!open.get()) return
+        val revision = controller.dataRevision
+        prepared.images.forEach { (reference, bitmap) ->
+            if (reference.owner.conversationId == conversation)
+                messageThumbnails.put(reference, ImageThumbnail(bitmap, 1024, verifiedDataRevision = revision))
+        }
+        prepared.videos.forEach { (reference, bitmap) ->
+            if (reference.owner.conversationId == conversation)
+                videoThumbnails.put(reference, VideoThumbnail(bitmap, 1024, verifiedDataRevision = revision))
         }
     }
 

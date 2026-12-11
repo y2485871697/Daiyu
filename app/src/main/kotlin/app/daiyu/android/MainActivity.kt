@@ -1565,7 +1565,7 @@ class MainActivity : ComponentActivity() {
         val modelSelection: ChatGptSpeedSelection? = null,
         val toolReceipts: app.daiyu.android.ui.RetainedToolOutcomes.Snapshot? = null,
         val receiptKey: ToolReceiptKey? = null,
-        val imageAspects: Map<app.daiyu.android.domain.MessageImageReference, Float> = emptyMap(),
+        val preparedThumbnails: ImageChatHost.QueuedThumbnails? = null,
     )
     internal var paneConversationReader: (String) -> PaneConversationSnapshot? = { id ->
         controller.database.visibleConversation(ConversationId(id))?.let { conversation ->
@@ -1574,7 +1574,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     internal var paneDisplayWindowReader: (ConversationId) -> app.daiyu.android.storage.MessageDisplayWindow =
-        { id -> controller.database.displayMessages(id) }
+        { id -> controller.database.displayMessages(id, limit = ChatHistoryPayload.MAX_ROWS) }
     internal var panePresentationPreparer: (String, PaneConversationSnapshot, () -> Unit) ->
         app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache = { id, snapshot, checkActive ->
         app.daiyu.android.ui.screens.chat.conversation.prepareHistoryPresentations(
@@ -6284,7 +6284,7 @@ class MainActivity : ComponentActivity() {
                     withContext(Dispatchers.IO) {
                         val rows = runInterruptible { if (reloadTail) readAcceptedWindow(id, first)
                         else read(id, if (newOwner || last == null) Long.MAX_VALUE else last + 1,
-                            if (count == 0) 50 else count + if (newOwner) 2 else 0)
+                            if (count == 0) 50 else (count + if (newOwner) 2 else 0).coerceAtMost(ChatHistoryPayload.MAX_ROWS))
                             .filter { first == null || it.first >= first } }
                         val context = coroutineContext
                         val presentations = if (capturedDisplay == null) null else try {
@@ -7235,7 +7235,7 @@ class MainActivity : ComponentActivity() {
                         }
                         val prepared = preparePaneSnapshot(id, snapshot, prepare, revision.data) { context.ensureActive() }
                         if (prepared.display != null && !controller.isMainContextCompressing(prepared.conversation.id))
-                            prepared.copy(imageAspects = prepareHistoryThumbnails(prepared.display, prepared.conversation.id) { !context.isActive })
+                            prepared.copy(preparedThumbnails = prepareHistoryThumbnails(prepared.display, prepared.conversation.id) { !context.isActive })
                         else prepared
                     }
                     if (paneSelectionRequest !== request || !activityUsable() ||
@@ -7258,7 +7258,8 @@ class MainActivity : ComponentActivity() {
                     if (initial) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE, RuntimeDiagnostics.Code.END,
                         count = lifecycleTraceId, size = snapshot.display?.rows?.size?.toLong() ?: snapshot.messages.size.toLong())
                     val firstWindow = snapshot.display
-                    if (firstWindow != null && firstWindow.deferredRows > 0) {
+                    if (firstWindow != null && firstWindow.rows.isNotEmpty() &&
+                        (firstWindow.deferredRows > 0 || firstWindow.rows.size >= 50)) {
                         val generation = editorGeneration
                         // The latest run is already published. Older rows cannot delay first content.
                         val expanded = try { withContext(Dispatchers.IO) {
@@ -7270,7 +7271,8 @@ class MainActivity : ComponentActivity() {
                             }
                         } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                         catch (_: Exception) { null }
-                        if (expanded != null && paneSelectionRequest === request && activityUsable() &&
+                        if (expanded != null && expanded.display?.rows?.lastOrNull()?.first == firstWindow.rows.lastOrNull()?.first &&
+                            paneSelectionRequest === request && activityUsable() &&
                             controller.ready && !controller.dataBusy && retainedPage == "chat" &&
                             controller.problem?.startsWith("会话恢复失败") != true &&
                             selected?.id == snapshot.conversation.id && editorGeneration == generation &&
@@ -7313,35 +7315,42 @@ class MainActivity : ComponentActivity() {
     } }
 
     private fun prepareHistoryThumbnails(window: app.daiyu.android.storage.MessageDisplayWindow, id: ConversationId,
-        cancelled: () -> Boolean): Map<app.daiyu.android.domain.MessageImageReference, Float> {
-        val aspects = mutableMapOf<app.daiyu.android.domain.MessageImageReference, Float>()
+        cancelled: () -> Boolean): ImageChatHost.QueuedThumbnails {
+        val images = linkedMapOf<app.daiyu.android.domain.MessageImageReference, androidx.compose.ui.graphics.ImageBitmap>()
+        val videos = linkedMapOf<app.daiyu.android.media.video.MessageVideoReference, androidx.compose.ui.graphics.ImageBitmap>()
+        var remaining = 12 * 1024 * 1024
         val media = window.rows.asReversed().asSequence().flatMap { (_, row) ->
-            if (row.segments.isEmpty()) row.blocks.asSequence() else row.segments.asReversed().asSequence().flatMap { it.blocks.asSequence() }
-        }.filter { it is MessageBlock.Image || it is MessageBlock.Video }.distinct().take(8)
+            if (row.segments.isEmpty()) row.blocks.asReversed().asSequence()
+            else row.segments.asReversed().asSequence().flatMap { it.blocks.asReversed().asSequence() }
+        }.filter { it is MessageBlock.Image || it is MessageBlock.Video }.distinct().take(24)
         for (block in media) {
-            if (cancelled() || controller.isMainContextCompressing(id)) break
+            if (remaining <= 0 || cancelled() || controller.isMainContextCompressing(id)) break
+            fun retain(bitmap: android.graphics.Bitmap, save: (androidx.compose.ui.graphics.ImageBitmap) -> Unit) {
+                val bytes = bitmap.allocationByteCount
+                if (bytes <= remaining) {
+                    remaining -= bytes
+                    save(bitmap.asImageBitmap())
+                } else bitmap.recycle()
+            }
             try {
                 when (block) {
                     is MessageBlock.Image -> {
                         val ref = block.reference
                         val owner = app.daiyu.android.media.MessageImageOwner(ref.owner.conversationId, ref.owner.messageId)
-                        controller.messageImageThumbnail(id, owner, app.daiyu.android.media.MessageImageReference(owner,
-                            ref.id, ref.mime, ref.bytes, ref.sha256, ref.width, ref.height), 1024, cancelled).let { bitmap ->
-                            try { aspects[ref] = bitmap.width.toFloat() / bitmap.height }
-                            finally { bitmap.recycle() }
-                        }
+                        retain(controller.messageImageThumbnail(id, owner, app.daiyu.android.media.MessageImageReference(owner,
+                            ref.id, ref.mime, ref.bytes, ref.sha256, ref.width, ref.height), 1024, cancelled)) { images[ref] = it }
                     }
                     is MessageBlock.Video -> {
                         val ref = app.daiyu.android.storage.MessageVideoBlockCodec.toAsset(block)
-                        controller.messageVideoThumbnail(id, app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi(ref.owner, ref),
-                            1024, cancelled).recycle()
+                        retain(controller.messageVideoThumbnail(id, app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi(ref.owner, ref),
+                            1024, cancelled)) { videos[ref] = it }
                     }
                     else -> Unit
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { /* The message can still render without its derivative. */ }
+            catch (_: Exception) { /* Optional media must not prevent opening the chat. */ }
         }
-        return aspects
+        return ImageChatHost.QueuedThumbnails(images, videos)
     }
 
     private fun preparePaneSnapshot(id: String, snapshot: PaneConversationSnapshot,
@@ -7626,7 +7635,7 @@ class MainActivity : ComponentActivity() {
         // Even A -> A re-entry gets a new capability; old click lambdas cannot act on it.
         stopCascadeVoice()
         speechHost.enter(conversation?.id?.value)
-        imageHost.enter(conversation?.id?.value, prepared?.imageAspects.orEmpty())
+        imageHost.enter(conversation?.id?.value, prepared?.preparedThumbnails)
         videoHost.enter(conversation?.id?.value)
         draftRevision = maxOf(draftRevision + 1, imageHost.session.attachments.state.value.draft.revision)
         val restoringSupplement = !selectionReady

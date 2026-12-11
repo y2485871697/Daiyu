@@ -44,8 +44,8 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('val drawn = visit === (front ?: wanted)', page)
         self.assertIn('val authorized = visit === front && requested && active && parentAuthorized', page)
         self.assertIn('val inputOwned = visit === front && requested && parentInputOwned', page)
-        self.assertIn('val allowed = wanted.ready && (front == null || wanted.pendingThumbnails.isEmpty())', page)
-        self.assertIn('(committed == null || wanted.pendingThumbnails.isEmpty())', page)
+        self.assertIn('val allowed = wanted.ready &&', page)
+        self.assertNotIn('pendingThumbnails', page)
         prefetch = CHAT.read_text().split('LaunchedEffect(listState, imageLoader, pageActive, scrollResumed)', 1)[1]
         self.assertLess(prefetch.index('if (!pageActive || !scrollResumed) return@LaunchedEffect'),
                         prefetch.index('val prefetch = MessageThumbnailPrefetch'))

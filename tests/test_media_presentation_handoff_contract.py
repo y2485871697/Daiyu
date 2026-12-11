@@ -19,9 +19,10 @@ class MediaPresentationHandoffContract(unittest.TestCase):
 
     def test_media_timing_separates_prepare_from_accepted_history(self):
         controller = (SRC / 'ChatController.kt').read_text()
-        for stage in ('IMAGE_SEND_PREPARE', 'VIDEO_SEND_PREPARE', 'MIXED_SEND_PREPARE'):
+        for stage in ('VIDEO_SEND_PREPARE', 'MIXED_SEND_PREPARE'):
             self.assertIn('RuntimeDiagnostics.Stage.' + stage, controller)
         self.assertIn('RuntimeDiagnostics.Stage.IMAGE_SEND_ROUTE', (SRC / 'ImageChatHost.kt').read_text())
+        self.assertIn('RuntimeDiagnostics.measureImageSendPreparation(', controller)
         main = (SRC / 'MainActivity.kt').read_text()
         self.assertIn('mediaRevision = receipt.revision', main)
         self.assertIn('mediaRevision = request.revision', main)
@@ -29,6 +30,23 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         self.assertIn('Stage.MEDIA_SEND_HISTORY_READ, revision = mediaRevision', history)
         self.assertIn('Stage.MEDIA_SEND_HISTORY_APPLY', history)
         self.assertEqual(history.count('loadAcceptedHistory(conversation, animateUserMessage, mediaRevision)'), 2)
+
+    def test_image_preparation_times_history_verification_and_commit_separately(self):
+        controller = (SRC / 'ChatController.kt').read_text()
+        send = controller.split('    private fun sendPrepared(', 1)[1].split('    private fun enqueueSlice(', 1)[0]
+        boundaries = (
+            'ImageSendMilestone.ACCEPTANCE_START',
+            'ImageSendMilestone.HISTORY_VERIFY_START',
+            'ControllerVideoHistory(database).assertCurrent(db, physicalVideoHistory, strictBlocks = true)',
+            'ImageSendMilestone.HISTORY_VERIFY_END',
+            'database.send(user,assistant',
+            'ImageSendMilestone.COMMITTED',
+            'imageAttempt?.accepted(saved)',
+            'ImageSendMilestone.RECEIPT_READY',
+            'ImageSendMilestone.RUN_INSTALL_END',
+        )
+        offsets = [send.index(boundary) for boundary in boundaries]
+        self.assertEqual(offsets, sorted(offsets))
 
     def test_video_owner_is_posted_before_any_new_user_can_commit(self):
         source = (SRC / 'ChatController.kt').read_text()

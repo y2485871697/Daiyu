@@ -30,6 +30,42 @@ class RuntimeDiagnosticsTest {
         } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
     }
 
+    @Test fun imagePreparationTimingsSurviveRingRotationAndAreClearedWithDiagnostics() {
+        val directory = Files.createTempDirectory("image-send-timings").toFile()
+        RuntimeDiagnostics.install(directory)
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false
+        try {
+            assertEquals("unchanged", RuntimeDiagnostics.measureImageSendPreparation(1L, 1L) { timings ->
+                assertNull(timings)
+                "unchanged"
+            })
+            RuntimeDiagnostics.enabled = true
+            repeat(10) { revision ->
+                RuntimeDiagnostics.measureImageSendPreparation(revision + 10L, 2L) { timings ->
+                    val trace = checkNotNull(timings)
+                    trace.reached(RuntimeDiagnostics.ImageSendMilestone.CONTEXT_READY)
+                    trace.reached(RuntimeDiagnostics.ImageSendMilestone.HISTORY_VERIFY_END)
+                }
+                RuntimeDiagnostics.awaitWrites()
+            }
+            // Simulate all three fast trace slots having aged out without flooding the async writer.
+            for (index in 0..2) directory.resolve("trace-$index.jsonl").delete()
+            val exported = RuntimeDiagnostics.export()
+            assertEquals(8, exported.length())
+            val row = exported.getJSONObject(7)
+            assertEquals("IMAGE_SEND_PREPARE", row.getString("stage"))
+            assertEquals("END", row.getString("code"))
+            assertEquals(19L, row.getLong("revision_or_count"))
+            assertEquals(2L, row.getLong("bytes_or_size"))
+            val marks = row.getJSONObject("image_send_through_ms")
+            assertEquals(setOf("CONTEXT_READY", "HISTORY_VERIFY_END"), marks.keys().asSequence().toSet())
+            assertTrue(marks.getLong("CONTEXT_READY") in 0L..marks.getLong("HISTORY_VERIFY_END"))
+            assertTrue(marks.getLong("HISTORY_VERIFY_END") <= row.getLong("elapsed_ms"))
+            RuntimeDiagnostics.clear()
+            assertEquals(0, RuntimeDiagnostics.export().length())
+        } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
+    }
+
     @Test fun processIdentityKeepsEventsOnJvmAndSurvivesTraceClears() {
         RuntimeDiagnostics.install(Files.createTempDirectory("runtime-process-identity").toFile())
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true

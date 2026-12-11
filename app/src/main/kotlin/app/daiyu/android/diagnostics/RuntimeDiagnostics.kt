@@ -399,20 +399,43 @@ internal object RuntimeDiagnostics {
             .scheduleWithFixedDelay({ try { checkStalls() } catch (_: Throwable) { } }, 5, 5, TimeUnit.SECONDS)
     }
 
+    enum class ImageSendMilestone {
+        ADMISSION_END, SETTINGS_END, ATTACHMENTS_READY, CONTEXT_READY, MODEL_READY,
+        RESOURCES_READY, ACCEPTANCE_START, HISTORY_VERIFY_START, HISTORY_VERIFY_END,
+        COMMITTED, RECEIPT_READY, RUN_INSTALL_END,
+    }
+
+    // One bounded row per attempt; the busy runtime ring may rotate before it is read.
+    class ImageSendTimings internal constructor(private val startedNs: Long) {
+        private val reachedMs = LongArray(ImageSendMilestone.entries.size) { -1 }
+
+        fun reached(milestone: ImageSendMilestone) {
+            reachedMs[milestone.ordinal] = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+        }
+
+        internal fun json() = JSONObject().apply {
+            ImageSendMilestone.entries.forEach { milestone ->
+                val elapsed = reachedMs[milestone.ordinal]
+                if (elapsed >= 0) put(milestone.name, elapsed)
+            }
+        }
+    }
+
     class Span internal constructor(val stage: Stage, val id: Long, val revision: Long, val size: Long) {
         internal val epoch = generation.get()
         internal val started = System.nanoTime()
         internal val thread = Thread.currentThread()
         internal var lastStall = started
         private val ended = java.util.concurrent.atomic.AtomicBoolean()
-        fun end(failure: Throwable? = null) {
+        fun end(failure: Throwable? = null, imageSendTimings: ImageSendTimings? = null) {
             try {
             if (id == 0L || epoch != generation.get()) return
             if (!ended.compareAndSet(false, true)) return
             active.remove(id)
             if (failure is OutOfMemoryError) reserve = null
             emit(stage, if (failure is OutOfMemoryError) Code.OOM else if (failure != null) Code.FAILURE else Code.END,
-                id, elapsed(), revision, size, failure, thread, critical = failure != null, sourceEpoch = epoch)
+                id, elapsed(), revision, size, failure, thread, critical = failure != null, sourceEpoch = epoch,
+                imageSendTimings = imageSendTimings)
             } catch (_: Throwable) { }
         }
         fun mark(code: Code, size: Long = -1, count: Long = -1) {
@@ -443,6 +466,15 @@ internal object RuntimeDiagnostics {
         try { return work() }
         catch (caught: Throwable) { failure = caught; throw caught }
         finally { try { span.end(failure) } catch (_: Throwable) { } }
+    }
+
+    inline fun <T> measureImageSendPreparation(revision: Long, size: Long, work: (ImageSendTimings?) -> T): T {
+        val span = begin(Stage.IMAGE_SEND_PREPARE, revision, size)
+        val timings = if (span.id == 0L) null else ImageSendTimings(span.started)
+        var failure: Throwable? = null
+        try { return work(timings) }
+        catch (caught: Throwable) { failure = caught; throw caught }
+        finally { span.end(failure, timings) }
     }
 
     /** One END row only for work at or over [thresholdMs]; frequent fast work no longer evicts the ring. */
@@ -567,18 +599,20 @@ internal object RuntimeDiagnostics {
     }
 
     private fun emit(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
-        failure: Throwable? = null, owner: Thread = Thread.currentThread(), critical: Boolean = false, stack: Boolean = false, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, sourceEpoch: Long = generation.get(), attachment: JSONObject? = null, presentation: JSONObject? = null) {
+        failure: Throwable? = null, owner: Thread = Thread.currentThread(), critical: Boolean = false, stack: Boolean = false, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, sourceEpoch: Long = generation.get(), attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null) {
         val epoch = sourceEpoch
         if (directory == null || (!enabled && attachment == null && presentation == null) || epoch != generation.get()) return
         try {
-            val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment, presentation)
+            val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment, presentation,
+                imageSendTimings = imageSendTimings)
             val retainProtocol = (failure as? app.daiyu.android.domain.ModelRequestException)?.failure ==
                 app.daiyu.android.domain.ModelFailure.PROTOCOL
             executor.execute {
                 try { lock.withLock {
                     if (generation.get() != epoch) return@withLock
-                    if (retainProtocol) appendRetainedFailure(PROTOCOL_FAILURES, row)
-                    if (stage == Stage.RUN_SLICE_FAILURE) appendRetainedFailure(RUN_SLICE_FAILURES, row)
+                    if (retainProtocol) appendRetainedRow(PROTOCOL_FAILURES, row)
+                    if (stage == Stage.RUN_SLICE_FAILURE) appendRetainedRow(RUN_SLICE_FAILURES, row)
+                    if (imageSendTimings != null) appendRetainedRow(IMAGE_SEND_TIMINGS, row)
                     val missing = dropped.getAndSet(0)
                     if (missing > 0) append(JSONObject().put("code", Code.DROPPED.name).put("count", missing).toString())
                     append(row)
@@ -588,7 +622,7 @@ internal object RuntimeDiagnostics {
     }
 
     private fun row(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
-        failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, attachment: JSONObject? = null, presentation: JSONObject? = null): String {
+        failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null): String {
         val runtime = Runtime.getRuntime()
         val value = JSONObject().put("time_ms", System.currentTimeMillis()).put("stage", stage.name).put("code", code.name)
             .put("process_id", processId).put("process_started_ns", processStartedNs)
@@ -597,6 +631,7 @@ internal object RuntimeDiagnostics {
             .put("heap_max", runtime.maxMemory()).put("active_spans", active.size)
         if (attachment != null) value.put("attachment", attachment)
         if (presentation != null) value.put("presentation", presentation)
+        if (imageSendTimings != null) value.put("image_send_through_ms", imageSendTimings.json())
         if (pixels != null) {
             fun bounds(region: app.daiyu.android.gui.GuiBounds) =
                 JSONArray(listOf(region.left, region.top, region.right, region.bottom))
@@ -681,8 +716,8 @@ internal object RuntimeDiagnostics {
         } catch (_: Throwable) { } finally { lock.unlock() }
     }
 
-    // The noisy UI ring can rotate in seconds. Keep a bounded tail per failure category.
-    private fun appendRetainedFailure(name: String, row: String) {
+    // The noisy UI ring can rotate in seconds. Keep a bounded tail per retained category.
+    private fun appendRetainedRow(name: String, row: String) {
         val root = directory ?: return
         check(root.isDirectory || root.mkdirs())
         val file = File(root, name)
@@ -764,7 +799,7 @@ internal object RuntimeDiagnostics {
             } }
         }
         if (childOnly) return@withLock JSONArray(rows.toList())
-        val retained = retainedFailureFiles.flatMap { name ->
+        val retained = retainedTraceFiles.flatMap { name ->
             val file = File(root, name)
             if (file.isFile && file.length() <= 128 * 1024) {
                 file.readLines().takeLast(8).mapNotNull { line ->
@@ -784,7 +819,7 @@ internal object RuntimeDiagnostics {
         generation.incrementAndGet()
         active.clear()
         directory?.let { root ->
-            for (name in (0..2).map { "trace-$it.jsonl" } + retainedFailureFiles.flatMap { listOf(it, "$it.tmp") })
+            for (name in (0..2).map { "trace-$it.jsonl" } + retainedTraceFiles.flatMap { listOf(it, "$it.tmp") })
                 File(root, name).let { check(!it.exists() || it.delete()) }
         }
         dropped.set(0)
@@ -793,6 +828,7 @@ internal object RuntimeDiagnostics {
 
     private const val PROTOCOL_FAILURES = "tool-unconfirmed.jsonl"
     private const val RUN_SLICE_FAILURES = "run-slice-failures.jsonl"
-    private val retainedFailureFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES)
+    private const val IMAGE_SEND_TIMINGS = "image-send-timings.jsonl"
+    private val retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, IMAGE_SEND_TIMINGS)
     internal const val FILE_BYTES = 512 * 1024
 }

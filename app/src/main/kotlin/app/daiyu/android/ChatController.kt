@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.ImageSendMilestone
 import android.app.Application
 import android.content.SharedPreferences
 import android.net.Uri
@@ -4189,9 +4190,9 @@ class ChatController internal constructor(private val application:Application,
                     route.actual, route.auxiliaryGeneration, identity)
                 val replay=try {attempt.reserve(database)} catch (_:Exception) {attempt.unknown()}
                 if(replay!=null) replay else {
-                    RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.IMAGE_SEND_PREPARE,
-                        revision = draftRevision, size = snapshot.count { it is ImageSendPart.Image }.toLong()) {
-                        sendPrepared(token,conversation,"",imageAttempt=attempt)
+                    RuntimeDiagnostics.measureImageSendPreparation(
+                        revision = draftRevision, size = snapshot.count { it is ImageSendPart.Image }.toLong()) { timings ->
+                        sendPrepared(token, conversation, "", imageAttempt = attempt, imageSendTimings = timings)
                         attempt.result ?: attempt.rejected("发送准备被拒绝")
                     }
                 }
@@ -4245,7 +4246,8 @@ class ChatController internal constructor(private val application:Application,
         videoAttempt:ControllerVideoAttempt?=null,
         platformAction:ControllerPlatformActionPreparation?=null,
         actionRevision: app.daiyu.android.storage.MessageRevision? = null,
-        voiceConversation: Boolean = false):Conversation? {
+        voiceConversation: Boolean = false,
+        imageSendTimings: RuntimeDiagnostics.ImageSendTimings? = null):Conversation? {
         if (isMainContextCompressing(conversation?.id)) return null
         require(platformAction == null || (platformAction.submitted && !platformAction.cancelled &&
             platformAction.scope != null && imageAttempt == null && shizukuPreparation == null &&
@@ -4297,6 +4299,7 @@ class ChatController internal constructor(private val application:Application,
         if (gui != null && gui.taskSurface.ready(TaskSurface.FOREGROUND) == null) return null
         if (virtualDisplay != null && virtualDisplay.taskSurface.ready(TaskSurface.BACKGROUND)
                 ?.let { it.selfTarget == null } != true) return null
+        imageSendTimings?.reached(ImageSendMilestone.ADMISSION_END)
         // Independent platform capability and destination consents are frozen once for this run.
         // The exact policy and selection below reach the same catalog/resource owner and drain.
         val platformSnapshot = platformSettings.freeze()
@@ -4393,6 +4396,7 @@ class ChatController internal constructor(private val application:Application,
         val run=platformAction?.runId ?: mcpPreparation?.scope?.runId ?: gui?.runId ?: terminalJobPreparation?.identity?.runId ?: virtualDisplay?.runId ?: terminalRun?.preview?.identity?.runId ?: videoAttempt?.runId ?: generation?.identity?.runId ?: browserPreparation?.identity?.runId ?: shizukuPreparation?.runId ?: imageAttempt?.runId ?: RunId(UUID.randomUUID().toString())
         if (conversation == null) try { reasoningPreference.retainAccepted(conversationId.value, reasoningIntent) }
         catch (_: Exception) { problem="会话思考偏好保存未确认";notifyChanged();return null }
+        imageSendTimings?.reached(ImageSendMilestone.SETTINGS_END)
         // One acceptance candidate, including its media reconstruction and all run owners.
         // This value must not change during preflight, streaming, or receipt reconciliation.
         val acceptedAt = System.currentTimeMillis()
@@ -4403,6 +4407,7 @@ class ChatController internal constructor(private val application:Application,
         } catch (_:Exception) {problem="图片冻结失败或模型不支持";notifyChanged();return null}
         if (actionRevision != null) user = if (reuseStoredUser) actionRevision.user else actionRevision.user.copy(runId = run)
         val assistant=Message(mcpPreparation?.assistantMessageId ?: gui?.assistantId ?: terminalJobPreparation?.identity?.assistantMessageId ?: virtualDisplay?.assistantId ?: terminalRun?.preview?.identity?.assistantMessageId ?: videoAttempt?.assistantId ?: generation?.identity?.assistantMessageId ?: browserPreparation?.identity?.assistantMessageId ?: imageAttempt?.assistantId ?: MessageId(UUID.randomUUID().toString()),conversationId,run,"assistant",emptyList(),RunStatus.RUNNING,createdAt=acceptedAt)
+        imageSendTimings?.reached(ImageSendMilestone.ATTACHMENTS_READY)
         val preparedContext = try {
             // All sends, including the very first message, share the same frozen policy/budget.
             val coordinator = contextPreparation
@@ -4438,6 +4443,7 @@ class ChatController internal constructor(private val application:Application,
             notifyChanged(); return null
         }
         if(preparationCancelled(token)) return null
+        imageSendTimings?.reached(ImageSendMilestone.CONTEXT_READY)
         val physicalVideoHistory = try {
             if (actionRevision == null) ControllerVideoHistorySnapshot(conversationId, conversation != null,
                 checkNotNull(preparedContext.physicalHistory))
@@ -4688,6 +4694,7 @@ class ChatController internal constructor(private val application:Application,
             }
             notifyChanged();return null
         }
+        imageSendTimings?.reached(ImageSendMilestone.MODEL_READY)
         if(preparationCancelled(token)) { auxiliaryPort?.close(); return null }
         // The observer must be OUTSIDE the fully assembled video/image/auxiliary port. It is
         // diagnostic only: no open/resume/repost or tool replay; only approved background sessions resume.
@@ -5136,6 +5143,7 @@ class ChatController internal constructor(private val application:Application,
             }
             problem="运行准备失败";notifyChanged();return null
         }
+        imageSendTimings?.reached(ImageSendMilestone.RESOURCES_READY)
         val (owned, tools) = prepared
         if (childPreparation != null && !runCatching { childPreparation.isCurrent() }.getOrDefault(false)) {
             auxiliaryPort?.close(); closeUnacceptedTools(token, tools, conversation?.id, conversationId)
@@ -5168,6 +5176,7 @@ class ChatController internal constructor(private val application:Application,
             else { token.committing=true; true }
         }
         if (!mayCommit) { auxiliaryPort?.close(); closeUnacceptedTools(token, tools, conversation?.id, conversationId); return null }
+        imageSendTimings?.reached(ImageSendMilestone.ACCEPTANCE_START)
         var databaseSendEntered=false
         val saved=try {
             checkNotNull(token.summaryPreparation).seal()
@@ -5205,10 +5214,12 @@ class ChatController internal constructor(private val application:Application,
                     arrayOf(conversationId.value,frozenDraft)
                 ).use {it.moveToFirst()}
                 check(sameDraft) { "send_draft_changed" }
+                imageSendTimings?.reached(ImageSendMilestone.HISTORY_VERIFY_START)
                 check(app.daiyu.android.domain.context.ContextRevision.digest(physicalVideoHistory.rows) == preparedContext.expectedHistoryRevision) {
                     "send_history_changed"
                 }
                 ControllerVideoHistory(database).assertCurrent(db, physicalVideoHistory, strictBlocks = true)
+                imageSendTimings?.reached(ImageSendMilestone.HISTORY_VERIFY_END)
                 databaseSendEntered=true
                 if (actionRevision != null && !reuseStoredUser) messageActionStore.commitRevision(db, actionRevision)
                 database.send(user,assistant,conversation==null,assistantContext.assistantId,
@@ -5240,6 +5251,7 @@ class ChatController internal constructor(private val application:Application,
                 else "发送结果未确认"
             notifyChanged();return null
         }
+        imageSendTimings?.reached(ImageSendMilestone.COMMITTED)
         // database.send returns only after its real two-row transaction receipt succeeds.
         if (token.videoRequired) token.videoCommitted = true
         token.admittedUserId = user.id.value
@@ -5261,6 +5273,7 @@ class ChatController internal constructor(private val application:Application,
             } catch (_: Exception) { titleNotice = "独立标题配置不可用" }
         }
         imageAttempt?.accepted(saved)
+        imageSendTimings?.reached(ImageSendMilestone.RECEIPT_READY)
         nativeVideo?.first?.accepted(user.takeUnless { reuseStoredUser },
             if (reuseStoredUser) emptyList() else videoPrepared?.inputs ?: revisionVideos)
         synchronized(this) { virtualDisplay?.accepted = true; gui?.accepted = true }
@@ -5314,6 +5327,7 @@ class ChatController internal constructor(private val application:Application,
             closeUnacceptedTools(token, tools, conversation?.id, conversationId)
             try {database.save(assistant.copy(status=RunStatus.INTERRUPTED))} catch (_:Exception) { }
         }
+        imageSendTimings?.reached(ImageSendMilestone.RUN_INSTALL_END)
         return saved
     }
     private fun enqueueSlice(lifetime:RunResources,allowStopped:Boolean=false,work:()->RunSlice) {

@@ -101,7 +101,7 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertIn('item(key = "chat-context-compressing:${activity.id}"', listing)
         self.assertIn('turns.lastIndex + tailCompressions.size', listing)
         self.assertIn('compressionAfter[turn.listKey]', listing)
-        self.assertIn('tailCompressions.forEach', listing)
+        self.assertIn('tailCompressions.forEachIndexed', listing)
         self.assertIn('val index = currentTailIndex', listing)
         self.assertIn('fadeInSpec = androidx.compose.animation.core.tween(180)', listing)
         divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')
@@ -116,9 +116,18 @@ class ChatTimelineContractTest(unittest.TestCase):
         placement = source('timeline/CompressionPlacement.kt')
         self.assertIn('copy(anchor = previous.anchor)', placement)
         listing = source('ui/screens/chat/conversation/ChatMessageList.kt')
-        self.assertIn('key(activity.id) { CompressionProgressNotice(activity) }', listing)
+        self.assertIn('key(activity.id) { CompressionProgressNotice(activity, externalGapDelta = gap) }', listing)
         divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')
         self.assertIn('val status = if (activity.waiting) "等待压缩" else "正在压缩上下文"', divider)
+
+    def test_compression_progress_accounts_for_space_outside_the_notice(self):
+        listing = source('ui/screens/chat/conversation/ChatMessageList.kt')
+        self.assertIn('val composerVisualGap = tailClearance + pendingReplyGap +', listing)
+        self.assertIn('if (composerBottomInset > 0.dp) ChatComposerVisualTopInset else 0.dp', listing)
+        self.assertIn('ChatTurnSpacing else composerVisualGap', listing)
+        self.assertIn('externalGapDelta = followingGap - precedingGap', listing)
+        divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')
+        self.assertIn('val bottom = top - externalGapDelta', divider)
 
     def test_timeline_lines_use_readable_theme_foreground_at_the_existing_half_dp_height(self):
         divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')

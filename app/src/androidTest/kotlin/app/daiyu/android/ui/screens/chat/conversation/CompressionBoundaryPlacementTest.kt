@@ -1,10 +1,18 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.dp
 import app.daiyu.android.WiredActivityTestCase
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.timeline.*
@@ -33,6 +41,37 @@ class CompressionBoundaryPlacementTest : WiredActivityTestCase() {
         val current = progress.fetchSemanticsNode()
         assertEquals("The notice must not unmount during the label change", original.id, current.id)
         assertEquals(originalBounds, current.boundsInRoot)
+    }
+
+    fun testTailProgressCentersBetweenTheLastContentAndTheVisibleComposer() {
+        val anchor = TimelineAnchor("c", "r", "before", 0)
+        val turns = List(8) { ChatTurnUi.User("history-$it", "previous request $it") } +
+            ChatTurnUi.Assistant("before", listKey = anchor.listKey, status = app.daiyu.android.domain.RunStatus.COMPLETED)
+        for (placement in listOf(anchor, null)) {
+            val waiting = CompressionActivity("compression", "c", 0, null, waiting = true, anchor = placement)
+            var notice by mutableStateOf(waiting)
+            mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                ChatConversationLayers(Modifier.size(320.dp, 320.dp), messages = { inset ->
+                    ChatMessageList(turns, ChatScreenActions(), scrollRequest = ChatScrollRequest(1),
+                        composerBottomInset = inset, compressionActivities = listOf(notice),
+                        turnExtras = { Box(Modifier.fillMaxWidth().height(42.dp).testTag("before-progress")) })
+                }, composer = {
+                    Box(Modifier.fillMaxWidth().padding(top = ChatComposerVisualTopInset)) {
+                        Box(Modifier.fillMaxWidth().height(72.dp).testTag("visible-composer"))
+                    }
+                })
+            } } }
+            fun assertCentered(status: String) {
+                fun bounds(tag: String) = ui.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val before = bounds("before-progress").bottom
+                val after = bounds("visible-composer").top
+                val label = ui.onNodeWithText("主代理 • $status").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                assertEquals("Progress should be centered for anchor=$placement", (before + after) / 2f, label.center.y, 2f)
+            }
+            assertCentered("等待压缩")
+            mainThread { notice = notice.copy(waiting = false) }
+            assertCentered("正在压缩上下文")
+        }
     }
 
     fun testRunningAndAcceptedNoticeRemainBetweenTheSameRequestsWhileLaterMessagesAppend() {

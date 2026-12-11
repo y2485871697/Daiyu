@@ -33,11 +33,15 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
-internal fun CompressionProgressNotice(activity: CompressionActivity, modifier: Modifier = Modifier) {
+internal fun CompressionProgressNotice(activity: CompressionActivity, modifier: Modifier = Modifier,
+    externalGapDelta: Dp = 0.dp) {
     val status = if (activity.waiting) "等待压缩" else "正在压缩上下文"
     val label = "${activity.agentLabel} • $status"
+    // Balance space the list already supplies before and after the notice.
+    val top = (10.dp + externalGapDelta / 2f).coerceAtLeast(externalGapDelta.coerceAtLeast(0.dp))
+    val bottom = top - externalGapDelta
     Row(modifier.fillMaxWidth().testTag("chat-context-compressing")
-        .padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+        .padding(start = 20.dp, end = 20.dp, top = top, bottom = bottom), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
         CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
         Text(label, Modifier.padding(start = 8.dp), style = MiuixTheme.textStyles.body2,

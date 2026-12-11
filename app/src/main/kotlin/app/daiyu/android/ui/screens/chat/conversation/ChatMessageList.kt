@@ -689,6 +689,8 @@ internal fun ChatMessageList(
     }
     val currentPacedDocumentOwner by rememberUpdatedState(pacedDocumentOwner)
     val tailClearance = if (bodyDocumentOwner != null) 28.dp else ChatTailClearance
+    val composerVisualGap = tailClearance + pendingReplyGap +
+        (if (composerBottomInset > 0.dp) ChatComposerVisualTopInset else 0.dp)
     val currentFollowClearancePx by rememberUpdatedState(with(density) { tailClearance.roundToPx() })
     val currentDragging by rememberUpdatedState(dragging)
     val currentTurns by rememberUpdatedState(turns)
@@ -2096,16 +2098,16 @@ internal fun ChatMessageList(
                     val entries = fallbackAfter[turn.listKey].orEmpty()
                     val activeNotices = compressionAfter[turn.listKey].orEmpty()
                     val lastDivider = entries.lastOrNull { it.showsDivider() }
+                    val externalGap = if (turn.listKey != currentTailKey || replacementSpace.placeholderKey != null)
+                        ChatTurnSpacing else composerVisualGap
                     entries.forEach { entry ->
-                        val trailingGap = if (entry is ChatTimelineEntry.Compression && entry === lastDivider && activeNotices.isEmpty()) {
-                            if (turn.listKey != currentTailKey || replacementSpace.placeholderKey != null) ChatTurnSpacing
-                            else tailClearance + pendingReplyGap +
-                                (if (composerBottomInset > 0.dp) ChatComposerVisualTopInset else 0.dp)
-                        } else 0.dp
+                        val trailingGap = if (entry is ChatTimelineEntry.Compression && entry === lastDivider && activeNotices.isEmpty())
+                            externalGap else 0.dp
                         key(entry.id) { ChatTimelineDivider(entry, trailingGap = trailingGap) }
                     }
-                    activeNotices.forEach { activity ->
-                        key(activity.id) { CompressionProgressNotice(activity) }
+                    activeNotices.forEachIndexed { index, activity ->
+                        val gap = if (index == activeNotices.lastIndex) externalGap else 0.dp
+                        key(activity.id) { CompressionProgressNotice(activity, externalGapDelta = gap) }
                     }
                 }
                 val turnModifier = Modifier.testTag("chat-turn:${turn.id}")
@@ -2150,12 +2152,15 @@ internal fun ChatMessageList(
                         .testTag("revision-tail-space"))
                 }
             }
-            tailCompressions.forEach { activity ->
+            tailCompressions.forEachIndexed { index, activity ->
+                val precedingGap = if (index > 0 || turns.isNotEmpty() || indexedPrefixSize > 0 ||
+                    replacementSpace.placeholderKey != null) ChatTurnSpacing else 0.dp
+                val followingGap = if (index == tailCompressions.lastIndex) composerVisualGap else ChatTurnSpacing
                 item(key = "chat-context-compressing:${activity.id}", contentType = "compression") {
                     CompressionProgressNotice(activity, Modifier.animateItem(
                         fadeInSpec = androidx.compose.animation.core.tween(180), placementSpec = null, fadeOutSpec = null).onGloballyPositioned { coordinates ->
                         if (coordinates.isAttached && currentTailKey == "chat-context-compressing:${activity.id}") scheduleFollowClearance()
-                    })
+                    }, externalGapDelta = followingGap - precedingGap)
                 }
             }
         }

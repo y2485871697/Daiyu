@@ -120,6 +120,18 @@ internal object ChatPreviewIcons {
         }
     }
 
+    val ChevronUp: ImageVector by lazy {
+        previewIcon("ChevronUp") { outline("m7 14 5-5 5 5", 1.7f) }
+    }
+
+    val DoubleChevronUp: ImageVector by lazy {
+        previewIcon("DoubleChevronUp") { outline("m7 11 5-5 5 5m-10 6 5-5 5 5", 1.7f) }
+    }
+
+    val DoubleChevronDown: ImageVector by lazy {
+        previewIcon("DoubleChevronDown") { outline("m7 7 5 5 5-5m-10 6 5 5 5-5", 1.7f) }
+    }
+
     val Send: ImageVector by lazy {
         previewIcon("Send") {
             outline("M12 18V6m-5 5 5-5 5 5", 1.9f)

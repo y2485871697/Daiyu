@@ -10,6 +10,7 @@ class AppearanceSettingsStoreTest {
         interfaceScale = .9f, pureBlackEnabled = true, messageTimestampsEnabled = true,
         blurEnabled = false, topBarBlurStyle = AppearanceTopBarBlurStyle.PROGRESSIVE,
         swipeDismissEnabled = false, predictiveBackEnabled = true,
+        messageNavigationEnabled = false, messageNavigationSide = AppearanceMessageNavigationSide.LEFT,
         iconLightColor = 0xFF123456.toInt(), iconDarkColor = 0xFF234567.toInt(), iconCatColor = 0xFF345678.toInt())
     private val retired = listOf("monet", "palette", "accent", "palette_seed", "primary_accent", "secondary_accent", "user_bubble_mode", "user_bubble_color", "morph_loading", "morph_before_response_only")
 
@@ -20,6 +21,16 @@ class AppearanceSettingsStoreTest {
         assertEquals(retained, store.save(retained))
         assertEquals(retained, AppearanceSettingsStore(preferences.value).load())
         assertEquals(1, preferences.commits)
+    }
+
+    @Test fun navigationDefaultsToEnabledOnTheRightAndIgnoresUnknownSide() {
+        val preferences = Preferences()
+        val store = AppearanceSettingsStore(preferences.value)
+        assertTrue(store.load().messageNavigationEnabled)
+        assertEquals(AppearanceMessageNavigationSide.RIGHT, store.load().messageNavigationSide)
+        preferences.raw["message_navigation_side"] = "unknown"
+        assertEquals(AppearanceMessageNavigationSide.RIGHT, store.load().messageNavigationSide)
+        assertEquals(0, preferences.commits)
     }
 
     @Test fun oldColorAndLoadingKeysAreIgnoredWithoutWritingDuringLoad() {

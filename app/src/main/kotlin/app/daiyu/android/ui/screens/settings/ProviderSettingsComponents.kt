@@ -76,7 +76,8 @@ internal val RetainedProviderChoice = SemanticsPropertyKey<() -> Unit>("Retained
 
 @Composable
 internal fun ProviderChoiceRow(title: String, value: String, tag: String, enabled: Boolean,
-    choices: List<String>, optionTags: List<String>, selectedIndex: Int, summary: String? = null, busy: Boolean = false, onSelect: (Int) -> Unit) {
+    choices: List<String>, optionTags: List<String>, selectedIndex: Int, summary: String? = null,
+    busy: Boolean = false, dismissOnSelection: Boolean = false, onSelect: (Int) -> Unit) {
     var expanded by remember(tag) { mutableStateOf(false) }
     var menuVisit by remember(tag) { mutableStateOf(0L) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -110,6 +111,7 @@ internal fun ProviderChoiceRow(title: String, value: String, tag: String, enable
             choices.forEachIndexed { index, choice ->
                 val select: () -> Unit = {
                     if (visit == menuVisit && expanded && currentEnabled && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        if (dismissOnSelection) expanded = false
                         onSelect(index)
                     }
                 }

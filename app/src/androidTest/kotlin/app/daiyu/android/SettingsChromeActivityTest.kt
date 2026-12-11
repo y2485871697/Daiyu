@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import android.content.res.Configuration
 import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.data.model.AppearanceMessageNavigationSide
 import app.daiyu.android.data.model.AppearanceThemeMode
 import app.daiyu.android.data.model.AppearanceTopBarBlurStyle
 import app.daiyu.android.ui.app.AgentAppTheme
@@ -296,6 +297,34 @@ class SettingsChromeActivityTest : WiredActivityTestCase() {
             node("settings-row:顶栏模糊样式").assertTextContains("渐进模糊")
         }
         assertEquals(0, fixture.opens.get())
+    }
+
+    fun testMessageNavigationSwitchIsIndependentOfPositionDisclosure() {
+        var state by mutableStateOf(AppearanceSettings())
+        mainThread { activity.setContent {
+            AgentAppTheme(state, false) {
+                AppearanceSettingsScreen(state, onChange = { state = it }, onBack = {})
+            }
+        } }
+        val rowTag = "appearance-message-navigation-options"
+        val positionTag = "appearance-message-navigation-side"
+        reveal(rowTag, "外观与主题")
+        node(positionTag).assertDoesNotExist()
+        node("$rowTag:toggle").assertIsOn().performTouchInput { click() }
+        node("$rowTag:toggle").assertIsOff()
+        node(positionTag).assertDoesNotExist()
+        node("appearance-message-navigation-chevron").performTouchInput { click() }
+        reveal(positionTag, "外观与主题").assertTextContains("右侧").performClick()
+        node("appearance-message-navigation-right").assertIsSelected()
+        node("appearance-message-navigation-left").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("chat-selection-sheet").fetchSemanticsNodes().isEmpty() }
+        node(positionTag).assertTextContains("左侧")
+        ui.runOnIdle {
+            assertFalse(state.messageNavigationEnabled)
+            assertEquals(AppearanceMessageNavigationSide.LEFT, state.messageNavigationSide)
+        }
+        reveal(rowTag, "外观与主题").performClick()
+        node(positionTag).assertDoesNotExist()
     }
 
     fun testAppearanceGroupsRetainControlsAtLargeFontAndBothScales() {

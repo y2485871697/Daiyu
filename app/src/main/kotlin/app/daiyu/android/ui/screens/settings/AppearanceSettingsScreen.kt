@@ -5,15 +5,12 @@ import androidx.compose.runtime.getValue
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -39,7 +36,7 @@ import androidx.compose.ui.unit.sp
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
 import app.daiyu.android.data.model.AppearanceTopBarBlurStyle
-import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
+import app.daiyu.android.data.model.AppearanceMessageNavigationSide
 import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
 import app.daiyu.android.ui.app.DaiyuPalette
 import app.daiyu.android.ui.icons.DaiyuIcon
@@ -96,22 +93,10 @@ internal fun AppearanceSettingsScreen(
     val colors = MiuixTheme.colorScheme
     var scaleDraft by remember(state.interfaceScale) { mutableStateOf(state.interfaceScale) }
     var iconExpanded by rememberSaveable { mutableStateOf(false) }
-    var choosingBlur by remember { mutableStateOf(false) }
+    var messageNavigationExpanded by rememberSaveable { mutableStateOf(false) }
     val blurStyles = listOf("高斯模糊", "渐进模糊")
+    val navigationSides = listOf("左侧", "右侧")
     val blurSupported = isRuntimeShaderSupported()
-    if (choosingBlur) ChatSelectionSheet(
-        title = "顶栏模糊样式", onDismiss = { choosingBlur = false },
-        showCloseButton = false, titleFontSize = 20.sp,
-    ) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 440.dp)
-            .verticalScroll(rememberScrollState()).selectableGroup()) {
-            blurStyles.forEachIndexed { index, title ->
-                SettingsRadioRow(title, selected = state.topBarBlurStyle.ordinal == index) {
-                    onChange(state.copy(topBarBlurStyle = AppearanceTopBarBlurStyle.entries[index]))
-                }
-            }
-        }
-    }
     SettingsScaffoldPage(title = "外观与主题", onBack = onBack, modifier = modifier) {
         item(key = "appearance_theme") {
             SettingsSectionTitle("主题模式")
@@ -182,9 +167,12 @@ internal fun AppearanceSettingsScreen(
                 SettingsSwitchRow("模糊效果", state.blurEnabled && blurSupported, enabled = blurSupported) {
                     onChange(state.copy(blurEnabled = it))
                 }
-                if (blurSupported) {
-                    if (state.blurEnabled) {
-                        SettingsRow("顶栏模糊样式", summary = blurStyles[state.topBarBlurStyle.ordinal], onClick = { choosingBlur = true })
+                if (blurSupported && state.blurEnabled) {
+                    ProviderChoiceRow("顶栏模糊样式", blurStyles[state.topBarBlurStyle.ordinal], "settings-row:顶栏模糊样式",
+                        enabled = true, choices = blurStyles, optionTags = blurStyles.map { "settings-radio:$it" },
+                        selectedIndex = state.topBarBlurStyle.ordinal) { index ->
+                        val style = AppearanceTopBarBlurStyle.entries[index]
+                        if (style != state.topBarBlurStyle) onChange(state.copy(topBarBlurStyle = style))
                     }
                 }
             }
@@ -197,6 +185,25 @@ internal fun AppearanceSettingsScreen(
                 }
                 SettingsSwitchRow("预测性返回手势", state.predictiveBackEnabled) {
                     onChange(state.copy(predictiveBackEnabled = it))
+                }
+                SettingsSwitchRow("消息导航按钮", state.messageNavigationEnabled,
+                    tag = "appearance-message-navigation-options",
+                    onRowClick = { messageNavigationExpanded = !messageNavigationExpanded },
+                    accessory = {
+                        DaiyuIcon(DaiyuIcons.ChevronRight,
+                            contentDescription = if (messageNavigationExpanded) "收起消息导航选项" else "展开消息导航选项",
+                            modifier = Modifier.padding(end = 12.dp).size(20.dp)
+                                .settingsDisclosureRotation(messageNavigationExpanded)
+                                .testTag("appearance-message-navigation-chevron"))
+                    }) { onChange(state.copy(messageNavigationEnabled = it)) }
+                SettingsExpandableContent(messageNavigationExpanded) {
+                    ProviderChoiceRow("消息导航按钮位置", navigationSides[state.messageNavigationSide.ordinal], "appearance-message-navigation-side",
+                        enabled = messageNavigationExpanded, choices = navigationSides,
+                        optionTags = listOf("appearance-message-navigation-left", "appearance-message-navigation-right"),
+                        selectedIndex = state.messageNavigationSide.ordinal, dismissOnSelection = true) { index ->
+                        val side = AppearanceMessageNavigationSide.entries[index]
+                        if (side != state.messageNavigationSide) onChange(state.copy(messageNavigationSide = side))
+                    }
                 }
             }
         }

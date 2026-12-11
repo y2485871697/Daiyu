@@ -24,6 +24,8 @@ internal class AppearanceSettingsStore(private val preferences: SharedPreference
         iconLightColor = preferences.getInt("icon_light", AppearanceSettings.DEFAULT_ICON_LIGHT),
         iconDarkColor = preferences.getInt("icon_dark", AppearanceSettings.DEFAULT_ICON_DARK),
         iconCatColor = preferences.getInt("icon_cat", AppearanceSettings.DEFAULT_ICON_CAT),
+        messageNavigationEnabled = preferences.getBoolean("message_navigation", true),
+        messageNavigationSide = AppearanceMessageNavigationSide.fromPersistedValue(preferences.getString("message_navigation_side", null)),
     ).normalized()
 
     /** Caller only publishes the returned state after the complete synchronous commit succeeds. */
@@ -53,6 +55,8 @@ internal class AppearanceSettingsStore(private val preferences: SharedPreference
             .putInt("icon_light", normalized.iconLightColor)
             .putInt("icon_dark", normalized.iconDarkColor)
             .putInt("icon_cat", normalized.iconCatColor)
+            .putBoolean("message_navigation", normalized.messageNavigationEnabled)
+            .putString("message_navigation_side", normalized.messageNavigationSide.persistedValue)
             .commit()) { "外观设置保存失败" }
         check(read() == normalized) { "外观设置回读不一致，请重新保存" }
         fenced.remove(preferences)

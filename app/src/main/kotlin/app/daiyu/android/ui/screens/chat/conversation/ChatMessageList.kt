@@ -67,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.produceState
@@ -85,6 +86,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Remeasurement
@@ -101,6 +103,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.daiyu.android.data.model.AppearanceMessageNavigationSide
+import app.daiyu.android.ui.app.LocalAppearanceSettings
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.domain.BottomFollowMotion
@@ -1361,6 +1365,19 @@ internal fun ChatMessageList(
     }
     var historyScrollForward by remember { mutableStateOf<Boolean?>(null) }
     var historyGestureObserved by remember { mutableStateOf(false) }
+    val appearance = LocalAppearanceSettings.current
+    val navigationAvailable by rememberUpdatedState(appearance.messageNavigationEnabled && historyReady &&
+        pageActive && pageInputOwned && presentationActive && scrollResumed && !initialPositionPending &&
+        !retainingRows && revisionExit == null && !holdingReplacement && indexedPrefixSize + turns.size > 0)
+    var navigationInteraction by remember { mutableLongStateOf(0L) }
+    var navigationAnchor by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    LaunchedEffect(navigationAvailable, scrollRequest?.serial) {
+        navigationAnchor = null
+        if (!navigationAvailable) navigationInteraction = 0L
+    }
+    fun noteNavigationScroll() {
+        if (navigationAvailable) navigationInteraction = android.os.SystemClock.uptimeMillis()
+    }
     val historyGestures = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -1368,6 +1385,8 @@ internal fun ChatMessageList(
                 if (source == NestedScrollSource.UserInput && abs(available.y) > abs(available.x)) {
                     historyScrollForward = available.y < 0f
                     historyGestureObserved = true
+                    navigationAnchor = null
+                    noteNavigationScroll()
                 }
                 return Offset.Zero
             }
@@ -1836,6 +1855,60 @@ internal fun ChatMessageList(
         }
     }
 
+    fun navigationKey(index: Int): String? = if (index < currentHistoryPrefix) {
+        currentIndexedHistory?.index?.rows?.getOrNull(index)?.key
+    } else currentTurns.getOrNull(index - currentHistoryPrefix)?.listKey
+
+    fun navigationTargets(): MessageNavigationTargets {
+        val lastMessage = currentHistoryPrefix + currentTurns.lastIndex
+        val anchor = navigationAnchor?.takeIf { (index, key) -> navigationKey(index) == key }?.first
+            ?: listState.firstVisibleItemIndex.coerceAtMost(lastMessage.coerceAtLeast(0))
+        val inner = currentNestedTail
+        return MessageNavigationTargets(lastMessage, anchor,
+            canGoTop = listState.canScrollBackward || inner.bounded && inner.scrollOffset > 0f,
+            canGoBottom = listState.canScrollForward || inner.bounded && inner.scrollOffset < inner.maxOffset ||
+                !followBottom && listState.canScrollBackward)
+    }
+
+    fun navigateMessages(action: MessageNavigationAction) {
+        if (!navigationAvailable) return
+        val targets = navigationTargets()
+        if (!targets.enabled(action)) return
+        val index = when (action) {
+            MessageNavigationAction.TOP -> 0
+            MessageNavigationAction.PREVIOUS -> targets.anchor - 1
+            MessageNavigationAction.NEXT -> targets.anchor + 1
+            MessageNavigationAction.BOTTOM -> currentTailIndex
+        }
+        if (index < 0) return
+        val toBottom = action == MessageNavigationAction.BOTTOM
+        val destination = if (toBottom) navigationKey(targets.lastMessageIndex) else navigationKey(index)
+        if (destination == null) return
+        disclosureViewport.cancelAnchor()
+        replacementSpace.clearAnchor()
+        consumedScrollSerial = currentScrollSerial
+        touchEpoch++
+        wasDragged = false
+        followBottom = toBottom
+        resumeFollowPending = toBottom
+        navigationAnchor = (if (toBottom) targets.lastMessageIndex else index) to destination
+        if (toBottom) {
+            val tail = currentNestedTail
+            tail.boundaryDelta = 0f
+            if (tail.bounded) tail.scrollOffset = tail.maxOffset.toFloat()
+            listState.requestScrollToItem(index, Int.MAX_VALUE / 4)
+        } else {
+            nestedStates[destination]?.let { viewport ->
+                viewport.bounded = false
+                viewport.boundaryDelta = 0f
+                viewport.viewportOffset = 0
+                viewport.scrollOffset = 0f
+            }
+            listState.requestScrollToItem(index)
+        }
+        noteNavigationScroll()
+    }
+
     val viewportHeightPx = remember { mutableIntStateOf(0) }
     val exposeSemantics = rememberExposeChatSemantics()
     Box(modifier.fillMaxSize()) {
@@ -1918,6 +1991,7 @@ internal fun ChatMessageList(
                 followBottom = false; wasDragged = false
                 consumedScrollSerial = currentScrollSerial
                 touchEpoch++
+                navigationAnchor = null
                 historyGestureObserved = false
                 do {
                     val event = awaitPointerEvent(PointerEventPass.Final)
@@ -1926,6 +2000,7 @@ internal fun ChatMessageList(
                         abs(movement.y) > abs(movement.x) && !historyGestureObserved) {
                         historyScrollForward = movement.y < 0f
                         historyGestureObserved = true
+                        noteNavigationScroll()
                     }
                 } while (event.changes.any { it.pressed })
                 disclosureViewport.pointerUp()
@@ -2092,6 +2167,15 @@ internal fun ChatMessageList(
           layout(list.width, list.height) { list.placeRelative(0, 0) }
       }
 
+      if (navigationAvailable) {
+          Box(Modifier.fillMaxSize().padding(start = 12.dp, end = 12.dp, bottom = composerBottomInset)) {
+              val side = if (appearance.messageNavigationSide == AppearanceMessageNavigationSide.RIGHT)
+                  AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft
+              ChatMessageNavigation(lastInteraction = { navigationInteraction },
+                  userScrolling = { currentDragging || wasDragged }, targets = ::navigationTargets,
+                  onNavigate = ::navigateMessages, modifier = Modifier.align(side))
+          }
+      }
     }
 }
 

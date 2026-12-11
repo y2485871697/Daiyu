@@ -16,6 +16,8 @@ data class AppearanceSettings(
     val iconLightColor: Int = DEFAULT_ICON_LIGHT,
     val iconDarkColor: Int = DEFAULT_ICON_DARK,
     val iconCatColor: Int = DEFAULT_ICON_CAT,
+    val messageNavigationEnabled: Boolean = true,
+    val messageNavigationSide: AppearanceMessageNavigationSide = AppearanceMessageNavigationSide.RIGHT,
 ) {
     fun normalized(): AppearanceSettings = copy(
         interfaceScale = normalizeInterfaceScale(interfaceScale),
@@ -49,6 +51,15 @@ enum class AppearanceTopBarBlurStyle(val persistedValue: String) {
     companion object {
         fun fromPersistedValue(value: String?): AppearanceTopBarBlurStyle =
             entries.firstOrNull { it.persistedValue == value } ?: GAUSSIAN
+    }
+}
+
+enum class AppearanceMessageNavigationSide(val persistedValue: String) {
+    LEFT("left"), RIGHT("right");
+
+    companion object {
+        fun fromPersistedValue(value: String?): AppearanceMessageNavigationSide =
+            entries.firstOrNull { it.persistedValue == value } ?: RIGHT
     }
 }
 

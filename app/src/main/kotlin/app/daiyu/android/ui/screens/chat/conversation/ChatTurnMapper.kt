@@ -438,6 +438,7 @@ object ChatTurnMapper {
             hasScreenScreenshot = display.hasScreenScreenshot,
             operationGlyph = display.operationGlyph,
             waitElapsedMillis = display.waitElapsedMillis,
+            waitTargetMillis = display.waitTargetMillis,
             awaitingDispatch = !(projection?.dispatched ?: (receipt != WorkStepState.NOT_EXECUTED &&
                 (block.result != null || confirmedError != null || receipt == WorkStepState.OK || receipt == WorkStepState.FAILED))),
             // The read succeeded, not necessarily the sampled command. Keep its historical state in the details.

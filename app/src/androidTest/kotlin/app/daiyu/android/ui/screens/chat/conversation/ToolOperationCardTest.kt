@@ -1,6 +1,9 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
 import app.daiyu.android.dismissDesktopEducationTooltip
@@ -35,18 +38,28 @@ import app.daiyu.android.ui.app.AgentAppTheme
 
 class ToolOperationCardTest : WiredActivityTestCase() {
 
-    fun testWaitCardTimerIsOnTheRightAndShowsFinalElapsedTime() {
+    fun testWaitCardShowsOnlyTheTimerInTheHeader() {
         val id = "wait-card"
-        val step = WorkStepUi(id, "等待 5 秒", "", WorkStepState.OK, toolName = "wait_seconds",
-            operationGlyph = "timer", waitElapsedMillis = 5012L)
+        var step by mutableStateOf(WorkStepUi(id, "等待 5 秒", "", toolName = "wait_seconds",
+            activity = ToolActivityUi.RUNNING, operationGlyph = "timer", waitTargetMillis = 5_000L,
+            liveWaitElapsedMillis = 4_900L))
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) { WorkStepRow(step) }
         } }
         val title = ui.onNodeWithText("等待 5 秒", useUnmergedTree = true).assertIsDisplayed()
         val timer = ui.onNodeWithTag("wait-duration:$id", useUnmergedTree = true)
-            .assertIsDisplayed().assertTextEquals("5.0s")
+            .assertIsDisplayed().assertTextEquals("4.9s")
+        val header = ui.onNodeWithTag("tool-step-header:$id")
+        val insideHeader = hasAnyAncestor(hasTestTag("tool-step-header:$id"))
+        ui.onNode(hasText("执行中") and insideHeader, useUnmergedTree = true).assertDoesNotExist()
+        assertEquals("已折叠", header.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
         assertTrue(timer.fetchSemanticsNode().boundsInRoot.left >= title.fetchSemanticsNode().boundsInRoot.right)
-        ui.onNodeWithTag("tool-step-header:$id").performClick()
+        mainThread { step = step.copy(state = WorkStepState.OK, activity = ToolActivityUi.SUCCESS,
+            waitElapsedMillis = 5_110L, liveWaitElapsedMillis = null) }
+        timer.assertTextEquals("5.0s")
+        ui.onNode(hasText("成功") and insideHeader, useUnmergedTree = true).assertDoesNotExist()
+        assertEquals("已折叠", header.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        header.performClick()
         timer.assertTextEquals("5.0s")
     }
 

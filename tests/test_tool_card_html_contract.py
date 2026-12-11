@@ -129,8 +129,8 @@ class ToolCardHtmlContractTest(unittest.TestCase):
         self.assertIn("val summaryWidth = maxWidth * .56f", shell)
         self.assertIn("maxWidth < 300.dp || LocalDensity.current.fontScale >= 1.2f", shell)
         self.assertIn("maxWidth < 280.dp || LocalDensity.current.fontScale >= 1.2f", shell)
-        self.assertIn('if (stacked && stateLabel.isNotEmpty()) Text(stateLabel, Modifier.fillMaxWidth(), color = tint,', shell)
-        self.assertIn('if (!stacked && stateLabel.isNotEmpty()) Text(stateLabel,', shell)
+        self.assertIn('if (!isWait && stacked && stateLabel.isNotEmpty()) Text(stateLabel, Modifier.fillMaxWidth(), color = tint,', shell)
+        self.assertIn('if (!isWait && !stacked && stateLabel.isNotEmpty()) Text(stateLabel,', shell)
         self.assertIn('Modifier.size(18.dp).testTag("work-process-icon")', shell)
         self.assertIn('Modifier.size(18.dp).testTag("tool-operation-icon:', shell)
         self.assertIn("fontSize = 13.sp, lineHeight = 18.sp", shell)
@@ -146,6 +146,16 @@ class ToolCardHtmlContractTest(unittest.TestCase):
         self.assertIn("fun testCompactHeadersKeepPhoneAndNarrowCardsWithinHeightBudget", geometry)
         self.assertIn('surface.height <= 98f * phoneDensity + 1f', geometry)
         self.assertIn('titleBounds.bottom <= stateBounds.top', geometry)
+
+    def test_wait_header_uses_only_the_timer_and_shared_success_color(self):
+        shell = (CHAT / "WorkProcessCard.kt").read_text()
+        self.assertIn('if (isWait || stateLabel.isEmpty()) disclosureLabel', shell)
+        self.assertIn('if (isWait) WaitStepElapsedTime(step)', shell)
+        timer = (CHAT / "WaitStepElapsedTime.kt").read_text()
+        self.assertIn('if (timer.reachedTarget) colors.success else colors.text', timer)
+        self.assertIn('if (target != null && current >= target) break', timer)
+        mapper = (CHAT / "ChatTurnMapper.kt").read_text()
+        self.assertIn('waitTargetMillis = display.waitTargetMillis', mapper)
 
     def test_cards_have_no_technical_drawer_and_terminal_labels_are_category_scoped(self):
         shell = (CHAT / "WorkProcessCard.kt").read_text()

@@ -297,6 +297,7 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
         ToolActivityUi.INTERRUPTED -> "所属运行已中断"
         else -> activity.label
     }
+    val isWait = step.toolName == app.daiyu.android.integration.tools.WaitSecondsTool.NAME
     val disclosureLabel = if (expanded) "已展开" else "已折叠"
     Row(Modifier.fillMaxWidth().testTag("tool-step:${step.toolCallId}").then(disclosure.containerModifier).drawBehind {
         if (showConnector) drawLine(colors.line,
@@ -326,7 +327,7 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
                 Row(Modifier.fillMaxWidth().testTag("tool-step-header:${step.toolCallId}").workflowInkClearance().then(disclosure.headerModifier).heightIn(min = 44.dp).conversationClickable {
                     disclosure.toggle(opening = !expanded); expanded = !expanded
                 }
-                    .semantics { stateDescription = if (stateLabel.isEmpty()) disclosureLabel else "$stateLabel · $disclosureLabel" }
+                    .semantics { stateDescription = if (isWait || stateLabel.isEmpty()) disclosureLabel else "$stateLabel · $disclosureLabel" }
                     .padding(vertical = 5.dp).toolCardPaintFeedback(step), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(ToolOperationIcons.operation(step.operationGlyph), null, Modifier.size(18.dp).testTag("tool-operation-icon:${step.toolCallId}"), tint = colors.accent)
@@ -335,12 +336,12 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
                             inlineContent = toolHeaderInlineContent(colors.text),
                             style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (stacked && stateLabel.isNotEmpty()) Text(stateLabel, Modifier.fillMaxWidth(), color = tint,
+                        if (!isWait && stacked && stateLabel.isNotEmpty()) Text(stateLabel, Modifier.fillMaxWidth(), color = tint,
                             style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 17.sp))
                     }
-                    if (!stacked && stateLabel.isNotEmpty()) Text(stateLabel, Modifier.widthIn(max = 88.dp).width(IntrinsicSize.Max), color = tint,
+                    if (!isWait && !stacked && stateLabel.isNotEmpty()) Text(stateLabel, Modifier.widthIn(max = 88.dp).width(IntrinsicSize.Max), color = tint,
                         style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 17.sp))
-                    WaitStepElapsedTime(step)
+                    if (isWait) WaitStepElapsedTime(step)
                     Icon(DaiyuIcons.ChevronRight,
                         if (expanded) "收起操作详情" else "展开操作详情", Modifier.size(14.dp).settingsDisclosureRotation(expanded), tint = colors.muted)
                 }

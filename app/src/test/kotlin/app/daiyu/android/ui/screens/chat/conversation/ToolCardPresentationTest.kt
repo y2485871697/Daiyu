@@ -9,6 +9,8 @@ class ToolCardPresentationTest {
         val args = """{"seconds":5}"""
         val running = ToolCardPresentations.presentForChat("wait_seconds", args, null)
         assertEquals("等待 5 秒", running.title)
+        assertEquals(5_000L, running.waitTargetMillis)
+        assertNull(ToolCardPresentations.presentForChat("wait_seconds", """{"seconds":301}""", null).waitTargetMillis)
         assertEquals("timer", running.operationGlyph)
         assertNull(running.waitElapsedMillis)
         val done = ToolCardPresentations.presentForChat("wait_seconds", args,
@@ -17,6 +19,19 @@ class ToolCardPresentationTest {
         val stopped = ToolCardPresentations.presentForChat("wait_seconds", args,
             """{"ok":false,"error":"wait_cancelled","elapsed_ms":230}""")
         assertEquals(230L, stopped.waitElapsedMillis)
+    }
+
+    @Test fun waitTimerUsesTheRequestedThresholdEvenBeforeTheReceipt() {
+        val live = WorkStepUi("wait", "等待 5 秒", "", toolName = "wait_seconds",
+            activity = ToolActivityUi.RUNNING, waitTargetMillis = 5_000L)
+        assertEquals(WaitTimerDisplay(4_999L, false), waitTimerDisplay(live, 4_999L))
+        assertEquals(WaitTimerDisplay(5_000L, true), waitTimerDisplay(live, 5_000L))
+        val done = live.copy(state = WorkStepState.OK, activity = ToolActivityUi.SUCCESS)
+        assertEquals(WaitTimerDisplay(5_000L, true), waitTimerDisplay(done, 5_012L))
+        assertEquals(WaitTimerDisplay(4_999L, false), waitTimerDisplay(done, 4_999L))
+        val cancelled = live.copy(state = WorkStepState.FAILED, activity = ToolActivityUi.FAILED)
+        assertEquals(WaitTimerDisplay(2_300L, false), waitTimerDisplay(cancelled, 2_300L))
+        assertEquals(WaitTimerDisplay(5_000L, false), waitTimerDisplay(cancelled, 5_010L))
     }
 
     @Test fun retainedChildAndLiveMcpToolsDoNotUseUnknownFallback() {

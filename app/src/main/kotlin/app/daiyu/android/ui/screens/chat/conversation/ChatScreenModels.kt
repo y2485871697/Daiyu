@@ -171,6 +171,7 @@ data class WorkStepUi(
     val waitStartedAtNanos: Long? = null,
     val waitElapsedMillis: Long? = null,
     val liveWaitElapsedMillis: Long? = null,
+    val waitTargetMillis: Long? = null,
 ) {
     val displayActivity: ToolActivityUi get() =
         if (awaitingExecutionTarget && activity == ToolActivityUi.RUNNING) ToolActivityUi.PREPARING else activity

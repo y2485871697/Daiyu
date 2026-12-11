@@ -323,8 +323,9 @@ private fun ReasoningElapsedTime(
 }
 
 @Composable
-internal fun WorkflowElapsedTime(duration: Long, modifier: Modifier, embedded: Boolean = true) {
-    Text("${duration / 1_000}.${duration / 100 % 10}s", modifier, color = conversationColors().text,
+internal fun WorkflowElapsedTime(duration: Long, modifier: Modifier, embedded: Boolean = true,
+    color: Color = conversationColors().text) {
+    Text("${duration / 1_000}.${duration / 100 % 10}s", modifier, color = color,
         style = MiuixTheme.textStyles.footnote1.copy(fontSize = if (embedded) 12.sp else 11.sp,
             lineHeight = if (embedded) 17.sp else 16.sp))
 }

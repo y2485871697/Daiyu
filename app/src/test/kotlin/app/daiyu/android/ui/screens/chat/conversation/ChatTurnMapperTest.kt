@@ -34,6 +34,7 @@ class ChatTurnMapperTest {
         val started = app.daiyu.android.domain.runtime.WaitTiming(100L)
         val running = ChatTurnMapper.withStreamingOwner(turns, live, waitTimings = mapOf(call to started))
         assertEquals(100L, step(running).waitStartedAtNanos)
+        assertEquals(5_000L, step(running).waitTargetMillis)
         assertNull(step(running).liveWaitElapsedMillis)
         val finished = ChatTurnMapper.withStreamingOwner(running, live,
             waitTimings = mapOf(call to started.copy(elapsedMillis = 5001L)))

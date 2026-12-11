@@ -9,6 +9,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalContext
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.diagnostics.HapticTrace
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.WindowFramePerformance
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 import app.daiyu.android.domain.RunStatus
@@ -46,12 +47,20 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
         }
         var ticks = ticker()
         var viewportTickAt: Long? = null
+        var viewportGate: HC? = null
+        fun viewportDiagnostic(code: HC, remaining: Int = -1) {
+            if (!RuntimeDiagnostics.enabled || !currentViewportDetached() || viewportGate == code) return
+            viewportGate = code
+            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.REPLY_WAIT_DRAW, code, size = remaining.toLong())
+        }
         try {
             snapshotFlow { if (currentBackground() && !currentPlayback.paused && !playback.control.finished &&
                 !playback.control.stopped) currentRead(key)?.let {
                     BackgroundReplyInput(it, currentLivePart(it), currentRequestComplete, currentViewportDetached())
                 } else null }.collectLatest { input ->
                 if (input == null) {
+                    if (!currentViewportDetached()) viewportGate = null
+                    else viewportDiagnostic(if (currentPlayback.paused) HC.VIEWPORT_REPLY_PAUSED else HC.VIEWPORT_REPLY_INACTIVE)
                     if (currentBackground()) {
                         HapticTrace.mark(HC.BACKGROUND_READ_REJECTED)
                         val fallback = traceHost?.backgroundReplyTraceSink()
@@ -67,6 +76,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 }
                 val (turn, part, requestComplete, detachedAtAcquire) = input
                 if (!playback.control.pending(turn)) {
+                    viewportDiagnostic(HC.VIEWPORT_REPLY_NO_PENDING)
                     HapticTrace.mark(HC.BACKGROUND_NO_PENDING)
                     val fallback = traceHost?.backgroundReplyTraceSink()
                     if (ChatGeometryTrace.active || fallback != null) ChatGeometryTrace.replyHandoff(fallback,
@@ -77,7 +87,10 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 val displayKey = part?.turn?.listKey ?: key
                 val content = (part?.workflow ?: turn.workflowContent()).withResolvedTerminalCards().admitAnswerTail(requestComplete)
                 val activity = content.work?.controlActivity
-                if (activity == ToolActivityUi.PAUSED || activity == ToolActivityUi.PAUSING) return@collectLatest
+                if (activity == ToolActivityUi.PAUSED || activity == ToolActivityUi.PAUSING) {
+                    viewportDiagnostic(HC.VIEWPORT_REPLY_PAUSED)
+                    return@collectLatest
+                }
                 val reasoning = content.steps.filterIsInstance<MessageContentUi.Reasoning>()
                 val stream = turn.status == RunStatus.RUNNING
                 val effectiveParser = if (stream && parser === defaultMarkdownParser) streamingMarkdownParser else parser
@@ -234,11 +247,14 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         val waitForWorkflow = workflowAdmission != null && workflowIndex < content.steps.size
                         if (pending == null && !waitForWorkflow) pending = answerInk.firstOrNull { it.hasRemaining() }
                         if (pending == null && waitForWorkflow) {
+                            viewportDiagnostic(if (waitForSource) HC.VIEWPORT_REPLY_WAITING_SOURCE else HC.VIEWPORT_REPLY_WAITING_WORKFLOW)
                             before = now
                             if (waitForSource) break
                             continue
                         }
                         if (pending == null) {
+                            viewportDiagnostic(if (released && content.pending.isEmpty()) HC.VIEWPORT_REPLY_CAUGHT_UP
+                                else HC.VIEWPORT_REPLY_WAITING_WORKFLOW)
                             // Only a complete text-only projection can settle without a foreground workflow receipt.
                             if (part == null && content.work == null && content.pending.isEmpty() && bodySources.isNotEmpty() &&
                                 (content.leading + content.body).all { it is MessageContentUi.Text })
@@ -249,7 +265,10 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         val seconds = (now - (before ?: now)).coerceIn(0L, 16_000_000L) / 1e9
                         val credits = pending.ink.advanceDetachedGraphemes(pending.text, pending.boundaries, seconds)
                         if (credits > 0) {
-                            if (pending.kind == DetachedLane.BODY) HapticTrace.mark(HC.BACKGROUND_CURSOR, pending.ink.position.toInt())
+                            if (pending.kind == DetachedLane.BODY) {
+                                viewportDiagnostic(HC.VIEWPORT_REPLY_ADVANCING, pending.text.length - pending.ink.position.toInt())
+                                HapticTrace.mark(HC.BACKGROUND_CURSOR, pending.ink.position.toInt())
+                            }
                             if (pending.kind.pulses(turn.status)) {
                                 val reasoningPulse = pending.kind == DetachedLane.ACTIVE_REASON
                                 if (reasoningTick != reasoningPulse) {

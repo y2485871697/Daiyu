@@ -31,6 +31,16 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         self.assertIn('"body_remaining_chars" to (bodyDisplayChars - bodyCursor)', handoff)
         self.assertIn('traceHandoff("release")', body)
 
+    def test_detached_viewport_trace_reports_gate_transitions_not_text(self):
+        body = (CHAT / 'BackgroundReplyBody.kt').read_text()
+        diagnostic = body.split('fun viewportDiagnostic(', 1)[1].split('        try {', 1)[0]
+        for token in ('!RuntimeDiagnostics.enabled', '!currentViewportDetached()', 'viewportGate == code',
+                      'viewportGate = code', 'size = remaining.toLong()'):
+            self.assertIn(token, diagnostic)
+        for status in ('INACTIVE', 'PAUSED', 'NO_PENDING', 'WAITING_WORKFLOW', 'WAITING_SOURCE', 'ADVANCING', 'CAUGHT_UP'):
+            self.assertIn('HC.VIEWPORT_REPLY_' + status, body)
+        self.assertIn('pending.text.length - pending.ink.position.toInt()', body)
+
     def test_background_cursor_is_latest_exact_owner_and_cancellable_without_window_frames(self):
         body = (CHAT / 'BackgroundReplyBody.kt').read_text()
         for token in ['snapshotFlow', 'collectLatest', 'currentRead(key) != turn', 'currentRead(key) == turn',

@@ -1,12 +1,14 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
@@ -36,7 +38,8 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     val measurementKey = Triple(constraints.maxWidth, density.density, density.fontScale)
     if (content == null) {
         Box(Modifier.fillMaxWidth().height(history.height(index, measurementKey)?.let { with(density) { it.toDp() } }
-            ?: if (row.role == "user") 72.dp else 120.dp).testTag("indexed-history-slot")) {
+            ?: if (row.role == "user") 72.dp else 120.dp)
+            .background(conversationColors().soft, RoundedCornerShape(12.dp)).testTag("indexed-history-slot")) {
             if (failed) ConversationTextButton("历史消息读取失败，重试", onClick = { history.retry(index) })
         }
         return@BoxWithConstraints

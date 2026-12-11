@@ -7,14 +7,16 @@ import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.storage.HistoryMemoryBudget
 import app.daiyu.android.timeline.ChatTimelineEntry
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 
 /** The archive owns list identity; the bounded cache owns only dispensable render data. */
 class IndexedChatHistory internal constructor(
     internal val index: ChatHistoryIndex,
-    private val load: (ChatHistoryIndex.Row) -> Content?,
+    private val load: suspend (ChatHistoryIndex.Row) -> Content?,
 ) {
     internal data class Content(val turns: List<ChatTurnUi>, val timeline: List<ChatTimelineEntry>,
         val copyText: Map<String, String>, val videos: List<MessageMediaVideoBinding>, val bytes: Long)
@@ -79,8 +81,8 @@ class IndexedChatHistory internal constructor(
     }
     internal fun retry(position: Int) { failed.remove(position); demand(listOf(position)) }
 
-    // One reader. A reversal updates priority after the in-flight row, never cancels and reopens it.
-    internal suspend fun hydrate() {
+    // Keep one reader, but never let an obsolete read queue in front of missing screen content.
+    internal suspend fun hydrate(): Unit = coroutineScope {
         var demand = requests.receive()
         var attempted = hashSetOf<Int>()
         while (true) {
@@ -89,40 +91,67 @@ class IndexedChatHistory internal constructor(
             val near = demand.near.toSet()
             demand.visible.forEach { lru[it] } // Recency follows actual reading, not prefetch order.
             val eligible: (Int) -> Boolean = { it in index.rows.indices && it !in content && it !in failed && it !in attempted }
-            val admissible: (Int) -> Boolean = { position ->
+            fun admissible(position: Int, visible: Set<Int>, nearby: Set<Int>): Boolean =
                 eligible(position) && knownCosts[position]?.let { cost ->
-                    historyCacheEvictions(lru, bytes, position, cost, keep, near, budget, visibleBudget) != null
+                    historyCacheEvictions(lru, bytes, position, cost, visible, nearby, budget, visibleBudget) != null
                 } != false
-            }
-            val next = demand.visible.firstOrNull(admissible) ?: demand.near.firstOrNull(admissible)
+            val next = demand.visible.firstOrNull { admissible(it, keep, near) }
+                ?: demand.near.firstOrNull { admissible(it, keep, near) }
             if (next == null) { demand = requests.receive(); attempted = hashSetOf(); continue }
             attempted += next
             val started = System.nanoTime()
-            val loaded = try { runInterruptible(Dispatchers.IO) { load(index.rows[next]) } }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { null }
+            val read = async {
+                try { load(index.rows[next]) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            }
+            var obsolete = false
+            fun accept(incoming: Demand) {
+                demand = incoming
+                attempted = hashSetOf(next)
+                val visible = incoming.visible.toSet()
+                obsolete = next !in visible && (visible.isEmpty() && incoming.near.isEmpty() ||
+                    incoming.visible.any { admissible(it, visible, emptySet()) })
+            }
+            var done = false
+            var loaded: Content? = null
+            while (!done && !obsolete) {
+                select<Unit> {
+                    requests.onReceive { accept(it) }
+                    read.onAwait { loaded = it; done = true }
+                }
+            }
+            if (obsolete) {
+                read.cancelAndJoin()
+                app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_hydrate",
+                    "outcome" to "superseded", "position" to next,
+                    "cached_rows" to lru.size, "cached_bytes" to bytes,
+                    "read_and_dispatch_us" to ((System.nanoTime() - started) / 1000))
+                continue
+            }
             requests.tryReceive().getOrNull()?.let { incoming -> demand = incoming; attempted = hashSetOf(next) }
+            val completed = loaded
             var admitted = false
-            if (loaded == null) failed[next] = true else {
-                knownCosts[next] = loaded.bytes
-                val evictions = historyCacheEvictions(lru, bytes, next, loaded.bytes, demand.visible.toSet(),
+            if (completed == null) failed[next] = true else {
+                knownCosts[next] = completed.bytes
+                val evictions = historyCacheEvictions(lru, bytes, next, completed.bytes, demand.visible.toSet(),
                     demand.near.toSet(), budget, visibleBudget)
                 if (evictions != null) {
                     Snapshot.withMutableSnapshot {
                         evictions.forEach { content.remove(it) }
-                        content[next] = loaded
+                        content[next] = completed
                     }
                     for (position in evictions) bytes -= checkNotNull(lru.remove(position))
-                    lru[next] = loaded.bytes
-                    bytes += loaded.bytes
+                    lru[next] = completed.bytes
+                    bytes += completed.bytes
                     admitted = true
                 }
             }
             app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_hydrate",
-                "outcome" to when { loaded == null -> "failed"; admitted -> "ready"; else -> "not_cached" },
+                "outcome" to when { completed == null -> "failed"; admitted -> "ready"; else -> "not_cached" },
                 "read_and_dispatch_us" to ((System.nanoTime() - started) / 1000),
                 "cached_rows" to lru.size, "cached_bytes" to bytes,
-                "position" to next, "visible" to (next in demand.visible), "row_bytes" to loaded?.bytes)
+                "position" to next, "visible" to (next in demand.visible), "row_bytes" to completed?.bytes)
         }
     }
 }

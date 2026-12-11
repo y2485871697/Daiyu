@@ -217,6 +217,7 @@ internal object MessageDisplayStore {
     }
 
     private fun jsonValue(reader: JsonReader, depth: Int = 0): Any {
+        if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
         require(depth <= 16) { "Invalid display JSON depth" }
         return when (reader.peek()) {
             JsonToken.BEGIN_ARRAY -> JSONArray().apply {

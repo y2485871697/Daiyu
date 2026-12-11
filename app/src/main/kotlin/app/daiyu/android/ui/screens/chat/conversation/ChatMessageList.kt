@@ -1417,9 +1417,13 @@ internal fun ChatMessageList(
                 for (item in layout.visibleItemsInfo) {
                     if (visible == 24) break
                     if (item.size <= 0 || item.offset >= bottom || item.offset + item.size <= layout.viewportStartOffset) continue
-                    val turn = window.getOrNull(item.index - currentHistoryPrefix)
-                        ?: currentIndexedHistory?.content(item.index)?.turns?.firstOrNull() ?: continue
-                    if (turn.listKey != item.key) continue
+                    val prefix = currentHistoryPrefix
+                    val history = currentIndexedHistory
+                    val turn = if (item.index < prefix) {
+                        if (history?.index?.rows?.getOrNull(item.index)?.key != item.key) continue
+                        history?.content(item.index)?.turns?.firstOrNull()
+                    } else window.getOrNull(item.index - prefix)?.takeIf { it.listKey == item.key }
+                    if (turn == null) continue
                     visible++
                     val content = when (turn) {
                         is ChatTurnUi.User -> turn.content
@@ -1861,6 +1865,20 @@ internal fun ChatMessageList(
 
     val viewportHeightPx = remember { mutableIntStateOf(0) }
     val exposeSemantics = rememberExposeChatSemantics()
+    val waitingForArchive by remember(listState) {
+        derivedStateOf {
+            val history = currentIndexedHistory ?: return@derivedStateOf false
+            if (!pageActive || !scrollResumed || currentRetainingRows) return@derivedStateOf false
+            val layout = listState.layoutInfo
+            val bottom = layout.viewportEndOffset - currentOcclusionPx
+            val visible = layout.visibleItemsInfo.filter { it.size > 0 && it.offset < bottom &&
+                it.offset + it.size > layout.viewportStartOffset }
+            visible.isNotEmpty() && visible.all { item ->
+                item.index < currentHistoryPrefix && history.index.rows.getOrNull(item.index)?.key == item.key &&
+                    history.content(item.index) == null && !history.failed(item.index)
+            }
+        }
+    }
     Box(modifier.fillMaxSize()) {
       Layout(modifier = Modifier.fillMaxSize(), content = {
         LazyColumn(state = listState, userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive,
@@ -2113,6 +2131,13 @@ internal fun ChatMessageList(
           viewportHeightPx.intValue = constraints.maxHeight
           val list = measurables.single().measure(constraints)
           layout(list.width, list.height) { list.placeRelative(0, 0) }
+      }
+      if (waitingForArchive) {
+          Text("正在读取历史消息", Modifier.align(Alignment.Center)
+              .testTag("indexed-history-loading")
+              .background(conversationColors().surface, RoundedCornerShape(12.dp))
+              .padding(horizontal = 14.dp, vertical = 8.dp), color = conversationColors().text,
+              style = MiuixTheme.textStyles.body2)
       }
     }
 }

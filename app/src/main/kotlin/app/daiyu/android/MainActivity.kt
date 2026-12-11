@@ -6242,34 +6242,38 @@ class MainActivity : ComponentActivity() {
         val database = controller.database
         val index = database.chatHistoryIndex(id)
         return app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory(index) { row ->
-            val display = database.indexedHistoryDisplay(index, row) ?: return@IndexedChatHistory null
-            val anchors = app.daiyu.android.timeline.displayTimelineAnchors(display)
-            val timeline = app.daiyu.android.timeline.withStoppedDisplayRows(display, controller.timelineHistory(id, anchors, includeLegacy = false))
-            val checkActive = { if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException() }
-            prepareRestoredMarkdown(display, checkActive = checkActive)
-            val presentations = app.daiyu.android.ui.screens.chat.conversation.prepareHistoryPresentations(
-                id.value, emptyList(), display, checkActive = checkActive)
-            val reconnects = timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
-            val source = app.daiyu.android.ui.RetainedToolOutcomes.sources(emptyList(), display)
-            val key = ToolReceiptKey(id, 0L, 0L, source, null)
-            val storedReceipts = app.daiyu.android.ui.RetainedToolOutcomes.Snapshot.read(database, emptyList(), display)
-            val receipt = storedReceipts.displayRowReader(key, key, liveState = { null }, stopping = { false })
-            val turns = ChatTurnMapper.mapDisplay(display, toolReceipt = receipt, presentations = presentations,
-                timestamp = { time -> MessageTimestampFormatter.timestamp(time, timestamps) }, reconnects = reconnects,
-                boundariesAfter = app.daiyu.android.timeline.workflowBoundaries(timeline), childTaskNames = storedReceipts.childAgentNames)
-                .map { turn ->
-                    if (turn is ChatTurnUi.Assistant && turn.status != RunStatus.RUNNING)
-                        turn.copy(workflowPrefixSealed = true) else turn
+            runInterruptible(Dispatchers.IO) {
+                val checkActive = { if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException() }
+                val display = database.indexedHistoryDisplay(index, row) ?: return@runInterruptible null
+                checkActive()
+                val anchors = app.daiyu.android.timeline.displayTimelineAnchors(display)
+                val timeline = app.daiyu.android.timeline.withStoppedDisplayRows(display, controller.timelineHistory(id, anchors, includeLegacy = false))
+                val presentations = app.daiyu.android.ui.screens.chat.conversation.prepareHistoryPresentations(
+                    id.value, emptyList(), display, checkActive = checkActive)
+                val reconnects = timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
+                val source = app.daiyu.android.ui.RetainedToolOutcomes.sources(emptyList(), display)
+                val key = ToolReceiptKey(id, 0L, 0L, source, null)
+                val storedReceipts = app.daiyu.android.ui.RetainedToolOutcomes.Snapshot.read(database, emptyList(), display)
+                checkActive()
+                val receipt = storedReceipts.displayRowReader(key, key, liveState = { null }, stopping = { false })
+                val turns = ChatTurnMapper.mapDisplay(display, toolReceipt = receipt, presentations = presentations,
+                    timestamp = { time -> MessageTimestampFormatter.timestamp(time, timestamps) }, reconnects = reconnects,
+                    boundariesAfter = app.daiyu.android.timeline.workflowBoundaries(timeline), childTaskNames = storedReceipts.childAgentNames)
+                    .map { turn ->
+                        if (turn is ChatTurnUi.Assistant && turn.status != RunStatus.RUNNING)
+                            turn.copy(workflowPrefixSealed = true) else turn
+                    }
+                checkActive()
+                val copyText = turns.associate { turn -> turn.listKey to when (turn) {
+                    is ChatTurnUi.User -> turn.text
+                    is ChatTurnUi.Assistant -> turn.finalText
+                } }
+                val videoBindings = messageMediaSequence(turns).filterIsInstance<MessageContentUi.Video>().map {
+                    MessageMediaVideoBinding(row.id, row.run, it.video)
                 }
-            val copyText = turns.associate { turn -> turn.listKey to when (turn) {
-                is ChatTurnUi.User -> turn.text
-                is ChatTurnUi.Assistant -> turn.finalText
-            } }
-            val videoBindings = messageMediaSequence(turns).filterIsInstance<MessageContentUi.Video>().map {
-                MessageMediaVideoBinding(row.id, row.run, it.video)
+                app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content(turns, timeline,
+                    copyText, videoBindings, indexedHistoryRenderBytes(turns, timeline, copyText, videoBindings))
             }
-            app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content(turns, timeline,
-                copyText, videoBindings, indexedHistoryRenderBytes(turns, timeline, copyText, videoBindings))
         }
     }
 

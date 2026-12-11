@@ -7475,11 +7475,15 @@ class MainActivity : ComponentActivity() {
                     val snapshot = withContext(Dispatchers.IO) {
                         val readSnapshot = read(id) ?: return@withContext null
                         val context = coroutineContext
-                        val before = (readSnapshot.display?.rows ?: readSnapshot.messages).firstOrNull()?.first
-                        val indexed = runInterruptible { createHistoryIndex(readSnapshot.conversation.id, before, timestamps) }
+                        // Activity recreation should show the recent window before reading older rows.
+                        // Explicit navigation may need its target's archived position on the first frame.
+                        val indexed = if (initial && target == null && readSnapshot.display != null) null else {
+                            val before = (readSnapshot.display?.rows ?: readSnapshot.messages).firstOrNull()?.first
+                            runInterruptible { createHistoryIndex(readSnapshot.conversation.id, before, timestamps) }
+                        }
                         val snapshot = readSnapshot.copy(indexedHistory = indexed, scrollTarget = target)
                         val prepared = preparePaneSnapshot(id, snapshot, prepare, revision.data) { context.ensureActive() }
-                        if (prepared.display != null && !controller.isMainContextCompressing(prepared.conversation.id))
+                        if (!initial && prepared.display != null && !controller.isMainContextCompressing(prepared.conversation.id))
                             prepared.copy(preparedThumbnails = prepareHistoryThumbnails(prepared.display, prepared.conversation.id) { !context.isActive })
                         else prepared
                     }
@@ -7504,7 +7508,7 @@ class MainActivity : ComponentActivity() {
                         count = lifecycleTraceId, size = snapshot.display?.rows?.size?.toLong() ?: snapshot.messages.size.toLong())
                     val firstWindow = snapshot.display
                     if (firstWindow != null && firstWindow.rows.isNotEmpty() &&
-                        (snapshot.indexedHistory?.index?.rows?.size ?: 0) <= 50 &&
+                        snapshot.indexedHistory?.index?.rows?.size?.let { it <= 50 } == true &&
                         (firstWindow.deferredRows > 0 || firstWindow.rows.size >= 50)) {
                         val generation = editorGeneration
                         // The latest run is already published. Older rows cannot delay first content.

@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.domain.RunStatus
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -127,7 +128,16 @@ internal class ChatReplyPresentationRetention {
         control.takeIf { conversation != null && row != null && owner == (conversation to row) }
 
     fun retain(conversation: String, row: String, presentation: ReplyPresentationControl) {
-        owner = conversation to row
+        val nextOwner = conversation to row
+        if (ChatGeometryTrace.active && (owner != nextOwner || control !== presentation)) {
+            ChatGeometryTrace.sample("reply_retention_write",
+                "conversation" to ChatGeometryTrace.replayOwnerId(conversation),
+                "row" to ChatGeometryTrace.replayOwnerId(row), "reply" to presentation.diagnosticId,
+                "previous_conversation" to ChatGeometryTrace.replayOwnerId(owner?.first),
+                "previous_row" to ChatGeometryTrace.replayOwnerId(owner?.second),
+                "previous_reply" to control?.diagnosticId)
+        }
+        owner = nextOwner
         control = presentation
     }
 }

@@ -19,11 +19,16 @@ internal object ChatGeometryTrace {
     private val lastProductionDraw = object : LinkedHashMap<Any, List<Pair<String, Any?>>>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, List<Pair<String, Any?>>>?) = size > 128
     }
+    // Stable only within this process and bounded; the underlying keys never leave this map.
+    private val replayOwners = object : LinkedHashMap<String, Long>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 256
+    }
     private val observers = CopyOnWriteArrayList<(JSONObject) -> Unit>()
 
     val active: Boolean get() = sink != null || observers.isNotEmpty()
 
     fun newId(): Long = idSource.incrementAndGet()
+    fun replayOwnerId(key: String?): Long? = key?.let { replayOwners.getOrPut(it, ::newId) }
     fun droppedRows(): Long = droppedTotal.get()
 
     /** Test-only observer; removing its lease leaves the production sink untouched. */

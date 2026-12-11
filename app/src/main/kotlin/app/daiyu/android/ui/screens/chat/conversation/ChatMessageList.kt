@@ -2633,6 +2633,24 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
     val textPhase = textSources to (work.running && !requestComplete)
     val playback = LocalReplyPlayback.current
     val entriesSettled = visualAdmission?.settled(steps) != false
+    val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+    if (trace.active) {
+        val currentSteps by rememberUpdatedState(steps)
+        val currentRunning by rememberUpdatedState(work.running)
+        DisposableEffect(ownerKey, visualScope, visualAdmission, playback?.control) {
+            fun traceWorkflow(phase: String, snapshot: List<MessageContentUi>, running: Boolean) {
+                if (trace.active) trace.sample("workflow_presentation_binding",
+                    "phase" to phase,
+                    "row" to trace.replayOwnerId(ownerKey), "reply" to playback?.control?.diagnosticId,
+                    "scope" to visualScope?.diagnosticId, "steps" to snapshot.size,
+                    "admitted" to visualAdmission?.admittedCount(snapshot),
+                    "background_closed" to visualScope?.backgroundClosed(ownerKey, snapshot),
+                    "running" to running, "observed_live_at_mount" to observedLive)
+            }
+            traceWorkflow("mount", steps, work.running)
+            onDispose { traceWorkflow("unmount", currentSteps, currentRunning) }
+        }
+    }
     var settledPhase by remember(ownerKey) { mutableStateOf<Pair<List<MarkdownTypingSource>, Boolean>?>(null) }
     var disclosureExpanded by remember(ownerKey) { mutableStateOf((work.running || observedLive) && !stopped) }
     val workflowTextSettled = visualScope?.backgroundClosed(ownerKey, steps) == true || !disclosureExpanded ||

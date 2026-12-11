@@ -298,9 +298,10 @@ internal fun DaiyuChatScreen(
     }
     val reply = presentationReply(presentationTurns)
     val runtimePhase = state.composer.phase
-    val presentation = remember(state.conversationKey, reply?.listKey, presentationRetention) {
-        presentationRetention?.find(state.conversationKey, reply?.listKey) ?: ReplyPresentationControl(reply?.listKey,
-            reply?.status == app.daiyu.android.domain.RunStatus.RUNNING)
+    val (presentation, reusedPresentation) = remember(state.conversationKey, reply?.listKey, presentationRetention) {
+        val retained = presentationRetention?.find(state.conversationKey, reply?.listKey)
+        (retained ?: ReplyPresentationControl(reply?.listKey,
+            reply?.status == app.daiyu.android.domain.RunStatus.RUNNING)) to (retained != null)
     }
     SideEffect {
         val conversation = state.conversationKey
@@ -312,7 +313,17 @@ internal fun DaiyuChatScreen(
     val previousKey = reply?.listKey
     val submittedSuccessor = rememberUpdatedState(conversationKey to displayedTurns)
     DisposableEffect(presentation) {
+        fun traceBinding(phase: String) {
+            if (ChatGeometryTrace.active) ChatGeometryTrace.sample("reply_presentation_binding",
+                "phase" to phase, "conversation" to ChatGeometryTrace.replayOwnerId(conversationKey),
+                "row" to ChatGeometryTrace.replayOwnerId(previousKey), "reply" to presentation.diagnosticId,
+                "scope" to presentation.workflowScope.diagnosticId, "retention_hit" to reusedPresentation,
+                "status_at_mount" to reply?.status?.name, "runtime_phase_at_mount" to runtimePhase.name,
+                "active_at_mount" to presentationActive, "history_ready_at_mount" to state.historyReady)
+        }
+        traceBinding("mount")
         onDispose {
+            traceBinding("unmount")
             val (conversation, rows) = submittedSuccessor.value
             if (conversation == conversationKey && previousKey != null && presentationReply(rows)?.listKey != previousKey &&
                 rows.any { it.listKey == previousKey }) presentation.finish()

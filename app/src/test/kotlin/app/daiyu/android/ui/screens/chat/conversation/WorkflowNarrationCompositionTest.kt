@@ -44,6 +44,7 @@ class WorkflowNarrationCompositionTest {
         val restored = rebuilt.scope("reply", baseline = true)
         assertSame(scope, restored)
         val entries = restored.owner("reply", steps, running = true)
+        assertEquals(2, entries.admittedCount(steps))
         assertTrue(entries.contains("tool:one"))
         assertFalse(entries.contains("tool:two"))
         assertFalse(restored.motions("reply", steps, running = true).appear("tool:one"))
@@ -56,6 +57,25 @@ class WorkflowNarrationCompositionTest {
         assertFalse(restored.backgroundClosed("reply", steps.dropLast(1)))
         assertNull(retention.find("other-conversation", "reply"))
         assertNull(retention.find("conversation", "other-reply"))
+    }
+
+    @Test fun retentionTraceLinksReplacementWithoutExposingKeys() {
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        val writes = mutableListOf<org.json.JSONObject>()
+        val retention = ChatReplyPresentationRetention()
+        val first = ReplyPresentationControl("first-private-row", true)
+        val second = ReplyPresentationControl("second-private-row", true)
+        trace.observe { if (it.optString("event") == "reply_retention_write") writes.add(it) }.use {
+            retention.retain("first-private-conversation", "first-private-row", first)
+            retention.retain("first-private-conversation", "first-private-row", first)
+            retention.retain("second-private-conversation", "second-private-row", second)
+        }
+        assertEquals(2, writes.size)
+        assertEquals(writes[0].getLong("conversation"), writes[1].getLong("previous_conversation"))
+        assertEquals(writes[0].getLong("row"), writes[1].getLong("previous_row"))
+        assertEquals(first.diagnosticId, writes[1].getLong("previous_reply"))
+        assertEquals(second.diagnosticId, writes[1].getLong("reply"))
+        assertFalse(writes.toString().contains("private"))
     }
 
     private class NoNodes : AbstractApplier<Unit>(Unit) {

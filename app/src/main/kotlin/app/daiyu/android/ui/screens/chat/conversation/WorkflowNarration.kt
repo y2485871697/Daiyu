@@ -96,6 +96,8 @@ internal val LocalWorkflowVisualScope = staticCompositionLocalOf<WorkflowVisualS
 internal class WorkflowVisualAdmission(initial: List<String>, private var animateFirstNarration: Boolean) {
     private val admitted = mutableStateMapOf<String, Unit>().apply { initial.forEach { put(it, Unit) } }
     fun contains(key: String) = admitted.containsKey(key)
+    fun admittedCount(steps: List<MessageContentUi>): Int =
+        steps.withIndex().count { (index, item) -> contains(item.workflowKey(index)) }
     fun liveBaseline(sources: List<MarkdownTypingSource>) = if (animateFirstNarration) emptyList() else sources.toList()
     fun admit(keys: List<String>) { keys.forEach { admitted[it] = Unit } }
     fun settled(steps: List<MessageContentUi>) = steps.withIndex().all { (index, item) -> contains(item.workflowKey(index)) }

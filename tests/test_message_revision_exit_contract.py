@@ -78,11 +78,12 @@ class MessageRevisionExitContract(unittest.TestCase):
         self.assertIn('completeThoughtDeltaIsCommittedBeforeNextPartialFrameBlocks', tests)
         self.assertIn('failureAtSparseReadBoundaryNeverRetriesAnUncertainDelivery', tests)
 
-    def test_background_port_uses_notification_usage_without_changing_foreground_ticks(self):
+    def test_background_port_uses_the_same_touch_usage_as_foreground_ticks(self):
         port = (APP / 'haptics/AndroidHapticPort.kt').read_text()
         self.assertIn('!request.background && request.agentAction == null', port)
-        self.assertIn('if (request.background) VibrationAttributes.USAGE_NOTIFICATION else VibrationAttributes.USAGE_TOUCH', port)
-        self.assertIn('if (request.background) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ASSISTANCE_SONIFICATION', port)
+        self.assertIn('.setUsage(VibrationAttributes.USAGE_TOUCH)', port)
+        self.assertIn('.setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)', port)
+        self.assertNotIn('USAGE_NOTIFICATION', port)
         self.assertIn('if (!systemEnabled()) HapticDelivery.SYSTEM_DISABLED', port)
         engine = (ROOT / 'core-domain/src/main/kotlin/app/daiyu/android/domain/haptics/HapticEngine.kt').read_text()
         self.assertIn('generation = true, background = !foreground', engine)

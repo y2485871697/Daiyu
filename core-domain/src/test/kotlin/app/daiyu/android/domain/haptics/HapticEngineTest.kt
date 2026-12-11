@@ -78,15 +78,14 @@ class HapticEngineTest {
             motorEffect(HapticRequest(HapticKind.TICK, HapticIntensity.DEFAULT, generation = true), 34, true, false))
     }
 
-    @Test fun backgroundGenerationUsesADistinctPulseAndKeepsIntensityPreferences() {
+    @Test fun foregroundAndBackgroundGenerationUseTheSameMotorEffect() {
         for (api in listOf(26, 29, 30, 35, 37)) {
             for (intensity in HapticIntensity.entries) {
-                val request = HapticRequest(HapticKind.TICK, intensity, generation = true, background = true)
+                val request = HapticRequest(HapticKind.TICK, intensity, generation = true)
                 for (supportsAmplitude in listOf(false, true)) {
-                    val amplitude = intensity.tickAmplitude.takeIf { supportsAmplitude && intensity != HapticIntensity.DEFAULT }
                     for (supportsPrimitive in listOf(false, true)) {
-                        assertEquals(HapticMotorEffect.OneShot(24L, amplitude),
-                            motorEffect(request, api, supportsPrimitive, supportsAmplitude))
+                        assertEquals(motorEffect(request, api, supportsPrimitive, supportsAmplitude),
+                            motorEffect(request.copy(background = true), api, supportsPrimitive, supportsAmplitude))
                     }
                 }
             }
@@ -168,7 +167,7 @@ class HapticEngineTest {
         f.engine.backgroundOutput(f.owner, reasoning = true) { scans++; 2 }
         assertEquals(1, scans)
         assertEquals(2, f.engine.pendingCount())
-        f.advance(); f.advance(80)
+        f.advance(); f.advance()
         assertEquals(2, f.port.requests.size)
     }
 
@@ -204,7 +203,7 @@ class HapticEngineTest {
             f.engine.backgroundOutput(f.owner, reasoning = true) { scans++; count }
         }
         assertEquals(3, scans)
-        assertEquals(36, f.engine.pendingCount())
+        assertEquals(6, f.engine.pendingCount())
         f.advance(31)
         assertTrue(f.port.requests.isEmpty())
         f.advance(1)
@@ -216,9 +215,9 @@ class HapticEngineTest {
         f.engine.lifecycle(f.owner, resumed = false, visible = false)
         f.engine.setForeground(false)
         f.engine.backgroundOutput(f.owner, Int.MAX_VALUE)
-        assertEquals(36, f.engine.pendingCount())
+        assertEquals(6, f.engine.pendingCount())
         f.engine.backgroundOutput(f.owner, Int.MAX_VALUE)
-        assertEquals(36, f.engine.pendingCount())
+        assertEquals(6, f.engine.pendingCount())
         f.advance(31)
         assertTrue(f.port.requests.isEmpty())
         f.advance(1)
@@ -242,7 +241,7 @@ class HapticEngineTest {
         f.engine.toolAppeared(f.owner, "tool")
         f.engine.reasoningCompleted(f.owner, "reason")
         assertEquals(4, f.engine.pendingCount())
-        repeat(4) { f.advance(80) }
+        repeat(4) { f.advance() }
         assertEquals(4, f.port.requests.size)
     }
 
@@ -512,7 +511,7 @@ class HapticEngineTest {
         f.engine.setForeground(false)
         f.engine.lifecycle(f.owner, resumed = false, visible = false)
         f.engine.backgroundOutput(f.owner, 36)
-        assertEquals(36, f.engine.pendingCount())
+        assertEquals(6, f.engine.pendingCount())
         f.engine.pacedOutput(f.owner, true)
         assertEquals(0, f.engine.pendingCount())
         var scans = 0
@@ -521,7 +520,7 @@ class HapticEngineTest {
         assertEquals(HapticDelivery.PLAYED, f.engine.pacedAdvance(f.owner, false))
         assertNull(f.engine.pacedAdvance(f.owner, false))
         assertTrue(f.port.requests.single().background)
-        f.advance(79)
+        f.advance(31)
         assertEquals(1, f.port.requests.size)
         assertNull(f.engine.pacedAdvance(f.owner, false))
         f.advance(1)
@@ -537,13 +536,43 @@ class HapticEngineTest {
         assertEquals(3, f.port.requests.size)
     }
 
-    @Test fun pendingBackgroundAndCursorShareTheSameMotorSpacing() {
+    @Test fun pacedBodyReasoningAndToolsMatchForegroundWithoutQueuingExtraTicks() {
+        val front = Fixture()
+        val back = Fixture()
+        back.engine.pacedOutput(back.owner, true)
+        back.engine.setForeground(false)
+        fun compare(elapsed: Long, count: Int, frontEvent: () -> Unit, backEvent: () -> Unit) {
+            front.advance(elapsed)
+            back.advance(elapsed)
+            frontEvent()
+            backEvent()
+            assertEquals(count, front.port.requests.size)
+            assertEquals(front.port.requests, back.port.requests.map { it.copy(background = false) })
+            assertTrue(back.port.requests.all { it.background })
+            assertEquals(0, back.engine.pendingCount())
+        }
+        compare(0, 1, { front.engine.visibleAdvance(front.owner) }, { back.engine.pacedAdvance(back.owner, false) })
+        compare(8, 1, { front.engine.toolCardDrawn(front.owner, "near-text") },
+            { back.engine.backgroundToolAppeared(back.owner, "near-text") })
+        compare(23, 1, { front.engine.visibleAdvance(front.owner) }, { back.engine.pacedAdvance(back.owner, true) })
+        compare(1, 2, { front.engine.visibleAdvance(front.owner) }, { back.engine.pacedAdvance(back.owner, true) })
+        compare(32, 2, { front.engine.toolCardDrawn(front.owner, "near-text") },
+            { back.engine.backgroundToolAppeared(back.owner, "near-text") })
+        compare(0, 3, { front.engine.toolCardDrawn(front.owner, "standalone") },
+            { back.engine.backgroundToolAppeared(back.owner, "standalone") })
+        back.engine.setForeground(true)
+        back.advance()
+        assertNull(back.engine.toolCardDrawn(back.owner, "standalone"))
+        assertEquals(3, back.port.requests.size)
+    }
+
+    @Test fun queuedCompletionAndBackgroundCursorShareTheSameMotorSpacing() {
         val f = Fixture()
         f.engine.setForeground(false)
         f.engine.pacedOutput(f.owner, true)
         assertEquals(HapticDelivery.PLAYED, f.engine.pacedAdvance(f.owner, false))
-        f.clock.time += 52
-        f.engine.backgroundToolAppeared(f.owner, "tool")
+        f.clock.time += 4
+        f.engine.reasoningCompleted(f.owner, "reason")
         f.engine.drain()
         assertEquals(1, f.port.requests.size)
         assertEquals(f.clock.time + 28, f.engine.nextDueMillis())
@@ -607,11 +636,11 @@ class HapticEngineTest {
         assertEquals(2, f.engine.pendingCount())
         f.advance()
         assertEquals(1, f.port.requests.size)
-        f.advance(80)
+        f.advance()
         assertEquals(2, f.port.requests.size)
         f.engine.pacedOutput(f.owner, false)
         f.engine.backgroundOutput(f.owner, 1)
-        f.advance(80)
+        f.advance()
         assertEquals(3, f.port.requests.size)
     }
 

@@ -12,11 +12,6 @@ fun motorEffect(request: HapticRequest, api: Int, primitiveSupported: Boolean,
                 amplitudeSupported: Boolean): HapticMotorEffect {
     val tick = request.kind == HapticKind.TICK || (request.kind == HapticKind.THRESHOLD && api < 34)
     val intensity = request.intensity
-    if (request.generation && request.background && tick) {
-        // Notification ticks must remain perceptible after the device applies its own intensity.
-        val amplitude = intensity.tickAmplitude.takeIf { amplitudeSupported && intensity != HapticIntensity.DEFAULT }
-        return HapticMotorEffect.OneShot(24L, amplitude)
-    }
     if (intensity == HapticIntensity.DEFAULT && api >= 29) return HapticMotorEffect.SystemTick
     if (intensity != HapticIntensity.DEFAULT && api >= 30 && primitiveSupported) {
         return HapticMotorEffect.Primitive(tick, if (tick) intensity.tickScale else intensity.clickScale)

@@ -66,6 +66,8 @@ class HapticsSettingsUiContractTest(unittest.TestCase):
     def test_only_explanatory_footnotes_are_removed(self):
         self.assertNotIn('关闭上级开关不会覆盖', self.source)
         self.assertNotIn('系统默认使用系统触感主题', self.source)
+        self.assertNotIn('background_vibration_policy', self.source)
+        self.assertNotIn('不会暂停逐字输出', self.source)
         for text in ('summary = labels[settings.intensity.ordinal]', '"未启用"',
                      '"正文、工具与推理过程"', '"正文、工具与推理完成"', 'SettingsNote(message, error = true)'):
             self.assertIn(text, self.source)

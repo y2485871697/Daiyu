@@ -61,15 +61,15 @@ class BackgroundExecutionContract(unittest.TestCase):
         self.assertNotIn("execution.revoke", fixture)
         self.assertNotIn("execution.retireIfIdle", fixture)
 
-    def test_original_haptic_settings_motor_usage_and_tick_rate_are_not_replaced(self):
+    def test_foreground_and_background_share_touch_usage_and_tick_rate(self):
         engine = (ROOT / "core-domain/src/main/kotlin/app/daiyu/android/domain/haptics/HapticEngine.kt").read_text()
         port = (APP / "haptics/AndroidHapticPort.kt").read_text()
-        self.assertIn("private fun tickInterval(): Long = if (foreground) 32L else 80L", engine)
-        self.assertIn("if (now - lastTick < tickInterval()) { skipped?.invoke(TickSkip.THROTTLED); return null }", engine)
-        self.assertIn("nextTick = now + interval", engine)
+        self.assertIn("const val TICK_INTERVAL_MS = 32L", engine)
+        self.assertIn("if (now - lastTick < TICK_INTERVAL_MS) { skipped?.invoke(TickSkip.THROTTLED); return null }", engine)
+        self.assertIn("nextTick = now + TICK_INTERVAL_MS", engine)
         self.assertIn("VibrationAttributes.USAGE_TOUCH", port)
-        self.assertIn("if (request.background) VibrationAttributes.USAGE_NOTIFICATION else VibrationAttributes.USAGE_TOUCH", port)
-        self.assertIn("if (request.background) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ASSISTANCE_SONIFICATION", port)
+        self.assertIn("AudioAttributes.USAGE_ASSISTANCE_SONIFICATION", port)
+        self.assertNotIn("USAGE_NOTIFICATION", port)
         self.assertIn("if (!request.generation && !request.background && request.agentAction == null && request.intensity == HapticIntensity.DEFAULT)", port)
         self.assertIn("if (!systemEnabled()) HapticDelivery.SYSTEM_DISABLED", port)
         self.assertIn("generation = true, background = !foreground", engine)

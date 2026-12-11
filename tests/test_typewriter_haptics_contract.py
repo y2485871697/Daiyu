@@ -75,9 +75,9 @@ class TypewriterHapticsContract(unittest.TestCase):
 
     def test_existing_global_throttle_settings_and_background_suppression_remain(self):
         engine = (ROOT / "core-domain/src/main/kotlin/app/daiyu/android/domain/haptics/HapticEngine.kt").read_text()
-        self.assertIn("if (now - lastTick < tickInterval()) { skipped?.invoke(TickSkip.THROTTLED); return null }", engine)
-        self.assertIn("private fun tickInterval(): Long = if (foreground) 32L else 80L", engine)
-        self.assertIn("val interval = tickInterval()", engine)
+        self.assertIn("if (now - lastTick < TICK_INTERVAL_MS) { skipped?.invoke(TickSkip.THROTTLED); return null }", engine)
+        self.assertIn("const val TICK_INTERVAL_MS = 32L", engine)
+        self.assertIn("nextTick = lastTick + TICK_INTERVAL_MS", engine)
         self.assertIn("settings.generationOn", engine)
         self.assertIn("backgroundVisible(host.conversation)", engine)
         for name in ["MarkdownTyping.kt", "MarkdownReveal.kt"]:

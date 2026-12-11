@@ -148,7 +148,7 @@ class HapticEngine(private val clock: HapticClock) {
         // chat on another page still uses the bounded event queue, including reasoning.
         val count = graphemes()
         if (count <= 0) return
-        val room = (if (foreground) FOREGROUND_ROOM else 36) - pending.count { it.background }
+        val room = FALLBACK_TEXT_ROOM - pending.count { it.background }
         repeat(count.coerceAtMost(room.coerceAtLeast(0))) {
             pending.addLast(Pending(owner, reasoning, true))
         }
@@ -160,6 +160,12 @@ class HapticEngine(private val clock: HapticClock) {
         val host = hosts[owner] ?: return
         if (backgroundVisible(host.conversation) || !allowed(host, false) || id.isBlank() ||
             pending.any { it.owner === owner && it.toolId == id }) return
+        if (host.pacedOutput) {
+            // No visible card in this mode. Use the same one-shot rule as first draw:
+            // a tool arriving during another tick belongs to that tick, not a later burst.
+            toolTick(host, id)
+            return
+        }
         pending.addLast(Pending(owner, false, true, toolId = id))
         schedule(background = false)
     }
@@ -167,9 +173,12 @@ class HapticEngine(private val clock: HapticClock) {
     /** A foreground card either shares a nearby tick or plays on its first visible draw. */
     fun toolCardDrawn(owner: Owner, id: String): HapticDelivery? {
         val host = hosts[owner] ?: return null
-        if (!visible(host) || !allowed(host, false) || !claimTool(host, id)) return null
-        return visibleAdvance(owner)
+        if (!visible(host) || !allowed(host, false)) return null
+        return toolTick(host, id)
     }
+
+    private fun toolTick(host: Host, id: String): HapticDelivery? =
+        if (claimTool(host, id)) cursorTick(host) else null
 
     /** Uses the retained reveal cursor instead of queuing network arrivals. */
     fun pacedAdvance(owner: Owner, reasoning: Boolean, skipped: ((TickSkip) -> Unit)? = null): HapticDelivery? {
@@ -182,12 +191,12 @@ class HapticEngine(private val clock: HapticClock) {
 
     private fun cursorTick(host: Host, skipped: ((TickSkip) -> Unit)? = null): HapticDelivery? {
         val now = clock.nowMillis()
-        if (now - lastTick < tickInterval()) { skipped?.invoke(TickSkip.THROTTLED); return null }
+        if (now - lastTick < TICK_INTERVAL_MS) { skipped?.invoke(TickSkip.THROTTLED); return null }
         lastTick = now
         return generation(host)
     }
 
-    /** Completion markers retain their independent notification behavior. */
+    /** Completion markers may wait for the next slot on the shared generation clock. */
     fun toolAppeared(owner: Owner, id: String) {
         val host = hosts[owner] ?: return
         if (!allowed(host, false) || !claimTool(host, id)) return
@@ -207,13 +216,10 @@ class HapticEngine(private val clock: HapticClock) {
         if (id.isNotBlank()) toolAppeared(owner, "$id-completed")
     }
 
-    // Leave room for Android's motor dispatch and release; faster notification ticks can cut off each other.
-    private fun tickInterval(): Long = if (foreground) 32L else 80L
-
     private fun schedule(background: Boolean) {
         if (pending.isEmpty() || nextTick != null) return
         val now = clock.nowMillis()
-        nextTick = maxOf(if (background) now + 32L else now, lastTick + tickInterval())
+        nextTick = maxOf(if (background) now + TICK_INTERVAL_MS else now, lastTick + TICK_INTERVAL_MS)
     }
 
     private fun prune() {
@@ -232,9 +238,8 @@ class HapticEngine(private val clock: HapticClock) {
         val now = clock.nowMillis()
         if (now < due) return
         nextTick = null
-        val interval = tickInterval()
-        if (now - lastTick < interval) {
-            nextTick = lastTick + interval
+        if (now - lastTick < TICK_INTERVAL_MS) {
+            nextTick = lastTick + TICK_INTERVAL_MS
             return
         }
         val item = pending.removeFirstOrNull() ?: return
@@ -243,10 +248,13 @@ class HapticEngine(private val clock: HapticClock) {
             lastTick = now
             generation(host)
         }
-        if (pending.isNotEmpty()) nextTick = now + interval
+        if (pending.isNotEmpty()) nextTick = now + TICK_INTERVAL_MS
     }
 
-    private companion object { const val FOREGROUND_ROOM = 6 }
+    private companion object {
+        const val TICK_INTERVAL_MS = 32L
+        const val FALLBACK_TEXT_ROOM = 6
+    }
     fun nextDueMillis(): Long? = nextTick
     fun pendingCount(): Int = pending.size
     private fun generation(host: Host) = play(host,

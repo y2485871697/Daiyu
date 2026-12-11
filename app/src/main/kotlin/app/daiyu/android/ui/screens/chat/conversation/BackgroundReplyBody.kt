@@ -84,213 +84,226 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         "viewport_detached" to detachedAtAcquire, "running" to (turn.status == RunStatus.RUNNING))
                     return@collectLatest
                 }
-                val displayKey = part?.turn?.listKey ?: key
-                val content = (part?.workflow ?: turn.workflowContent()).withResolvedTerminalCards().admitAnswerTail(requestComplete)
-                val activity = content.work?.controlActivity
+                val source = part?.workflow ?: turn.workflowContent()
+                val activity = source.work?.controlActivity
                 if (activity == ToolActivityUi.PAUSED || activity == ToolActivityUi.PAUSING) {
                     viewportDiagnostic(HC.VIEWPORT_REPLY_PAUSED)
                     return@collectLatest
                 }
-                val reasoning = content.steps.filterIsInstance<MessageContentUi.Reasoning>()
-                val stream = turn.status == RunStatus.RUNNING
-                val effectiveParser = if (stream && parser === defaultMarkdownParser) streamingMarkdownParser else parser
-                val narration = content.steps.filterIsInstance<MessageContentUi.Text>()
-                    .map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }
-                val narrationProjection = if (narration.isEmpty()) null else
-                    projectMarkdown(narration.map { it.text }, effectiveParser, windows = narration.map { it.window })
-                val released = visualScope.bodyWasReleased(displayKey) || requestComplete || content.work?.running != true &&
-                    reasoning.none { it.reported.activeSinceNanos != null }
-                val sources = buildList {
-                    content.leading.filterIsInstance<MessageContentUi.Text>().forEach {
-                        add(BackgroundInkSource(MarkdownTypingSource(it.itemId, it.text, it.markdownWindow), DetachedLane.BODY))
+                val sections = source.presentationSections()
+                val rowKey = part?.turn?.listKey ?: key
+                suspend fun advanceSection(index: Int, section: AssistantWorkflowContent): Boolean {
+                    val displayKey = workflowSectionKey(rowKey, index)
+                    val sectionComplete = index < sections.lastIndex || requestComplete
+                    val content = section.withResolvedTerminalCards().admitAnswerTail(sectionComplete)
+                    val reasoning = content.steps.filterIsInstance<MessageContentUi.Reasoning>()
+                    val stream = turn.status == RunStatus.RUNNING
+                    val effectiveParser = if (stream && parser === defaultMarkdownParser) streamingMarkdownParser else parser
+                    val narration = content.steps.filterIsInstance<MessageContentUi.Text>()
+                        .map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }
+                    val narrationProjection = if (narration.isEmpty()) null else
+                        projectMarkdown(narration.map { it.text }, effectiveParser, windows = narration.map { it.window })
+                    val released = visualScope.bodyWasReleased(displayKey) || sectionComplete || content.work?.running != true &&
+                        reasoning.none { it.reported.activeSinceNanos != null }
+                    val sources = buildList {
+                        content.leading.filterIsInstance<MessageContentUi.Text>().forEach {
+                            add(BackgroundInkSource(MarkdownTypingSource(it.itemId, it.text, it.markdownWindow), DetachedLane.BODY))
+                        }
+                        reasoning.forEach {
+                            add(BackgroundInkSource(MarkdownTypingSource(it.reported.itemId, it.reported.text, it.markdownWindow),
+                                if (it.reported.activeSinceNanos != null) DetachedLane.ACTIVE_REASON else DetachedLane.ENDED_REASON))
+                        }
+                        if (released) content.body.filterIsInstance<MessageContentUi.Text>().forEach {
+                            add(BackgroundInkSource(MarkdownTypingSource(it.itemId, it.text, it.markdownWindow), DetachedLane.BODY))
+                        }
                     }
-                    reasoning.forEach {
-                        add(BackgroundInkSource(MarkdownTypingSource(it.reported.itemId, it.reported.text, it.markdownWindow),
-                            if (it.reported.activeSinceNanos != null) DetachedLane.ACTIVE_REASON else DetachedLane.ENDED_REASON))
+                    if (sources.isEmpty()) HapticTrace.mark(HC.BACKGROUND_WAIT)
+                    // Use the same parser for a body part on either side of the viewport handoff.
+                    val streamingPart = streamingBodyPart(part?.turn ?: turn, content, sectionComplete)
+                    val parserByIndex = sources.indices.groupBy { index ->
+                        val item = sources[index]
+                        when {
+                            item.kind == DetachedLane.BODY && item.source.id == streamingPart -> effectiveParser
+                            item.kind != DetachedLane.BODY -> effectiveParser
+                            else -> parser
+                        }
                     }
-                    if (released) content.body.filterIsInstance<MessageContentUi.Text>().forEach {
-                        add(BackgroundInkSource(MarkdownTypingSource(it.itemId, it.text, it.markdownWindow), DetachedLane.BODY))
+                    val display = Array(sources.size) { "" }
+                    parserByIndex.forEach { (mode, indices) ->
+                        val inputs = indices.map { sources[it].source }
+                        val projected = projectMarkdown(inputs.map { it.text }, mode, windows = inputs.map { it.window })
+                        indices.forEachIndexed { offset, index -> display[index] = projected.displayTextAt(offset) }
                     }
-                }
-                if (sources.isEmpty()) HapticTrace.mark(HC.BACKGROUND_WAIT)
-                // Use the same parser for a body part on either side of the viewport handoff.
-                val streamingPart = streamingBodyPart(part?.turn ?: turn, content, requestComplete)
-                val parserByIndex = sources.indices.groupBy { index ->
-                    val item = sources[index]
-                    when {
-                        item.kind == DetachedLane.BODY && item.source.id == streamingPart -> effectiveParser
-                        item.kind != DetachedLane.BODY -> effectiveParser
-                        else -> parser
+                    if (!currentBackground() || currentPlayback.paused || currentRead(key) != turn) return false
+                    val bodySources = sources.filter { it.kind == DetachedLane.BODY }.map { it.source }
+                    val identity = MarkdownParserIdentity(parser)
+                    val bodyLane = playback.control.lane("body:$displayKey", identity, epoch) {
+                        visualScope.bodyBaseline(displayKey, bodySources)
                     }
-                }
-                val display = Array(sources.size) { "" }
-                parserByIndex.forEach { (mode, indices) ->
-                    val inputs = indices.map { sources[it].source }
-                    val projected = projectMarkdown(inputs.map { it.text }, mode, windows = inputs.map { it.window })
-                    indices.forEachIndexed { offset, index -> display[index] = projected.displayTextAt(offset) }
-                }
-                if (!currentBackground() || currentPlayback.paused || currentRead(key) != turn) return@collectLatest
-                val bodySources = sources.filter { it.kind == DetachedLane.BODY }.map { it.source }
-                val identity = MarkdownParserIdentity(parser)
-                val bodyLane = playback.control.lane("body:$displayKey", identity, epoch) {
-                    visualScope.bodyBaseline(displayKey, bodySources)
-                }
-                val next = sources.mapIndexed { index, source ->
-                    val lane = if (source.kind == DetachedLane.BODY) bodyLane
-                        else playback.control.lane(reasoningPresentationLane(displayKey, source.source.id), identity, epoch) { emptyList() }
-                    val shown = source.source
-                    backgroundInkPart(lane, shown, display[index], source.kind)
-                }
-                val leadingCount = content.leading.count { it is MessageContentUi.Text }
-                val reasoningInk = reasoning.mapIndexed { index, step -> step.reported.itemId to next[leadingCount + index] }.toMap()
-                val handoff = visualScope.handoff(displayKey, reasoning.map { it.reported })
-                val workflowAdmission = content.work?.let { visualScope.owner(displayKey, content.steps, running = true) }
-                val narrationLane = workflowAdmission?.takeIf { narrationProjection != null }?.let { admission ->
-                    playback.control.lane(admission, identity, epoch) { admission.liveBaseline(narration) }
-                }
-                val narrationParts = narrationProjection?.let { projection ->
-                    narration.mapIndexed { index, source ->
-                        val text = projection.displayTextAt(index)
-                        source.id to MarkdownTypingPart(source.copy(window = projection.windows.getOrNull(index)), text.length, text)
-                    }.toMap()
-                }.orEmpty()
-                val baselineLength = if (narrationLane == null || narrationLane.baseline.isEmpty()) 0 else {
-                    val baseline = narrationLane.baseline
-                    val projection = projectMarkdown(baseline.map { it.text }, effectiveParser, windows = baseline.map { it.window })
-                    baseline.indices.sumOf { projection.displayTextAt(it).length }
-                }
-                if (!currentBackground() || currentPlayback.paused || currentRead(key) != turn) return@collectLatest
-                val motion = narrationLane?.motion
-                val narrationTarget = motion?.let {
-                    it.receive(narration, System.nanoTime())
-                    it.update(narrationParts.values.toList(), baselineLength, stream, !stream, live = stream)
-                }
-                var workflowIndex = 0
-                var narrationPrefix = 0
-                var admittedThrough = 0
-                val leadingInk = next.take(leadingCount)
-                val answerInk = next.drop(leadingCount + reasoning.size)
-                var releaseReason: String? = null
-                fun traceHandoff(phase: String) {
-                    val fallback = traceHost?.backgroundReplyTraceSink()
-                    if (!ChatGeometryTrace.active && fallback == null) return
-                    val bodyDisplayChars = leadingInk.sumOf { it.text.length } + answerInk.sumOf { it.text.length }
-                    val bodyCursor = leadingInk.sumOf { it.ink.position.toInt().coerceAtMost(it.text.length) } +
-                        answerInk.sumOf { it.ink.position.toInt().coerceAtMost(it.text.length) }
-                    ChatGeometryTrace.replyHandoff(fallback, "reply" to playback.control.diagnosticId,
-                        "phase" to phase, "release_reason" to releaseReason, "background" to currentBackground(), "epoch" to epoch,
-                        "viewport_detached" to detachedAtAcquire,
-                        "reconnect_part" to (part != null), "running" to stream,
-                        "reasoning_items" to reasoningInk.size,
-                        "reasoning_chars" to reasoningInk.values.sumOf { it.text.length },
-                        "reasoning_cursor" to reasoningInk.values.sumOf { it.ink.position.toInt() },
-                        "body_cursor" to bodyCursor, "body_display_chars" to bodyDisplayChars,
-                        "body_remaining_chars" to (bodyDisplayChars - bodyCursor),
-                        "narration_cursor" to if (motion != null && narrationTarget != null) motion.visible(narrationTarget) else 0,
-                        "retained_scope" to visualScope.diagnosticId,
-                        "narration_lane_instance" to narrationLane?.diagnosticId,
-                        "workflow_steps" to content.steps.size, "workflow_cursor" to workflowIndex,
-                        "background_admitted" to admittedThrough, "answer_released" to released,
-                        "workflow_closed" to visualScope.backgroundClosed(displayKey, content.steps))
-                }
-                traceHandoff("acquire")
-                next.forEach { it.ink.detached = true }
-                var before: Long? = null
-                suspend fun nextFrame(): Long = if (detachedAtAcquire) withFrameNanos { it }
-                    else { delay(16); System.nanoTime() }
-                try {
-                    while (currentBackground() && !currentPlayback.paused && !playback.control.finished &&
-                        !playback.control.stopped && currentRead(key) == turn) {
-                        val now = nextFrame()
-                        if (!currentBackground() || currentPlayback.paused || playback.control.finished ||
-                            playback.control.stopped || currentRead(key) != turn) break
-                        // Do not promote the answer while any earlier workflow step still owns playback.
-                        var pending = leadingInk.firstOrNull { it.hasRemaining() }
-                        var waitForSource = false
-                        if (pending == null && workflowAdmission != null) {
-                            visualScope.releaseLeading(displayKey)
-                            if (motion != null && narrationTarget != null && motion.target !== narrationTarget) {
-                                releaseReason = "narration_target_replaced"
+                    val next = sources.mapIndexed { index, source ->
+                        val lane = if (source.kind == DetachedLane.BODY) bodyLane
+                            else playback.control.lane(reasoningPresentationLane(displayKey, source.source.id), identity, epoch) { emptyList() }
+                        val shown = source.source
+                        backgroundInkPart(lane, shown, display[index], source.kind)
+                    }
+                    val leadingCount = content.leading.count { it is MessageContentUi.Text }
+                    val reasoningInk = reasoning.mapIndexed { index, step -> step.reported.itemId to next[leadingCount + index] }.toMap()
+                    val handoff = visualScope.handoff(displayKey, reasoning.map { it.reported })
+                    val workflowAdmission = content.work?.let { visualScope.owner(displayKey, content.steps, running = true) }
+                    val narrationLane = workflowAdmission?.takeIf { narrationProjection != null }?.let { admission ->
+                        playback.control.lane(admission, identity, epoch) { admission.liveBaseline(narration) }
+                    }
+                    val narrationParts = narrationProjection?.let { projection ->
+                        narration.mapIndexed { index, source ->
+                            val text = projection.displayTextAt(index)
+                            source.id to MarkdownTypingPart(source.copy(window = projection.windows.getOrNull(index)), text.length, text)
+                        }.toMap()
+                    }.orEmpty()
+                    val baselineLength = if (narrationLane == null || narrationLane.baseline.isEmpty()) 0 else {
+                        val baseline = narrationLane.baseline
+                        val projection = projectMarkdown(baseline.map { it.text }, effectiveParser, windows = baseline.map { it.window })
+                        baseline.indices.sumOf { projection.displayTextAt(it).length }
+                    }
+                    if (!currentBackground() || currentPlayback.paused || currentRead(key) != turn) return false
+                    val motion = narrationLane?.motion
+                    val narrationTarget = motion?.let {
+                        it.receive(narration, System.nanoTime())
+                        it.update(narrationParts.values.toList(), baselineLength, stream, !stream, live = stream)
+                    }
+                    var workflowIndex = 0
+                    var narrationPrefix = 0
+                    var admittedThrough = 0
+                    val leadingInk = next.take(leadingCount)
+                    val answerInk = next.drop(leadingCount + reasoning.size)
+                    var releaseReason: String? = null
+                    fun traceHandoff(phase: String) {
+                        val fallback = traceHost?.backgroundReplyTraceSink()
+                        if (!ChatGeometryTrace.active && fallback == null) return
+                        val bodyDisplayChars = leadingInk.sumOf { it.text.length } + answerInk.sumOf { it.text.length }
+                        val bodyCursor = leadingInk.sumOf { it.ink.position.toInt().coerceAtMost(it.text.length) } +
+                            answerInk.sumOf { it.ink.position.toInt().coerceAtMost(it.text.length) }
+                        ChatGeometryTrace.replyHandoff(fallback, "reply" to playback.control.diagnosticId,
+                            "phase" to phase, "release_reason" to releaseReason, "background" to currentBackground(), "epoch" to epoch,
+                            "viewport_detached" to detachedAtAcquire,
+                            "reconnect_part" to (part != null), "running" to stream,
+                            "reasoning_items" to reasoningInk.size,
+                            "reasoning_chars" to reasoningInk.values.sumOf { it.text.length },
+                            "reasoning_cursor" to reasoningInk.values.sumOf { it.ink.position.toInt() },
+                            "body_cursor" to bodyCursor, "body_display_chars" to bodyDisplayChars,
+                            "body_remaining_chars" to (bodyDisplayChars - bodyCursor),
+                            "narration_cursor" to if (motion != null && narrationTarget != null) motion.visible(narrationTarget) else 0,
+                            "retained_scope" to visualScope.diagnosticId,
+                            "narration_lane_instance" to narrationLane?.diagnosticId,
+                            "workflow_steps" to content.steps.size, "workflow_cursor" to workflowIndex,
+                            "background_admitted" to admittedThrough, "answer_released" to released,
+                            "workflow_closed" to visualScope.backgroundClosed(displayKey, content.steps))
+                    }
+                    traceHandoff("acquire")
+                    next.forEach { it.ink.detached = true }
+                    var before: Long? = null
+                    suspend fun nextFrame(): Long = if (detachedAtAcquire) withFrameNanos { it }
+                        else { delay(16); System.nanoTime() }
+                    try {
+                        while (currentBackground() && !currentPlayback.paused && !playback.control.finished &&
+                            !playback.control.stopped && currentRead(key) == turn) {
+                            val now = nextFrame()
+                            if (!currentBackground() || currentPlayback.paused || playback.control.finished ||
+                                playback.control.stopped || currentRead(key) != turn) break
+                            // Do not promote the answer while any earlier workflow step still owns playback.
+                            var pending = leadingInk.firstOrNull { it.hasRemaining() }
+                            var waitForSource = false
+                            if (pending == null && workflowAdmission != null) {
+                                visualScope.releaseLeading(displayKey)
+                                if (motion != null && narrationTarget != null && motion.target !== narrationTarget) {
+                                    releaseReason = "narration_target_replaced"
+                                    break
+                                }
+                                while (workflowIndex < content.steps.size) {
+                                    when (val item = content.steps[workflowIndex]) {
+                                        is MessageContentUi.Text -> {
+                                            val end = narrationPrefix + (narrationParts[item.itemId]?.length ?: 0)
+                                            if (motion != null && narrationTarget != null && motion.visible(narrationTarget) < end) {
+                                                motion.advance(narrationTarget, now, end)
+                                                break
+                                            }
+                                            narrationPrefix = end
+                                        }
+                                        is MessageContentUi.Reasoning -> {
+                                            pending = reasoningInk[item.reported.itemId]?.takeIf { it.hasRemaining() }
+                                            if (pending != null || item.reported.activeSinceNanos != null) {
+                                                waitForSource = pending == null
+                                                break
+                                            }
+                                            handoff.completeInBackground(item.reported, item.markdownWindow, epoch)
+                                        }
+                                        else -> Unit
+                                    }
+                                    workflowIndex++
+                                }
+                                val through = (workflowIndex + 1).coerceAtMost(content.steps.size)
+                                if (admittedThrough < through) {
+                                    visualScope.advanceBackgroundEntry(displayKey, content.steps, through)
+                                    admittedThrough = through
+                                }
+                                if (workflowIndex == content.steps.size && released && (content.work?.running != true || sectionComplete)) {
+                                    visualScope.closeInBackground(displayKey, content.steps)
+                                }
+                            }
+                            val waitForWorkflow = workflowAdmission != null && workflowIndex < content.steps.size
+                            if (pending == null && !waitForWorkflow) pending = answerInk.firstOrNull { it.hasRemaining() }
+                            if (pending == null && waitForWorkflow) {
+                                viewportDiagnostic(if (waitForSource) HC.VIEWPORT_REPLY_WAITING_SOURCE else HC.VIEWPORT_REPLY_WAITING_WORKFLOW)
+                                before = now
+                                if (waitForSource) break
+                                continue
+                            }
+                            if (pending == null) {
+                                viewportDiagnostic(if (released && content.pending.isEmpty()) HC.VIEWPORT_REPLY_CAUGHT_UP
+                                    else HC.VIEWPORT_REPLY_WAITING_WORKFLOW)
+                                // Only a complete text-only projection can settle without a foreground workflow receipt.
+                                if (part == null && sections.size == 1 && content.work == null && content.pending.isEmpty() && bodySources.isNotEmpty() &&
+                                    (content.leading + content.body).all { it is MessageContentUi.Text })
+                                    playback.control.settleBackgroundBody(turn, bodyLane)
+                                if (released && content.pending.isEmpty()) return true
                                 break
                             }
-                            while (workflowIndex < content.steps.size) {
-                                when (val item = content.steps[workflowIndex]) {
-                                    is MessageContentUi.Text -> {
-                                        val end = narrationPrefix + (narrationParts[item.itemId]?.length ?: 0)
-                                        if (motion != null && narrationTarget != null && motion.visible(narrationTarget) < end) {
-                                            motion.advance(narrationTarget, now, end)
-                                            break
-                                        }
-                                        narrationPrefix = end
-                                    }
-                                    is MessageContentUi.Reasoning -> {
-                                        pending = reasoningInk[item.reported.itemId]?.takeIf { it.hasRemaining() }
-                                        if (pending != null || item.reported.activeSinceNanos != null) {
-                                            waitForSource = pending == null
-                                            break
-                                        }
-                                        handoff.completeInBackground(item.reported, item.markdownWindow, epoch)
-                                    }
-                                    else -> Unit
+                            // A replaced network snapshot preserves sub-frame phase, not parse or scheduling debt.
+                            val seconds = (now - (before ?: now)).coerceIn(0L, 16_000_000L) / 1e9
+                            val credits = pending.ink.advanceDetachedGraphemes(pending.text, pending.boundaries, seconds)
+                            if (credits > 0) {
+                                if (pending.kind == DetachedLane.BODY) {
+                                    viewportDiagnostic(HC.VIEWPORT_REPLY_ADVANCING, pending.text.length - pending.ink.position.toInt())
+                                    HapticTrace.mark(HC.BACKGROUND_CURSOR, pending.ink.position.toInt())
                                 }
-                                workflowIndex++
+                                if (pending.kind.pulses(turn.status)) {
+                                    val reasoningPulse = pending.kind == DetachedLane.ACTIVE_REASON
+                                    if (reasoningTick != reasoningPulse) {
+                                        ticks.close()
+                                        ticks = ticker()
+                                        reasoningTick = reasoningPulse
+                                    }
+                                    if (detachedAtAcquire) {
+                                        val previousTick = viewportTickAt
+                                        if (previousTick == null || now - previousTick >= ReplyCharacterTicks.PERIOD * 1_000_000L) {
+                                            viewportTickAt = now
+                                            currentAdvance(key, reasoningPulse)
+                                        }
+                                    } else ticks.offer(credits)
+                                }
                             }
-                            val through = (workflowIndex + 1).coerceAtMost(content.steps.size)
-                            if (admittedThrough < through) {
-                                visualScope.advanceBackgroundEntry(displayKey, content.steps, through)
-                                admittedThrough = through
-                            }
-                            if (workflowIndex == content.steps.size && released && (content.work?.running != true || requestComplete)) {
-                                visualScope.closeInBackground(displayKey, content.steps)
-                            }
-                        }
-                        val waitForWorkflow = workflowAdmission != null && workflowIndex < content.steps.size
-                        if (pending == null && !waitForWorkflow) pending = answerInk.firstOrNull { it.hasRemaining() }
-                        if (pending == null && waitForWorkflow) {
-                            viewportDiagnostic(if (waitForSource) HC.VIEWPORT_REPLY_WAITING_SOURCE else HC.VIEWPORT_REPLY_WAITING_WORKFLOW)
                             before = now
-                            if (waitForSource) break
-                            continue
                         }
-                        if (pending == null) {
-                            viewportDiagnostic(if (released && content.pending.isEmpty()) HC.VIEWPORT_REPLY_CAUGHT_UP
-                                else HC.VIEWPORT_REPLY_WAITING_WORKFLOW)
-                            // Only a complete text-only projection can settle without a foreground workflow receipt.
-                            if (part == null && content.work == null && content.pending.isEmpty() && bodySources.isNotEmpty() &&
-                                (content.leading + content.body).all { it is MessageContentUi.Text })
-                                playback.control.settleBackgroundBody(turn, bodyLane)
-                            break
-                        }
-                        // A replaced network snapshot preserves sub-frame phase, not parse or scheduling debt.
-                        val seconds = (now - (before ?: now)).coerceIn(0L, 16_000_000L) / 1e9
-                        val credits = pending.ink.advanceDetachedGraphemes(pending.text, pending.boundaries, seconds)
-                        if (credits > 0) {
-                            if (pending.kind == DetachedLane.BODY) {
-                                viewportDiagnostic(HC.VIEWPORT_REPLY_ADVANCING, pending.text.length - pending.ink.position.toInt())
-                                HapticTrace.mark(HC.BACKGROUND_CURSOR, pending.ink.position.toInt())
-                            }
-                            if (pending.kind.pulses(turn.status)) {
-                                val reasoningPulse = pending.kind == DetachedLane.ACTIVE_REASON
-                                if (reasoningTick != reasoningPulse) {
-                                    ticks.close()
-                                    ticks = ticker()
-                                    reasoningTick = reasoningPulse
-                                }
-                                if (detachedAtAcquire) {
-                                    val previousTick = viewportTickAt
-                                    if (previousTick == null || now - previousTick >= ReplyCharacterTicks.PERIOD * 1_000_000L) {
-                                        viewportTickAt = now
-                                        currentAdvance(key, reasoningPulse)
-                                    }
-                                } else ticks.offer(credits)
-                            }
-                        }
-                        before = now
+                    } finally {
+                        traceHandoff("release")
+                        next.forEach { it.ink.detached = false }
+                        if (narrationTarget != null) motion?.pause(narrationTarget)
                     }
-                } finally {
-                    traceHandoff("release")
-                    next.forEach { it.ink.detached = false }
-                    if (narrationTarget != null) motion?.pause(narrationTarget)
+                    return false
+                }
+                // Use the same section keys and order as the foreground. A blocked section
+                // cannot spend later text's cursor while the window is detached.
+                for ((index, section) in sections.withIndex()) {
+                    if (!advanceSection(index, section)) break
                 }
             }
         } finally { ticks.close() }

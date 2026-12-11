@@ -364,12 +364,15 @@ object ChatTurnMapper {
         presentations: ToolPresentationCache? = null,
         videos: List<MessageVideoUi> = emptyList(),
         forceOrdered: Boolean = false,
-        childTaskNames: Map<ChildRunOwner, String> = emptyMap()): List<MessageContentUi> {
-        if (!forceOrdered && videos.isEmpty() && message.blocks.none { it is MessageBlock.Image || it is MessageBlock.Video ||
+        childTaskNames: Map<ChildRunOwner, String> = emptyMap(),
+        interleavedProse: Boolean = false,
+        mappedSteps: List<WorkStepUi>? = null): List<MessageContentUi> {
+        if (!forceOrdered && !interleavedProse && videos.isEmpty() && message.blocks.none { it is MessageBlock.Image || it is MessageBlock.Video ||
                 it is MessageBlock.Tool && dedicatedTool(message, it) != null }) return emptyList()
         val owner = MessageImageOwner(message.conversationId.value, message.id.value)
         val reasoning = if (forceOrdered) message.reportedReasoning.groupBy { it.blockOffset ?: 0 }
             else if (integrateReasoning) reasoningAtBoundaries(message) else emptyMap()
+        val steps = mappedSteps?.iterator()
         return buildList {
             for (index in 0..message.blocks.size) {
                 reasoning[index].orEmpty().forEach { add(MessageContentUi.Reasoning(it)) }
@@ -381,7 +384,7 @@ object ChatTurnMapper {
                     }
                     is MessageBlock.Image -> MessageContentUi.Image(MessageImageUi(owner, block.reference))
                     is MessageBlock.Tool -> MessageContentUi.Tool(
-                        workStep(message, block, confirmedToolError(message, block), toolState(message, block), dedicatedTool(message, block), activity(message, block), presentations,
+                        steps?.next() ?: workStep(message, block, confirmedToolError(message, block), toolState(message, block), dedicatedTool(message, block), activity(message, block), presentations,
                             toolOccurrence(message, block), childTaskNames),
                     )
                 })
@@ -455,6 +458,11 @@ object ChatTurnMapper {
         val reasoning = reasoningAtBoundaries(message)
         val firstTool = message.blocks.indexOfFirst { it is MessageBlock.Tool }.takeIf { it >= 0 } ?: message.blocks.size
         val firstStep = minOf(firstTool, reasoning.keys.minOrNull() ?: message.blocks.size)
+        // A text block between steps must retain its position even for ordinary (non-dedicated) tools.
+        val lastStep = maxOf(message.blocks.indexOfLast { it is MessageBlock.Tool }, reasoning.keys.maxOrNull() ?: -1)
+        val interleavedProse = (firstStep until lastStep.coerceAtMost(message.blocks.size)).any { index ->
+            (message.blocks.getOrNull(index) as? MessageBlock.Text)?.text?.isNotBlank() == true
+        }
         val leadingContent = if (hasWorkflow) message.blocks.take(firstStep).filterIsInstance<MessageBlock.Text>()
             .map { MessageContentUi.Text(it.itemId, it.text, app.daiyu.android.model.LegacySearchDisplay.window(it)) } else emptyList()
         val finalContent = message.blocks.drop(if (hasWorkflow) firstStep else 0)
@@ -509,7 +517,8 @@ object ChatTurnMapper {
             status = message.status,
             error = message.error,
             reportedReasoning = message.reportedReasoning,
-            content = mixedContent(message, confirmedToolError, toolState, dedicatedTool, activity, integrateReasoning = hasWorkflow, presentations = presentations, childTaskNames = childTaskNames),
+            content = mixedContent(message, confirmedToolError, toolState, dedicatedTool, activity, integrateReasoning = hasWorkflow, presentations = presentations, childTaskNames = childTaskNames,
+                interleavedProse = interleavedProse, mappedSteps = steps),
         )
     }
 

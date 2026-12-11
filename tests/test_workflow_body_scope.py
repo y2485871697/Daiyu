@@ -16,15 +16,27 @@ class WorkflowBodySmokeScopeTests(unittest.TestCase):
         chat_dir = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
         content = (chat_dir / 'AssistantWorkflowContent.kt').read_text()
         self.assertIn('index < firstStep -> AssistantContentRole.LEADING', content)
-        self.assertIn('val steps = items(AssistantContentRole.WORKFLOW)', content)
-        self.assertIn('ordered.pending, ordered.leading)', content)
+        self.assertIn('AssistantContentRole.WORKFLOW -> {', content)
+        self.assertIn('ordered.copy(work = work, steps = steps, plainNarration = narration)', content)
         renderer = (chat_dir / 'ChatMessageList.kt').read_text().split('private fun AssistantTextContent(', 1)[1]
         self.assertLess(renderer.index('MessageContent(ordered.leading,'), renderer.index('AssistantWorkflow(it, ordered.steps,'))
         self.assertIn('(ordered.leading + ordered.body).filterIsInstance', (chat_dir / 'ChatMessageList.kt').read_text())
         reconnect = (chat_dir / 'ReconnectParts.kt').read_text()
-        self.assertIn('source.content.assistantContentRoles(sourceWorkflow.work?.running == true)', reconnect)
+        self.assertIn('source.content.assistantContentRoles(running)', reconnect)
         self.assertIn('ReconnectContent(windowed, roles[index])', reconnect)
-        self.assertIn('items(AssistantContentRole.LEADING)', reconnect)
+        self.assertIn('orderedWorkflowContent(items, displayed.map { it.role }', reconnect)
+
+    def test_later_workflow_waits_for_the_earlier_body_and_gets_its_own_key(self):
+        chat_dir = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
+        chat = (chat_dir / 'ChatMessageList.kt').read_text()
+        background = (chat_dir / 'BackgroundReplyBody.kt').read_text()
+        self.assertIn('sectionComplete = !last', chat)
+        self.assertIn('if (it && !last) passed[index] = true', chat)
+        self.assertIn('if (index == 0 || passed[index - 1] == true) key(sectionKey)', chat)
+        self.assertIn('workflowSectionKey(turn.listKey, index)', chat)
+        self.assertIn('workflowSectionKey(rowKey, index)', background)
+        self.assertIn('if (!advanceSection(index, section)) break', background)
+        self.assertIn('showActions = showActions && last, actionTurn = actionTurn', chat)
 
     def test_recorder_requires_exact_scope_and_accepts_reverse_order(self):
         self.assertEqual(CLASSES, recorder.WORKFLOW_BODY_PLATFORM_CLASSES)

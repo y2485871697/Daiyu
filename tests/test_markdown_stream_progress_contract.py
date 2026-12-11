@@ -53,7 +53,7 @@ class MarkdownStreamProgressContract(unittest.TestCase):
         self.assertIn('WorkProcessCard(work, ownerKey,', workflow)
         self.assertIn('MessageContent(steps, actions, imageLoader, markdown = true', workflow)
         self.assertIn(
-            'MessageContent(ordered.leading, actions, imageLoader, markdown = true, textBody = textBody)',
+            'MessageContent(ordered.leading, actions, imageLoader, markdown = true, imageOffset = imageOffset, textBody = textBody)',
             assistant,
         )
         self.assertEqual(2, assistant.count('textBody = textBody'))

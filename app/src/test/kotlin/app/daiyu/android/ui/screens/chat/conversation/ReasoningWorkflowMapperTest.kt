@@ -44,13 +44,13 @@ class ReasoningWorkflowMapperTest {
     @Test fun trailingEventsKeepTheirOrderWithoutAbsorbingTheAnswer() {
         val turn = mapped(message(listOf(tool("t1"), MessageBlock.Text("a", "answer"), tool("t2")),
             listOf(ReportedReasoning("r", "after answer", blockOffset = 2))))
-        assertTrue(turn.content.isEmpty())
+        assertEquals(2, turn.workflowContent().presentationSections().size)
         assertEquals("answer", turn.finalText)
         assertEquals(listOf("t1", "r", "t2"), sequence(turn))
         assertTrue(turn.workProcess!!.segments.none { it.narration != null })
         val thoughtAfterAnswer = mapped(message(listOf(tool("t1"), MessageBlock.Text("a", "answer")),
             listOf(ReportedReasoning("r", "tail", blockOffset = 2))))
-        assertTrue(thoughtAfterAnswer.content.isEmpty())
+        assertEquals(2, thoughtAfterAnswer.workflowContent().presentationSections().size)
         assertEquals("answer", thoughtAfterAnswer.finalText)
         assertEquals(listOf("t1", "r"), sequence(thoughtAfterAnswer))
     }
@@ -168,10 +168,10 @@ class ReasoningWorkflowMapperTest {
         assertEquals(listOf("a", "u", "a"), ordered.map { it.id })
         assertEquals(listOf("r"), sequence(ordered.last() as ChatTurnUi.Assistant))
     }
-    @Test fun leadingNarrationDoesNotSplitARunningWorkflowIntoUnframedRows() {
+    @Test fun interleavedProseCreatesCardsButNotIndependentMessageRows() {
         val turn = mapped(message(listOf(MessageBlock.Text("n", "checking now"), tool("t1"), tool("t2")),
             listOf(ReportedReasoning("r1", "first", blockOffset = 0), ReportedReasoning("r2", "second", blockOffset = 2))))
-        assertTrue(turn.content.isEmpty())
+        assertEquals(2, turn.workflowContent().presentationSections().size)
         assertEquals("checking now", turn.finalText)
         assertTrue(turn.workProcess!!.segments.none { it.narration != null })
         assertEquals(listOf("r1", "t1", "r2", "t2"), sequence(turn))

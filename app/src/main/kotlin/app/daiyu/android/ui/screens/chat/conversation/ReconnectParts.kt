@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.timeline.TimelineAnchor
 
@@ -31,8 +32,9 @@ internal fun reconnectParts(turn: ChatTurnUi.Assistant, events: List<ChatTimelin
     }.sortedWith(compareBy({ it.position!!.offset }, { it.created }, { it.id }))
     if (cuts.isEmpty()) return ReconnectParts(emptyList(), emptySet())
     // Classify before cutting: freezing a slice cannot turn an answer into process narration.
-    val sourceWorkflow = turn.copy(content = source.content).workflowContent()
-    val roles = source.content.assistantContentRoles(sourceWorkflow.work?.running == true)
+    val streamRunning = turn.status == RunStatus.RUNNING
+    val running = turn.workProcess?.running ?: streamRunning
+    val roles = source.content.assistantContentRoles(running)
     val pending = source.content.mapIndexed { index, item ->
         val windowed = when (item) {
             is MessageContentUi.Text -> {
@@ -40,7 +42,7 @@ internal fun reconnectParts(turn: ChatTurnUi.Assistant, events: List<ChatTimelin
                     .copy(streaming = false)
                 item.copy(text = window.displaySource(), markdownWindow = window)
             }
-            is MessageContentUi.Reasoning -> item.copy(markdownWindow = app.daiyu.android.MarkdownSourceWindow(item.reported.text, 0, item.reported.text.length, turn.status == app.daiyu.android.domain.RunStatus.RUNNING))
+            is MessageContentUi.Reasoning -> item.copy(markdownWindow = app.daiyu.android.MarkdownSourceWindow(item.reported.text, 0, item.reported.text.length, streamRunning))
             else -> item
         }
         ReconnectContent(windowed, roles[index])
@@ -96,21 +98,14 @@ internal fun reconnectParts(turn: ChatTurnUi.Assistant, events: List<ChatTimelin
             if (!live && item is MessageContentUi.Reasoning)
                 tagged.copy(item = item.copy(reported = item.reported.copy(activeSinceNanos = null))) else tagged
         }
-        fun items(role: AssistantContentRole) = displayed.filter { it.role == role }.map { it.item }
-        val steps = items(AssistantContentRole.WORKFLOW)
-        val work = sourceWorkflow.work?.takeIf { steps.isNotEmpty() }?.let { original -> original.copy(
-            segments = steps.mapNotNull { item -> when (item) {
-                is MessageContentUi.Reasoning -> WorkSegmentUi(reasoning = item.reported, reasoningWindow = item.markdownWindow)
-                is MessageContentUi.Tool -> WorkSegmentUi(steps = listOf(item.step))
-                else -> null
-            } }, summary = if (live) original.summary else "已完成", running = live && original.running,
-            controlActivity = original.controlActivity.takeIf { live }) }
-        val workflow = AssistantWorkflowContent(work, steps, items(AssistantContentRole.BODY),
-            sourceWorkflow.plainNarration, items(AssistantContentRole.PENDING), items(AssistantContentRole.LEADING))
+        val items = displayed.map { it.item }
+        val template = if (live) turn.workProcess else turn.workProcess?.copy(summary = "已完成", controlActivity = null)
+        val workflow = orderedWorkflowContent(items, displayed.map { it.role }, template, running = live && running)
+        val work = workflow.work
         val reasoning = displayed.map { it.item }.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported }
         ReconnectPart(turn.copy(
-            listKey = "${turn.listKey}:reconnect-part:$index", finalText = "", finalContent = emptyList(), leadingContent = emptyList(), content = displayed.map { it.item },
-            status = if (live) turn.status else app.daiyu.android.domain.RunStatus.COMPLETED,
+            listKey = "${turn.listKey}:reconnect-part:$index", finalText = "", finalContent = emptyList(), leadingContent = emptyList(), content = items,
+            status = if (live) turn.status else RunStatus.COMPLETED,
             sourceListKeys = turn.sourceListKeys.ifEmpty { listOf(turn.listKey) },
             workProcess = work, reportedReasoning = reasoning,
             error = turn.error.takeIf { live }, isStreaming = live && turn.isStreaming,

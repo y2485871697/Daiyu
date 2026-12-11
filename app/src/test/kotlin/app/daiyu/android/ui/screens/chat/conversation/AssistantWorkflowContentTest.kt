@@ -32,7 +32,13 @@ class AssistantWorkflowContentTest {
                     assertTrue(turn.workProcess!!.segments.none { it.narration != null })
                     assertEquals(listOf("t1", "t2"), ordered.steps.filterIsInstance<MessageContentUi.Tool>().map { it.step.id })
                     assertEquals(listOf("流程叙述", "结论"), (ordered.body + ordered.pending).filterIsInstance<MessageContentUi.Text>().map { it.text })
-                    assertEquals(status == RunStatus.RUNNING, ordered.body.isEmpty())
+                    val (first, second) = ordered.presentationSections().also { assertEquals(2, it.size) }
+                    assertEquals(listOf("t1"), first.work!!.segments.flatMap { it.steps }.map { it.id })
+                    assertFalse(first.work.running)
+                    assertEquals(listOf("text:middle"), keys(first.body))
+                    assertEquals(listOf("t2"), second.work!!.segments.flatMap { it.steps }.map { it.id })
+                    assertEquals(status == RunStatus.RUNNING, second.work.running)
+                    assertEquals(status == RunStatus.RUNNING, second.body.isEmpty())
                 }
             }
         }
@@ -104,7 +110,7 @@ class AssistantWorkflowContentTest {
         assertEquals(owner, (ordered.steps[2] as MessageContentUi.Image).image.expectedOwner)
         assertEquals(2, ordered.steps.filterIsInstance<MessageContentUi.Tool>().size)
     }
-    @Test fun interleavedProseAndFinalAnswerShareTheBodyInSourceOrder() {
+    @Test fun copyKeepsAllProseInSourceOrderAcrossIndependentCards() {
         val turn = map(source(listOf(MessageBlock.Text("n", "narration"), tool("t1"), MessageBlock.Text("a", "answer")), listOf(thought), status = RunStatus.COMPLETED))
         val ordered = turn.workflowContent()
         assertEquals(listOf("first summary", "t1"), ordered.steps.map {
@@ -152,7 +158,7 @@ class AssistantWorkflowContentTest {
         assertFalse(entrances.enter("reasoning:r1", true))
         assertTrue(entrances.enter("tool:later", true))
     }
-    @Test fun proseStaysPendingWithItsOriginalIdWhenAnotherToolArrives() {
+    @Test fun nextToolSealsEarlierBodyAndOpensAnIndependentWorkflowWithStableKeys() {
         for (dedicated in listOf(false, true)) {
             for (value in listOf("c", "checking", "checking now")) {
                 val ordered = map(source(listOf(tool("t1"), MessageBlock.Text("n", value))), dedicated).workflowContent()
@@ -166,9 +172,30 @@ class AssistantWorkflowContentTest {
             assertEquals(2, afterKeys.size)
             assertTrue(afterKeys.all { it.startsWith("tool:") })
             assertNotEquals(afterKeys[0], afterKeys[1])
-            assertTrue(after.body.isEmpty())
-            assertEquals(listOf("text:n"), keys(after.pending))
+            val (first, second) = after.presentationSections().also { assertEquals(2, it.size) }
+            assertEquals(listOf(afterKeys[0]), keys(first.steps))
+            assertEquals(listOf("text:n"), keys(first.body))
+            assertTrue(first.pending.isEmpty())
+            assertFalse(first.work!!.running)
+            assertEquals(listOf(afterKeys[1]), keys(second.steps))
+            assertTrue(second.work!!.running)
+            assertTrue(second.body.isEmpty())
         }
+    }
+
+    @Test fun repeatedProseBoundariesCreateAsManyCardsWithoutSplittingOnWhitespace() {
+        val turn = map(source(listOf(tool("t1"), MessageBlock.Text("separator", " \n"), tool("t2"),
+            MessageBlock.Text("first", "first"), tool("t3"), MessageBlock.Text("second", "second"), tool("t4"),
+            MessageBlock.Text("tail", "pending tail"))))
+        val sections = turn.workflowContent().presentationSections()
+        assertEquals(listOf(listOf("t1", "t2"), listOf("t3"), listOf("t4")),
+            sections.map { it.steps.filterIsInstance<MessageContentUi.Tool>().map { part -> part.step.id } })
+        assertEquals(listOf(listOf("first"), listOf("second"), emptyList()),
+            sections.map { it.body.filterIsInstance<MessageContentUi.Text>().filter { part -> part.text.isNotBlank() }.map { part -> part.itemId } })
+        assertEquals(listOf("text:tail"), keys(sections.last().pending))
+        assertEquals(turn.listKey, workflowSectionKey(turn.listKey, 0))
+        assertEquals(3, sections.indices.map { workflowSectionKey(turn.listKey, it) }.toSet().size)
+        assertEquals("first\n\nsecond", turn.messageActionText())
     }
 
     @Test fun terminalAnswerNeverAppearsAmongStepsEvenAsSeveralTextItems() {

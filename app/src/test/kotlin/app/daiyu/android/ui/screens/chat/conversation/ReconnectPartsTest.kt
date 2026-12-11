@@ -37,6 +37,25 @@ class ReconnectPartsTest {
         }
     }
 
+    @Test fun interleavedBodyKeepsItsPositionAndLaterToolsNeverJoinTheEarlierCard() {
+        val row = message("unused").copy(blocks = listOf(completedTool("one"),
+            MessageBlock.Text("first", "beforeafter"), completedTool("two"), MessageBlock.Text("second", "next"), completedTool("three")))
+        val event = line(7)
+        val turn = mapped(listOf(row), listOf(event)).single()
+        val parts = reconnectParts(turn, listOf(event)).parts
+        assertEquals(listOf(event), parts.first().after)
+        assertEquals("before", texts(parts.first().workflow.body))
+        val tail = parts.last().workflow.presentationSections()
+        assertEquals(3, tail.size)
+        assertNull(tail[0].work)
+        assertEquals("after", texts(tail[0].body))
+        assertEquals("next", texts(tail[1].body))
+        assertEquals(listOf("two", "three"), tail.drop(1).map {
+            it.steps.filterIsInstance<MessageContentUi.Tool>().single().step.id
+        })
+        assertEquals(turn.actionKey, parts.last().turn.actionKey)
+    }
+
     @Test fun appendedTextStaysAfterTheOriginalBreakpoint() {
         val event = line(3)
         for (suffix in listOf("", "new", "new and more")) {

@@ -10,9 +10,9 @@ class WorkflowNarrationContract(unittest.TestCase):
     def test_pending_never_enters_either_reveal_owner(self):
         workflow = (BASE / 'AssistantWorkflowContent.kt').read_text()
         chat = (BASE / 'ChatMessageList.kt').read_text()
-        self.assertIn('index <= lastStep && item !is MessageContentUi.Text -> AssistantContentRole.WORKFLOW', workflow)
-        self.assertIn('running -> AssistantContentRole.PENDING', workflow)
-        self.assertIn('pending = items(AssistantContentRole.PENDING)', workflow)
+        self.assertIn('item is MessageContentUi.Text -> AssistantContentRole.BODY', workflow)
+        self.assertIn('index > lastStep -> if (running) AssistantContentRole.PENDING', workflow)
+        self.assertIn('AssistantContentRole.PENDING -> pending += item', workflow)
         self.assertIn('pending = body, leading = leadingContent', workflow)
         self.assertIn('requireWorkflowClose = requireWorkflowClose || (answerPending && !bodyVisible)', chat)
         self.assertIn('(ordered.leading + ordered.body).filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }', chat)
@@ -50,7 +50,7 @@ class WorkflowNarrationContract(unittest.TestCase):
         self.assertIn('MessageContentUi.Text(it.itemId, it.text, app.daiyu.android.model.LegacySearchDisplay.window(it))', mapper)
         self.assertIn('finalContent = finalContent', mapper)
         reconnect = (BASE / 'ReconnectParts.kt').read_text()
-        self.assertIn('source.content.assistantContentRoles(sourceWorkflow.work?.running == true)', reconnect)
+        self.assertIn('source.content.assistantContentRoles(running)', reconnect)
 
     def test_confirmed_narration_uses_existing_budget_and_actual_visible_callback(self):
         narration = (BASE / 'WorkflowNarration.kt').read_text()

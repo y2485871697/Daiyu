@@ -130,6 +130,47 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         ui.onAllNodesWithContentDescription("复制回答").assertCountEquals(1)
     }
 
+    fun testMiddleBodyWaitsForFirstCardToCloseAndPrecedesTheNextCard() {
+        val text = "中间正文" + "甲".repeat(28)
+        runBlocking { projectMarkdown(listOf(text)) }
+        var source by mutableStateOf(message(listOf(tool("first")), emptyList()).copy(status = RunStatus.RUNNING))
+        val firstTag = toolEntryTag("first")
+        val secondTag = toolEntryTag("second")
+        mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                val turn = mapped(source).copy(isStreaming = source.status == RunStatus.RUNNING)
+                CompositionLocalProvider(LocalWorkflowVisualScope provides remember { WorkflowVisualScope(baseline = false) }) {
+                    AssistantTurn(turn, ChatScreenActions())
+                }
+            }
+        } }
+        awaitHeader()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag(firstTag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread { source = source.copy(blocks = source.blocks + MessageBlock.Text("middle", text) + tool("second")) }
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                awaitNativeWindowDraw(activity.window.decorView)
+                val cards = ui.onAllNodesWithTag("work-process-header").fetchSemanticsNodes()
+                val complete = ui.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().size == 1
+                if (!complete) assertEquals("A later card must wait for the middle body", 1, cards.size)
+                complete && cards.size == 2
+            }
+            val surfaces = ui.onAllNodesWithTag("work-process-surface", useUnmergedTree = true).fetchSemanticsNodes()
+            val body = ui.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertEquals(2, surfaces.size)
+            assertTrue(surfaces[0].boundsInRoot.bottom <= body.top)
+            assertTrue(body.bottom <= surfaces[1].boundsInRoot.top)
+            assertEquals("已折叠", ui.onAllNodesWithTag("work-process-header").fetchSemanticsNodes()[0].config[SemanticsProperties.StateDescription])
+            ui.onAllNodesWithTag(firstTag, useUnmergedTree = true).assertCountEquals(0)
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onAllNodesWithTag(secondTag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
     fun testNewTerminalReasoningTypesOnceAndNeverReactivatesOnReopen() {
         val text = "新终态摘要" + "甲".repeat(96)
         runBlocking {

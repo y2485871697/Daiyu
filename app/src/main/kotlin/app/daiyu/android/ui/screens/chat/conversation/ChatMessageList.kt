@@ -2273,7 +2273,80 @@ internal fun AssistantTurn(
     onTerminalDrawn: (Boolean) -> Unit = {},
 ) = key(turn.listKey) {
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
-    val requestComplete = turn.workflowPrefixSealed || turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
+    val sections = remember(sourceWorkflow) { sourceWorkflow.presentationSections() }
+    val ready = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
+    val displayed = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
+    val settled = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
+    val drawn = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
+    val passed = remember(turn.listKey, revealResetEpoch) { mutableStateMapOf<Int, Boolean>() }
+    val observedLive = remember(turn.listKey, turn.workflowPrefixSealed) { !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING }
+    SideEffect {
+        onContentReady(sections.indices.all { ready[it] == sections[it] })
+        onContentDisplayed(sections.indices.all { displayed[it] == sections[it] })
+        onRevealSettled(sections.indices.all { settled[it] == sections[it] })
+        onTerminalDrawn(sections.indices.all { drawn[it] == sections[it] })
+    }
+    DisposableEffect(turn.listKey) {
+        onDispose { onContentReady(false); onRevealSettled(false); onContentDisplayed(false); onTerminalDrawn(false) }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        var imageOffset = 0
+        for ((index, section) in sections.withIndex()) {
+            val last = index == sections.lastIndex
+            val sectionKey = workflowSectionKey(turn.listKey, index)
+            val sectionImageOffset = imageOffset
+            imageOffset += (section.leading + section.steps + section.body + section.pending).count { it is MessageContentUi.Image }
+            // Keep earlier sections mounted. A completed body hands off to the next card only
+            // after its glyphs were drawn; reopening an older card does not revoke that handoff.
+            if (index == 0 || passed[index - 1] == true) key(sectionKey) {
+                val sectionTurn = remember(turn, sectionKey, last) {
+                    if (index == 0 && last) turn else turn.copy(listKey = sectionKey, error = turn.error.takeIf { last })
+                }
+                fun update(receipts: MutableMap<Int, AssistantWorkflowContent>, value: Boolean) {
+                    if (value) receipts[index] = section else receipts.remove(index)
+                }
+                AssistantTurnSection(sectionTurn, actions, imageLoader, dedicatedTool, toolContent, speaking, revealResetEpoch,
+                    onVisibleAdvance,
+                    onRevealSettled = {
+                        update(settled, it)
+                        if (it && !last) passed[index] = true
+                    },
+                    onContentDisplayed = { update(displayed, it) },
+                    showIdentity = showIdentity && index == 0,
+                    showActions = showActions && last, actionTurn = actionTurn,
+                    onContentReady = { update(ready, it) }, sourceWorkflow = section, preparing = preparing,
+                    actionSlotOwner = actionSlotOwner && last, onTerminalDrawn = { update(drawn, it) },
+                    sectionComplete = !last, observedLive = observedLive, imageOffset = sectionImageOffset)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistantTurnSection(
+    turn: ChatTurnUi.Assistant,
+    actions: ChatScreenActions,
+    imageLoader: MessageImageLoader? = null,
+    dedicatedTool: @Composable (WorkStepUi) -> Boolean = { false },
+    toolContent: @Composable (WorkStepUi) -> Unit = {},
+    speaking: Boolean = false,
+    revealResetEpoch: Long = 0L,
+    onVisibleAdvance: () -> Unit = {},
+    onRevealSettled: (Boolean) -> Unit = {},
+    onContentDisplayed: (Boolean) -> Unit = {},
+    showIdentity: Boolean = true,
+    showActions: Boolean = true,
+    actionTurn: ChatTurnUi.Assistant = turn,
+    onContentReady: (Boolean) -> Unit = {},
+    sourceWorkflow: AssistantWorkflowContent,
+    preparing: Boolean = false,
+    actionSlotOwner: Boolean = showActions,
+    onTerminalDrawn: (Boolean) -> Unit = {},
+    sectionComplete: Boolean,
+    observedLive: Boolean,
+    imageOffset: Int,
+) = key(turn.listKey) {
+    val requestComplete = sectionComplete || turn.workflowPrefixSealed || turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
     val requireWorkflowClose = turn.listKey in actions.workflowClosingKeys || actionTurn.listKey in actions.workflowClosingKeys
     val ordered = remember(sourceWorkflow, requestComplete) {
         sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)
@@ -2362,7 +2435,7 @@ internal fun AssistantTurn(
         mutableStateOf(ordered.work == null)
     }
     val bodyControl = LocalReplyPlayback.current?.control
-    val stoppedAtVisible = bodyControl?.let { it.matches(turn) && it.stopped } == true
+    val stoppedAtVisible = bodyControl?.let { it.matches(actionTurn) && it.stopped } == true
     val textSettled = if (hasNoBodyText) true
         else if (stoppedAtVisible) generationComplete && reveal.settledAtVisibleFrontier()
         else reveal.settled && (!(turn.status == RunStatus.COMPLETED || requestComplete) || generationComplete && reveal.bodyInkComplete())
@@ -2451,7 +2524,8 @@ internal fun AssistantTurn(
             revealResetEpoch, onVisibleAdvance, handoff, imageLoader, dedicatedTool, toolContent,
             firstReplyPart = showIdentity, replyEntranceActive = replyEntranceActive,
             requestComplete = requestComplete, requireWorkflowClose = requireWorkflowClose,
-            onWorkflowSettled = { workflowSettled.value = it }, streamingPart = streamingPart)
+            onWorkflowSettled = { workflowSettled.value = it }, streamingPart = streamingPart,
+            observedLive = observedLive, imageOffset = imageOffset)
         if (!turn.error.isNullOrBlank()) {
             ChatFailureDivider(turn.listKey, turn.error)
         }
@@ -2470,7 +2544,7 @@ internal fun AssistantTurn(
 @Composable
 private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantWorkflowContent, bodyVisible: Boolean, onAnswerReleased: () -> Unit, actions: ChatScreenActions, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownReveal, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, imageLoader: MessageImageLoader?, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
     toolContent: @Composable (WorkStepUi) -> Unit, firstReplyPart: Boolean, replyEntranceActive: Boolean,
-    requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit, streamingPart: String?) {
+    requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit, streamingPart: String?, observedLive: Boolean, imageOffset: Int) {
     val work = ordered.work
     val workReasoning = remember(ordered.steps) { ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported } }
     val reasoningReady = turn.workflowPrefixSealed || turn.reasoningStopped || handoff.ready(workReasoning)
@@ -2478,7 +2552,6 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
     val bodyEntrances = remember(turn.listKey) {
         WorkflowEntrances(if (reasoningReady) ordered.body.mapIndexed { index, item -> item.workflowKey(index) } else emptyList())
     }
-    val observedLive = remember(turn.listKey, turn.workflowPrefixSealed) { !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING }
     val bodyTextEntries = remember(ordered.body) {
         ordered.body.mapIndexedNotNull { index, item ->
             (item as? MessageContentUi.Text)?.workflowKey(index)
@@ -2513,7 +2586,7 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
     val currentVisibleAdvance = rememberUpdatedState(onVisibleAdvance)
     val notifyVisibleAdvance = remember { { currentVisibleAdvance.value() } }
     if (ordered.leading.isNotEmpty()) {
-        MessageContent(ordered.leading, actions, imageLoader, markdown = true, textBody = textBody)
+        MessageContent(ordered.leading, actions, imageLoader, markdown = true, imageOffset = imageOffset, textBody = textBody)
     }
     work?.takeIf { workflowVisible }?.let {
         val workflowEntrance = if (firstReplyPart) Modifier.replyEntrance(scope, ReplyEntrancePart.FirstWorkflow,
@@ -2530,12 +2603,12 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
             onWorkflowSettled = onWorkflowSettled,
             onAnswerReleased = { if (reasoningReady && answerPending) onAnswerReleased() },
             dedicatedTool = dedicatedTool, toolContent = toolContent, plainNarration = ordered.plainNarration, plainText = turn.content.isEmpty(),
-            imageOffset = ordered.leading.count { it is MessageContentUi.Image })
+            imageOffset = imageOffset + ordered.leading.count { it is MessageContentUi.Image })
     }
     if (ordered.body.isNotEmpty() && bodyVisible) {
         SideEffect { scope?.rememberReleasedBody(turn.listKey) }
         MessageContent(ordered.body, actions, imageLoader, markdown = true,
-            imageOffset = (ordered.leading + ordered.steps).count { it is MessageContentUi.Image },
+            imageOffset = imageOffset + (ordered.leading + ordered.steps).count { it is MessageContentUi.Image },
             entryBody = { key, body ->
                 // Text already reveals through its glyph cursor. A second height animation can
                 // uncover fully spent background text line by line when the foreground mounts it.

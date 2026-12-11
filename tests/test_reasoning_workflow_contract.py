@@ -291,7 +291,7 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         ordered = (CHAT / 'AssistantWorkflowContent.kt').read_text()
         for token in ['val firstStep = indexOfFirst { it.isStep() }', 'val lastStep = indexOfLast { it.isStep() }',
                       'index < firstStep -> AssistantContentRole.LEADING',
-                      'index <= lastStep && item !is MessageContentUi.Text -> AssistantContentRole.WORKFLOW',
+                      'item.isStep() -> AssistantContentRole.WORKFLOW',
                       'val work = workProcess ?: reportedReasoning.filter',
                       'WorkProcessUi(reasoning.map { WorkSegmentUi(reasoning = it) }',
                       'if (item is MessageContentUi.Reasoning && !handoff.ready(item.reported)) break',

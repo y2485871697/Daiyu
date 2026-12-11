@@ -253,6 +253,9 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
 /** A single compact timeline row shared by work summaries and ordered mixed content. */
 internal val LocalToolCardPaintFeedback = staticCompositionLocalOf<((String, LayoutCoordinates) -> Boolean)?> { null }
 
+internal fun interface ArchivedToolDetailLoader { suspend fun load(key: String): WorkStepUi? }
+internal val LocalArchivedToolDetail = staticCompositionLocalOf<ArchivedToolDetailLoader?> { null }
+
 private class ToolCardPaintFrame(var coordinates: LayoutCoordinates? = null)
 
 @Composable
@@ -343,16 +346,32 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
                 }
             }
             WorkflowAnimatedDetail(visibility, disclosure, springMotion = true) {
+                val loader = LocalArchivedToolDetail.current
+                var detail by remember(loader, step.renderKey) { mutableStateOf<WorkStepUi?>(null) }
+                var failed by remember(loader, step.renderKey) { mutableStateOf(false) }
+                var retry by remember(loader, step.renderKey) { mutableStateOf(0) }
+                LaunchedEffect(loader, step.renderKey, expanded, retry) {
+                    if (loader == null || !expanded || detail != null) return@LaunchedEffect
+                    failed = false
+                    detail = loader.load(step.renderKey)
+                    failed = detail == null
+                }
+                if (loader != null && detail == null) {
+                    if (failed) ConversationTextButton("操作详情读取失败，重试", onClick = { retry++ })
+                    else Text("正在读取操作详情", color = colors.muted, style = MiuixTheme.textStyles.footnote1)
+                    return@WorkflowAnimatedDetail
+                }
+                val body = detail ?: step
                 CompositionLocalProvider(LocalToolOutputContext provides ToolOutputContext(step.name, stateLabel)) {
                     Column(Modifier.padding(bottom = 4.dp).then(
-                        if (step.categoryDetails != null) Modifier.testTag("tool-category:${step.category}") else Modifier
+                        if (body.categoryDetails != null) Modifier.testTag("tool-category:${step.category}") else Modifier
                     ), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        step.categoryDetails?.let { ToolCategoryContent(step.category, it) }
-                        if (step.categoryDetails?.rich?.bodyRestricted != true) toolContent(step)
-                        if (step.categoryDetails == null) {
-                            step.sections.forEach { section -> ToolDetailSection(section, step.category in setOf("terminal", "background_job", "files")) }
+                        body.categoryDetails?.let { ToolCategoryContent(step.category, it) }
+                        if (body.categoryDetails?.rich?.bodyRestricted != true) toolContent(body)
+                        if (body.categoryDetails == null) {
+                            body.sections.forEach { section -> ToolDetailSection(section, step.category in setOf("terminal", "background_job", "files")) }
                         }
-                        if (step.categoryDetails == null && step.sections.isEmpty() && step.detail.isNotBlank()) ToolDetailSection(ToolDetailSectionUi("详情", step.detail), false)
+                        if (body.categoryDetails == null && body.sections.isEmpty() && body.detail.isNotBlank()) ToolDetailSection(ToolDetailSectionUi("详情", body.detail), false)
                     }
                 }
             }

@@ -1373,33 +1373,6 @@ internal fun ChatMessageList(
             }
         }
     }
-    LaunchedEffect(indexedHistory, pageActive, scrollResumed) {
-        if (pageActive && scrollResumed) indexedHistory?.hydrate()
-    }
-    LaunchedEffect(indexedHistory, listState) {
-        val history = indexedHistory ?: return@LaunchedEffect
-        snapshotFlow {
-            if (!pageActive || !scrollResumed || currentRetainingRows || currentHistoryPrefix == 0)
-                return@snapshotFlow emptyList<Int>() to emptyList<Int>()
-            val layout = listState.layoutInfo
-            val prefix = currentHistoryPrefix
-            val bottom = layout.viewportEndOffset - currentOcclusionPx
-            val window = layout.visibleItemsInfo.filter { it.size > 0 && it.offset < bottom &&
-                it.offset + it.size > layout.viewportStartOffset }
-            val visible = window.filter { it.index < prefix && history.index.rows.getOrNull(it.index)?.key == it.key }
-            val first = visible.firstOrNull()?.index ?: window.firstOrNull()?.index ?: return@snapshotFlow emptyList<Int>() to emptyList<Int>()
-            val last = visible.lastOrNull()?.index ?: first
-            val forward = historyScrollForward ?: listState.lastScrolledForward
-            visible.map { it.index } to buildList {
-                for (distance in 1..4) {
-                    val ahead = if (forward) last + distance else first - distance
-                    val behind = if (forward) first - distance else last + distance
-                    ahead.takeIf { it in 0 until prefix }?.let(::add)
-                    if (distance <= 2) behind.takeIf { it in 0 until prefix }?.let(::add)
-                }
-            }
-        }.collect { (visible, near) -> history.demand(visible, near) }
-    }
     // Use a coarse timer only for opted-in scrolls; don't subscribe to viewport changes per frame.
     LaunchedEffect(listState) {
         snapshotFlow { pageActive && scrollResumed && listState.isScrollInProgress }.collectLatest { scrolling ->
@@ -1865,20 +1838,6 @@ internal fun ChatMessageList(
 
     val viewportHeightPx = remember { mutableIntStateOf(0) }
     val exposeSemantics = rememberExposeChatSemantics()
-    val waitingForArchive by remember(listState) {
-        derivedStateOf {
-            val history = currentIndexedHistory ?: return@derivedStateOf false
-            if (!pageActive || !scrollResumed || currentRetainingRows) return@derivedStateOf false
-            val layout = listState.layoutInfo
-            val bottom = layout.viewportEndOffset - currentOcclusionPx
-            val visible = layout.visibleItemsInfo.filter { it.size > 0 && it.offset < bottom &&
-                it.offset + it.size > layout.viewportStartOffset }
-            visible.isNotEmpty() && visible.all { item ->
-                item.index < currentHistoryPrefix && history.index.rows.getOrNull(item.index)?.key == item.key &&
-                    history.content(item.index) == null && !history.failed(item.index)
-            }
-        }
-    }
     Box(modifier.fillMaxSize()) {
       Layout(modifier = Modifier.fillMaxSize(), content = {
         LazyColumn(state = listState, userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive,
@@ -2132,13 +2091,7 @@ internal fun ChatMessageList(
           val list = measurables.single().measure(constraints)
           layout(list.width, list.height) { list.placeRelative(0, 0) }
       }
-      if (waitingForArchive) {
-          Text("正在读取历史消息", Modifier.align(Alignment.Center)
-              .testTag("indexed-history-loading")
-              .background(conversationColors().surface, RoundedCornerShape(12.dp))
-              .padding(horizontal = 14.dp, vertical = 8.dp), color = conversationColors().text,
-              style = MiuixTheme.textStyles.body2)
-      }
+
     }
 }
 

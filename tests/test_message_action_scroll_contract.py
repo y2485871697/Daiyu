@@ -48,7 +48,7 @@ class MessageActionScrollContract(unittest.TestCase):
         self.assertNotIn('while', reader)
 
     def test_branch_still_navigates_but_regeneration_refreshes_the_same_owner_in_place(self):
-        self.assertIn('is MessageActionResult.Branch -> select(outcome.conversation)', self.source)
+        self.assertIn('is MessageActionResult.Branch -> selectPaneConversation(outcome.conversation.id.value)', self.source)
         accepted = self.source.split('if (outcome.outcome == RegenerationSendOutcome.ACCEPTED) {', 1)[1].split('else if', 1)[0]
         self.assertIn('refresh()', accepted)
         for forbidden in ('select(', 'shown.clear()', 'requestScroll(', 'jumpToBottom('):

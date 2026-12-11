@@ -51,9 +51,13 @@ internal object ToolCardPresentations {
     internal fun presentForChat(toolName: String, arguments: String, result: String?): Presentation =
         presentParsed(toolName, arguments, result, ToolPresentationJson(arguments), ToolPresentationJson(result), includeTechnical = false)
 
+    internal fun presentArchiveHeader(toolName: String, arguments: String, result: String?): Presentation =
+        presentParsed(toolName, arguments, result, ToolPresentationJson(arguments), ToolPresentationJson(result),
+            includeTechnical = false, includeDetails = false)
+
     internal fun presentParsed(toolName: String, arguments: String, result: String?,
         argumentJson: ToolPresentationJson, resultJson: ToolPresentationJson,
-        includeTechnical: Boolean = true): Presentation {
+        includeTechnical: Boolean = true, includeDetails: Boolean = true): Presentation {
         val args = argumentJson.read(65_536)
         val screenScreenshot = toolName == "screen" && (args?.optString("operation") == "screenshot" ||
             (args?.optString("operation") == "observe" && !args.has("observation_id") &&
@@ -138,8 +142,8 @@ internal object ToolCardPresentations {
             else -> "已收到返回内容，状态以执行回执为准"
         }
         val target = if (kind.first in setOf("terminal", "background_job")) TerminalToolTarget.fromPresentation(toolName, resultJson) else null
-        val details = ToolCategoryDetails.project(kind.first, arguments, result, toolName, target, screenScreenshot, argumentJson, resultJson, includeTechnical = includeTechnical)
-        val sections = buildList {
+        val details = if (!includeDetails) ToolCategoryDetailsUi("", notice = "") else ToolCategoryDetails.project(kind.first, arguments, result, toolName, target, screenScreenshot, argumentJson, resultJson, includeTechnical = includeTechnical)
+        val sections = if (!includeDetails) emptyList() else buildList {
             if (kind.first in setOf("delegation", "child_control")) {
                 details.rich.prose?.let { add(ToolDetailSectionUi("结果", it.text)) }
                 return@buildList

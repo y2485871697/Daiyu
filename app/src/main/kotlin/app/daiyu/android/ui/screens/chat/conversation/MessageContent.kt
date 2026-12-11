@@ -237,10 +237,12 @@ private fun rememberMessageImageResult(image: MessageImageUi, loader: MessageIma
             loader?.cached(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)?.let {
                 value = MessageImageLoadResult.Ready(it)
             }
-            value = traceInlineMediaLoad("image", initial) {
+            val resolved = traceInlineMediaLoad("image", initial) {
                 loader?.verifiedInlineImage(image.expectedOwner, image.reference, CHAT_INLINE_IMAGE_EDGE)
                     ?.let(MessageImageLoadResult::Ready) ?: withContext(Dispatchers.IO) { loadMessageImage(image, loader, CHAT_INLINE_IMAGE_EDGE) }
             }
+            if (loader?.keepPreparedPreviewOnUnavailable != true || resolved is MessageImageLoadResult.Ready ||
+                value !is MessageImageLoadResult.Ready) value = resolved
         }
     }
 }
@@ -255,10 +257,12 @@ private fun rememberMessageVideoResult(video: MessageVideoUi, loader: MessageIma
             loader?.cachedVideo(video.expectedOwner, video.reference, CHAT_INLINE_VIDEO_EDGE)?.let {
                 value = MessageImageLoadResult.Ready(it)
             }
-            value = traceInlineMediaLoad("video", initial) {
+            val resolved = traceInlineMediaLoad("video", initial) {
                 loader?.verifiedInlineVideo(video.expectedOwner, video.reference, CHAT_INLINE_VIDEO_EDGE)
                     ?.let(MessageImageLoadResult::Ready) ?: withContext(Dispatchers.IO) { loadMessageVideo(video, loader, CHAT_INLINE_VIDEO_EDGE) }
             }
+            if (loader?.keepPreparedPreviewOnUnavailable != true || resolved is MessageImageLoadResult.Ready ||
+                value !is MessageImageLoadResult.Ready) value = resolved
         }
     }
 }

@@ -343,6 +343,13 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
         val conversation = seedHistory("indexed-history", 120)
         mainThread { activity.select(conversation) }
         awaitShown { it.size == 50 }
+        ui.waitUntil(timeoutMillis = 15_000) {
+            var ready = false
+            mainThread {
+                ready = ((field("chatState\$delegate") as State<*>).value as ChatScreenState).indexedPrefixSize == 190
+            }
+            ready
+        }
         lateinit var tail: List<Long>
         lateinit var history: app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory
         mainThread {
@@ -351,12 +358,17 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
             history = checkNotNull(state.indexedHistory)
             assertEquals(240, history.index.rows.size)
             assertEquals(190, state.indexedPrefixSize)
+            for (position in 0 until state.indexedPrefixSize) assertNotNull(history.content(position))
         }
         val list = ui.onNodeWithTag("chat-messages")
         list.performScrollToIndex(0)
         awaitUniqueTag("chat-turn:indexed-history-user-0")
         lateinit var first: app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content
         mainThread { first = checkNotNull(history.content(0)) }
+        list.performScrollToIndex(176)
+        awaitUniqueTag("chat-turn:indexed-history-user-88")
+        list.performScrollToIndex(40)
+        awaitUniqueTag("chat-turn:indexed-history-user-20")
         list.performScrollToIndex(239)
         awaitUniqueTag("chat-turn:indexed-history-answer-119")
         list.performScrollToIndex(0)

@@ -67,8 +67,8 @@ class PageFrameLoggingContract(unittest.TestCase):
         self.assertIn("delay(250)", probe)
         for counter in ("plain_rows", "image_rows", "video_rows", "workflow_rows", "reasoning_rows"):
             self.assertIn(f'"{counter}"', probe)
-        hydration = (APP / 'ui/screens/chat/conversation/IndexedChatHistory.kt').read_text()
-        for counter in ('history_index_hydrate', 'read_and_dispatch_us', 'cached_rows', 'cached_bytes'):
+        hydration = (APP / 'MainActivity.kt').read_text()
+        for counter in ('history_display_prepared', 'disk_hit', 'elapsed_us', 'display_bytes'):
             self.assertIn(f'"{counter}"', hydration)
 
     def test_writer_is_bounded_and_capture_does_not_take_file_lock(self):

@@ -252,7 +252,7 @@ jobs:
           if [[ "$WORKFLOW_CHECK_SCOPE" == task-scroll ]]; then
             classes=(MarkdownRevealTest MarkdownRevealInvalidationTest MarkdownRevealHapticsTest
                      AssistantWorkflowCompositionTest WorkflowNarrationCompositionTest ReasoningStreamCompositionTest
-                     MarkdownAdmissionCompositionTest IndexedHistorySchedulingTest)
+                     MarkdownAdmissionCompositionTest PreparedHistoryTest)
           fi
           if [[ "$WORKFLOW_CHECK_SCOPE" == page-performance ]]; then
             classes=(MarkdownRevealTest MarkdownRevealInvalidationTest MarkdownRevealHapticsTest
@@ -377,7 +377,7 @@ jobs:
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'task-scroll':
               expected = {'MarkdownRevealTest', 'MarkdownRevealInvalidationTest', 'MarkdownRevealHapticsTest',
                           'AssistantWorkflowCompositionTest', 'WorkflowNarrationCompositionTest', 'ReasoningStreamCompositionTest',
-                          'MarkdownAdmissionCompositionTest', 'IndexedHistorySchedulingTest'}
+                          'MarkdownAdmissionCompositionTest', 'PreparedHistoryTest'}
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'page-performance':
               expected = {'MarkdownRevealTest', 'MarkdownRevealInvalidationTest', 'MarkdownRevealHapticsTest',
                           'AssistantWorkflowCompositionTest', 'WorkflowNarrationCompositionTest', 'ReasoningStreamCompositionTest',

@@ -347,6 +347,12 @@ class ChatController internal constructor(private val application:Application,
                 entry.copy(status = "stopped") else entry
         } + live).sortedWith(compareBy({ it.created }, { it.id }))
     }
+    internal fun archivedTimelineHistory(id: ConversationId, anchors: Set<String>) =
+        contextService.timeline(id, anchors, includeLegacy = false).map { entry ->
+            if (entry is app.daiyu.android.timeline.ChatTimelineEntry.Reconnect && entry.status == "running")
+                entry.copy(status = "stopped") else entry
+        }
+
     private fun persistReconnect(entry: app.daiyu.android.timeline.ChatTimelineEntry) {
         // Called under the controller monitor; pending writes pin storage through close.
         timelineWriters++

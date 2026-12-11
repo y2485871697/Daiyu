@@ -62,6 +62,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             ChatRowRevision.install(transaction)
             ConversationOutputTimes.install(transaction)
             SQLiteChildTaskStore.installAssignmentSchema(transaction)
+            PreparedChatDisplayStore.install(transaction)
             app.daiyu.android.model.usage.SQLiteChildUsageStore.installSchema(transaction)
         }
     }
@@ -1095,6 +1096,31 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val result = if (matches) MessageDisplayStore.read(db, index.conversation, row.seq + 1, 1) else null
             db.setTransactionSuccessful()
             return result
+        } finally { db.endTransaction() }
+    }
+
+    internal fun preparedChatDisplay(index: ChatHistoryIndex, row: ChatHistoryIndex.Row, variant: String,
+        checkActive: () -> Unit, project: (MessageDisplayWindow) -> app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content):
+        Pair<app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content?, Boolean> {
+        val db = writableDatabase
+        val codec = app.daiyu.android.ui.screens.chat.conversation.PreparedHistoryCodec
+        db.beginTransactionNonExclusive()
+        try {
+            val cached = try { PreparedChatDisplayStore.read(db, row, variant)?.let(codec::decode) }
+                catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
+                catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
+                catch (_: Exception) { null }
+            checkActive()
+            if (cached != null) {
+                db.setTransactionSuccessful()
+                return cached to true
+            }
+            val source = indexedHistoryDisplay(index, row) ?: return null to false
+            val result = project(source)
+            checkActive()
+            if (result.bytes <= 2L * 1024 * 1024) PreparedChatDisplayStore.save(db, index, row, variant, codec.encode(result))
+            db.setTransactionSuccessful()
+            return result to false
         } finally { db.endTransaction() }
     }
 

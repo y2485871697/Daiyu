@@ -3646,7 +3646,7 @@ class MainActivity : ComponentActivity() {
                             publishChat(rowsChanged = false)
                         }
                     }
-                    is MessageActionResult.Branch -> select(outcome.conversation)
+                    is MessageActionResult.Branch -> selectPaneConversation(outcome.conversation.id.value)
                     MessageActionResult.Deleted -> { clearInlineMessageEditor(); refresh() }
                     is MessageActionResult.Regenerated -> {
                         if (outcome.outcome == RegenerationSendOutcome.ACCEPTED) {
@@ -3942,7 +3942,7 @@ class MainActivity : ComponentActivity() {
                     messageActionHost.bind(snapshot, isCurrent = ::branchOwnerCurrent,
                         result = { outcome -> guard {
                             when (outcome) {
-                                is MessageActionResult.Branch -> select(outcome.conversation)
+                                is MessageActionResult.Branch -> selectPaneConversation(outcome.conversation.id.value)
                                 is MessageActionResult.Unknown -> { refreshUnknownBranchOutcome(); toast(outcome.reason) }
                                 is MessageActionResult.Rejected -> toast(outcome.reason)
                                 else -> Unit
@@ -6236,45 +6236,111 @@ class MainActivity : ComponentActivity() {
     private var indexedHistory: app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory? = null
     private var historyIndexJob: Job? = null
     private var indexedHistoryData: Long = -1L
-    private var historyIndexRequest: Triple<ConversationId, Long, Long?>? = null
+    private var indexedHistoryTimeline: Long = -1L
+    private var indexedHistoryTimestamps = false
+    private data class HistoryIndexRequest(val owner: ConversationId, val data: Long, val before: Long,
+        val last: Long?, val timeline: Long, val timestamps: Boolean)
+    private var historyIndexRequest: HistoryIndexRequest? = null
 
-    private fun createHistoryIndex(id: ConversationId, timestamps: Boolean = appearance.messageTimestampsEnabled): app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory {
+    private fun createHistoryIndex(id: ConversationId, before: Long?, timestamps: Boolean = appearance.messageTimestampsEnabled): IndexedChatHistory {
         val database = controller.database
         val index = database.chatHistoryIndex(id)
-        return app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory(index) { row ->
-            runInterruptible(Dispatchers.IO) {
-                val checkActive = { if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException() }
-                val display = database.indexedHistoryDisplay(index, row) ?: return@runInterruptible null
-                checkActive()
-                val anchors = app.daiyu.android.timeline.displayTimelineAnchors(display)
-                val timeline = app.daiyu.android.timeline.withStoppedDisplayRows(display, controller.timelineHistory(id, anchors, includeLegacy = false))
-                val presentations = app.daiyu.android.ui.screens.chat.conversation.prepareHistoryPresentations(
-                    id.value, emptyList(), display, checkActive = checkActive)
-                val reconnects = timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
-                val source = app.daiyu.android.ui.RetainedToolOutcomes.sources(emptyList(), display)
-                val key = ToolReceiptKey(id, 0L, 0L, source, null)
-                val storedReceipts = app.daiyu.android.ui.RetainedToolOutcomes.Snapshot.read(database, emptyList(), display)
-                checkActive()
-                val receipt = storedReceipts.displayRowReader(key, key, liveState = { null }, stopping = { false })
-                val turns = ChatTurnMapper.mapDisplay(display, toolReceipt = receipt, presentations = presentations,
-                    timestamp = { time -> MessageTimestampFormatter.timestamp(time, timestamps) }, reconnects = reconnects,
-                    boundariesAfter = app.daiyu.android.timeline.workflowBoundaries(timeline), childTaskNames = storedReceipts.childAgentNames)
-                    .map { turn ->
-                        if (turn is ChatTurnUi.Assistant && turn.status != RunStatus.RUNNING)
-                            turn.copy(workflowPrefixSealed = true) else turn
-                    }
-                checkActive()
-                val copyText = turns.associate { turn -> turn.listKey to when (turn) {
+        val checkActive = { if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException() }
+        val zone = java.time.ZoneId.systemDefault()
+        val variant = "${PreparedHistoryCodec.VERSION}:$timestamps:${if (timestamps) zone.id else ""}"
+        val count = index.prefixSize(before)
+        return IndexedChatHistory.prepare(index, count, checkActive, load = { row ->
+            val started = System.nanoTime()
+            val (item, reused) = database.preparedChatDisplay(index, row, variant, checkActive) { display ->
+                val (turns, timeline) = mapArchivedDisplay(id, display, timestamps, zone, checkActive, headersOnly = true)
+                val headers = turns.map(ChatTurnUi::archiveSummary)
+                val copyText = headers.associate { turn -> turn.listKey to when (turn) {
                     is ChatTurnUi.User -> turn.text
                     is ChatTurnUi.Assistant -> turn.finalText
                 } }
-                val videoBindings = messageMediaSequence(turns).filterIsInstance<MessageContentUi.Video>().map {
+                val videoBindings = messageMediaSequence(headers).filterIsInstance<MessageContentUi.Video>().map {
                     MessageMediaVideoBinding(row.id, row.run, it.video)
                 }
-                app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content(turns, timeline,
-                    copyText, videoBindings, indexedHistoryRenderBytes(turns, timeline, copyText, videoBindings))
+                IndexedChatHistory.Content(headers, timeline, copyText, videoBindings,
+                    indexedHistoryRenderBytes(headers, timeline, copyText, videoBindings))
             }
+            val content = checkNotNull(item) { "历史记录在准备期间已变更" }
+            if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
+                app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_display_prepared",
+                    "disk_hit" to reused, "elapsed_us" to ((System.nanoTime() - started) / 1000), "display_bytes" to content.bytes)
+            }
+            content
+        }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns, checkActive) },
+            prepareMedia = { rows -> prepareArchivedMedia(id, rows, checkActive) }, detail = { position, key ->
+            try { runInterruptible(Dispatchers.IO) {
+                val row = index.rows[position]
+                val display = database.indexedHistoryDisplay(index, row) ?: return@runInterruptible null
+                mapArchivedDisplay(id, display, timestamps, zone, checkActive).first.archivedToolDetail(key)
+            } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        })
+    }
+
+    private fun prepareArchivedMedia(id: ConversationId, rows: List<IndexedChatHistory.Content>,
+        checkActive: () -> Unit): ImageChatHost.QueuedThumbnails {
+        val images = linkedMapOf<app.daiyu.android.domain.MessageImageReference, androidx.compose.ui.graphics.ImageBitmap>()
+        val videos = linkedMapOf<app.daiyu.android.media.video.MessageVideoReference, androidx.compose.ui.graphics.ImageBitmap>()
+        val edge = 96
+        var remaining = 12 * 1024 * 1024
+        val cancelled = { Thread.currentThread().isInterrupted }
+        for (row in rows.asReversed()) for (media in messageMediaSequence(row.turns)) {
+            checkActive()
+            if (remaining < edge * edge * 4 || controller.isMainContextCompressing(id)) break
+            try {
+                when (media) {
+                    is MessageContentUi.Image -> {
+                        val image = media.image
+                        if (image.reference in images || image.expectedOwner != image.reference.owner) continue
+                        val ref = image.reference
+                        val owner = app.daiyu.android.media.MessageImageOwner(image.expectedOwner.conversationId, image.expectedOwner.messageId)
+                        val bitmap = controller.messageImageThumbnail(id, owner,
+                            app.daiyu.android.media.MessageImageReference(owner, ref.id, ref.mime, ref.bytes, ref.sha256, ref.width, ref.height),
+                            edge, cancelled)
+                        remaining -= bitmap.allocationByteCount
+                        images[ref] = bitmap.asImageBitmap()
+                    }
+                    is MessageContentUi.Video -> {
+                        val video = media.video
+                        if (video.reference in videos) continue
+                        val bitmap = controller.messageVideoThumbnail(id, video, edge, cancelled)
+                        remaining -= bitmap.allocationByteCount
+                        videos[video.reference] = bitmap.asImageBitmap()
+                    }
+                    else -> Unit
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { checkActive() }
         }
+        return ImageChatHost.QueuedThumbnails(images, videos)
+    }
+
+    private fun mapArchivedDisplay(id: ConversationId, display: app.daiyu.android.storage.MessageDisplayWindow,
+        timestamps: Boolean, zone: java.time.ZoneId, checkActive: () -> Unit, headersOnly: Boolean = false): Pair<List<ChatTurnUi>, List<app.daiyu.android.timeline.ChatTimelineEntry>> {
+        val database = controller.database
+        checkActive()
+        val anchors = app.daiyu.android.timeline.displayTimelineAnchors(display)
+        val timeline = app.daiyu.android.timeline.withStoppedDisplayRows(display, controller.archivedTimelineHistory(id, anchors))
+        val cache = if (headersOnly) ToolPresentationCache(ToolCardPresentations::presentArchiveHeader) else ToolPresentationCache()
+        val presentations = prepareHistoryPresentations(id.value, emptyList(), display, cache, checkActive)
+        val reconnects = timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
+        val source = app.daiyu.android.ui.RetainedToolOutcomes.sources(emptyList(), display)
+        val key = ToolReceiptKey(id, 0L, 0L, source, null)
+        val storedReceipts = app.daiyu.android.ui.RetainedToolOutcomes.Snapshot.read(database, emptyList(), display)
+        checkActive()
+        val receipt = storedReceipts.displayRowReader(key, key, liveState = { null }, stopping = { false })
+        val turns = ChatTurnMapper.mapDisplay(display, toolReceipt = receipt, presentations = presentations,
+            timestamp = { time -> MessageTimestampFormatter.timestamp(time, timestamps, zone) }, reconnects = reconnects,
+            boundariesAfter = app.daiyu.android.timeline.workflowBoundaries(timeline), childTaskNames = storedReceipts.childAgentNames)
+            .map { turn ->
+                if (turn is ChatTurnUi.Assistant && turn.status != RunStatus.RUNNING)
+                    turn.copy(workflowPrefixSealed = true) else turn
+            }
+        return turns to timeline
     }
 
     private fun ensureHistoryIndex() {
@@ -6283,23 +6349,31 @@ class MainActivity : ComponentActivity() {
         val before = tail.firstOrNull()?.first ?: return
         val existing = indexedHistory
         val last = existing?.index?.rows?.lastOrNull()?.seq
+        val timeline = controller.timelineVersion
+        val timestamps = appearance.messageTimestampsEnabled
         if (existing?.index?.conversation == id && indexedHistoryData == controller.dataRevision &&
+            indexedHistoryTimeline == timeline && indexedHistoryTimestamps == timestamps && existing.prefixSize(before) == existing.index.prefixSize(before) &&
             (last == null || before <= last)) return
-        val request = Triple(id, controller.dataRevision, tail.lastOrNull()?.first)
+        val request = HistoryIndexRequest(id, controller.dataRevision, before, tail.lastOrNull()?.first, timeline, timestamps)
         if (historyIndexRequest == request || historyIndexJob?.isActive == true) return
         historyIndexRequest = request
         val generation = editorGeneration
         historyIndexJob = lifecycleScope.launch {
-            val next = try { runInterruptible(Dispatchers.IO) { createHistoryIndex(id) } }
+            val next = try { runInterruptible(Dispatchers.IO) { createHistoryIndex(id, before, timestamps) } }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) { null }
             historyIndexJob = null
             if (next != null && activityUsable() && selected?.id == id && editorGeneration == generation &&
-                request.second == controller.dataRevision) {
-                existing?.let(next::inherit)
+                request.data == controller.dataRevision && timeline == controller.timelineVersion &&
+                before == (displayWindow?.rows ?: shown).firstOrNull()?.first) {
                 indexedHistory = next
-                indexedHistoryData = request.second
+                indexedHistoryData = request.data
+                indexedHistoryTimeline = timeline
+                indexedHistoryTimestamps = timestamps
                 publishChat(rowsChanged = false)
+            } else if (activityUsable() && selected?.id == id && editorGeneration == generation && next != null) {
+                historyIndexRequest = null
+                ensureHistoryIndex()
             }
         }
     }
@@ -6308,6 +6382,8 @@ class MainActivity : ComponentActivity() {
         historyIndexJob?.cancel(); historyIndexJob = null; historyIndexRequest = null
         indexedHistory = next
         indexedHistoryData = if (next == null) -1 else controller.dataRevision
+        indexedHistoryTimeline = if (next == null) -1 else controller.timelineVersion
+        indexedHistoryTimestamps = appearance.messageTimestampsEnabled
     }
     private var refreshHistoryLoading = false
     private var refreshHistoryPending = false
@@ -7292,12 +7368,12 @@ class MainActivity : ComponentActivity() {
             try {
                 while (paneSelectionRequest === request) {
                     val revision = currentPaneRevision()
+                    val timestamps = appearance.messageTimestampsEnabled
                     val snapshot = withContext(Dispatchers.IO) {
                         val readSnapshot = read(id) ?: return@withContext null
                         val context = coroutineContext
-                        val indexed = try { runInterruptible { createHistoryIndex(readSnapshot.conversation.id) } }
-                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                        catch (_: Exception) { null }
+                        val before = (readSnapshot.display?.rows ?: readSnapshot.messages).firstOrNull()?.first
+                        val indexed = runInterruptible { createHistoryIndex(readSnapshot.conversation.id, before, timestamps) }
                         val snapshot = readSnapshot.copy(indexedHistory = indexed, scrollTarget = target)
                         val prepared = preparePaneSnapshot(id, snapshot, prepare, revision.data) { context.ensureActive() }
                         if (prepared.display != null && !controller.isMainContextCompressing(prepared.conversation.id))
@@ -7639,8 +7715,8 @@ class MainActivity : ComponentActivity() {
         val revision = currentPaneRevision()
         val prepared = conversation?.let {
             val current = checkNotNull(controller.database.visibleConversation(it.id)) { "会话不存在" }
-            PaneConversationSnapshot(current, emptyList(), controller.database.displayMessages(current.id),
-                indexedHistory = createHistoryIndex(current.id))
+            val display = controller.database.displayMessages(current.id)
+            PaneConversationSnapshot(current, emptyList(), display)
         }
         if (revision != currentPaneRevision() && conversation != null) { selectPaneConversation(conversation.id.value); return }
         dataRevision = revision.data
@@ -8529,7 +8605,7 @@ class MainActivity : ComponentActivity() {
             } else null
             chatState = chatState.copy(title = selected?.title ?: "代鱼", conversationKey = selected?.id?.value,
                 indexedHistory = indexedHistory?.takeIf { it.index.conversation == selected?.id },
-                indexedPrefixSize = indexedHistory?.takeIf { it.index.conversation == selected?.id }?.index
+                indexedPrefixSize = indexedHistory?.takeIf { it.index.conversation == selected?.id }
                     ?.prefixSize((displayWindow?.rows ?: shown).firstOrNull()?.first) ?: 0,
                 historyReady = historyWindowReady || initialChatReadFailed ||
                     !selectionReady && controller.problem?.startsWith("会话恢复失败") == true,

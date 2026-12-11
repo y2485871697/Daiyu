@@ -1,14 +1,9 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
@@ -19,8 +14,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.timeline.ChatTimelineEntry
@@ -30,19 +23,21 @@ import app.daiyu.android.timeline.ChatTimelineEntry
 internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions: ChatScreenActions,
     imageLoader: MessageImageLoader?, toolContent: @Composable (WorkStepUi) -> Unit,
     request: ChatScrollRequest?, speechKey: String?, speechPreparingKey: String?, onComposed: ((String) -> Unit)?,
-    onTargetPlaced: (Long) -> Unit) = BoxWithConstraints {
-    val row = history.index.rows[index]
-    val content = history.content(index)
-    val density = LocalDensity.current
-    val failed = history.failed(index)
-    val measurementKey = Triple(constraints.maxWidth, density.density, density.fontScale)
-    if (content == null) {
-        Box(Modifier.fillMaxWidth().height(history.height(index, measurementKey)?.let { with(density) { it.toDp() } }
-            ?: if (row.role == "user") 72.dp else 120.dp)
-            .background(conversationColors().soft, RoundedCornerShape(12.dp)).testTag("indexed-history-slot")) {
-            if (failed) ConversationTextButton("历史消息读取失败，重试", onClick = { history.retry(index) })
+    onTargetPlaced: (Long) -> Unit) {
+    val content = checkNotNull(history.content(index))
+    val details = remember(history, index) { ArchivedToolDetailLoader { key -> history.loadToolDetail(index, key) } }
+    val preparedLoader = remember(imageLoader, history.media) {
+        val source = imageLoader
+        val previews = history.media
+        if (source == null || previews == null) source else object : MessageImageLoader by source {
+            override val keepPreparedPreviewOnUnavailable = true
+            override fun cached(owner: app.daiyu.android.domain.MessageImageOwner,
+                ref: app.daiyu.android.domain.MessageImageReference, maxEdge: Int) =
+                source.cached(owner, ref, maxEdge) ?: previews.images[ref].takeIf { owner == ref.owner }
+            override fun cachedVideo(owner: app.daiyu.android.media.video.MessageVideoOwner,
+                ref: app.daiyu.android.media.video.MessageVideoReference, maxEdge: Int) =
+                source.cachedVideo(owner, ref, maxEdge) ?: previews.videos[ref].takeIf { owner == ref.owner }
         }
-        return@BoxWithConstraints
     }
     val archived = actions
     val target = request?.targetIndex(content.turns) ?: -1
@@ -59,7 +54,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
             onTargetPlaced(request.serial)
         }
     }
-    Column(Modifier.fillMaxWidth().onSizeChanged { history.recordHeight(index, measurementKey, it.height) },
+    Column(Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         content.turns.forEachIndexed { ordinal, turn -> key(turn.listKey) {
             val anchored = Modifier.testTag("chat-turn:${turn.id}").then(
@@ -67,12 +62,13 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
             Column(anchored) {
                 if (onComposed != null) SideEffect { onComposed(turn.listKey) }
                 when (turn) {
-                    is ChatTurnUi.User -> UserTurn(turn, archived, imageLoader)
+                    is ChatTurnUi.User -> UserTurn(turn, archived, preparedLoader)
                     is ChatTurnUi.Assistant -> {
                         val scope = remember { WorkflowVisualScope(baseline = true) }
-                        CompositionLocalProvider(LocalWorkflowVisualScope provides scope, LocalReplyPlayback provides null) {
+                        CompositionLocalProvider(LocalWorkflowVisualScope provides scope, LocalReplyPlayback provides null, LocalArchivedToolDetail provides details,
+                            LocalPreparedHistoryMarkdown provides history.markdown(index)) {
                             ReconnectedAssistantTurn(turn, parts[turn.listKey] ?: ReconnectParts(emptyList(), emptySet()),
-                                archived, imageLoader, toolContent = toolContent, speaking = turn.matchesKey(speechKey.orEmpty()),
+                                archived, preparedLoader, toolContent = toolContent, speaking = turn.matchesKey(speechKey.orEmpty()),
                                 preparing = turn.matchesKey(speechPreparingKey.orEmpty()))
                         }
                     }

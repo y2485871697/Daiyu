@@ -23,6 +23,8 @@ fun interface MessageImageLoader {
     fun cachedVideo(expectedOwner: app.daiyu.android.media.video.MessageVideoOwner,
         reference: app.daiyu.android.media.video.MessageVideoReference, maxEdge: Int): ImageBitmap? = null
 
+    val keepPreparedPreviewOnUnavailable: Boolean get() = false
+
     // History only: an exact bitmap from a still-current verified cache can serve as the final inline result.
     fun verifiedInlineImage(expectedOwner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int): ImageBitmap? = null
 

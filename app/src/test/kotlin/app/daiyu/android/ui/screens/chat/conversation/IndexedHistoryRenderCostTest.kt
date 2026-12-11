@@ -1,7 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.MarkdownSourceWindow
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -14,12 +13,7 @@ class IndexedHistoryRenderCostTest {
         val workflow = ChatTurnUi.Assistant("assistant", finalText = body.text, finalContent = listOf(body),
             workProcess = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(step))), "已完成"),
             content = listOf(MessageContentUi.Tool(step), body))
-        val budget = 32L * 1024 * 1024
-        val existing = linkedMapOf(135 to 8_000L, 136 to 2_000L, 137 to 30_000L, 138 to 2_000L)
-        val bytes = cost(workflow)
-        assertTrue(bytes < 16_384)
-        assertNotNull(historyCacheEvictions(existing, existing.values.sum(), 139, bytes,
-            existing.keys + 139, setOf(140), budget / 2, budget))
+        assertTrue(cost(workflow) < 16_384)
     }
 
     @Test fun sharedTextIsCountedOnceButRetainedDetailsAndMarkdownSourcesAreCharged() {

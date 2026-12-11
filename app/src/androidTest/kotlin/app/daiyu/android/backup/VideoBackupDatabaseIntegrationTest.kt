@@ -442,7 +442,13 @@ class VideoBackupDatabaseIntegrationTest : InstrumentationTestCase() {
         val rowTable = "chat_row_revision"
         val rowId = "3:$physicalId"
         val restored = state(to)
-        assertEquals(expected - revisionTable - rowTable, restored - revisionTable - rowTable)
+        val compressionTable = "compression_history_revision"
+        assertEquals(expected - revisionTable - rowTable - compressionTable,
+            restored - revisionTable - rowTable - compressionTable)
+        val conversationKey = "3:${source.turns.first().physical.conversationId.value}"
+        assertEquals(expected.getValue(compressionTable).map { row ->
+            if (row[0] == conversationKey) listOf(row[0], "1:${row[1]!!.substringAfter(':').toLong() + 3}") else row
+        }, restored.getValue(compressionTable))
         val beforeRows = expected.getValue(rowTable)
         val afterRows = restored.getValue(rowTable)
         assertEquals(beforeRows.filterNot { it[0] == rowId }, afterRows.filterNot { it[0] == rowId })

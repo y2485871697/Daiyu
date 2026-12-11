@@ -74,7 +74,7 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         self.assertIn('thumbnails.videos[video.reference]?.let { lease.installAcceptedVideoCover(video.reference, it) }', host)
         loader = host.split('override suspend fun loadVideo', 1)[1].split('override fun cached(owner:', 1)[0]
         self.assertIn('it.acceptedDraftCover && maxEdge == 1024', loader)
-        self.assertLess(loader.index('controller.validateMessageVideo('), loader.index('retained.bitmap'))
+        self.assertNotIn('controller.validateMessageVideo(', loader)
 
     def test_queued_media_installs_only_exact_durable_thumbnails_before_entrance(self):
         activity = (SRC / 'MainActivity.kt').read_text()
@@ -195,8 +195,10 @@ class MediaSubmissionHandoffContract(unittest.TestCase):
         self.assertNotIn("selection?.takeIf { pageActive }", host)
         controller = (ROOT / "app/src/main/kotlin/app/daiyu/android/ChatController.kt").read_text()
         section = controller[controller.index("internal fun messageVideoThumbnail"):controller.index("private fun <T> imageRead")]
-        self.assertLess(section.index(".openOriginal("), section.index("messageVideoCovers.load("))
-        self.assertIn("validateMessageVideo", controller)
+        self.assertLess(section.index("require(video.expectedOwner.conversationId == conversation.value && video.expectedOwner == video.reference.owner)"),
+                        section.index("messageVideoCovers.load("))
+        self.assertLess(section.index("messageVideoCovers.load("), section.index(".openOriginal("))
+        self.assertIn("openMessageVideoOriginal", controller)
         cache = (ROOT / "app/src/main/kotlin/app/daiyu/android/media/video/VideoThumbnailCache.kt").read_text()
         self.assertIn("32L * 1024 * 1024", cache)
         self.assertIn("videoDigest(it) != digest", cache)
@@ -226,7 +228,7 @@ class MediaSubmissionHandoffContract(unittest.TestCase):
         self.assertIn('value.bitmap.asAndroidBitmap().allocationByteCount', cache)
         load = host.split('override suspend fun loadVideo(', 1)[1].split('override fun cached(owner:', 1)[0]
         self.assertLess(load.index('lock.withLock'), load.index('videoThumbnails.get(ref)'))
-        self.assertLess(load.index('controller.validateMessageVideo('), load.index('retained.bitmap'))
+        self.assertLess(load.index('retained.bitmap'), load.index('controller.messageVideoThumbnail('))
         self.assertIn('videoThumbnails.remove(ref)', load)
         content = (SRC / 'ui/screens/chat/conversation/MessageContent.kt').read_text()
         video = content.split('internal fun MessageVideo(', 1)[1].split('internal fun rememberWorkflowItem', 1)[0]

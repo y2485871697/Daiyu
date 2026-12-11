@@ -645,6 +645,22 @@ class ContextServiceTest : InstrumentationTestCase() {
         }
     }
 
+    fun testManualCompressionIgnoresUnrelatedWritesAndToolArchiveReceipts() {
+        val owner = seed()
+        val other = seed()
+        val original = service.displayHistory(owner)
+        val otherMessage = service.displayHistory(other).first()
+        val archive = service.compress(owner, CompressionPolicy(keepTurns = 2), ContextSummarizer {
+            db.writableDatabase.execSQL("UPDATE messages SET error=? WHERE id=?", arrayOf("unrelated", otherMessage.id.value))
+            db.writableDatabase.execSQL("INSERT INTO context_archives VALUES(?,?,?,?,?,?,?,?)",
+                arrayOf("tool-prune-receipt", owner.value, 1, "revision", "ready", "blob", 1, 0))
+            "保留关键事实"
+        })
+        assertNotNull(archive)
+        assertEquals(original, service.displayHistory(owner))
+        assertEquals(archive, service.prepareSend(owner).archiveId)
+    }
+
     fun testActiveArchiveSnapshotCasChecksTailAndPrefixRevisionChanges() {
         listOf(false, true).forEach { changePrefix ->
             val owner = seed(); val original = service.displayHistory(owner)

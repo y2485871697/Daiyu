@@ -33,9 +33,9 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
     private var density = 1f
     private val opened = mutableListOf<String>()
 
-    private fun image(number: Int, expected: MessageImageOwner = owner): MessageImageUi = MessageImageUi(expected,
+    private fun image(number: Int, expected: MessageImageOwner = owner, width: Int = 100, height: Int = 200): MessageImageUi = MessageImageUi(expected,
         MessageImageReference(owner, "00000000-0000-0000-0000-${number.toString().padStart(12, '0')}",
-            "image/png", 24, "a".repeat(64), 2, 3))
+            "image/png", 24, "a".repeat(64), width, height))
 
     private fun mount(content: @Composable () -> Unit) {
         mainThread {
@@ -92,7 +92,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         nearDp(0f, host.right - bubble.right)
     }
 
-    fun testPortraitVideoUsesDecodedThumbnailGeometryAndCenteredPlayOverlay() {
+    fun testPortraitVideoUsesPersistedThumbnailGeometryAndCenteredPlayOverlay() {
         val videoOwner = app.daiyu.android.media.video.MessageVideoOwner(
             "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002")
         val video = MessageVideoUi(videoOwner, app.daiyu.android.media.video.MessageVideoReference(videoOwner,
@@ -112,7 +112,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         val frame = ui.onNodeWithTag("message-video:2", useUnmergedTree = true).unclippedBounds()
         val play = ui.onNodeWithTag("message-video-play:2", useUnmergedTree = true).unclippedBounds()
         nearDp(360f, frame.height)
-        nearDp(360f * 108f / 234f, frame.width)
+        nearDp(360f * 1080f / 2344f, frame.width)
         assertTrue(abs(frame.center.x - play.center.x) <= 2f)
         assertTrue(abs(frame.center.y - play.center.y) <= 2f)
         ui.onNodeWithText("▶ 播放视频", useUnmergedTree = true).assertDoesNotExist()
@@ -133,7 +133,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
     }
 
     fun testCaptionWiderThanNarrowPortraitDeterminesActualUserBubbleWidth() {
-        mountUser(listOf(MessageContentUi.Text("caption", "比图片更宽的说明"), MessageContentUi.Image(image(1))),
+        mountUser(listOf(MessageContentUi.Text("caption", "比图片更宽的说明"), MessageContentUi.Image(image(1, width = 50))),
             bitmapWidth = 50)
         waitForImages(1)
         val caption = ui.onNodeWithTag("message-content-text:0", useUnmergedTree = true).unclippedBounds()
@@ -199,7 +199,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         }
     }
 
-    fun testLongTextExpandsIndependentlyAndSingleUsesDecodedNotReferenceDimensions() {
+    fun testLongTextExpandsIndependentlyAndSingleUsesReferenceDimensions() {
         val content = listOf(MessageContentUi.Text("long", "长文字保持正常宽度与完整行数，不受窄图约束。".repeat(12)),
             MessageContentUi.Image(image(1)), MessageContentUi.Text("after", "图片之后的文字"))
         mount {
@@ -222,6 +222,27 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         assertTrue(after.top >= photo.bottom)
     }
 
+    fun testDelayedMediaDoesNotMoveTheGridOrFollowingText() {
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val content = listOf(MessageContentUi.Image(image(1)), MessageContentUi.Image(image(2)),
+            MessageContentUi.Image(image(3, width = 200, height = 100)), MessageContentUi.Text("after", "后文"))
+        mount {
+            MessageContent(content, ChatScreenActions(), MessageImageLoader { _, ref, _ ->
+                release.await()
+                if (ref.id.endsWith("2")) null else ImageBitmap(100, 100)
+            }, markdown = false, textBody = { text, modifier -> Text(text.text, modifier) })
+        }
+        fun geometry() = (1..3).map(::bounds) +
+            ui.onNodeWithTag("message-content-text:3", useUnmergedTree = true).unclippedBounds()
+        val loading = geometry()
+        release.complete(Unit)
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithTag("message-image-unavailable:2", useUnmergedTree = true).fetchSemanticsNodes().size == 1 &&
+                ui.onAllNodesWithContentDescription("消息图片 3", useUnmergedTree = true).fetchSemanticsNodes().size == 1
+        }
+        assertEquals(loading, geometry())
+    }
+
     fun testTwoPortraitsShareARowButTextSeparatesTheNextImage() {
         val content = listOf(MessageContentUi.Image(image(1)), MessageContentUi.Image(image(2)),
             MessageContentUi.Text("barrier", "不可跨越的文字"), MessageContentUi.Image(image(3)))
@@ -242,7 +263,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
 
     fun testFourImagesFormRowMajorTwoColumnGrid() {
         mount {
-            MessageContent((1..4).map { MessageContentUi.Image(image(it)) }, ChatScreenActions(),
+            MessageContent((1..4).map { MessageContentUi.Image(image(it, height = 100)) }, ChatScreenActions(),
                 MessageImageLoader { _, _, _ -> ImageBitmap(100, 100) }, markdown = false)
         }
         waitForImages(4)
@@ -255,7 +276,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
 
     fun testTwoLandscapeImagesStackWithoutFullWidthBackingOrAspectDistortion() {
         mount {
-            MessageContent((1..2).map { MessageContentUi.Image(image(it)) }, ChatScreenActions(),
+            MessageContent((1..2).map { MessageContentUi.Image(image(it, width = 200, height = 100)) }, ChatScreenActions(),
                 MessageImageLoader { _, _, _ -> ImageBitmap(200, 100) }, markdown = false)
         }
         waitForImages(2)

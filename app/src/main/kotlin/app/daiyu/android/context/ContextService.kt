@@ -267,10 +267,11 @@ class ContextService internal constructor(private val store: ConversationDatabas
         checkCancellation(cancelled)
         val pending = pendingMessages.toList()
         require(pending.all { it.conversationId == id }) { "待发送消息不属于当前会话" }
-        val (snapshot, currentSurface) = RuntimeDiagnostics.measure(Stage.SUMMARY_SNAPSHOT) { transactions.run { db ->
+        val (snapshot, currentSurface, historyRevision) = RuntimeDiagnostics.measure(Stage.SUMMARY_SNAPSHOT) { transactions.run { db ->
             ensureIdle(db, id)
             val messages = read(db, id)
-            Pair(messages, if (policy.tokenTail) effective(db, id, messages, activeOnly = true).messages else messages)
+            Triple(messages, if (policy.tokenTail) effective(db, id, messages, activeOnly = true, estimate = false).messages else messages,
+                CompressionHistoryRevision.read(db, id))
         } }
         data class Selection(val count: Int, val input: List<Message>, val tail: List<Message>, val logicalCut: Int?)
         val videoWeights = DaiyuCompaction.videoTokens(MessageHistory.expand(snapshot).flatMap { it.inlineVideoInputs() })
@@ -342,17 +343,18 @@ class ContextService internal constructor(private val store: ConversationDatabas
             val retainedVideoWeights = videoWeights.filterKeys { key -> MessageHistory.expand(tail).any { it.id.value == key } }
             requireCapacity(policy, listOf(replacement) + tail + pending, retainedVideoWeights)
             RuntimeDiagnostics.measure(Stage.SUMMARY_COMMIT) {
-            transactions.run { db ->
-                checkCancellation(cancelled)
-                ensureIdle(db, id); require(read(db, id) == snapshot) { "历史已改变；摘要未应用" }
-                insertSummary(db, id, archive, summary, reference, coveredCount, revision)
-                app.daiyu.android.timeline.ChatTimelineStore.write(db, app.daiyu.android.timeline.ChatTimelineEntry.Compression(
-                    archive, checkNotNull(activity.anchor), System.currentTimeMillis(),
-                    summary, summarizer.displayIdentity, activity.messages, if (policy.tokenTail) originalTokens else estimateTokens(summaryInput),
-                    if (policy.tokenTail) candidateTokens else estimateTokens(listOf(summaryMessage(id, archive, summary)))))
-                app.daiyu.android.storage.CloudContextUsageStore.invalidate(db, id)
-                checkCancellation(cancelled) // Throwing here rolls back both insert and deactivation.
-            }
+                transactions.run { db ->
+                    checkCancellation(cancelled)
+                    ensureIdle(db, id)
+                    require(CompressionHistoryRevision.read(db, id) == historyRevision) { "历史已改变；摘要未应用" }
+                    insertSummary(db, id, archive, summary, reference, coveredCount, revision)
+                    app.daiyu.android.timeline.ChatTimelineStore.write(db, app.daiyu.android.timeline.ChatTimelineEntry.Compression(
+                        archive, checkNotNull(activity.anchor), System.currentTimeMillis(), summary, summarizer.displayIdentity,
+                        activity.messages, if (policy.tokenTail) originalTokens else estimateTokens(summaryInput),
+                        if (policy.tokenTail) candidateTokens else estimateTokens(listOf(replacement))))
+                    app.daiyu.android.storage.CloudContextUsageStore.invalidate(db, id)
+                    checkCancellation(cancelled) // Roll back both insert and deactivation.
+                }
             }
             terminal = terminal.copy(succeeded = true)
             return archive
@@ -790,7 +792,8 @@ class ContextService internal constructor(private val store: ConversationDatabas
                 Message(MessageId(row[0]),id,RunId(row[1]),row[2],ArchiveCodec.decodeBlocks(JSONArray(requireNotNull(text("blocks")))),
                     RunStatus.valueOf(row[3]),text("error"),(0 until p.length()).map {
                         signal?.throwIfCanceled(); p.getString(it)
-                    }, MessageHistoryCodec.decode(JSONArray(requireNotNull(text("history_segments")))), createdAt = createdAt).also {
+                    }, requireNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", row[0],
+                        cancellationSignal = signal) { MessageHistoryCodec.read(it, null) }), createdAt = createdAt).also {
                         signal?.throwIfCanceled()
                         MessageHistoryCodec.validate(it)
                     }

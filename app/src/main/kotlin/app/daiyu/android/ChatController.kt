@@ -1700,9 +1700,17 @@ class ChatController internal constructor(private val application:Application,
         ControllerMessageMedia(database, videoAttachments.store).openOriginal(conversation, binding, cancelled)
     }
 
-    internal fun validateMessageVideo(conversation: ConversationId,
-        video: app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi, cancelled: () -> Boolean) = imageRead {
-        ControllerMessageMedia(database, videoAttachments.store).openOriginal(conversation, video, cancelled).use { }
+    private val messageImageThumbnails by lazy {
+        app.daiyu.android.media.video.VideoThumbnailCache(File(application.cacheDir, "message-image-thumbnails-v1"))
+    }
+
+    internal fun messageImageThumbnail(conversation: ConversationId, owner: app.daiyu.android.media.MessageImageOwner,
+        reference: app.daiyu.android.media.MessageImageReference, edge: Int, cancelled: () -> Boolean): android.graphics.Bitmap = imageRead {
+        require(owner == reference.owner && owner.conversationId == conversation.value)
+        val key = app.daiyu.android.media.imageDigest((reference.toJson() + ":$edge").toByteArray(Charsets.UTF_8))
+        messageImageThumbnails.loadDerivative(key, edge, cancelled) {
+            app.daiyu.android.media.AndroidMessageImagePreviews(messageImageResolver(conversation)).decodePreview(owner, reference, edge)
+        }
     }
 
     private val messageVideoCovers by lazy {
@@ -1712,8 +1720,9 @@ class ChatController internal constructor(private val application:Application,
     internal fun messageVideoThumbnail(conversation: ConversationId,
         video: app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi, edge: Int,
         cancelled: () -> Boolean): android.graphics.Bitmap = imageRead {
-        ControllerMessageMedia(database, videoAttachments.store).openOriginal(conversation, video, cancelled).use {
-            messageVideoCovers.load(video.reference, edge, cancelled) {
+        require(video.expectedOwner.conversationId == conversation.value && video.expectedOwner == video.reference.owner)
+        messageVideoCovers.load(video.reference, edge, cancelled) {
+            ControllerMessageMedia(database, videoAttachments.store).openOriginal(conversation, video, cancelled).use {
                 app.daiyu.android.media.video.decodeVideoThumbnail(it, video.reference, edge, cancelled)
             }
         }

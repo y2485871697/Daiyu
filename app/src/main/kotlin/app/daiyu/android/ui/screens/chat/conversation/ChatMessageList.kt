@@ -1363,12 +1363,15 @@ internal fun ChatMessageList(
             }
     }
     var historyScrollForward by remember { mutableStateOf<Boolean?>(null) }
+    var historyGestureObserved by remember { mutableStateOf(false) }
     val historyGestures = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 // Even a swipe that the list cannot consume at its edge has a direction.
-                if (source == NestedScrollSource.UserInput && abs(available.y) > abs(available.x))
+                if (source == NestedScrollSource.UserInput && abs(available.y) > abs(available.x)) {
                     historyScrollForward = available.y < 0f
+                    historyGestureObserved = true
+                }
                 return Offset.Zero
             }
         }
@@ -1377,7 +1380,8 @@ internal fun ChatMessageList(
         snapshotFlow {
             if (initialPositionPending || !currentHistoryReady || currentRetainingRows ||
                 !pageActive || !pageInputOwned || !presentationActive || !scrollResumed ||
-                currentScrollSerial != consumedScrollSerial || (followBottom && !newerHistoryDeferred))
+                (currentScrollSerial != null && currentScrollSerial != consumedScrollSerial) ||
+                (followBottom && !newerHistoryDeferred))
                 return@snapshotFlow HistoryPageDemand(null)
             val window = currentTurns
             val layout = listState.layoutInfo
@@ -1393,7 +1397,8 @@ internal fun ChatMessageList(
             // A replaced window may be composed before LazyColumn measures its new keys.
             if (first == -1) return@snapshotFlow null
             val forward = historyScrollForward ?: return@snapshotFlow HistoryPageDemand(null)
-            val newer = historyPageDirection(first, window.lastIndex - last,
+            val newer = historyPageDirection(if (listState.canScrollBackward) first else 0,
+                if (listState.canScrollForward) window.lastIndex - last else 0,
                 forward, newerHistoryDeferred) ?: return@snapshotFlow HistoryPageDemand(null)
             val boundary = if (newer) currentHistoryPageAnchor.second else currentHistoryPageAnchor.first
             HistoryPageDemand(newer, boundary, currentHistoryDataRevision)
@@ -1937,7 +1942,16 @@ internal fun ChatMessageList(
                 followBottom = false; wasDragged = false
                 consumedScrollSerial = currentScrollSerial
                 touchEpoch++
-                do { val event = awaitPointerEvent(PointerEventPass.Final) } while (event.changes.any { it.pressed })
+                historyGestureObserved = false
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Final)
+                    val movement = event.changes.firstOrNull { it.id == down.id }?.let { it.position - down.position }
+                    if (movement != null && abs(movement.y) > viewConfiguration.touchSlop &&
+                        abs(movement.y) > abs(movement.x) && !historyGestureObserved) {
+                        historyScrollForward = movement.y < 0f
+                        historyGestureObserved = true
+                    }
+                } while (event.changes.any { it.pressed })
                 disclosureViewport.pointerUp()
             }
         },

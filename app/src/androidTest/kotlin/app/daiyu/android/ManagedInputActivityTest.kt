@@ -40,7 +40,7 @@ class ManagedInputActivityTest : WiredActivityTestCase() {
     private var fieldToolbar: androidx.compose.ui.platform.TextToolbar? = null
     private val cursorlessTag = mutableStateOf<String?>(null)
     private var fieldsInDialog = false
-    private fun showFields(dialog: Boolean = false) {
+    private fun showFields(dialog: Boolean = false, outsideAbove: Boolean = false) {
         if (dialog) {
             dismissIme()
             awaitNoImeWindow(activity.window.decorView)
@@ -57,6 +57,7 @@ class ManagedInputActivityTest : WiredActivityTestCase() {
                         var second by remember { mutableStateOf("第二个输入框") }
                         var clicks by remember { mutableStateOf(0) }
                         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp)) {
+                            if (outsideAbove) androidx.compose.material3.Text("外部标题", Modifier.testTag("managed-outside"))
                             SettingsTextField("第一项", first, { first = it }, tag = "managed-first")
                             OutlinedTextField(second, { second = it },
                                 modifier = Modifier.managedInput().testTag("managed-second"),
@@ -72,7 +73,7 @@ class ManagedInputActivityTest : WiredActivityTestCase() {
                                     errorCursorColor = if (cursorlessTag.value == "managed-second") androidx.compose.ui.graphics.Color.Transparent
                                         else materialImeCursorColor(MaterialTheme.colorScheme.error)))
                             Spacer(Modifier.height(48.dp))
-                            androidx.compose.material3.Text("外部标题", Modifier.testTag("managed-outside"))
+                            if (!outsideAbove) androidx.compose.material3.Text("外部标题", Modifier.testTag("managed-outside"))
                             app.daiyu.android.ui.haptics.material.TextButton(onClick = { clicks++ },
                                 modifier = Modifier.testTag("managed-button")) {
                                 androidx.compose.material3.Text("动作次数 $clicks")
@@ -278,11 +279,12 @@ class ManagedInputActivityTest : WiredActivityTestCase() {
         injectGesture(listOf(0L to point, (android.view.ViewConfiguration.getLongPressTimeout() + 80L) to point))
     }
 
+    private fun dragTouchBounds(full: androidx.compose.ui.geometry.Rect) = androidx.compose.ui.geometry.Rect(
+        full.left + full.width * .2f - 1f, full.center.y - 1f,
+        full.right - full.width * .1f + 1f, full.center.y + 1f)
+
     private fun realDrag(tag: String) {
-        val bounds = screenBounds(tag) { full ->
-            androidx.compose.ui.geometry.Rect(full.left + full.width * .2f - 1f, full.center.y - 1f,
-                full.right - full.width * .1f + 1f, full.center.y + 1f)
-        }
+        val bounds = screenBounds(tag, ::dragTouchBounds)
         val hold = android.view.ViewConfiguration.getLongPressTimeout() + 80L
         val start = androidx.compose.ui.geometry.Offset(bounds.left + bounds.width * .2f, bounds.center.y)
         val end = androidx.compose.ui.geometry.Offset(bounds.right - bounds.width * .1f, bounds.center.y)
@@ -629,7 +631,7 @@ class ManagedInputActivityTest : WiredActivityTestCase() {
     }
 
     fun testLongPressAndDragDoNotDismissEditing() {
-        showFields()
+        showFields(outsideAbove = true)
         tapField("managed-first")
         val originalHost = activity
         val root = node("managed-first").fetchSemanticsNode().root as androidx.compose.ui.platform.ViewRootForTest
@@ -681,7 +683,7 @@ class ManagedInputActivityTest : WiredActivityTestCase() {
                 checkNotNull(fieldToolbar).hide()
                 mode?.finish()
             }
-            val outside = screenBounds("managed-outside")
+            val outside = dragTouchBounds(screenBounds("managed-outside", ::dragTouchBounds))
             ui.waitUntil(5_000) {
                 var ready = false
                 instrumentation.runOnMainSync {

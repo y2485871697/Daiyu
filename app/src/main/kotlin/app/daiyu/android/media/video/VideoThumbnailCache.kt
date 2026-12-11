@@ -15,7 +15,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
-/** Worker-only derivatives. The caller must verify the current original before EVERY lookup. */
+/** Worker-only derivatives. Cache identity includes the owner and original digest; a miss verifies the original before decoding. */
 internal class VideoThumbnailCache(private val directory: File,
     private val maxBytes: Long = 32L * 1024 * 1024, private val maxEntries: Int = 64) {
     // Controllers recreated in this process still use the same on-disk AtomicFiles.
@@ -23,15 +23,19 @@ internal class VideoThumbnailCache(private val directory: File,
     private val names = Regex("[0-9a-f]{64}\\.cover")
     private val maxEntryBytes = 5 * 1024 * 1024
 
-    fun load(reference: VideoReference, edge: Int, cancelled: () -> Boolean, decode: () -> Bitmap): Bitmap = synchronized(gate) {
-        check(Looper.myLooper() != Looper.getMainLooper())
-        require(edge in 1..1024)
-        checkVideoCancellation(cancelled)
+    fun load(reference: VideoReference, edge: Int, cancelled: () -> Boolean, decode: () -> Bitmap): Bitmap {
         val key = videoDigest(listOf("cover-v1", reference.owner.directoryName(), reference.id,
             reference.mime, reference.bytes.toString(), reference.sha256, reference.durationMs.toString(),
             reference.width.toString(), reference.height.toString(), edge.toString())
             .joinToString("\u0000").toByteArray(Charsets.UTF_8))
-        val root = optional { initializeMediaRoot(directory).also(::trim) }
+        return loadDerivative(key, edge, cancelled, decode)
+    }
+
+    internal fun loadDerivative(key: String, edge: Int, cancelled: () -> Boolean, decode: () -> Bitmap): Bitmap = synchronized(gate) {
+        check(Looper.myLooper() != Looper.getMainLooper())
+        require(edge in 1..1024 && key.matches(Regex("[0-9a-f]{64}")))
+        checkVideoCancellation(cancelled)
+        val root = optional { initializeMediaRoot(directory) }
         var bitmap: Bitmap? = null
         var delivered = false
         try {

@@ -56,6 +56,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
         app.daiyu.android.context.DatabaseTransactions { db }.run { transaction ->
+            app.daiyu.android.context.CompressionHistoryRevision.install(transaction)
             RetainedDisplayWindow.install(transaction)
             CheckpointDisplayEvidence.install(transaction)
             ChatRowRevision.install(transaction)
@@ -1080,8 +1081,27 @@ class ConversationDatabase internal constructor(context: Context, private val af
     internal fun initialChatDisplay(id: ConversationId) =
         displayMessages(id, latestRunOnly = true, minimumTailRows = 12)
 
-    internal fun warmInitialChatDisplay(id: ConversationId) {
-        readDisplayMessages(id, Long.MAX_VALUE, 50, latestRunOnly = true, minimumTailRows = 12, warmOnly = true)
+    /** Build the disk-backed projection in bounded, cancellable transactions. */
+    internal fun prepareChatDisplay(id: ConversationId, checkActive: () -> Unit) {
+        var before = Long.MAX_VALUE
+        while (true) {
+            checkActive()
+            val db = writableDatabase
+            val range = db.rawQuery("SELECT m.seq, d.message_id IS NULL FROM messages m " +
+                "LEFT JOIN message_display d ON d.message_id=m.id WHERE m.conversation_id=? AND m.seq<? " +
+                "ORDER BY m.seq DESC LIMIT 24", arrayOf(id.value, before.toString())).use { cursor ->
+                var oldest: Long? = null
+                var missing = false
+                while (cursor.moveToNext()) {
+                    oldest = cursor.getLong(0)
+                    missing = missing || cursor.getInt(1) != 0
+                }
+                oldest?.let { it to missing }
+            } ?: return
+            before = if (range.second) {
+                displayMessages(id, before, 24).rows.firstOrNull()?.first ?: return
+            } else range.first
+        }
     }
 
     internal fun displayMessages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50,
@@ -1092,7 +1112,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         readDisplayMessages(id, after, limit, latestRunOnly = false, minimumTailRows = 0, newer = true)
 
     private fun readDisplayMessages(id: ConversationId, before: Long, limit: Int,
-        latestRunOnly: Boolean, minimumTailRows: Int, warmOnly: Boolean = false, newer: Boolean = false): MessageDisplayWindow {
+        latestRunOnly: Boolean, minimumTailRows: Int, newer: Boolean = false): MessageDisplayWindow {
         require(limit in 1..200)
         val db = writableDatabase
         val key = RetainedDisplayWindow.Key(id, before, limit, minimumTailRows)
@@ -1103,7 +1123,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val cached = if (key != null && revision != null) initialDisplay.get(key, revision) else null
             val result = cached ?: MessageDisplayStore.read(db, id, before, limit,
                 latestRunOnly = latestRunOnly, minimumTailRows = minimumTailRows, newer = newer)
-            if (cached != null && !warmOnly) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE,
+            if (cached != null) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE,
                 RuntimeDiagnostics.Code.CHAT_DISPLAY_MEMORY_HIT, size = cached.rows.size.toLong())
             else if (cached == null && key != null && revision != null) initialDisplay.put(key, revision, result)
             db.setTransactionSuccessful()

@@ -298,8 +298,10 @@ class ManagedInputContractTest(unittest.TestCase):
     def test_ordinary_outside_target_is_separate_from_editing_affordances(self):
         text = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ManagedInputActivityTest.kt').read_text()
         setup = text.split('private fun showFields(', 1)[1].split('private fun awaitNoImeWindow(', 1)[0]
-        self.assertIn('Spacer(Modifier.height(48.dp))\n                            androidx.compose.material3.Text("外部标题", Modifier.testTag("managed-outside"))', setup)
+        self.assertIn('Spacer(Modifier.height(48.dp))\n                            if (!outsideAbove) androidx.compose.material3.Text("外部标题", Modifier.testTag("managed-outside"))', setup)
         self.assertEqual(1, setup.count('Spacer(Modifier.height(48.dp))'))
+        self.assertLess(setup.index('if (outsideAbove) androidx.compose.material3.Text'), setup.index('SettingsTextField("第一项"'))
+        self.assertIn('testLongPressAndDragDoNotDismissEditing() {\n        showFields(outsideAbove = true)', text)
         self.assertNotIn('clearFocus', setup)
         self.assertNotIn('fieldToolbar?.hide', setup)
 

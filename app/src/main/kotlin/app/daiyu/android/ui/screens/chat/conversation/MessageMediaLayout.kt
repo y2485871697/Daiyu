@@ -26,8 +26,8 @@ internal data class MessageMediaFrame(val x: Float, val y: Float, val width: Flo
 internal data class MessageMediaGeometry(val width: Float, val height: Float, val frames: List<MessageMediaFrame>)
 
 /**
- * All units are dp. Aspect ratios come from decoded, orientation-corrected bitmaps, NEVER
- * untrusted reference dimensions. The result sizes only the media, not the surrounding text.
+ * All units are dp. Inline history supplies stable presentation dimensions, not load state.
+ * Dimensions are layout hints only, not evidence that an original can be opened.
  * Unknown/invalid ratios use a small placeholder. No crop or aspect-ratio clamping is applied.
  */
 internal fun messageMediaGeometry(availableWidth: Float, aspectRatios: List<Float?>): MessageMediaGeometry {

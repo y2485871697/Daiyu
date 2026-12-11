@@ -32,6 +32,36 @@ class DatabaseTransactions(val database: () -> SQLiteDatabase) {
     }
 }
 
+/** Per-conversation witness for both the originals and the effective summary selection. */
+internal object CompressionHistoryRevision {
+    fun install(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS compression_history_revision(conversation_id TEXT PRIMARY KEY, revision INTEGER NOT NULL)")
+        for (table in listOf("messages", "context_archives")) for (change in listOf("INSERT", "UPDATE", "DELETE")) {
+            val owners = when (change) {
+                "INSERT" -> listOf("NEW")
+                "DELETE" -> listOf("OLD")
+                else -> listOf("OLD", "NEW")
+            }
+            val body = owners.joinToString(" ") { row ->
+                // Summarization can archive tool payloads itself. Those rows do not affect replay selection.
+                val isSummary = if (table == "context_archives") "$row.id NOT LIKE 'tool-prune-%'" else "1"
+                val isHistory = if (table == "messages" && change == "UPDATE" && row == "NEW")
+                    "OLD.conversation_id<>NEW.conversation_id" else isSummary
+                "INSERT OR IGNORE INTO compression_history_revision SELECT $row.conversation_id,0 WHERE $isHistory; " +
+                    "UPDATE compression_history_revision SET revision=revision+1 WHERE conversation_id=$row.conversation_id AND $isHistory;"
+            }
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS compression_history_${table}_$change AFTER $change ON $table BEGIN $body END")
+        }
+    }
+
+    fun read(db: SQLiteDatabase, id: app.daiyu.android.domain.ConversationId): Long {
+        check(db.inTransaction())
+        return db.rawQuery("SELECT revision FROM compression_history_revision WHERE conversation_id=?", arrayOf(id.value)).use {
+            if (it.moveToFirst()) it.getLong(0) else 0L
+        }
+    }
+}
+
 object ContextStorage {
     /** Call from ConversationDatabase onCreate and v3->v4 onUpgrade, inside helper migration. */
     fun installSchema(db: SQLiteDatabase) {

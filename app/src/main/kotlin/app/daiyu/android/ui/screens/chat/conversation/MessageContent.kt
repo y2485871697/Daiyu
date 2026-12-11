@@ -173,7 +173,13 @@ private fun MessageMediaGroup(
         if (loading) pending?.put(token, Unit)
         onDispose { pending?.remove(token) }
     }
-    val aspects = results.map { it.decodedAspectRatio() }
+    val aspects = items.map {
+        when (it) {
+            is MessageContentUi.Image -> imageAspect(it.image, loader)
+            is MessageContentUi.Video -> referenceAspectRatio(it.video.reference.width, it.video.reference.height)
+            else -> null
+        }
+    }
     MessageMediaGrid(aspects, items.mapIndexed { offset, block -> block.workflowKey(range.first + offset) },
         modifier.traceInlineMediaDraw(results)) { offset ->
         when (val block = items[offset]) {
@@ -270,6 +276,12 @@ private fun rememberMessageVideoResult(video: MessageVideoUi, loader: MessageIma
     }
 }
 
+internal fun referenceAspectRatio(width: Int, height: Int): Float? =
+    if (width > 0 && height > 0) width.toFloat() / height else null
+
+private fun imageAspect(image: MessageImageUi, loader: MessageImageLoader?): Float? =
+    loader?.imageAspect(image) ?: referenceAspectRatio(image.reference.width, image.reference.height)
+
 private fun MessageImageLoadResult?.decodedAspectRatio(): Float? =
     (this as? MessageImageLoadResult.Ready)?.bitmap?.let { bitmap ->
         if (bitmap.width > 0 && bitmap.height > 0) bitmap.width.toFloat() / bitmap.height else null
@@ -283,7 +295,7 @@ internal fun MessageImage(image: MessageImageUi, number: Int, loader: MessageIma
         MessageImageThumbnail(image, number, result, compact = true,
             modifier = Modifier.fillMaxWidth().height(72.dp))
     } else {
-        MessageMediaGrid(listOf(result.decodedAspectRatio()), listOf(messageImagePreviewKey(image))) {
+        MessageMediaGrid(listOf(imageAspect(image, loader)), listOf(messageImagePreviewKey(image))) {
             MessageImageThumbnail(image, number, result, compact = false)
         }
     }
@@ -297,7 +309,7 @@ private fun MessageImageThumbnail(
     val openPreview = LocalOpenChatMediaPreview.current
     val ready = result is MessageImageLoadResult.Ready && image.expectedOwner == image.reference.owner
     Box(modifier.clip(RoundedCornerShape(8.dp))
-        // A ready image has no full-width pale backing plate: its box follows decoded geometry.
+        // A ready image has no full-width pale backing plate: its box follows the persisted dimensions.
         .then(if (ready) Modifier else Modifier.background(MiuixTheme.colorScheme.surfaceVariant))
         .testTag("message-image:$number")
         .clickable(enabled = interactive && ready, role = Role.Button, onClickLabel = "查看原始媒体") {

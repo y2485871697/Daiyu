@@ -87,6 +87,19 @@ class ToolPresentationCache internal constructor(
         }
     }
 
+    internal fun copyForHistoryPage(window: app.daiyu.android.storage.MessageDisplayWindow): ToolPresentationCache =
+        copyForHistoryPage(window.rows.asSequence().flatMap { (_, row) ->
+            if (row.segments.isEmpty()) row.blocks.asSequence() else row.segments.asSequence().flatMap { it.blocks.asSequence() }
+        })
+
+    internal fun copyForHistoryPage(blocks: Sequence<MessageBlock>): ToolPresentationCache =
+        ToolPresentationCache().also { page ->
+            page.scope(conversation)
+            blocks.filterIsInstance<MessageBlock.Tool>().forEach { block ->
+                mounted[block]?.let { page.mounted[block] = it }
+            }
+        }
+
     internal fun scope(conversation: String?) {
         if (this.conversation == conversation) return
         clear()

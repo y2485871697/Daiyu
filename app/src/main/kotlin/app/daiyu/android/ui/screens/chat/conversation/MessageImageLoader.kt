@@ -17,6 +17,9 @@ import kotlinx.coroutines.CancellationException
 fun interface MessageImageLoader {
     suspend fun load(expectedOwner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int): ImageBitmap?
 
+    /** Fixed at conversation open; does not observe asynchronous thumbnail state. */
+    fun imageAspect(image: MessageImageUi): Float? = null
+
     suspend fun loadVideo(expectedOwner: app.daiyu.android.media.video.MessageVideoOwner,
         reference: app.daiyu.android.media.video.MessageVideoReference, maxEdge: Int): ImageBitmap? = null
 

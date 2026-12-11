@@ -34,19 +34,24 @@ internal object SQLiteText {
 
     /** Stream from the same transaction; an optional bounded byte witness is filled as chunks arrive. */
     fun <T> withReader(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
-        read: (java.io.Reader) -> T): T? = readStream(db, table, column, key, id, 0, read)?.value
+        read: (java.io.Reader) -> T): T? = readStream(db, table, column, key, id, 0, read = read)?.value
+
+    fun <T> withReader(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
+        cancellationSignal: CancellationSignal?, read: (java.io.Reader) -> T): T? =
+        readStream(db, table, column, key, id, 0, cancellationSignal, read)?.value
 
     internal data class Streamed<T>(val value: T, val witness: ByteArray?)
     internal fun <T> readStream(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
-        witnessLimit: Long, read: (java.io.Reader) -> T): Streamed<T>? {
+        witnessLimit: Long, cancellationSignal: CancellationSignal? = null, read: (java.io.Reader) -> T): Streamed<T>? {
         check(db.inTransaction())
-        val (length, first) = firstChunk(db, table, column, key, id, 64L * 1024 * 1024, null) ?: return null
+        val (length, first) = firstChunk(db, table, column, key, id, 64L * 1024 * 1024, cancellationSignal) ?: return null
         val witness = if (length in 1..witnessLimit) ByteArray(length.toInt()) else null
         witness?.let { first.copyInto(it) }
         fun decode(): T = run {
             chunkReader(length, first, {
+                cancellationSignal?.throwIfCanceled()
                 if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
-            }) { consumed -> nextChunk(db, table, column, key, id, null, consumed).also { part ->
+            }) { consumed -> nextChunk(db, table, column, key, id, cancellationSignal, consumed).also { part ->
                 witness?.let { part.copyInto(it, consumed.toInt()) }
             } }.use { source -> read(source).also { if (witness != null) check(source.read() == -1) } }
         }

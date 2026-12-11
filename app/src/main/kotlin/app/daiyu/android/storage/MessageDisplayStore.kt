@@ -91,7 +91,10 @@ internal object MessageDisplayStore {
                         it.createdAt, it.reportedReasoning, coordinateBlocks = it.blocks) }, coordinateBlocks = blocks)
             }
             val hit = if (!row.cached) null else try {
-                val value = JSONObject(requireNotNull(SQLiteText.read(db, "message_display", "payload", "message_id", row.id)))
+                val value = requireNotNull(SQLiteText.withReader(db, "message_display", "payload", "message_id", row.id) { source ->
+                    val reader = JsonReader(source)
+                    (jsonValue(reader) as JSONObject).also { require(reader.peek() == JsonToken.END_DOCUMENT) }
+                })
                 val projection = decodePayload(value)
                 if (value.getInt("version") == 3 && compactBlocks(value, projection)) {
                     db.update("message_display", ContentValues().apply { put("payload", value.toString()) },
@@ -213,18 +216,21 @@ internal object MessageDisplayStore {
         return result
     }
 
-    private fun jsonValue(reader: JsonReader): Any = when (reader.peek()) {
-        JsonToken.BEGIN_ARRAY -> JSONArray().apply {
-            reader.beginArray(); while (reader.hasNext()) put(jsonValue(reader)); reader.endArray()
+    private fun jsonValue(reader: JsonReader, depth: Int = 0): Any {
+        require(depth <= 16) { "Invalid display JSON depth" }
+        return when (reader.peek()) {
+            JsonToken.BEGIN_ARRAY -> JSONArray().apply {
+                reader.beginArray(); while (reader.hasNext()) put(jsonValue(reader, depth + 1)); reader.endArray()
+            }
+            JsonToken.BEGIN_OBJECT -> JSONObject().apply {
+                reader.beginObject(); while (reader.hasNext()) put(reader.nextName(), jsonValue(reader, depth + 1)); reader.endObject()
+            }
+            JsonToken.STRING -> reader.nextString()
+            JsonToken.NUMBER -> reader.nextString().let { it.toLongOrNull() ?: it.toDouble() }
+            JsonToken.BOOLEAN -> reader.nextBoolean()
+            JsonToken.NULL -> { reader.nextNull(); JSONObject.NULL }
+            else -> error("Invalid display JSON")
         }
-        JsonToken.BEGIN_OBJECT -> JSONObject().apply {
-            reader.beginObject(); while (reader.hasNext()) put(reader.nextName(), jsonValue(reader)); reader.endObject()
-        }
-        JsonToken.STRING -> reader.nextString()
-        JsonToken.NUMBER -> reader.nextString().let { it.toLongOrNull() ?: it.toDouble() }
-        JsonToken.BOOLEAN -> reader.nextBoolean()
-        JsonToken.NULL -> { reader.nextNull(); JSONObject.NULL }
-        else -> error("Invalid display JSON")
     }
 
     private fun decodeBlocks(value: JSONArray): List<MessageBlock> = (0 until value.length()).map { index ->

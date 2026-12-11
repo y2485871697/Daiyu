@@ -1388,17 +1388,20 @@ internal fun ChatMessageList(
             val bottom = layout.viewportEndOffset - currentOcclusionPx
             var first = -1
             var last = -1
+            var measuredWindow = false
             for (item in layout.visibleItemsInfo) {
-                if (window.getOrNull(item.index)?.listKey != item.key || item.offset >= bottom ||
-                    item.offset + item.size <= layout.viewportStartOffset) continue
+                if (window.getOrNull(item.index)?.listKey != item.key) continue
+                measuredWindow = true
+                if (item.offset >= bottom || item.offset + item.size <= layout.viewportStartOffset) continue
                 if (first == -1) first = item.index
                 last = item.index
             }
-            // A replaced window may be composed before LazyColumn measures its new keys.
-            if (first == -1) return@snapshotFlow null
+            // Ignore an old layout after a window swap, but still page at a measured physical edge
+            // when the composer or a timeline card covers all real messages there.
+            if (!measuredWindow) return@snapshotFlow null
             val forward = historyScrollForward ?: return@snapshotFlow HistoryPageDemand(null)
-            val newer = historyPageDirection(if (listState.canScrollBackward) first else 0,
-                if (listState.canScrollForward) window.lastIndex - last else 0,
+            val newer = historyPageDirection(if (!listState.canScrollBackward) 0 else first.takeIf { it >= 0 } ?: Int.MAX_VALUE,
+                if (!listState.canScrollForward) 0 else if (last >= 0) window.lastIndex - last else Int.MAX_VALUE,
                 forward, newerHistoryDeferred) ?: return@snapshotFlow HistoryPageDemand(null)
             val boundary = if (newer) currentHistoryPageAnchor.second else currentHistoryPageAnchor.first
             HistoryPageDemand(newer, boundary, currentHistoryDataRevision)
@@ -1470,7 +1473,8 @@ internal fun ChatMessageList(
                 Triple(layout.viewportSize, Triple(layout.beforeContentPadding, layout.afterContentPadding,
                     currentOcclusionPx + currentFollowClearancePx),
                     Triple(resumeReady, currentNestedTail.contentHeight,
-                        Triple(currentTailKey, currentNestedTail, currentNestedTail.textClearance.typingPending))))
+                        Triple(currentTailKey, currentNestedTail, currentNestedTail.textClearance.typingPending)))) to
+                (listState.canScrollForward to (tail?.let(::revealSettled) == true))
         }.collect { target ->
             if (target == null) {
                 motion.reset()
@@ -1567,10 +1571,13 @@ internal fun ChatMessageList(
                     currentPacedDocumentOwner != currentTailKey &&
                     (tail.hasBodyTextActions() && tail.workProcess?.running != true || tail.hasLiveWorkflowReasoning()) &&
                     last.size >= layout.viewportSize.height - currentOcclusionPx
-                // The immediate document path has no queued outer character motion. At the physical end,
-                // wait for a new measured extent instead of polling the same last pixel.
-                if (documentOverflow && !listState.canScrollForward) {
+                // At the physical end, settled output has no further scroll to pay. A viewport
+                // or reveal change will wake the follower; repeatedly scrolling here cannot help.
+                if (!listState.canScrollForward && (documentOverflow ||
+                        tail != null && tail.status != RunStatus.RUNNING && revealSettled(tail) &&
+                        !currentNestedTail.textClearance.typingPending)) {
                     resumeFollowPending = false
+                    currentNestedTail.textClearance.finishPacedFollow()
                     motion.reset()
                     return@collect
                 }

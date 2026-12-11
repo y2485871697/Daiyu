@@ -359,7 +359,7 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
     fun testAutomaticHistoryContinuesWhenRetainedWindowReachesItsRowLimit() {
         val conversation = seedHistory("bounded-history", 120)
         mainThread { activity.select(conversation) }
-        awaitShown { it.size == 50 }
+        awaitShown { it.size == 50 && (field("displayWindow\$delegate") as State<*>).value == null }
         val persisted = fixture.database.messages(conversation.id, limit = 200).map { it.first }
         val oldest = fixture.database.messages(conversation.id, before = persisted.first(), limit = 200).map { it.first }
         val allSequences = oldest + persisted
@@ -384,11 +384,11 @@ class AcceptedHistoryActivityTest : WiredActivityTestCase() {
         mainThread { assertEquals(true, field("historyNewerDeferred")) }
         val list = ui.onNodeWithTag("chat-messages")
         list.performScrollToIndex(197)
-        list.performTouchInput { swipeUp() }
+        list.performTouchInput { swipeUp(startY = height * .60f, endY = height * .20f) }
         // One visit to the edge must chain both newer pages without a second gesture.
         awaitShown { it.last().second.id == MessageId("bounded-history-answer-119") && field("historyNewerDeferred") == false }
         list.performScrollToIndex(199)
-        list.performTouchInput { swipeUp() }
+        list.performTouchInput { swipeUp(startY = height * .60f, endY = height * .20f) }
         ui.waitForIdle()
         mainThread {
             assertEquals(MessageId("bounded-history-answer-119"), shown().last().second.id)

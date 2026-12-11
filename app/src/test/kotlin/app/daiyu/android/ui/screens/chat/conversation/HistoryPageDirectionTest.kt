@@ -15,8 +15,13 @@ class HistoryPageDirectionTest {
         assertEquals(false, historyPageDirection(first = 28, fromEnd = 0, forward = false, hasNewer = true))
     }
 
+    @Test fun preloadsBeforeTheFormerThirtySixRowBoundary() {
+        assertEquals(true, historyPageDirection(first = 120, fromEnd = 63, forward = true, hasNewer = true))
+        assertEquals(false, historyPageDirection(first = 63, fromEnd = 120, forward = false, hasNewer = true))
+    }
+
     @Test fun leavingLookaheadWithdrawsDemandEvenNearTheOtherEdge() {
-        assertNull(historyPageDirection(first = 0, fromEnd = 36, forward = true, hasNewer = true))
-        assertNull(historyPageDirection(first = 36, fromEnd = 0, forward = false, hasNewer = true))
+        assertNull(historyPageDirection(first = 0, fromEnd = 64, forward = true, hasNewer = true))
+        assertNull(historyPageDirection(first = 64, fromEnd = 0, forward = false, hasNewer = true))
     }
 }

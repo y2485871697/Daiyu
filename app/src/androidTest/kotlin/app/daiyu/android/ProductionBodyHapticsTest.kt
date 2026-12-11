@@ -347,11 +347,17 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
                         android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
             }
-            ui.waitUntil(5_000) { ui.mainClock.advanceTimeByFrame()
-                original.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED }
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                var focused = false
+                controlMain {
+                    focused = original.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED &&
+                        original.window.decorView.hasWindowFocus()
+                }
+                focused
+            }
             ui.mainClock.autoAdvance = automatic
-            ui.waitUntil(20_000) { if (!ui.mainClock.autoAdvance) ui.mainClock.advanceTimeByFrame()
-                ui.onAllNodesWithTag("chat-send").fetchSemanticsNodes().size == 1 }
+            node("chat-send").assertIsDisplayed()
             assertEquals(1, fixture.opens.get())
             assertTrue(requests.any { it.background })
             node("chat-control").assertDoesNotExist()

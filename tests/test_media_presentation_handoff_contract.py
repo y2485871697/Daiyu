@@ -73,7 +73,7 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         host = (SRC / 'ImageChatHost.kt').read_text()
         self.assertIn('thumbnails.videos[video.reference]?.let { lease.installAcceptedVideoCover(video.reference, it) }', host)
         loader = host.split('override suspend fun loadVideo', 1)[1].split('override fun cached(owner:', 1)[0]
-        self.assertIn('it.acceptedDraftCover && maxEdge == 1024', loader)
+        self.assertIn('it.acceptedDraftCover && maxEdge == CHAT_INLINE_VIDEO_EDGE', loader)
         self.assertNotIn('controller.validateMessageVideo(', loader)
 
     def test_queued_media_installs_only_exact_durable_thumbnails_before_entrance(self):
@@ -206,11 +206,11 @@ class MediaSubmissionHandoffContract(unittest.TestCase):
     def test_inline_prefetch_matches_list_resolution_and_keeps_window_intersections(self):
         conversation = SRC / 'ui/screens/chat/conversation'
         listing = (conversation / 'ChatMessageList.kt').read_text()
-        self.assertIn('loadMessageVideo(block.video, loader, 1024)', listing)
+        self.assertIn('loadMessageVideo(block.video, loader, CHAT_INLINE_VIDEO_EDGE)', listing)
         self.assertIn('loadMessageImage(block.image, loader, CHAT_INLINE_IMAGE_EDGE)', listing)
         content = (conversation / 'MessageContent.kt').read_text()
         self.assertIn('loadMessageImage(image, loader, CHAT_INLINE_IMAGE_EDGE)', content)
-        self.assertIn('loadMessageVideo(video, loader, 1024)', content)
+        self.assertIn('loadMessageVideo(video, loader, CHAT_INLINE_VIDEO_EDGE)', content)
         self.assertIn('for (distance in 1..MEDIA_LOOKAHEAD_ROWS)', listing)
         self.assertIn('mediaAt(at(distance, !newer))', listing)
         self.assertIn('this is MessageContentUi.Image || this is MessageContentUi.Video', content)

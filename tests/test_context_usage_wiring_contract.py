@@ -91,6 +91,16 @@ class ContextUsageWiringContractTest(unittest.TestCase):
         self.assertIn('check(db.insertOrThrow("context_archives"', insert)
         self.assertIn('!= -1L)', insert)
 
+    def test_idle_summary_commit_reloads_actual_without_a_new_model_request(self):
+        controller = text('ChatController.kt')
+        activity = controller.split('private fun postCompressionActivity(', 1)[1].split('internal fun timelineHistory', 1)[0]
+        success = activity.split('if (!value.running && value.succeeded && value.failure == null && value.taskId == null)', 1)[1].split('if (value.running)', 1)[0]
+        self.assertIn('value.runId == null && completedMainCompression[value.conversationId] != value.id', success)
+        self.assertIn('idleCompressionUsageRevision.incrementAndGet()', success)
+        self.assertIn('(runtimeStore?.contextUsageRevision ?: 0L) + idleCompressionUsageRevision.get()', controller)
+        self.assertIn('contextReceiptRevision = controller.contextUsageRevision', text('MainActivity.kt'))
+        self.assertIn('LaunchedEffect(controller, conversation, receiptRevision,', text('ui/screens/chat/conversation/ChatContextUsage.kt'))
+
     def test_all_request_sources_update_the_conversation_ledger(self):
         for path in ('storage/SQLiteRuntimeStore.kt', 'model/usage/SQLiteAdditionalUsageStore.kt',
                      'model/usage/SQLiteChildUsageStore.kt', 'context/SQLitePreparationRuntime.kt'):

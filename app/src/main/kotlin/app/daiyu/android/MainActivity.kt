@@ -7343,7 +7343,7 @@ class MainActivity : ComponentActivity() {
                     is MessageBlock.Video -> {
                         val ref = app.daiyu.android.storage.MessageVideoBlockCodec.toAsset(block)
                         retain(controller.messageVideoThumbnail(id, app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi(ref.owner, ref),
-                            1024, cancelled)) { videos[ref] = it }
+                            CHAT_INLINE_VIDEO_EDGE, cancelled)) { videos[ref] = it }
                     }
                     else -> Unit
                 }

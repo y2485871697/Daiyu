@@ -1660,8 +1660,8 @@ internal fun ChatMessageList(
                     is MessageContentUi.Image -> if (loader.cached(block.image.expectedOwner, block.image.reference, CHAT_INLINE_IMAGE_EDGE) == null) {
                         loadMessageImage(block.image, loader, CHAT_INLINE_IMAGE_EDGE)
                     } else Unit
-                    is MessageContentUi.Video -> if (loader.cachedVideo(block.video.expectedOwner, block.video.reference, 1024) == null) {
-                        loadMessageVideo(block.video, loader, 1024)
+                    is MessageContentUi.Video -> if (loader.cachedVideo(block.video.expectedOwner, block.video.reference, CHAT_INLINE_VIDEO_EDGE) == null) {
+                        loadMessageVideo(block.video, loader, CHAT_INLINE_VIDEO_EDGE)
                     } else Unit
                     else -> Unit
                 }
@@ -1712,7 +1712,7 @@ internal fun ChatMessageList(
         }.collect { (visible, nearby) ->
             fun lacksThumbnail(block: MessageContentUi): Boolean = when (block) {
                 is MessageContentUi.Image -> loader.cached(block.image.expectedOwner, block.image.reference, CHAT_INLINE_IMAGE_EDGE) == null
-                is MessageContentUi.Video -> loader.cachedVideo(block.video.expectedOwner, block.video.reference, 1024) == null
+                is MessageContentUi.Video -> loader.cachedVideo(block.video.expectedOwner, block.video.reference, CHAT_INLINE_VIDEO_EDGE) == null
                 else -> false
             }
             val missing = nearby.asSequence().distinct().filter(::lacksThumbnail)

@@ -259,6 +259,7 @@ class ChatController internal constructor(private val application:Application,
         } }
     }
     private val completedMainCompression = linkedMapOf<String, String>()
+    private val idleCompressionUsageRevision = java.util.concurrent.atomic.AtomicLong()
     @Synchronized internal fun completedMainCompression(conversationId: ConversationId?): String? =
         conversationId?.value?.let(completedMainCompression::get)
     private val compressionWaitSpans = linkedMapOf<String, RuntimeDiagnostics.Span>()
@@ -292,6 +293,9 @@ class ChatController internal constructor(private val application:Application,
                     compressionWaitSpans[value.id] = RuntimeDiagnostics.begin(RuntimeDiagnostics.Stage.SUMMARY_WAIT)
             } else compressionWaitSpans.remove(value.id)?.end()
             if (!value.running && value.succeeded && value.failure == null && value.taskId == null) {
+                // Idle compression invalidates the receipt in its own transaction, not a run checkpoint.
+                if (value.runId == null && completedMainCompression[value.conversationId] != value.id)
+                    idleCompressionUsageRevision.incrementAndGet()
                 completedMainCompression[value.conversationId] = value.id
                 while (completedMainCompression.size > 32) completedMainCompression.remove(completedMainCompression.keys.first())
             }
@@ -2355,7 +2359,7 @@ class ChatController internal constructor(private val application:Application,
         }
     }
     internal val usageRevision: Long get() = ConversationUsageStore.revision.get()
-    internal val contextUsageRevision: Long get() = runtimeStore?.contextUsageRevision ?: 0L
+    internal val contextUsageRevision: Long get() = (runtimeStore?.contextUsageRevision ?: 0L) + idleCompressionUsageRevision.get()
     /** A persisted actual-input receipt, never checkpoint billing totals or local afterTokens. */
     internal fun cloudContextUsage(conversation: ConversationId?): app.daiyu.android.ui.model.CloudContextUsageUi {
         check(Looper.myLooper() != Looper.getMainLooper()) { "context_usage_requires_worker" }

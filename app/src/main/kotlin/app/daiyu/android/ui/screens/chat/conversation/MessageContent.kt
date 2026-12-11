@@ -3,14 +3,11 @@ package app.daiyu.android.ui.screens.chat.conversation
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
@@ -63,7 +60,6 @@ internal fun MessageContent(
     textBody: @Composable (MessageContentUi.Text, Modifier) -> Unit = { text, modifier -> MessageMarkdown(text.text, modifier, markdown) },
 ) {
     val ranges = remember(content) { messageContentRanges(content.map { it.isInlineMedia() }) }
-    val singleImage = remember(content) { content.count { it is MessageContentUi.Image } == 1 }
     val imageNumbers = remember(content, imageOffset) {
         var number = imageOffset
         content.map { if (it is MessageContentUi.Image) ++number else 0 }
@@ -109,7 +105,7 @@ internal fun MessageContent(
                                 .then(if (workflowTimeline) Modifier.padding(start = 18.dp) else Modifier))
                             is MessageContentUi.Reasoning -> reasoningBody(block.reported, (connectors[index] ?: WorkflowConnector(false, false, false)).after)
                             is MessageContentUi.Image, is MessageContentUi.Video -> MessageMediaGroup(
-                                content, range, imageNumbers, imageLoader, mediaInteractive, singleImage,
+                                content, range, imageNumbers, imageLoader, mediaInteractive,
                                 Modifier.then(if (workflowTimeline) Modifier.padding(start = 18.dp) else Modifier)
                                     .testTag("message-media-group:$index"),
                             )
@@ -156,65 +152,52 @@ private fun SpacedMessageEntry(
 @Composable
 private fun MessageMediaGroup(
     content: List<MessageContentUi>, range: IntRange, imageNumbers: List<Int>, loader: MessageImageLoader?, interactive: Boolean,
-    singleImage: Boolean, modifier: Modifier,
+    modifier: Modifier,
 ) {
     val items = range.map { content[it] }
-    // The load state lives under the same source key as the thumbnail, not its grid position.
-    val results = items.mapIndexed { offset, block ->
-        key(block.workflowKey(range.first + offset)) {
-            when (block) {
-                is MessageContentUi.Image -> rememberMessageImageResult(block.image, loader).value
-                is MessageContentUi.Video -> rememberMessageVideoResult(block.video, loader).value
-                else -> null
-            }
-        }
-    }
-    val standalone = if (singleImage) items.singleOrNull() as? MessageContentUi.Image else null
-    if (standalone != null) {
-        Box(modifier.traceInlineMediaDraw(results)) {
-            MessageImageThumbnail(standalone.image, imageNumbers[range.first], checkNotNull(results.single()),
-                compact = false, modifier = Modifier.standaloneImageSize(), interactive = interactive, thumbnailCard = true)
-        }
-        return
-    }
-    val aspects = items.map {
-        when (it) {
-            is MessageContentUi.Image -> imageAspect(it.image, loader)
-            is MessageContentUi.Video -> referenceAspectRatio(it.video.reference.width, it.video.reference.height)
-            else -> null
-        }
-    }
-    MessageMediaGrid(aspects, items.mapIndexed { offset, block -> block.workflowKey(range.first + offset) },
-        modifier.traceInlineMediaDraw(results)) { offset ->
-        when (val block = items[offset]) {
-            is MessageContentUi.Image -> MessageImageThumbnail(block.image, imageNumbers[range.first + offset],
-                results[offset] ?: MessageImageLoadResult.Unavailable, compact = false, interactive = interactive)
-            is MessageContentUi.Video -> MessageVideo(block.video, range.first + offset + 1,
-                result = results[offset] ?: MessageImageLoadResult.Unavailable, interactive = interactive)
-            else -> Unit
-        }
+    MessageMediaStrip(items.mapIndexed { offset, block -> block.workflowKey(range.first + offset) }, modifier) { offset ->
+        val index = range.first + offset
+        MessageMediaCard(items[offset], imageNumbers[index], index + 1, loader, interactive)
     }
 }
 
-/** A draw receipt is not a viewport receipt: lazy-layout lookahead may draw offscreen. */
 @Composable
-private fun Modifier.traceInlineMediaDraw(results: List<MessageImageLoadResult?>): Modifier {
+private fun MessageMediaCard(block: MessageContentUi, imageNumber: Int, videoNumber: Int,
+    loader: MessageImageLoader?, interactive: Boolean,
+) {
+    when (block) {
+        is MessageContentUi.Image -> {
+            val result by rememberMessageImageResult(block.image, loader)
+            MessageImageThumbnail(block.image, imageNumber, result, compact = false,
+                modifier = Modifier.traceInlineMediaDraw(result), interactive = interactive)
+        }
+        is MessageContentUi.Video -> {
+            val result by rememberMessageVideoResult(block.video, loader)
+            MessageVideo(block.video, videoNumber, Modifier.traceInlineMediaDraw(result), result, interactive)
+        }
+        else -> Unit
+    }
+}
+
+/** Composition and drawing can happen in lookahead, before the card enters the viewport. */
+@Composable
+private fun Modifier.traceInlineMediaDraw(result: MessageImageLoadResult): Modifier {
     if (!ChatGeometryTrace.active) return this
     val trace = remember { InlineMediaDrawTrace(ChatGeometryTrace.newId()) }
-    val states = results.map { it?.traceState() }
+    val state = result.traceState()
     return drawWithContent {
         drawContent()
-        if (ChatGeometryTrace.active && trace.last != states) {
-            trace.last = states
+        if (ChatGeometryTrace.active && trace.last != state) {
+            trace.last = state
             ChatGeometryTrace.sample("inline_media_draw", "group" to trace.id,
-                "loading" to states.count { it == "loading" }, "ready" to states.count { it == "ready" },
-                "unavailable" to states.count { it == "unavailable" })
+                "loading" to if (state == "loading") 1 else 0, "ready" to if (state == "ready") 1 else 0,
+                "unavailable" to if (state == "unavailable") 1 else 0)
         }
     }
 }
 
 private class InlineMediaDrawTrace(val id: Long) {
-    var last: List<String?>? = null
+    var last: String? = null
 }
 
 private fun MessageImageLoadResult.traceState(): String = when (this) {
@@ -265,28 +248,20 @@ private fun rememberMessageImageResult(image: MessageImageUi, loader: MessageIma
 @Composable
 private fun rememberMessageVideoResult(video: MessageVideoUi, loader: MessageImageLoader?): State<MessageImageLoadResult> {
     val initial = if (loader == null || video.expectedOwner != video.reference.owner)
-        MessageImageLoadResult.Unavailable else loader.cachedVideo(video.expectedOwner, video.reference, 1024)
+        MessageImageLoadResult.Unavailable else loader.cachedVideo(video.expectedOwner, video.reference, CHAT_INLINE_VIDEO_EDGE)
             ?.let(MessageImageLoadResult::Ready) ?: MessageImageLoadResult.Loading
     return key(video, loader) {
         produceState<MessageImageLoadResult>(initialValue = initial, video, loader) {
-            loader?.cachedVideo(video.expectedOwner, video.reference, 1024)?.let {
+            loader?.cachedVideo(video.expectedOwner, video.reference, CHAT_INLINE_VIDEO_EDGE)?.let {
                 value = MessageImageLoadResult.Ready(it)
             }
             value = traceInlineMediaLoad("video", initial) {
-                loader?.verifiedInlineVideo(video.expectedOwner, video.reference, 1024)
-                    ?.let(MessageImageLoadResult::Ready) ?: withContext(Dispatchers.IO) { loadMessageVideo(video, loader, 1024) }
+                loader?.verifiedInlineVideo(video.expectedOwner, video.reference, CHAT_INLINE_VIDEO_EDGE)
+                    ?.let(MessageImageLoadResult::Ready) ?: withContext(Dispatchers.IO) { loadMessageVideo(video, loader, CHAT_INLINE_VIDEO_EDGE) }
             }
         }
     }
 }
-
-internal fun referenceAspectRatio(width: Int, height: Int): Float? =
-    if (width > 0 && height > 0) width.toFloat() / height else null
-
-private fun imageAspect(image: MessageImageUi, loader: MessageImageLoader?): Float? =
-    loader?.imageAspect(image) ?: referenceAspectRatio(image.reference.width, image.reference.height)
-
-private fun Modifier.standaloneImageSize() = width(108.dp).aspectRatio(3f / 4f)
 
 /** The editor's compact 72dp call remains independent from message media geometry. */
 @Composable
@@ -297,19 +272,19 @@ internal fun MessageImage(image: MessageImageUi, number: Int, loader: MessageIma
             modifier = Modifier.fillMaxWidth().height(72.dp))
     } else {
         MessageImageThumbnail(image, number, result, compact = false,
-            modifier = Modifier.standaloneImageSize(), thumbnailCard = true)
+            modifier = Modifier.messageMediaFrame())
     }
 }
 
 @Composable
 private fun MessageImageThumbnail(
     image: MessageImageUi, number: Int, result: MessageImageLoadResult, compact: Boolean, modifier: Modifier = Modifier,
-    interactive: Boolean = true, thumbnailCard: Boolean = false,
+    interactive: Boolean = true,
 ) {
     val openPreview = LocalOpenChatMediaPreview.current
     val ready = result is MessageImageLoadResult.Ready && image.expectedOwner == image.reference.owner
     Box(modifier.clip(RoundedCornerShape(8.dp))
-        .then(if (ready && !thumbnailCard) Modifier else Modifier.background(MiuixTheme.colorScheme.surfaceVariant))
+        .background(MiuixTheme.colorScheme.surfaceVariant)
         .testTag("message-image:$number")
         .clickable(enabled = interactive && ready, role = Role.Button, onClickLabel = "查看原始媒体") {
             if (interactive && ready) openPreview(messageImagePreviewKey(image))
@@ -339,20 +314,18 @@ internal fun MessageVideo(video: MessageVideoUi, number: Int, modifier: Modifier
     val ownerMatches = video.expectedOwner == video.reference.owner
     val ready = ownerMatches && result is MessageImageLoadResult.Ready
     Box(modifier.clip(RoundedCornerShape(8.dp))
-        .then(if (ready) Modifier else Modifier.background(MiuixTheme.colorScheme.surfaceVariant))
+        .background(MiuixTheme.colorScheme.surfaceVariant)
         .testTag("message-video:$number")
         .clickable(enabled = interactive && ownerMatches, role = Role.Button, onClickLabel = "播放视频") {
             if (interactive && ownerMatches) openPreview(messageVideoPreviewKey(video))
         }, contentAlignment = Alignment.Center) {
         if (ready) Image((result as MessageImageLoadResult.Ready).bitmap, contentDescription = "消息视频缩略图 $number",
             modifier = Modifier.fillMaxSize().testTag("message-video-thumbnail:$number"), contentScale = ContentScale.Fit)
-        if (ready) Icon(Icons.Filled.PlayArrow, contentDescription = "消息视频 $number，播放视频",
+        if (ownerMatches && result !== MessageImageLoadResult.Unavailable) Icon(Icons.Filled.PlayArrow, contentDescription = "消息视频 $number，播放视频",
             modifier = Modifier.size(44.dp).background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
                 .padding(7.dp).testTag("message-video-play:$number"), tint = Color.White)
         else if (!ownerMatches || result === MessageImageLoadResult.Unavailable) {
             MessageImageStatus("视频封面不可用", "视频封面不可用", false)
-        } else {
-            MessageImageStatus("视频封面加载中…", "视频封面加载中", false)
         }
     }
 }
@@ -364,30 +337,38 @@ internal fun rememberWorkflowItem(item: MessageContentUi): MessageContentUi = re
 /** Borrow the admitted edit's exact sources. Rejection leaves these draft assets with the editor. */
 @Composable
 internal fun PendingEditMedia(text: String, media: ChatEditPreviewMedia, actions: ChatScreenActions, loader: MessageImageLoader?) {
-    val content = remember(text, media.originals) {
-        listOfNotNull(text.takeIf { it.isNotBlank() }?.let { MessageContentUi.Text("edited-user", it) }) + media.originals
+    if (text.isNotBlank()) MessageContent(listOf(MessageContentUi.Text("edited-user", text)), actions, loader,
+        markdown = false, fillWidth = false, mediaInteractive = false,
+        textBody = { item, modifier -> UserMessageText(item.text, modifier) })
+    val keys = remember(media.originals, media.addedImages) {
+        media.originals.mapIndexed { index, item -> item.workflowKey(index) } + media.addedImages.map { "draft:${it.id}" }
     }
-    if (content.isNotEmpty()) MessageContent(content, actions, loader, markdown = false, fillWidth = false,
-        mediaInteractive = false, textBody = { item, modifier -> UserMessageText(item.text, modifier) })
-    val previews = media.addedImages.map { image ->
-        val prepared = media.preparedAddedImages[image]
-        if (prepared != null) MessageImageLoadResult.Ready(prepared)
-        else key(image, media.loadAddedImage) {
-            produceState<MessageImageLoadResult>(MessageImageLoadResult.Loading) {
-                value = try { MessageImageLoadResult.Ready(media.loadAddedImage(image, 384)) }
-                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                catch (_: Exception) { MessageImageLoadResult.Unavailable }
-            }.value
-        }
-    }
-    if (previews.isNotEmpty()) MessageMediaGrid(media.addedImages.map { referenceAspectRatio(it.width, it.height) }, media.addedImages.map { it.id },
-        Modifier.padding(top = if (content.isEmpty()) 0.dp else 10.dp).testTag("pending-edit-added-images")) { index ->
-        Box(Modifier.clip(RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-            when (val result = previews[index]) {
-                MessageImageLoadResult.Loading -> MessageImageStatus("图片加载中…", "图片加载中", false)
-                MessageImageLoadResult.Unavailable -> MessageImageStatus("图片不可用", "图片不可用", false)
-                is MessageImageLoadResult.Ready -> Image(result.bitmap, "待发送图片 ${index + 1}",
-                    Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+    MessageMediaStrip(keys,
+        Modifier.padding(top = if (text.isBlank()) 0.dp else 10.dp).testTag("pending-edit-added-images")) { index ->
+        val original = media.originals.getOrNull(index)
+        if (original != null) {
+            val imageNumber = media.originals.take(index + 1).count { it is MessageContentUi.Image }
+            MessageMediaCard(original, imageNumber, index + (if (text.isBlank()) 1 else 2), loader, interactive = false)
+        } else {
+            val offset = index - media.originals.size
+            val image = media.addedImages[offset]
+            val prepared = media.preparedAddedImages[image]
+            val result = if (prepared != null) MessageImageLoadResult.Ready(prepared)
+            else key(image, media.loadAddedImage) {
+                produceState<MessageImageLoadResult>(MessageImageLoadResult.Loading) {
+                    value = try { MessageImageLoadResult.Ready(media.loadAddedImage(image, CHAT_INLINE_IMAGE_EDGE)) }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { MessageImageLoadResult.Unavailable }
+                }.value
+            }
+            Box(Modifier.clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center) {
+                when (result) {
+                    MessageImageLoadResult.Loading -> Unit
+                    MessageImageLoadResult.Unavailable -> MessageImageStatus("图片不可用", "图片不可用", false)
+                    is MessageImageLoadResult.Ready -> Image(result.bitmap, "待发送图片 ${offset + 1}",
+                        Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                }
             }
         }
     }

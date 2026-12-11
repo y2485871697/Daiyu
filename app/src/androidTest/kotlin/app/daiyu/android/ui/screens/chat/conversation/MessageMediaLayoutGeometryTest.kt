@@ -92,27 +92,32 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         nearDp(0f, host.right - bubble.right)
     }
 
-    fun testPortraitVideoUsesPersistedThumbnailGeometryAndCenteredPlayOverlay() {
-        val videoOwner = app.daiyu.android.media.video.MessageVideoOwner(
-            "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002")
-        val video = MessageVideoUi(videoOwner, app.daiyu.android.media.video.MessageVideoReference(videoOwner,
-            "00000000-0000-0000-0000-000000000003", "video/mp4", 24, "a".repeat(64), 14332, 1080, 2344))
-        val loader = object : MessageImageLoader {
-            override suspend fun load(expectedOwner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int) =
-                ImageBitmap(100, 200)
-            override suspend fun loadVideo(expectedOwner: app.daiyu.android.media.video.MessageVideoOwner,
-                reference: app.daiyu.android.media.video.MessageVideoReference, maxEdge: Int) = ImageBitmap(108, 234)
-        }
+    private fun video(number: Int): MessageVideoUi {
+        val owner = app.daiyu.android.media.video.MessageVideoOwner("layout-chat", "layout-message")
+        return MessageVideoUi(owner, app.daiyu.android.media.video.MessageVideoReference(owner,
+            "00000000-0000-0000-0000-${(100 + number).toString().padStart(12, '0')}",
+            "video/mp4", 24, "a".repeat(64), 14332, 1080, 2344))
+    }
+
+    private val mixedLoader = object : MessageImageLoader {
+        override suspend fun load(expectedOwner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int) =
+            ImageBitmap(100, 200)
+        override suspend fun loadVideo(expectedOwner: app.daiyu.android.media.video.MessageVideoOwner,
+            reference: app.daiyu.android.media.video.MessageVideoReference, maxEdge: Int) = ImageBitmap(108, 234)
+    }
+
+    fun testPortraitVideoUsesFixedCardAndCenteredPlayOverlay() {
+        val video = video(1)
         val turn = ChatTurnUi.User("layout-user", "视频", content = listOf(MessageContentUi.Text("caption", "视频"),
             MessageContentUi.Video(video)))
-        mount { UserTurn(turn, ChatScreenActions(), loader) }
+        mount { UserTurn(turn, ChatScreenActions(), mixedLoader) }
         ui.waitUntil(5_000) {
             ui.onAllNodesWithTag("message-video-thumbnail:2", useUnmergedTree = true).fetchSemanticsNodes().size == 1
         }
         val frame = ui.onNodeWithTag("message-video:2", useUnmergedTree = true).unclippedBounds()
         val play = ui.onNodeWithTag("message-video-play:2", useUnmergedTree = true).unclippedBounds()
-        nearDp(360f, frame.height)
-        nearDp(360f * 1080f / 2344f, frame.width)
+        nearDp(144f, frame.height)
+        nearDp(108f, frame.width)
         assertTrue(abs(frame.center.x - play.center.x) <= 2f)
         assertTrue(abs(frame.center.y - play.center.y) <= 2f)
         ui.onNodeWithText("▶ 播放视频", useUnmergedTree = true).assertDoesNotExist()
@@ -170,14 +175,14 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         assertTrue(photo.top >= caption.bottom)
     }
 
-    fun testTwoPortraitUserBubbleWrapsGridAndPreservesItsGap() {
+    fun testTwoCardsWithTextWrapTheBubbleAndPreserveTheGap() {
         mountUser(listOf(MessageContentUi.Text("caption", "两张图"), MessageContentUi.Image(image(1)),
             MessageContentUi.Image(image(2))))
         waitForImages(2)
         val a = bounds(1); val b = bounds(2)
         val grid = ui.onNodeWithTag("message-media-group:1", useUnmergedTree = true).unclippedBounds()
         val caption = ui.onNodeWithTag("message-content-text:0", useUnmergedTree = true).unclippedBounds()
-        nearDp(108f, a.width); nearDp(216f, a.height)
+        nearDp(108f, a.width); nearDp(144f, a.height)
         nearDp(8f, b.left - a.right)
         assertTrue(abs(a.top - b.top) <= 1f)
         assertTrue(caption.bottom <= grid.top)
@@ -226,7 +231,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         assertTrue(after.top >= photo.bottom)
     }
 
-    fun testDelayedMediaDoesNotMoveTheGridOrFollowingText() {
+    fun testDelayedMediaDoesNotMoveTheStripOrFollowingText() {
         val release = kotlinx.coroutines.CompletableDeferred<Unit>()
         val content = listOf(MessageContentUi.Image(image(1)), MessageContentUi.Image(image(2)),
             MessageContentUi.Image(image(3, width = 200, height = 100)), MessageContentUi.Text("after", "后文"))
@@ -263,32 +268,46 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         assertTrue(barrier.top >= maxOf(a.bottom, b.bottom))
         assertTrue(c.top >= barrier.bottom)
         assertTrue(abs(c.left - a.left) <= 1f)
-        nearDp(180f, c.width); nearDp(360f, c.height)
+        nearDp(108f, c.width); nearDp(144f, c.height)
     }
 
-    fun testFourImagesFormRowMajorTwoColumnGrid() {
-        mount {
-            MessageContent((1..4).map { MessageContentUi.Image(image(it, height = 100)) }, ChatScreenActions(),
-                MessageImageLoader { _, _, _ -> ImageBitmap(100, 100) }, markdown = false)
-        }
-        waitForImages(4)
-        val a = bounds(1); val b = bounds(2); val c = bounds(3); val d = bounds(4)
-        nearDp(8f, b.left - a.right); nearDp(8f, c.top - a.bottom)
-        assertTrue(abs(a.top - b.top) <= 1f && abs(c.top - d.top) <= 1f)
-        assertTrue(abs(a.left - c.left) <= 1f && abs(b.left - d.left) <= 1f)
-        nearDp(156f, a.width); nearDp(156f, a.height)
-    }
+    fun testTwentyMixedCardsScrollInOneRowWithoutMovingTextOrResizing() {
+        val last = video(20)
+        val content = listOf(MessageContentUi.Text("caption", "图片和视频一起发")) +
+            (1..20).map { index ->
+                if (index % 2 == 0) MessageContentUi.Video(video(index))
+                else MessageContentUi.Image(image(index, width = if (index % 3 == 0) 300 else 100))
+            }
+        val turn = ChatTurnUi.User("layout-user", "图片和视频一起发", content = content)
+        mount { UserTurn(turn, ChatScreenActions(), mixedLoader) }
+        val strip = ui.onNodeWithTag("message-media-group:1", useUnmergedTree = true)
+        val caption = ui.onNodeWithTag("message-content-text:0", useUnmergedTree = true)
+        val first = ui.onNodeWithTag("message-image:1", useUnmergedTree = true)
+        val second = ui.onNodeWithTag("message-video:3", useUnmergedTree = true)
+        val final = ui.onNodeWithTag("message-video:21", useUnmergedTree = true)
+        val stripBefore = strip.unclippedBounds()
+        val captionBefore = caption.unclippedBounds()
+        val a = first.unclippedBounds(); val b = second.unclippedBounds()
+        nearDp(144f, stripBefore.height)
+        nearDp(108f, a.width); nearDp(108f, b.width)
+        nearDp(144f, a.height); nearDp(144f, b.height)
+        nearDp(8f, b.left - a.right); nearDp(0f, b.top - a.top)
+        assertTrue(captionBefore.bottom <= stripBefore.top)
+        final.assertIsNotDisplayed()
 
-    fun testTwoLandscapeImagesStackWithoutFullWidthBackingOrAspectDistortion() {
-        mount {
-            MessageContent((1..2).map { MessageContentUi.Image(image(it, width = 200, height = 100)) }, ChatScreenActions(),
-                MessageImageLoader { _, _, _ -> ImageBitmap(200, 100) }, markdown = false)
-        }
-        waitForImages(2)
-        val a = bounds(1); val b = bounds(2)
-        nearDp(320f, a.width); nearDp(160f, a.height)
-        nearDp(8f, b.top - a.bottom)
-        assertTrue(abs(a.left - b.left) <= 1f)
+        strip.performTouchInput { swipeLeft() }
+        first.assertIsNotDisplayed()
+        assertEquals(captionBefore, caption.unclippedBounds())
+        assertEquals(stripBefore, strip.unclippedBounds())
+
+        strip.performScrollToIndex(19)
+        val z = final.unclippedBounds()
+        final.assertIsDisplayed()
+        nearDp(108f, z.width); nearDp(144f, z.height); nearDp(0f, z.top - a.top)
+        assertTrue(z.right <= stripBefore.right + 2f)
+        assertEquals(captionBefore, caption.unclippedBounds())
+        final.performClick()
+        ui.runOnIdle { assertEquals(listOf(messageVideoPreviewKey(last)), opened) }
     }
 
     fun testReadyImageEntersMixedOriginalViewerAndCompactStaysSeventyTwoDp() {

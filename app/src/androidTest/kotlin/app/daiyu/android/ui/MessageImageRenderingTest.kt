@@ -255,7 +255,7 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
         } finally { ready.cancel() }
     }
 
-    fun testColdHistoryVideoShowsLoadingUntilCoverIsReady() = checkColdHistoryVideo(available = true)
+    fun testColdHistoryVideoKeepsPlayButtonWhileTheCoverArrives() = checkColdHistoryVideo(available = true)
 
     fun testColdHistoryVideoStillReportsAnUnavailableCover() = checkColdHistoryVideo(available = false)
 
@@ -275,11 +275,12 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             show { MessageContent(listOf(MessageContentUi.Video(video)), ChatScreenActions(), loader, markdown = false) }
             ui.waitUntil(5_000) { entered.get() == 1 }
             ui.onNodeWithTag("message-video:1", useUnmergedTree = true).assertExists().assertHasClickAction()
-            ui.onNodeWithText("视频封面加载中…", useUnmergedTree = true).assertIsDisplayed()
+            ui.onNodeWithTag("message-video-play:1", useUnmergedTree = true).assertIsDisplayed()
+            ui.onNodeWithText("视频封面加载中…", useUnmergedTree = true).assertDoesNotExist()
             ui.onNodeWithText("视频封面不可用", useUnmergedTree = true).assertDoesNotExist()
             ui.onNodeWithTag("message-video-thumbnail:1", useUnmergedTree = true).assertDoesNotExist()
             ready.complete(if (available) ImageBitmap(32, 24) else null)
-            val terminal = if (available) ui.onAllNodesWithTag("message-video-play:1", useUnmergedTree = true)
+            val terminal = if (available) ui.onAllNodesWithTag("message-video-thumbnail:1", useUnmergedTree = true)
                 else ui.onAllNodesWithText("视频封面不可用", useUnmergedTree = true)
             ui.waitUntil(5_000) { terminal.fetchSemanticsNodes().size == 1 }
             val cover = ui.onNodeWithTag("message-video-thumbnail:1", useUnmergedTree = true)
@@ -347,7 +348,7 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             }
             ui.onNodeWithText("history row 20").assertIsDisplayed()
             ui.waitUntil(5_000) { warmPixels.get() === bitmap }
-            assertEquals(if (isVideo) 1024 else CHAT_INLINE_IMAGE_EDGE, firstEdge.get())
+            assertEquals(if (isVideo) CHAT_INLINE_VIDEO_EDGE else CHAT_INLINE_IMAGE_EDGE, firstEdge.get())
             val mediaNode = if (isVideo) ui.onNodeWithTag("message-video-thumbnail:1", useUnmergedTree = true)
                 else ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true)
             mediaNode.assertIsNotDisplayed()

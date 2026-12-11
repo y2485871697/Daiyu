@@ -1,15 +1,14 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.constrainHeight
-import androidx.compose.ui.unit.constrainWidth
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
+import androidx.compose.ui.unit.dp
+import app.daiyu.android.ui.navigation.LocalPageInputOwned
 
 /** Source ranges, not a filtered media list: even an empty text is a grouping barrier. */
 internal fun messageContentRanges(media: List<Boolean>): List<IntRange> = buildList {
@@ -22,69 +21,27 @@ internal fun messageContentRanges(media: List<Boolean>): List<IntRange> = buildL
     }
 }
 
-internal data class MessageMediaFrame(val x: Float, val y: Float, val width: Float, val height: Float)
-internal data class MessageMediaGeometry(val width: Float, val height: Float, val frames: List<MessageMediaFrame>)
+internal const val MESSAGE_MEDIA_WIDTH = 108
+internal const val MESSAGE_MEDIA_HEIGHT = 144
+internal const val MESSAGE_MEDIA_GAP = 8
 
-/**
- * All units are dp. Inline history supplies stable presentation dimensions, not load state.
- * Dimensions are layout hints only, not evidence that an original can be opened.
- * Unknown/invalid ratios use a small placeholder. No crop or aspect-ratio clamping is applied.
- */
-internal fun messageMediaGeometry(availableWidth: Float, aspectRatios: List<Float?>): MessageMediaGeometry {
-    if (aspectRatios.isEmpty()) return MessageMediaGeometry(0f, 0f, emptyList())
-    val width = if (availableWidth.isFinite()) availableWidth.coerceIn(1f, 320f) else 320f
-    val ratios = aspectRatios.map { it?.takeIf { ratio -> ratio.isFinite() && ratio > 0f } ?: (4f / 3f) }
-    val gap = min(8f, width / 4f)
-    val single = ratios.size == 1
-    // A pair of wide photos reads better as a short vertical strip than two postage stamps.
-    val columns = if (single || (ratios.size == 2 && ratios.all { it > 1f })) 1 else 2
-    val maxHeight = if (single) 360f else if (columns == 1) 220f else 216f
-    // Fit independently, then pack actual widths so a tall image cannot shrink its neighbours.
-    val cellWidth = (width - gap * (columns - 1)) / columns
-    val frames = mutableListOf<MessageMediaFrame>()
-    var y = 0f
-    ratios.chunked(columns).forEach { row ->
-        var x = 0f
-        var rowHeight = 0f
-        row.forEach { ratio ->
-            val height = min(maxHeight, cellWidth / ratio)
-            val itemWidth = min(cellWidth, height * ratio)
-            frames += MessageMediaFrame(x, y, itemWidth, height)
-            x += itemWidth + gap
-            rowHeight = max(rowHeight, height)
-        }
-        y += rowHeight + gap
-    }
-    return MessageMediaGeometry(frames.maxOf { it.x + it.width }, y - gap, frames)
-}
+internal fun messageMediaStripWidth(count: Int): Int =
+    if (count <= 0) 0 else count * MESSAGE_MEDIA_WIDTH + (count - 1) * MESSAGE_MEDIA_GAP
 
-/** Eager inline layout; preserves each source item's key instead of adding a nested scroller. */
+internal fun Modifier.messageMediaFrame() = size(MESSAGE_MEDIA_WIDTH.dp, MESSAGE_MEDIA_HEIGHT.dp)
+
+/** Cap the viewport at the content width: short strips wrap, long strips scroll without resizing cards. */
 @Composable
-internal fun MessageMediaGrid(
-    aspectRatios: List<Float?>,
-    itemKeys: List<String>,
-    modifier: Modifier = Modifier,
+internal fun MessageMediaStrip(itemKeys: List<String>, modifier: Modifier = Modifier,
     item: @Composable (Int) -> Unit,
 ) {
-    Layout(modifier = modifier, content = {
-        aspectRatios.indices.forEach { index -> key(itemKeys[index]) { item(index) } }
-    }) { measurables, constraints ->
-        val available = if (constraints.hasBoundedWidth) constraints.maxWidth / density else 320f
-        val geometry = messageMediaGeometry(available, aspectRatios)
-        val placeables = measurables.mapIndexed { index, measurable ->
-            val frame = geometry.frames[index]
-            measurable.measure(Constraints.fixed(
-                (frame.width * density).roundToInt().coerceAtLeast(1),
-                (frame.height * density).roundToInt().coerceAtLeast(1),
-            ))
-        }
-        layout(constraints.constrainWidth((geometry.width * density).roundToInt()),
-            constraints.constrainHeight((geometry.height * density).roundToInt())) {
-            placeables.forEachIndexed { index, placeable ->
-                val frame = geometry.frames[index]
-                // Physical left alignment is intentional for inline media (also in RTL locales).
-                placeable.place((frame.x * density).roundToInt(), (frame.y * density).roundToInt())
-            }
+    if (itemKeys.isEmpty()) return
+    LazyRow(modifier.widthIn(max = messageMediaStripWidth(itemKeys.size).dp),
+        horizontalArrangement = Arrangement.spacedBy(MESSAGE_MEDIA_GAP.dp),
+        userScrollEnabled = itemKeys.size > 1 && LocalPageInputOwned.current && LocalChatPresentationActive.current,
+    ) {
+        items(itemKeys.size, key = { index -> "${itemKeys[index]}:$index" }) { index ->
+            Box(Modifier.messageMediaFrame(), propagateMinConstraints = true) { item(index) }
         }
     }
 }

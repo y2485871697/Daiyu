@@ -126,6 +126,7 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
             }
         }
         val before = f.db.exportBackup()
+        val receiptRevision = f.controller.contextUsageRevision
         val adapter = open(f)
         val selection = ContextManagementSelection(null, app.daiyu.android.model.ProviderProtocol.RESPONSES)
         controlMain {
@@ -146,6 +147,7 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
         awaitControl("admitted compression reports its failed snapshot and exits") {
             preparation(f) == null && f.controller.problem == "主代理：$reason"
         }
+        assertEquals(receiptRevision, f.controller.contextUsageRevision)
         assertEquals(1, reads.get())
         assertEquals(0, f.calls.get())
         assertEquals(before, f.db.exportBackup())
@@ -182,6 +184,7 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
             }
         }
         val before = f.db.exportBackup()
+        val receiptRevision = f.controller.contextUsageRevision
         val adapter = open(f)
         val selection = ContextManagementSelection(null, app.daiyu.android.model.ProviderProtocol.RESPONSES)
         val registration = f.controller.observeMainCompression { notices += it }
@@ -196,6 +199,7 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
             await(entered)
             awaitControl("actual summary is continuously active") { notices.isNotEmpty() }
             assertTrue(notices.all { it.running })
+            assertEquals(receiptRevision, f.controller.contextUsageRevision)
             assertEquals(submittedId.get(), f.controller.compressionActivities.single().id)
             unblock.countDown()
             awaitControl("manual summary finishes and releases preparation") {
@@ -204,6 +208,7 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
             val firstEnd = notices.indexOfFirst { !it.running }
             assertTrue(firstEnd > 0)
             assertTrue(notices.drop(firstEnd).none { it.running })
+            assertEquals(receiptRevision + 1, f.controller.contextUsageRevision)
             assertEquals(1, compressions.get())
             assertEquals(0, f.calls.get())
             assertEquals(before, f.db.exportBackup())

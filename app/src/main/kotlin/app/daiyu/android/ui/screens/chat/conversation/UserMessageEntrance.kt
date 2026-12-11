@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalDensity
 import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -30,6 +31,32 @@ class UserMessageEntrance(val key: String, internal val waitForIme: Boolean = fa
         if (ChatGeometryTrace.active) ChatGeometryTrace.record("user_message_entrance",
             "entrance" to diagnosticId, "phase" to phase, *fields)
     }
+    private var imageSendRevision: Long? = null
+    private var imageAssistantKey: String? = null
+    private var imageRowReported = false
+    private var imageControlReported = false
+    internal val needsImageProjection: Boolean get() = imageSendRevision != null && (!imageRowReported || !imageControlReported)
+
+    internal fun trackImageSend(revision: Long, assistantKey: String) {
+        if (imageSendRevision != null) return
+        imageSendRevision = revision
+        imageAssistantKey = assistantKey
+    }
+
+    internal fun observeImageProjection(rowProjected: Boolean, visibleControlOwner: String?) {
+        val revision = imageSendRevision ?: return
+        if (rowProjected && !imageRowReported) {
+            imageRowReported = true
+            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.IMAGE_SEND_UI,
+                RuntimeDiagnostics.Code.IMAGE_SEND_ROW_PROJECTED, count = revision)
+        }
+        if (visibleControlOwner != null && visibleControlOwner == imageAssistantKey && !imageControlReported) {
+            imageControlReported = true
+            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.IMAGE_SEND_UI,
+                RuntimeDiagnostics.Code.IMAGE_SEND_RUN_CONTROL_PROJECTED, count = revision)
+        }
+    }
+
     internal var revisionReady by mutableStateOf(true)
     var messageId by mutableStateOf(key)
         internal set

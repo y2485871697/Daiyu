@@ -25,6 +25,21 @@ class MediaSendContract(unittest.TestCase):
             self.assertIn(needle, success)
         self.assertNotIn('host.picked(', success)
 
+    def test_picture_send_diagnostics_separate_receipt_from_projection(self):
+        activity = (SRC / "MainActivity.kt").read_text()
+        host = (SRC / "ImageChatHost.kt").read_text()
+        entrance = (SRC / "ui/screens/chat/conversation/UserMessageEntrance.kt").read_text()
+        send = activity.split('private fun sendImageDraft', 1)[1].split('private fun settleImageReceipt', 1)[0]
+        self.assertLess(send.index('Code.IMAGE_SEND_TAP'), send.index('imageHost.send('))
+        finish = host.split('private fun finish(target:', 1)[1].split('private fun cancelTransient', 1)[0]
+        self.assertLess(finish.index('Code.IMAGE_SEND_RECEIPT_DELIVERED'), finish.index('controller.confirmImageReceipt'))
+        self.assertLess(finish.index('target.submissionVisualKey = null'), finish.index('Code.IMAGE_SEND_FENCE_RELEASED'))
+        self.assertIn('trackImageSend(receipt.revision, receipt.assistantId.value)', activity)
+        self.assertIn('it is ChatTurnUi.User && it.id == entry.messageId', activity)
+        self.assertIn('visibleControlOwner == imageAssistantKey && !imageControlReported', entrance)
+        self.assertIn('Code.IMAGE_SEND_ROW_PROJECTED, count = revision', entrance)
+        self.assertIn('Code.IMAGE_SEND_RUN_CONTROL_PROJECTED, count = revision', entrance)
+
     def test_normal_picture_send_has_no_preparation_controls_or_status(self):
         activity = (SRC / "MainActivity.kt").read_text()
         self.assertNotIn('"取消图片准备"', activity)

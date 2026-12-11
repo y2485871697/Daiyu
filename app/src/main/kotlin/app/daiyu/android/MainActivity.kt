@@ -6201,6 +6201,7 @@ class MainActivity : ComponentActivity() {
         val owner = imageHost.session
         val attemptBefore = owner.attempt
         val conversation = selected
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.IMAGE_SEND_UI, RuntimeDiagnostics.Code.IMAGE_SEND_TAP, count = revision)
         imageHost.send(conversation, revision, text, stillCurrent = {
             activityUsable() && imageHost.session === owner && editorGeneration == generation &&
                 draftRevision == revision && selected?.id == conversation?.id && draft == text
@@ -6226,6 +6227,13 @@ class MainActivity : ComponentActivity() {
         messageMediaCommitRevision++
         if (userMessageEntrance?.messageId != receipt.userId.value && shown.none { it.second.id == receipt.userId }) {
             userMessageEntrance = UserMessageEntrance(receipt.userId.value)
+        }
+        if (RuntimeDiagnostics.enabled) {
+            userMessageEntrance?.takeIf { it.messageId == receipt.userId.value }
+                ?.trackImageSend(receipt.revision, receipt.assistantId.value)
+            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.IMAGE_SEND_UI,
+                RuntimeDiagnostics.Code.IMAGE_SEND_EDITOR_SETTLED, count = receipt.revision,
+                size = if (controlOwner?.id == receipt.assistantId) 1L else 0L)
         }
         // ImageChatHost publishes this state after releasing the exact submission fence.
         return { loadAcceptedHistory(receipt.conversation, animateUserMessage = true, mediaRevision = receipt.revision) }
@@ -6523,6 +6531,8 @@ class MainActivity : ComponentActivity() {
             if (!activityUsable() || !controller.ready || controller.dataBusy ||
                 selected?.id != conversation.id || editorGeneration != generation || request != historyRequestSerial) return@launch
             if (data != controller.dataRevision || owner != loadedHistoryOwner(conversation.id)) {
+                if (mediaRevision != null) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MEDIA_SEND_HISTORY_APPLY,
+                    RuntimeDiagnostics.Code.CHAT_HISTORY_STALE, count = mediaRevision, size = 1L)
                 loadAcceptedHistory(conversation, animateUserMessage, mediaRevision)
                 return@launch
             }
@@ -6530,6 +6540,8 @@ class MainActivity : ComponentActivity() {
             val sameWindow = capturedWindow == shown ||
                 app.daiyu.android.ui.screens.chat.conversation.canOverlayLiveHistory(capturedWindow, shown, active)
             if (capturedDisplay !== displayWindow || chatState.contentRevision != content && !sameWindow) {
+                if (mediaRevision != null) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MEDIA_SEND_HISTORY_APPLY,
+                    RuntimeDiagnostics.Code.CHAT_HISTORY_STALE, count = mediaRevision, size = 2L)
                 loadAcceptedHistory(conversation, animateUserMessage, mediaRevision)
                 return@launch
             }
@@ -8729,6 +8741,18 @@ class MainActivity : ComponentActivity() {
                     before.size, after.size, before.size == after.size && before.indices.all { before[it].listKey == after[it].listKey },
                     oldTail?.listKey == tail?.listKey,
                     oldTail != null && oldTail.actionKey == tail?.actionKey, remapTurns)
+            }
+            if (RuntimeDiagnostics.enabled) userMessageEntrance?.takeIf { it.needsImageProjection }?.let { entry ->
+                val composer = chatState.composer
+                entry.observeImageProjection(
+                    rowProjected = chatState.turns.any { it is ChatTurnUi.User && it.id == entry.messageId },
+                    visibleControlOwner = composer.controlOwnerKey?.takeIf {
+                        composer.mediaSubmissionKey == null && composer.preparingSendKey == null &&
+                            composer.regenerationPreparingKey == null && composer.phase == ComposerPhase.RUNNING &&
+                            composer.text.isBlank() && !composer.imageSendAvailable && !composer.videoSendAvailable &&
+                            !composer.editingMessageCanSubmit && composer.enabled
+                    },
+                )
             }
             if (previousProjection != null) {
                 userMessageEntrance?.let { entry ->

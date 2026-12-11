@@ -436,6 +436,8 @@ internal class ImageChatHost private constructor(controller: ChatController) {
 
     private fun finish(target: Session, attempt: Attempt, result: ImageSendResult) {
         if (target.attempt !== attempt) return
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.IMAGE_SEND_UI,
+            RuntimeDiagnostics.Code.IMAGE_SEND_RECEIPT_DELIVERED, count = result.revision)
         // A malformed/mismatched receipt grants no deletion authority, and is never retried.
         val frozen = target.frozen
         val exact = imageReceiptMatches(attempt.submission, result) &&
@@ -494,6 +496,8 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         }
         outstanding--
         target.submissionVisualKey = null
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.IMAGE_SEND_UI, RuntimeDiagnostics.Code.IMAGE_SEND_FENCE_RELEASED,
+            count = result.revision, size = if (afterPublish != null) 1L else 0L)
         if (!closed) {
             // The accepted editor and run are published with the send fence already released.
             changed()

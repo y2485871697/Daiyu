@@ -15,9 +15,11 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -45,6 +47,8 @@ import app.daiyu.android.VideoDraftRequest
 import app.daiyu.android.VideoDraftMedia
 import app.daiyu.android.VideoHostDraftStore
 import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.media.ImageAttachment
+import app.daiyu.android.media.ImageAttachmentOwner
 import app.daiyu.android.media.video.VideoAttachment
 import app.daiyu.android.media.video.VideoAttachmentException
 import app.daiyu.android.media.video.VideoAttachmentFailure
@@ -173,7 +177,9 @@ class VideoAttachmentsUiTest : WiredActivityTestCase() {
         } finally { super.tearDown() }
     }
 
-    private fun show(compact: Boolean = false) {
+    private fun show(compact: Boolean = false,
+        composerStrip: (@Composable ((@Composable () -> Unit)?) -> Unit)? = null,
+    ) {
         mainThread {
             activity.setContent {
                 CompositionLocalProvider(LocalActivityResultRegistryOwner provides picker) {
@@ -186,7 +192,7 @@ class VideoAttachmentsUiTest : WiredActivityTestCase() {
                                     onHandoff = { request, editor, settle -> handed = request; frozenEditor = editor; deliver = settle },
                                     parentBusy = busy.value, selectionBusy = selectionBusy.value ?: busy.value,
                                     viewLifecycleOwner = life, compact = compact,
-                                    onControls = { controls.value = it })
+                                    onControls = { controls.value = it }, composerStrip = composerStrip)
                             }
                             if (compact) ChatMenuLayer {
                                 ChatComposer(ComposerUi(text = text.value,
@@ -203,6 +209,37 @@ class VideoAttachmentsUiTest : WiredActivityTestCase() {
         }
         ui.waitForIdle()
     }
+    fun testMixedDraftUsesOneHorizontalStripForImagesAndVideos() {
+        val imageOwner = ImageAttachmentOwner("mixed-conversation", "mixed-draft")
+        val images = ImageAttachmentsState(ImageAttachmentDraft(imageOwner, 1),
+            listOf(ImageAttachment(imageOwner, "one", "image/png", 128, "digest-one", 32, 24)))
+        val imageKey = images.state.value.ready.single().key.id
+        show(compact = true) { videoChips ->
+            ImageAttachments(images.state.value, ImageAttachmentsActions({}, {}, {}, {}),
+                { _, _ -> ImageBitmap(8, 8) }, compact = true, trailingChips = videoChips)
+        }
+        mainThread {
+            val ticket = checkNotNull(host.requestSelection())
+            assertTrue(host.picked(ticket, listOf(Uri.parse("content://video-ui/0"))))
+        }
+        var videoKey: String? = null
+        ui.waitUntil(5_000) {
+            videoKey = ui.runOnIdle { (host.state.items.singleOrNull() as? VideoChatHost.Item.Ready)?.key }
+            videoKey != null
+        }
+        val stripTag = "image_attachments_strip"
+        fun attachment(tag: String) = ui.onNode(hasTestTag(tag) and hasAnyAncestor(hasTestTag(stripTag)), useUnmergedTree = true)
+        val image = attachment("image_attachments_item:$imageKey").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val video = attachment("video_attachments_item:$videoKey").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(image.top, video.top, 1f)
+        assertTrue(video.left > image.left)
+        node(stripTag).performTouchInput { swipeLeft() }
+        attachment("video_attachments_remove:$videoKey").assertIsDisplayed().performClick()
+        ui.waitUntil(5_000) { media.removals.get() == 1 }
+        attachment("image_attachments_item:$imageKey").assertIsDisplayed()
+        assertEquals(1, images.state.value.ready.size)
+    }
+
     fun testCompactRecoveryIsSilentAndKeepsSendBlockedWithOrWithoutOriginals() {
         for (withVideo in listOf(false, true)) {
             mainThread { mounted.value = false }

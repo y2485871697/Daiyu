@@ -85,6 +85,7 @@ internal typealias VideoDraftHandoff = (VideoDraftRequest, VideoDraftText, (Vide
  * [enabled] is the parent's media-route gate (e.g. no image draft); [parentBusy] gates submission and
  * [selectionBusy] gates attachment editing without touching normal text/image send routes. Media
  * operations are delegated to [host]; the parent owns consumption of accepted editor revisions.
+ * [composerStrip] lets the chat place video chips in the same scroll row as images.
  */
 @Composable
 internal fun VideoAttachments(
@@ -104,6 +105,7 @@ internal fun VideoAttachments(
     onControlsDisposed: ((VideoComposerControls) -> Unit)? = null,
     pickerBinding: VideoPickerBinding? = null,
     hideDraft: Boolean = false,
+    composerStrip: (@Composable ((@Composable () -> Unit)?) -> Unit)? = null,
 ) {
     val registry = checkNotNull(LocalActivityResultRegistryOwner.current).activityResultRegistry
     val picker = pickerBinding ?: remember(host, registry, conversation, viewLifecycleOwner, manageLifecycle) { VideoPickerBinding(host, registry) }
@@ -119,7 +121,10 @@ internal fun VideoAttachments(
     }
     val state = host.state
     // Never display previous route's items before the lifecycle effect has entered the new slot.
-    if (state.conversation != conversation) return
+    if (state.conversation != conversation) {
+        if (!hideDraft) composerStrip?.invoke(null)
+        return
+    }
     key(host, state.owner, state.visit) {
         if (!hideDraft && state.items.isNotEmpty()) {
             val pickerOpen = picker.selecting
@@ -129,7 +134,8 @@ internal fun VideoAttachments(
             }
         }
         VideoAttachmentsContent(host, state, text, onHandoff, picker, modifier,
-            enabled && !selectionBusy, enabled && !parentBusy, compact, pickRequest, onControls, onControlsDisposed, hideDraft)
+            enabled && !selectionBusy, enabled && !parentBusy, compact, pickRequest, onControls, onControlsDisposed, hideDraft,
+            composerStrip)
     }
 }
 
@@ -156,6 +162,7 @@ private fun VideoAttachmentsContent(
     onControls: (VideoComposerControls?) -> Unit,
     onControlsDisposed: ((VideoComposerControls) -> Unit)?,
     hideDraft: Boolean,
+    composerStrip: (@Composable ((@Composable () -> Unit)?) -> Unit)?,
 ) {
     var cover by remember { mutableStateOf<VideoChatHost.Item.Ready?>(null) }
     val coverImages = remember(host, state.owner, state.visit, state.revision) {
@@ -191,8 +198,42 @@ private fun VideoAttachmentsContent(
     }
     if (hideDraft) return
     val colors = MiuixTheme.colorScheme
+    val chips: @Composable () -> Unit = {
+        state.items.forEachIndexed { index, item ->
+            key(state.owner, state.visit, state.revision, item.key) {
+                if (compact) CompactVideoAttachment(host, state, item, index, canEdit && !picker.selecting,
+                    onPreview = { if (sameVideoVisit(state, host.state)) cover = item as? VideoChatHost.Item.Ready },
+                    onCover = { ready, image -> coverImages[ready.video] = image })
+                else Column(Modifier.width(168.dp).clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceContainerHigh).testTag("video_attachments_item:${item.key}")) {
+                    Box(Modifier.fillMaxWidth().height(104.dp).then(
+                        if (item is VideoChatHost.Item.Ready && state.visible) Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() }, indication = null,
+                            role = Role.Button, onClickLabel = "播放第 ${index + 1} 个视频",
+                            onClick = { if (sameVideoVisit(state, host.state)) cover = item },
+                        ) else Modifier,
+                    ).testTag("video_attachments_thumbnail:${item.key}"), contentAlignment = Alignment.Center) {
+                        when (item) {
+                            is VideoChatHost.Item.Importing -> VideoStatus("正在导入原视频…", "video_attachments_importing:${item.key}")
+                            is VideoChatHost.Item.Failed -> VideoStatus(videoFailureText(item.failure), "video_attachments_failed:${item.key}")
+                            is VideoChatHost.Item.Ready -> VideoCover(host, state, item, 256, onLoaded = { coverImages[item.video] = it })
+                        }
+                    }
+                    if (item is VideoChatHost.Item.Ready) {
+                        Text("原视频 · ${item.video.mime}\n${item.video.width} × ${item.video.height} · ${item.video.durationMs / 1000} 秒\n${item.video.bytes} 字节",
+                            modifier = Modifier.padding(8.dp), style = MiuixTheme.textStyles.footnote1)
+                        VideoStatus("已就绪", "video_attachments_ready:${item.key}")
+                    }
+                    TextButton(text = "移除第 ${index + 1} 项", enabled = canEdit && !picker.selecting,
+                        onClick = { host.remove(item.key, state) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .testTag("video_attachments_remove:${item.key}"))
+                }
+            }
+        }
+    }
+    composerStrip?.invoke(if (state.items.isNotEmpty()) chips else null)
     val hasStatus = picker.selecting || picker.notice != null || state.storageFailed || state.fenced
-    if (!compact || state.items.isNotEmpty() || hasStatus) Column(modifier.fillMaxWidth().then(if (compact) Modifier.padding(horizontal = 13.dp, vertical = 6.dp) else Modifier).testTag("video_attachments"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    if (!compact || (composerStrip == null && state.items.isNotEmpty()) || hasStatus) Column(modifier.fillMaxWidth().then(if (compact) Modifier.padding(horizontal = 13.dp, vertical = 6.dp) else Modifier).testTag("video_attachments"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (!compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("原视频附件（${state.items.size}/4）", modifier = Modifier.weight(1f),
                 style = MiuixTheme.textStyles.footnote1, color = colors.onSurfaceVariantSummary)
@@ -207,38 +248,9 @@ private fun VideoAttachmentsContent(
         if (state.storageFailed) VideoStatus("视频草稿保存失败，已停止操作；请勿重复发送", "video_attachments_storage_failed")
         if (state.fenced && !state.submitting && !state.recovering) VideoStatus("发送结果待核实，请勿重复发送", "video_attachments_fenced")
         if (!compact && state.items.isEmpty()) Text("尚未选择视频", style = MiuixTheme.textStyles.footnote1)
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            state.items.forEachIndexed { index, item ->
-                key(state.owner, state.visit, state.revision, item.key) {
-                    if (compact) CompactVideoAttachment(host, state, item, index, canEdit && !picker.selecting,
-                        onPreview = { if (sameVideoVisit(state, host.state)) cover = item as? VideoChatHost.Item.Ready },
-                        onCover = { ready, image -> coverImages[ready.video] = image })
-                    else Column(Modifier.width(168.dp).clip(RoundedCornerShape(12.dp))
-                        .background(colors.surfaceContainerHigh).testTag("video_attachments_item:${item.key}")) {
-                        Box(Modifier.fillMaxWidth().height(104.dp).then(
-                            if (item is VideoChatHost.Item.Ready && state.visible) Modifier.clickable(
-                                interactionSource = remember { MutableInteractionSource() }, indication = null,
-                                role = Role.Button, onClickLabel = "播放第 ${index + 1} 个视频",
-                                onClick = { if (sameVideoVisit(state, host.state)) cover = item },
-                            ) else Modifier,
-                        ).testTag("video_attachments_thumbnail:${item.key}"), contentAlignment = Alignment.Center) {
-                            when (item) {
-                                is VideoChatHost.Item.Importing -> VideoStatus("正在导入原视频…", "video_attachments_importing:${item.key}")
-                                is VideoChatHost.Item.Failed -> VideoStatus(videoFailureText(item.failure), "video_attachments_failed:${item.key}")
-                                is VideoChatHost.Item.Ready -> VideoCover(host, state, item, 256, onLoaded = { coverImages[item.video] = it })
-                            }
-                        }
-                        if (item is VideoChatHost.Item.Ready) {
-                            Text("原视频 · ${item.video.mime}\n${item.video.width} × ${item.video.height} · ${item.video.durationMs / 1000} 秒\n${item.video.bytes} 字节",
-                                modifier = Modifier.padding(8.dp), style = MiuixTheme.textStyles.footnote1)
-                            VideoStatus("已就绪", "video_attachments_ready:${item.key}")
-                        }
-                        TextButton(text = "移除第 ${index + 1} 项", enabled = canEdit && !picker.selecting,
-                            onClick = { host.remove(item.key, state) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                .testTag("video_attachments_remove:${item.key}"))
-                    }
-                }
-            }
+        if (composerStrip == null) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), content = { chips() })
         }
         if (!compact) TextButton(text = "发送视频…", enabled = canSubmit,
             onClick = { send() },

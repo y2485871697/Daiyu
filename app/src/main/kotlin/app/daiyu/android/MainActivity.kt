@@ -989,8 +989,13 @@ class MainActivity : ComponentActivity() {
         pendingTextSend == null && controller.textSendState() == null &&
         (mixedHandoff || !imageHost.busy) && !imageHost.selecting && !shizukuWritesBlocked &&
         (!imageHost.hasAttachments || imageHost.session.attachments.state.value.canSubmit)
-    @Composable private fun VideoComposerPanel(hideDraft: Boolean) {
-        val picker = videoPickerBinding ?: return
+    @Composable private fun VideoComposerPanel(hideDraft: Boolean,
+        composerStrip: @Composable ((@Composable () -> Unit)?) -> Unit) {
+        val picker = videoPickerBinding
+        if (picker == null) {
+            if (!hideDraft) composerStrip(null)
+            return
+        }
         val pick = videoPickEntry
         app.daiyu.android.ui.screens.chat.attachments.VideoAttachments(videoHost, selected?.id?.value,
             app.daiyu.android.ui.screens.chat.attachments.VideoDraftText(draft, editorGeneration, draftRevision),
@@ -1000,7 +1005,8 @@ class MainActivity : ComponentActivity() {
             }, enabled = videoComposerAvailable(),
             parentBusy = videoSending || !controller.parallelTextAvailable(selected?.id),
             selectionBusy = videoSending || !controller.ready || controller.dataBusy,
-            compact = true, manageLifecycle = false, pickerBinding = picker, pickRequest = pick, hideDraft = hideDraft, onControls = { controls ->
+            compact = true, manageLifecycle = false, pickerBinding = picker, pickRequest = pick, hideDraft = hideDraft,
+            composerStrip = composerStrip, onControls = { controls ->
                 videoComposerControls = controls
                 if (controls != null && pick != null && videoPickEntry === pick) {
                     val current = activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible &&
@@ -2760,8 +2766,10 @@ class MainActivity : ComponentActivity() {
                                         composerAttachments = { if (routeActive && !sidebarVisible) key(editorGeneration) {
                                             val editor = inlineMessageEditor
                                             if (editor == null) {
-                                                if (pageState.composer.mediaSubmissionKey == null) ImageComposerPanel()
-                                                if (pageCurrent && presented) VideoComposerPanel(hideDraft = pageState.composer.mediaSubmissionKey != null)
+                                                val hideDraft = pageState.composer.mediaSubmissionKey != null
+                                                if (pageCurrent && presented) {
+                                                    VideoComposerPanel(hideDraft) { videoChips -> ImageComposerPanel(videoChips) }
+                                                } else if (!hideDraft) ImageComposerPanel()
                                             } else {
                                                 val removalGeneration = editorGeneration
                                                 val removalRevision = draftRevision
@@ -6154,7 +6162,7 @@ class MainActivity : ComponentActivity() {
         publishChat(); loadAcceptedHistory(saved, animateUserMessage = true)
     }
 
-    @Composable private fun ImageComposerPanel() {
+    @Composable private fun ImageComposerPanel(videoChips: (@Composable () -> Unit)? = null) {
         val session = imageHost.session
         val images by session.attachments.state.collectAsStateWithLifecycle()
         val ownerGeneration = editorGeneration
@@ -6162,7 +6170,7 @@ class MainActivity : ComponentActivity() {
             controller.ready && !controller.dataBusy && !imageHost.busy
         Column(Modifier.fillMaxWidth()) {
             ImageAttachments(images, imageHost.actions(::launchImagePicker), imageHost.draftLoader,
-                enabled = enabled, compact = true)
+                enabled = enabled, compact = true, trailingChips = videoChips)
             if (imageHost.fenced) {
                 top.yukonga.miuix.kmp.basic.Text(
                     "发送结果待核实；保留原草稿，禁止重发", modifier = Modifier.testTag("image-host-unknown"))

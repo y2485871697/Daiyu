@@ -94,6 +94,7 @@ fun ImageAttachments(
     enabled: Boolean = true,
     compact: Boolean = false,
     numberOffset: Int = 0,
+    trailingChips: (@Composable () -> Unit)? = null,
 ) {
     app.daiyu.android.ui.screens.chat.conversation.ObserveComposerAttachmentVisual(state.items)
     val published = remember { arrayOf<ImageAttachmentsUiState?>(null) }
@@ -108,7 +109,7 @@ fun ImageAttachments(
         }
     }
     val colors = MiuixTheme.colorScheme
-    if (!compact || state.items.isNotEmpty() || state.selection != null || state.submission != null) Column(
+    if (!compact || state.items.isNotEmpty() || state.selection != null || state.submission != null || trailingChips != null) Column(
         modifier.fillMaxWidth().then(if (compact) Modifier.padding(horizontal = 13.dp, vertical = 6.dp) else Modifier)
             .testTag("image_attachments"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (!compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -122,10 +123,10 @@ fun ImageAttachments(
         if (state.selection != null) {
             StatusText(stringResource(R.string.image_attachments_selecting), "image_attachments_selecting")
         }
-        if (!compact && state.items.isEmpty()) {
+        if (!compact && state.items.isEmpty() && trailingChips == null) {
             Text(stringResource(R.string.image_attachments_empty), style = MiuixTheme.textStyles.footnote1,
                 color = colors.onSurfaceVariantSummary, modifier = Modifier.padding(bottom = 4.dp))
-        } else if (state.items.isNotEmpty()) {
+        } else if (state.items.isNotEmpty() || trailingChips != null) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("image_attachments_strip"),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 state.items.forEachIndexed { index, item ->
@@ -133,6 +134,7 @@ fun ImageAttachments(
                         AttachmentTile(item, numberOffset + index + 1, enabled && state.canRemove(item.key), actions, loadPreview, compact)
                     }
                 }
+                trailingChips?.invoke()
             }
         }
     }

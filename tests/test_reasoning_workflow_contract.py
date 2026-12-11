@@ -203,12 +203,14 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         self.assertIn('reasoningState.SaveableStateProvider("ordered-content")', work)
         self.assertIn('key(block.workflowKey(index))', (CHAT / 'MessageContent.kt').read_text())
 
-    def test_outer_workflow_uses_one_title_icon_and_completed_progress(self):
+    def test_outer_workflow_uses_one_title_icon_and_completed_tool_progress(self):
         model = (CHAT / 'ChatScreenModels.kt').read_text()
         self.assertIn('val title: String get() = "工作流程"', model)
-        self.assertIn('segment.steps.count { it.state in setOf(WorkStepState.OK, WorkStepState.FAILED, WorkStepState.NOT_EXECUTED)', model)
+        count = model.split('val completedStepCount:', 1)[1].split('val failedStepCount:', 1)[0]
+        self.assertIn('segment.steps.count { it.state in setOf(WorkStepState.OK, WorkStepState.FAILED, WorkStepState.NOT_EXECUTED)', count)
+        self.assertNotIn('segment.reasoning', count)
+        self.assertNotIn('segment.narration', count)
         self.assertNotIn('步待确认', model)
-        self.assertIn('it.activeSinceNanos == null && hasReportedReasoningText(it.text)', model)
         work = (CHAT / 'WorkProcessCard.kt').read_text()
         self.assertIn('val title = work.title', work)
         self.assertIn('ToolOperationIcons.operation("chain")', work)
@@ -252,7 +254,9 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         self.assertIn('message.status == RunStatus.INTERRUPTED -> "已中断"', terminal)
         self.assertIn('else -> "已完成"', terminal)
         regression = (ROOT / 'app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/WorkProcessProgressTest.kt').read_text()
-        for name in ('screenshotShapeAddsSettledUnknownToClosedReasoningSteps',
+        for name in ('settledUnknownAndSkippedToolsCountWithoutReasoning',
+                     'reasoningOnlyWorkflowAlwaysCountsZeroToolSteps',
+                     'liveSequenceCountsOnlyClosedStepsAndSwitchesCurrentPhase',
                      'failedAndUnknownReceiptsRemainVisibleDuringAllControlStates',
                      'failedRunWithoutFailedToolIsNotInventedAsToolFailure',
                      'resultCountsAccumulateAcrossSegmentsRatherThanBecomingFlags',

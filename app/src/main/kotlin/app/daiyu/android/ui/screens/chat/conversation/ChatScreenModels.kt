@@ -111,11 +111,11 @@ data class WorkProcessUi(
     val controlActivity: ToolActivityUi? = null,
 ) {
     val title: String get() = "工作流程"
+    // Reasoning and narration remain visible but never advance the tool-step counter.
     val completedStepCount: Int get() = segments.sumOf { segment ->
         segment.steps.count { it.state in setOf(WorkStepState.OK, WorkStepState.FAILED, WorkStepState.NOT_EXECUTED) ||
             it.state == WorkStepState.UNKNOWN && it.activity in setOf(
-                ToolActivityUi.UNKNOWN, ToolActivityUi.STOPPED, ToolActivityUi.INTERRUPTED) } +
-            if (segment.reasoning?.let { it.activeSinceNanos == null && hasReportedReasoningText(it.text) } == true) 1 else 0
+                ToolActivityUi.UNKNOWN, ToolActivityUi.STOPPED, ToolActivityUi.INTERRUPTED) }
     }
     val failedStepCount: Int get() = segments.sumOf { segment ->
         segment.steps.count { it.state == WorkStepState.FAILED }

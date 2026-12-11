@@ -932,7 +932,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         assertTrue(received.single() != turn.listKey)
     }
 
-    fun testUnifiedHeaderTracksCompletedStepsAndCurrentPhaseWithoutReopening() {
+    fun testUnifiedHeaderTracksOnlyCompletedToolStepsAndCurrentPhaseWithoutReopening() {
         prepare()
         val before = ReportedReasoning("before", "first summary", blockOffset = 0)
         val after = ReportedReasoning("after", "second summary", 0, 1, blockOffset = 1)
@@ -945,30 +945,30 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         } } }
         awaitHeader()
         ui.onNodeWithText("工作流程").assertIsDisplayed()
-        ui.onNodeWithText("已完成1步 · 执行中").assertIsDisplayed()
+        ui.onNodeWithText("已完成0步 · 执行中").assertIsDisplayed()
         assertDisclosure("work-process-header", expanded = true)
         ui.onNodeWithTag("work-process-header").performClick()
         assertDisclosure("work-process-header", expanded = false)
         val thinking = source.copy(reportedReasoning = listOf(before, after))
         mainThread { turn = project(thinking, ToolReceiptUi(WorkStepState.OK)) }
-        ui.onNodeWithText("已完成2步 · 思考中").assertIsDisplayed()
+        ui.onNodeWithText("已完成1步 · 思考中").assertIsDisplayed()
         assertDisclosure("work-process-header", expanded = false)
         mainThread { turn = project(thinking.copy(status = RunStatus.COMPLETED,
             reportedReasoning = listOf(before, after.copy(activeSinceNanos = null))), ToolReceiptUi(WorkStepState.OK)) }
         ui.onNodeWithText("工作流程").assertIsDisplayed()
-        ui.onNodeWithText("已完成3步").assertIsDisplayed()
-        ui.onNodeWithText("已完成2步 · 思考中").assertDoesNotExist()
+        ui.onNodeWithText("已完成1步").assertIsDisplayed()
+        ui.onNodeWithText("已完成1步 · 思考中").assertDoesNotExist()
         assertDisclosure("work-process-header", expanded = false)
     }
 
     fun testUnifiedHeaderKeepsLifecycleWithoutRepeatingToolOutcomeHints() {
         prepare()
         for ((status, state, label) in listOf(
-            Triple(RunStatus.COMPLETED, WorkStepState.UNKNOWN, "已完成2步"),
-            Triple(RunStatus.COMPLETED, WorkStepState.FAILED, "已完成2步"),
-            Triple(RunStatus.FAILED, WorkStepState.UNKNOWN, "已完成2步 · 流程失败"),
-            Triple(RunStatus.STOPPED, WorkStepState.UNKNOWN, "已完成2步 · 已停止"),
-            Triple(RunStatus.INTERRUPTED, WorkStepState.UNKNOWN, "已完成2步 · 已中断"))) {
+            Triple(RunStatus.COMPLETED, WorkStepState.UNKNOWN, "已完成1步"),
+            Triple(RunStatus.COMPLETED, WorkStepState.FAILED, "已完成1步"),
+            Triple(RunStatus.FAILED, WorkStepState.UNKNOWN, "已完成1步 · 流程失败"),
+            Triple(RunStatus.STOPPED, WorkStepState.UNKNOWN, "已完成1步 · 已停止"),
+            Triple(RunStatus.INTERRUPTED, WorkStepState.UNKNOWN, "已完成1步 · 已中断"))) {
             val source = message(listOf(tool("t1")), listOf(ReportedReasoning("r1", "first summary"))).copy(status = status)
             val turn = ChatTurnMapper.map(listOf(source), toolState = { _, _ -> state }).single() as ChatTurnUi.Assistant
             mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
@@ -987,13 +987,13 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         val source = message(listOf(tool("t1")), listOf(ReportedReasoning("r1", "first summary", blockOffset = 0)))
         val turn = ChatTurnMapper.map(listOf(source), toolReceipt = { _, _ -> ToolReceiptUi(WorkStepState.PENDING, dispatched = true) })
             .single() as ChatTurnUi.Assistant
-        assertEquals(1, turn.workProcess!!.completedStepCount)
+        assertEquals(0, turn.workProcess!!.completedStepCount)
         assertEquals(WorkStepState.PENDING, turn.workProcess.segments.flatMap { it.steps }.single().state)
         mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
             AssistantTurn(turn, ChatScreenActions())
         } } }
         awaitHeader()
-        ui.onNodeWithText("已完成1步").assertIsDisplayed()
+        ui.onNodeWithText("已完成0步").assertIsDisplayed()
         ui.onNodeWithText("含未完成步骤", substring = true).assertDoesNotExist()
         ui.onNodeWithTag("work-process-header").performClick()
         ui.onNodeWithTag("tool-step-header:t1").assert(SemanticsMatcher.expectValue(
@@ -1016,18 +1016,18 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             AssistantTurn(turn, ChatScreenActions())
         } } }
         awaitHeader()
-        ui.onNodeWithText("已完成4步").assertIsDisplayed()
+        ui.onNodeWithText("已完成3步").assertIsDisplayed()
         assertDisclosure("work-process-header", expanded = false)
         mainThread { turn = project(WorkStepState.UNKNOWN, WorkStepState.FAILED) }
-        ui.onNodeWithText("已完成5步").assertIsDisplayed()
+        ui.onNodeWithText("已完成4步").assertIsDisplayed()
         assertDisclosure("work-process-header", expanded = false)
         ui.onNodeWithTag("work-process-header").performClick()
         ui.onNodeWithTag("tool-step-header:unknown").assertIsDisplayed()
         ui.onNodeWithTag("tool-step-header:failed").assertIsDisplayed()
         ui.onNodeWithTag("work-process-header").performClick()
         mainThread { turn = project(WorkStepState.NOT_EXECUTED, WorkStepState.FAILED) }
-        ui.onNodeWithText("已完成4步").assertIsDisplayed()
-        ui.onNodeWithText("已完成5步 · 结果未确认").assertDoesNotExist()
+        ui.onNodeWithText("已完成3步").assertIsDisplayed()
+        ui.onNodeWithText("已完成4步 · 结果未确认").assertDoesNotExist()
         assertDisclosure("work-process-header", expanded = false)
     }
     fun testToolOnlyRunningWorkflowStartsExpanded() {

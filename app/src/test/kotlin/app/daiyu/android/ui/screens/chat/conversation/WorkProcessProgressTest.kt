@@ -32,43 +32,43 @@ class WorkProcessProgressTest {
     @Test fun allSettledToolReceiptsContributeWithoutChangingTheirOutcomes() {
         val work = WorkProcessUi(listOf(WorkSegmentUi(narration = "not a step",
             steps = WorkStepState.entries.map { step(it) }, reasoning = before)), "失败")
-        assertEquals(5, work.completedStepCount)
-        assertEquals("已完成5步 · 失败", work.progressSummary)
+        assertEquals(4, work.completedStepCount)
+        assertEquals("已完成4步 · 失败", work.progressSummary)
         assertEquals(1, work.failedStepCount)
         assertEquals(1, work.unconfirmedStepCount)
     }
 
-    @Test fun activeAndHiddenPlaceholderReasoningAreNotCompleted() {
+    @Test fun reasoningOnlyWorkflowAlwaysCountsZeroToolSteps() {
         val reports = listOf(before, active, ReportedReasoning("blank", ""), ReportedReasoning("dots", "... …"),
             ReportedReasoning("empty-live", "", 0, 1))
         val work = WorkProcessUi(reports.map { WorkSegmentUi(reasoning = it) }, "思考中", true)
-        assertEquals(1, work.completedStepCount)
-        assertEquals("已完成1步 · 思考中", work.progressSummary)
-        assertEquals(2, work.copy(segments = listOf(WorkSegmentUi(reasoning = before),
+        assertEquals(0, work.completedStepCount)
+        assertEquals("已完成0步 · 思考中", work.progressSummary)
+        assertEquals(0, work.copy(segments = listOf(WorkSegmentUi(reasoning = before),
             WorkSegmentUi(reasoning = active.copy(activeSinceNanos = null)))).completedStepCount)
     }
 
-    @Test fun finishedReasoningDoesNotRequireKnownDuration() {
+    @Test fun reasoningDurationDoesNotAffectCompletedToolCount() {
         for (elapsed in listOf(null, 0L, 5_400L)) {
             val work = WorkProcessUi(listOf(WorkSegmentUi(reasoning = before.copy(elapsedMillis = elapsed))), "已完成")
-            assertEquals("已完成1步", work.progressSummary)
+            assertEquals("已完成0步", work.progressSummary)
         }
     }
 
     @Test fun returnedTextWithoutTrustedReceiptDoesNotBecomeSuccessful() {
         val work = process(source(RunStatus.COMPLETED))
         assertEquals(WorkStepState.UNKNOWN, work.segments.flatMap { it.steps }.single().state)
-        assertEquals("已完成2步", work.progressSummary)
+        assertEquals("已完成1步", work.progressSummary)
     }
 
     @Test fun liveSequenceCountsOnlyClosedStepsAndSwitchesCurrentPhase() {
         val executing = process(source(), ToolReceiptUi(WorkStepState.PENDING, ToolActivityUi.RUNNING))
-        assertEquals("已完成1步 · 执行中", executing.progressSummary)
+        assertEquals("已完成0步 · 执行中", executing.progressSummary)
         val thinking = process(source(reasoning = listOf(before, active)), ToolReceiptUi(WorkStepState.OK))
-        assertEquals("已完成2步 · 思考中", thinking.progressSummary)
+        assertEquals("已完成1步 · 思考中", thinking.progressSummary)
         val finished = process(source(RunStatus.COMPLETED, listOf(before, active.copy(activeSinceNanos = null))),
             ToolReceiptUi(WorkStepState.OK))
-        assertEquals("已完成3步", finished.progressSummary)
+        assertEquals("已完成1步", finished.progressSummary)
         assertEquals("工作流程", executing.title)
         assertEquals(executing.title, thinking.title)
         assertEquals(thinking.title, finished.title)
@@ -85,71 +85,71 @@ class WorkProcessProgressTest {
             val work = process(source(), receipt)
             assertEquals(WorkStepState.UNKNOWN, work.segments.flatMap { it.steps }.single().state)
             assertEquals(0, work.unconfirmedStepCount)
-            assertEquals("已完成1步 · $label", work.progressSummary)
+            assertEquals("已完成0步 · $label", work.progressSummary)
         }
         val unknown = toolReceiptPresentation(ToolDisposition.UNKNOWN, true, ExecutionPhase.TOOL_EXECUTING,
             activeCall = false)
-        assertEquals("已完成2步 · 进行中", process(source(), unknown).progressSummary)
+        assertEquals("已完成1步 · 进行中", process(source(), unknown).progressSummary)
         val stoppedUnknown = toolReceiptPresentation(ToolDisposition.UNKNOWN, true, ExecutionPhase.TOOL_EXECUTING,
             stopRequested = true, activeCall = false)
         assertEquals(ToolActivityUi.UNKNOWN, stoppedUnknown.activity)
         assertEquals(1, process(source(), stoppedUnknown).unconfirmedStepCount)
         val stoppingActive = toolReceiptPresentation(ToolDisposition.UNKNOWN, true, ExecutionPhase.TOOL_EXECUTING,
             stopRequested = true, activeCall = true)
-        assertEquals("已完成1步 · 停止中", process(source(), stoppingActive).progressSummary)
+        assertEquals("已完成0步 · 停止中", process(source(), stoppingActive).progressSummary)
         val stillMarkedActive = toolReceiptPresentation(ToolDisposition.UNKNOWN, true, ExecutionPhase.TOOL_EXECUTING,
             activeCall = true)
         assertEquals(1, process(source(RunStatus.COMPLETED), stillMarkedActive).unconfirmedStepCount)
-        assertEquals("已完成2步 · 进行中", process(source(), ToolReceiptUi(WorkStepState.OK)).progressSummary)
+        assertEquals("已完成1步 · 进行中", process(source(), ToolReceiptUi(WorkStepState.OK)).progressSummary)
     }
 
     @Test fun runningStepCountIsNotTotalMinusOneForParallelCalls() {
         val work = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(step(WorkStepState.OK),
             step(WorkStepState.PENDING), step(WorkStepState.PENDING).copy(id = "other")), reasoning = before)), "执行中", true)
-        assertEquals("已完成2步 · 执行中", work.progressSummary)
+        assertEquals("已完成1步 · 执行中", work.progressSummary)
     }
 
     @Test fun completedToolDoesNotLeaveAStaleExecutingPhase() {
-        assertEquals("已完成2步 · 进行中", process(source(), ToolReceiptUi(WorkStepState.OK)).progressSummary)
+        assertEquals("已完成1步 · 进行中", process(source(), ToolReceiptUi(WorkStepState.OK)).progressSummary)
     }
 
     @Test fun pendingReceiptAndEmptySummaryKeepAnExplicitStatus() {
         for ((dispatched, label) in listOf(false to "待派发", true to "准备中")) {
             val work = process(source(), ToolReceiptUi(WorkStepState.PENDING, dispatched = dispatched))
             assertEquals(!dispatched, work.segments.flatMap { it.steps }.single().awaitingDispatch)
-            val expected = "已完成1步 · $label"
+            val expected = "已完成0步 · $label"
             assertEquals(expected, work.progressSummary)
             assertEquals(expected, work.copy(summary = " ", controlActivity = ToolActivityUi.PENDING).progressSummary)
         }
-        assertEquals("已完成1步 · 进行中", WorkProcessUi(listOf(WorkSegmentUi(reasoning = before)), "", true).progressSummary)
-        assertEquals("已完成1步", WorkProcessUi(listOf(WorkSegmentUi(reasoning = before)), "").progressSummary)
+        assertEquals("已完成0步 · 进行中", WorkProcessUi(listOf(WorkSegmentUi(reasoning = before)), "", true).progressSummary)
+        assertEquals("已完成0步", WorkProcessUi(listOf(WorkSegmentUi(reasoning = before)), "").progressSummary)
     }
 
     @Test fun pendingControlsPreserveTheirActualActivity() {
         for (activity in listOf(ToolActivityUi.QUEUED, ToolActivityUi.PREPARING, ToolActivityUi.WAITING,
             ToolActivityUi.PAUSING, ToolActivityUi.PAUSED, ToolActivityUi.STOPPING)) {
-            assertEquals("已完成1步 · ${activity.label}",
+            assertEquals("已完成0步 · ${activity.label}",
                 process(source(), ToolReceiptUi(WorkStepState.PENDING, activity)).progressSummary)
         }
     }
 
-    @Test fun abnormalEndStatesKeepTheirLabelsWithoutFinishingCurrentTool() {
+    @Test fun abnormalEndStatesKeepTheirLabelsAlongsideSettledToolCount() {
         for ((status, label) in listOf(RunStatus.FAILED to "流程失败", RunStatus.STOPPED to "已停止",
             RunStatus.INTERRUPTED to "已中断")) {
             val work = process(source(status), ToolReceiptUi(WorkStepState.UNKNOWN))
-            assertEquals("已完成2步 · $label", work.progressSummary)
+            assertEquals("已完成1步 · $label", work.progressSummary)
             assertFalse(work.running)
         }
         val failed = process(source(RunStatus.COMPLETED), ToolReceiptUi(WorkStepState.FAILED))
-        assertEquals("已完成2步", failed.progressSummary)
+        assertEquals("已完成1步", failed.progressSummary)
         val skipped = process(source(RunStatus.COMPLETED), ToolReceiptUi(WorkStepState.NOT_EXECUTED))
-        assertEquals("已完成2步", skipped.progressSummary)
+        assertEquals("已完成1步", skipped.progressSummary)
     }
 
     @Test fun terminalSummaryOmitsUnfinishedHintWithoutCountingOpenSteps() {
-        assertEquals("已完成1步",
+        assertEquals("已完成0步",
             process(source(RunStatus.COMPLETED), ToolReceiptUi(WorkStepState.PENDING)).progressSummary)
-        assertEquals("已完成2步", process(source(RunStatus.COMPLETED, listOf(before, active)),
+        assertEquals("已完成1步", process(source(RunStatus.COMPLETED, listOf(before, active)),
             ToolReceiptUi(WorkStepState.OK)).progressSummary)
     }
 
@@ -165,8 +165,8 @@ class WorkProcessProgressTest {
             val display = ChatTurnMapper.mapDisplay(app.daiyu.android.storage.MessageDisplayWindow(listOf(1L to row)),
                 toolReceipt = { _, _ -> receipt }).single() as ChatTurnUi.Assistant
             val expectedCount = when (state) {
-                WorkStepState.PENDING, WorkStepState.AWAITING_EXIT -> 1
-                WorkStepState.OK, WorkStepState.FAILED, WorkStepState.UNKNOWN, WorkStepState.NOT_EXECUTED -> 2
+                WorkStepState.PENDING, WorkStepState.AWAITING_EXIT -> 0
+                WorkStepState.OK, WorkStepState.FAILED, WorkStepState.UNKNOWN, WorkStepState.NOT_EXECUTED -> 1
             }
             val paths = listOf("message" to process(message, receipt), "display" to checkNotNull(display.workProcess))
             for ((path, work) in paths) {
@@ -184,7 +184,7 @@ class WorkProcessProgressTest {
         val turns = ChatTurnMapper.map(listOf(first, second), toolReceipt = { m, _ ->
             if (m.id == first.id) ToolReceiptUi(WorkStepState.OK) else ToolReceiptUi(WorkStepState.PENDING, ToolActivityUi.RUNNING)
         }).filterIsInstance<ChatTurnUi.Assistant>()
-        assertEquals(listOf("已完成2步", "已完成0步 · 执行中"), turns.map { it.workProcess!!.progressSummary })
+        assertEquals(listOf("已完成1步", "已完成0步 · 执行中"), turns.map { it.workProcess!!.progressSummary })
     }
 
     @Test fun realParallelReceiptsPreferRunningToolThenReturnToThinking() {
@@ -194,8 +194,8 @@ class WorkProcessProgressTest {
             toolReceiptPresentation(if (done || block.invocation.id.value == "call") ToolDisposition.SUCCEEDED else ToolDisposition.IN_FLIGHT,
                 true, ExecutionPhase.TOOL_EXECUTING)
         }).single() as ChatTurnUi.Assistant).workProcess!!
-        assertEquals("已完成2步 · 执行中", mapped(false).progressSummary)
-        assertEquals("已完成4步 · 思考中", mapped(true).progressSummary)
+        assertEquals("已完成1步 · 执行中", mapped(false).progressSummary)
+        assertEquals("已完成3步 · 思考中", mapped(true).progressSummary)
     }
 
     @Test fun noSuccessStillShowsZeroAndTerminalRunLabelsSurviveAllSuccessfulTools() {
@@ -214,15 +214,15 @@ class WorkProcessProgressTest {
             val turns = ChatTurnMapper.map(listOf(message), toolReceipt = { _, _ -> ToolReceiptUi(WorkStepState.OK) })
             val paused = ChatTurnMapper.withStreamingOwner(turns, message, ExecutionPhase.PAUSED, pauseRequested = true)
             val pausedTurn = paused.single() as ChatTurnUi.Assistant
-            assertEquals("已完成2步 · 已暂停", pausedTurn.workProcess!!.progressSummary)
+            assertEquals("已完成1步 · 已暂停", pausedTurn.workProcess!!.progressSummary)
             assertFalse(pausedTurn.isStreaming)
             val stopping = ChatTurnMapper.withStreamingOwner(paused, message, ExecutionPhase.STREAMING, stopRequested = true)
-            assertEquals("已完成2步 · 停止中", (stopping.single() as ChatTurnUi.Assistant).workProcess!!.progressSummary)
+            assertEquals("已完成1步 · 停止中", (stopping.single() as ChatTurnUi.Assistant).workProcess!!.progressSummary)
             val resumed = ChatTurnMapper.withStreamingOwner(stopping, message, ExecutionPhase.STREAMING)
             val resumedTurn = resumed.single() as ChatTurnUi.Assistant
             assertTrue(resumedTurn.isStreaming)
             assertNull(resumedTurn.workProcess!!.controlActivity)
-            assertEquals(if (reasoning.size == 1) "已完成2步 · 进行中" else "已完成2步 · 思考中", resumedTurn.workProcess.progressSummary)
+            assertEquals(if (reasoning.size == 1) "已完成1步 · 进行中" else "已完成1步 · 思考中", resumedTurn.workProcess.progressSummary)
             assertSame(resumed, ChatTurnMapper.withStreamingOwner(resumed, message, ExecutionPhase.STREAMING))
         }
     }
@@ -240,15 +240,15 @@ class WorkProcessProgressTest {
     }
 
 
-    @Test fun screenshotShapeAddsSettledUnknownToClosedReasoningSteps() {
+    @Test fun settledUnknownAndSkippedToolsCountWithoutReasoning() {
         val reports = (1..3).map { before.copy(itemId = "reasoning-$it") }
         val work = WorkProcessUi(reports.map { WorkSegmentUi(reasoning = it) } + WorkSegmentUi(steps = listOf(
             step(WorkStepState.NOT_EXECUTED), step(WorkStepState.NOT_EXECUTED).copy(id = "skipped-other"),
             step(WorkStepState.UNKNOWN))), "结果未确认")
-        assertEquals(6, work.completedStepCount)
+        assertEquals(3, work.completedStepCount)
         assertEquals(0, work.failedStepCount)
         assertEquals(1, work.unconfirmedStepCount)
-        assertEquals("已完成6步 · 结果未确认", work.progressSummary)
+        assertEquals("已完成3步 · 结果未确认", work.progressSummary)
     }
 
     @Test fun finishedResultCountsHaveIndependentSingleAndMixedSummaries() {
@@ -259,7 +259,7 @@ class WorkProcessProgressTest {
             val work = WorkProcessUi(listOf(WorkSegmentUi(reasoning = before, steps =
                 listOf(step(WorkStepState.OK), step(WorkStepState.OK).copy(id = "other-ok")) + states.map { step(it) })),
                 if (WorkStepState.FAILED in states) "失败" else "结果未确认")
-            val completed = 3 + states.size
+            val completed = 2 + states.size
             assertEquals(completed, work.completedStepCount)
             assertEquals("已完成${completed}步 · $suffix", work.progressSummary)
         }
@@ -269,10 +269,10 @@ class WorkProcessProgressTest {
         val work = WorkProcessUi((1..2).map { index -> WorkSegmentUi(reasoning = before.copy(itemId = "r$index"),
             steps = listOf(step(WorkStepState.OK), step(WorkStepState.FAILED), step(WorkStepState.UNKNOWN))
                 .map { it.copy(id = "${it.id}-$index") }) }, "失败")
-        assertEquals(8, work.completedStepCount)
+        assertEquals(6, work.completedStepCount)
         assertEquals(2, work.failedStepCount)
         assertEquals(2, work.unconfirmedStepCount)
-        assertEquals("已完成8步 · 失败", work.progressSummary)
+        assertEquals("已完成6步 · 失败", work.progressSummary)
     }
 
     @Test fun failedAndUnknownReceiptsRemainVisibleDuringAllControlStates() {
@@ -292,9 +292,9 @@ class WorkProcessProgressTest {
             Controls(ExecutionPhase.STREAMING, false, true, ToolActivityUi.STOPPING.label))) {
             val controlled = ChatTurnMapper.withStreamingOwner(turns, message, phase, pause, stop)
             val work = (controlled.single() as ChatTurnUi.Assistant).workProcess!!
-            assertEquals("已完成4步 · $label", work.progressSummary)
+            assertEquals("已完成3步 · $label", work.progressSummary)
             val resumed = ChatTurnMapper.withStreamingOwner(controlled, message, ExecutionPhase.STREAMING)
-            assertEquals("已完成4步 · 进行中",
+            assertEquals("已完成3步 · 进行中",
                 (resumed.single() as ChatTurnUi.Assistant).workProcess!!.progressSummary)
             assertEquals(listOf(WorkStepState.OK, WorkStepState.FAILED, WorkStepState.UNKNOWN), work.segments.flatMap { it.steps }.map { it.state })
         }
@@ -305,7 +305,7 @@ class WorkProcessProgressTest {
     @Test fun actualToolFailureDoesNotHideStoppedOrInterruptedLifecycle() {
         for ((status, label) in listOf(RunStatus.STOPPED to "已停止", RunStatus.INTERRUPTED to "已中断")) {
             val work = process(source(status), ToolReceiptUi(WorkStepState.FAILED))
-            assertEquals("已完成2步 · $label", work.progressSummary)
+            assertEquals("已完成1步 · $label", work.progressSummary)
             assertEquals(0, work.unconfirmedStepCount)
         }
     }
@@ -319,7 +319,7 @@ class WorkProcessProgressTest {
             assertTrue(work.progressSummary.endsWith("流程失败"))
             assertEquals(message.error, turn.error)
             assertEquals(RunStatus.FAILED, turn.status)
-            if (state == WorkStepState.UNKNOWN) assertEquals("已完成2步 · 流程失败", work.progressSummary)
+            if (state == WorkStepState.UNKNOWN) assertEquals("已完成1步 · 流程失败", work.progressSummary)
         }
     }
 
@@ -329,8 +329,8 @@ class WorkProcessProgressTest {
         val resolved = work.copy(segments = work.segments.map { segment -> segment.copy(steps = segment.steps.map {
             if (it.state == WorkStepState.UNKNOWN) it.copy(state = WorkStepState.OK, activity = ToolActivityUi.SUCCESS) else it
         }) })
-        assertEquals("已完成3步 · 失败", work.progressSummary)
-        assertEquals("已完成3步 · 失败", resolved.progressSummary)
+        assertEquals("已完成2步 · 失败", work.progressSummary)
+        assertEquals("已完成2步 · 失败", resolved.progressSummary)
         assertEquals(1, resolved.failedStepCount)
         assertEquals(0, resolved.unconfirmedStepCount)
     }
@@ -348,8 +348,8 @@ class WorkProcessProgressTest {
             val work = WorkProcessUi(listOf(WorkSegmentUi(reasoning = before,
                 steps = listOf(step(WorkStepState.UNKNOWN, activity)))), "原始状态", running = true)
             val ended = activity in setOf(ToolActivityUi.UNKNOWN, ToolActivityUi.STOPPED, ToolActivityUi.INTERRUPTED)
-            assertEquals(if (ended) 2 else 1, work.completedStepCount)
-            assertEquals("已完成${if (ended) 2 else 1}步 · 原始状态", work.progressSummary)
+            assertEquals(if (ended) 1 else 0, work.completedStepCount)
+            assertEquals("已完成${if (ended) 1 else 0}步 · 原始状态", work.progressSummary)
             assertEquals(WorkStepState.UNKNOWN, work.segments.single().steps.single().state)
             assertFalse(work.progressSummary.contains("步待确认"))
         }

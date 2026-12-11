@@ -43,7 +43,7 @@ class DoubaoProviderPortContractTest(unittest.TestCase):
         probe = service.split('internal fun testDraft(', 1)[1].split('fun fetchDraft(', 1)[0]
         self.assertIn('DoubaoSpeechConnection(speechTransport', probe)
         self.assertIn('.test(settings, isCancelled)', probe)
-        self.assertIn('else ModelConnectionResult.Connected(fetchDraft', probe)
+        self.assertIn('if (planEndpoint == null) ModelConnectionResult.Connected(fetchDraft', probe)
 
     def test_real_probe_is_single_synthesis_with_headers_not_chat(self):
         probe = source('voice/providers/DoubaoSpeechConnection.kt')

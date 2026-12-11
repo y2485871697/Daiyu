@@ -120,7 +120,7 @@ class ModelCatalogServiceTest {
         )) {
             val draft = settings().copy(endpoint = origin + path, protocol = protocol)
             connection = null
-            assertEquals(ModelConnectionResult.Connected(1), service.testDraft(draft) { false })
+            assertEquals(1, service.fetchDraft(draft).size)
             val captured = checkNotNull(connection)
             assertEquals(origin + modelPath, captured.url.toString())
             assertEquals("GET", captured.requestMethod)

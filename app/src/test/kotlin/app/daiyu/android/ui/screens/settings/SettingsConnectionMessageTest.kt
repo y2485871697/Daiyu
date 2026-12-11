@@ -30,12 +30,16 @@ class SettingsConnectionMessageTest {
             val endpoint = origin + path
             assertEquals("鉴权失败，请检查 Agent Plan 的 API Key（HTTP 401）", connectionTestMessageForEndpoint(
                 ModelConnectionResult.Failed(RemoteModelFailure.AUTHENTICATION, 401), endpoint))
-            assertEquals("模型列表接口不可用，请核对地址与上游格式（HTTP 404）", connectionTestMessageForEndpoint(
+            assertEquals("Agent Plan 接口不可用，请核对地址与上游格式（HTTP 404）", connectionTestMessageForEndpoint(
                 ModelConnectionResult.Failed(RemoteModelFailure.ENDPOINT, 404), endpoint))
             assertEquals("无法连接上游，请检查网络", connectionTestMessageForEndpoint(
                 ModelConnectionResult.Failed(RemoteModelFailure.NETWORK), endpoint))
             assertEquals("连接成功，返回 2 个模型", connectionTestMessageForEndpoint(ModelConnectionResult.Connected(2), endpoint))
         }
+    }
+
+    @Test fun authenticatedPlanDoesNotClaimCatalogOrInferenceSuccess() {
+        assertEquals("Agent Plan 鉴权通过（未验证模型或推理）", connectionTestMessage(ModelConnectionResult.ArkPlanAuthenticated))
     }
 
     @Test fun diagnosticsDoNotApplyToMeteredArkOrLookalikeOrigins() {

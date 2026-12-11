@@ -58,7 +58,11 @@ class ModelCatalogService(
         if (app.daiyu.android.voice.providers.DoubaoSpeech.isOpenspeech(settings.endpoint))
             app.daiyu.android.voice.providers.DoubaoSpeechConnection(speechTransport
                 ?: app.daiyu.android.voice.network.OkHttpVoiceTransport()).test(settings, isCancelled)
-        else ModelConnectionResult.Connected(fetchDraft(settings, isCancelled).size)
+        else {
+            val planEndpoint = arkPlanConnectionEndpoint(settings)
+            if (planEndpoint == null) ModelConnectionResult.Connected(fetchDraft(settings, isCancelled).size)
+            else fetcher.testArkPlan(catalogRequest(settings), planEndpoint, isCancelled)
+        }
     } catch (_: InterruptedException) {
         ModelConnectionResult.Failed(RemoteModelFailure.CANCELLED)
     } catch (_: CancellationException) {
@@ -82,6 +86,26 @@ class ModelCatalogService(
         if (Thread.currentThread().isInterrupted || isCancelled()) throw InterruptedException()
         return models
     }
+}
+
+private fun arkPlanConnectionEndpoint(settings: ModelSettings): String? {
+    val messages = ArkAgentPlanEndpoint.MESSAGES_PREFIX
+    val openAi = ArkAgentPlanEndpoint.OPENAI_BASE_PATH
+    val uri = try { URI(settings.endpoint) } catch (_: java.net.URISyntaxException) { return null }
+    if (!ArkAgentPlanEndpoint.matches(uri, ArkAgentPlanEndpoint.MESSAGES_BASE_PATH,
+            messages, "$messages/messages", openAi, "$openAi/responses", "$openAi/chat/completions")) return null
+    val endpoint = try {
+        when (settings.protocol) {
+            ProviderProtocol.MESSAGES -> app.daiyu.android.domain.messagesEndpoint(settings.endpoint) to "$messages/messages"
+            ProviderProtocol.RESPONSES -> app.daiyu.android.domain.responsesEndpoint(settings.endpoint, settings.responsesPath) to "$openAi/responses"
+            ProviderProtocol.CHAT_COMPLETIONS -> app.daiyu.android.model.NativeCompletionRequest.endpoint(settings) to "$openAi/chat/completions"
+            else -> throw IllegalArgumentException()
+        }
+    } catch (_: IllegalArgumentException) { throw RemoteModelException(RemoteModelFailure.INVALID_ENDPOINT) }
+    if (!ArkAgentPlanEndpoint.matches(URI(endpoint.first), endpoint.second)) {
+        throw RemoteModelException(RemoteModelFailure.INVALID_ENDPOINT)
+    }
+    return endpoint.first.trimEnd('/')
 }
 
 internal fun catalogRequest(settings: ModelSettings): RemoteModelRequest {

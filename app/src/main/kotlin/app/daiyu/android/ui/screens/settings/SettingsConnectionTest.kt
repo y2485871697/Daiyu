@@ -66,6 +66,7 @@ internal fun rememberSettingsConnectionTest(draft: ModelSettingsDraftUi, enabled
 
 internal fun connectionTestMessage(result: ModelConnectionResult, speechOnly: Boolean = false): String = when (result) {
     ModelConnectionResult.SpeechConnected -> "语音合成成功"
+    ModelConnectionResult.ArkPlanAuthenticated -> "Agent Plan 鉴权通过（未验证模型或推理）"
     is ModelConnectionResult.Connected -> "连接成功，返回 ${result.modelCount} 个模型"
     is ModelConnectionResult.Failed -> if (speechOnly) "语音合成失败" else "连接失败"
 }
@@ -80,10 +81,10 @@ internal fun connectionTestMessageForEndpoint(result: ModelConnectionResult, end
                 plan, "$plan/messages", openAi, "$openAi/responses", "$openAi/chat/completions")) {
             val reason = when (result.reason) {
                 RemoteModelFailure.AUTHENTICATION -> "鉴权失败，请检查 Agent Plan 的 API Key"
-                RemoteModelFailure.PERMISSION -> "无权访问模型列表，请检查套餐和 Key 权限"
-                RemoteModelFailure.ENDPOINT -> "模型列表接口不可用，请核对地址与上游格式"
+                RemoteModelFailure.PERMISSION -> "Agent Plan 拒绝访问，请检查套餐和 Key 权限"
+                RemoteModelFailure.ENDPOINT -> "Agent Plan 接口不可用，请核对地址与上游格式"
                 RemoteModelFailure.INVALID_ENDPOINT -> "地址与上游格式不匹配或地址无效"
-                RemoteModelFailure.PROTOCOL -> "上游返回的模型列表格式不兼容"
+                RemoteModelFailure.PROTOCOL -> "未收到预期的 Agent Plan 鉴权探测结果"
                 RemoteModelFailure.RATE_LIMIT -> "上游限流"
                 RemoteModelFailure.SERVER -> "上游服务异常"
                 RemoteModelFailure.REDIRECT -> "上游返回重定向，未继续请求"
@@ -91,7 +92,7 @@ internal fun connectionTestMessageForEndpoint(result: ModelConnectionResult, end
                 RemoteModelFailure.NETWORK -> "无法连接上游，请检查网络"
                 RemoteModelFailure.TLS -> "TLS 连接失败"
                 RemoteModelFailure.CANCELLED -> "测试已取消"
-                RemoteModelFailure.REQUEST -> "模型列表请求失败"
+                RemoteModelFailure.REQUEST -> "Agent Plan 鉴权测试未通过"
             }
             val http = result.httpStatus?.takeIf { it in 300..599 }?.let { "（HTTP $it）" }.orEmpty()
             return "$reason$http"

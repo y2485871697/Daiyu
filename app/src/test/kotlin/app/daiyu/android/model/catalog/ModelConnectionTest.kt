@@ -4,6 +4,7 @@ import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.storage.ModelSettings
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.SocketTimeoutException
@@ -15,6 +16,9 @@ class ModelConnectionTest {
         ModelSettings("https://draft.invalid", "", "draft-secret-canary", false, protocol = protocol)
     private class Connection(url: URL, private val status: Int, private val body: String) : HttpURLConnection(url) {
         var closed = false
+        val output = ByteArrayOutputStream()
+        override fun getOutputStream() = output
+        override fun getErrorStream() = body.byteInputStream()
         override fun connect() = Unit
         override fun disconnect() { closed = true }
         override fun usingProxy() = false
@@ -41,6 +45,67 @@ class ModelConnectionTest {
             assertTrue(connection.closed); assertFalse(connection.instanceFollowRedirects)
         }
     }
+    @Test fun arkPlanProbesTheSelectedOfficialRouteWithNoModelOrPrompt() {
+        val origin = "https://ark.cn-beijing.volces.com"
+        val cases = listOf(
+            Triple(ProviderProtocol.RESPONSES, "/api/plan/v3", "/api/plan/v3/responses"),
+            Triple(ProviderProtocol.RESPONSES, "/api/plan/v3/responses/", "/api/plan/v3/responses"),
+            Triple(ProviderProtocol.CHAT_COMPLETIONS, "/api/plan/v3", "/api/plan/v3/chat/completions"),
+            Triple(ProviderProtocol.MESSAGES, "/api/plan", "/api/plan/v1/messages"),
+            Triple(ProviderProtocol.MESSAGES, "/api/plan/v1/messages", "/api/plan/v1/messages"),
+        )
+        for ((protocol, path, probe) in cases) {
+            val connections = mutableListOf<Connection>()
+            val service = ModelCatalogService({ error("never use saved credentials") }, RemoteModelFetcher { url ->
+                Connection(url, 400, """{"error":{"code":"MissingParameter","param":"","message":"The request failed because it is missing `model` parameter. Request id: private-canary"}}""").also { connections.add(it) }
+            })
+            val result = service.testDraft(draft(protocol).copy(endpoint = origin + path, model = "unverified-model")) { false }
+            assertEquals(ModelConnectionResult.ArkPlanAuthenticated, result)
+            val connection = connections.single()
+            assertEquals(origin + probe, connection.url.toString())
+            assertEquals("POST", connection.requestMethod)
+            assertEquals("{}", connection.output.toString("UTF-8"))
+            assertEquals("application/json", connection.getRequestProperty("Content-Type"))
+            assertEquals("Bearer draft-secret-canary", connection.getRequestProperty("Authorization"))
+            assertNull(connection.getRequestProperty("x-api-key"))
+            assertFalse(connection.instanceFollowRedirects)
+            assertTrue(connection.closed)
+            assertFalse(result.toString().contains("private-canary"))
+        }
+    }
+
+    @Test fun arkPlanRequiresTheExactValidationResponseAndPreservesFailures() {
+        val plan = draft().copy(endpoint = "https://ark.cn-beijing.volces.com/api/plan/v3")
+        for ((status, reason) in listOf(401 to RemoteModelFailure.AUTHENTICATION, 403 to RemoteModelFailure.PERMISSION,
+            400 to RemoteModelFailure.REQUEST, 200 to RemoteModelFailure.PROTOCOL, 307 to RemoteModelFailure.REDIRECT)) {
+            var count = 0
+            val service = ModelCatalogService({ error("no fallback") }, RemoteModelFetcher { url ->
+                count++
+                Connection(url, status, """{"error":{"code":"MissingParameter","param":"input","message":"private-canary"}}""")
+            })
+            assertEquals(ModelConnectionResult.Failed(reason, status), service.testDraft(plan) { false })
+            assertEquals(1, count)
+        }
+        val never = ModelCatalogService({ error("no fallback") }, RemoteModelFetcher { error("must not connect") })
+        assertEquals(ModelConnectionResult.Failed(RemoteModelFailure.CANCELLED), never.testDraft(plan) { true })
+        assertEquals(ModelConnectionResult.Failed(RemoteModelFailure.INVALID_ENDPOINT),
+            never.testDraft(plan.copy(protocol = ProviderProtocol.MESSAGES)) { false })
+        assertEquals(ModelConnectionResult.Failed(RemoteModelFailure.INVALID_ENDPOINT),
+            never.testDraft(plan.copy(responsesPath = "/other")) { false })
+    }
+
+    @Test fun meteredArkAndSimilarHostsKeepTheCatalogGet() {
+        for (endpoint in listOf("https://ark.cn-beijing.volces.com/api/v3", "https://ark.cn-beijing.volces.com.example.invalid/api/plan/v3")) {
+            lateinit var captured: Connection
+            val service = ModelCatalogService({ error("no fallback") }, RemoteModelFetcher { url ->
+                Connection(url, 200, """{"data":[]}""").also { captured = it }
+            })
+            assertEquals(ModelConnectionResult.Connected(0), service.testDraft(draft().copy(endpoint = endpoint)) { false })
+            assertEquals("$endpoint/models", captured.url.toString())
+            assertEquals("GET", captured.requestMethod)
+        }
+    }
+
     @Test fun emptyPublicDirectoryIsSuccessNotAuthenticationEvidence() {
         val service = ModelCatalogService({ error("saved source") }, RemoteModelFetcher { url -> Connection(url, 200, """{"data":[]}""") })
         assertEquals(ModelConnectionResult.Connected(0), service.testDraft(draft().copy(apiKey = "")) { false })

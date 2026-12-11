@@ -1,5 +1,6 @@
 package app.daiyu.android.model.catalog
 
+import app.daiyu.android.domain.ArkAgentPlanEndpoint
 import app.daiyu.android.model.setMessagesCredential
 import app.daiyu.android.model.ProviderHeaders
 import app.daiyu.android.model.ProviderProtocol
@@ -8,6 +9,7 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -111,13 +113,37 @@ class RemoteModelFetcher(
         }
     }
 
+    /** The Plan catalog can reject a valid Plan key. An empty request on the actual route
+     * reaches model validation only after authentication; there is no model, input or inference. */
+    internal fun testArkPlan(request: RemoteModelRequest, endpoint: String, isCancelled: () -> Boolean): ModelConnectionResult {
+        val messages = ArkAgentPlanEndpoint.MESSAGES_PREFIX
+        val openAi = ArkAgentPlanEndpoint.OPENAI_BASE_PATH
+        val paths = when (request.protocol) {
+            RemoteModelProtocol.ANTHROPIC -> arrayOf("$messages/messages")
+            RemoteModelProtocol.OPENAI -> arrayOf("$openAi/responses", "$openAi/chat/completions")
+            else -> emptyArray()
+        }
+        if (request.oauth != null || !ArkAgentPlanEndpoint.matches(parseHttpsBase(endpoint), *paths)) {
+            throw RemoteModelException(RemoteModelFailure.INVALID_ENDPOINT)
+        }
+        return execute(request, isCancelled, arkProbeEndpoint = endpoint) { body ->
+            val error = try { JSONObject(body).optJSONObject("error") } catch (_: JSONException) { null }
+            if (error == null || error.opt("code") != "MissingParameter" ||
+                (error.opt("param") != "model" && (error.opt("message") as? String)?.contains("missing `model` parameter") != true)) {
+                throw RemoteModelException(RemoteModelFailure.REQUEST, 400)
+            }
+            ModelConnectionResult.ArkPlanAuthenticated
+        }
+    }
+
     private fun <T> execute(
         request: RemoteModelRequest,
         isCancelled: () -> Boolean,
+        arkProbeEndpoint: String? = null,
         parse: (String) -> T,
     ): T {
         val (baseUrl, apiKey, protocol, modelsPath, timeoutMillis) = request
-        val endpoint = try {
+        val endpoint = arkProbeEndpoint ?: try {
             if (request.oauth != null) {
                 require(protocol == RemoteModelProtocol.OPENAI && modelsPath.isEmpty())
                 app.daiyu.android.model.oauth.CodexOAuthProtocol.requireEndpoint(baseUrl, "/responses")
@@ -154,7 +180,7 @@ class RemoteModelFetcher(
             connection.instanceFollowRedirects = false
             connection.connectTimeout = timeoutMillis
             connection.readTimeout = timeoutMillis
-            connection.requestMethod = "GET"
+            connection.requestMethod = if (arkProbeEndpoint == null) "GET" else "POST"
             connection.doInput = true
             request.customHeaders.applyTo(connection)
             connection.setRequestProperty("Accept", "application/json")
@@ -171,17 +197,32 @@ class RemoteModelFetcher(
                 connection.setRequestProperty("anthropic-version", request.anthropicVersion ?: ANTHROPIC_VERSION)
             }
             oauthHeaders?.forEach { (key, value) -> connection.setRequestProperty(key, value) }
+            if (arkProbeEndpoint != null) {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setFixedLengthStreamingMode(2)
+            }
             configuringRequest = false
+            checkCancelled(isCancelled)
+            if (arkProbeEndpoint != null) connection.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
             checkCancelled(isCancelled)
             val status = connection.responseCode
             checkCancelled(isCancelled)
+            if (arkProbeEndpoint != null && status == 400) {
+                val body = connection.errorStream?.let { readBody(it, isCancelled, MAX_PROBE_BODY_BYTES) }.orEmpty()
+                checkCancelled(isCancelled)
+                val result = parse(body)
+                checkCancelled(isCancelled)
+                return result
+            }
             if (status !in 200..299) {
                 // Do not read untrusted error bodies, but release any error stream already supplied.
                 try { connection.errorStream?.close() } catch (_: Exception) { /* preserve status */ }
                 val failure = if (status in 300..399) RemoteModelFailure.REDIRECT else statusFailure(status)
                 throw RemoteModelException(failure, status)
             }
-            val body = readBody(connection, isCancelled)
+            if (arkProbeEndpoint != null) throw RemoteModelException(RemoteModelFailure.PROTOCOL, status)
+            val body = readBody(connection.inputStream, isCancelled, MAX_BODY_BYTES)
             checkCancelled(isCancelled)
             val models = parse(body)
             checkCancelled(isCancelled)
@@ -235,17 +276,17 @@ class RemoteModelFetcher(
         if (Thread.currentThread().isInterrupted || isCancelled()) throw InterruptedException()
     }
 
-    private fun readBody(connection: HttpURLConnection, isCancelled: () -> Boolean): String {
+    private fun readBody(stream: InputStream, isCancelled: () -> Boolean, maxBytes: Int): String {
         val bytes = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         var total = 0
-        connection.inputStream.use { input ->
+        stream.use { input ->
             while (true) {
                 checkCancelled(isCancelled)
                 val count = input.read(buffer)
                 if (count < 0) break
                 total += count
-                if (total > MAX_BODY_BYTES) throw RemoteModelException(RemoteModelFailure.PROTOCOL)
+                if (total > maxBytes) throw RemoteModelException(RemoteModelFailure.PROTOCOL)
                 bytes.write(buffer, 0, count)
             }
         }
@@ -311,6 +352,7 @@ class RemoteModelFetcher(
         const val DEFAULT_TIMEOUT_MILLIS: Int = 20_000
         const val MAX_TIMEOUT_MILLIS: Int = 120_000
         private const val MAX_BODY_BYTES: Int = 2 * 1024 * 1024
+        private const val MAX_PROBE_BODY_BYTES: Int = 16 * 1024
         private const val ANTHROPIC_VERSION = "2023-06-01"
     }
 }

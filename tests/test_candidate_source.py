@@ -70,7 +70,7 @@ class CandidateSourceTests(unittest.TestCase):
              '            apt_options+=(-o "Dir::Etc::sourcelist=$source_file" -o \'Dir::Etc::sourceparts=-\')\n'
              '            sudo apt-get "${apt_options[@]}" update\n'
              '          fi\n'
-             '          sudo apt-get "${apt_options[@]}" install --no-install-recommends -y libpulse0\n'
+             '          sudo apt-get install --no-install-recommends -y libpulse0 "${apt_options[@]}"\n'
              "          ldconfig -p | grep -F 'libpulse.so.0' >/dev/null\n",
              '          sudo apt-get update\n          sudo apt-get install --no-install-recommends -y libpulse0\n'),
         ]:

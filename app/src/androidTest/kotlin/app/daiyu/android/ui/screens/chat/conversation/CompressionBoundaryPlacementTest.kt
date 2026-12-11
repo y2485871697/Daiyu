@@ -11,6 +11,30 @@ import app.daiyu.android.timeline.*
 import app.daiyu.android.ui.app.AgentAppTheme
 
 class CompressionBoundaryPlacementTest : WiredActivityTestCase() {
+    fun testWaitingLabelChangesWithoutReplacingTheProgressRow() {
+        val anchor = TimelineAnchor("c", "r", "before", 0)
+        val boundary = TimelineAnchor("c", "r", "after", 0)
+        val waiting = CompressionActivity("compression", "c", 0, null, waiting = true, anchor = anchor)
+        var notice by mutableStateOf(waiting)
+        val turns = listOf(ChatTurnUi.User("before", "previous request", listKey = anchor.listKey),
+            ChatTurnUi.User("after", "next request", listKey = boundary.listKey))
+        mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+            ChatMessageList(turns, ChatScreenActions(), compressionActivities = listOf(notice))
+        } } }
+        val progress = ui.onNodeWithTag("chat-context-compressing", useUnmergedTree = true)
+        ui.onNodeWithText("主代理 • 等待压缩").assertIsDisplayed()
+        val original = progress.fetchSemanticsNode()
+        val originalBounds = original.boundsInRoot
+        mainThread { notice = waiting.copy(waiting = false, messages = 4, anchor = boundary)
+            .withRetainedProgressPlacement(notice) }
+        ui.onNodeWithText("主代理 • 正在压缩上下文").assertIsDisplayed()
+        ui.onNodeWithText("主代理 • 等待压缩").assertDoesNotExist()
+        ui.onAllNodesWithTag("chat-context-compressing", useUnmergedTree = true).assertCountEquals(1)
+        val current = progress.fetchSemanticsNode()
+        assertEquals("The notice must not unmount during the label change", original.id, current.id)
+        assertEquals(originalBounds, current.boundsInRoot)
+    }
+
     fun testRunningAndAcceptedNoticeRemainBetweenTheSameRequestsWhileLaterMessagesAppend() {
         val anchor = TimelineAnchor("c", "r", "before", 0)
         val after = TimelineAnchor("c", "r", "after", 0)

@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import app.daiyu.android.timeline.withRetainedProgressPlacement
 import app.daiyu.android.storage.inlineVideoInputs
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -300,8 +301,10 @@ class ChatController internal constructor(private val application:Application,
                 completedMainCompression[value.conversationId] = value.id
                 while (completedMainCompression.size > 32) completedMainCompression.remove(completedMainCompression.keys.first())
             }
-            if (value.running) compressionActivitiesById[value.id] = value
-            else compressionActivitiesById.remove(value.id)
+            if (value.running) {
+                // Keep one visible row through waiting -> running. Failure receipts still use value.anchor.
+                compressionActivitiesById[value.id] = value.withRetainedProgressPlacement(compressionActivitiesById[value.id])
+            } else compressionActivitiesById.remove(value.id)
             value.failure?.let { failure ->
                 problem = "${value.agentLabel}：$failure"
                 val message = activeForKey(value.conversationId)

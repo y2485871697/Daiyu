@@ -96,9 +96,11 @@ class SummaryCompressionChainContract(unittest.TestCase):
         self.assertIn("contextRuntime = contextRuntime", child)
         self.assertLess(child.index("store.started(record)"), child.index("childRunner.run"))
         ui = (APP / "ui/screens/chat/conversation/ChatMessageList.kt").read_text()
-        self.assertIn("activity.agentLabel", ui)
+        self.assertIn("CompressionProgressNotice(activity", ui)
         self.assertIn("activity.id", ui)
-        self.assertIn("model?.displayLabel", (APP / "ui/screens/chat/conversation/ChatTimelineDivider.kt").read_text())
+        divider = (APP / "ui/screens/chat/conversation/ChatTimelineDivider.kt").read_text()
+        self.assertIn("activity.agentLabel", divider)
+        self.assertIn("model?.displayLabel", divider)
 
 if __name__ == "__main__":
     unittest.main()

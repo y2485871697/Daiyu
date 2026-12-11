@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.timeline.ChatTimelineEntry
+import app.daiyu.android.timeline.CompressionActivity
 import app.daiyu.android.ui.haptics.clickable
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
@@ -32,8 +33,9 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
-internal fun CompressionProgressNotice(modelName: String, modifier: Modifier = Modifier,
-    label: String = "${modelName.ifBlank { "主代理" }} • 正在压缩上下文") {
+internal fun CompressionProgressNotice(activity: CompressionActivity, modifier: Modifier = Modifier) {
+    val status = if (activity.waiting) "等待压缩" else "正在压缩上下文"
+    val label = "${activity.agentLabel} • $status"
     Row(modifier.fillMaxWidth().testTag("chat-context-compressing")
         .padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {

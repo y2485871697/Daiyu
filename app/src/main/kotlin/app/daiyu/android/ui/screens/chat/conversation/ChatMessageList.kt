@@ -2105,8 +2105,7 @@ internal fun ChatMessageList(
                         key(entry.id) { ChatTimelineDivider(entry, trailingGap = trailingGap) }
                     }
                     activeNotices.forEach { activity ->
-                        key(activity.id) { CompressionProgressNotice(activity.agentLabel,
-                            label = "${activity.agentLabel} • ${if (activity.waiting) "等待压缩" else "正在压缩上下文"}") }
+                        key(activity.id) { CompressionProgressNotice(activity) }
                     }
                 }
                 val turnModifier = Modifier.testTag("chat-turn:${turn.id}")
@@ -2153,11 +2152,10 @@ internal fun ChatMessageList(
             }
             tailCompressions.forEach { activity ->
                 item(key = "chat-context-compressing:${activity.id}", contentType = "compression") {
-                    CompressionProgressNotice(activity.agentLabel, Modifier.animateItem(
+                    CompressionProgressNotice(activity, Modifier.animateItem(
                         fadeInSpec = androidx.compose.animation.core.tween(180), placementSpec = null, fadeOutSpec = null).onGloballyPositioned { coordinates ->
                         if (coordinates.isAttached && currentTailKey == "chat-context-compressing:${activity.id}") scheduleFollowClearance()
-                    },
-                        label = "${activity.agentLabel} • ${if (activity.waiting) "等待压缩" else "正在压缩上下文"}")
+                    })
                 }
             }
         }

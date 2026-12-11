@@ -6,6 +6,14 @@ internal fun workflowBoundaries(timeline: List<ChatTimelineEntry>): Set<String> 
         it is ChatTimelineEntry.Compression && it.failure != null }
         .mapTo(hashSetOf()) { it.anchor.listKey }
 
+/** Freeze only the visible placement of an active notice, not the actual compression boundary. */
+internal fun CompressionActivity.withRetainedProgressPlacement(previous: CompressionActivity?): CompressionActivity {
+    if (!running || previous == null || !previous.running || previous.id != id ||
+        previous.conversationId != conversationId || previous.runId != runId || previous.taskId != taskId) return this
+    // A null anchor is also a placement (the list's tail). Resolving it mid-flight would remount the row.
+    return if (anchor == previous.anchor) this else copy(anchor = previous.anchor)
+}
+
 internal fun compressionActivitiesByAnchor(
     activities: List<CompressionActivity>,
     timeline: List<ChatTimelineEntry>,

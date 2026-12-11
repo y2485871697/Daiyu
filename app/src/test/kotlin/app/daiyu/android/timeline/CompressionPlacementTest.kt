@@ -15,6 +15,34 @@ class CompressionPlacementTest {
         assertNull(projection[anchor.copy(segment = 2).listKey])
         assertEquals(projection, compressionActivitiesByAnchor(listOf(live), emptyList()))
     }
+    @Test fun waitingUpdatesInPlaceEvenWhenExecutionResolvesADifferentBoundary() {
+        val actualBoundary = anchor.copy(segment = 2)
+        for (initialPlacement in listOf(anchor, null)) {
+            val waiting = activity(at = initialPlacement).copy(waiting = true)
+            // Construct a new activity like the runner, with the real execution boundary.
+            val running = activity(at = actualBoundary)
+            val visible = running.withRetainedProgressPlacement(waiting)
+            assertFalse(visible.waiting)
+            assertTrue(visible.running)
+            assertEquals(waiting.id, visible.id)
+            assertEquals(initialPlacement, visible.anchor)
+            assertEquals(actualBoundary, running.anchor)
+            assertEquals(listOf(visible), compressionActivitiesByAnchor(listOf(visible), emptyList())[initialPlacement?.listKey])
+            val receipt = ChatTimelineEntry.Compression(running.id, actualBoundary, 1, "summary", null, 4, null, null)
+            assertTrue(compressionActivitiesByAnchor(listOf(visible), listOf(receipt)).isEmpty())
+            assertEquals(actualBoundary, receipt.anchor)
+        }
+    }
+
+    @Test fun anUnrelatedOrFinishedNoticeDoesNotOwnTheNewPlacement() {
+        val running = activity()
+        val old = activity(at = null)
+        for (unrelated in listOf(null, old.copy(id = "other"), old.copy(conversationId = "other"),
+            old.copy(runId = "other"), old.copy(taskId = "other"), old.copy(running = false))) {
+            assertSame(running, running.withRetainedProgressPlacement(unrelated))
+        }
+    }
+
     @Test fun acceptedNoticeReplacesTheSameActivityWithoutDuplicateSpinner() {
         val live = activity()
         val completed = ChatTimelineEntry.Compression(live.id, anchor, 1, "summary", null, 4, null, null)

@@ -109,6 +109,17 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertIn('if (!entry.showsDivider()) return', divider)
         self.assertIn('indication = null', divider)
 
+    def test_queued_compression_updates_the_same_progress_row_without_moving_the_receipt(self):
+        controller = source('ChatController.kt').split('private fun postCompressionActivity(', 1)[1].split('internal fun timelineHistory(', 1)[0]
+        self.assertIn('value.withRetainedProgressPlacement(compressionActivitiesById[value.id])', controller)
+        self.assertIn('val anchor = value.anchor ?: message?.let', controller)
+        placement = source('timeline/CompressionPlacement.kt')
+        self.assertIn('copy(anchor = previous.anchor)', placement)
+        listing = source('ui/screens/chat/conversation/ChatMessageList.kt')
+        self.assertIn('key(activity.id) { CompressionProgressNotice(activity) }', listing)
+        divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')
+        self.assertIn('val status = if (activity.waiting) "等待压缩" else "正在压缩上下文"', divider)
+
     def test_timeline_lines_use_readable_theme_foreground_at_the_existing_half_dp_height(self):
         divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')
         self.assertIn('val line = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .5f)', divider)

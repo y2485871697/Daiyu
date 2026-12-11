@@ -653,7 +653,7 @@ class ContextServiceTest : InstrumentationTestCase() {
         val archive = service.compress(owner, CompressionPolicy(keepTurns = 2), ContextSummarizer {
             db.writableDatabase.execSQL("UPDATE messages SET error=? WHERE id=?", arrayOf("unrelated", otherMessage.id.value))
             db.writableDatabase.execSQL("INSERT INTO context_archives VALUES(?,?,?,?,?,?,?,?)",
-                arrayOf("tool-prune-receipt", owner.value, 1, "revision", "ready", "blob", 1, 0))
+                arrayOf<Any>("tool-prune-receipt", owner.value, 1, "revision", "ready", "blob", 1, 0))
             "保留关键事实"
         })
         assertNotNull(archive)

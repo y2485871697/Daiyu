@@ -45,10 +45,10 @@ class MarkdownEntryContract(unittest.TestCase):
         self.assertLess(selection.index('preparePaneSnapshot(id, snapshot, prepare, revision.data)'), selection.index('select(snapshot.conversation, snapshot)'))
         self.assertLess(selection.index('select(snapshot.conversation, snapshot)'), selection.index('paneDisplayWindowReader(snapshot.conversation.id)'))
         self.assertIn(
-            'if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) continue',
+            'if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) {',
             ' '.join(selection.split()),
         )
-        self.assertLess(selection.index('if (revision != currentPaneRevision()) continue'), selection.index('if (snapshot == null)'))
+        self.assertLess(selection.index('if (revision != currentPaneRevision()) {'), selection.index('if (snapshot == null)'))
         self.assertIn('paneSelectionRequest !== request || !activityUsable()', selection)
 
     def test_cancelled_initial_selection_resumes_and_background_notifications_do_not_restart_it(self):

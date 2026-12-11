@@ -32,7 +32,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('catch (cancelled: kotlinx.coroutines.CancellationException)', click)
         self.assertIn('select(snapshot.conversation, snapshot)', click)
         self.assertIn(
-            'if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) continue',
+            'if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) {',
             ' '.join(click.split()),
         )
         pause = host.split('override fun onPause() {', 1)[1].split('override fun onStop()', 1)[0]
@@ -88,10 +88,10 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertNotIn('adoptPreparedToolReceipts', host)
         self.assertNotIn('toolPresentations', io)
         normalized_click = ' '.join(click.split())
-        self.assertLess(normalized_click.index('if (revision != currentPaneRevision()) continue'),
+        self.assertLess(normalized_click.index('if (revision != currentPaneRevision()) {'),
                         normalized_click.index('if (snapshot == null)'))
         self.assertLess(
-            normalized_click.index('if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) continue'),
+            normalized_click.index('if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) {'),
             normalized_click.index('select(snapshot.conversation, snapshot)'),
         )
         selected = host.split('private fun select(conversation: Conversation?, prepared:', 1)[1].split('private fun sendDraft(', 1)[0]

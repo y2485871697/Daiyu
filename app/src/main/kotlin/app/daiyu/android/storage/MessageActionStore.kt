@@ -1,6 +1,7 @@
 package app.daiyu.android.storage
 
 import android.database.sqlite.SQLiteDatabase
+import app.daiyu.android.context.AuthorizedBranchSource
 import app.daiyu.android.context.ContextService
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.domain.*
@@ -45,7 +46,8 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     private val videos: app.daiyu.android.backup.BackupVideoAssets? = null,
     private val staticGeneration: app.daiyu.android.backup.StaticGenerationBranch? = null,
     private val cancelled: () -> Boolean = { false },
-    private val draftImages: app.daiyu.android.media.ImageAttachmentStore? = null) {
+    private val draftImages: app.daiyu.android.media.ImageAttachmentStore? = null,
+    private val branchMemoryBudget: () -> Long = { HistoryMemoryBudget.current().mutationBytes }) {
     private val transactions = DatabaseTransactions { database.writableDatabase }
 
     fun snapshot(id: ConversationId, branchOnly: Boolean = false): MessageActionSnapshot = transactions.run { db ->
@@ -96,10 +98,11 @@ internal class MessageActionStore(private val database: ConversationDatabase,
 
     private data class ActionProjection(val rows: List<Message>, val revision: String,
         val rowRevisions: Map<String, String>, val calls: Map<MessageId, List<ToolCallId>>,
-        val baseline: MessageEditBaseline?)
+        val baseline: MessageEditBaseline?, val encodedSizes: Map<String, Long>, val metadataRevision: String?)
 
     // Decode one physical owner at a time. Keep only identities, segment topology and digests.
-    private fun readActionProjection(db: SQLiteDatabase, id: ConversationId, branchOnly: Boolean): ActionProjection {
+    private fun readActionProjection(db: SQLiteDatabase, id: ConversationId, branchOnly: Boolean,
+        branchPrefixSize: Int? = null, branchAuthorization: Boolean = false): ActionProjection {
         check(db.inTransaction())
         val rowBudget = HistoryMemoryBudget.current().actionRowBytes
         val sizes = linkedMapOf<String, Long>()
@@ -107,6 +110,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
             buildList {
                 while (c.moveToNext()) {
                     if (branchOnly && c.getString(1) == RunStatus.RUNNING.name) break
+                    if (branchPrefixSize != null && size == branchPrefixSize) break
                     val key = c.getString(0)
                     sizes[key] = c.getLong(2)
                     add(key)
@@ -115,6 +119,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         }
         val rows = ArrayList<Message>(ids.size)
         val rowRevisions = linkedMapOf<String, String>()
+        val metadata = if (branchAuthorization) java.security.MessageDigest.getInstance("SHA-256") else null
         val calls = linkedMapOf<MessageId, List<ToolCallId>>()
         val baseline = ArrayList<MessageEditBaseline.Row>(ids.size)
         fun read(key: String, occupied: Long = 0): Message {
@@ -124,10 +129,20 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         val revision = ContextRevision.digest(ids.asSequence().map { key ->
             if (cancelled() || Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
             val row = read(key)
-            val digest = ContextRevision.digest(listOf(row))
-            rowRevisions[key] = digest
-            if (!branchOnly) baseline.add(MessageEditBaseline.captureRow(row, digest))
-            if (row.role == Message.ASSISTANT_ROLE) {
+            if (metadata != null) {
+                // Keep the existing archive revision format, but also bind scalar fields it omits.
+                fun scalar(value: Long?) { metadata.update("$value;".toByteArray(Charsets.UTF_8)) }
+                scalar(row.createdAt)
+                row.historySegments.forEach { segment ->
+                    scalar(segment.createdAt)
+                    segment.reportedReasoning.forEach { reasoning ->
+                        scalar(reasoning.elapsedMillis); scalar(reasoning.blockOffset?.toLong())
+                    }
+                }
+            }
+            if (!branchAuthorization) rowRevisions[key] = ContextRevision.digest(listOf(row))
+            if (!branchOnly && !branchAuthorization) baseline.add(MessageEditBaseline.captureRow(row, rowRevisions.getValue(key)))
+            if (!branchAuthorization && row.role == Message.ASSISTANT_ROLE) {
                 val blocks = if (row.historySegments.isEmpty()) row.blocks else
                     row.historySegments.filter { it.role == Message.ASSISTANT_ROLE }.flatMap { it.blocks }
                 calls[row.id] = blocks.filterIsInstance<MessageBlock.Tool>().map { it.invocation.id }
@@ -152,7 +167,8 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         })
         MessageHistory.validate(rows)
         return ActionProjection(rows, revision, rowRevisions, calls,
-            if (branchOnly) null else MessageEditBaseline.fromRows(baseline, rows.none { it.status == RunStatus.RUNNING }))
+            if (branchOnly || branchAuthorization) null else MessageEditBaseline.fromRows(baseline, rows.none { it.status == RunStatus.RUNNING }), sizes,
+            metadata?.digest()?.joinToString("") { "%02x".format(it.toInt() and 255) })
     }
 
     private fun authorizeProjection(db: SQLiteDatabase, target: MessageActionTarget): List<Message> {
@@ -184,16 +200,23 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     fun branch(target: MessageActionTarget): Conversation {
         // Do not wrap the two-phase ContextService entry in transactions.run: safe live readers
         // reject an outer transaction, and acquiring their fence there reverses the lock order.
-        val through = transactions.run { db ->
-            val history = authorizeBranch(db, target)
-            val prefix = MessageHistoryCut.prefix(history, MessageHistoryCut.index(history, target) + 1)
-            require(prefix.isNotEmpty())
-            prefix.last().id
-        }
-        val locator = context.branchWithStatic(target.conversationId, through, videos, staticGeneration,
-            authorize = { authorizeBranch(it, target) }, cancelled = cancelled, copyAssets = ::copyImages,
+        val locator = context.branchWithStatic(target.conversationId, null, videos, staticGeneration,
+            authorize = {}, cancelled = cancelled, copyAssets = ::copyImages,
             selectPrefix = { history -> MessageHistoryCut.prefix(history, MessageHistoryCut.index(history, target) + 1) },
-            stablePrefixOnly = target.branchPrefixSize != null)
+            stablePrefixOnly = target.branchPrefixSize != null,
+            loadAuthorizedSource = { db ->
+                val (owners, sizes, metadataRevision) = branchOwners(db, target)
+                var remaining = branchMemoryBudget()
+                owners.forEach { owner ->
+                    remaining -= sizes.getValue(owner.value)
+                    require(remaining >= 0L) { "所选分支的历史前缀超过安全内存预算；原会话未变更" }
+                }
+                val source = owners.map { owner ->
+                    if (cancelled() || Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                    database.storedMessage(db, target.conversationId, owner.value, strictBlocks = true)
+                }
+                AuthorizedBranchSource(source, metadataRevision)
+            })
         // Post-COMMIT presentation must not lose the already allocated UNKNOWN locator.
         return try { transactions.run { conversation(it, locator.conversationId) } }
         catch (failure: Exception) { throw app.daiyu.android.context.BranchOutcomeUnknown(locator, failure) }
@@ -367,19 +390,18 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         throw IllegalArgumentException("此步骤不支持重试，请核实结果后新建请求")
     }
 
-    private fun authorizeBranch(db: SQLiteDatabase, target: MessageActionTarget): List<Message> {
-        val count = target.branchPrefixSize ?: return authorize(db, target)
+    // Hash source rows one at a time for the same revision check used when binding the button.
+    // Retain only the physical owners of the logical cut, including any standalone supplements.
+    private fun branchOwners(db: SQLiteDatabase, target: MessageActionTarget): Triple<List<MessageId>, Map<String, Long>, String> {
+        val count = target.branchPrefixSize
         require(binding(db, target.conversationId) == target.assistantId) { "助手所有者已变化；请刷新" }
-        ChatHistoryPayload.requireMutationFits(db, target.conversationId)
-        val history = ContextService.read(db, target.conversationId)
-        require(count > 0 && count <= history.size)
-        val prefix = history.take(count)
-        require(prefix.none { it.status == RunStatus.RUNNING } && ContextRevision.digest(prefix) == target.revision) {
+        val projection = readActionProjection(db, target.conversationId, count != null, count, branchAuthorization = true)
+        require((count == null || projection.rows.size == count) && projection.revision == target.revision) {
             "分支来源消息已变化；请刷新后重试"
         }
-        require(prefix.any { it.id == target.ownerId && it.runId == target.runId && it.conversationId == target.conversationId })
-        require(displayed(prefix, target).role == target.role)
-        return prefix
+        validateIdentity(target, projection.rows)
+        val prefix = MessageHistoryCut.prefix(projection.rows, MessageHistoryCut.index(projection.rows, target) + 1)
+        return Triple(prefix.map { it.id }, projection.encodedSizes, checkNotNull(projection.metadataRevision))
     }
 
     private fun authorize(db: SQLiteDatabase, target: MessageActionTarget): List<Message> {

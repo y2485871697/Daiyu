@@ -2517,7 +2517,12 @@ class MainActivity : ComponentActivity() {
     private fun requireActivityUsable() { check(activityUsable()) { "页面已关闭" } }
 
     private val lifecycleTraceId = System.nanoTime()
+    // Keep a content-free lifecycle breadcrumb even when the optional profiler is off.
+    private fun logChatRestore(phase: String, detail: String = "") {
+        android.util.Log.i("DaiyuChatRestore", "mount=$lifecycleTraceId phase=$phase $detail")
+    }
     override fun onCreate(state: Bundle?) {
+        logChatRestore("create", "savedState=${state != null} heapUsed=${Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }}")
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.ACTIVITY_CREATE, RuntimeDiagnostics.Code.BEGIN,
             count = lifecycleTraceId, size = if (state == null) 0 else 1)
         super.onCreate(state)
@@ -6863,6 +6868,7 @@ class MainActivity : ComponentActivity() {
         consumeOpenedAttachments()
     }
     override fun onResume() {
+        logChatRestore("resume", "selectionReady=$selectionReady controllerReady=${controller.ready} dataBusy=${controller.dataBusy}")
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.ACTIVITY_RESUME, RuntimeDiagnostics.Code.BEGIN,
             count = lifecycleTraceId, size = if (selectionReady) 1 else 0)
         super.onResume(); chatReturnRefresh = null; suspendMessageActionEditor(); voiceForeground = true; speechHost.setForeground(true)
@@ -7076,6 +7082,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
     override fun onDestroy() {
+        logChatRestore("destroy", "selectionReady=$selectionReady changingConfigurations=$isChangingConfigurations finishing=$isFinishing")
         controller.replyAdmission.detach(this)
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.ACTIVITY_DESTROY, RuntimeDiagnostics.Code.BEGIN,
             count = lifecycleTraceId, size = if (isChangingConfigurations) 1 else 0)
@@ -7476,13 +7483,20 @@ class MainActivity : ComponentActivity() {
         pendingPaneConversationId = id
         paneState = paneState.copy(selectedConversationId = id)
         paneSelectionJob = lifecycleScope.launch {
+            val started = android.os.SystemClock.elapsedRealtime()
             var published = false
+            var revisionRetries = 0
+            var phase = "read"
+            if (initial) logChatRestore("read")
             try {
                 while (paneSelectionRequest === request) {
                     val revision = currentPaneRevision()
                     val timestamps = appearance.messageTimestampsEnabled
                     val snapshot = withContext(Dispatchers.IO) {
                         val readSnapshot = read(id) ?: return@withContext null
+                        phase = "prepare"
+                        if (initial && revisionRetries == 0) logChatRestore("prepare",
+                            "rows=${readSnapshot.display?.rows?.size ?: readSnapshot.messages.size}")
                         val context = coroutineContext
                         // Activity recreation should show the recent window before reading older rows.
                         // Explicit navigation may need its target's archived position on the first frame.
@@ -7499,7 +7513,10 @@ class MainActivity : ComponentActivity() {
                     if (paneSelectionRequest !== request || !activityUsable() ||
                         (!initial && retainedPage != "chat") || selected?.id != owner || editorGeneration != editor ||
                         !controller.ready || controller.dataBusy || controller.problem?.startsWith("会话恢复失败") == true) return@launch
-                    if (revision != currentPaneRevision()) continue
+                    if (revision != currentPaneRevision()) {
+                        if (revisionRetries++ == 0 && initial) logChatRestore("retry", "reason=paneRevision")
+                        continue
+                    }
                     if (snapshot == null) {
                         check(initial) { "会话不存在" }
                         select(null)
@@ -7508,7 +7525,11 @@ class MainActivity : ComponentActivity() {
                             count = lifecycleTraceId, size = 0)
                         break
                     }
-                    if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) continue
+                    if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) {
+                        if (revisionRetries++ == 0 && initial) logChatRestore("retry", "reason=timelineRevision")
+                        continue
+                    }
+                    phase = "publish"
                     dataRevision = revision.data
                     titleRevision = revision.title
                     select(snapshot.conversation, snapshot)
@@ -7550,7 +7571,8 @@ class MainActivity : ComponentActivity() {
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                if (initial) logChatRestore("failed", "stage=$phase type=${failure.javaClass.simpleName}")
                 if (paneSelectionRequest === request && activityUsable()) {
                     if (initial && !published && !selectionReady) {
                         initialChatReadFailed = true
@@ -7560,6 +7582,8 @@ class MainActivity : ComponentActivity() {
                     } else toast("操作或保存失败")
                 }
             } finally {
+                if (initial) logChatRestore("end",
+                    "stage=$phase published=$published retries=$revisionRetries ms=${android.os.SystemClock.elapsedRealtime() - started}")
                 if (paneSelectionRequest === request) {
                     paneSelectionRequest = null
                     pendingPaneConversationId = null

@@ -503,16 +503,17 @@ class ContextService internal constructor(private val store: ConversationDatabas
             document.videoSidecars.filterKeys { key -> page.any { it.id.value == key } })
     }
     /** Production branch: authorization is repeated in T1 and after the last T2 write. */
-    internal fun branchWithStatic(id: ConversationId, through: MessageId,
+    internal fun branchWithStatic(id: ConversationId, through: MessageId?,
         videos: app.daiyu.android.backup.BackupVideoAssets?,
         generation: app.daiyu.android.backup.StaticGenerationBranch?,
         authorize: (SQLiteDatabase) -> Unit,
         cancelled: () -> Boolean,
         copyAssets: (List<Message>, List<Message>) -> List<Message>,
         selectPrefix: ((List<Message>) -> List<Message>)? = null,
-        stablePrefixOnly: Boolean = false): BranchLocator =
+        stablePrefixOnly: Boolean = false,
+        loadAuthorizedSource: ((SQLiteDatabase) -> AuthorizedBranchSource)? = null): BranchLocator =
         ProductionConversationBranch(store, blobs, transactions, videos, generation, cancelled)
-            .branch(id, through, authorize, copyAssets, selectPrefix, stablePrefixOnly)
+            .branch(id, through, authorize, copyAssets, selectPrefix, stablePrefixOnly, loadAuthorizedSource)
 
     /** Materializes a true conversation copy. All IDs/run IDs are remapped, original is unchanged. */
     fun branch(id: ConversationId, through: MessageId,

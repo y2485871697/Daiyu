@@ -793,6 +793,33 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(before.size, store.snapshot(owner.id).targets.size)
     }
 
+    fun testBranchBudgetsOnlySelectedPhysicalPrefixAndRejectsOversizeOrStaleSources() {
+        val f = fresh(); val owner = seed(f, n = 2)
+        val db = f.db.writableDatabase
+        val tail = history(f, owner.id).last()
+        val large = tail.copy(blocks = listOf(MessageBlock.Text("large", "填".repeat(48_000))))
+        assertEquals(1, db.update("messages", ContextService.messageValues(large), "id=?", arrayOf(tail.id.value)))
+        val store = MessageActionStore(f.db, ContextService(f.app, f.db),
+            MessageImageAssetStore(File(f.app.filesDir, "branch-memory-images")), branchMemoryBudget = { 8L * 1024 })
+        val before = history(f, owner.id)
+        val target = store.snapshot(owner.id).targets
+        for (branchOnly in listOf(false, true)) {
+            val snapshot = store.snapshot(owner.id, branchOnly)
+            val copy = store.branch(snapshot.targets.getValue(before[1].id.value))
+            assertEquals(before.take(2).map { it.blocks }, history(f, copy.id).map { it.blocks })
+            assertEquals(before, history(f, owner.id))
+        }
+        val count = f.db.conversations().size
+        val failure = runCatching { store.branch(target.getValue(tail.id.value)) }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("历史前缀超过安全内存预算"))
+        assertEquals(count, f.db.conversations().size)
+        assertEquals(before, history(f, owner.id))
+        db.execSQL("UPDATE messages SET error='changed' WHERE id=?", arrayOf(tail.id.value))
+        val stale = runCatching { store.branch(target.getValue(before[1].id.value)) }.exceptionOrNull()
+        assertTrue(stale?.message.orEmpty().contains("分支来源消息已变化"))
+        assertEquals(count, f.db.conversations().size)
+    }
+
     fun testEditWithLargeSegmentedHistoryChecksExactRowsAndRollsBackMutatingCut() {
         val f = fresh(); val owner = seed(f, n = 2)
         val db = f.db.writableDatabase

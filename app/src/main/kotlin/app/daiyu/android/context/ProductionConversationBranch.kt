@@ -16,6 +16,10 @@ import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.CancellationException
 
+/** Tail payloads are checked by revision; exact scalar fields omitted by the legacy revision
+ * have their own witness for the idle branch's full-source CAS. */
+internal data class AuthorizedBranchSource(val rows: List<Message>, val metadataRevision: String)
+
 internal data class BranchLocator(val conversationId: ConversationId, val staticIdentities: List<String>)
 internal class BranchRolledBack(cause: Throwable) : IllegalStateException("分支已确认未提交；原会话保留", cause)
 internal class BranchOutcomeUnknown(val locator: BranchLocator, cause: Throwable) :
@@ -36,14 +40,15 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                 arrayOf(m.id.value)).use { it.moveToFirst() }) { "静态生成原件复制能力未接入" }
         }
     }
-    fun branch(id: ConversationId, through: MessageId, authorize: (SQLiteDatabase) -> Unit,
+    fun branch(id: ConversationId, requestedThrough: MessageId?, authorize: (SQLiteDatabase) -> Unit,
         copyImages: (List<Message>, List<Message>) -> List<Message>,
         selectPrefix: ((List<Message>) -> List<Message>)? = null,
-        stablePrefixOnly: Boolean = false): BranchLocator {
+        stablePrefixOnly: Boolean = false,
+        loadAuthorizedSource: ((SQLiteDatabase) -> AuthorizedBranchSource)? = null): BranchLocator {
         val db = transactions.database()
         check(!db.inTransaction()) { "分支原件读取不能在外层SQL事务内" }
         val copy = ConversationId(UUID.randomUUID().toString())
-        data class Snapshot(val history: List<Message>, val prefix: List<Message>, val mapped: List<Message>,
+        data class Snapshot(val through: MessageId, val history: List<Message>, val metadataRevision: String?, val prefix: List<Message>, val mapped: List<Message>,
             val sourceValues: List<JSONObject>, val attachments: List<JSONObject>, val archives: List<JSONObject>,
             val generation: StaticGenerationBranch.Capture?,
             val replyIdentities: List<app.daiyu.android.assistants.AssistantReplyIdentity?>,
@@ -56,15 +61,24 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
         fun archives(sql: SQLiteDatabase) = BackupHistoryRows.read(sql, "context_archives",
             listOf("id", "conversation_id", "prefix_count", "revision", "summary", "blob_hash", "created", "active"),
             " WHERE conversation_id=?", arrayOf(id.value))
+        fun readSource(sql: SQLiteDatabase): Pair<List<Message>, String?> {
+            checkCancelled(); authorize(sql)
+            val authorized = loadAuthorizedSource?.invoke(sql)
+            return if (authorized != null) authorized.rows to authorized.metadataRevision else ContextService.read(sql, id) to null
+        }
         val accountScope = generation?.freezeAccount(db)
         val snapshot = transactions.run { sql ->
-            checkCancelled(); authorize(sql)
-            val original = ContextService.read(sql, id)
+            val (original, metadataRevision) = readSource(sql)
             if (!stablePrefixOnly) require(original.none { it.status == RunStatus.RUNNING })
-            val end = original.indexOfFirst { it.id == through } + 1
-            require(end > 0 && (selectPrefix != null || isHistoryClosedPrefix(original, end))) { "不能分离工具批次或补充消息" }
-            val prefix = selectPrefix?.invoke(original) ?: original.take(end)
-            require(prefix.isNotEmpty() && MessageHistory.expand(prefix) ==
+            val prefix = if (selectPrefix != null) selectPrefix(original) else {
+                val end = original.indexOfFirst { it.id == requestedThrough } + 1
+                require(end > 0 && isHistoryClosedPrefix(original, end)) { "不能分离工具批次或补充消息" }
+                original.take(end)
+            }
+            require(prefix.isNotEmpty())
+            val through = requestedThrough ?: prefix.last().id
+            require(original.any { it.id == through }) { "分支截点不存在" }
+            require(MessageHistory.expand(prefix) ==
                 MessageHistory.expand(original).take(MessageHistory.expand(prefix).size))
             require(prefix.none { it.status == RunStatus.RUNNING }) { "运行中不能分支" }
             require(MessageHistory.expand(prefix).all { m -> m.blocks.none { it is MessageBlock.Tool && it.result == null } })
@@ -74,14 +88,19 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
             val mapped = prefix.map { m -> m.copy(id = remap(m, m.id), conversationId = copy,
                 runId = runs.getOrPut(m.runId) { RunId(UUID.randomUUID().toString()) },
                 historySegments = m.historySegments.map { it.copy(messageId = remap(m, it.messageId)) }) }
-            val capture = generation?.capture(sql, prefix, mapped, checkNotNull(accountScope), stablePrefixOnly)
+            val capture = generation?.capture(sql, prefix, mapped, checkNotNull(accountScope), stablePrefixOnly) { owner ->
+                checkCancelled()
+                if (sql.rawQuery("SELECT 1 FROM messages WHERE conversation_id=? AND id=?", arrayOf(id.value, owner))
+                        .use { it.moveToFirst() }) store.storedMessage(sql, id, owner, strictBlocks = true) else null
+            }
             if (generation == null) requireNoGenerationOriginals(sql, prefix)
             val comparedHistory = if (stablePrefixOnly) prefix.map { selected -> original.single { it.id == selected.id } } else original
             val assets = attachments(sql).filter { row -> !stablePrefixOnly || prefix.any { it.id.value == row.getString("message_id") } }
-            Snapshot(comparedHistory, prefix, mapped, sourceValues(sql), assets, archives(sql),
+            Snapshot(through, comparedHistory, metadataRevision, prefix, mapped, sourceValues(sql), assets, archives(sql),
                 capture,
                 prefix.map { AssistantReplyIdentities.read(sql, it) }, ConversationModelSelections.read(sql, id))
         }
+        val through = snapshot.through
         val selectedVideoInputs = snapshot.prefix.map { it.inlineVideoInputs() }
         val locator = BranchLocator(copy, snapshot.generation?.outputs?.map { it.identity }.orEmpty())
         var settlement = StaticGenerationSettlement.UNKNOWN
@@ -145,10 +164,9 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
             var successful = false
             try {
                 fun verifySource() {
-                    authorize(db)
-                    val currentHistory = ContextService.read(db, id)
+                    val (currentHistory, currentMetadataRevision) = readSource(db)
                     if (stablePrefixOnly) check(checkNotNull(selectPrefix).invoke(currentHistory) == snapshot.prefix) { "来源消息前缀已变化" }
-                    else check(currentHistory == snapshot.history) { "来源历史已变化" }
+                    else check(currentHistory == snapshot.history && currentMetadataRevision == snapshot.metadataRevision) { "来源历史已变化" }
                     check(ConversationModelSelections.read(db, id) == snapshot.modelBinding) { "来源模型绑定已变化" }
                     if (stablePrefixOnly) {
                         val current = sourceValues(db).single()

@@ -47,15 +47,25 @@ internal class StaticGenerationBranch(
         }
     }
     fun capture(db: SQLiteDatabase, original: List<Message>, mapped: List<Message>, accountScope: Result<String>,
-        stablePrefixOnly: Boolean = false): Capture {
+        stablePrefixOnly: Boolean = false, readOwner: ((String) -> Message?)? = null): Capture {
         val conversation = original.first().conversationId.value
         val calls = MessageGenerationCut.calls(original)
         val selectedCalls = calls.takeIf { stablePrefixOnly }
         val generation = selectedGeneration(BackupGenerationCodec.export(db, conversation), selectedCalls)
-        // The full physical history (not a UI page or only the copied prefix) authorizes every
-        // selected tool/run binding, including imported historical members with no live reader.
-        BackupGenerationCodec.validate(generation, staticMessageRows(if (stablePrefixOnly) original else
-            app.daiyu.android.context.ContextService.read(db, app.daiyu.android.domain.ConversationId(conversation))))
+        // Idle forks still validate every generation binding, including those after the cut.
+        // Only the physical owners referenced by those receipts are needed by the validator.
+        val owners = listOf("attempts", "outputs").flatMap { kind ->
+            BackupHistoryRows.rows(generation.getJSONArray(kind)).map { it.getString("assistant_id") }
+        }.distinct()
+        val validationRows = when {
+            stablePrefixOnly -> staticMessageRows(original.filter { it.id.value in owners })
+            readOwner != null -> JSONArray().apply {
+                for (owner in owners) readOwner(owner)?.let { put(staticMessageRow(it)) }
+            }
+            else -> staticMessageRows(app.daiyu.android.context.ContextService.read(db,
+                app.daiyu.android.domain.ConversationId(conversation)).filter { it.id.value in owners })
+        }
+        BackupGenerationCodec.validate(generation, validationRows)
         val historical = BackupHistoryRows.history(db, "generation_output", conversation).filterValues {
             selectedCalls == null || MessageGenerationCut.call(it) in selectedCalls
         }
@@ -124,8 +134,9 @@ internal class StaticGenerationBranch(
     }
 }
 
-internal fun staticMessageRows(messages: List<Message>): JSONArray = JSONArray(messages.map { message ->
+internal fun staticMessageRows(messages: List<Message>): JSONArray = JSONArray(messages.map(::staticMessageRow))
+
+private fun staticMessageRow(message: Message): org.json.JSONObject =
     org.json.JSONObject().put("id", message.id.value).put("conversation_id", message.conversationId.value)
         .put("run_id", message.runId.value).put("role", message.role).put("blocks", ArchiveCodec.blocks(message.blocks))
         .put("history_segments", MessageHistoryCodec.encode(message.historySegments))
-})

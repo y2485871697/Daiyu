@@ -43,7 +43,9 @@ internal fun QueuedMessagesDialog(messages: List<QueuedMessageUi>, onCancel: (St
                                 .padding(horizontal = 8.dp, vertical = 5.dp), color = actions.onSecondary,
                                 style = MiuixTheme.textStyles.footnote1, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        Text(message.status, color = colors.onSurfaceVariantSummary, style = MiuixTheme.textStyles.footnote1)
+                        message.status?.let { status ->
+                            Text(status, color = colors.onSurfaceVariantSummary, style = MiuixTheme.textStyles.footnote1)
+                        }
                     }
                     ComposerHeaderButton("取消", "queued-message-cancel:${message.id}", message.cancellable) { onCancel(message.id) }
                 }

@@ -200,7 +200,7 @@ internal fun composerPhaseForRun(pauseRequested: Boolean?): ComposerPhase = when
 }
 
 data class QueuedMessageUi(val id: String, val text: String, val attachments: List<String> = emptyList(),
-    val status: String = "等待请求边界", val cancellable: Boolean = true)
+    val status: String? = null, val cancellable: Boolean = true)
 
 data class ComposerUi(
     val text: String = "",

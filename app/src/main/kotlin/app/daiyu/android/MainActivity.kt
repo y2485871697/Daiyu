@@ -8980,7 +8980,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 references.references.forEach { add("${it.kind} · ${it.label}") }
                             }, when (entry.state) {
-                                SupplementQueueStore.State.QUEUED -> "等待请求边界"
+                                SupplementQueueStore.State.QUEUED -> null
                                 SupplementQueueStore.State.REJECTED -> "未发送，任务已结束或拒绝接入"
                                 SupplementQueueStore.State.UNCONFIRMED -> "接入结果未确认，请核对聊天记录"
                                 SupplementQueueStore.State.INTERRUPTED -> "任务已中断，未自动重发"

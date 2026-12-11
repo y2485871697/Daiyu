@@ -107,6 +107,18 @@ class SharedSheetSpacingContractTest(unittest.TestCase):
         device = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/QueuedMessagesDialogTest.kt").read_text()
         self.assertIn('testQueueCardBackgroundStandsOutFromTheSheetInBothThemes', device)
 
+    def test_queued_messages_only_show_status_for_nonqueued_outcomes(self):
+        host = source("MainActivity.kt")
+        model = source("ui/screens/chat/conversation/ChatScreenModels.kt")
+        queue = source("ui/screens/chat/conversation/QueuedMessagesDialog.kt")
+        self.assertIn('SupplementQueueStore.State.QUEUED -> null', host)
+        for state in ('REJECTED', 'UNCONFIRMED', 'INTERRUPTED'):
+            self.assertIn(f'SupplementQueueStore.State.{state} -> "', host)
+        self.assertIn('val status: String? = null, val cancellable: Boolean = true', model)
+        self.assertIn('message.status?.let { status ->', queue)
+        for text in (host, model, queue):
+            self.assertNotIn('等待请求边界', text)
+
     def test_usage_empty_state_has_content_padding_not_a_fake_work_area(self):
         usage = source("ui/screens/chat/conversation/ChatUsageDialog.kt")
         self.assertNotIn("heightIn(min = 100.dp)", usage)

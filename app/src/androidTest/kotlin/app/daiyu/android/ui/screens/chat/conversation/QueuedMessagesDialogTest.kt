@@ -121,6 +121,7 @@ class QueuedMessagesDialogTest : WiredActivityTestCase() {
         ui.onNodeWithTag("queued-messages-open").assertIsDisplayed().performClick()
         ui.onNode(hasText("排队消息") and hasAnyAncestor(hasTestTag("assistant-sheet-heading"))).assertIsDisplayed()
         ui.onNodeWithText("追加一").assertIsDisplayed()
+        ui.onNodeWithText("等待请求边界").assertDoesNotExist()
         for (label in listOf("图片 1 · 8 × 8", "视频 1 · 8 × 8 · 1 秒", "文件 · a.txt", "目录 · src"))
             ui.onNodeWithText(label).assertExists()
         ui.onNodeWithTag("queued-message-cancel:one").performClick()
@@ -174,6 +175,7 @@ class QueuedMessagesDialogTest : WiredActivityTestCase() {
         ui.onNodeWithTag("chat-send").assertIsEnabled().performClick()
         assertEquals(1, appends); assertEquals(0, controls)
         ui.onNodeWithTag("queued-messages-open").performClick()
+        ui.onNodeWithText("接入结果未确认").assertIsDisplayed()
         ui.onNodeWithTag("queued-message-cancel:unknown").assertIsNotEnabled()
         assertEquals(0, cancels); assertEquals(0, fixture.opens.get())
     }

@@ -53,7 +53,8 @@ internal class WorkflowCardExtent(private val initiallyExpanded: Boolean) {
         placedGeometry = Offset(height.toFloat(), contentOffset.toFloat())
     }
 
-    suspend fun animate(expanded: Boolean, closingLimit: Int? = null, upwards: Boolean = false) {
+    suspend fun animate(expanded: Boolean, closingLimit: Int? = null, upwards: Boolean = false,
+        onAnimationStart: (Float, Int) -> Unit = { _, _ -> }) {
         if (expanded && fullHeight == 0 || !expanded && finished == false) return
         if (expanded && finished == true && !geometry.isRunning) {
             geometry.snapTo(Offset(fullHeight.toFloat(), 0f))
@@ -80,12 +81,14 @@ internal class WorkflowCardExtent(private val initiallyExpanded: Boolean) {
         val spec = spring<Offset>(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = Offset(1f, 1f))
         if (expanded) {
             openingTarget = fullHeight
+            onAnimationStart(geometry.value.x, fullHeight)
             geometry.animateTo(Offset(fullHeight.toFloat(), 0f), spec)
         } else {
             // The effect can run before the closing layout: apply its frozen limit here too.
             val start = minOf(measuredHeight, closingLimit ?: measuredHeight).coerceAtLeast(0)
             val velocity = geometry.velocity
             geometry.snapTo(Offset(start.toFloat(), contentOffset.toFloat()))
+            onAnimationStart(start.toFloat(), 0)
             geometry.animateTo(Offset.Zero, spec, initialVelocity = Offset(velocity.x.coerceAtMost(0f), velocity.y))
         }
         finished = expanded

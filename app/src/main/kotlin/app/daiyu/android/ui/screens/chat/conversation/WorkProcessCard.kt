@@ -94,7 +94,11 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
         targetExpanded = expanded, animationIdle = detailExtent.idle(expanded),
         pendingCardHeight = remember(detailExtent) { detailExtent::pendingHeight })
     LaunchedEffect(detailExtent, expanded, if (expanded) detailExtent.fullHeight else 0) {
-        detailExtent.animate(expanded, disclosure.closingDetailHeight, disclosure.upwards)
+        detailExtent.animate(expanded, disclosure.closingDetailHeight, disclosure.upwards) { from, to ->
+            val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+            if (trace.active) disclosure.trace("workflow_extent_animation_start", "row" to trace.replayOwnerId(ownerKey),
+                "scope" to visualScope?.diagnosticId, "expanded" to expanded, "from_px" to from, "to_px" to to)
+        }
     }
     val fullyClosed = visibility.isIdle && !visibility.currentState && !visibility.targetState
     var contentMounted by remember(ownerKey) { mutableStateOf(false) }
@@ -103,6 +107,7 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     androidx.compose.runtime.SideEffect {
         onDisclosureHandoffReady(disclosureHandoffReady); onExpandedChange(expanded)
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) disclosure.trace("workflow_disclosure_state",
+            "row" to app.daiyu.android.diagnostics.ChatGeometryTrace.replayOwnerId(ownerKey),
             "running" to work.running, "finished" to finished, "expanded" to expanded,
             "fully_closed" to fullyClosed, "content_mounted" to contentMounted,
             "handoff_ready" to disclosureHandoffReady, "reasoning_ready" to reasoningReady,

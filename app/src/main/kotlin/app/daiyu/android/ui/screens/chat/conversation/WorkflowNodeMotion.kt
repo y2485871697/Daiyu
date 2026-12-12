@@ -86,7 +86,7 @@ internal val LocalWorkflowMotionOwner = staticCompositionLocalOf<String?> { null
 /** Count actual animation starts, not composition or a card merely entering the viewport. */
 private object WorkflowMotionReplayTrace {
     private data class Key(val owner: String, val item: Any, val phase: String)
-    private data class Seen(val motionId: Int, val reported: Boolean)
+    private data class Seen(val motionId: Int, val reported: Boolean, val itemTraceId: Long)
     private val recent = object : LinkedHashMap<Key, Seen>(64, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, Seen>?) = size > 256
     }
@@ -96,8 +96,13 @@ private object WorkflowMotionReplayTrace {
         val key = Key(owner, item, phase)
         val id = System.identityHashCode(motions)
         val previous = recent[key]
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
         if (previous?.reported == true) return
-        recent[key] = Seen(id, reported = previous != null)
+        val itemTraceId = previous?.itemTraceId ?: trace.newId()
+        if (trace.active) trace.record("workflow_node_animation_start", "row" to trace.replayOwnerId(owner),
+            "item" to itemTraceId, "phase" to phase,
+            "repeat" to (previous != null), "owner_changed" to (previous != null && previous.motionId != id))
+        recent[key] = Seen(id, reported = previous != null, itemTraceId = itemTraceId)
         if (previous != null) android.util.Log.w("DaiyuWorkflowMotion",
             "repeated_animation phase=$phase motionOwnerChanged=${previous.motionId != id}")
     }

@@ -757,6 +757,22 @@ internal fun ChatMessageList(
     val exactNavigationOwnsScroll by rememberUpdatedState(
         (scrollRequest?.messageId != null || scrollRequest?.listKey != null) && touchEpoch == requestTouchEpoch)
     val currentScrollSerial by rememberUpdatedState(scrollRequest?.serial)
+    val appliedArchivePrefix = remember(listState) { intArrayOf(indexedPrefixSize) }
+    SideEffect {
+        val firstArchiveAttach = appliedArchivePrefix[0] == 0 && indexedPrefixSize > 0
+        appliedArchivePrefix[0] = indexedPrefixSize
+        if (firstArchiveAttach && !initialPositionPending && !currentRetainingRows &&
+            (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial)) {
+            val firstIndex = listState.firstVisibleItemIndex
+            val anchor = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == firstIndex }
+            val liveIndex = anchor?.let { row -> turns.indexOfFirst { it.listKey == row.key } } ?: -1
+            if (liveIndex >= 0) {
+                // A large prefix can move the existing key beyond the lazy list's local lookup.
+                // Relocate that measured row before the next measure can interpret its old index as archive history.
+                listState.requestScrollToItem(indexedPrefixSize + liveIndex, listState.firstVisibleItemScrollOffset)
+            }
+        }
+    }
     val allowPendingProjection by rememberUpdatedState(scrollRequest?.allowPendingProjection == true)
     val workflowTailOwner = remember(tailAssistant) { tailAssistant?.takeIf { it.workflowContent().work != null }?.listKey }
     val currentWorkflowTailOwner by rememberUpdatedState(workflowTailOwner)

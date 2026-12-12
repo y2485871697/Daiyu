@@ -107,6 +107,18 @@ class ChatInitialPositionContract(unittest.TestCase):
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()
         self.assertIn('testSidebarHandoffCommitsPositionedPageWhileOneProjectionIsBlocked', device)
 
+    def test_async_archive_reindexes_the_measured_recent_anchor_before_drawing(self):
+        chat = CHAT.read_text()
+        attach = chat.split('val appliedArchivePrefix = remember(listState)', 1)[1].split('val allowPendingProjection', 1)[0]
+        for token in ('SideEffect {', 'appliedArchivePrefix[0] == 0 && indexedPrefixSize > 0',
+                      '!initialPositionPending && !currentRetainingRows', 'currentScrollSerial == consumedScrollSerial',
+                      'it.index == firstIndex', 'it.listKey == row.key',
+                      'requestScrollToItem(indexedPrefixSize + liveIndex, listState.firstVisibleItemScrollOffset)'):
+            self.assertIn(token, attach)
+        self.assertNotIn('LaunchedEffect', attach)
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()
+        self.assertIn('testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw', device)
+
     def test_empty_snapshot_preserves_pending_and_first_measure_is_seeded(self):
         chat = CHAT.read_text()
         self.assertIn('rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)', chat)

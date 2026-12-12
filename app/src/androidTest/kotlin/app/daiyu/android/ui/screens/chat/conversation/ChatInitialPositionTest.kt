@@ -116,6 +116,56 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         } finally { release.countDown() }
     }
 
+    fun testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw() {
+        val archived = 150
+        val id = app.daiyu.android.domain.ConversationId("async-archive")
+        val rows = List(archived) { i ->
+            app.daiyu.android.storage.ChatHistoryIndex.Row(i.toLong(), "archive-$i", "run-$i", "user",
+                0L, emptyList(), "archive-item-$i")
+        }
+        val index = app.daiyu.android.storage.ChatHistoryIndex(id, rows)
+        val archive = IndexedChatHistory.prepare(index, archived, {}, load = { row ->
+            IndexedChatHistory.Content(listOf(ChatTurnUi.User(row.id, row.id)), emptyList(), emptyMap(), emptyList(), 0L)
+        }, detail = { _, _ -> null })
+        val turns = List(12) { ChatTurnUi.User("recent-$it", "Recent question $it") } +
+            ChatTurnUi.Assistant("recent-answer", status = RunStatus.COMPLETED)
+        val frames = CopyOnWriteArrayList<String>()
+        var attached by mutableStateOf(false)
+        val splice = "total=${turns.size} "
+        val extended = "total=${turns.size + archived} "
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    Box(Modifier.size(320.dp, 260.dp)) {
+                        ChatPageHost(id, onSidebarSwitchListDraw = { frames += it() }) { _, ready ->
+                            ChatMessageList(turns, ChatScreenActions(), scrollRequest = ChatScrollRequest(1L),
+                                indexedHistory = archive.takeIf { attached }, indexedPrefixSize = if (attached) archived else 0,
+                                turnExtras = { Box(Modifier.fillMaxWidth().height(90.dp)) }, onPresentationReady = ready)
+                        }
+                    }
+                }
+            }
+        }
+        ui.waitUntil(5_000) { frames.any { splice in it } }
+        ui.waitForIdle()
+        val baseline = frames.last { splice in it }
+        val offset = baseline.substringAfter("first=").substringBefore(' ')
+        val first = offset.substringBefore(':').toInt()
+        val pixelOffset = offset.substringAfter(':')
+        val oldRows = baseline.substringAfter("rows=").substringBefore(' ').split(',')
+        val movedRows = oldRows.joinToString(",") { row ->
+            val originalIndex = row.substringAfter(row[0]).substringBefore(':').toInt()
+            "${row[0]}${originalIndex + archived}:${row.substringAfter(':')}"
+        }
+        mainThread { attached = true }
+        ui.waitUntil(5_000) { frames.any { extended in it } }
+        ui.waitForIdle()
+        frames.filter { extended in it }.forEach { frame ->
+            assertTrue("Archive changed the reading anchor: $frame", "first=${first + archived}:$pixelOffset " in frame)
+            assertTrue("Archive changed the visible rows: $frame", "rows=$movedRows " in frame)
+        }
+    }
+
     private fun mount(parser: (String) -> List<MarkdownBlock> = { MarkdownParser.parse(it) }) {
         mainThread {
             activity.setContent {

@@ -74,7 +74,7 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
             }
         }
     }
-    fun mutate(success: String, work: () -> Unit) {
+    fun mutate(success: String? = null, work: () -> Unit) {
         if (!admitted() || busy || pickerPending || store == null) return
         busy = true; notice = null
         scope.launch {
@@ -95,7 +95,7 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
         })
     return SettingsDiagnosticsUi(state, busy || pickerPending, notice,
         toggle = { enabled -> if (state.loaded && !state.unavailable)
-            mutate(if (enabled) "已开启诊断记录" else "已关闭诊断记录") { checkNotNull(store).setEnabled(enabled) } },
+            mutate { checkNotNull(store).setEnabled(enabled) } },
         export = {
             if (admitted() && state.loaded && !state.unavailable && !busy && !pickerPending && store != null) {
                 pickerRetired = false; pickerPending = true; notice = null

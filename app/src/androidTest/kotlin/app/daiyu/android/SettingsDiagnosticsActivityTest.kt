@@ -77,14 +77,22 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
     fun testActionSummariesStayFixedAcrossLoggingToggleAndClearCancellation() {
         val databaseBefore = fixture.database.exportBackup()
         openDiagnostics()
+        fun assertLoggingSummary() {
+            val title = "记录诊断日志"
+            ui.onNode(hasText("记录页面帧率、帧耗时与故障") and hasAnyAncestor(hasTestTag("settings-row:$title")),
+                useUnmergedTree = true).assertIsDisplayed()
+        }
         row("记录诊断日志").assertIsOff()
+        assertLoggingSummary()
         assertActionSummaries()
         enable()
         row("记录诊断日志").assertIsOn()
+        assertLoggingSummary()
         assertActionSummaries()
         row("记录诊断日志").performClick()
         awaitControl("logging disabled") { !fixture.diagnostics.state.value.enabled }
         row("记录诊断日志").assertIsOff()
+        assertLoggingSummary()
         assertActionSummaries()
         val saved = fixture.diagnostics.exportSnapshot()
         val durableBefore = fixture.diagnosticsFile.readBytes()

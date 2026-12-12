@@ -22,14 +22,17 @@ class SettingsDiagnosticSummariesContractTest(unittest.TestCase):
         self.assertIn('summary = "清理所有日志"', action)
         self.assertNotRegex(action, r"summary\s*=\s*(?:status|ui\.)")
 
-    def test_logging_row_still_displays_status_and_operation_notices(self):
+    def test_logging_row_keeps_its_description_when_recording_is_toggled(self):
         logging = self.row.split('"logging" ->', 1)[1].split('"export_logs" ->', 1)[0]
         self.assertIn("summary = status ?: ", logging)
         self.assertIn('summary = status ?: "记录页面帧率、帧耗时与故障"', logging)
         self.assertIn("else -> ui.notice", self.row)
         for status in ("正在读取诊断日志…", "诊断日志不可用；可清除后重新记录"):
             self.assertIn(status, self.row)
-        self.assertIn('mutate(if (enabled) "已开启诊断记录" else "已关闭诊断记录")', self.source)
+        self.assertIn('fun mutate(success: String? = null, work: () -> Unit)', self.source)
+        self.assertIn('mutate { checkNotNull(store).setEnabled(enabled) }', self.source)
+        self.assertNotIn('已开启诊断记录', self.source)
+        self.assertNotIn('已关闭诊断记录', self.source)
 
     def test_processing_hint_is_absent_without_removing_the_busy_guards(self):
         status = self.row.split("val status = when {", 1)[1].split("when (entry.id)", 1)[0]
@@ -55,6 +58,8 @@ class SettingsDiagnosticSummariesContractTest(unittest.TestCase):
         source = ACTIVITY.read_text()
         case = source.split("fun testActionSummariesStayFixedAcrossLoggingToggleAndClearCancellation()", 1)[1].split("fun testRealProducer", 1)[0]
         self.assertGreaterEqual(case.count("assertActionSummaries()"), 4)
+        self.assertEqual(case.count("assertLoggingSummary()"), 4)
+        self.assertIn('hasText("记录页面帧率、帧耗时与故障")', case)
         self.assertEqual(case.count('.assertIsOff()'), 2)
         self.assertIn('.assertIsOn()', case)
         self.assertIn('awaitControl("logging disabled")', case)

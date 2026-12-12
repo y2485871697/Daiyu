@@ -27,6 +27,40 @@ class ModelUsageProjectionTest {
         assertEquals(120L, model.totalTokens); assertEquals(50L, model.freshInputTokens)
         assertEquals(12L, model.dailyAverageTokens); assertEquals(25L, model.conversationAverageTokens)
     }
+    @Test fun cacheMissDoesNotRequireCacheWriteReportingOrCountWritesTwice() {
+        val gpt = ModelUsageModelUi("gpt", "GPT", 97_483_327, 233_168, 1, 1,
+            cachedTokens = 91_687_168, creationComplete = false)
+        assertEquals(5_796_159L, gpt.accountingTokens.uncachedInput)
+        assertEquals(97_716_495L, gpt.accountingTokens.total)
+        assertNull(gpt.accountingTokens.creation)
+        assertEquals(60L, UsageTokenMetrics(input = 100, cached = 40, creation = 10).uncachedInput)
+        assertEquals(0L, UsageTokenMetrics(input = 100, cached = 100).uncachedInput)
+        assertEquals(100L, UsageTokenMetrics(input = 100, cached = 0).uncachedInput)
+        assertNull(UsageTokenMetrics(input = 100, cached = 101).uncachedInput)
+    }
+
+    @Test fun knownCacheSubtotalSurvivesOneMissingReportWithoutInventingRateOrMisses() {
+        val gpt = ModelUsageModelUi("gpt", "GPT", 97_483_327, 233_168, 1, 1,
+            cachedTokens = 91_687_168, creationComplete = false)
+        val deepseek = ModelUsageModelUi("ds", "DeepSeek", 17_159, 2_627, 1, 1,
+            cachedComplete = false, creationComplete = false)
+        val stats = UsageStatsSnapshot(tokenAccountingAvailable = true)
+        fun metrics(vararg models: ModelUsageModelUi) = stats.modelTokens(ModelUsageSnapshot(
+            listOf(ModelUsageProviderUi("p", "Provider", models.toList()))))
+        val combined = metrics(gpt, deepseek)
+        assertEquals(97_736_281L, combined.total)
+        assertEquals(91_687_168L, combined.partialCached)
+        assertNull(combined.cached)
+        assertNull(combined.uncachedInput)
+        assertNull(metrics(deepseek).partialCached)
+        val explicitlyReportedZero = deepseek.copy(events = listOf(
+            ModelUsageEvent(1, 10, 1, cachedTokens = 0), ModelUsageEvent(2, 10, 1, cachedReported = false)))
+        assertEquals(0L, explicitlyReportedZero.accountingTokens.partialCached)
+        val overflow = metrics(gpt.copy(cachedTokens = Long.MAX_VALUE), gpt)
+        assertNull(overflow.cached)
+        assertNull(overflow.partialCached)
+    }
+
     @Test fun dateFilterIncludesEveryRequestBeyondTheOldEventWindow() {
         val events = (0..4000).map { ModelUsageEvent(it.toLong(), 1, 0, requestId = "request:$it") }
         val model = ModelUsageModelUi("m", "Model", 4001, 0, 0, 1, events)

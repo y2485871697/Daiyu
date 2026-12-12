@@ -66,7 +66,7 @@ import app.daiyu.android.data.repository.ModelUsageSnapshot
 import app.daiyu.android.data.repository.UsageStatsSnapshot
 import app.daiyu.android.data.repository.UsageTokenMetrics
 import app.daiyu.android.data.repository.formatStatCount
-import app.daiyu.android.data.repository.formatTokenCount
+import app.daiyu.android.data.repository.formatUsageTokens
 import app.daiyu.android.data.repository.heatmapAlpha
 import app.daiyu.android.data.repository.heatmapQuartiles
 import app.daiyu.android.ui.screens.settings.SettingsScaffoldPage
@@ -302,9 +302,8 @@ private fun modelUsageContent(stats: UsageStatsSnapshot): LazyListScope.() -> Un
                         Text(stringResource(R.string.stats_model_total_title),
                             style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium))
                         UsageTokenRows(tokens)
-                        ModelMetricRow(stringResource(R.string.stats_model_cache_hit_rate),
-                            if (stats.tokenAccountingAvailable && tokens.input != null && tokens.cached != null && tokens.input > 0L)
-                                formatCacheHitRate(tokens.cached, tokens.input) else "0")
+                        ModelMetricRow(stringResource(R.string.stats_model_cache_hit_rate), statsCacheRate(tokens))
+                        UsageStatsHint(R.string.stats_token_availability_hint)
                     }
                 }
             }
@@ -630,38 +629,13 @@ private fun ModelUsageRow(
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ModelMetricRow(
-                    label = stringResource(R.string.stats_page_token_total),
-                    value = formatStatsTokens(model.totalTokens.takeIf { model.inputComplete && model.outputComplete }),
-                )
-                ModelMetricRow(
-                    label = stringResource(R.string.stats_page_fresh_input_tokens),
-                    value = formatStatsTokens(model.freshInputTokens.takeIf { model.inputComplete && model.cachedComplete && model.creationComplete }),
-                )
-                ModelMetricRow(
-                    label = stringResource(R.string.stats_page_output_tokens),
-                    value = formatStatsTokens(model.outputTokens.takeIf { model.outputComplete }),
-                )
-                ModelMetricRow(
-                    label = stringResource(R.string.stats_page_cached_tokens),
-                    value = formatStatsTokens(model.cachedTokens.takeIf { model.cachedComplete }),
-                )
-                ModelMetricRow(
-                    label = stringResource(R.string.stats_page_cache_creation_tokens),
-                    value = formatStatsTokens(model.cacheCreationTokens.takeIf { model.creationComplete }),
-                )
-                ModelMetricRow(
-                    label = stringResource(R.string.stats_model_cache_hit_rate),
-                    value = if (model.cachedComplete && model.inputComplete && model.inputTokens > 0L) formatCacheHitRate(model.cachedTokens, model.inputTokens) else "0",
-                )
-                ModelMetricRow(
-                    label = stringResource(R.string.stats_model_daily_avg),
-                    value = formatStatsTokens(model.dailyAverageTokens.takeIf { model.inputComplete && model.cachedComplete && model.creationComplete }),
-                )
-                ModelMetricRow(
-                    label = stringResource(R.string.stats_model_conversation_avg),
-                    value = formatStatsTokens(model.conversationAverageTokens.takeIf { model.inputComplete && model.cachedComplete && model.creationComplete }),
-                )
+                val tokens = model.accountingTokens
+                UsageTokenRows(tokens)
+                ModelMetricRow(stringResource(R.string.stats_model_cache_hit_rate), statsCacheRate(tokens))
+                ModelMetricRow(stringResource(R.string.stats_model_daily_avg),
+                    formatUsageTokens(tokens.uncachedInput?.let { if (model.activeDays > 0) it / model.activeDays else 0L }))
+                ModelMetricRow(stringResource(R.string.stats_model_conversation_avg),
+                    formatUsageTokens(tokens.uncachedInput?.let { if (model.conversationCount > 0) it / model.conversationCount else 0L }))
                 ModelMetricRow(
                     label = stringResource(R.string.stats_model_conversations),
                     value = formatStatCount(model.conversationCount.toLong()),
@@ -822,24 +796,27 @@ private fun HeatmapCell(
 
 @Composable
 private fun UsageTokenRows(tokens: UsageTokenMetrics) {
-    ModelMetricRow(stringResource(R.string.stats_page_token_total), formatStatsTokens(tokens.total))
-    ModelMetricRow("输入（含缓存）", formatStatsTokens(tokens.input))
-    ModelMetricRow(stringResource(R.string.stats_page_fresh_input_tokens), formatStatsTokens(freshInput(tokens)))
-    ModelMetricRow(stringResource(R.string.stats_page_output_tokens), formatStatsTokens(tokens.output))
-    ModelMetricRow(stringResource(R.string.stats_page_cached_tokens), formatStatsTokens(tokens.cached))
-    ModelMetricRow(stringResource(R.string.stats_page_cache_creation_tokens), formatStatsTokens(tokens.creation))
+    ModelMetricRow(stringResource(R.string.stats_page_token_total), formatUsageTokens(tokens.total))
+    ModelMetricRow("输入（含缓存）", formatUsageTokens(tokens.input))
+    ModelMetricRow(stringResource(R.string.stats_page_fresh_input_tokens), formatUsageTokens(tokens.uncachedInput))
+    ModelMetricRow(stringResource(R.string.stats_page_output_tokens), formatUsageTokens(tokens.output))
+    ModelMetricRow(stringResource(R.string.stats_page_cached_tokens), statsCacheTokens(tokens))
+    ModelMetricRow(stringResource(R.string.stats_page_cache_creation_tokens), formatUsageTokens(tokens.creation))
 }
 
 @Composable
 private fun StatsGrid(stats: UsageStatsSnapshot, modifier: Modifier = Modifier) {
     val tokens = stats.overviewTokens
     val currentTokens = stats.currentAccountingTokens
-    fun scoped(current: Long?, lifetime: Long?): String = if (currentTokens == null) formatStatsTokens(lifetime)
-        else formatCurrentLifetime(formatStatsTokens(current), formatStatsTokens(lifetime))
+    fun scopedText(current: String?, lifetime: String): String =
+        if (current == null) lifetime else formatCurrentLifetime(current, lifetime)
+    fun scoped(current: Long?, lifetime: Long?): String =
+        scopedText(currentTokens?.let { formatUsageTokens(current) }, formatUsageTokens(lifetime))
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (stats.currentDataAvailable && stats.lifetimeAccountingAvailable) UsageStatsHint(R.string.stats_scope_hint)
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -871,11 +848,12 @@ private fun StatsGrid(stats: UsageStatsSnapshot, modifier: Modifier = Modifier) 
                 stringResource(R.string.stats_page_output_tokens), scoped(currentTokens?.output, tokens.output))
         }
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Keyboard,
-            stringResource(R.string.stats_page_fresh_input_tokens), scoped(currentTokens?.let(::freshInput), freshInput(tokens)))
+            stringResource(R.string.stats_page_fresh_input_tokens), scoped(currentTokens?.uncachedInput, tokens.uncachedInput))
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Bolt,
-            stringResource(R.string.stats_page_cached_tokens), scoped(currentTokens?.cached, tokens.cached))
+            stringResource(R.string.stats_page_cached_tokens), scopedText(currentTokens?.let { statsCacheTokens(it) }, statsCacheTokens(tokens)))
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Add,
             stringResource(R.string.stats_page_cache_creation_tokens), scoped(currentTokens?.creation, tokens.creation))
+        UsageStatsHint(R.string.stats_token_availability_hint)
         StatCard(
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
             icon = Icons.Rounded.RocketLaunch,
@@ -885,13 +863,22 @@ private fun StatsGrid(stats: UsageStatsSnapshot, modifier: Modifier = Modifier) 
     }
 }
 
-private fun formatStatsTokens(value: Long?): String = formatTokenCount(value ?: 0L)
+@Composable
+private fun UsageStatsHint(label: Int) {
+    Text(stringResource(label), color = usagePalette().muted, style = TextStyle(fontSize = 11.sp, lineHeight = 15.sp))
+}
 
-private fun freshInput(tokens: UsageTokenMetrics): Long? {
-    val input = tokens.input ?: return null
-    val cached = tokens.cached ?: return null
-    val creation = tokens.creation ?: return null
-    return (input - cached).coerceAtLeast(0L).let { (it - creation).coerceAtLeast(0L) }
+@Composable
+private fun statsCacheTokens(tokens: UsageTokenMetrics): String = when {
+    tokens.cached != null -> formatUsageTokens(tokens.cached)
+    tokens.partialCached != null -> stringResource(R.string.stats_tokens_partial, formatUsageTokens(tokens.partialCached))
+    else -> formatUsageTokens(null)
+}
+
+private fun statsCacheRate(tokens: UsageTokenMetrics): String {
+    val input = tokens.input ?: return "—"
+    val cache = tokens.cached ?: return "—"
+    return if (input > 0L && tokens.uncachedInput != null) formatCacheHitRate(cache, input) else "—"
 }
 
 private fun formatCurrentLifetime(current: String, lifetime: String): String =

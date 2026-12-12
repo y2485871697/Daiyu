@@ -58,7 +58,13 @@ internal fun formatReportedUsage(value: ReportedTokenSubtotal): String {
 internal data class UsageTokenMetrics(
     val input: Long? = null, val output: Long? = null,
     val cached: Long? = null, val creation: Long? = null, val total: Long? = null,
+    val partialCached: Long? = null,
 ) {
+    /** Cache misses include any cache writes; writes are reported separately, not deducted again. */
+    val uncachedInput: Long? get() = input?.let { full ->
+        cached?.takeIf { it in 0L..full }?.let { full - it }
+    }
+
     operator fun plus(other: UsageTokenMetrics) = UsageTokenMetrics(
         sumKnownTokens(input, other.input), sumKnownTokens(output, other.output),
         sumKnownTokens(cached, other.cached), sumKnownTokens(creation, other.creation),

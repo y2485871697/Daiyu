@@ -101,19 +101,20 @@ class UsageStatisticsPortContractTest(unittest.TestCase):
         screen = read('ui/screens/stats/UsageStatsScreen.kt')
         self.assertNotIn('usage-model-coverage', screen)
         self.assertNotIn('usage-accounting-coverage', screen)
-    def test_statistics_missing_tokens_display_zero_without_changing_shared_semantics(self):
+    def test_statistics_preserve_reported_cache_subtotals_and_unknowns(self):
         source = read('ui/screens/stats/UsageStatsScreen.kt')
-        self.assertIn('private fun formatStatsTokens(value: Long?): String = formatTokenCount(value ?: 0L)', source)
-        self.assertNotIn('formatUsageTokens', source)
-        self.assertNotIn('"—"', source)
-        self.assertIn('value?.let(::formatTokenCount) ?: "—"', read('data/repository/RecordedUsageProjection.kt'))
-        for value in ('model.totalTokens', 'model.freshInputTokens', 'model.outputTokens',
-                      'model.cachedTokens', 'model.cacheCreationTokens',
-                      'model.dailyAverageTokens', 'model.conversationAverageTokens'):
-            self.assertIn('formatStatsTokens(' + value + '.takeIf {', source)
-        self.assertIn('val input = tokens.input ?: return null', source)
-        self.assertIn('val cached = tokens.cached ?: return null', source)
-        self.assertIn('val creation = tokens.creation ?: return null', source)
+        self.assertIn('formatUsageTokens(tokens.uncachedInput)', source)
+        self.assertIn('tokens.partialCached != null -> stringResource(R.string.stats_tokens_partial', source)
+        self.assertIn('scopedText(currentTokens?.let { statsCacheTokens(it) }, statsCacheTokens(tokens))', source)
+        self.assertIn('UsageStatsHint(R.string.stats_scope_hint)', source)
+        projection = read('data/repository/RecordedUsageProjection.kt')
+        self.assertIn('value?.let(::formatTokenCount) ?: "—"', projection)
+        miss = projection.split('val uncachedInput:', 1)[1].split('operator fun plus', 1)[0]
+        self.assertIn('cached?.takeIf { it in 0L..full }?.let { full - it }', miss)
+        self.assertNotIn('creation', miss)
+        ledger = read('storage/UsageStatisticsStore.kt')
+        self.assertIn('reportedCacheSum.takeIf { hasCacheReport && cached == null }', ledger)
+        self.assertIn('val where = if (live) " WHERE EXISTS', ledger)
 
     def test_statistics_unavailable_counts_display_zero(self):
         source = read('ui/screens/stats/UsageStatsScreen.kt')
@@ -124,12 +125,12 @@ class UsageStatisticsPortContractTest(unittest.TestCase):
                             ('lifetimeAccountingAvailable', 'launchCount')):
             self.assertIn(f'if (stats.{flag}) formatStatCount(stats.{value}.toLong()) else "0"', source)
 
-    def test_statistics_missing_cache_rate_and_zero_denominator_display_zero(self):
+    def test_missing_cache_rate_and_zero_denominator_display_unavailable(self):
         source = read('ui/screens/stats/UsageStatsScreen.kt')
-        self.assertIn('tokens.input != null && tokens.cached != null && tokens.input > 0L)', source)
-        self.assertIn('formatCacheHitRate(tokens.cached, tokens.input) else "0"', source)
-        self.assertIn('if (model.cachedComplete && model.inputComplete && model.inputTokens > 0L)', source)
-        self.assertIn('formatCacheHitRate(model.cachedTokens, model.inputTokens) else "0"', source)
+        self.assertEqual(source.count('statsCacheRate(tokens))'), 2)
+        self.assertIn('val input = tokens.input ?: return "—"', source)
+        self.assertIn('val cache = tokens.cached ?: return "—"', source)
+        self.assertIn('if (input > 0L && tokens.uncachedInput != null) formatCacheHitRate(cache, input) else "—"', source)
         self.assertIn('Modifier.fillMaxWidth().testTag("usage-model-metric:$label")', source)
 
 if __name__=='__main__': unittest.main()

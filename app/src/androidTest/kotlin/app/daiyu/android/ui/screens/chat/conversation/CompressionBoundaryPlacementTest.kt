@@ -43,7 +43,7 @@ class CompressionBoundaryPlacementTest : WiredActivityTestCase() {
         assertEquals(originalBounds, current.boundsInRoot)
     }
 
-    fun testTailProgressCentersBetweenTheLastContentAndTheVisibleComposer() {
+    fun testTailProgressKeepsCompactCenteredGapsAboveTheComposer() {
         val anchor = TimelineAnchor("c", "r", "before", 0)
         val turns = List(8) { ChatTurnUi.User("history-$it", "previous request $it") } +
             ChatTurnUi.Assistant("before", listKey = anchor.listKey, status = app.daiyu.android.domain.RunStatus.COMPLETED)
@@ -61,16 +61,22 @@ class CompressionBoundaryPlacementTest : WiredActivityTestCase() {
                     }
                 })
             } } }
-            fun assertCentered(status: String) {
+            fun assertCompactAndCentered(status: String) {
                 fun bounds(tag: String) = ui.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
                 val before = bounds("before-progress").bottom
                 val after = bounds("visible-composer").top
                 val label = ui.onNodeWithText("主代理 • $status").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
                 assertEquals("Progress should be centered for anchor=$placement", (before + after) / 2f, label.center.y, 2f)
+                with(ui.density) {
+                    for (gap in listOf(label.top - before, after - label.bottom)) {
+                        assertTrue("Expected compact clearance for anchor=$placement, got ${gap.toDp()}",
+                            gap >= 10.dp.toPx() && gap <= 21.dp.toPx())
+                    }
+                }
             }
-            assertCentered("等待压缩")
+            assertCompactAndCentered("等待压缩")
             mainThread { notice = notice.copy(waiting = false) }
-            assertCentered("正在压缩上下文")
+            assertCompactAndCentered("正在压缩上下文")
         }
     }
 

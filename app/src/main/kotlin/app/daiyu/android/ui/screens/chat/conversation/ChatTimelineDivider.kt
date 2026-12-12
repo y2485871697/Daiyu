@@ -37,8 +37,8 @@ internal fun CompressionProgressNotice(activity: CompressionActivity, modifier: 
     externalGapDelta: Dp = 0.dp) {
     val status = if (activity.waiting) "等待压缩" else "正在压缩上下文"
     val label = "${activity.agentLabel} • $status"
-    // Balance space the list already supplies before and after the notice.
-    val top = (10.dp + externalGapDelta / 2f).coerceAtLeast(externalGapDelta.coerceAtLeast(0.dp))
+    // Keep stacked notices compact and only add the padding needed to balance the outside gaps.
+    val top = (4.dp + externalGapDelta / 2f).coerceAtLeast(externalGapDelta.coerceAtLeast(0.dp))
     val bottom = top - externalGapDelta
     val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
     val diagnostic = if (!trace.active) Modifier else {

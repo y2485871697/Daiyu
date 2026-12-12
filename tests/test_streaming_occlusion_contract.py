@@ -361,7 +361,7 @@ class StreamingOcclusionContract(unittest.TestCase):
             self.assertIn(token, viewport)
         self.assertNotIn("BottomFollowMotion()", viewport)
         self.assertNotIn("listState.layoutInfo", viewport)
-        self.assertIn("val tailClearance = if (bodyDocumentOwner != null) 28.dp else ChatTailClearance", source)
+        self.assertIn("bodyDocumentOwner != null -> 28.dp", source)
         migration = source.split("// Unwrap only after terminal", 1)[1].split("val requestedIndex", 1)[0]
         for token in ("!revealSettled(tail)", "while (followBottom && (disclosureViewport.active != null ||",
                       "stopScroll(MutatePriority.PreventUserInput)",

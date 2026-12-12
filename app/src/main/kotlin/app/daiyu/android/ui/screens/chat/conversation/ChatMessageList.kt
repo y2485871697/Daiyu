@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
@@ -123,6 +124,15 @@ internal val LocalChatBottomFollowIntent = staticCompositionLocalOf { DefaultCha
 
 internal val ChatTailClearance = 8.dp
 internal val ChatTurnSpacing = 26.dp
+
+// A standalone notice has a regular LazyColumn gap before it. Use only that guaranteed
+// blank space; report the shorter height so the bottom edge and normal rows stay aligned.
+private fun Modifier.reclaimCompressionLeadGap(remainingGap: Dp): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val reclaimed = (ChatTurnSpacing.roundToPx() - remainingGap.roundToPx())
+        .coerceIn(0, placeable.height - constraints.minHeight)
+    layout(placeable.width, placeable.height - reclaimed) { placeable.placeRelative(0, -reclaimed) }
+}
 private data class ReplyAdmissionFrame(val revision: Long, val turns: List<ChatTurnUi.Assistant>, val hidden: Boolean)
 
 
@@ -570,7 +580,6 @@ internal fun ChatMessageList(
         compressionNoticesForTurns(turns, allCompressions, timeline)
     }
     val tailCompressions = compressionAfter[null].orEmpty()
-    val compressionVisible = compressionAfter.isNotEmpty()
     val compressionTrace = app.daiyu.android.diagnostics.ChatGeometryTrace
     if (compressionTrace.active && allCompressions.isNotEmpty()) {
         val activeNotices = remember(allCompressions, timeline) {
@@ -719,7 +728,13 @@ internal fun ChatMessageList(
         tailAssistant?.workflowContent()?.work == null
     }
     val currentPacedDocumentOwner by rememberUpdatedState(pacedDocumentOwner)
-    val tailClearance = if (bodyDocumentOwner != null) 28.dp else ChatTailClearance
+    val tailHasCompressionProgress = tailCompressions.isNotEmpty() ||
+        (replacementSpace.placeholderKey == null && compressionAfter[turns.lastOrNull()?.listKey].orEmpty().isNotEmpty())
+    val tailClearance = when {
+        bodyDocumentOwner != null -> 28.dp
+        tailHasCompressionProgress -> 4.dp
+        else -> ChatTailClearance
+    }
     val composerVisualGap = tailClearance + pendingReplyGap +
         (if (composerBottomInset > 0.dp) ChatComposerVisualTopInset else 0.dp)
     val currentFollowClearancePx by rememberUpdatedState(with(density) { tailClearance.roundToPx() })
@@ -2449,15 +2464,18 @@ internal fun ChatMessageList(
                         .testTag("revision-tail-space"))
                 }
             }
+            val betweenProgressGap = 14.dp
             tailCompressions.forEachIndexed { index, activity ->
-                val precedingGap = if (index > 0 || turns.isNotEmpty() || indexedPrefixSize > 0 ||
-                    replacementSpace.placeholderKey != null) ChatTurnSpacing else 0.dp
-                val followingGap = if (index == tailCompressions.lastIndex) composerVisualGap else ChatTurnSpacing
+                val hasPrecedingItem = index > 0 || turns.isNotEmpty() || indexedPrefixSize > 0 ||
+                    replacementSpace.placeholderKey != null
+                val precedingGap = if (hasPrecedingItem) betweenProgressGap else 0.dp
+                val followingGap = if (index == tailCompressions.lastIndex) composerVisualGap else betweenProgressGap
                 item(key = "chat-context-compressing:${activity.id}", contentType = "compression") {
                     CompressionProgressNotice(activity, Modifier.animateItem(
                         fadeInSpec = androidx.compose.animation.core.tween(180), placementSpec = null, fadeOutSpec = null).onGloballyPositioned { coordinates ->
                         if (coordinates.isAttached && currentTailKey == "chat-context-compressing:${activity.id}") scheduleFollowClearance()
-                    }, externalGapDelta = followingGap - precedingGap)
+                    }.then(if (hasPrecedingItem) Modifier.reclaimCompressionLeadGap(betweenProgressGap) else Modifier),
+                        externalGapDelta = followingGap - precedingGap)
                 }
             }
         }

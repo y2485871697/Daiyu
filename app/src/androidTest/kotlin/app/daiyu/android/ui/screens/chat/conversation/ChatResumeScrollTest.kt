@@ -133,6 +133,138 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         } finally { settled.close() }
     }
 
+    fun testReopenRunningConversationDoesNotReplayReceivedBodyOrWorkflow() {
+        val conversation = "reopen-running-a"
+        val other = "reopen-running-b"
+        val reply = "reopen-running-reply"
+        val shownText = "切走前已画完的正文。"
+        val awayText1 = "切到另一会话后收到的第一段正文。"
+        val awayText2 = "仍在另一会话时收到的第二段正文，应在返回时整体可见。"
+        val receivedText = listOf(shownText, awayText1, awayText2)
+        fun prose(id: String, text: String) = MessageContentUi.Text(id, text)
+        fun tool(id: String) = MessageContentUi.Tool(WorkStepUi(id, "测试步骤", "", WorkStepState.OK))
+        val initial = listOf(prose("reopen-body-0", shownText), tool("reopen-tool-0"))
+        val awayBatches = listOf(
+            listOf(tool("reopen-tool-1")),
+            listOf(prose("reopen-body-1", awayText1), tool("reopen-tool-2")),
+            listOf(prose("reopen-body-2", awayText2), tool("reopen-tool-3")),
+        )
+        kotlinx.coroutines.runBlocking {
+            projectMarkdown(receivedText)
+            projectMarkdown(receivedText, parser = streamingMarkdownParser)
+        }
+        var source by mutableStateOf(ChatTurnUi.Assistant(reply, status = RunStatus.RUNNING, isStreaming = true))
+        var selected by mutableStateOf(conversation)
+        var presentationActive by mutableStateOf(true)
+        val retention = ChatReplyPresentationRetention()
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        val rows = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
+        val lease = trace.observe { row ->
+            if (row.optString("event") in setOf("reply_presentation_binding", "workflow_reopen_snapshot",
+                    "workflow_progress_frontier", "workflow_node_animation_start", "reply_text_draw")) rows += row
+        }
+        var conversationTrace = -1L
+        var replyTrace = -1L
+        fun binding(row: org.json.JSONObject, phase: String) =
+            row.optString("event") == "reply_presentation_binding" && row.optString("phase") == phase &&
+                row.optLong("conversation", -2L) == conversationTrace
+        fun textDraw(row: org.json.JSONObject, text: String) =
+            row.optString("event") == "reply_text_draw" && row.optString("lane") == "body" &&
+                row.optInt("source_chars", -1) == text.length
+        fun fullyDrawn(row: org.json.JSONObject, text: String): Boolean {
+            val ink = row.optDouble("ink_cursor_chars", Double.NaN)
+            return row.optInt("visible_chars", -1) >= text.length && (ink.isNaN() || ink >= text.length)
+        }
+        fun frame() {
+            ui.mainClock.advanceTimeByFrame()
+            awaitNativeWindowDraw(activity.window.decorView)
+        }
+        fun until(label: String, condition: () -> Boolean) {
+            repeat(180) {
+                frame()
+                if (condition()) return
+            }
+            throw ComposeTimeoutException("$label: ${rows.toList().takeLast(20)}")
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread {
+                conversationTrace = checkNotNull(trace.replayOwnerId(conversation))
+                activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        val page = selected
+                        androidx.compose.runtime.key(page) {
+                            CompositionLocalProvider(LocalChatPresentationActive provides presentationActive) {
+                                val isReplyPage = page == conversation
+                                val state = ChatScreenState(page, conversationKey = page,
+                                    turns = if (isReplyPage) listOf(source) else listOf(ChatTurnUi.User("reopen-other-user", "另一会话")),
+                                    composer = if (isReplyPage) ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = reply)
+                                        else ComposerUi(),
+                                    scrollRequest = ChatScrollRequest(1, allowPendingProjection = true))
+                                DaiyuChatScreen(state, ChatScreenActions(readBackgroundReply = { key ->
+                                    source.takeIf { it.listKey == key }
+                                }), presentationRetention = retention)
+                            }
+                        }
+                    }
+                }
+            }
+            until("A mounted with its live reply") { rows.any { binding(it, "mount") } }
+            replyTrace = rows.first { binding(it, "mount") }.getLong("reply")
+            mainThread { source = source.copy(content = initial) }
+            until("A painted its original body and completed tool before leaving") {
+                rows.any { textDraw(it, shownText) && fullyDrawn(it, shownText) } &&
+                    ui.onNodeWithTag("tool-step:reopen-tool-0").isDisplayed()
+            }
+            mainThread { selected = other }
+            until("B is drawn and A is unmounted") {
+                rows.any { binding(it, "unmount") } && ui.onNodeWithText("另一会话").isDisplayed()
+            }
+            for (batch in awayBatches) {
+                mainThread { source = source.copy(content = source.content + batch) }
+                repeat(8) { frame() }
+            }
+            repeat(32) { frame() }
+            mainThread { assertEquals(7, source.content.size) }
+            val reopenAt = rows.size
+            mainThread { presentationActive = false; selected = conversation }
+            fun reopened() = rows.toList().drop(reopenAt)
+            until("A remounted and seeded its already received steps from the running snapshot") {
+                reopened().any { binding(it, "mount") && it.optBoolean("retention_hit") && it.optLong("reply") == replyTrace } &&
+                    reopened().any {
+                        it.optString("event") == "workflow_reopen_snapshot" && it.optLong("reply") == replyTrace &&
+                            it.optInt("steps") == 4 && it.optInt("sections") == 3
+                    }
+            }
+            mainThread { presentationActive = true }
+            until("Returned page drew the body received before and during the other conversation") {
+                receivedText.all { text -> reopened().any { textDraw(it, text) && fullyDrawn(it, text) } } &&
+                    reopened().any { it.optString("event") == "workflow_progress_frontier" && it.optBoolean("active") }
+            }
+            val returned = reopened()
+            for (text in receivedText) {
+                val firstDraw = returned.first { textDraw(it, text) }
+                assertTrue("Already received body was replayed on its first draw: chars=${text.length}, frame=$firstDraw",
+                    fullyDrawn(firstDraw, text))
+            }
+            val returnScope = returned.first { binding(it, "mount") }.getLong("scope")
+            val activeFrontiers = returned.filter {
+                it.optString("event") == "workflow_progress_frontier" && it.optBoolean("active") && it.optLong("scope") == returnScope
+            }
+            assertTrue("The retained scope must report active card rows", activeFrontiers.isNotEmpty())
+            val firstByCard = activeFrontiers.groupBy { it.getLong("row") }.values.map { it.first() }
+            assertEquals("All three card sections must reach the returning page", 3, firstByCard.size)
+            assertEquals("Already received steps must all be admitted on first active presentation", 4,
+                firstByCard.sumOf { it.optInt("admitted_entries", 0) })
+            assertTrue("Workflow item animated again after returning", returned.none {
+                it.optString("event") == "workflow_node_animation_start" && it.optBoolean("repeat")
+            })
+        } finally {
+            ui.mainClock.autoAdvance = true
+            lease.close()
+        }
+    }
+
     fun testBoundedWaitingTailBodyKeepsEveryDrawAnchorAcrossResume() {
         val samples = java.util.Collections.synchronizedList(mutableListOf<Float>())
         var markerCoordinates: androidx.compose.ui.layout.LayoutCoordinates? = null

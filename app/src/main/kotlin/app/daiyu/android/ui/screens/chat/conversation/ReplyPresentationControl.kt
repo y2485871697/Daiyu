@@ -120,48 +120,54 @@ internal class ReplyPresentationControl(
     fun finish() { finished = true; pauseRequested = false }
 }
 
-internal class ChatReplyPresentationRetention {
-    private var owner: Pair<String, String>? = null
-    private var control: ReplyPresentationControl? = null
+/** Controller-scoped, main-thread cache. Mounting a different running chat cannot replace this chat's cursor. */
+internal class ChatReplyPresentationRetention(private val capacity: Int = 8) {
+    init { require(capacity > 0) }
+
+    private data class Entry(val row: String, val control: ReplyPresentationControl)
+    // One recent reply per conversation; older same-chat replies render as history, not from live cursors.
+    private val entries = linkedMapOf<String, Entry>()
 
     val diagnosticId by lazy(LazyThreadSafetyMode.NONE) { ChatGeometryTrace.newId() }
 
     fun find(conversation: String?, row: String?): ReplyPresentationControl? {
-        val storedOwner = owner
-        val storedControl = control
-        val retained = storedControl.takeIf { conversation != null && row != null && storedOwner == (conversation to row) }
-        // Read at lookup time: a SideEffect from the incoming page can overwrite the slot later.
-        // This is a candidate lookup, not a commit; pair it with reply_presentation_binding.
+        val entry = conversation?.let(entries::get)
+        val retained = entry?.takeIf { row != null && it.row == row }?.control
+        // A speculative lookup never claims ownership or changes eviction order. Only the active page writes.
         if (ChatGeometryTrace.active) ChatGeometryTrace.sample("reply_retention_lookup",
             "retention" to diagnosticId,
             "conversation" to ChatGeometryTrace.replayOwnerId(conversation),
             "row" to ChatGeometryTrace.replayOwnerId(row),
-            "stored_conversation" to ChatGeometryTrace.replayOwnerId(storedOwner?.first),
-            "stored_row" to ChatGeometryTrace.replayOwnerId(storedOwner?.second),
-            "stored_reply" to storedControl?.diagnosticId,
+            "stored_conversation" to ChatGeometryTrace.replayOwnerId(conversation.takeIf { entry != null }),
+            "stored_row" to ChatGeometryTrace.replayOwnerId(entry?.row),
+            "stored_reply" to entry?.control?.diagnosticId,
             "result" to when {
                 conversation == null || row == null -> "missing_key"
-                storedControl == null -> "empty"
                 retained != null -> "hit"
-                storedOwner?.first != conversation -> "other_conversation"
-                else -> "other_row"
+                entry != null -> "other_row"
+                entries.isEmpty() -> "empty"
+                else -> "other_conversation"
             })
         return retained
     }
 
     fun retain(conversation: String, row: String, presentation: ReplyPresentationControl) {
-        val nextOwner = conversation to row
-        if (ChatGeometryTrace.active && (owner != nextOwner || control !== presentation)) {
+        val previous = entries[conversation]
+        if (entries.keys.lastOrNull() == conversation && previous?.row == row && previous.control === presentation) return
+        val next = Entry(row, presentation)
+        entries.remove(conversation)
+        entries[conversation] = next
+        val evicted = if (entries.size > capacity) entries.keys.first().also { entries.remove(it) } else null
+        if (ChatGeometryTrace.active && (previous != next || evicted != null)) {
             ChatGeometryTrace.sample("reply_retention_write",
                 "retention" to diagnosticId,
                 "conversation" to ChatGeometryTrace.replayOwnerId(conversation),
                 "row" to ChatGeometryTrace.replayOwnerId(row), "reply" to presentation.diagnosticId,
-                "previous_conversation" to ChatGeometryTrace.replayOwnerId(owner?.first),
-                "previous_row" to ChatGeometryTrace.replayOwnerId(owner?.second),
-                "previous_reply" to control?.diagnosticId)
+                "previous_conversation" to ChatGeometryTrace.replayOwnerId(conversation.takeIf { previous != null }),
+                "previous_row" to ChatGeometryTrace.replayOwnerId(previous?.row),
+                "previous_reply" to previous?.control?.diagnosticId,
+                "evicted_conversation" to ChatGeometryTrace.replayOwnerId(evicted))
         }
-        owner = nextOwner
-        control = presentation
     }
 }
 

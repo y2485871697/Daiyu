@@ -28,7 +28,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [30])
 class WorkflowNarrationCompositionTest {
-    @Test fun backgroundAdmissionRetainsOnlyReachedEntriesAcrossPageRecreation() {
+    @Test fun backgroundAdmissionRetainsOnlyReachedEntriesAcrossOtherRunningConversations() {
         val retention = ChatReplyPresentationRetention()
         val control = ReplyPresentationControl("reply", true)
         val steps = listOf(
@@ -39,6 +39,10 @@ class WorkflowNarrationCompositionTest {
         retention.retain("conversation", "reply", control)
         val scope = control.workflowScope
         scope.advanceBackgroundEntry("reply", steps, through = 2)
+        // Both pages had running replies, so their owning SideEffects would overwrite a global slot.
+        val other = ReplyPresentationControl("reply", true)
+        retention.retain("other-conversation", "reply", other)
+        retention.retain("third-conversation", "third-reply", ReplyPresentationControl("third-reply", true))
         val rebuilt = WorkflowVisualAdmissions(setOf("reply"))
         rebuilt.attach("reply", requireNotNull(retention.find("conversation", "reply")).workflowScope)
         val restored = rebuilt.scope("reply", baseline = true)
@@ -55,30 +59,54 @@ class WorkflowNarrationCompositionTest {
         restored.closeInBackground("reply", steps)
         assertTrue(restored.backgroundClosed("reply", steps))
         assertFalse(restored.backgroundClosed("reply", steps.dropLast(1)))
-        assertNull(retention.find("other-conversation", "reply"))
+        assertSame(other, retention.find("other-conversation", "reply"))
+        assertNotSame(scope, other.workflowScope)
         assertNull(retention.find("conversation", "other-reply"))
     }
 
-    @Test fun retentionTraceLinksReplacementWithoutExposingKeys() {
+    @Test fun retentionIsBoundedAndOnlyAnActivePageRefreshesRecency() {
+        val retention = ChatReplyPresentationRetention(capacity = 2)
+        val first = ReplyPresentationControl("reply-a", true)
+        val second = ReplyPresentationControl("reply-b", true)
+        val third = ReplyPresentationControl("reply-c", true)
+        retention.retain("one", "reply-a", first)
+        retention.retain("two", "reply-b", second)
+        assertSame(first, retention.find("one", "reply-a"))
+        retention.retain("three", "reply-c", third)
+        assertNull(retention.find("one", "reply-a"))
+        retention.retain("two", "reply-b", second)
+        retention.retain("one", "reply-a", first)
+        assertSame(first, retention.find("one", "reply-a"))
+        assertSame(second, retention.find("two", "reply-b"))
+        assertNull(retention.find("three", "reply-c"))
+    }
+
+    @Test fun retentionTraceLinksOnlySameConversationReplacementAndHidesKeys() {
         val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
         val writes = mutableListOf<org.json.JSONObject>()
         val retention = ChatReplyPresentationRetention()
         val first = ReplyPresentationControl("first-private-row", true)
         val second = ReplyPresentationControl("second-private-row", true)
+        val other = ReplyPresentationControl("other-private-row", true)
         trace.observe { if (it.optString("event") == "reply_retention_write") writes.add(it) }.use {
             retention.retain("first-private-conversation", "first-private-row", first)
             retention.retain("first-private-conversation", "first-private-row", first)
-            retention.retain("second-private-conversation", "second-private-row", second)
+            retention.retain("second-private-conversation", "other-private-row", other)
+            retention.retain("first-private-conversation", "second-private-row", second)
+            assertNull(retention.find("first-private-conversation", "first-private-row"))
+            assertSame(second, retention.find("first-private-conversation", "second-private-row"))
+            assertSame(other, retention.find("second-private-conversation", "other-private-row"))
         }
-        assertEquals(2, writes.size)
-        assertEquals(writes[0].getLong("conversation"), writes[1].getLong("previous_conversation"))
-        assertEquals(writes[0].getLong("row"), writes[1].getLong("previous_row"))
-        assertEquals(first.diagnosticId, writes[1].getLong("previous_reply"))
-        assertEquals(second.diagnosticId, writes[1].getLong("reply"))
+        assertEquals(3, writes.size)
+        assertTrue(writes[1].isNull("previous_reply"))
+        assertEquals(writes[0].getLong("conversation"), writes[2].getLong("previous_conversation"))
+        assertEquals(writes[0].getLong("row"), writes[2].getLong("previous_row"))
+        assertEquals(first.diagnosticId, writes[2].getLong("previous_reply"))
+        assertEquals(second.diagnosticId, writes[2].getLong("reply"))
         assertFalse(writes.toString().contains("private"))
     }
 
-    @Test fun retentionLookupDistinguishesMissingRowFromCrossConversationReplacement() {
+    @Test fun retentionLookupReportsHitAfterSwitchingToAnotherRunningChat() {
         val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
         val events = mutableListOf<org.json.JSONObject>()
         val retention = ChatReplyPresentationRetention()
@@ -89,24 +117,22 @@ class WorkflowNarrationCompositionTest {
             retention.retain("private-conversation-a", "private-row-a", first)
             assertNull(retention.find("private-conversation-a", null))
             assertNull(retention.find("private-conversation-a", "private-row-other"))
-            assertSame(first, retention.find("private-conversation-a", "private-row-a"))
+            assertNull(retention.find("private-conversation-b", "private-row-b"))
             retention.retain("private-conversation-b", "private-row-b", second)
-            assertNull(retention.find("private-conversation-a", "private-row-a"))
+            assertSame(first, retention.find("private-conversation-a", "private-row-a"))
         }
         val lookups = events.filter { it.getString("event") == "reply_retention_lookup" }
-        assertEquals(listOf("empty", "missing_key", "other_row", "hit", "other_conversation"),
+        assertEquals(listOf("empty", "missing_key", "other_row", "other_conversation", "hit"),
             lookups.map { it.getString("result") })
         assertTrue(events.all { it.getLong("retention") == retention.diagnosticId })
         assertTrue(lookups.first().isNull("stored_reply"))
         assertTrue(lookups[1].isNull("row"))
         assertEquals(first.diagnosticId, lookups[1].getLong("stored_reply"))
-        assertEquals(first.diagnosticId, lookups[3].getLong("stored_reply"))
-        val replacement = events.last { it.getString("event") == "reply_retention_write" }
+        assertTrue(lookups[3].isNull("stored_reply"))
         val returned = lookups.last()
-        assertEquals(replacement.getLong("previous_conversation"), returned.getLong("conversation"))
-        assertEquals(replacement.getLong("conversation"), returned.getLong("stored_conversation"))
-        assertEquals(replacement.getLong("row"), returned.getLong("stored_row"))
-        assertEquals(second.diagnosticId, returned.getLong("stored_reply"))
+        assertEquals(returned.getLong("conversation"), returned.getLong("stored_conversation"))
+        assertEquals(returned.getLong("row"), returned.getLong("stored_row"))
+        assertEquals(first.diagnosticId, returned.getLong("stored_reply"))
         assertFalse(events.toString().contains("private"))
     }
 

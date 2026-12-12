@@ -67,6 +67,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
@@ -83,7 +84,9 @@ import app.daiyu.android.ui.icons.modelNameOpticalAlignment
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.text.PlatformTextStyle
@@ -147,6 +150,13 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     val holdClosingEditor = drawerBlocksInput && routeInputOwned && !drawerSearchOwnsIme &&
         inputFocused && imeStillOnScreen && (state.enabled || state.drawerKeepsComposerAppearance)
     val retainInputConnection = inputOwned || holdClosingEditor
+    val editorFocus = remember(state.editorGeneration, actions.editingMessageKey) { FocusRequester() }
+    // ModalNavigationDrawer requests focus as soon as it opens, including when its
+    // motion ends before the keyboard does. Reject that transfer until the IME rests.
+    DisposableEffect(editorFocus, holdClosingEditor) {
+        val captured = holdClosingEditor && editorFocus.captureFocus()
+        onDispose { if (captured) editorFocus.freeFocus() }
+    }
     androidx.compose.runtime.LaunchedEffect(retainInputConnection) {
         if (!retainInputConnection && inputFocused) {
             app.daiyu.android.ui.components.InputDismissal.run { focus.clearFocus(force = true) }
@@ -387,6 +397,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                             readOnly = !retainInputConnection,
                             modifier = Modifier.testTag("chat-draft")
                                 .onPreviewKeyEvent { drawerBlocksInput }
+                                .focusRequester(editorFocus)
                                 .focusProperties { canFocus = retainInputConnection }
                                 .onFocusChanged {
                                     val trace = app.daiyu.android.diagnostics.ChatGeometryTrace

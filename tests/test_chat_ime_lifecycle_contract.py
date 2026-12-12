@@ -51,6 +51,9 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
         self.assertIn('val retainInputConnection = inputOwned || holdClosingEditor', composer)
         self.assertIn('!drawerBlocksInput && pageActive && lifecycle.currentState', composer)
         self.assertIn('.onPreviewKeyEvent { drawerBlocksInput }', composer)
+        self.assertIn('holdClosingEditor && editorFocus.captureFocus()', composer)
+        self.assertIn('onDispose { if (captured) editorFocus.freeFocus() }', composer)
+        self.assertIn('.focusRequester(editorFocus)', composer)
         header = self.read(CHAT / 'ChatTopBar.kt')
         drawer_button = header.split('"打开侧边栏"', 1)[1].split('Column(', 1)[0]
         self.assertIn('.keepManagedInputOnTap()', drawer_button)

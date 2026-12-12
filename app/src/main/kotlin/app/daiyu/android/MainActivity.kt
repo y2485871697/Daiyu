@@ -71,6 +71,7 @@ import app.daiyu.android.voice.SpeechPhase
 import app.daiyu.android.voice.SpeechPlaybackState
 import app.daiyu.android.diagnostics.DiagnosticEvent
 import app.daiyu.android.diagnostics.DiagnosticLogStore
+import app.daiyu.android.diagnostics.SidebarSwitchListDrawObserver
 import app.daiyu.android.diagnostics.SidebarSwitchTrace
 import app.daiyu.android.diagnostics.ChatPresentationObserver
 import kotlinx.coroutines.flow.first
@@ -2779,6 +2780,15 @@ class MainActivity : ComponentActivity() {
                                     sidebarSwitchTrace?.presentation(switchDrawOwner, pageGeneration, phase, snapshot)
                                 }
                             }
+                            val reportSwitchListDraw: SidebarSwitchListDrawObserver = remember(switchDrawOwner, pageGeneration) {
+                                { describe ->
+                                    androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                                        if (sidebarVisible && retainedPage == "chat") {
+                                            sidebarSwitchTrace?.listDraw(switchDrawOwner, pageGeneration, describe)
+                                        }
+                                    }
+                                }
+                            }
                             val pageImageLoader = imageHost.historyLoader
                             val pageAssistant = projectedAssistants.firstOrNull {
                                 it.id == (if (selected == null) activeAssistant else selected?.assistantId)
@@ -2812,6 +2822,7 @@ class MainActivity : ComponentActivity() {
                                 exposeInitialChrome = !pageState.historyReady && pageState.conversationKey == null,
                                 onPresentedDraw = reportSwitchDraw,
                                 onPresentationProgress = reportSwitchProgress,
+                                onSidebarSwitchListDraw = reportSwitchListDraw,
                                 content = remember(
                                     chatPageState, pageState, pageCompression, pageActions, pageGeneration,
                                     pageImageLoader, pageAssistant, pageUserMessageEntrance,
@@ -7503,7 +7514,6 @@ class MainActivity : ComponentActivity() {
         val trace = sidebarSwitchTrace ?: return
         val drawerOpen = sidebarVisible
         if (trace.firstDraw(owner, generation, drawerOpen)) {
-            sidebarSwitchTrace = null
             if (drawerOpen) trace.observeWindowSubmission(window.decorView) {
                 chatState.conversationKey == owner && editorGeneration == generation && sidebarVisible
             }

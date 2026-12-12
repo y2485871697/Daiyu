@@ -67,3 +67,37 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('tree.unregisterFrameCommitCallback(callback)', observer)
         self.assertIn('log("window_submission_unobserved"', observer)
         self.assertNotIn('invalidate(', observer)
+
+    def test_list_motion_probe_reads_only_drawn_target_frames_without_observing_state(self):
+        activity = (SRC / 'MainActivity.kt').read_text()
+        sampling = activity.split('val reportSwitchListDraw:', 1)[1].split('val pageImageLoader', 1)[0]
+        self.assertIn('Snapshot.withoutReadObservation', sampling)
+        self.assertIn('if (sidebarVisible && retainedPage == "chat")', sampling)
+        self.assertIn('sidebarSwitchTrace?.listDraw(switchDrawOwner, pageGeneration, describe)', sampling)
+        host = (SRC / 'ui/screens/chat/conversation/ChatPageHost.kt').read_text()
+        self.assertIn('onSidebarSwitchListDraw.takeIf { authorized && routeVisible && resumed }', host)
+        messages = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        list_draw = messages.split('LazyColumn(state = listState, userScrollEnabled', 1)[1]
+        self.assertIn('if (!initialPositionPending) {\n                        drawContent()\n                        switchListDraw?.invoke', list_draw)
+        snapshot = list_draw.split('switchListDraw?.invoke {', 1)[1].split('val receipt = replyDraw.value', 1)[0]
+        for signal in ('item.offset', 'item.size', 'firstVisibleItemScrollOffset', 'pendingSettled',
+                       'pendingRunning', 'currentOcclusionPx', 'tail.followDiagnostic', 'userMessageEntrance?.progress'):
+            self.assertIn(signal, snapshot)
+        for private_value in ('${item.key}', 'turn.text', 'turn.id', 'turn.finalText'):
+            self.assertNotIn(private_value, snapshot)
+
+    def test_geometry_sampling_survives_first_draw_but_stops_at_next_selection_or_budget(self):
+        activity = (SRC / 'MainActivity.kt').read_text()
+        draw = activity.split('private fun reportSidebarSwitchDraw', 1)[1].split('private fun cancelPaneConversationSelection', 1)[0]
+        self.assertNotIn('sidebarSwitchTrace = null', draw)
+        cancel = activity.split('private fun cancelPaneConversationSelection', 1)[1].split('private fun selectPaneConversation', 1)[0]
+        self.assertIn('sidebarSwitchTrace = null', cancel)
+        trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
+        motion = trace.split('fun listDraw(', 1)[1].split('fun firstDraw(', 1)[0]
+        for guard in ('drawnOwner != owner', 'shownGeneration != generation', 'motionSamples >= MOTION_SAMPLES',
+                      'now > motionUntil', 'now < nextMotionAt'):
+            self.assertLess(motion.index(guard), motion.index('val details = describe()'))
+        self.assertLess(motion.index('details == lastMotion'), motion.index('log("list_draw_geometry", details)'))
+        self.assertNotIn('invalidate(', motion)
+        first = trace.split('fun firstDraw(', 1)[1].split('fun observeWindowSubmission(', 1)[0]
+        self.assertIn('if (closed.get()) return false', first)

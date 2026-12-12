@@ -9,6 +9,7 @@ import app.daiyu.android.diagnostics.ChatPresentationPhase
 import app.daiyu.android.diagnostics.ChatPresentationObserver
 import app.daiyu.android.diagnostics.ChatPresentationSnapshot
 import app.daiyu.android.diagnostics.ChatPresentationTrace
+import app.daiyu.android.diagnostics.SidebarSwitchListDrawObserver
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -58,6 +59,8 @@ internal object ChatPageHostProbe {
     var drawEpoch by mutableIntStateOf(0)
 }
 
+internal val LocalSidebarSwitchListDraw = compositionLocalOf<SidebarSwitchListDrawObserver?> { null }
+
 private typealias PageContent = @Composable (Boolean, (Boolean) -> Unit) -> Unit
 private class ChatPageVisit(val owner: Any?, var content: PageContent) {
     var ready by mutableStateOf(false)
@@ -79,6 +82,7 @@ internal fun ChatPageHost(
     exposeInitialChrome: Boolean = false,
     onPresentedDraw: (() -> Unit)? = null,
     onPresentationProgress: ChatPresentationObserver? = null,
+    onSidebarSwitchListDraw: SidebarSwitchListDrawObserver? = null,
     content: PageContent,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -140,6 +144,7 @@ internal fun ChatPageHost(
                 LocalChatPresentationActive provides authorized,
                 LocalPageInputOwned provides inputOwned,
                 LocalChatPresentationProgress provides onPresentationProgress.takeIf { requested },
+                LocalSidebarSwitchListDraw provides onSidebarSwitchListDraw.takeIf { authorized && routeVisible && resumed },
             ) {
                 Box(Modifier.fillMaxSize().onPlaced {
                     visit.placed = true

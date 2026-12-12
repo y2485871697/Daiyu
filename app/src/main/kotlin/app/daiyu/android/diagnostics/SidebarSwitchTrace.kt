@@ -11,6 +11,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+internal typealias SidebarSwitchListDrawObserver = (() -> String) -> Unit
+
 /** Per-selection timer. The worker checks a main-queue pulse even if no frame or ANR is reported. */
 internal class SidebarSwitchTrace(private val owner: String, private val mount: Long) {
     private val token = nextToken.incrementAndGet()
@@ -25,6 +27,10 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     private var lastListMissing = -1 // main thread only
     private var lastListHasViewport = false // main thread only
     private var listSamples = 0 // main thread only
+    private var motionUntil = 0L // main thread only
+    private var nextMotionAt = 0L
+    private var motionSamples = 0
+    private var lastMotion: String? = null
     private var stackSamples = 0 // worker only
     private var nextSampleAt = started
     private val pulse = Runnable { pendingPulse = NO_PULSE }
@@ -73,8 +79,27 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         }
     }
 
+    /** Starts in the authorized list draw, before the host acknowledges that same frame. */
+    fun listDraw(drawnOwner: String?, generation: Long, describe: () -> String) {
+        if (drawnOwner != owner || shownGeneration != generation || motionSamples >= MOTION_SAMPLES) return
+        val now = SystemClock.uptimeMillis()
+        if (motionUntil == 0L) {
+            if (closed.get()) return
+            motionUntil = now + MOTION_WINDOW_MS
+        }
+        if (now > motionUntil || now < nextMotionAt) return
+        nextMotionAt = now + MOTION_INTERVAL_MS
+        val details = describe()
+        if (details == lastMotion) return
+        lastMotion = details
+        motionSamples++
+        log("list_draw_geometry", details)
+    }
+
     fun firstDraw(drawnOwner: String?, generation: Long, sidebarOpen: Boolean): Boolean {
         if (drawnOwner != owner || shownGeneration != generation) return false
+        if (closed.get()) return false
+        if (sidebarOpen && motionUntil == 0L) motionUntil = SystemClock.uptimeMillis() + MOTION_WINDOW_MS
         finish("first_draw", "drawerOpen=$sidebarOpen")
         return true
     }
@@ -146,6 +171,9 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         const val TICK_MS = 250L
         const val STALL_MS = 750L
         const val LIMIT_MS = 12_000L
+        const val MOTION_WINDOW_MS = 1_200L
+        const val MOTION_INTERVAL_MS = 32L
+        const val MOTION_SAMPLES = 24
         val nextToken = AtomicLong()
         val worker = ScheduledThreadPoolExecutor(1) { action -> Thread(action, "daiyu-chat-switch") }.apply {
             removeOnCancelPolicy = true

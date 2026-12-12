@@ -1864,6 +1864,7 @@ internal fun ChatMessageList(
             presentationProgress?.invoke(ChatPresentationPhase.LIST, it)
         }
     }
+    val switchListDraw = LocalSidebarSwitchListDraw.current
     SideEffect { onViewportReady(!initialPositionPending && incomingTurns.isNotEmpty()) }
     LaunchedEffect(listState) {
         snapshotFlow {
@@ -2049,6 +2050,31 @@ internal fun ChatMessageList(
                     }
                     if (!initialPositionPending) {
                         drawContent()
+                        switchListDraw?.invoke {
+                            val layout = listState.layoutInfo
+                            var pendingSettled = 0
+                            var pendingRunning = 0
+                            for (item in layout.visibleItemsInfo) {
+                                val turn = currentAssistants[item.key] ?: continue
+                                if (!projectionReady(turn)) {
+                                    if (turn.status == RunStatus.RUNNING) pendingRunning++ else pendingSettled++
+                                }
+                            }
+                            val rows = layout.visibleItemsInfo.take(10).joinToString(",") { item ->
+                                val turn = currentTurns.getOrNull(item.index - currentHistoryPrefix)
+                                val kind = if (turn?.listKey != item.key) 'x' else if (turn is ChatTurnUi.User) 'u' else 'a'
+                                "$kind${item.index}:${item.offset}:${item.size}"
+                            }
+                            val listTop = clearanceLayout.coordinates?.takeIf { it.isAttached }?.positionInWindow()?.y
+                            val tail = currentNestedTail
+                            "first=${listState.firstVisibleItemIndex}:${listState.firstVisibleItemScrollOffset} " +
+                                "rows=$rows total=${layout.totalItemsCount} top=$listTop viewport=${layout.viewportSize.height} " +
+                                "bottomPad=${layout.afterContentPadding} occlusion=$currentOcclusionPx clearance=$currentFollowClearancePx " +
+                                "pendingSettled=$pendingSettled pendingRunning=$pendingRunning follow=$followBottom " +
+                                "dragging=$currentDragging scrolling=${listState.isScrollInProgress} " +
+                                "tail=${currentTailIndex}:${tail.contentHeight}:${tail.scrollOffset} " +
+                                "followStep=${tail.followDiagnostic} userEntrance=${userMessageEntrance?.progress?.value}"
+                        }
                         val receipt = replyDraw.value
                         if (receipt != null && admissionFrame() == receipt) chatView.post {
                             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)

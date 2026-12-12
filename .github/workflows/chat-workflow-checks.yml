@@ -253,6 +253,7 @@ jobs:
             classes=(MarkdownRevealTest MarkdownRevealInvalidationTest MarkdownRevealHapticsTest
                      AssistantWorkflowCompositionTest WorkflowNarrationCompositionTest ReasoningStreamCompositionTest
                      MarkdownAdmissionCompositionTest PreparedHistoryTest)
+            filters+=(--tests app.daiyu.android.diagnostics.ScrollTextTimingTest)
           fi
           if [[ "$WORKFLOW_CHECK_SCOPE" == page-performance ]]; then
             classes=(MarkdownRevealTest MarkdownRevealInvalidationTest MarkdownRevealHapticsTest
@@ -377,7 +378,7 @@ jobs:
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'task-scroll':
               expected = {'MarkdownRevealTest', 'MarkdownRevealInvalidationTest', 'MarkdownRevealHapticsTest',
                           'AssistantWorkflowCompositionTest', 'WorkflowNarrationCompositionTest', 'ReasoningStreamCompositionTest',
-                          'MarkdownAdmissionCompositionTest', 'PreparedHistoryTest'}
+                          'MarkdownAdmissionCompositionTest', 'PreparedHistoryTest', 'ScrollTextTimingTest'}
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'page-performance':
               expected = {'MarkdownRevealTest', 'MarkdownRevealInvalidationTest', 'MarkdownRevealHapticsTest',
                           'AssistantWorkflowCompositionTest', 'WorkflowNarrationCompositionTest', 'ReasoningStreamCompositionTest',
@@ -427,6 +428,10 @@ jobs:
                         check_scope=os.environ['WORKFLOW_CHECK_SCOPE'], classes=sorted(names), contracts=json.loads(Path('workflow-checks/contracts.json').read_text()),
                         task_outcomes=outcomes, apk_built=False, instrumentation_run=False)
           if record['check_scope'] == 'task-scroll':
+              cases = {case.attrib['name'] for suite in suites for case in suite.findall('testcase')}
+              required_cases = {'longestMeasureKeepsWholeCallCpuAndSignedStartOffset',
+                                'overwrittenMeasureIsNotResurrectedByUnrelatedWork'}
+              assert required_cases <= cases, required_cases - cases
               domain_suites = [ET.parse(p).getroot() for p in Path('core-domain/build/test-results/test').glob('TEST-*.xml')]
               assert len(domain_suites) == 1
               assert {s.attrib['name'] for s in domain_suites} == {'app.daiyu.android.domain.BottomFollowMotionTest'}

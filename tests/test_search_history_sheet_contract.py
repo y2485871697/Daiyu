@@ -126,10 +126,23 @@ class SearchHistorySheetContract(unittest.TestCase):
 
     def test_history_hit_navigates_by_exact_owner_and_segment(self):
         host = (SRC / 'MainActivity.kt').read_text()
-        action = host.split('private fun openHistoryHit(hit: MessageSearchHit)', 1)[1].split('private fun toast', 1)[0]
+        action = host.split('private fun openHistoryHit(hit: MessageSearchHit,', 1)[1].split('private fun toast', 1)[0]
         self.assertIn('selectPaneConversation(hit.conversationId', action)
-        self.assertIn('hit.messageId, false, hit.segmentIndex, ownerMessageId = hit.ownerMessageId', action)
+        self.assertIn('hit.messageId, false, hit.segmentIndex,', action)
+        self.assertIn('ownerMessageId = hit.ownerMessageId, snapToTarget = page != null', action)
         self.assertNotIn('chatMessages(', action)
+
+    def test_search_sheet_hands_off_only_after_the_exact_position_draws(self):
+        host = (SRC / 'MainActivity.kt').read_text()
+        self.assertIn('else searchPage === historyPage && retainedPage == historyPage.route', host)
+        self.assertIn('historyHitLanding = HistoryHitLanding(historyPage, serial)', host)
+        close = host.split('private fun reportHistoryHitDraw(', 1)[1].split('private fun toast', 1)[0]
+        self.assertIn('historyHitLanding !== landing', close)
+        self.assertIn('chatState.scrollRequest?.serial == serial', close)
+        messages = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        self.assertIn('if (request.snapToTarget) listState.scrollToItem(liveTarget)', messages)
+        self.assertIn('scrollRequest.serial == consumedScrollSerial', messages)
+        self.assertIn('onHistoryHitDraw(scrollRequest.serial)', messages)
 
     def test_hit_context_is_bounded_and_keeps_keyword_visible_in_multiline_previews(self):
         reader = (SRC / 'ui/RetainedConversationData.kt').read_text()

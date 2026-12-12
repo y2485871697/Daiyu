@@ -1,15 +1,18 @@
 package app.daiyu.android
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.AnnotatedString
 import app.daiyu.android.ui.screens.chat.conversation.ChatMenuAction
+import app.daiyu.android.ui.screens.chat.conversation.ChatPageHostProbe
 import app.daiyu.android.domain.*
 import app.daiyu.android.context.Utf8Payload
 import app.daiyu.android.ui.RetainedConversationData
 import app.daiyu.android.ui.model.MessageSearchHit
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** 检查 MainActivity 的搜索路由和 SQLite 适配器。 */
@@ -26,6 +29,9 @@ class SearchHostActivityTest : WiredActivityTestCase() {
     private fun page(id: Int) = node("page:${text(id)}")
     private fun awaitTag(tag: String) {
         ui.waitUntil(5_000) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+    }
+    private fun awaitHistoryDialogDismissed() {
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("search-history-dialog").fetchSemanticsNodes().isEmpty() }
     }
     private fun awaitPage(id: Int) = awaitTag("page:${text(id)}")
     private fun openManage() {
@@ -107,7 +113,28 @@ class SearchHostActivityTest : WiredActivityTestCase() {
         awaitTag(tag)
         node("search:message:${other.id.value}:${otherMessage.id.value}:0").assertDoesNotExist()
         node("search-history-results").scrollToDescendant(hasTestTag(tag))
-        node(tag).performClick()
+        val reading = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val reader = activity.paneConversationReader
+        mainThread {
+            activity.paneConversationReader = { id ->
+                if (id == target.id.value) {
+                    reading.countDown()
+                    check(release.await(15, TimeUnit.SECONDS))
+                }
+                reader(id)
+            }
+        }
+        try {
+            node(tag).performClick()
+            assertTrue(reading.await(5, TimeUnit.SECONDS))
+            node("search-history-dialog").assertIsDisplayed()
+            node(tag).assertIsDisplayed()
+        } finally {
+            release.countDown()
+            mainThread { activity.paneConversationReader = reader }
+        }
+        awaitHistoryDialogDismissed()
         node("chat-title").assertTextEquals("较早命中所在会话")
         awaitTag("chat-turn:${older.id.value}")
         node("chat-turn:${older.id.value}").assertIsDisplayed()
@@ -130,7 +157,23 @@ class SearchHostActivityTest : WiredActivityTestCase() {
         node("search:scope").assertTextEquals("全部")
         awaitTag(targetTag)
         node("search-history-results").scrollToDescendant(hasTestTag(targetTag))
-        node(targetTag).performClick()
+        val permitTarget = mutableStateOf(false)
+        val targetPlaced = CountDownLatch(1)
+        mainThread {
+            ChatPageHostProbe.observer = ChatPageHostProbe.Observer(
+                allowReady = { it != target.id.value || permitTarget.value },
+                onPlaced = { owner, _ -> if (owner == target.id.value) targetPlaced.countDown() },
+            )
+        }
+        try {
+            node(targetTag).performClick()
+            ui.waitUntil(5_000) { targetPlaced.count == 0L }
+            node("search-history-dialog").assertIsDisplayed()
+            mainThread { permitTarget.value = true }
+            awaitHistoryDialogDismissed()
+        } finally {
+            mainThread { ChatPageHostProbe.observer = null }
+        }
         awaitTag("chat-turn:${older.id.value}")
         node("chat-turn:${older.id.value}").assertIsDisplayed()
         node("chat-title").assertTextEquals("全部搜索目标")
@@ -167,6 +210,7 @@ class SearchHostActivityTest : WiredActivityTestCase() {
         val supplementTag = "search:message:${conversation.id.value}:supplement:0"
         awaitTag(supplementTag)
         node(supplementTag).performClick()
+        awaitHistoryDialogDismissed()
         awaitTag("chat-turn:supplement")
         node("chat-turn:supplement").assertIsDisplayed()
         openMessages()
@@ -174,6 +218,7 @@ class SearchHostActivityTest : WiredActivityTestCase() {
         val lastTag = "search:message:${conversation.id.value}:${ownerId.value}:1"
         awaitTag(lastTag)
         node(lastTag).performClick()
+        awaitHistoryDialogDismissed()
         ui.waitUntil(5_000) {
             ui.onAllNodesWithText("相同词后段", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
@@ -265,7 +310,7 @@ class SearchHostActivityTest : WiredActivityTestCase() {
         }
         node("search-history-results").scrollToDescendant(hasTestTag(lastTag))
         node(lastTag).performClick()
-        node("search-history-dialog").assertDoesNotExist()
+        awaitHistoryDialogDismissed()
         awaitTag("chat-turn:${lastId.value}")
         node("chat-turn:${lastId.value}").assertIsDisplayed()
         assertDraft("分页跳转前草稿")

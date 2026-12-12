@@ -40,6 +40,8 @@ data class ChatScrollRequest(
     val ownerMessageId: String? = null,
     /** A normal sidebar handoff may show its own layout while Markdown catches up. */
     val allowPendingProjection: Boolean = false,
+    /** A search sheet hands off to the destination, not a scroll through intervening rows. */
+    val snapToTarget: Boolean = false,
 )
 
 /** A missing exact target stays pending; it must never fall back to the owner's first segment. */

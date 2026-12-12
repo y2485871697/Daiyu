@@ -539,6 +539,7 @@ internal fun ChatMessageList(
     speechPreparingMessageId: String? = null,
     onViewportReady: (Boolean) -> Unit = {},
     onPresentationReady: (Boolean) -> Unit = {},
+    onHistoryHitDraw: (Long) -> Unit = {},
     historyReady: Boolean = true,
     indexedHistory: IndexedChatHistory? = null,
     indexedPrefixSize: Int = 0,
@@ -1454,7 +1455,8 @@ internal fun ChatMessageList(
                         nestedTail.viewportOffset = 0
                         nestedTail.scrollOffset = 0f
                     }
-                    listState.animateScrollToItem(liveTarget)
+                    if (request.snapToTarget) listState.scrollToItem(liveTarget)
+                    else listState.animateScrollToItem(liveTarget)
                     consumedScrollSerial = request.serial
                 }
             } else if (followBottom && tailIndex >= 0) {
@@ -2239,6 +2241,17 @@ internal fun ChatMessageList(
                     }
                     if (!initialPositionPending) {
                         drawContent()
+                        if (presentationActive && pageActive && scrollResumed && !retainingRows &&
+                            scrollRequest?.snapToTarget == true && scrollRequest.serial == consumedScrollSerial) {
+                            val targetKey = if (liveTarget >= 0) turns.getOrNull(liveTarget - indexedPrefixSize)?.listKey
+                                else indexedHistory?.index?.rows?.getOrNull(archiveTarget)?.key
+                            val layout = listState.layoutInfo
+                            val visible = layout.visibleItemsInfo.firstOrNull { it.key == targetKey && it.size > 0 }
+                            if (visible != null && visible.offset + visible.size > layout.viewportStartOffset &&
+                                visible.offset < layout.viewportEndOffset - currentOcclusionPx) {
+                                onHistoryHitDraw(scrollRequest.serial)
+                            }
+                        }
                         if (presentationActive && sidebarLandingPending &&
                             (!sidebarLandingOwnsFollow() || sidebarLandingAligned(listState.layoutInfo))) {
                             chatView.post { sidebarLandingPending = false }

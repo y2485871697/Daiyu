@@ -73,6 +73,7 @@ internal fun SearchHistoryDialog(
     onOpenHit: (MessageSearchHit) -> Unit,
     onDismiss: () -> Unit,
     ownerCurrent: () -> Boolean,
+    landing: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val feedbackView = LocalView.current
@@ -96,7 +97,7 @@ internal fun SearchHistoryDialog(
     var searchedRequest by remember(conversationId) { mutableStateOf<MessageSearchRequest?>(null) }
     var searchedAll by remember(conversationId) { mutableStateOf(false) }
 
-    fun available() = visit === renderedVisit && currentOwner() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    fun available() = !landing && visit === renderedVisit && currentOwner() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     fun search() {
         if (available() && scopeAvailable && request.query.isNotEmpty()) {
             requests.start(request, debounceMillis = 180, read = latestSearch)
@@ -125,7 +126,7 @@ internal fun SearchHistoryDialog(
     val renderFrame = if (phase == SearchPhase.Results) DisplayedHistoryResults(
         snapshot.results, snapshot.appendPhase, snapshot.nextCursor != null,
     ) else null
-    val renderReadOnly = !resumed
+    val renderReadOnly = !resumed || landing
     val useResultsPosition = renderFrame != null
     val showInitialLoading = request.query.isNotBlank() && scopeAvailable &&
         (phase == SearchPhase.Idle || phase == SearchPhase.Loading)
@@ -136,7 +137,7 @@ internal fun SearchHistoryDialog(
     }
     fun retrySearch() { if (requestCurrent()) search() }
     fun retryPage() { if (requestCurrent()) requests.loadMore() }
-    val exit = { if (available()) { requests.cancel(); onDismiss() } }
+    val exit = { if (landing || available()) { requests.cancel(); onDismiss() } }
 
     UsageGlassDialog(title = stringResource(R.string.action_search_history), onDismiss = exit, useDefaultHeight = true) {
         Column(Modifier.fillMaxWidth().weight(1f).testTag("search-history-dialog")) {
@@ -158,7 +159,7 @@ internal fun SearchHistoryDialog(
                             searchAll = !searchAll
                         }
                     }, modifier = Modifier.testTag("search:scope"),
-                        compact = true, enabled = resumed)
+                        compact = true, enabled = !renderReadOnly)
                 })
             Box(Modifier.fillMaxWidth().weight(1f).testTag("search-history-content")) {
                 LazyColumn(Modifier.fillMaxSize()

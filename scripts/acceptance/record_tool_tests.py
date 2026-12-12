@@ -990,7 +990,32 @@ ERROR_DETAILS_MODULES = (
 )
 
 
+CHAT_REGRESSION_PLATFORM_CLASSES = (
+    'app.daiyu.android.ChatComposerImeActivityTest',
+    'app.daiyu.android.ContextManagementEntryActivityTest',
+    'app.daiyu.android.ControllerMessageActionsTest',
+    'app.daiyu.android.ControllerReconnectIntegrationTest',
+    'app.daiyu.android.ImageChatHostActivityTest',
+    'app.daiyu.android.media.AndroidImageAttachmentsTest',
+    'app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentsUiTest',
+    'app.daiyu.android.ui.screens.chat.conversation.ChatTimelineDividerTest',
+    'app.daiyu.android.ui.screens.chat.conversation.ReasoningWorkflowTest',
+)
+CHAT_REGRESSION_MODULES = (
+    'test_attachment_preview_system_bars_contract',
+    'test_chat_ime_lifecycle_contract',
+    'test_chat_timeline_contract',
+    'test_image_sidebar_visibility_contract',
+    'test_large_history_storage_contract',
+    'test_preview_dialog_status_bar_contract',
+    'test_provider_body_compact_contract',
+)
+
+
 def command_for(python, env):
+    if (env.get('SMOKE_MODE') == 'smoke'
+            and sorted(env.get('SMOKE_TEST_CLASSES', '').split(',')) == sorted(CHAT_REGRESSION_PLATFORM_CLASSES)):
+        return [python, '-B', '-m', 'unittest', *CHAT_REGRESSION_MODULES, '-v'], 'chat-regression-targeted'
     if (env.get("SMOKE_MODE") == "smoke"
             and tuple(env.get("SMOKE_TEST_CLASSES", "").split(",")) == REPLY_PRESENTATION_PLATFORM_CLASSES):
         return [python, "-B", "-m", "unittest", *REPLY_PRESENTATION_MODULES, "-v"], "reply-presentation-targeted"
@@ -1310,7 +1335,7 @@ def record(python):
         child_env = os.environ.copy()
         child_env["PYTHONPATH"] = str(Path("tests").resolve()) + os.pathsep + child_env.get("PYTHONPATH", "")
     validation_cwd = None
-    if scope in ("reply-presentation-targeted", "harness-targeted", "user-message-entrance-targeted", "composer-action-targeted", "error-details-targeted", "video-picker-targeted", "media-send-targeted", "receipt-summary-targeted", "runtime-stop-targeted", "workflow-collapse-targeted", "voice-browser-targeted", "browser-targeted", "doubao-motion-targeted", "child-hot-configuration-targeted", "child-stop-targeted", "generation-port-targeted", "message-actions-targeted", "return-chat-handoff-targeted", "pane-question-targeted", "pane-question-core-targeted", "timeline-divider-targeted", "task-scroll-targeted", "page-back-targeted") or (
+    if scope in ("chat-regression-targeted", "reply-presentation-targeted", "harness-targeted", "user-message-entrance-targeted", "composer-action-targeted", "error-details-targeted", "video-picker-targeted", "media-send-targeted", "receipt-summary-targeted", "runtime-stop-targeted", "workflow-collapse-targeted", "voice-browser-targeted", "browser-targeted", "doubao-motion-targeted", "child-hot-configuration-targeted", "child-stop-targeted", "generation-port-targeted", "message-actions-targeted", "return-chat-handoff-targeted", "pane-question-targeted", "pane-question-core-targeted", "timeline-divider-targeted", "task-scroll-targeted", "page-back-targeted") or (
             scope == "child-task-cards-targeted" and sorted(os.environ.get("SMOKE_TEST_CLASSES", "").split(","))
             == sorted(CHILD_TASK_CARD_READ_ONLY_CLASSES)):
         validation_cwd = Path(__file__).resolve().parents[2]

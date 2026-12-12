@@ -38,7 +38,7 @@ on:
       check_scope:
         description: 仅检查模式的补检范围
         type: choice
-        options: [all, unit, lint, delegation, context]
+        options: [all, unit, lint, delegation, context, gateway-jvm]
         default: all
       expected_sha:
         description: 构建或检查目标完整提交SHA（自动调度必填，手动可留空）
@@ -76,7 +76,7 @@ concurrency:
 jobs:
   checks:
     name: 只检查 ${{ matrix.os }}
-    if: inputs.mode == 'checks' && github.ref == 'refs/heads/main'
+    if: inputs.mode == 'checks' && inputs.check_scope != 'gateway-jvm' && github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -153,6 +153,41 @@ jobs:
             cooperation-reports/
             app/build/test-results/testDebugUnitTest/
             app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: warn
+  gateway-jvm:
+    name: 流式网关错误分类 JVM 单测
+    if: inputs.mode == 'checks' && inputs.check_scope == 'gateway-jvm' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: 核对完整源码身份
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          test -n "$EXPECTED_SHA"
+          python3 scripts/cooperation/cloud_checks.py --verify-revision-only
+      - uses: ./.github/actions/setup-temurin
+      - uses: gradle/actions/wrapper-validation@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          cmdline-tools-version: '16111833'
+          packages: 'platform-tools platforms/android-37.2 build-tools/37.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: 仅执行网关错误分类测试类
+        run: |
+          ./gradlew --no-daemon --console=plain -I scripts/cooperation/checks_only.init.gradle :app:prepareOfflineSpeechRuntime
+          ./gradlew --no-daemon --console=plain -I scripts/cooperation/checks_only.init.gradle :app:testDebugUnitTest \
+            --tests 'app.daiyu.android.model.ProviderDetailedFailureTest'
+      - name: 上传 JVM 单测报告
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: 代鱼网关错误分类单测报告
+          path: app/build/test-results/testDebugUnitTest/TEST-app.daiyu.android.model.ProviderDetailedFailureTest.xml
           if-no-files-found: warn
   delegation-matrix:
     name: 子代理定向矩阵核验

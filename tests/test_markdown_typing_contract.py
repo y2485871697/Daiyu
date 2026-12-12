@@ -281,7 +281,9 @@ class MarkdownTypingContract(unittest.TestCase):
         reconnect = (BASE / "ReconnectedAssistantTurn.kt").read_text()
         self.assertIn("val actionsReady = turn.status != RunStatus.RUNNING && !turn.stopRequested", reconnect)
         self.assertIn("parts.parts.all", reconnect)
-        self.assertIn("parts.parts.all { ready[it.turn.listKey] == it && settled[it.turn.listKey] == it }", reconnect)
+        self.assertIn('val allReady = parts.parts.all { ready[it.turn.listKey] == it }', reconnect)
+        self.assertIn('val allSettled = parts.parts.all { settled[it.turn.listKey] == it }', reconnect)
+        self.assertIn('allReady && allSettled)', reconnect)
         self.assertIn("showActions = index == parts.parts.lastIndex && actionsReady, actionTurn = turn", reconnect)
 
     def test_received_frontier_and_stale_target_guards_are_present(self):

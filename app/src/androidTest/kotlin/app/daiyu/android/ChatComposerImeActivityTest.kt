@@ -31,7 +31,8 @@ import kotlin.math.abs
 
 class ChatComposerImeActivityTest : WiredActivityTestCase() {
     override val requiresWindowDraw get() = name == "testKeyboardDismissalKeepsComposerAndSendInStep" ||
-        name == "testOpeningDrawerKeepsComposerAndSendInStepWithKeyboardDismissal"
+        name == "testOpeningDrawerKeepsComposerAndSendInStepWithKeyboardDismissal" ||
+        name == "testRepeatedImeOpeningIncludesIntermediateComposerFrames"
 
     private data class Frame(val decorBottom: Int, val imeBottom: Int,
         val composerBottom: Float, val headerBottom: Float)
@@ -155,7 +156,6 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                 val before = settledFrame(visible = false)
                 val surface = node("chat-composer-surface").fetchSemanticsNode()
                 val header = node("chat-top-bar").fetchSemanticsNode()
-                val view = (surface.root as ViewRootForTest).view
                 var surfaceTopOffset = 0f
                 mainThread {
                     val anchor = checkNotNull(anchorField.get(activity) as?
@@ -165,17 +165,17 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                 val samples = mutableListOf<Pair<Float, Float>>()
                 val anchorSamples = mutableListOf<Pair<Float, Float>>()
                 val imeSamples = mutableListOf<app.daiyu.android.ui.screens.chat.conversation.DoubaoCallImeInsets>()
-                val listener = android.view.ViewTreeObserver.OnPreDrawListener {
-                    if (surface.layoutInfo.isPlaced && header.layoutInfo.isPlaced && samples.size < 240) {
+                fun observeDraw() = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+                    if (row.optString("event") == "drawer_ime_draw" &&
+                        surface.layoutInfo.isPlaced && header.layoutInfo.isPlaced && samples.size < 240) {
                         samples += (surface.positionOnScreen.y + surface.size.height) to
                             (header.positionOnScreen.y + header.size.height)
                         val anchor = anchorField.get(activity) as? app.daiyu.android.ui.screens.chat.conversation.DoubaoCallAnchor
                         anchorSamples += (surface.positionOnScreen.y - surfaceTopOffset) to (anchor?.composerTop ?: Float.NaN)
                         anchor?.imeInsets?.let { imeSamples += it }
                     }
-                    true
                 }
-                mainThread { view.viewTreeObserver.addOnPreDrawListener(listener) }
+                val opening = observeDraw()
                 val shown: Frame
                 try {
                     node("chat-draft").performTouchInput {
@@ -185,7 +185,7 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                     awaitImeFrame(node("chat-draft"), visible = true)
                     shown = settledFrame(visible = true, before = before)
                 } finally {
-                    mainThread { view.viewTreeObserver.removeOnPreDrawListener(listener) }
+                    mainThread { opening.close() }
                 }
                 val frames = samples.toList()
                 assertTrue("Opening must move the composer", before.composerBottom - shown.composerBottom > 48f)
@@ -201,13 +201,13 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                     samples.clear()
                     anchorSamples.clear()
                     imeSamples.clear()
-                    view.viewTreeObserver.addOnPreDrawListener(listener)
                 }
+                val closing = observeDraw()
                 try {
                     dismissIme()
                     settledFrame(visible = false, before = before)
                 } finally {
-                    mainThread { view.viewTreeObserver.removeOnPreDrawListener(listener) }
+                    mainThread { closing.close() }
                 }
                 val closingFrames = samples.toList()
                 assertTrue("Actual intermediate dismissal motion missing: $closingFrames", closingFrames.any {
@@ -235,15 +235,15 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                     samples.clear()
                     anchorSamples.clear()
                     imeSamples.clear()
-                    view.viewTreeObserver.addOnPreDrawListener(listener)
                 }
+                val drawer = observeDraw()
                 try {
                     ui.onNodeWithContentDescription("打开侧边栏").performClick()
                     node("conversation-drawer").assertIsDisplayed()
                     settledFrame(visible = false, before = before)
                     assertBackgroundDraftDoesNotOwnFocus()
                 } finally {
-                    mainThread { view.viewTreeObserver.removeOnPreDrawListener(listener) }
+                    mainThread { drawer.close() }
                 }
                 assertTrue("Opening the drawer must draw intermediate composer dismissal frames: $samples",
                     samples.any { (composerBottom, _) ->

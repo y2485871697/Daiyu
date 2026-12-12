@@ -372,17 +372,18 @@ class FloatingVoiceCallContract(unittest.TestCase):
         self.assertLess(admission.index('return'), admission.index('universalVoice.setModelPicker(true)'))
         self.assertIn('openChatModels(forVoiceCall = true)', admission)
 
-    def test_call_anchor_samples_live_coordinates_before_each_host_draw(self):
+    def test_call_anchor_samples_live_coordinates_in_the_drawn_frame(self):
         screen = (SRC / 'ui/screens/chat/conversation/ChatScreen.kt').read_text()
         composer = (SRC / 'ui/screens/chat/conversation/ChatComposer.kt').read_text()
         self.assertIn('private class ChatCallAnchorCoordinates', screen)
         self.assertIn('coordinates.positionOnScreen()', screen)
         self.assertIn('composer.positionOnScreen().y', screen)
-        self.assertIn('DisposableEffect(view, presentationActive, callCoordinates)', screen)
-        self.assertIn('OnPreDrawListener', screen)
-        self.assertIn('observer.addOnPreDrawListener(listener)', screen)
-        self.assertIn('observer.removeOnPreDrawListener(listener)', screen)
-        self.assertIn('latestCallAnchorChanged(anchor)', screen)
+        pre_draw = screen.split('OnPreDrawListener {', 1)[1].split('observer.addOnPreDrawListener', 1)[0]
+        draw = screen.split('.windowInsetsPadding(conversationInsets)', 1)[1].split('}, messages', 1)[0]
+        self.assertNotIn('latestCallAnchorChanged(anchor)', pre_draw)
+        self.assertIn('.drawWithContent {', draw)
+        self.assertIn('callCoordinates.read()?.copy(imeInsets = latestCallIme())', draw)
+        self.assertIn('latestCallAnchorChanged(anchor)', draw)
         self.assertNotIn('LaunchedEffect(presentationActive, voiceAnchor', screen)
         self.assertIn('onVoiceAnchorCoordinates(it)', composer)
         floating = (SRC / 'VoiceCallFloatingWindow.kt').read_text()

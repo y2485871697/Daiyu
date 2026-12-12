@@ -66,7 +66,7 @@ class ChatImeMotionContractTest(unittest.TestCase):
         self.assertIn('ui.mainClock.advanceTimeByFrame()', geometry)
         ime = (testroot / 'ChatComposerImeActivityTest.kt').read_text()
         self.assertIn('testRepeatedImeOpeningIncludesIntermediateComposerFrames', ime)
-        self.assertIn('OnPreDrawListener', ime)
+        self.assertIn('row.optString("event") == "drawer_ime_draw"', ime)
         self.assertIn('Actual intermediate composer motion missing', ime)
         self.assertIn('testDrawerSearchImeDoesNotLiftBackgroundComposer', ime)
         self.assertIn('testManagedAndFallbackDismissDispatchHideExactlyOnceAfterClear', ime)

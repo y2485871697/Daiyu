@@ -97,6 +97,7 @@ private class ChatCallAnchorCoordinates {
     var host: LayoutCoordinates? = null
     var composer: LayoutCoordinates? = null
     var voice: LayoutCoordinates? = null
+    var reported: DoubaoCallAnchor? = null
 
     fun read(): DoubaoCallAnchor? {
         val host = host?.takeIf { it.isAttached && it.size.width > 0 } ?: return null
@@ -438,15 +439,9 @@ internal fun DaiyuChatScreen(
         } else trace.reset()
     }
     DisposableEffect(view, presentationActive, callCoordinates) {
-        var reported: DoubaoCallAnchor? = null
+        callCoordinates.reported = null
         val observer = view.viewTreeObserver
         val listener = android.view.ViewTreeObserver.OnPreDrawListener {
-            if (presentationActive) callCoordinates.read()?.copy(imeInsets = latestCallIme())?.let { anchor ->
-                if (anchor != reported) {
-                    reported = anchor
-                    latestCallAnchorChanged(anchor)
-                }
-            }
             traceDrawerIme(drawerImeTrace)
             true
         }
@@ -497,6 +492,14 @@ internal fun DaiyuChatScreen(
         ChatConversationLayers(Modifier.weight(1f)
             .windowInsetsPadding(conversationInsets)
             .drawWithContent {
+                // Compose may finish an insets-driven layout after Android's pre-draw callback.
+                // Publish only the coordinates of the frame the user is about to see.
+                if (presentationActive) callCoordinates.read()?.copy(imeInsets = latestCallIme())?.let { anchor ->
+                    if (anchor != callCoordinates.reported) {
+                        callCoordinates.reported = anchor
+                        latestCallAnchorChanged(anchor)
+                    }
+                }
                 traceDrawerIme(drawnDrawerImeTrace)
                 drawContent()
             }, messages = { bottomInset ->

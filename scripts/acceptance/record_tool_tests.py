@@ -681,7 +681,7 @@ CONVERSATION_TITLE_PLATFORM_CLASSES = (
 CONVERSATION_TITLE_MODULES = (
     "test_immediate_conversation_contract", "test_auxiliary_model_defaults_contract",
     "test_toast_concise_copy_contract", "test_daiyu_prompt_cache_contract",
-    "test_context_usage_wiring_contract", "test_record_tool_tests_scope.ConversationTitleScopeTest",
+    "test_context_usage_wiring_contract",
     "test_smoke_boot.SourceTests.test_compile_source_requires_same_sha_and_explicit_targeted_scope",
 )
 

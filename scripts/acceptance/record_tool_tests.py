@@ -1025,7 +1025,23 @@ CHAT_REGRESSION_MODULES = (
 )
 
 
+SETTINGS_TOOL_VISUAL_PLATFORM_CLASSES = (
+    "app.daiyu.android.UsageTabColorActivityTest",
+    "app.daiyu.android.ui.screens.chat.conversation.BrowserToolFrameTest",
+)
+SETTINGS_TOOL_VISUAL_MODULES = (
+    "test_provider_visual_contract",
+    "test_usage_tab_retention_contract",
+    "test_browser_navigation_defaults_contract",
+    "test_record_tool_tests_scope.SettingsToolVisualScopeTest",
+    "test_acceptance_tool_receipt",
+)
+
+
 def command_for(python, env):
+    if (env.get("SMOKE_MODE") == "smoke"
+            and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(SETTINGS_TOOL_VISUAL_PLATFORM_CLASSES)):
+        return [python, "-B", "-m", "unittest", *SETTINGS_TOOL_VISUAL_MODULES, "-v"], "settings-tool-visual-targeted"
     if (env.get("SMOKE_MODE") == "smoke"
             and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(CONVERSATION_TITLE_PLATFORM_CLASSES)):
         return [python, "-B", "-m", "unittest", *CONVERSATION_TITLE_MODULES, "-v"], "conversation-title-targeted"
@@ -1355,7 +1371,7 @@ def record(python):
         child_env = os.environ.copy()
         child_env["PYTHONPATH"] = str(Path("tests").resolve()) + os.pathsep + child_env.get("PYTHONPATH", "")
     validation_cwd = None
-    if scope in ("chat-regression-targeted", "reply-presentation-targeted", "harness-targeted", "user-message-entrance-targeted", "composer-action-targeted", "error-details-targeted", "video-picker-targeted", "media-send-targeted", "receipt-summary-targeted", "runtime-stop-targeted", "workflow-collapse-targeted", "voice-browser-targeted", "browser-targeted", "doubao-motion-targeted", "child-hot-configuration-targeted", "child-stop-targeted", "generation-port-targeted", "message-actions-targeted", "return-chat-handoff-targeted", "pane-question-targeted", "pane-question-core-targeted", "timeline-divider-targeted", "task-scroll-targeted", "page-back-targeted") or (
+    if scope in ("settings-tool-visual-targeted", "chat-regression-targeted", "reply-presentation-targeted", "harness-targeted", "user-message-entrance-targeted", "composer-action-targeted", "error-details-targeted", "video-picker-targeted", "media-send-targeted", "receipt-summary-targeted", "runtime-stop-targeted", "workflow-collapse-targeted", "voice-browser-targeted", "browser-targeted", "doubao-motion-targeted", "child-hot-configuration-targeted", "child-stop-targeted", "generation-port-targeted", "message-actions-targeted", "return-chat-handoff-targeted", "pane-question-targeted", "pane-question-core-targeted", "timeline-divider-targeted", "task-scroll-targeted", "page-back-targeted") or (
             scope == "child-task-cards-targeted" and sorted(os.environ.get("SMOKE_TEST_CLASSES", "").split(","))
             == sorted(CHILD_TASK_CARD_READ_ONLY_CLASSES)):
         validation_cwd = Path(__file__).resolve().parents[2]

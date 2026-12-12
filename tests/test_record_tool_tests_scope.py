@@ -16,6 +16,24 @@ recorder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(recorder)
 
 
+class SettingsToolVisualScopeTest(unittest.TestCase):
+    def test_only_combined_settings_and_browser_classes_select_visual_contracts(self):
+        classes = ("app.daiyu.android.UsageTabColorActivityTest",
+                   "app.daiyu.android.ui.screens.chat.conversation.BrowserToolFrameTest")
+        for selected in itertools.permutations(classes):
+            command, scope = recorder.command_for("python3", dict(
+                SMOKE_MODE="smoke", SMOKE_TEST_CLASSES=",".join(selected)))
+            self.assertEqual("settings-tool-visual-targeted", scope)
+            self.assertIn("test_provider_visual_contract", command)
+            self.assertIn("test_usage_tab_retention_contract", command)
+            self.assertIn("test_browser_navigation_defaults_contract", command)
+            self.assertNotIn("discover", command)
+        for selected in (classes[:1], classes + classes[:1]):
+            _, scope = recorder.command_for("python3", dict(
+                SMOKE_MODE="smoke", SMOKE_TEST_CLASSES=",".join(selected)))
+            self.assertEqual("full", scope)
+
+
 class ConversationTitleScopeTest(unittest.TestCase):
     CLASSES = ("app.daiyu.android.ControllerTitleProductionTest",
                "app.daiyu.android.title.TitleModelCoordinatorTest",

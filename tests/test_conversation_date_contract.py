@@ -40,7 +40,7 @@ class ConversationDateContractTest(unittest.TestCase):
         self.assertIn('listState = conversationDrawerListState', activity)
         source = (MAIN / 'ui/components/ConversationSidePaneScaffold.kt').read_text()
         self.assertIn('listState: LazyListState = rememberLazyListState()', source)
-        self.assertIn('listState = listState', source)
+        self.assertIn('listState = if (landscape) landscapeListState else listState', source)
         self.assertIn('LazyColumn(\n                state = listState', source)
 
     def test_backup_v4_keeps_stable_date_and_legacy_compatibility(self):

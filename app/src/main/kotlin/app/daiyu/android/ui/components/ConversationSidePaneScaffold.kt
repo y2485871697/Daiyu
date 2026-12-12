@@ -1,5 +1,7 @@
 package app.daiyu.android.ui.components
 
+import android.content.res.Configuration
+
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 
@@ -91,6 +93,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -195,6 +198,9 @@ internal fun ConversationSidePaneScaffold(
     listState: LazyListState = rememberLazyListState(),
     content: @Composable () -> Unit,
 ) {
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // Landscape includes a header item, so its index/offset must not replace the portrait position.
+    val landscapeListState = rememberLazyListState()
     val backdrop = rememberTopBarBackdrop()
     val sceneLifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val navigationEventState = rememberNavigationEventState(NavigationEventInfo.None)
@@ -298,7 +304,8 @@ internal fun ConversationSidePaneScaffold(
                 ConversationPanePanel(
                     state = state,
                     controlsState = controlsState,
-                    listState = listState,
+                    listState = if (landscape) landscapeListState else listState,
+                    scrollHeader = landscape,
                     width = paneWidth,
                     drawerShape = drawerShape,
                     backdrop = backdrop,
@@ -352,6 +359,7 @@ private fun ConversationPanePanel(
     state: ConversationPaneUiState,
     controlsState: ConversationDrawerControlsState,
     listState: LazyListState,
+    scrollHeader: Boolean,
     managing: Boolean,
     onManagingChange: (Boolean) -> Unit,
     width: androidx.compose.ui.unit.Dp,
@@ -455,32 +463,35 @@ private fun ConversationPanePanel(
                 .consumeWindowInsets(WindowInsets.ime)
                 .padding(start = DrawerMetrics.PaneHorizontalPadding, end = DrawerMetrics.PaneHorizontalPadding + 1.dp),
         ) {
-            // CSS: top border 1 + padding 30 + .drawer-top margin 1, including the status area.
-            Spacer(modifier = Modifier.height((32.dp * scale - safeTop).coerceAtLeast(0.dp)))
-            PaneSearchRow(
-                query = state.searchQuery,
-                onSearchChange = onSearchChange,
-                enableSearchFocus = enableSearchFocus,
-            )
-            Spacer(modifier = Modifier.height(DrawerMetrics.AfterSearch))
-            PaneDrawerActions(
-                onNewConversation = onNewConversation,
-                managing = managing,
-                onOpenManageChats = { onManagingChange(!managing) },
-            )
-            Spacer(modifier = Modifier.height(DrawerMetrics.AfterSearch))
-            PaneFolderBar(
-                folders = state.folders,
-                selectedFolderId = state.selectedFolderId,
-                onSelectFolder = onSelectFolder,
-                onCreateFolder = onCreateFolder,
-                onRenameFolder = onRenameFolder,
-                onDeleteFolder = onDeleteFolder,
-            )
-            Spacer(modifier = Modifier.height(DrawerMetrics.AfterChips))
-            if (managing) Text("已选择 ${selectedIds.size} 项", color = colors.accent,
-                fontSize = 12.sp, lineHeight = 17.sp,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).testTag("drawer-selection-count"))
+            val header: @Composable () -> Unit = {
+                // CSS: top border 1 + padding 30 + .drawer-top margin 1, including the status area.
+                Spacer(modifier = Modifier.height((32.dp * scale - safeTop).coerceAtLeast(0.dp)))
+                PaneSearchRow(
+                    query = state.searchQuery,
+                    onSearchChange = onSearchChange,
+                    enableSearchFocus = enableSearchFocus,
+                )
+                Spacer(modifier = Modifier.height(DrawerMetrics.AfterSearch))
+                PaneDrawerActions(
+                    onNewConversation = onNewConversation,
+                    managing = managing,
+                    onOpenManageChats = { onManagingChange(!managing) },
+                )
+                Spacer(modifier = Modifier.height(DrawerMetrics.AfterSearch))
+                PaneFolderBar(
+                    folders = state.folders,
+                    selectedFolderId = state.selectedFolderId,
+                    onSelectFolder = onSelectFolder,
+                    onCreateFolder = onCreateFolder,
+                    onRenameFolder = onRenameFolder,
+                    onDeleteFolder = onDeleteFolder,
+                )
+                Spacer(modifier = Modifier.height(DrawerMetrics.AfterChips))
+                if (managing) Text("已选择 ${selectedIds.size} 项", color = colors.accent,
+                    fontSize = 12.sp, lineHeight = 17.sp,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).testTag("drawer-selection-count"))
+            }
+            if (!scrollHeader) header()
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -492,6 +503,12 @@ private fun ConversationPanePanel(
                 contentPadding = PaddingValues(bottom = DrawerMetrics.ListBottomPadding + if (visibleConversations.isEmpty()) 0.dp else 2.dp),
                 overscrollEffect = null,
             ) {
+                if (scrollHeader) {
+                    // Use one vertical scroll surface; the divider and footer stay outside it.
+                    item(key = "drawer-landscape-header", contentType = "drawer-header") {
+                        Column(Modifier.fillMaxWidth()) { header() }
+                    }
+                }
                 if (visibleConversations.isEmpty()) {
                     if (state.conversationsLoaded) item(contentType = "drawer-empty") {
                         EmptyConversations(isSearching = query.isNotBlank() || filterRunning || filterCompleted)

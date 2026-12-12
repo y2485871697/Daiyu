@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import android.content.res.Configuration
 import android.view.ViewTreeObserver
 import androidx.activity.compose.setContent
 import androidx.lifecycle.Lifecycle
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -29,6 +31,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -38,6 +41,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,6 +84,7 @@ class ConversationPaneVisualTest : WiredActivityTestCase() {
     private fun show(scale: Float = 1f, dark: Boolean = false, fontScale: Float = .9f, compact: Boolean = false,
         loaded: Boolean = true, rows: List<ConversationSummaryUi> = conversations, query: String = "",
         blurEnabled: Boolean = true, initiallyVisible: Boolean = true,
+        orientation: Int? = null, maxHeight: Dp? = null,
         content: @Composable () -> Unit = { Box(Modifier.fillMaxSize()) }) {
         action = null
         val renderGeneration = ++generation
@@ -87,7 +92,13 @@ class ConversationPaneVisualTest : WiredActivityTestCase() {
             activity.setContent {
                 key(renderGeneration) {
                     val platform = LocalDensity.current
-                    CompositionLocalProvider(LocalDensity provides Density(platform.density, fontScale)) {
+                    val platformConfig = LocalConfiguration.current
+                    val configuration = remember(platformConfig, orientation) {
+                        if (orientation == null) platformConfig
+                        else Configuration(platformConfig).also { it.orientation = orientation }
+                    }
+                    CompositionLocalProvider(LocalDensity provides Density(platform.density, fontScale),
+                        LocalConfiguration provides configuration) {
                         AgentAppTheme(AppearanceSettings(interfaceScale = scale, blurEnabled = blurEnabled,
                             themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT),
                             applyInterfaceScale = true) {
@@ -126,7 +137,9 @@ class ConversationPaneVisualTest : WiredActivityTestCase() {
                                 onOpenUsageStats = { action = "usage" },
                                 onOpenSkills = { action = "skills" },
                                 onOpenPermissions = { action = "permissions" },
-                                modifier = Modifier.testTag("drawer-host").then(if (compact) Modifier.widthIn(max = 320.dp) else Modifier),
+                                modifier = Modifier.testTag("drawer-host")
+                                    .then(if (compact) Modifier.widthIn(max = 320.dp) else Modifier)
+                                    .then(if (maxHeight != null) Modifier.heightIn(max = maxHeight) else Modifier),
                             ) { content() }
                         }
                     }
@@ -592,6 +605,36 @@ class ConversationPaneVisualTest : WiredActivityTestCase() {
             assertFolderFill("drawer-folder-unfiled", idle)
             assertFolderFill("drawer-folder-new", idle)
         }
+    }
+
+    fun testShortLandscapeDrawerScrollsItsHeaderAndConversationsAboveAFixedFooter() {
+        show(blurEnabled = false, orientation = Configuration.ORIENTATION_LANDSCAPE, maxHeight = 290.dp)
+        val list = node("drawer-list")
+        val searchInList = hasTestTag("drawer-search") and hasAnyAncestor(hasTestTag("drawer-list"))
+        ui.onNode(searchInList, useUnmergedTree = true).assertIsDisplayed()
+        val fixedTags = listOf("drawer-footer-border", "drawer-assistant-avatar", "drawer-dock")
+        val initialFooter = fixedTags.map(::bounds)
+
+        // The first gesture starts in the area that was previously a non-scrolling header.
+        repeat(3) { list.performTouchInput { swipeUp(durationMillis = 350L) } }
+        node("drawer-search").assertIsNotDisplayed()
+        assertEquals(initialFooter, fixedTags.map(::bounds))
+
+        list.performScrollToKey("second")
+        node("drawer-conversation:second").assertIsDisplayed().performClick()
+        assertEquals("conversation:second", action)
+        list.performScrollToIndex(0)
+        ui.onNode(searchInList, useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(initialFooter, fixedTags.map(::bounds))
+    }
+
+    fun testPortraitDrawerKeepsItsHeaderOutsideTheConversationList() {
+        show(blurEnabled = false, orientation = Configuration.ORIENTATION_PORTRAIT)
+        val searchInList = hasTestTag("drawer-search") and hasAnyAncestor(hasTestTag("drawer-list"))
+        ui.onNode(searchInList, useUnmergedTree = true).assertDoesNotExist()
+        val searchBefore = bounds("drawer-search")
+        node("drawer-list").performScrollToKey("second")
+        assertEquals(searchBefore, bounds("drawer-search"))
     }
 
     fun testNarrowDrawerAndLargerSystemFontKeepControlsReadableAndReachable() {

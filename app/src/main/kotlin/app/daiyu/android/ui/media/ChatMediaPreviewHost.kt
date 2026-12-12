@@ -13,6 +13,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.requiredSize
@@ -23,6 +26,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -48,11 +52,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -144,10 +151,12 @@ internal fun ChatMediaPreviewDialog(selection: ChatMediaPreviewSelection,
 
     val dismiss = { if (landscape) landscape = false else onDismiss() }
     BackHandler(onBack = dismiss)
-    Dialog(
-        onDismissRequest = dismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
+    val keepHostIme = remember(hostView, draftPreviewKind) {
+        draftPreviewKind != null &&
+            ViewCompat.getRootWindowInsets(hostView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+    }
+    val hostIme = if (keepHostIme) WindowInsets.ime else null
+    val viewer: @Composable () -> Unit = {
         if (draftPreviewKind != null) {
             val dialogView = LocalView.current
             DisposableEffect(hostView, dialogView, draftPreviewKind) {
@@ -155,8 +164,13 @@ internal fun ChatMediaPreviewDialog(selection: ChatMediaPreviewSelection,
                 onDispose { stop() }
             }
         }
-        ChatMediaPreviewHideStatusBars()
-        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).testTag("chat-media-preview-viewport")) {
+        if (!keepHostIme) ChatMediaPreviewHideStatusBars()
+        val contentInsets = if (hostIme == null) Modifier else {
+            val bottom = with(LocalDensity.current) { hostIme.getBottom(this).toDp() }
+            Modifier.statusBarsPadding().padding(bottom = bottom)
+        }
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).then(contentInsets)
+            .testTag("chat-media-preview-viewport")) {
             // Rotate only the preview viewport; keep the Activity, player and media owner intact.
             Box(Modifier.align(Alignment.Center)
                 .requiredSize(if (landscape) maxHeight else maxWidth, if (landscape) maxWidth else maxHeight)
@@ -219,8 +233,19 @@ internal fun ChatMediaPreviewDialog(selection: ChatMediaPreviewSelection,
                 )
             }
             }
+            if (keepHostIme) {
+                IconButton(onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.TopStart).padding(24.dp).testTag("chat-media-preview-close")) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭预览", tint = Color.White)
+                }
+            }
         }
     }
+    if (keepHostIme) DraftMediaPreviewWindow(viewer) else Dialog(
+        onDismissRequest = dismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        content = viewer,
+    )
 }
 
 @Composable

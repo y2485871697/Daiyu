@@ -88,7 +88,7 @@ class DialogMotionContractTest(unittest.TestCase):
         self.assertEqual(1, len(re.findall(r"(?<![\w.])Dialog\s*\(", body)))
         self.assertNotIn("androidx.compose.ui.window.Dialog(", text)
         for token in ("DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)",
-                      "ChatMediaPreviewHideStatusBars()", 'BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).testTag("chat-media-preview-viewport"))',
+                      "ChatMediaPreviewHideStatusBars()", 'BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).then(contentInsets)', 'testTag("chat-media-preview-viewport")',
                       "val dismiss = { if (landscape) landscape = false else onDismiss() }", "onDismissRequest = dismiss"):
             self.assertIn(token, body)
         for forbidden in ("DaiyuDialog", "DialogMotionProvider", "bottomSheet = true", "prepareDaiyuCenterMotion"):

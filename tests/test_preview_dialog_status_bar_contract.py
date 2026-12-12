@@ -68,7 +68,8 @@ class PreviewDialogContract(unittest.TestCase):
 
     def test_media_download_first_frame_has_no_mutating_status_bar_padding(self):
         host = (MEDIA / 'ChatMediaPreviewHost.kt').read_text()
-        self.assertNotIn('statusBarsPadding()', host)
+        self.assertIn('val contentInsets = if (hostIme == null) Modifier else {', host)
+        self.assertEqual(1, host.count('statusBarsPadding()'))
         self.assertIn('Modifier.align(Alignment.TopEnd).padding(24.dp)', host)
         download = host.split('Icon(Icons.Rounded.Download', 1)[1].split('if (saving)', 1)[0]
         self.assertIn('tint = MaterialTheme.colorScheme.primary', download)

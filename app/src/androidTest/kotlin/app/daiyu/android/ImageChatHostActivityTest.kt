@@ -286,6 +286,28 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         node("chat-send-preview").assertDoesNotExist()
     }
 
+    fun testDraftImagePreviewKeepsKeyboardAndEditorFocus() {
+        setDraft("预览时继续输入")
+        pick(1); waitImages(1)
+        val editor = node("chat-draft")
+        val image = host().session.attachments.state.value.ready.single()
+        val thumbnail = ui.onNodeWithTag("image_attachments_thumbnail:${image.key.id}", useUnmergedTree = true)
+        editor.performTouchInput { click() }
+        awaitImeFrame(editor, visible = true)
+        repeat(2) {
+            thumbnail.assertIsDisplayed().performTouchInput { click() }
+            node("chat-media-preview-viewport").assertIsDisplayed()
+            awaitImeFrame(editor, visible = true)
+            editor.assertIsFocused()
+            node("chat-media-preview-close").performTouchInput { click() }
+            node("chat-media-preview-viewport").assertDoesNotExist()
+            awaitImeFrame(editor, visible = true)
+            editor.assertIsFocused()
+        }
+        assertDraft("预览时继续输入")
+        assertEquals(listOf(image), host().session.attachments.state.value.ready)
+    }
+
     fun testReadyAttachmentOpensOriginalViewerBeforeSendIsCommitted() {
         pick(1); waitImages(1); setImageCapability()
         val entered = CountDownLatch(1); val release = CountDownLatch(1)

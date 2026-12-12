@@ -65,7 +65,7 @@ class AttachmentPreviewSystemBarsContract(unittest.TestCase):
         self.assertIn("if (compact) ComposerImageAttachmentPreview(state, item, actions, loadPreview, numberOffset)", text)
         viewer = text.split("private fun ComposerImageAttachmentPreview(", 1)[1].split("/** Full-screen", 1)[0]
         for value in ("remember(opened.key)", "state.ready.mapIndexed", "key = item.key.id", "edge.coerceIn(1, 2048)",
-                      "actions.openOriginal(item.attachment)", "ChatMediaPreviewDialog(selection)", "actions.onDismissPreview(opened.key)"):
+                      "actions.openOriginal(item.attachment)", 'ChatMediaPreviewDialog(selection, draftPreviewKind = "image")', "actions.onDismissPreview(opened.key)"):
             self.assertIn(value, viewer)
         self.assertNotIn("DialogProperties", viewer)
         modern = (SRC / "ui/media/ChatMediaPreviewHost.kt").read_text()
@@ -74,6 +74,22 @@ class AttachmentPreviewSystemBarsContract(unittest.TestCase):
         fixture = (DEVICE / "ui/screens/chat/attachments/ImageAttachmentsUiTest.kt").read_text()
         self.assertIn("testCompactPreviewPagesBothWaysAndRetriesWithoutChangingTheDraft", fixture)
         self.assertIn("assertEquals(2048, fullEdge.get())", fixture)
+
+    def test_draft_preview_window_never_takes_focus_when_the_ime_is_visible(self):
+        host = (SRC / "ui/media/ChatMediaPreviewHost.kt").read_text()
+        window = (SRC / "ui/media/DraftMediaPreviewWindow.kt").read_text()
+        self.assertIn("draftPreviewKind != null &&", host)
+        self.assertIn("isVisible(WindowInsetsCompat.Type.ime()) == true", host)
+        self.assertIn("if (keepHostIme) DraftMediaPreviewWindow(viewer) else Dialog(", host)
+        self.assertIn('testTag("chat-media-preview-close")', host)
+        self.assertIn("val hostIme = if (keepHostIme) WindowInsets.ime else null", host)
+        self.assertLess(window.index("window.addFlags(FLAG_NOT_FOCUSABLE or FLAG_ALT_FOCUSABLE_IM)"),
+                        window.index("dialog.show()"))
+        self.assertNotIn(".hide(", window)
+        device = (DEVICE / "ImageChatHostActivityTest.kt").read_text()
+        probe = device.split("fun testDraftImagePreviewKeepsKeyboardAndEditorFocus()", 1)[1].split("\n    fun ", 1)[0]
+        self.assertEqual(3, probe.count("awaitImeFrame(editor, visible = true)"))
+        self.assertIn('node("chat-media-preview-close").performTouchInput', probe)
 
     def test_draft_originals_require_current_membership_and_route_or_edit_lifetime(self):
         host = (SRC / "ImageChatHost.kt").read_text()

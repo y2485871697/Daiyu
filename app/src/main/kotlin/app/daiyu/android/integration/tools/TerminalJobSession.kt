@@ -1,6 +1,7 @@
 package app.daiyu.android.integration.tools
 
 import android.content.Context
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.RunExecutionOwner
@@ -267,7 +268,16 @@ internal class TerminalJobSession private constructor(
         if (stopping != null && stopping !== Thread.currentThread()) stopping.join(timeoutMillis)
         val owned = synchronized(lock) {
             if (drained) return true
-            if (!closed || active || stopPending != 0 || creationUnconfirmed || joining) return false
+            val blocker = when {
+                stopPending != 0 -> Code.TERMINAL_DRAIN_STOP_PENDING
+                creationUnconfirmed -> Code.TERMINAL_DRAIN_OWNER_PENDING
+                !closed || active || joining -> Code.TERMINAL_DRAIN_DISPATCH_PENDING
+                else -> null
+            }
+            if (blocker != null) {
+                RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.RUN_CLEANUP, blocker)
+                return false
+            }
             joining = true
             backend
         }
@@ -279,7 +289,11 @@ internal class TerminalJobSession private constructor(
                     synchronized(lock) { stopFailed = false }
                 }
                 val remaining = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
-                if (remaining <= 0 || !owned.awaitOrdinaryTermination(remaining.coerceAtMost(30000))) return false
+                if (remaining <= 0) {
+                    RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.RUN_CLEANUP, Code.TERMINAL_DRAIN_BUDGET_EXHAUSTED)
+                    return false
+                }
+                if (!owned.awaitOrdinaryTermination(remaining.coerceAtMost(30000))) return false
             }
             val daemon = synchronized(lock) { job }
             if (plan.mode != "daemon" || synchronized(lock) { !attempted || definitelyNotStarted }) {
@@ -304,7 +318,10 @@ internal class TerminalJobSession private constructor(
     }
     fun observeClose(done: (RunCatalogCloseResult) -> Unit) {
         Thread({
-            val complete = try { awaitCloseOnWorker(30_000) } catch (_: Exception) { false }
+            val complete = try { awaitCloseOnWorker(30_000) } catch (_: Exception) {
+                RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.RUN_CLEANUP, Code.TERMINAL_DRAIN_OBSERVER_FAILED)
+                false
+            }
             done(if (complete) RunCatalogCloseResult.Drained else RunCatalogCloseResult.Unknown("terminal_job_drain_unconfirmed"))
         }, "terminal-job-drain").apply { isDaemon = true; start() }
     }

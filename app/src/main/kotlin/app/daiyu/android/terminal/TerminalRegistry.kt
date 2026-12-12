@@ -4,6 +4,8 @@ import android.content.Context
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -676,12 +678,14 @@ class TerminalRegistry(context: Context) : AutoCloseable {
      * Output pumps are also resources; EOF/exit code alone does not prove their completion. */
     internal fun awaitOrdinaryTermination(timeoutMillis: Long): Boolean {
         require(timeoutMillis in 1..30000)
-        if (synchronized(dispatchLifecycle) { !closed || activeDispatches != 0 }) return false
+        if (synchronized(dispatchLifecycle) { !closed || activeDispatches != 0 })
+            return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_DISPATCH_PENDING)
         val ordinary = synchronized(jobs) { jobs.values.filter { owns(it) && it.scope == scope && it.mode != "daemon" } }
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
         for (cleanup in synchronized(probeCleanups) { probeCleanups.toList() }) {
             val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
-            if (remaining <= 0 || !cleanup.awaitTermination(remaining)) return false
+            if (remaining <= 0 || !cleanup.awaitTermination(remaining))
+                return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_STARTUP_PENDING)
         }
         for (job in ordinary) {
             val (completion, handle, reader) = synchronized(job) { Triple(job.completion, job.handle, job.reader) }
@@ -690,23 +694,37 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                 val cleanup = job.startupCleanup
                 if (cleanup != null) {
                     val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
-                    if (remaining <= 0 || !cleanup.awaitTermination(remaining.coerceAtMost(30_000))) return false
+                    if (remaining <= 0 || !cleanup.awaitTermination(remaining.coerceAtMost(30_000)))
+                        return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_STARTUP_PENDING, job)
                     releaseStartupCleanup(job, cleanup)
-                } else if (job.state !in setOf("start_failed", "cancelled_before_dispatch")) return false
+                } else if (job.state !in setOf("start_failed", "cancelled_before_dispatch"))
+                    return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_HANDLE_MISSING, job)
                 continue
             }
             val remaining = deadline - System.nanoTime()
             if (handle.process.isAlive && (remaining <= 0 || !handle.process.waitFor(remaining, TimeUnit.NANOSECONDS))) {
                 (handle.process as? RootScopeCommandProcess)?.recordUnconfirmedDrain()
-                return false
+                return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_PROCESS_WAIT, job)
             }
-            if (reader == null) return false
+            if (reader == null) return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_OUTPUT_WAIT, job)
             val left = deadline - System.nanoTime()
             if (reader.isAlive && left > 0) TimeUnit.NANOSECONDS.timedJoin(reader, left)
-            if (reader.isAlive || !job.outputComplete) return false
+            if (reader.isAlive || !job.outputComplete)
+                return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_OUTPUT_WAIT, job)
             releaseFinishedResources(job)
         }
-        return synchronized(dispatchLifecycle) { activeDispatches == 0 }
+        return synchronized(dispatchLifecycle) { activeDispatches == 0 } ||
+            ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_DISPATCH_PENDING)
+    }
+
+    private fun ordinaryDrainUnconfirmed(code: Code, job: Job? = null): Boolean {
+        // Count: -1 = no job, 0 = other/no PID error, 1 = shell PID already absent at identity capture.
+        // Do not report commands, paths, raw PIDs, or job identifiers.
+        val shellPidExited = job?.let {
+            synchronized(it) { if (it.processIdentityFailure == "shell_pid_exited") 1L else 0L }
+        } ?: -1L
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.RUN_CLEANUP, code, count = shellPidExited)
+        return false
     }
 
     /** The retained daemon handle, process exit AND output pump completion are authoritative. */

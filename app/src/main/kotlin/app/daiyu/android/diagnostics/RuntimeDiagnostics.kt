@@ -55,6 +55,10 @@ internal object RuntimeDiagnostics {
         ROOT_SCOPE_DRAIN_ERROR, ROOT_SCOPE_RECEIPT_MISSING,
         CLEANUP_FIXED_COMMAND, CLEANUP_BACKGROUND, CLEANUP_GENERATION, CLEANUP_VIRTUAL_DISPLAY,
         CLEANUP_ORDINARY, CLEANUP_WORKSPACE, CLEANUP_OTHER,
+        TERMINAL_DRAIN_STOP_PENDING, TERMINAL_DRAIN_BUDGET_EXHAUSTED, TERMINAL_DRAIN_OWNER_PENDING,
+        TERMINAL_DRAIN_DISPATCH_PENDING,
+        TERMINAL_DRAIN_STARTUP_PENDING, TERMINAL_DRAIN_PROCESS_WAIT, TERMINAL_DRAIN_OUTPUT_WAIT,
+        TERMINAL_DRAIN_HANDLE_MISSING, TERMINAL_DRAIN_OBSERVER_FAILED,
 
         SPEECH_REQUEST_INVALID, SPEECH_TRANSPORT_FAILED, SPEECH_HTTP_REJECTED, SPEECH_RESPONSE_TOO_LARGE,
         SPEECH_RESPONSE_EMPTY, SPEECH_AUDIO_REJECTED, SPEECH_AUDIO_SIZE_INVALID, SPEECH_AUTHORIZATION_DENIED,
@@ -647,6 +651,7 @@ internal object RuntimeDiagnostics {
                     if (generation.get() != epoch) return@withLock
                     if (retainProtocol) appendRetainedRow(PROTOCOL_FAILURES, row)
                     if (stage == Stage.RUN_SLICE_FAILURE) appendRetainedRow(RUN_SLICE_FAILURES, row)
+                    if (stage == Stage.RUN_CLEANUP) appendRetainedRow(RUN_CLEANUP_FAILURES, row)
                     if (imageSendTimings != null) appendRetainedRow(IMAGE_SEND_TIMINGS, row)
                     if (code == Code.WORKFLOW_SURFACE_GEOMETRY) appendRetainedRow(WORKFLOW_GEOMETRY, row)
                     if (stage == Stage.CONVERSATION_DELETE && code in setOf(
@@ -866,12 +871,13 @@ internal object RuntimeDiagnostics {
     }
 
     private const val PROTOCOL_FAILURES = "tool-unconfirmed.jsonl"
+    private const val RUN_CLEANUP_FAILURES = "run-cleanup-failures.jsonl"
     private const val RUN_SLICE_FAILURES = "run-slice-failures.jsonl"
     private const val IMAGE_SEND_TIMINGS = "image-send-timings.jsonl"
     private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"
     private const val CHAT_RECOVERY = "chat-recovery.jsonl"
     private const val CONVERSATION_DELETE_FAILURES = "conversation-delete-failures.jsonl"
     private val retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, IMAGE_SEND_TIMINGS,
-        WORKFLOW_GEOMETRY, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES)
+        WORKFLOW_GEOMETRY, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, RUN_CLEANUP_FAILURES)
     internal const val FILE_BYTES = 512 * 1024
 }

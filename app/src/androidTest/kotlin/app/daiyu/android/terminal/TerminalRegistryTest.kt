@@ -261,6 +261,42 @@ class TerminalRegistryTest:InstrumentationTestCase() {
             assertTrue(registry.awaitOrdinaryTermination(2000))
         } finally { release.countDown(); registry.close(); root.deleteRecursively() }
     }
+    fun testAsyncShellPidExitedDoesNotConfirmCleanupWhileOutputIsOpen() {
+        val root = File(instrumentation.targetContext.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val registry = fakeRegistry(isolatedContext(root), UUID.randomUUID().toString())
+        val process = FakeProcess(object : InputStream() {
+            override fun read(): Int {
+                entered.countDown()
+                release.await(10, TimeUnit.SECONDS)
+                return -1
+            }
+        })
+        try {
+            registry.processPidReader = { -1L }
+            registry.shellPidReader = { TerminalProcessIdentity.PidRead(-1L, "shell_pid_exited") }
+            registry.startProcess = { process }
+            val started = registry.execute("terminal_exec", command(open(registry)))
+            assertEquals("dispatched", started.getString("state"))
+            val id = started.getString("job_id")
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            registry.close()
+            assertFalse(registry.awaitOrdinaryTermination(20))
+            val before = registry.inspectJob(id)
+            assertEquals("shell_pid_exited", before.getString("process_identity_failure"))
+            assertFalse(before.getBoolean("output_complete"))
+            assertEquals(0, process.destroyAttempts)
+            release.countDown()
+            assertTrue(registry.awaitOrdinaryTermination(2000))
+            assertTrue(registry.inspectJob(id).getBoolean("output_complete"))
+        } finally {
+            release.countDown()
+            registry.close()
+            root.deleteRecursively()
+        }
+    }
+
     fun testCloseDuringPendingProcessStartCannotReportDrainedAndLateProcessIsOwned() {
         val root=File(instrumentation.targetContext.cacheDir,UUID.randomUUID().toString()).apply { mkdirs() }
         val entered=CountDownLatch(1); val release=CountDownLatch(1)

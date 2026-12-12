@@ -32,6 +32,7 @@ import kotlin.math.abs
 class ChatComposerImeActivityTest : WiredActivityTestCase() {
     override val requiresWindowDraw get() = name == "testKeyboardDismissalKeepsComposerAndSendInStep" ||
         name == "testOpeningDrawerKeepsComposerAndSendInStepWithKeyboardDismissal" ||
+        name == "testSendingTextKeepsComposerAndImeInStep" ||
         name == "testRepeatedImeOpeningIncludesIntermediateComposerFrames"
 
     private data class Frame(val decorBottom: Int, val imeBottom: Int,
@@ -263,24 +264,33 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
         }
     }
 
-    fun testKeyboardDismissalKeepsComposerAndSendInStep() = assertDismissalTiming(openDrawer = false)
+    fun testKeyboardDismissalKeepsComposerAndSendInStep() = assertDismissalTiming(DismissalPath.DIRECT)
 
     fun testOpeningDrawerKeepsComposerAndSendInStepWithKeyboardDismissal() =
-        assertDismissalTiming(openDrawer = true)
+        assertDismissalTiming(DismissalPath.DRAWER)
+
+    fun testSendingTextKeepsComposerAndImeInStep() = assertDismissalTiming(DismissalPath.SEND)
+
+    private enum class DismissalPath(val label: String) {
+        DIRECT("keyboard-dismiss"), DRAWER("drawer-open"), SEND("text-send")
+    }
 
     private data class DismissalSample(val elapsedMs: Long, val imeLift: Int,
-        val composerBottom: Float, val sendBottom: Float)
+        val composerBottom: Float, val sendBottom: Float?, val rootImeInset: Int)
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    private fun assertDismissalTiming(openDrawer: Boolean) {
+    private fun assertDismissalTiming(dismissal: DismissalPath) {
         if (Build.VERSION.SDK_INT < 30) return
-        val path = if (openDrawer) "drawer-open" else "keyboard-dismiss"
+        val path = dismissal.label
+        val sendText = "发送时收起键盘：第一行\n第二行\n第三行"
+        val session = if (dismissal == DismissalPath.SEND) fixture.session(holdSeconds = 30) else null
         fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
             instrumentation.uiAutomation.executeShellCommand(command)).bufferedReader().use { it.readText().trim() }
         val scales = listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
             .associateWith { shell("settings get global $it") }
         try {
             scales.keys.forEach { shell("settings put global $it 1") }
+            if (dismissal == DismissalPath.SEND) setDraft(sendText)
             dismissIme()
             val before = settledFrame(visible = false)
             val surface = node("chat-composer-surface").fetchSemanticsNode()
@@ -308,42 +318,62 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                     "drawer_ime_draw" -> insetFrames
                     else -> return@observe
                 }
-                if (startedAt != 0L && surface.layoutInfo.isPlaced && send.layoutInfo.isPlaced && frames.size < 240) {
+                if (startedAt != 0L && frames.size < 240 &&
+                    (dismissal == DismissalPath.SEND || surface.layoutInfo.isPlaced && send.layoutInfo.isPlaced)) {
                     val lift = (row.getInt("ime_inset_px") - row.getInt("navigation_inset_px")).coerceAtLeast(0)
                     frames += DismissalSample((row.getLong("at_ns") - startedAt) / 1_000_000L, lift,
-                        surface.positionOnScreen.y + surface.size.height,
-                        send.positionOnScreen.y + send.size.height)
+                        if (dismissal == DismissalPath.SEND) row.getDouble("composer_bottom_px").toFloat()
+                        else surface.positionOnScreen.y + surface.size.height,
+                        if (send.layoutInfo.isPlaced) send.positionOnScreen.y + send.size.height else null,
+                        row.optInt("root_ime_inset_px", -1))
                 }
             }
             try {
                 mainThread { startedAt = System.nanoTime() }
-                if (openDrawer) {
-                    ui.onNodeWithContentDescription("打开侧边栏").performTouchInput { click() }
-                    node("conversation-drawer").assertIsDisplayed()
-                } else dismissIme()
+                when (dismissal) {
+                    DismissalPath.DIRECT -> dismissIme()
+                    DismissalPath.DRAWER -> {
+                        ui.onNodeWithContentDescription("打开侧边栏").performTouchInput { click() }
+                        node("conversation-drawer").assertIsDisplayed()
+                    }
+                    DismissalPath.SEND -> node("chat-send").performTouchInput { click() }
+                }
                 settledFrame(visible = false, before = before)
             } finally {
                 mainThread { lease.close() }
-            }
-            if (openDrawer) {
-                assertBackgroundDraftDoesNotOwnFocus()
-                assertEquals("Drawer must not detach the served editor until IME has reached rest", listOf(0),
-                    focusLossInsets)
-            } else {
-                assertTrue("A direct IME dismissal must not transfer editor focus", focusLossInsets.isEmpty())
-                node("chat-draft").assertIsFocused()
             }
             val tolerance = 2f
             fun report(phase: String, frames: List<DismissalSample>) {
                 val imeSettled = frames.firstOrNull { it.imeLift <= tolerance }
                 val composerSettled = frames.firstOrNull { abs(it.composerBottom - before.composerBottom) <= tolerance }
                 val maxComposerError = frames.maxOfOrNull { abs(before.composerBottom - it.composerBottom - it.imeLift) }
-                val maxSendError = frames.maxOfOrNull { abs(restingSendBottom - it.sendBottom - it.imeLift) }
+                val maxSendError = frames.mapNotNull { frame -> frame.sendBottom?.let { abs(restingSendBottom - it - frame.imeLift) } }.maxOrNull()
                 android.util.Log.i("DaiyuImeDismissal", "$path $phase frames=${frames.size} imeRestMs=${imeSettled?.elapsedMs} " +
                     "composerRestMs=${composerSettled?.elapsedMs} composerMaxErrorPx=$maxComposerError sendMaxErrorPx=$maxSendError framesByTime=$frames")
             }
             report("pre-draw", preDrawFrames)
             report("draw", insetFrames)
+            when (dismissal) {
+                DismissalPath.DRAWER -> {
+                    assertBackgroundDraftDoesNotOwnFocus()
+                    assertEquals("Drawer must not detach the served editor until IME has reached rest", listOf(0),
+                        focusLossInsets)
+                }
+                DismissalPath.DIRECT -> {
+                    assertTrue("A direct IME dismissal must not transfer editor focus", focusLossInsets.isEmpty())
+                    node("chat-draft").assertIsFocused()
+                }
+                DismissalPath.SEND -> {
+                    awaitTextSendResult(activity)
+                    assertTrue("The send must reach its wired model session",
+                        checkNotNull(session).entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    node("chat-draft").assertIsNotFocused().assertTextEquals("")
+                    val conversation = checkNotNull(fixture.controller.active).conversationId
+                    assertEquals(sendText, fixture.database.messages(conversation).map { it.second }
+                        .single { it.role == "user" }.blocks.filterIsInstance<app.daiyu.android.domain.MessageBlock.Text>()
+                        .single().text)
+                }
+            }
             assertTrue("$path must record intermediate keyboard insets: $insetFrames", insetFrames.any {
                 it.imeLift > tolerance && it.imeLift < before.composerBottom - shown.composerBottom - tolerance
             })
@@ -353,10 +383,14 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
             insetFrames.forEach { frame ->
                 assertEquals("$path composer must follow the IME in the same drawn frame: $frame",
                     frame.imeLift.toFloat(), before.composerBottom - frame.composerBottom, tolerance)
-                assertEquals("$path send button must follow the IME in the same drawn frame: $frame",
-                    frame.imeLift.toFloat(), restingSendBottom - frame.sendBottom, tolerance)
+                // On the production send route the old Send node can be replaced by the run control.
+                if (dismissal != DismissalPath.SEND) {
+                    assertEquals("$path send button must follow the IME in the same drawn frame: $frame",
+                        frame.imeLift.toFloat(), restingSendBottom - checkNotNull(frame.sendBottom), tolerance)
+                }
             }
         } finally {
+            session?.release?.countDown()
             scales.forEach { (key, value) ->
                 shell(if (value == "null") "settings delete global $key" else "settings put global $key $value")
             }

@@ -9,6 +9,8 @@ internal data class ChatPresentationSnapshot(
     val epoch: Int = 0, val parent: Long = 0,
 )
 
+internal typealias ChatPresentationObserver = (ChatPresentationPhase, ChatPresentationSnapshot) -> Unit
+
 internal class ChatPresentationTrace(
     private val visit: Int,
     private val emit: (ChatPresentationPhase, Int, ChatPresentationSnapshot) -> Unit = RuntimeDiagnostics::chatPresentation,

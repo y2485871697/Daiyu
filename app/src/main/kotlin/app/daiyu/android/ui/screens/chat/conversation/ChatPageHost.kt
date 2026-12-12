@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.fillMaxSize
 import app.daiyu.android.diagnostics.ChatPresentationPhase
+import app.daiyu.android.diagnostics.ChatPresentationObserver
 import app.daiyu.android.diagnostics.ChatPresentationSnapshot
 import app.daiyu.android.diagnostics.ChatPresentationTrace
 import androidx.compose.runtime.collectAsState
@@ -43,6 +44,7 @@ import app.daiyu.android.ui.navigation.LocalPageContentActive
 import app.daiyu.android.ui.navigation.LocalPageInputOwned
 
 internal val LocalChatPresentationActive = compositionLocalOf { true }
+internal val LocalChatPresentationProgress = compositionLocalOf<ChatPresentationObserver?> { null }
 
 /** Instrumentation can delay a ready page, never grant production readiness. */
 internal object ChatPageHostProbe {
@@ -76,6 +78,7 @@ internal fun ChatPageHost(
     activityVisit: Long = 0,
     exposeInitialChrome: Boolean = false,
     onPresentedDraw: (() -> Unit)? = null,
+    onPresentationProgress: ChatPresentationObserver? = null,
     content: PageContent,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -121,16 +124,23 @@ internal fun ChatPageHost(
                 lifecycle.addObserver(observer)
                 onDispose { lifecycle.removeObserver(observer) }
             }
-            // PAGE bits: drawn/requested/active/parent/input/ready/placed/(reserved)/route/resumed.
+            // PAGE bits: drawn/requested/active/parent/input/ready/placed/committed/route/resumed.
             val presentationFlags = (if (drawn) 1L else 0L) or (if (requested) 2L else 0L) or
                 (if (active) 4L else 0L) or (if (parentAuthorized) 8L else 0L) or
                 (if (inputOwned) 16L else 0L) or (if (visit.ready) 32L else 0L) or
                 (if (visit.placed) 64L else 0L) or
-                (if (routeVisible) 256L else 0L) or (if (resumed) 512L else 0L)
-            SideEffect { presentationTrace.record(ChatPresentationPhase.PAGE,
-                ChatPresentationSnapshot(presentationFlags, parent = activityVisit, epoch = presentationTrace.epoch)) }
+                (if (visit === front) 128L else 0L) or (if (routeVisible) 256L else 0L) or (if (resumed) 512L else 0L)
+            SideEffect {
+                val snapshot = ChatPresentationSnapshot(presentationFlags, parent = activityVisit, epoch = presentationTrace.epoch)
+                presentationTrace.record(ChatPresentationPhase.PAGE, snapshot)
+                if (requested) onPresentationProgress?.invoke(ChatPresentationPhase.PAGE, snapshot)
+            }
             DisposableEffect(visit) { onDispose { ChatPageHostProbe.observer?.onDisposed?.invoke(visit) } }
-            CompositionLocalProvider(LocalChatPresentationActive provides authorized, LocalPageInputOwned provides inputOwned) {
+            CompositionLocalProvider(
+                LocalChatPresentationActive provides authorized,
+                LocalPageInputOwned provides inputOwned,
+                LocalChatPresentationProgress provides onPresentationProgress.takeIf { requested },
+            ) {
                 Box(Modifier.fillMaxSize().onPlaced {
                     visit.placed = true
                     ChatPageHostProbe.observer?.onPlaced?.invoke(visit.owner, it.size)

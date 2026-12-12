@@ -36,3 +36,18 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('if (now - started >= LIMIT_MS)', trace)
         self.assertIn('watchdog.cancel(false)', trace)
         self.assertIn('main.removeCallbacks(pulse)', trace)
+
+    def test_reports_only_current_candidate_with_display_gates(self):
+        activity = (SRC / 'MainActivity.kt').read_text()
+        self.assertIn('sidebarSwitchTrace?.presentation(switchDrawOwner, pageGeneration, phase, snapshot)', activity)
+        host = (SRC / 'ui/screens/chat/conversation/ChatPageHost.kt').read_text()
+        self.assertIn('if (requested) onPresentationProgress?.invoke(ChatPresentationPhase.PAGE, snapshot)', host)
+        self.assertIn('LocalChatPresentationProgress provides onPresentationProgress.takeIf { requested }', host)
+        self.assertIn('(if (visit === front) 128L else 0L)', host)
+        messages = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        self.assertIn('presentationProgress?.invoke(ChatPresentationPhase.LIST, it)', messages)
+        trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
+        self.assertIn('if (closed.get() || drawnOwner != owner || shownGeneration != generation) return', trace)
+        for gate in ('positionPending', 'scrollSettled', 'projectionMissing', 'committed', 'inputOwned'):
+            self.assertIn(gate + '=', trace)
+        self.assertIn('if (listSamples >= 16) return', trace)

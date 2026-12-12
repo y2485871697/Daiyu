@@ -18,6 +18,11 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     @Volatile private var phase = "click"
     @Volatile private var pendingPulse = NO_PULSE
     private var shownGeneration: Long? = null // main thread only
+    private var lastPageFlags: Long? = null // main thread only
+    private var lastListFlags: Long? = null // main thread only
+    private var lastListMissing = -1 // main thread only
+    private var lastListHasViewport = false // main thread only
+    private var listSamples = 0 // main thread only
     private var stackSamples = 0 // worker only
     private var nextSampleAt = started
     private val pulse = Runnable { pendingPulse = NO_PULSE }
@@ -34,6 +39,36 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     fun published(generation: Long, attempt: Int) {
         shownGeneration = generation
         stage("published", attempt)
+    }
+
+    fun presentation(drawnOwner: String?, generation: Long, kind: ChatPresentationPhase, snapshot: ChatPresentationSnapshot) {
+        if (closed.get() || drawnOwner != owner || shownGeneration != generation) return
+        val flags = snapshot.flags
+        fun bit(mask: Long) = flags and mask != 0L
+        when (kind) {
+            ChatPresentationPhase.PAGE -> {
+                if (flags == lastPageFlags) return
+                lastPageFlags = flags
+                phase = "page_handoff"
+                log(phase, "laidOut=${bit(64)} ready=${bit(32)} committed=${bit(128)} inputOwned=${bit(16)} " +
+                    "active=${bit(4)} parentReady=${bit(8)} routeVisible=${bit(256)} resumed=${bit(512)}")
+            }
+            ChatPresentationPhase.LIST -> {
+                val hasViewport = snapshot.width > 0 && snapshot.height > 0
+                if (flags == lastListFlags && snapshot.missing == lastListMissing && hasViewport == lastListHasViewport) return
+                lastListFlags = flags
+                lastListMissing = snapshot.missing
+                lastListHasViewport = hasViewport
+                phase = "list_readiness"
+                if (listSamples >= 16) return
+                listSamples++
+                log(phase, "historyReady=${bit(1)} retaining=${bit(2)} positionPending=${bit(4)} " +
+                    "active=${bit(8)} resumed=${bit(32)} empty=${bit(64)} scrollSettled=${bit(128)} " +
+                    "visible=${bit(512)} projectionMissing=${snapshot.missing} rows=${snapshot.rows} " +
+                    "viewport=${snapshot.width}x${snapshot.height}")
+            }
+            else -> Unit
+        }
     }
 
     fun firstDraw(drawnOwner: String?, generation: Long, sidebarOpen: Boolean): Boolean {

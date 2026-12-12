@@ -72,6 +72,7 @@ import app.daiyu.android.voice.SpeechPlaybackState
 import app.daiyu.android.diagnostics.DiagnosticEvent
 import app.daiyu.android.diagnostics.DiagnosticLogStore
 import app.daiyu.android.diagnostics.SidebarSwitchTrace
+import app.daiyu.android.diagnostics.ChatPresentationObserver
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -2770,6 +2771,11 @@ class MainActivity : ComponentActivity() {
                             val reportSwitchDraw: () -> Unit = remember(switchDrawOwner, pageGeneration) {
                                 { reportSidebarSwitchDraw(switchDrawOwner, pageGeneration) }
                             }
+                            val reportSwitchProgress: ChatPresentationObserver = remember(switchDrawOwner, pageGeneration) {
+                                { phase, snapshot ->
+                                    sidebarSwitchTrace?.presentation(switchDrawOwner, pageGeneration, phase, snapshot)
+                                }
+                            }
                             val pageImageLoader = imageHost.historyLoader
                             val pageAssistant = projectedAssistants.firstOrNull {
                                 it.id == (if (selected == null) activeAssistant else selected?.assistantId)
@@ -2802,6 +2808,7 @@ class MainActivity : ComponentActivity() {
                                 activityVisit = lifecycleTraceId,
                                 exposeInitialChrome = !pageState.historyReady && pageState.conversationKey == null,
                                 onPresentedDraw = reportSwitchDraw,
+                                onPresentationProgress = reportSwitchProgress,
                                 content = remember(
                                     chatPageState, pageState, pageCompression, pageActions, pageGeneration,
                                     pageImageLoader, pageAssistant, pageUserMessageEntrance,

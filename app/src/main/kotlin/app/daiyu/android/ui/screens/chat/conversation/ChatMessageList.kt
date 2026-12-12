@@ -1793,7 +1793,8 @@ internal fun ChatMessageList(
         }
     }
     val presentationTrace = remember(listState) { ChatPresentationTrace(System.identityHashCode(listState)) }
-    LaunchedEffect(listState) {
+    val presentationProgress = LocalChatPresentationProgress.current
+    LaunchedEffect(listState, presentationProgress) {
         snapshotFlow {
             val layout = listState.layoutInfo
             val missing = layout.visibleItemsInfo.count { item ->
@@ -1807,7 +1808,10 @@ internal fun ChatMessageList(
                 (if (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) 128L else 0L) or
                 (if (missing == 0) 256L else 0L) or (if (layout.visibleItemsInfo.isNotEmpty()) 512L else 0L)
             ChatPresentationSnapshot(flags, layout.totalItemsCount, layout.viewportSize.width, layout.viewportSize.height, missing)
-        }.collect { presentationTrace.record(ChatPresentationPhase.LIST, it) }
+        }.collect {
+            presentationTrace.record(ChatPresentationPhase.LIST, it)
+            presentationProgress?.invoke(ChatPresentationPhase.LIST, it)
+        }
     }
     SideEffect { onViewportReady(!initialPositionPending && incomingTurns.isNotEmpty()) }
     LaunchedEffect(listState) {

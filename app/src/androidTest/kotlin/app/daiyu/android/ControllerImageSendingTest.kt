@@ -15,6 +15,7 @@ import app.daiyu.android.storage.IndependentModelSettings
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.storage.ModelSettingsStore
+import app.daiyu.android.storage.MessageActionSnapshot
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
@@ -358,6 +359,36 @@ class ControllerImageSendingTest : InstrumentationTestCase() {
         assertEquals(rows, f.db.messages(conversation.id).map { it.second })
     }
 
+    fun testSaveEditOfImageMessageUsesSameOwnerAndOpensModelOnce() {
+        val f = fixture(); val conversation = f.db.create("default")
+        val owner = ImageAttachmentOwner(conversation.id.value, "image-save-edit")
+        val parts = listOf(ImageSendPart.Text("original caption"), ImageSendPart.Image(image(f, owner)),
+            ImageSendPart.Image(image(f, owner)))
+        val sent = submit(f, conversation, owner, 1, parts) as ImageSendResult.Accepted
+        await(f) { f.controller.active == null }
+        val original = f.probe.histories.single().single { it.id == sent.userId }
+        val keep = original.blocks.filterIsInstance<MessageBlock.Image>().takeLast(1).map { it.reference }
+        val read = CountDownLatch(1); val actions = AtomicReference<MessageActionSnapshot?>()
+        main { assertTrue(f.controller.loadMessageActionSnapshot(conversation.id) { actions.set(it); read.countDown() }) }
+        assertTrue(read.await(10, TimeUnit.SECONDS))
+        val target = checkNotNull(actions.get()).targets.getValue(sent.userId.value)
+        val done = CountDownLatch(1); val result = AtomicReference<MessageActionResult>()
+        main {
+            assertTrue(f.controller.messageAction(MessageAction.SAVE_EDIT, target,
+                replacementText = "edited caption", retainedImages = keep) { result.set(it); done.countDown() })
+        }
+        assertTrue(done.await(10, TimeUnit.SECONDS))
+        val saved = result.get() as MessageActionResult.Regenerated
+        assertEquals(RegenerationSendOutcome.ACCEPTED, saved.outcome)
+        await(f) { f.controller.active == null }
+        assertEquals(2, f.probe.opens.get())
+        val edited = f.probe.histories.last().single { it.id == sent.userId }
+        assertFalse(original.runId == edited.runId)
+        assertEquals("edited caption", edited.blocks.filterIsInstance<MessageBlock.Text>().single().text)
+        assertEquals(keep, edited.blocks.filterIsInstance<MessageBlock.Image>().map { it.reference })
+        assertEquals(edited, f.db.messages(conversation.id).map { it.second }.single { it.id == sent.userId })
+    }
+
     fun testImageAttemptFreezesWithActualAuxiliaryRouteWithoutClaimingMainSupportsImages() {
         val f = fixture(); val conversation = f.db.create("default")
         val owner = ImageAttachmentOwner(conversation.id.value, "independent-route-editor")
@@ -642,6 +673,16 @@ class ControllerImageSendingTest : InstrumentationTestCase() {
             adapter.freeze(listOf(changed), provider(f))
             fail("different history must not authorize an image request")
         } catch (_: IllegalStateException) { }
+        val edit = EditedUserPreflight(row, changed)
+        assertTrue(adapter.freeze(listOf(changed), provider(f), changed, editedUser = edit).hasImages)
+        val unrelatedEdit = changed.copy(blocks = changed.blocks + MessageBlock.Text("extra", "not the candidate"))
+        assertTrue(runCatching {
+            adapter.freeze(listOf(unrelatedEdit), provider(f), unrelatedEdit, editedUser = edit)
+        }.exceptionOrNull() is IllegalStateException)
+        val stale = EditedUserPreflight(row.copy(blocks = row.blocks + MessageBlock.Text("stale", "old version")), changed)
+        assertTrue(runCatching {
+            adapter.freeze(listOf(changed), provider(f), changed, editedUser = stale)
+        }.exceptionOrNull() is IllegalStateException)
     }
 
     fun testResolverDoesNotAuthorizeAnUnpersistedSelfConsistentImageRow() {

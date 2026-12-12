@@ -4,6 +4,7 @@ import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.domain.*
 import app.daiyu.android.model.auxiliary.AuthorizedVisionObservation
 import app.daiyu.android.storage.ConversationDatabase
+import app.daiyu.android.storage.StoredImageMessage
 import java.security.MessageDigest
 
 /** Per accepted run. Check physical rows (including segments) before expanding any request.
@@ -18,16 +19,17 @@ internal class ControllerVisionAuthorization(
 
     /** Only the controller's exact not-yet-accepted user candidate is admitted in local preflight.
      * This capability is never retained by the leaf's post-accept authorization callback. */
-    fun preflight(raw: List<Message>, candidate: Message, preparedArchive: Boolean = false) {
+    fun preflight(raw: List<Message>, candidate: Message, preparedArchive: Boolean = false,
+        editedUser: EditedUserPreflight? = null) {
         require(candidate.conversationId == assistant.conversationId && candidate.runId == assistant.runId &&
             candidate.id != assistant.id && candidate.role == Message.USER_ROLE &&
             candidate.status == RunStatus.COMPLETED && candidate.error == null &&
             candidate.historySegments.isEmpty() && candidate.protocolItems.isEmpty())
-        authorizeRows(raw, candidate, preparedArchive)
+        authorizeRows(raw, candidate, preparedArchive, editedUser)
     }
 
     private fun authorizeRows(raw: List<Message>, candidate: Message?,
-        preparedArchive: Boolean = false): List<AuthorizedVisionObservation> {
+        preparedArchive: Boolean = false, editedUser: EditedUserPreflight? = null): List<AuthorizedVisionObservation> {
         check(current()) { "auxiliary_configuration_revoked" }
         val result = DatabaseTransactions { database.readableDatabase }.run { db ->
             val conversation = assistant.conversationId
@@ -61,7 +63,9 @@ internal class ControllerVisionAuthorization(
                 // The model may receive the deterministic terminal-UNKNOWN view, never an
                 // arbitrary rewritten owner. Compare against authoritative physical data first.
                 val historicalProjection = saved != null && row == ModelHistory.project(listOf(saved)).single()
-                check(compacted || archiveTail || row == saved || historicalProjection || summary || projection || candidate != null && saved == null && row == candidate) {
+                val pending = row == candidate && if (editedUser == null) saved == null else
+                    editedUser.matches(row, StoredImageMessage.read(database, db, conversation, row.id.value))
+                check(compacted || archiveTail || row == saved || historicalProjection || summary || projection || pending) {
                     "auxiliary_raw_row_not_authorized"
                 }
             }

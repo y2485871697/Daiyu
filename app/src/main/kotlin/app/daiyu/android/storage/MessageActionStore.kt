@@ -278,7 +278,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
             historySegments = emptyList(), status = RunStatus.COMPLETED, error = null)
         val user = if (addedImages.isEmpty()) edited else appendEditImages(edited, addedImages)
         val candidate = if (replacementText == null) selected else user
-        MessageRevision(target, history, prefix, candidate, candidate.inlineVideoInputs(),
+        MessageRevision(target, history, prefix, candidate, selected, candidate.inlineVideoInputs(),
             regenerationRetained = if (replacementText == null) MessageHistoryCut.prefix(history, index) else null)
     }
 

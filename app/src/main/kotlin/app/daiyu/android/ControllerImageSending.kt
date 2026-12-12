@@ -256,6 +256,21 @@ internal class ControllerImageAttempt(
     }
 }
 
+/** A save-edit may replace a logical user without changing its asset owner. Only the exact
+ * pending replacement of the still-persisted original is valid before the send transaction. */
+internal class EditedUserPreflight(private val original: Message, private val replacement: Message) {
+    init {
+        require(original.conversationId == replacement.conversationId && original.id == replacement.id &&
+            original.role == Message.USER_ROLE && replacement.role == Message.USER_ROLE &&
+            replacement.status == RunStatus.COMPLETED && replacement.error == null &&
+            replacement.historySegments.isEmpty() && replacement.protocolItems.isEmpty())
+        require(original.blocks.filterIsInstance<MessageBlock.Image>()
+            .containsAll(replacement.blocks.filterIsInstance<MessageBlock.Image>()))
+    }
+
+    fun matches(row: Message, stored: Message?): Boolean = row == replacement && stored == original
+}
+
 /** Read-only model adapter. The reference itself is NEVER used as an authorization source.
  * Every open (including resumed Runner sessions) resolves against an independent SQLite snapshot
  * of persisted rows and their validated history segments. The one pre-accept candidate is only
@@ -277,7 +292,7 @@ internal class ControllerMessageImages(private val database: ConversationDatabas
     }
 
     fun freeze(history: List<Message>, provider: ProviderSnapshot, candidate: Message? = null,
-        cancelled: () -> Boolean = { false }): FrozenMessageImagePlan {
+        editedUser: EditedUserPreflight? = null, cancelled: () -> Boolean = { false }): FrozenMessageImagePlan {
         val wanted = MessageHistory.expand(history).filter { row -> row.blocks.any { it is MessageBlock.Image } }
         fun checkCancelled() {
             if (cancelled()) throw ImageAttachmentException(ImageAttachmentFailure.CANCELLED)
@@ -289,7 +304,8 @@ internal class ControllerMessageImages(private val database: ConversationDatabas
                     .use { it.moveToFirst() }
                 val stored = if (exists) StoredImageMessage.read(database, db, row.conversationId, row.id.value,
                     ::checkCancelled) else null
-                check(stored == row || (stored == null && candidate == row)) { "image_row_not_authorized" }
+                check(stored == row || candidate == row &&
+                    (editedUser?.matches(row, stored) ?: (stored == null))) { "image_row_not_authorized" }
                 MessageImageOwner(row.conversationId.value, row.id.value)
             }
         }

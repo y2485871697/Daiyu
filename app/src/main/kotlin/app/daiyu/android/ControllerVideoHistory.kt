@@ -140,15 +140,16 @@ internal class ControllerMessageVideos(
 
     fun preflightRevision(snapshot: ControllerVideoHistorySnapshot, provider: ProviderSnapshot,
         capability: OpenRouterVideoCapability?, user: Message, inputs: List<MessageVideoInput>,
-        cancelled: () -> Boolean): ControllerVideoModelPlan {
+        editedUser: EditedUserPreflight? = null, cancelled: () -> Boolean): ControllerVideoModelPlan {
         val rows = snapshot.rows + user
         val videos = snapshot.inputs + inputs
 
-        return freeze(rows, videos, provider, capability, user, cancelled)
+        return freeze(rows, videos, provider, capability, user, cancelled, editedUser)
     }
 
     private fun freeze(rows: List<Message>, inputs: List<MessageVideoInput>, provider: ProviderSnapshot,
-        capability: OpenRouterVideoCapability?, candidate: Message?, cancelled: () -> Boolean): ControllerVideoModelPlan {
+        capability: OpenRouterVideoCapability?, candidate: Message?, cancelled: () -> Boolean,
+        editedUser: EditedUserPreflight? = null): ControllerVideoModelPlan {
         if (cancelled()) throw InterruptedException("video_model_cancelled")
         val frozenRows = physicalVideoHistoryCopy(rows)
         val videoPlan = if (inputs.isEmpty()) null else {
@@ -159,7 +160,7 @@ internal class ControllerMessageVideos(
                 owner
             }, cancelled)
         }
-        val imagePlan = images.freeze(frozenRows, provider, candidate, cancelled)
+        val imagePlan = images.freeze(frozenRows, provider, candidate, editedUser, cancelled)
         if (cancelled()) throw InterruptedException("video_model_cancelled")
         return ControllerVideoModelPlan(frozenRows, videoPlan, imagePlan, inputs)
     }

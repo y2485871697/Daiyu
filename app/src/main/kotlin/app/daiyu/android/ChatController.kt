@@ -4440,6 +4440,8 @@ class ChatController internal constructor(private val application:Application,
         if (actionRevision != null) user = if (reuseStoredUser) actionRevision.user else actionRevision.user.copy(runId = run)
         val assistant=Message(mcpPreparation?.assistantMessageId ?: gui?.assistantId ?: terminalJobPreparation?.identity?.assistantMessageId ?: virtualDisplay?.assistantId ?: terminalRun?.preview?.identity?.assistantMessageId ?: videoAttempt?.assistantId ?: generation?.identity?.assistantMessageId ?: browserPreparation?.identity?.assistantMessageId ?: imageAttempt?.assistantId ?: MessageId(UUID.randomUUID().toString()),conversationId,run,"assistant",emptyList(),RunStatus.RUNNING,createdAt=acceptedAt)
         imageSendTimings?.reached(ImageSendMilestone.ATTACHMENTS_READY)
+        val editedUserPreflight = actionRevision?.originalUser?.takeIf { !reuseStoredUser && it.id == user.id }
+            ?.let { EditedUserPreflight(it, user) }
         val preparedContext = try {
             // All sends, including the very first message, share the same frozen policy/budget.
             val coordinator = contextPreparation
@@ -4562,7 +4564,8 @@ class ChatController internal constructor(private val application:Application,
                 preparedVideoPlan = if (reuseStoredUser)
                     messageVideos.preflight(modelVideoHistory, requestProvider, capability) { session.isRevoked() }
                 else if (actionRevision != null)
-                    messageVideos.preflightRevision(modelVideoHistory, requestProvider, capability, user, revisionVideos) { session.isRevoked() }
+                    messageVideos.preflightRevision(modelVideoHistory, requestProvider, capability, user, revisionVideos,
+                        editedUser = editedUserPreflight) { session.isRevoked() }
                 else if (videoPrepared != null) messageVideos.preflight(modelVideoHistory, requestProvider,
                     capability, videoPrepared) { session.isRevoked() }
                 else messageVideos.preflightText(modelVideoHistory, requestProvider, capability, user) { session.isRevoked() }
@@ -4587,7 +4590,9 @@ class ChatController internal constructor(private val application:Application,
             if (reuseStoredUser) messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, null,
                 emptyList(), workspace) { preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get() }
             else if (actionRevision != null) messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, user,
-                revisionVideos, workspace) { preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get() }
+                revisionVideos, workspace, editedUser = editedUserPreflight) {
+                    preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get()
+                }
             else messageVideoFiles.preflight(modelVideoHistory, requestProvider, user, videoPrepared, workspace) {
                 preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get()
             }
@@ -4681,9 +4686,11 @@ class ChatController internal constructor(private val application:Application,
                 modelPreparationStage = "image_authorization"
                 if (imageCandidate == null) authorization?.authorize(imageHistory)
                 else authorization?.preflight(imageHistory, imageCandidate,
-                    preparedArchive = actionRevision == null && preparedContext.archiveId != null)
+                    preparedArchive = actionRevision == null && preparedContext.archiveId != null,
+                    editedUser = editedUserPreflight)
                 modelPreparationStage = "image_preflight"
-                val plan=messageImages.freeze(imageHistory,auxiliaryFrozen?.provider ?: requestProvider,imageCandidate) {
+                val plan=messageImages.freeze(imageHistory, auxiliaryFrozen?.provider ?: requestProvider, imageCandidate,
+                    editedUser = editedUserPreflight) {
                     preparationCancelled(token) || !auxiliaryCurrent() ||
                         imageAttempt?.handle?.isCancelled()==true || shizukuPreparation?.isCancelled()==true
                 }

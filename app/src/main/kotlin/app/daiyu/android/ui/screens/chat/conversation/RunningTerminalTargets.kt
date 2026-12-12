@@ -40,7 +40,11 @@ internal object RunningTerminalTargets {
         }.toMap()
         fun step(value: WorkStepUi): WorkStepUi {
             if (value.toolName == WaitSecondsTool.NAME) {
-                val timing = waiting[value.id]?.takeIf { scope != null && value.owner == scope && value.activity.inFlight }
+                // A local timing sample proves this exact invocation started, even if activeToolCalls
+                // was cleared before the matching result became visible. It does not confirm success.
+                val timing = waiting[value.id]?.takeIf {
+                    scope != null && value.owner == scope && value.state != WorkStepState.NOT_EXECUTED
+                }
                 val start = timing?.startedAtNanos?.takeIf { timing.elapsedMillis == null && value.waitElapsedMillis == null }
                 val finished = timing?.elapsedMillis
                 return if (start == value.waitStartedAtNanos && finished == value.liveWaitElapsedMillis) value

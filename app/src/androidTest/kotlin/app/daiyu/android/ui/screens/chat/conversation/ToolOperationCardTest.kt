@@ -63,6 +63,43 @@ class ToolOperationCardTest : WiredActivityTestCase() {
         timer.assertTextEquals("5.0s")
     }
 
+    fun testWaitCardKeepsTheSameRowBetweenLocalCompletionAndCommittedReceipt() {
+        val id = "wait-handoff"
+        val call = ToolInvocation(ToolCallId(id), "wait_seconds", """{"seconds":5}""")
+        var message by mutableStateOf(Message(MessageId("wait-message"), ConversationId("wait-conversation"),
+            RunId("wait-run"), Message.ASSISTANT_ROLE, listOf(MessageBlock.Tool(call)), RunStatus.RUNNING))
+        var receipt by mutableStateOf<ToolReceiptUi?>(ToolReceiptUi(WorkStepState.PENDING, ToolActivityUi.RUNNING))
+        var timing by mutableStateOf(app.daiyu.android.domain.runtime.WaitTiming(System.nanoTime() - 4_000_000_000L))
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                val base = ChatTurnMapper.map(listOf(message), toolReceipt = { _, _ -> receipt })
+                val turn = ChatTurnMapper.withStreamingOwner(base, message, waitTimings = mapOf(call to timing))
+                    .single() as ChatTurnUi.Assistant
+                AssistantTurn(turn, ChatScreenActions())
+            }
+        } }
+        val header = ui.onNodeWithTag("tool-step-header:$id", useUnmergedTree = true)
+        val timer = ui.onNodeWithTag("wait-duration:$id", useUnmergedTree = true)
+        val headerId = header.assertIsDisplayed().fetchSemanticsNode().id
+        timer.assertIsDisplayed()
+        // Runner clears active calls before publishing the result block. Keep this snapshot
+        // observable instead of updating both states in a single Compose frame.
+        mainThread { timing = timing.copy(elapsedMillis = 5_005L); receipt = null }
+        repeat(3) {
+            ui.mainClock.advanceTimeByFrame()
+            assertEquals("Wait card must not remount before its result arrives", headerId,
+                header.assertIsDisplayed().fetchSemanticsNode().id)
+            timer.assertTextEquals("5.0s")
+        }
+        mainThread {
+            message = message.copy(blocks = listOf(MessageBlock.Tool(call,
+                """{"ok":true,"seconds":5,"elapsed_ms":5005}""")))
+            receipt = ToolReceiptUi(WorkStepState.OK)
+        }
+        assertEquals(headerId, header.assertIsDisplayed().fetchSemanticsNode().id)
+        timer.assertTextEquals("5.0s")
+    }
+
     private fun show(turn: ChatTurnUi.Assistant, actions: ChatScreenActions) {
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {

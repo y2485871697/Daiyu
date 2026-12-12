@@ -1270,23 +1270,38 @@ class MainActivity : ComponentActivity() {
     private var chatReferencePick: ChatReferencePick? = null
     private val chatReferencePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val request = chatReferencePick
+        referenceTrace(request?.tree, "picker_result ok=${result.resultCode == RESULT_OK} pending=${request != null} live=${request?.live}")
         if (request != null && !request.returned) {
             request.returned = true
             request.uri = if (request.live && result.resultCode == RESULT_OK) result.data?.let {
                 app.daiyu.android.platform.PlatformSettingsAccess.acceptedUri(it, request.tree)
             } else null
             request.resultData = if (request.uri != null) result.data else null
+            if (request.live && result.resultCode == RESULT_OK && request.uri == null) referenceTrace(request.tree, "result_rejected")
             settleChatReference()
         }
     }
-    private fun chatReferenceAvailable() = activityUsable() && selectionReady && retainedPage == "chat" &&
-        !sidebarVisible && controller.ready && !controller.dataBusy && controller.active == null &&
-        pendingTextSend == null && controller.textSendState() == null &&
-        (inlineMessageEditor?.let { !it.uncertain } ?: (!imageHost.busy && !imageHost.hasAttachments && videoHost.state.items.isEmpty())) &&
-        !videoSending && !shizukuWritesBlocked &&
-        terminalEditor == null && virtualDisplayEditor == null && virtualDisplayPlanVisit == null &&
-        guiEditor == null && shizukuEditor == null && browserApproval == null && !browserPreparing &&
-        generationApproval == null && generationRequest == null && mcpApproval == null && !mcpPreparing && prompt == null
+    // Log stages and admission reasons only; never include URIs, drafts, or provider error messages.
+    private fun referenceTrace(tree: Boolean?, event: String) {
+        val kind = when (tree) { true -> "folder"; false -> "file"; null -> "unknown" }
+        android.util.Log.i("DaiyuReference", "$kind $event")
+    }
+    private fun chatReferenceBlocker(): String? = when {
+        !activityUsable() -> "activity_unusable"
+        !selectionReady -> "selection_not_ready"
+        retainedPage != "chat" || sidebarVisible -> "chat_not_visible"
+        !controller.ready || controller.dataBusy -> "controller_busy"
+        controller.active != null -> "active_run"
+        pendingTextSend != null || controller.textSendState() != null -> "text_send_pending"
+        !(inlineMessageEditor?.let { !it.uncertain } ?:
+            (!imageHost.busy && !imageHost.hasAttachments && videoHost.state.items.isEmpty())) -> "editor_or_media_busy"
+        videoSending || shizukuWritesBlocked -> "write_in_progress"
+        terminalEditor != null || virtualDisplayEditor != null || virtualDisplayPlanVisit != null ||
+            guiEditor != null || shizukuEditor != null || browserApproval != null || browserPreparing ||
+            generationApproval != null || generationRequest != null || mcpApproval != null || mcpPreparing || prompt != null -> "another_entry_pending"
+        else -> null
+    }
+    private fun chatReferenceAvailable() = chatReferenceBlocker() == null
     private fun editReferencePending(editor: InlineMessageEditor) =
         chatReferencePick?.let { it.live && it.editVisit === editor.visit } == true
     private fun chatReferenceMatches(request: ChatReferencePick) =
@@ -1300,12 +1315,18 @@ class MainActivity : ComponentActivity() {
         if (request.returned && !request.settling) chatReferencePick = null
     }
     private fun pickChatReference(tree: Boolean) {
-        if (!generationResumed() || !voiceForeground || !chatReferenceAvailable() || chatReferencePick != null) return
+        val blocker = when {
+            !generationResumed() || !voiceForeground -> "not_resumed"
+            else -> chatReferenceBlocker() ?: if (chatReferencePick != null) "picker_pending" else null
+        }
+        if (blocker != null) { referenceTrace(tree, "launch_blocked reason=$blocker"); return }
         val request = ChatReferencePick(tree, ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision),
             inlineMessageEditor?.text ?: draft, inlineMessageEditor?.visit)
         chatReferencePick = request
+        referenceTrace(tree, "launch_requested")
         try { chatReferencePicker.launch(app.daiyu.android.platform.PlatformSettingsAccess.pickerIntent(tree)) }
         catch (_: Exception) {
+            referenceTrace(tree, "launch_failed")
             if (chatReferencePick === request) chatReferencePick = null
             toast("无法打开文件选择器")
         }
@@ -1316,7 +1337,8 @@ class MainActivity : ComponentActivity() {
         if (!request.live) { chatReferencePick = null; return }
         if (!generationResumed() || !voiceForeground) return
         val uri = request.uri ?: run { chatReferencePick = null; return }
-        if (!chatReferenceAvailable() || !chatReferenceMatches(request)) { chatReferencePick = null; return }
+        val blocker = chatReferenceBlocker() ?: if (!chatReferenceMatches(request)) "owner_changed" else null
+        if (blocker != null) { referenceTrace(request.tree, "result_blocked reason=$blocker"); chatReferencePick = null; return }
         val raw = uri.toString()
         if (raw.any { it.code < 0x20 || it.code == 0x7f }) { chatReferencePick = null; return }
         val data = request.resultData
@@ -1329,8 +1351,13 @@ class MainActivity : ComponentActivity() {
                     app.daiyu.android.references.ChatReferenceMetadata.describe(contentResolver, uri, request.tree)
                 }
                 if (chatReferencePick !== request || !request.live || !generationResumed() || !voiceForeground ||
-                    !chatReferenceAvailable() || !chatReferenceMatches(request)) return@launch
-                if (description == null) { toast("文件只读授权未保存，请重新选择"); return@launch }
+                    !chatReferenceAvailable() || !chatReferenceMatches(request)) {
+                    referenceTrace(request.tree, "apply_blocked"); return@launch
+                }
+                if (description == null) {
+                    referenceTrace(request.tree, "grant_not_saved")
+                    toast("文件只读授权未保存，请重新选择"); return@launch
+                }
                 val reference = "${if (request.tree) "目录" else "文件"}引用（未读取）：$raw"
                 val instructions = if (request.tree) "用 list_files 按需列举，勿自动读取全部文件。"
                     else "用 file_metadata 查看元数据；用 read_text_file 按行或 query 检索，按 next_offset_bytes 续读；勿每轮展开全文。不支持的文档格式应明确说明。"
@@ -1339,12 +1366,14 @@ class MainActivity : ComponentActivity() {
                 val editor = inlineMessageEditor
                 if (request.editVisit != null && editor?.visit === request.editVisit) {
                     inlineMessageEditor = editor.copy(text = next, selectionStart = next.length, selectionEnd = next.length)
+                    referenceTrace(request.tree, "draft_added")
                     publishChat(rowsChanged = false)
                 } else if (request.editVisit == null && editor == null) {
                     updateDraft(next)
                     if (draft == next) {
+                        referenceTrace(request.tree, "draft_added")
                         selectionStart = next.length; selectionEnd = next.length; publishChat(rowsChanged = false)
-                    } else toast("引用未加入")
+                    } else { referenceTrace(request.tree, "draft_not_saved"); toast("引用未加入") }
                 }
             } finally {
                 if (chatReferencePick === request) {
@@ -3815,6 +3844,12 @@ class MainActivity : ComponentActivity() {
             } })
         fun currentChat() = editorMatches() && draftRevision == renderedDraftRevision && controller.ready &&
             !controller.dataBusy && voiceForeground && retainedPage == "chat" && !sidebarVisible
+        fun pickMenuReference(tree: Boolean, checkContextEpoch: Boolean) {
+            if (!currentChat()) referenceTrace(tree, "menu_blocked reason=chat_not_current")
+            else if (checkContextEpoch && renderedContextEntryEpoch != contextManagementEntryEpoch)
+                referenceTrace(tree, "menu_blocked reason=entry_changed")
+            else pickChatReference(tree)
+        }
         fun currentComposerTools() = currentChat() || (
             chatState.composer.toolsAvailableDuringSend && composerPageAvailable() && activityUsable() && voiceForeground &&
                 retainedPage == "chat" && !controller.dataBusy && dataRevision == controller.dataRevision &&
@@ -4272,11 +4307,11 @@ class MainActivity : ComponentActivity() {
         onReasoningClick = { if (currentComposerTools()) thinkingPicker = true },
         onAssistantClick = { if (currentComposerTools()) openAssistantPicker() }, onCopy = { id -> copyMessage(id) },
         onMenuAction = { action -> guard {
-            if (inlineMessageEditor != null) {
+            if (action == ChatMenuAction.ATTACH_FILE || action == ChatMenuAction.ATTACH_FOLDER) {
+                pickMenuReference(action == ChatMenuAction.ATTACH_FOLDER, checkContextEpoch = inlineMessageEditor == null)
+            } else if (inlineMessageEditor != null) {
                 if (currentChat()) when (action) {
                     ChatMenuAction.ATTACH_IMAGE -> pickEditImages()
-                    ChatMenuAction.ATTACH_FILE -> pickChatReference(false)
-                    ChatMenuAction.ATTACH_FOLDER -> pickChatReference(true)
                     ChatMenuAction.ATTACH_VIDEO -> toast("编辑时暂不支持新增视频；已有视频会保留，重新上传时单独确认")
                     else -> Unit
                 }
@@ -4294,8 +4329,7 @@ class MainActivity : ComponentActivity() {
                         contextManagementEntryEpoch)
                 }
             }
-            ChatMenuAction.ATTACH_FILE -> if (currentChat() && renderedContextEntryEpoch == contextManagementEntryEpoch) pickChatReference(false)
-            ChatMenuAction.ATTACH_FOLDER -> if (currentChat() && renderedContextEntryEpoch == contextManagementEntryEpoch) pickChatReference(true)
+            ChatMenuAction.ATTACH_FILE, ChatMenuAction.ATTACH_FOLDER -> Unit
             ChatMenuAction.INTERACTIVE_MODE -> if (currentChat())
                 controller.interactiveMode.setEnabled(!controller.interactiveMode.enabled)
             ChatMenuAction.CONTEXT_STATS -> if (currentChat()) usageVisit = UsageVisit(Any(), selected?.id)
@@ -7069,6 +7103,7 @@ class MainActivity : ComponentActivity() {
         chatReferencePick?.let { request ->
             val preserve = request.live && request.firstPickerHop && !request.returned &&
                 chatReferenceAvailable() && chatReferenceMatches(request)
+            referenceTrace(request.tree, "pause preserve_picker=$preserve")
             request.firstPickerHop = false; request.pickerAway = preserve
             if (!preserve) revokeChatReferencePick(preserveShortcut = true)
         }

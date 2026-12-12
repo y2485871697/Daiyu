@@ -2686,7 +2686,8 @@ private fun AssistantTurnSection(
             terminal = generationComplete, resetEpoch = revealResetEpoch,
             onVisibleAdvance = onVisibleAdvance, enabled = ordered.leading.isNotEmpty() || reasoningReady, blockedSources = blockedSources,
             live = !turn.workflowPrefixSealed && (turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()), paceTerminal = true,
-            initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true, streamSnapshot = true)
+            initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true,
+            streamSnapshot = true, reopenedSources = visualScope?.reopenedBody(turn.listKey).orEmpty())
     }
     SideEffect { if (canReleaseWithoutWorkflow && ordered.body.isNotEmpty()) answerReleased = true }
     SideEffect {

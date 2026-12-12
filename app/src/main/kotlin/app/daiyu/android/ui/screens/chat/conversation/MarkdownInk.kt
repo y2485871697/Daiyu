@@ -54,6 +54,11 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     fun paintedLength(offset: Int): Int = (paintedEnds[offset] ?: 0.0).toInt()
     private var tickFrontier = start
     val feedbackFrontier: Int get() = tickFrontier
+    /** Restored received ink isn't a newly drawn glyph or a new feedback pulse. */
+    fun restorePrefix(end: Int) {
+        tickFrontier = maxOf(tickFrontier, end)
+        if (position < end) position = end.toDouble()
+    }
     // Keep provenance on the retained cursor so a remount can report how it reached its first glyph.
     private var lastAdvanceRoute: String? = null
     var firstGlyphCursor: Double? = null; private set

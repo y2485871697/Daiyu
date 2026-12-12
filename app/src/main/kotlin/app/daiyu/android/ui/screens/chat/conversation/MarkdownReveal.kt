@@ -107,7 +107,7 @@ internal fun markdownBlocksDisplayText(blocks: List<MarkdownBlock>): String = bu
     blocks.forEach(::block)
 }
 
-private fun mappedMarkdownFrontier(old: MarkdownTypingPart, next: MarkdownTypingPart, visible: Int): Int {
+internal fun mappedMarkdownFrontier(old: MarkdownTypingPart, next: MarkdownTypingPart, visible: Int): Int {
     val before = old.displayed
     val after = next.displayed
     if (before == after) return visible.coerceAtMost(next.length)
@@ -294,7 +294,7 @@ internal class MarkdownTypingState(private val baseline: List<MarkdownTypingSour
     }
 
     fun update(parts: List<MarkdownTypingPart>?, baselineLength: Int?, streaming: Boolean, terminal: Boolean,
-        live: Boolean = streaming, paceTerminal: Boolean = false): MarkdownTypingTarget? {
+        live: Boolean = streaming, paceTerminal: Boolean = false, reopenedPrefix: Int = 0): MarkdownTypingTarget? {
         if (parts == null || baselineLength == null) return target
         val previous = target
         val sources = parts.map { it.source }
@@ -306,13 +306,14 @@ internal class MarkdownTypingState(private val baseline: List<MarkdownTypingSour
             markdownTypingAppends(sources, previousSources)) return previous
         val appending = markdownTypingAppends(previousSources ?: baseline, sources)
         val mapped = if (previous != null && appending) mappedMarkdownPosition(previous, parts, position) else position
-        val start = when {
+        val start = maxOf(reopenedPrefix.coerceIn(0, total), when {
             !appending -> total
             previous == null -> baselineLength.coerceAtMost(total)
             else -> mapped.toInt().coerceAtMost(total)
-        }
+        })
         if (previous == null || position >= previous.total || !appending) lastFrame = 0L
-        position = if (previous != null && appending && start < total) mapped.coerceAtMost(total.toDouble()) else start.toDouble()
+        position = if (previous != null && appending && start < total)
+            mapped.coerceIn(start.toDouble(), total.toDouble()) else start.toDouble()
         receivedEnd = if (previous != null && appending) {
             mappedMarkdownPosition(previous, parts, receivedEnd.toDouble()).toInt().coerceIn(start, total)
         } else start

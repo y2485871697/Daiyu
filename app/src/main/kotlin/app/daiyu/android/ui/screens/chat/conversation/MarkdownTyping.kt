@@ -38,11 +38,14 @@ internal class MarkdownReveal(
     val diagnosticOwner: Long = 0L,
     private val requestedSources: Map<String, MarkdownTypingSource> = emptyMap(),
     private val inkBaseline: Map<String, Int>? = null,
+    private val reopenedInk: Map<String, Int> = emptyMap(),
     val onDocumentAdvance: () -> Unit = {},
 ) {
     fun displayText(id: String) = target?.parts?.firstOrNull { it.source.id == id }?.displayed.orEmpty()
     fun inkFor(id: String, stopped: Boolean): MarkdownInk {
-        val start = if (inkBaseline != null) inkBaseline[id] ?: 0 else target?.let { it.limit(id, it.start) } ?: 0
+        val original = if (inkBaseline != null) inkBaseline[id] ?: 0 else target?.let { it.limit(id, it.start) } ?: 0
+        val restored = reopenedInk[id] ?: 0
+        val start = maxOf(original, restored)
         val part = target?.parts?.firstOrNull { it.source.id == id }
         val previous = publication.inks[id]
         val ink = if (previous != null && part != null) {
@@ -50,6 +53,7 @@ internal class MarkdownReveal(
             else previous.forSource(part.source, start, stopped,
                 exactRewriteEnd = part.length.takeIf { requestedSources[id] == part.source })
         } else previous ?: MarkdownInk(if (stopped) 0 else start, part?.source)
+        if (!stopped && restored > 0) ink.restorePrefix(restored)
         publication.inks[id] = ink
         return ink
     }
@@ -235,6 +239,7 @@ internal fun rememberMarkdownReveal(
     presentationLane: Any? = null,
     awaitPaintAdmission: Boolean = false,
     streamSnapshot: Boolean = false,
+    reopenedSources: List<MarkdownTypingSource> = emptyList(),
 ): MarkdownReveal {
     val currentAdvance by rememberUpdatedState(onVisibleAdvance)
     val currentAwaitPaintAdmission by rememberUpdatedState(awaitPaintAdmission)
@@ -273,9 +278,24 @@ internal fun rememberMarkdownReveal(
     val exactProjection = projection?.sources == sources.map { it.text } &&
         projection?.windows.orEmpty() == sources.map { it.window }.takeIf { it.any { window -> window != null } }.orEmpty()
     val targetTerminal = terminal && exactProjection
-    val target = remember(motion, parts, baselineLength, streaming, targetTerminal, live, paceTerminal, cursorDetached) {
+    val restoreSources = reopenedSources.takeUnless { playback?.let { it.paused || it.control.stopped } == true }.orEmpty()
+    val restoreProjection = if (restoreSources.isEmpty() || restoreSources == sources) null else
+        rememberMarkdownProjection(restoreSources.map { it.text }, windows = restoreSources.map { it.window })
+    val reopenedInk = remember(restoreSources, restoreProjection, parts) {
+        reopenedMarkdownInk(restoreSources, restoreProjection, parts.orEmpty())
+    }
+    val reopenedPrefix = remember(parts, reopenedInk) {
+        var count = 0L
+        for (part in parts.orEmpty()) {
+            val received = reopenedInk[part.source.id] ?: 0
+            count += received
+            if (received < part.length) break
+        }
+        count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+    val target = remember(motion, parts, baselineLength, streaming, targetTerminal, live, paceTerminal, cursorDetached, reopenedPrefix) {
         if (cursorDetached && !streamSnapshot) motion.target
-        else receivedMotion.update(parts, baselineLength, streaming, targetTerminal, live, paceTerminal)
+        else receivedMotion.update(parts, baselineLength, streaming, targetTerminal, live, paceTerminal, reopenedPrefix = reopenedPrefix)
     }
     val advanceLimit = remember(target, blockedSources) {
         target?.parts?.takeWhile { it.source.id !in blockedSources }?.sumOf { it.length.toLong() }
@@ -441,9 +461,32 @@ internal fun rememberMarkdownReveal(
     val currentTarget = rememberUpdatedState(target)
     val budgets = remember(identity, resetEpoch, frame, publication) { MarkdownRevealBudgets(currentTarget, frame, publication) }
     val requestedSources = remember(sources) { sources.associateBy { it.id } }
-    return remember(target, frame, exact, budgets, streamSnapshot, sources, inkBaseline) {
-        MarkdownReveal(target, frame, exact, budgets, budgets.publication, streamSnapshot, diagnosticOwner, requestedSources, inkBaseline) { currentAdvance() }
+    return remember(target, frame, exact, budgets, streamSnapshot, sources, inkBaseline, reopenedInk) {
+        MarkdownReveal(target, frame, exact, budgets, budgets.publication, streamSnapshot, diagnosticOwner,
+            requestedSources, inkBaseline, reopenedInk) { currentAdvance() }
     }
+}
+
+/** Route only source-compatible ink from the captured reopen snapshot into the static prefix. */
+internal fun reopenedMarkdownInk(sources: List<MarkdownTypingSource>, projection: MarkdownProjection?,
+    parts: List<MarkdownTypingPart>): Map<String, Int> {
+    if (sources.isEmpty() || parts.isEmpty()) return emptyMap()
+    val snapshot = sources.withIndex().associateBy { it.value.id }
+    return parts.mapNotNull { part ->
+        val (index, source) = snapshot[part.source.id] ?: return@mapNotNull null
+        val length = when {
+            // A projection that hasn't caught up yet can show only what has actually been parsed.
+            markdownTypingAppends(listOf(part.source), listOf(source)) -> part.length
+            projection != null && projection.sources.getOrNull(index) == source.text &&
+                markdownTypingAppends(listOf(source), listOf(part.source)) -> {
+                val displayed = projection.displayTextAt(index)
+                val baseline = MarkdownTypingPart(source, displayed.length, displayed)
+                MarkdownTextBoundaries(part.displayed).floor(mappedMarkdownFrontier(baseline, part, baseline.length))
+            }
+            else -> 0
+        }
+        part.source.id to length
+    }.toMap()
 }
 
 internal fun markdownTypingBaselineLength(

@@ -16,6 +16,40 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownProjectionTest {
+    @Test fun reopenedInkUsesOnlyTheCompatibleReceivedPrefixEvenWhenMoreArrives() = runBlocking {
+        val received = MarkdownTypingSource("body", "已收到的正文。")
+        val next = received.copy(text = received.text + "刚到的后缀。")
+        val newBlock = MarkdownTypingSource("new-block", "新段落。")
+        fun part(source: MarkdownTypingSource) = MarkdownTypingPart(source, source.text.length)
+        val parsed = projectMarkdown(listOf(received.text))
+        val floors = reopenedMarkdownInk(listOf(received), parsed, listOf(part(next), part(newBlock)))
+        assertEquals(mapOf(received.id to received.text.length), floors)
+        assertEquals(0, reopenedMarkdownInk(listOf(received), parsed, listOf(part(next.copy(text = "正文已经换了"))))[received.id])
+        assertTrue(reopenedMarkdownInk(emptyList(), parsed, listOf(part(next))).isEmpty())
+        val state = MarkdownTypingState(emptyList())
+        val before = requireNotNull(state.update(listOf(part(received)), 0, streaming = true, terminal = false))
+        assertEquals(0, state.visible(before))
+        val after = requireNotNull(state.update(listOf(part(next), part(newBlock)), 0, streaming = true,
+            terminal = false, reopenedPrefix = floors.getValue(received.id)))
+        assertEquals(received.text.length, state.visible(after))
+        assertTrue(state.visible(after) < after.total)
+    }
+
+    @Test fun restoredInkDoesNotPublishSyntheticGlyphFeedbackOrRewindExistingInk() {
+        val source = MarkdownTypingSource("body", "甲乙丙丁")
+        val ink = MarkdownInk(1, source)
+        var pulses = 0
+        ink.onGlyphDrawn = { pulses += it }
+        ink.restorePrefix(3)
+        ink.restorePrefix(2)
+        assertEquals(3.0, ink.position, 0.0)
+        assertEquals(3, ink.feedbackFrontier)
+        assertFalse(ink.hasPaintedGlyph)
+        assertEquals(0, pulses)
+        ink.reportDraw(0, 3, MarkdownTextBoundaries(source.text))
+        assertEquals(0, pulses)
+    }
+
     @Test fun unchangedSourcesReuseThePreviousAstEvenWhenTheWholeProjectionExceedsTheCacheBudget() = runBlocking {
         val calls = mutableListOf<String>()
         val parser: (String) -> List<app.daiyu.android.MarkdownBlock> = { calls += it; MarkdownParser.parse(it) }

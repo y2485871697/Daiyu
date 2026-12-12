@@ -160,7 +160,8 @@ class ChatResumeScrollContract(unittest.TestCase):
             'terminal = generationComplete, resetEpoch = revealResetEpoch, '
             'onVisibleAdvance = onVisibleAdvance, enabled = ordered.leading.isNotEmpty() || reasoningReady, blockedSources = blockedSources, '
             'live = !turn.workflowPrefixSealed && (turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()), paceTerminal = true, '
-            'initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true, streamSnapshot = true)',
+            'initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true, '
+            'streamSnapshot = true, reopenedSources = visualScope?.reopenedBody(turn.listKey).orEmpty())',
             ' '.join(self.chat.split()),
         )
         self.assertIn(
@@ -189,9 +190,9 @@ class ChatResumeScrollContract(unittest.TestCase):
             'blockedSources = blockedSources, live = turn.status == RunStatus.RUNNING)',
             ' '.join(self.typing.split()),
         )
-        self.assertIn('remember(motion, parts, baselineLength, streaming, targetTerminal, live, paceTerminal, cursorDetached)', self.typing)
+        self.assertIn('remember(motion, parts, baselineLength, streaming, targetTerminal, live, paceTerminal, cursorDetached, reopenedPrefix)', self.typing)
         self.assertIn('if (cursorDetached && !streamSnapshot) motion.target', self.typing)
-        self.assertIn('receivedMotion.update(parts, baselineLength, streaming, targetTerminal, live, paceTerminal)', self.typing)
+        self.assertIn('receivedMotion.update(parts, baselineLength, streaming, targetTerminal, live, paceTerminal, reopenedPrefix = reopenedPrefix)', self.typing)
         self.assertNotIn('key(revealResetEpoch)', self.chat)
         resume_prefix = (
             'resumeFollowPending && tail != null && !tail.isStreaming && '

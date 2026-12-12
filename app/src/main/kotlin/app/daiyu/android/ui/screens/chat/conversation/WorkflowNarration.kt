@@ -58,10 +58,18 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
     // Do not close the workflow or invent a foreground paint receipt.
     fun restoreWorkflowSnapshot(row: String, snapshot: AssistantWorkflowContent) {
         snapshot.presentationSections().forEachIndexed { index, section ->
+            val key = workflowSectionKey(row, index)
             val steps = section.withResolvedTerminalCards().steps
-            if (steps.isNotEmpty()) advanceBackgroundEntry(workflowSectionKey(row, index), steps, through = steps.size)
+            if (steps.isNotEmpty()) advanceBackgroundEntry(key, steps, through = steps.size)
+            // Pending prose still waits for its real request boundary. Keeping its received
+            // prefix here only prevents typing it again once that boundary admits it.
+            val body = (section.leading + section.body + section.pending).filterIsInstance<MessageContentUi.Text>()
+                .map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }
+            if (body.isNotEmpty()) reopenedBodies[key] = body
         }
     }
+    private val reopenedBodies = mutableStateMapOf<String, List<MarkdownTypingSource>>()
+    fun reopenedBody(key: String): List<MarkdownTypingSource> = reopenedBodies[key].orEmpty()
     private val replyEntrances = mutableSetOf<ReplyEntrancePart>()
     fun claimReplyEntrance(part: ReplyEntrancePart) = !baseline && replyEntrances.add(part)
     private var replyControl: ReplyPresentationControl? = null

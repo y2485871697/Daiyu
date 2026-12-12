@@ -35,7 +35,10 @@ enum class PlatformReadTool(val toolName: String, val capability: String, val de
         ArgumentField("start_ms", ArgumentType.Integer(0, 4102444800000L), false),
         ArgumentField("end_ms", ArgumentType.Integer(0, 4102444800000L), false))));
 
-    fun definition() = ToolDefinition(toolName, 1, description, capability, ToolEffect.READ_ONLY, schema)
+    // Bounded non-private system snapshots do not require the preceding action to succeed.
+    // User-data reads and observations with stricter delivery boundaries remain fail-closed.
+    fun definition() = ToolDefinition(toolName, 1, description, capability, ToolEffect.READ_ONLY, schema,
+        observeAfterUnconfirmedEffect = this == NETWORK || this == TIME || this == AUDIO || this == ENVIRONMENT)
 }
 
 private fun limitField() = ArgumentField("limit", ArgumentType.Integer(1, 50), false)

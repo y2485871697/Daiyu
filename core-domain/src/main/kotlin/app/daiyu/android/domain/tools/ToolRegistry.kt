@@ -13,12 +13,15 @@ data class ToolDefinition(
     val description: String,
     val capability: String,
     val effect: ToolEffect,
-    val schema: ToolSchema
+    val schema: ToolSchema,
+    // Host-only opt-in for safe observations, not exposed as a model argument or capability grant.
+    val observeAfterUnconfirmedEffect: Boolean = false,
 ) {
     init {
         require(name.matches(Regex("[a-z][a-z0-9_]*")))
         require(version > 0 && description.isNotBlank() && capability.isNotBlank())
         require(name != "ask_user" || effect == ToolEffect.USER_BARRIER)
+        require(!observeAfterUnconfirmedEffect || effect == ToolEffect.READ_ONLY)
     }
 }
 

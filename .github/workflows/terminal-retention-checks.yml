@@ -100,7 +100,7 @@ jobs:
             --tests 'app.daiyu.android.integration.tools.ShizukuCommandTransportTest' \
             --tests 'app.daiyu.android.ui.screens.chat.conversation.TerminalToolTargetTest' \
             --tests 'app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapperTest' \
-            :core-domain:test --tests 'app.daiyu.android.domain.runtime.TerminalExecutionTargetTest' --tests 'app.daiyu.android.domain.ModelHistoryTest' \
+            :core-domain:test --tests 'app.daiyu.android.domain.runtime.TerminalExecutionTargetTest' --tests 'app.daiyu.android.domain.ModelHistoryTest' --tests 'app.daiyu.android.domain.tools.ToolDispatcherTest' \
             :app:compileDebugAndroidTestKotlin 2>&1 | tee terminal-retention-checks/gradle.log
       - name: 核对定向报告及零安装包
         run: |
@@ -117,7 +117,7 @@ jobs:
           from terminal_retention_contract import validate_suites
           validate_suites(suites, expected)
           core_suites = [ET.parse(p).getroot() for p in Path('core-domain/build/test-results/test').glob('TEST-*.xml')]
-          validate_suites(core_suites, {'app.daiyu.android.domain.runtime.TerminalExecutionTargetTest', 'app.daiyu.android.domain.ModelHistoryTest'})
+          validate_suites(core_suites, {'app.daiyu.android.domain.runtime.TerminalExecutionTargetTest', 'app.daiyu.android.domain.ModelHistoryTest', 'app.daiyu.android.domain.tools.ToolDispatcherTest'})
           assert all(int(s.attrib['tests']) > 0 for s in suites)
           assert all(int(s.attrib.get(k, 0)) == 0 for s in suites for k in ('failures', 'errors', 'skipped'))
           graph = json.loads(Path('terminal-retention-checks/task-graph.json').read_text())

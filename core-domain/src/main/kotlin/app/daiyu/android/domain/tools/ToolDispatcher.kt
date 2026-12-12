@@ -118,13 +118,17 @@ class ToolDispatcher(
             val started = owner?.toolStarts?.awaitStart(admit) ?: admit()
             return if (started) null else denial ?: ExecutionReceipt.NotExecuted("cancelled_before_execution")
         }
-        var stop = false
+        var operationUnconfirmed = false
+        var ledgerUnconfirmed = false
+        fun stopped(index: Int): Boolean = cancelled() || ledgerUnconfirmed ||
+            (operationUnconfirmed && (Thread.currentThread().isInterrupted ||
+                !definitions[index].first.observeAfterUnconfirmedEffect))
         return ReceiptBatchStart.Completed(invocations.mapIndexed { index, call ->
             val entry = reservation.entries[index]
             if (entry.state == LedgerState.CONFIRMED) {
                 // An earlier call in this batch may have revoked access since whole-batch admission.
                 // Fence delivery without executing the tool or rewriting the original receipt.
-                val denial = if (stop || cancelled()) ExecutionReceipt.NotExecuted("batch_stopped_before_execution")
+                val denial = if (stopped(index)) ExecutionReceipt.NotExecuted("batch_stopped_before_execution")
                     else try {
                         val plan = plans[index]
                         plan.admit(contexts[index]) ?: plan.admitReplay()
@@ -139,7 +143,7 @@ class ToolDispatcher(
             }
             if (entry.state == LedgerState.NOT_EXECUTED) return@mapIndexed ToolDispatchResult(call.id,
                 DispatchOutcome.NotExecuted(entry.code))
-            val receipt = if (stop || cancelled()) ExecutionReceipt.NotExecuted("batch_stopped_before_execution") else if (plans[index].isUserBarrier) {
+            val receipt = if (stopped(index)) ExecutionReceipt.NotExecuted("batch_stopped_before_execution") else if (plans[index].isUserBarrier) {
                 val denial = try { admitStart(index) } catch (failure: Exception) {
                     if (failure is InterruptedException) Thread.currentThread().interrupt()
                     ExecutionReceipt.NotExecuted(toolFailureCode(ToolFailureStage.ADMISSION, failure))
@@ -206,7 +210,8 @@ class ToolDispatcher(
                 receipt is ExecutionReceipt.Unknown -> DispatchOutcome.Unknown(receipt.code)
                 else -> error("unreachable")
             }
-            if (outcome is DispatchOutcome.Unknown) stop = true
+            if (!persisted) ledgerUnconfirmed = true
+            if (outcome is DispatchOutcome.Unknown) operationUnconfirmed = true
             ToolDispatchResult(call.id, outcome)
         })
     }

@@ -24,6 +24,11 @@ class ToolDispatcherTest {
         override val definition = ToolDefinition(name, 1, "Read a note", "notes.read", kind, ToolSchema())
         override fun prepare(arguments: ToolArguments) = PreparedTool(execute = execute)
     }
+    private fun observation(execute: () -> ExecutionReceipt) = object : RegisteredTool {
+        override val definition = read("observe_status") { error("definition only") }.definition
+            .copy(observeAfterUnconfirmedEffect = true)
+        override fun prepare(arguments: ToolArguments) = PreparedTool(execute = execute)
+    }
     private fun call(id: String = "call", name: String = "write_note", args: String = "{\"target\":\"a\",\"body\":\"hello\"}") =
         ToolInvocation(ToolCallId(id), name, args)
     private fun task(writes: Set<WriteEffect> = setOf(effect()), taskId: String = "task", session: String = "session") = TaskAuthorization(session, taskId, writes)
@@ -85,6 +90,46 @@ class ToolDispatcherTest {
         assertTrue(outcome(dispatcher, call = call("new-id")) is DispatchOutcome.Unknown)
         assertEquals(1, executions); assertEquals(0, reads)
         assertFalse(result.toString().contains("private-command-secret"))
+    }
+
+    @Test fun sameBatchSafeObservationContinuesButCannotClearTheFenceOrReplayUnknown() {
+        var writes = 0; var ordinaryReads = 0; var snapshots = 0
+        val dispatcher = dispatcher(InMemoryToolLedgerStore(),
+            write { writes++; ExecutionReceipt.Unknown() },
+            read { ordinaryReads++; ExecutionReceipt.Confirmed("ordinary") },
+            observation { snapshots++; ExecutionReceipt.Confirmed("snapshot") })
+        val checked = task(setOf(effect(), effect(target = "b")))
+        val result = dispatcher.dispatch(checked, listOf(call(), call("dependent", "read_note", "{}"),
+            call("observation", "observe_status", "{}"), call("write-b", args = """{"target":"b","body":"hello"}""")))
+        assertTrue(result[0].outcome is DispatchOutcome.Unknown)
+        assertEquals("batch_stopped_before_execution", code(result[1].outcome))
+        assertEquals(DispatchOutcome.Confirmed("snapshot", false), result[2].outcome)
+        assertEquals("batch_stopped_before_execution", code(result[3].outcome))
+        assertTrue(outcome(dispatcher, task = checked, call = call("retry")) is DispatchOutcome.Unknown)
+        assertEquals(1, writes); assertEquals(0, ordinaryReads); assertEquals(1, snapshots)
+    }
+
+    @Test fun ledgerFailureAndCancellationStillStopOptedInObservations() {
+        for (persistenceFailure in listOf(false, true)) {
+            var transactions = 0; var cancelled = false; var snapshots = 0
+            val memory = InMemoryToolLedgerStore()
+            val store = object : ToolLedgerStore {
+                override fun <T> transaction(block: (MutableList<LedgerEntry>) -> T): T {
+                    if (++transactions == 2 && persistenceFailure) throw java.io.IOException("write failed")
+                    return memory.transaction(block)
+                }
+            }
+            val dispatcher = dispatcher(store, write { cancelled = !persistenceFailure; ExecutionReceipt.Unknown() },
+                observation { snapshots++; ExecutionReceipt.Confirmed("unexpected") })
+            val result = dispatcher.dispatch(task(), listOf(call(), call("snapshot", "observe_status", "{}"))) { cancelled }
+            assertTrue(result[0].outcome is DispatchOutcome.Unknown)
+            assertEquals("batch_stopped_before_execution", code(result[1].outcome))
+            assertEquals(0, snapshots)
+        }
+    }
+
+    @Test fun modelCannotOptAWriteIntoContinuingAfterUnknown() {
+        assertTrue(runCatching { write { ExecutionReceipt.Unknown() }.definition.copy(observeAfterUnconfirmedEffect = true) }.isFailure)
     }
 
     @Test fun approvalExceptionIsNotExecutedAndDoesNotEnterAdapter() {

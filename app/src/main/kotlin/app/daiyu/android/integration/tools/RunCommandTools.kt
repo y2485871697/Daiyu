@@ -268,7 +268,8 @@ internal class RunCommandTools(
             CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(listOf(
                 ArgumentField("job_id", ArgumentType.Text(maxLength = 36, minimumLength = 36)),
                 ArgumentField("offset", ArgumentType.Integer(0, 2097152), required = false),
-                ArgumentField("limit", ArgumentType.Integer(1, 65536), required = false))))
+                ArgumentField("limit", ArgumentType.Integer(1, 65536), required = false))),
+            observeAfterUnconfirmedEffect = true)
         override fun prepare(arguments: ToolArguments): PreparedTool {
             val id = arguments.text("job_id").also { require(it.matches(Regex("[a-f0-9-]{36}"))) }
             val offset = if (arguments.contains("offset")) arguments.integer("offset") else 0L
@@ -321,12 +322,13 @@ internal class RunCommandTools(
     private fun workspaceReadTools(): List<RegisteredTool> {
         val read = workspaceRead ?: return emptyList()
         return listOf(object : RegisteredTool {
-            override val definition = ToolDefinition(WORKSPACE_READ, 1,
-                "只读当前绑定的会话工作区（Linux 已绑定时和 /workspace 共享）。相对路径读取指定 UTF-8 文件的字节页；不启动 shell、不跟随符号链接、不提权。可在上次终端结果未知后单独用于无关源码等读取，不是原任务完成凭证；遇到并发写入不要把快照当作最终结果。",
+            override val definition = app.daiyu.android.domain.tools.ToolDefinition(WORKSPACE_READ, 1,
+                "只读当前绑定的会话工作区（Linux 已绑定时和 /workspace 共享）。相对路径读取指定 UTF-8 文件的字节页；不启动 shell、不跟随符号链接、不提权。可在终端结果未知后用于无关源码等读取，不是原任务完成凭证；遇到并发写入不要把快照当作最终结果。",
                 CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(listOf(
                     ArgumentField("path", ArgumentType.Text(maxLength = 1024, minimumLength = 1)),
                     ArgumentField("offset", ArgumentType.Integer(0, 16777216), required = false),
-                    ArgumentField("limit", ArgumentType.Integer(1, 8192), required = false))))
+                    ArgumentField("limit", ArgumentType.Integer(1, 8192), required = false))),
+                observeAfterUnconfirmedEffect = true)
             override fun prepare(arguments: ToolArguments): PreparedTool {
                 val path = arguments.text("path")
                 require(path.split('/').let { parts -> parts.size <= 32 && parts.none {

@@ -43,7 +43,7 @@ object AndroidToolRegistry {
         for (tool in ReadOnlyTool.entries) {
             registry.register(object : RegisteredTool {
                 override val definition = ToolDefinition(tool.toolName, 1, tool.description, capability(tool),
-                    ToolEffect.READ_ONLY, ToolSchema())
+                    ToolEffect.READ_ONLY, ToolSchema(), observeAfterUnconfirmedEffect = true)
                 override fun prepare(arguments: ToolArguments) = PreparedTool.contextual { context ->
                     resources.execute(context, tool)
                 }

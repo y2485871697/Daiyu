@@ -31,12 +31,23 @@ class WorkflowBodySmokeScopeTests(unittest.TestCase):
         chat = (chat_dir / 'ChatMessageList.kt').read_text()
         background = (chat_dir / 'BackgroundReplyBody.kt').read_text()
         self.assertIn('sectionComplete = !last', chat)
-        self.assertIn('if (it && !last) passed[index] = true', chat)
-        self.assertIn('if (index == 0 || passed[index - 1] == true) key(sectionKey)', chat)
+        self.assertIn('if (it && !last && index > passedThrough) passedThrough = index', chat)
+        self.assertIn('if (historicalSections || index <= passedThrough + 1) key(sectionKey)', chat)
+        self.assertIn('var passedThrough by rememberSaveable(turn.listKey, revealResetEpoch)', chat)
         self.assertIn('workflowSectionKey(turn.listKey, index)', chat)
         self.assertIn('workflowSectionKey(rowKey, index)', background)
         self.assertIn('if (!advanceSection(index, section)) break', background)
         self.assertIn('showActions = showActions && last, actionTurn = actionTurn', chat)
+
+    def test_supplement_layout_fragments_do_not_each_get_reply_actions(self):
+        chat_dir = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
+        mapper = (chat_dir / 'ChatTurnMapper.kt').read_text()
+        self.assertIn('databaseOwners[source.owner] ?: source.owner.messageId', mapper)
+        self.assertIn('ownsReplyActions = lastAssistantRow[replyOwner(source)] == index', mapper)
+        reconnected = (chat_dir / 'ReconnectedAssistantTurn.kt').read_text()
+        self.assertIn('showActions = turn.ownsReplyActions,', reconnected)
+        self.assertIn('showActions = turn.ownsReplyActions && index == parts.parts.lastIndex && actionsReady', reconnected)
+        self.assertIn('actionSlotOwner = turn.ownsReplyActions && index == parts.parts.lastIndex', reconnected)
 
     def test_recorder_requires_exact_scope_and_accepts_reverse_order(self):
         self.assertEqual(CLASSES, recorder.WORKFLOW_BODY_PLATFORM_CLASSES)

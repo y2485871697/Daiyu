@@ -177,12 +177,15 @@ class ChatTurnMapperTest {
         assertEquals(anchor, stop.anchor)
         assertEquals(12L, stop.created)
         val turns = ChatTurnMapper.mapDisplay(window)
+        assertEquals(listOf(false, true), turns.filterIsInstance<ChatTurnUi.Assistant>().map { it.ownsReplyActions })
         val keys = turns.flatMap { if (it is ChatTurnUi.Assistant) it.sourceListKeys else listOf(it.listKey) }.toSet()
         assertEquals(keys, app.daiyu.android.timeline.displayTimelineAnchors(window))
         assertTrue(stop.anchor.listKey in keys)
         assertEquals(timeline, app.daiyu.android.timeline.withStoppedDisplayRows(window, timeline))
         val completed = window.copy(rows = listOf(1L to row.copy(status = RunStatus.COMPLETED), 2L to user))
         assertEquals(listOf(compression), app.daiyu.android.timeline.withStoppedDisplayRows(completed, timeline))
+        val completedRows = ChatTurnMapper.mapDisplay(completed).filterIsInstance<ChatTurnUi.Assistant>()
+        assertEquals(listOf(false, true), completedRows.map { it.ownsReplyActions })
         val succeeded = reconnect.copy(status = "succeeded")
         assertTrue(succeeded in app.daiyu.android.timeline.withStoppedDisplayRows(window, listOf(succeeded)))
     }
@@ -485,6 +488,7 @@ class ChatTurnMapperTest {
         assertEquals(before.map { it.listKey }, after.drop(earlier.size).map { it.listKey })
         assertEquals(before.map { it.id }, after.drop(earlier.size).map { it.id })
         assertEquals(after.size, after.map { it.listKey }.toSet().size)
+        assertTrue(after.take(earlier.size).filterIsInstance<ChatTurnUi.Assistant>().all { it.ownsReplyActions })
     }
 
     @Test fun multipleSegmentsOfOneOwnerHaveUniqueStableKeysAndOriginalActionIds() {
@@ -497,6 +501,7 @@ class ChatTurnMapperTest {
         assertEquals(listOf("0", "1", "2").map { "turn:12:conversation3:run9:assistant1:$it" },
             assistantTurns.flatMap { it.sourceListKeys })
         assertEquals(listOf(0, 1), assistantTurns.map { it.segmentIndex })
+        assertEquals(listOf(false, true), assistantTurns.map { it.ownsReplyActions })
         assertEquals("turn:12:conversation3:run9:assistant1:2", assistantTurns.last().actionKey)
         assertEquals(turns.map { it.listKey }, ChatTurnMapper.map(listOf(owner), timestamp = { "different timestamp" }).map { it.listKey })
     }

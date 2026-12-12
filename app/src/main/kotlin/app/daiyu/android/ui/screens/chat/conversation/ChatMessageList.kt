@@ -2312,8 +2312,25 @@ internal fun AssistantTurn(
     val displayed = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     val settled = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     val drawn = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
-    val passed = remember(turn.listKey, revealResetEpoch) { mutableStateMapOf<Int, Boolean>() }
+    // Lazy eviction must not revoke section handoffs that already happened in this reply.
+    var passedThrough by rememberSaveable(turn.listKey, revealResetEpoch) { mutableIntStateOf(-1) }
     val observedLive = remember(turn.listKey, turn.workflowPrefixSealed) { !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING }
+    val scope = LocalWorkflowVisualScope.current
+    val playbackControl = LocalReplyPlayback.current?.control
+    val historicalSections = !observedLive && !turn.reasoningStopped &&
+        (turn.workflowPrefixSealed || turn.status != RunStatus.RUNNING && scope?.historicalBaseline == true) &&
+        (playbackControl == null || playbackControl.finished && !playbackControl.stopped)
+    LaunchedEffect(turn.listKey, sections.size, turn.ownsReplyActions) {
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active && (sections.size > 1 || !turn.ownsReplyActions)) {
+            app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_workflow_grouping",
+                "scope" to scope?.diagnosticId, "sections" to sections.size,
+                "source_segments" to turn.sourceListKeys.size, "owns_actions" to turn.ownsReplyActions,
+                "historical" to historicalSections, "passed_through" to passedThrough,
+                "source_body_boundaries" to sections.dropLast(1).count { section ->
+                    section.body.any { it !is MessageContentUi.Text || it.text.isNotBlank() }
+                })
+        }
+    }
     SideEffect {
         onContentReady(sections.indices.all { ready[it] == sections[it] })
         onContentDisplayed(sections.indices.all { displayed[it] == sections[it] })
@@ -2332,7 +2349,7 @@ internal fun AssistantTurn(
             imageOffset += (section.leading + section.steps + section.body + section.pending).count { it is MessageContentUi.Image }
             // Keep earlier sections mounted. A completed body hands off to the next card only
             // after its glyphs were drawn; reopening an older card does not revoke that handoff.
-            if (index == 0 || passed[index - 1] == true) key(sectionKey) {
+            if (historicalSections || index <= passedThrough + 1) key(sectionKey) {
                 val sectionTurn = remember(turn, sectionKey, last) {
                     if (index == 0 && last) turn else turn.copy(listKey = sectionKey, error = turn.error.takeIf { last })
                 }
@@ -2343,7 +2360,7 @@ internal fun AssistantTurn(
                     onVisibleAdvance,
                     onRevealSettled = {
                         update(settled, it)
-                        if (it && !last) passed[index] = true
+                        if (it && !last && index > passedThrough) passedThrough = index
                     },
                     onContentDisplayed = { update(displayed, it) },
                     showIdentity = showIdentity && index == 0,

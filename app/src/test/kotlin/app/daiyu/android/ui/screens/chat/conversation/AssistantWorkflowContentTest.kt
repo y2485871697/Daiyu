@@ -44,6 +44,16 @@ class AssistantWorkflowContentTest {
         }
     }
 
+    @Test fun blankSeparatorsDoNotStartAnotherWorkflow() {
+        val blocks = listOf(tool("first"), MessageBlock.Text("separator", " \n\t"), tool("second"))
+        for (dedicated in listOf(false, true)) {
+            val section = map(source(blocks, status = RunStatus.COMPLETED), dedicated).workflowContent()
+                .presentationSections().single()
+            assertEquals(listOf("first", "second"), section.steps.filterIsInstance<MessageContentUi.Tool>().map { it.step.id })
+            assertTrue(section.body.filterIsInstance<MessageContentUi.Text>().all { it.text.isBlank() })
+        }
+    }
+
     @Test fun ambiguousTailRequiresRequestBoundaryAndKeepsItsIdentity() {
         val prose = MessageContentUi.Text("answer", "结论仍在逐字输出")
         val thinking = MessageContentUi.Reasoning(thought)

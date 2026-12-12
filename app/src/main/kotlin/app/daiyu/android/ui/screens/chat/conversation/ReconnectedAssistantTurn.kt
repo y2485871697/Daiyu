@@ -37,7 +37,7 @@ internal fun ReconnectedAssistantTurn(
     if (parts.parts.isEmpty()) {
         AssistantTurn(turn, actions, imageLoader, dedicatedTool, toolContent, speaking, revealResetEpoch,
             onVisibleAdvance, onRevealSettled, onContentDisplayed, onContentReady = onContentReady,
-            preparing = preparing, onTerminalDrawn = onTerminalDrawn)
+            showActions = turn.ownsReplyActions, preparing = preparing, onTerminalDrawn = onTerminalDrawn)
         return
     }
     val ready = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
@@ -83,8 +83,9 @@ internal fun ReconnectedAssistantTurn(
                     onRevealSettled = { if (it) settled[part.turn.listKey] = part else settled.remove(part.turn.listKey) },
                     onContentDisplayed = { if (it) displayed[part.turn.listKey] = part else displayed.remove(part.turn.listKey) },
                     onContentReady = { if (it) ready[part.turn.listKey] = part else ready.remove(part.turn.listKey) },
-                    showIdentity = index == identityIndex, showActions = index == parts.parts.lastIndex && actionsReady, actionTurn = turn,
-                    actionSlotOwner = index == parts.parts.lastIndex,
+                    showIdentity = index == identityIndex,
+                    showActions = turn.ownsReplyActions && index == parts.parts.lastIndex && actionsReady, actionTurn = turn,
+                    actionSlotOwner = turn.ownsReplyActions && index == parts.parts.lastIndex,
                     workflowContent = part.workflow, preparing = preparing,
                     onTerminalDrawn = { if (it) terminalDrawn[part.turn.listKey] = part else terminalDrawn.remove(part.turn.listKey) })
             }

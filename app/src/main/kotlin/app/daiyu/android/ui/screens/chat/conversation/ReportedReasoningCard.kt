@@ -106,14 +106,22 @@ internal fun ReportedReasoningCard(
                 if (!detached && (!revealGate || staticExpansion)) playback?.control?.skipLane(presentationLane,
                     if (staticExpansion) ReplyLaneSkip.REASONING_STATIC else ReplyLaneSkip.REASONING_HIDDEN)
             }
+            val restored = visualScope?.reopenedThought(replyKey, summary.itemId)
+            val restoredSource = restored?.let { MarkdownTypingSource(it.reported.itemId, it.reported.text, it.markdownWindow) }
+            // Only the same ended source can arrive already collapsed. A thought that ended or
+            // changed after entry retains its normal reveal and disclosure exit.
+            val completedAtEntry = summary.activeSinceNanos == null && restored != null &&
+                restored.reported.activeSinceNanos == null && restored.reported.text == text &&
+                restored.markdownWindow == sourceWindow
             val completedOffscreen = handoff?.completedInBackground(summary, sourceWindow, revealResetEpoch) == true
+            val settledBeforeEntry = completedOffscreen || completedAtEntry
             val ticket = remember(visualScope, replyKey, summary.itemId) {
                 ReasoningRevealTicket(visualScope?.claimReasoning(replyKey, summary.itemId) == true)
             }
             val firstPresentation = remember(ticket, revealGate, revealResetEpoch) {
                 ticket.take() && revealGate && !stopped
-            } && !completedOffscreen
-            val revealEnabled = !completedOffscreen && arrived && revealGate && !staticExpansion && hasReportedReasoningText(text) &&
+            } && !settledBeforeEntry
+            val revealEnabled = !settledBeforeEntry && arrived && revealGate && !staticExpansion && hasReportedReasoningText(text) &&
                 (isThinking || observedLive || firstPresentation || currentOverride == true)
             // Saveable: a row recreated after scrolling back must keep typing feedback for the unrevealed tail.
             var observedDisplayLive by rememberSaveable(revealGate, revealResetEpoch) { mutableStateOf(isThinking) }
@@ -138,6 +146,7 @@ internal fun ReportedReasoningCard(
                         presentationLane = presentationLane.takeIf { revealGate && !staticExpansion },
                         awaitPaintAdmission = true,
                         streamSnapshot = true,
+                        reopenedSources = listOfNotNull(restoredSource),
                     )
                 }
             }
@@ -146,8 +155,8 @@ internal fun ReportedReasoningCard(
             val fullyDisplayed = !isThinking && !paused && revealEnabled && reveal.publication.active && reveal.settled
             // Shrinking the disclosure must not invalidate text already fully drawn for this source.
             SideEffect { if (fullyDisplayed) displayedCompletion = true }
-            val displaySettled = completedOffscreen || staticExpansion || displayedCompletion || reveal.settled
-            ReasoningSummaryDisplay(summary, projection, reveal, firstPresentation, displaySettled, completedOffscreen,
+            val displaySettled = settledBeforeEntry || staticExpansion || displayedCompletion || reveal.settled
+            ReasoningSummaryDisplay(summary, projection, reveal, firstPresentation, displaySettled, completedOffscreen, completedAtEntry,
                 waitingForReveal = !staticExpansion && (firstPresentation && projection?.sources != listOf(text) ||
                     revealEnabled && (observedDisplayLive || firstPresentation) && !displaySettled))
         }
@@ -159,7 +168,7 @@ internal fun ReportedReasoningCard(
         !manuallyCollapsed && arrived && waitingForReveal)
     val displayPaused = paused
     val backgroundCompletion = !isThinking && hasSummary && summaryDisplays.all {
-        !hasReportedReasoningText(it.reported.text) || it.completedOffscreen
+        !hasReportedReasoningText(it.reported.text) || it.completedOffscreen || it.completedAtEntry
     }
     val disclosureExpanded = currentOverride ?:
         (!stopped && !backgroundCompletion && (isThinking || presenting && (!settled || waitingForReveal)))
@@ -190,6 +199,7 @@ internal fun ReportedReasoningCard(
             "active" to !detached, "arrived" to arrived, "retires_in_background" to backgroundCompletion,
             "ended_summaries" to summaryDisplays.count { it.reported.activeSinceNanos == null },
             "background_receipts" to summaryDisplays.count { it.completedOffscreen },
+            "reopened_ended_summaries" to summaryDisplays.count { it.completedAtEntry },
             "waiting_summaries" to summaryDisplays.count { it.waitingForReveal },
             "first_presentation_summaries" to summaryDisplays.count { it.firstPresentation },
             "thinking" to isThinking, "expanded" to expanded, "manual_override" to currentOverride,
@@ -302,6 +312,7 @@ private data class ReasoningSummaryDisplay(
     val firstPresentation: Boolean,
     val displaySettled: Boolean,
     val completedOffscreen: Boolean,
+    val completedAtEntry: Boolean,
     val waitingForReveal: Boolean,
 )
 

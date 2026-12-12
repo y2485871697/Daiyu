@@ -133,7 +133,11 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         } finally { settled.close() }
     }
 
-    fun testReopenRunningConversationDoesNotReplayReceivedBodyOrWorkflow() {
+    fun testReopenRunningConversationDoesNotReplayReceivedBodyOrWorkflow() = assertReopenRunningReply(replacedRow = false)
+
+    fun testReopenOnCacheRowMismatchRestoresBodyCardsAndEndedThought() = assertReopenRunningReply(replacedRow = true)
+
+    private fun assertReopenRunningReply(replacedRow: Boolean) {
         val conversation = "reopen-running-a"
         val other = "reopen-running-b"
         val reply = "reopen-running-reply"
@@ -143,15 +147,22 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         val receivedText = listOf(shownText, awayText1, awayText2)
         fun prose(id: String, text: String) = MessageContentUi.Text(id, text)
         fun tool(id: String) = MessageContentUi.Tool(WorkStepUi(id, "测试步骤", "", WorkStepState.OK))
+        val thoughtText = "切回前已经结束的思考摘要，不应重新打开。"
+        val endedThought = MessageContentUi.Reasoning(app.daiyu.android.domain.ReportedReasoning("reopen-ended-thought", thoughtText))
         val initial = listOf(prose("reopen-body-0", shownText), tool("reopen-tool-0"))
+        val expectedSteps = if (replacedRow) 5 else 4
         val awayBatches = listOf(
             listOf(tool("reopen-tool-1")),
             listOf(prose("reopen-body-1", awayText1), tool("reopen-tool-2")),
-            listOf(prose("reopen-body-2", awayText2), tool("reopen-tool-3")),
+            listOfNotNull(prose("reopen-body-2", awayText2), endedThought.takeIf { replacedRow }, tool("reopen-tool-3")),
         )
         kotlinx.coroutines.runBlocking {
             projectMarkdown(receivedText)
             projectMarkdown(receivedText, parser = streamingMarkdownParser)
+            if (replacedRow) {
+                projectMarkdown(listOf(thoughtText))
+                projectMarkdown(listOf(thoughtText), parser = streamingMarkdownParser)
+            }
         }
         var source by mutableStateOf(ChatTurnUi.Assistant(reply, status = RunStatus.RUNNING, isStreaming = true))
         var selected by mutableStateOf(conversation)
@@ -161,7 +172,8 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         val rows = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
         val lease = trace.observe { row ->
             if (row.optString("event") in setOf("reply_presentation_binding", "workflow_reopen_snapshot",
-                    "workflow_progress_frontier", "workflow_node_animation_start", "reply_text_draw")) rows += row
+                    "workflow_progress_frontier", "workflow_node_animation_start", "reply_text_draw",
+                    "reasoning_disclosure_state", "reply_retention_lookup")) rows += row
         }
         var conversationTrace = -1L
         var replyTrace = -1L
@@ -198,7 +210,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                                 val isReplyPage = page == conversation
                                 val state = ChatScreenState(page, conversationKey = page,
                                     turns = if (isReplyPage) listOf(source) else listOf(ChatTurnUi.User("reopen-other-user", "另一会话")),
-                                    composer = if (isReplyPage) ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = reply)
+                                    composer = if (isReplyPage) ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = source.listKey)
                                         else ComposerUi(),
                                     scrollRequest = ChatScrollRequest(1, allowPendingProjection = true))
                                 DaiyuChatScreen(state, ChatScreenActions(readBackgroundReply = { key ->
@@ -225,15 +237,23 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                 repeat(8) { frame() }
             }
             repeat(32) { frame() }
-            mainThread { assertEquals(7, source.content.size) }
+            mainThread {
+                assertEquals(3 + expectedSteps, source.content.size)
+                // The cached reply still points at the prior row while the offscreen reply is already populated.
+                if (replacedRow) source = source.copy(listKey = "reopen-replacement-row")
+            }
             val reopenAt = rows.size
             mainThread { presentationActive = false; selected = conversation }
             fun reopened() = rows.toList().drop(reopenAt)
             until("A remounted and seeded its already received steps from the running snapshot") {
-                reopened().any { binding(it, "mount") && it.optBoolean("retention_hit") && it.optLong("reply") == replyTrace } &&
+                val mount = reopened().firstOrNull { binding(it, "mount") }
+                mount != null && mount.optBoolean("retention_hit") == !replacedRow &&
+                    (mount.optLong("reply") == replyTrace) == !replacedRow &&
+                    (!replacedRow || reopened().any { it.optString("event") == "reply_retention_lookup" &&
+                        it.optLong("conversation") == conversationTrace && it.optString("result") == "other_row" }) &&
                     reopened().any {
-                        it.optString("event") == "workflow_reopen_snapshot" && it.optLong("reply") == replyTrace &&
-                            it.optInt("steps") == 4 && it.optInt("sections") == 3
+                        it.optString("event") == "workflow_reopen_snapshot" && it.optLong("reply") == mount.optLong("reply") &&
+                            it.optInt("steps") == expectedSteps && it.optInt("sections") == 3
                     }
             }
             mainThread { presentationActive = true }
@@ -252,8 +272,15 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             val firstByCard = returned.filter {
                 it.optString("event") == "workflow_progress_frontier" && it.optBoolean("active") && it.optLong("scope") == returnScope
             }.distinctBy { it.getLong("row") }
-            if (firstByCard.size != 3 || firstByCard.sumOf { it.optInt("admitted_entries", 0) } != 4)
-                failures += "Expected three cards and four steps on first active presentation: $firstByCard"
+            if (firstByCard.size != 3 || firstByCard.sumOf { it.optInt("admitted_entries", 0) } != expectedSteps)
+                failures += "Expected three cards and $expectedSteps steps on first active presentation: $firstByCard"
+            if (replacedRow) {
+                val thought = returned.filter { it.optString("event") == "reasoning_disclosure_state" &&
+                    it.optLong("scope") == returnScope && it.optInt("source_chars") == thoughtText.length }
+                if (thought.none { it.optBoolean("active") && it.optInt("reopened_ended_summaries") == 1 } ||
+                    thought.any { it.optBoolean("expanded") || it.optInt("first_presentation_summaries") > 0 })
+                    failures += "Already ended reasoning was missing or replayed: $thought"
+            }
             val returnedCardRows = firstByCard.map { it.getLong("row") }.toSet()
             val animations = returned.filter {
                 it.optString("event") == "workflow_node_animation_start" && it.optLong("row") in returnedCardRows

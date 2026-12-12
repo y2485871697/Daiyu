@@ -306,6 +306,8 @@ internal fun DaiyuChatScreen(
     }
     val reply = presentationReply(presentationTurns)
     val runtimePhase = state.composer.phase
+    var hasPresentedPage by remember(state.conversationKey) { mutableStateOf(false) }
+    SideEffect { if (presentationActive) hasPresentedPage = true }
     val (presentation, reusedPresentation, reopenedRunningReply) = remember(state.conversationKey, reply?.listKey, presentationRetention) {
         val retained = presentationRetention?.find(state.conversationKey, reply?.listKey)
         val canRestoreSnapshot = retained != null && !retained.stopped && !retained.pauseRequested &&
@@ -315,8 +317,13 @@ internal fun DaiyuChatScreen(
             reply?.status == app.daiyu.android.domain.RunStatus.COMPLETED
         val control = if (reopenCompleted) ReplyPresentationControl(reply?.listKey, initiallyLive = false).apply { finish() }
             else retained ?: ReplyPresentationControl(reply?.listKey, reply?.status == app.daiyu.android.domain.RunStatus.RUNNING)
-        val reopening = reply?.takeIf { canRestoreSnapshot && runtimePhase == ComposerPhase.RUNNING &&
-            it.status == app.daiyu.android.domain.RunStatus.RUNNING }
+        // The cache holds one row per conversation. A replacement reply can start offscreen,
+        // so a committed candidate with history may already contain ink even on a cache miss.
+        val enteringWithHistory = retained == null && !presentationActive && !hasPresentedPage &&
+            state.historyReady && state.conversationKey != null && state.submissionPreview == null
+        val reopening = reply?.takeIf { (canRestoreSnapshot || enteringWithHistory) &&
+            runtimePhase == ComposerPhase.RUNNING && it.status == app.daiyu.android.domain.RunStatus.RUNNING &&
+            !it.stopRequested && !it.reasoningStopped }
         Triple(control, retained != null, reopening)
     }
     SideEffect {

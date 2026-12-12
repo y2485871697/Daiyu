@@ -768,18 +768,20 @@ internal fun ChatMessageList(
     }
     val reopenedSnapshot = reopenedRunningReply?.takeIf { historyReady && it.listKey == tailAssistant?.listKey }
     val reopenedControl = replyPlayback?.control
-    if (reopenedSnapshot != null && reopenedControl != null && reopenedControl.matches(reopenedSnapshot)) {
+    val restoreOnEntry = reopenedSnapshot != null && reopenedControl != null && reopenedControl.matches(reopenedSnapshot) &&
+        !reopenedControl.pauseRequested && !reopenedControl.stopped && !reopenedControl.finished
+    var reopenBaselineApplied by remember(reopenedControl, reopenedSnapshot) { mutableStateOf(false) }
+    if (restoreOnEntry && !reopenBaselineApplied && reopenedSnapshot != null && reopenedControl != null) {
         val control = reopenedControl
-        val restored = remember(control, reopenedSnapshot) { booleanArrayOf(false) }
         SideEffect {
-            if (!restored[0] && !control.pauseRequested && !control.stopped && !control.finished) {
+            if (!reopenBaselineApplied) {
                 // Older reconnect parts already have historical scopes. Only seed the part
                 // that shares the live reply's scope, using the snapshot captured on entry.
                 val part = if (reconnects.isEmpty()) null else reconnectParts(reopenedSnapshot, reconnects).parts.lastOrNull()
                 val row = part?.turn?.listKey ?: reopenedSnapshot.listKey
                 val snapshot = part?.workflow ?: reopenedSnapshot.workflowContent()
                 control.workflowScope.restoreWorkflowSnapshot(row, snapshot)
-                restored[0] = true
+                reopenBaselineApplied = true
                 val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
                 if (trace.active) {
                     val sections = snapshot.presentationSections()
@@ -2336,7 +2338,9 @@ internal fun ChatMessageList(
             }
             items(turns, key = { it.listKey }, contentType = { if (it is ChatTurnUi.User) "user" else "assistant" }) { turn ->
                 val viewportState = nestedStates[turn.listKey]
-                val turnContent: @Composable () -> Unit = {
+                val turnContent: @Composable () -> Unit = turnContent@{
+                    // Do not let the candidate row claim live entrances before the snapshot applies.
+                    if (restoreOnEntry && !reopenBaselineApplied && turn.listKey == reopenedSnapshot?.listKey) return@turnContent
                     if (onTurnComposed != null) SideEffect { onTurnComposed(turn.listKey) }
                     when (turn) {
                         is ChatTurnUi.User -> UserTurn(turn, actions, imageLoader,

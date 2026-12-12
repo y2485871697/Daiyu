@@ -62,6 +62,8 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
             val key = workflowSectionKey(row, index)
             val steps = section.withResolvedTerminalCards().steps
             if (steps.isNotEmpty()) advanceBackgroundEntry(key, steps, through = steps.size)
+            val reasoning = steps.filterIsInstance<MessageContentUi.Reasoning>()
+            if (reasoning.isNotEmpty()) reopenedThoughts[key] = reasoning.associateBy { it.reported.itemId }
             // Pending prose still waits for its real request boundary. Keeping its received
             // prefix here only prevents typing it again once that boundary admits it.
             val body = (section.leading + section.body + section.pending).filterIsInstance<MessageContentUi.Text>()
@@ -72,6 +74,8 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
     }
     private val reopenedSectionCounts = mutableStateMapOf<String, Int>()
     fun reopenedSectionCount(row: String): Int = reopenedSectionCounts[row] ?: 0
+    private val reopenedThoughts = mutableStateMapOf<String, Map<String, MessageContentUi.Reasoning>>()
+    fun reopenedThought(key: String, itemId: String): MessageContentUi.Reasoning? = reopenedThoughts[key]?.get(itemId)
     private val reopenedBodies = mutableStateMapOf<String, List<MarkdownTypingSource>>()
     fun reopenedBody(key: String): List<MarkdownTypingSource> = reopenedBodies[key].orEmpty()
     private val replyEntrances = mutableSetOf<ReplyEntrancePart>()

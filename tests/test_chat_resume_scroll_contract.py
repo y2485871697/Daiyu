@@ -13,6 +13,19 @@ class ChatResumeScrollContract(unittest.TestCase):
         cls.chat = (BASE / 'ChatMessageList.kt').read_text()
         cls.typing = (BASE / 'MarkdownTyping.kt').read_text()
 
+    def test_resume_follow_can_clear_clipped_live_workflow_prefix_without_all_sections(self):
+        gate = self.chat.split('fun resumeNeedsProjection(', 1)[1].split('LaunchedEffect(listState, resumeFollowEpoch)', 1)[0]
+        for token in ('!resumeFollowPending', 'tail.isStreaming', 'projectionReady(tail)',
+                      'tail.status == RunStatus.RUNNING', 'row.key == currentTailKey',
+                      'row.key == currentSectionedWorkflowTailOwner', '!currentNestedTail.bounded',
+                      'layout.viewportEndOffset - currentOcclusionPx - currentFollowClearancePx',
+                      'row.offset + row.size > safeBottom', 'return !canClearWorkflowPrefix'):
+            self.assertIn(token, gate)
+        self.assertIn('val resumeReady = !resumeNeedsProjection(tail, layout)', self.chat)
+        self.assertIn('if (resumeNeedsProjection(tail, layout)) {', self.chat)
+        self.assertIn('val allReady = sections.indices.all { ready[it] == sections[it] }', self.chat)
+        self.assertIn('if (it && !last && index > passedThrough) passedThrough = index', self.chat)
+
     def test_presentation_diagnostics_observe_actual_gates_without_overriding_them(self):
         page = (BASE / 'ChatPageHost.kt').read_text()
         diagnostics = (BASE.parents[3] / 'diagnostics/RuntimeDiagnostics.kt').read_text()
@@ -123,8 +136,10 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('clearanceLayout.followViewport = viewport', observation)
         self.assertIn('internal val ChatTailClearance = 8.dp', self.chat)
         resume = follow.split('val resumeReady =', 1)[1].split('Triple(canFollowBottom()', 1)[0]
-        self.assertIn('projectionReady(tail)', resume)
-        self.assertNotIn('revealSettled(', resume)
+        self.assertIn('!resumeNeedsProjection(tail, layout)', resume)
+        gate = self.chat.split('fun resumeNeedsProjection(', 1)[1].split('LaunchedEffect(listState, resumeFollowEpoch)', 1)[0]
+        self.assertIn('projectionReady(tail)', gate)
+        self.assertNotIn('revealSettled(', gate)
         self.assertIn('if (followDistance <= 0f)', follow)
         self.assertIn('val alignment = resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing', follow)
         self.assertIn("last.size >= layout.viewportSize.height - currentOcclusionPx", follow)
@@ -198,12 +213,14 @@ class ChatResumeScrollContract(unittest.TestCase):
             'layout.visibleItemsInfo.any { it.key == tail.listKey } && '
         )
         normalized_chat = ' '.join(self.chat.split())
-        self.assertEqual(1, normalized_chat.count(resume_prefix + '!projectionReady(tail)'))
+        self.assertEqual(1, normalized_chat.count('if (resumeNeedsProjection(tail, layout))'))
         self.assertEqual(1, normalized_chat.count(resume_prefix +
             '(!projectionReady(tail) || !revealSettled(tail))'))
         resume = self.chat.split('val resumeReady =', 1)[1].split('Triple(canFollowBottom()', 1)[0]
-        self.assertIn('projectionReady(tail)', resume)
-        self.assertNotIn('revealSettled(', resume)
+        self.assertIn('!resumeNeedsProjection(tail, layout)', resume)
+        gate = self.chat.split('fun resumeNeedsProjection(', 1)[1].split('LaunchedEffect(listState, resumeFollowEpoch)', 1)[0]
+        self.assertIn('projectionReady(tail)', gate)
+        self.assertNotIn('revealSettled(', gate)
         self.assertNotIn('displayedTurns', normalized_chat)
         self.assertIn('val contentReady = hasNoBodyText || (projection?.sources == sources', self.chat)
         self.assertIn('SideEffect { onContentReady(contentReady) }', self.chat)

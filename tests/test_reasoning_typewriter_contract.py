@@ -100,7 +100,10 @@ class ReasoningTypewriterContract(unittest.TestCase):
         chat = (CHAT / 'ChatMessageList.kt').read_text()
         resume = chat.split('val resumeReady =', 1)[1].split('Triple(canFollowBottom()', 1)[0]
         self.assertNotIn('revealSettled(', resume)
-        self.assertIn('projectionReady(tail)', resume)
+        self.assertIn('!resumeNeedsProjection(tail, layout)', resume)
+        gate = chat.split('fun resumeNeedsProjection(', 1)[1].split('LaunchedEffect(listState, resumeFollowEpoch)', 1)[0]
+        self.assertIn('projectionReady(tail)', gate)
+        self.assertNotIn('revealSettled(', gate)
         self.assertIn('resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing', chat)
 
     def test_body_adapter_and_reasoning_share_one_clock(self):

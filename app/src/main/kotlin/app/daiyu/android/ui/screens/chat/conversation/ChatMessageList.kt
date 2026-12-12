@@ -741,8 +741,11 @@ internal fun ChatMessageList(
         (scrollRequest?.messageId != null || scrollRequest?.listKey != null) && touchEpoch == requestTouchEpoch)
     val currentScrollSerial by rememberUpdatedState(scrollRequest?.serial)
     val allowPendingProjection by rememberUpdatedState(scrollRequest?.allowPendingProjection == true)
-    val workflowTailOwner = remember(tailAssistant) { tailAssistant?.takeIf { it.workflowContent().work != null }?.listKey }
+    val tailWorkflow = remember(tailAssistant) { tailAssistant?.workflowContent() }
+    val workflowTailOwner = tailAssistant?.listKey?.takeIf { tailWorkflow?.work != null }
     val currentWorkflowTailOwner by rememberUpdatedState(workflowTailOwner)
+    val sectionedWorkflowTailOwner = workflowTailOwner.takeIf { (tailWorkflow?.sections?.size ?: 0) > 1 }
+    val currentSectionedWorkflowTailOwner by rememberUpdatedState(sectionedWorkflowTailOwner)
     val nestedStates = remember { mutableMapOf<String, StreamingTailViewport>() }
     fun projectionReady(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.ready == turn
     fun revealSettled(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.revealed == turn
@@ -1477,6 +1480,19 @@ internal fun ChatMessageList(
             }
         }
     }
+    fun resumeNeedsProjection(tail: ChatTurnUi.Assistant?, layout: LazyListLayoutInfo): Boolean {
+        if (!resumeFollowPending || tail == null || tail.isStreaming) return false
+        val row = layout.visibleItemsInfo.firstOrNull { it.key == tail.listKey } ?: return false
+        if (projectionReady(tail)) return false
+        // A later workflow section cannot mount until this section's body has drawn. If
+        // the measured prefix is clipped, following must clear that edge first, rather
+        // than waiting for a projection receipt from all sections of the reply.
+        val safeBottom = layout.viewportEndOffset - currentOcclusionPx - currentFollowClearancePx
+        val canClearWorkflowPrefix = tail.status == RunStatus.RUNNING &&
+            row.key == currentTailKey && row.key == currentSectionedWorkflowTailOwner &&
+            !currentNestedTail.bounded && row.offset + row.size > safeBottom
+        return !canClearWorkflowPrefix
+    }
     // Keep a single motion across target-height updates instead of snapping each new line.
     LaunchedEffect(listState, resumeFollowEpoch) {
         clearanceLayout.followViewport = null
@@ -1491,9 +1507,7 @@ internal fun ChatMessageList(
             val index = currentTailIndex
             val last = layout.visibleItemsInfo.lastOrNull { it.index == index }
             val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
-            val resumeReady = !resumeFollowPending || tail == null || tail.isStreaming ||
-                layout.visibleItemsInfo.none { it.key == tail.listKey } ||
-                projectionReady(tail)
+            val resumeReady = !resumeNeedsProjection(tail, layout)
             Triple(canFollowBottom(), Triple(index, last?.offset ?: Int.MIN_VALUE, last?.size ?: 0),
                 Triple(layout.viewportSize, Triple(layout.beforeContentPadding, layout.afterContentPadding,
                     currentOcclusionPx + currentFollowClearancePx),
@@ -1550,9 +1564,7 @@ internal fun ChatMessageList(
                     } ?: return@collect
                 }
                 val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
-                if (resumeFollowPending && tail != null && !tail.isStreaming &&
-                    layout.visibleItemsInfo.any { it.key == tail.listKey } &&
-                    !projectionReady(tail)) {
+                if (resumeNeedsProjection(tail, layout)) {
                     currentNestedTail.followDiagnostic = "wait-resume-format"
                     motion.reset()
                     return@collect

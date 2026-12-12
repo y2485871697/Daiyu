@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import app.daiyu.android.ui.components.hideChatInputIme
@@ -28,6 +29,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -66,6 +68,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
@@ -80,6 +83,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.draw.clip
@@ -122,11 +126,23 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     val keyboard = LocalSoftwareKeyboardController.current
     val view = LocalView.current
     val pageActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current && LocalChatPresentationActive.current
-    val inputOwned = app.daiyu.android.ui.navigation.LocalPageInputOwned.current &&
-        !app.daiyu.android.ui.components.LocalConversationDrawerBlocksIme.current
+    val routeInputOwned = app.daiyu.android.ui.navigation.LocalPageInputOwned.current
+    val drawerBlocksInput = app.daiyu.android.ui.components.LocalConversationDrawerBlocksIme.current
+    val drawerSearchOwnsIme = app.daiyu.android.ui.components.LocalConversationDrawerSearchOwnsIme.current
+    val inputOwned = routeInputOwned && !drawerBlocksInput
     var inputFocused by remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(inputOwned) {
-        if (!inputOwned && inputFocused) focus.clearFocus(force = true)
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val imeStillOnScreen by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    // Retain only the already-served editor. Disabling it or making it read-only
+    // would switch Gboard to a different layout in the middle of the hide.
+    val holdClosingEditor = drawerBlocksInput && routeInputOwned && !drawerSearchOwnsIme &&
+        inputFocused && imeStillOnScreen && (state.enabled || state.drawerKeepsComposerAppearance)
+    val retainInputConnection = inputOwned || holdClosingEditor
+    androidx.compose.runtime.LaunchedEffect(retainInputConnection) {
+        if (!retainInputConnection && inputFocused) {
+            app.daiyu.android.ui.components.InputDismissal.run { focus.clearFocus(force = true) }
+        }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val editing = actions.editingMessageKey != null
@@ -334,7 +350,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                             onValueChange = { value ->
                                 // Explicit dismissal and ON_STOP must not write back a collapsed selection.
                                 if (((!lifecycleDismissInProgress && !isInputDismissInProgress() && !app.daiyu.android.ui.components.InputDismissal.inProgress) || value.text != references.text) &&
-                                    pageActive && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                                    !drawerBlocksInput && pageActive && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
                                     mountedGeneration == currentEditorGeneration && state.enabled && currentEditorEnabled) {
                                     val bodyChanged = value.text != references.text
                                     val next = references.edit(value.text)
@@ -359,9 +375,20 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                     }
                                 }
                             },
-                            enabled = state.enabled,
-                            readOnly = !inputOwned,
-                            modifier = Modifier.testTag("chat-draft").focusProperties { canFocus = inputOwned }.onFocusChanged { inputFocused = it.isFocused; onInputFocusChanged(it.isFocused) }.fillMaxWidth().heightIn(min = 53.dp, max = 176.dp)
+                            enabled = state.enabled || holdClosingEditor,
+                            readOnly = !retainInputConnection,
+                            modifier = Modifier.testTag("chat-draft")
+                                .onPreviewKeyEvent { drawerBlocksInput }
+                                .focusProperties { canFocus = retainInputConnection }
+                                .onFocusChanged {
+                                    val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+                                    if (trace.active && inputFocused != it.isFocused) {
+                                        trace.record("chat_draft_ime_focus", "focused" to it.isFocused,
+                                            "ime_inset_px" to ime.getBottom(density))
+                                    }
+                                    inputFocused = it.isFocused
+                                    onInputFocusChanged(it.isFocused)
+                                }.fillMaxWidth().heightIn(min = 53.dp, max = 176.dp)
                                 .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 7.dp),
                             maxLines = 6, textStyle = MiuixTheme.textStyles.body1.copy(color = chrome.text, fontSize = 16.sp, lineHeight = 24.sp),
                             cursorBrush = SolidColor(if (WindowInsets.isImeVisible) chrome.accent else Color.Unspecified),

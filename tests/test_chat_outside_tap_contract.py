@@ -41,7 +41,7 @@ class ChatOutsideTapContractTest(unittest.TestCase):
         self.assertLess(dismiss.index('inputDismissInProgress = true'), dismiss.index('hideChatInputIme(focus, keyboard, view, source = "chat_outside_tap")'))
         self.assertIn('finally {', dismiss)
         self.assertLess(dismiss.index('hideChatInputIme(focus, keyboard, view, source = "chat_outside_tap")'), dismiss.index('inputDismissInProgress = false'))
-        self.assertIn('ChatTopBar(state.title, actions, modifier = dismissInputOnTap', text)
+        self.assertIn('ChatTopBar(state.title, actions, dismissImeOnTap = dismissInputOnTap', text)
         self.assertIn('modifier = dismissInputOnTap.testTag("chat-status")', text)
         self.assertIn('rememberMessageRevisionExit(state.turns, state.submissionPreview?.takeUnless { it.editMedia != null }, presentationActive)', text)
         self.assertIn('val displayedTurns = revisionExit?.original ?: projectedTurns', text)
@@ -60,7 +60,9 @@ class ChatOutsideTapContractTest(unittest.TestCase):
     def test_editor_reports_real_focus_without_changing_ime_or_draft_model(self):
         text = (CHAT / 'ChatComposer.kt').read_text()
         self.assertIn('onInputFocusChanged: (Boolean) -> Unit = {}', text)
-        self.assertIn('.onFocusChanged { inputFocused = it.isFocused; onInputFocusChanged(it.isFocused) }', text)
+        focus = text.split('.onFocusChanged {', 1)[1].split('.fillMaxWidth()', 1)[0]
+        self.assertIn('inputFocused = it.isFocused', focus)
+        self.assertIn('onInputFocusChanged(it.isFocused)', focus)
         self.assertIn('lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)', text)
         self.assertIn('isInputDismissInProgress: () -> Boolean = { false }', text)
         self.assertIn('if (((!lifecycleDismissInProgress && !isInputDismissInProgress() && !app.daiyu.android.ui.components.InputDismissal.inProgress) || value.text != references.text) &&', text)
@@ -109,7 +111,7 @@ class ChatOutsideTapContractTest(unittest.TestCase):
         self.assertIn('import androidx.compose.foundation.layout.isImeVisible', text)
         self.assertIn('cursorBrush = SolidColor(if (WindowInsets.isImeVisible) chrome.accent else Color.Unspecified)', text)
         self.assertEqual(1, text.count('clearFocus('))
-        self.assertIn('LaunchedEffect(inputOwned) {\n        if (!inputOwned && inputFocused) focus.clearFocus(force = true)', text)
+        self.assertIn('LaunchedEffect(retainInputConnection) {\n        if (!retainInputConnection && inputFocused)', text)
         self.assertIn('onInputFocusChanged(it.isFocused)', text)
         android = (ANDROID / 'ChatComposerImeActivityTest.kt').read_text()
         hidden = android.split('fun testHiddenImeStopsCaretDrawingEvenWhenDraftRemainsFocused()', 1)[1]

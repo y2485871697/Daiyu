@@ -97,7 +97,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -204,8 +203,6 @@ internal fun ConversationSidePaneScaffold(
     val backdrop = rememberTopBarBackdrop()
     val sceneLifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val navigationEventState = rememberNavigationEventState(NavigationEventInfo.None)
-    val focusManager = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
     val view = LocalView.current
     val drawerState = rememberDrawerState(
         initialValue = if (visible) DrawerValue.Open else DrawerValue.Closed,
@@ -272,13 +269,15 @@ internal fun ConversationSidePaneScaffold(
             }
     }
 
-    LaunchedEffect(drawerState, visible, focusManager, keyboard, view) {
+    LaunchedEffect(drawerState, view) {
         snapshotFlow {
-            visible ||
+            currentVisible ||
                 drawerState.targetValue == DrawerValue.Open ||
                 drawerState.currentValue == DrawerValue.Open
         }.collect { shouldHide ->
-            if (shouldHide) hideChatInputIme(focusManager, keyboard, view)
+            // Hide without switching the visible IME to a non-editor connection.
+            // The composer releases the outgoing editor when its animated inset reaches zero.
+            if (shouldHide) hideManagedInputIme(view)
         }
     }
 

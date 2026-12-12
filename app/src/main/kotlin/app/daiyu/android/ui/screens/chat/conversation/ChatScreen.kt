@@ -475,7 +475,7 @@ internal fun DaiyuChatScreen(
         Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)
             .windowInsetsPadding(stableStatusBars),
     ) {
-        ChatTopBar(state.title, actions, modifier = dismissInputOnTap.onGloballyPositioned { headerGeometry.title = it }, assistantLabel = state.composer.assistantLabel, modelLabel = state.composer.modelLabel,
+        ChatTopBar(state.title, actions, dismissImeOnTap = dismissInputOnTap, modifier = Modifier.onGloballyPositioned { headerGeometry.title = it }, assistantLabel = state.composer.assistantLabel, modelLabel = state.composer.modelLabel,
             interactiveModeEnabled = state.interactiveModeEnabled,
             interactiveModeChangeEnabled = state.interactiveModeChangeEnabled,
             automaticCompression = state.automaticCompression, automaticCompressionPending = state.automaticCompressionPending,

@@ -289,11 +289,19 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
             mainThread { restingSendBottom = send.positionOnScreen.y + send.size.height }
             node("chat-draft").performTouchInput { click() }
             val shown = settledFrame(visible = true, before = before)
+            node("chat-draft").assertIsFocused()
+            val focusLossInsets = mutableListOf<Int>()
             val preDrawFrames = mutableListOf<DismissalSample>()
             val insetFrames = mutableListOf<DismissalSample>()
             var startedAt = 0L
             val lease = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
                 val frames = when (row.optString("event")) {
+                    "chat_draft_ime_focus" -> {
+                        if (startedAt != 0L && !row.getBoolean("focused")) {
+                            focusLossInsets += row.getInt("ime_inset_px")
+                        }
+                        return@observe
+                    }
                     "drawer_ime_geometry" -> preDrawFrames
                     "drawer_ime_draw" -> insetFrames
                     else -> return@observe
@@ -338,7 +346,14 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                 assertEquals("$path send button must follow the IME in the same drawn frame: $frame",
                     frame.imeLift.toFloat(), restingSendBottom - frame.sendBottom, tolerance)
             }
-            if (openDrawer) assertBackgroundDraftDoesNotOwnFocus()
+            if (openDrawer) {
+                assertBackgroundDraftDoesNotOwnFocus()
+                assertEquals("Drawer must not detach the served editor until IME has reached rest", listOf(0),
+                    focusLossInsets)
+            } else {
+                assertTrue("A direct IME dismissal must not transfer editor focus", focusLossInsets.isEmpty())
+                node("chat-draft").assertIsFocused()
+            }
         } finally {
             scales.forEach { (key, value) ->
                 shell(if (value == "null") "settings delete global $key" else "settings put global $key $value")

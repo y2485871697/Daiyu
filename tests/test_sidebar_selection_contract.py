@@ -185,7 +185,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('if (!searchFocusEnabled) {\n            searchActive = false', search)
         self.assertIn('enabled = searchFocusEnabled && searchActive', search)
         self.assertIn('canFocus = searchFocusEnabled && searchActive', search)
-        self.assertIn('if (shouldHide) hideChatInputIme(focusManager, keyboard, view)', pane)
+        self.assertIn('if (shouldHide) hideManagedInputIme(view)', pane)
 
     def test_single_sidebar_back_waits_for_hidden_native_ime_at_dispatch_boundary(self):
         test = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ConversationPaneManagementActivityTest.kt').read_text()

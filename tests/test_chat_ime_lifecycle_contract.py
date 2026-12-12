@@ -98,11 +98,11 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
         self.assertIn('val inputOwned = visit === front && requested && parentInputOwned', page)
         self.assertIn('LocalPageInputOwned provides inputOwned', page)
         self.assertIn('focusProperties { canFocus = inputOwned }.onPreviewKeyEvent { !authorized }', page)
-        effect = composer.split('LaunchedEffect(inputOwned)', 1)[1].split('val lifecycle =', 1)[0]
-        self.assertIn('if (!inputOwned && inputFocused) focus.clearFocus(force = true)', effect)
-        self.assertIn('!app.daiyu.android.ui.components.LocalConversationDrawerBlocksIme.current', composer)
-        self.assertIn('readOnly = !inputOwned', composer)
-        self.assertIn('focusProperties { canFocus = inputOwned }', composer)
+        effect = composer.split('LaunchedEffect(retainInputConnection)', 1)[1].split('val lifecycle =', 1)[0]
+        self.assertIn('if (!retainInputConnection && inputFocused)', effect)
+        self.assertIn('val inputOwned = routeInputOwned && !drawerBlocksInput', composer)
+        self.assertIn('readOnly = !retainInputConnection', composer)
+        self.assertIn('focusProperties { canFocus = retainInputConnection }', composer)
         self.assertNotIn('canFocus = pageActive', composer)
         navigation = self.read(ANDROID / 'ui/navigation/PageImeCompositionActivityTest.kt')
         self.assertIn('testRetainedRootKeepsInputOwnershipButNotActivityWhileParentPaused', navigation)

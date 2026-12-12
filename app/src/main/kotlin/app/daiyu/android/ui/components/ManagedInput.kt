@@ -104,12 +104,17 @@ private class InputEntry(
 )
 
 /** 将 Compose 输入框的焦点和屏幕边界登记到所在窗口，供点击外部时收起输入使用。 */
-internal fun Modifier.managedInput(): Modifier = composed {
+internal fun Modifier.managedInput(): Modifier = managedInputTapRegion(focusOwner = true)
+
+/** The tap's own action hides the IME; don't let the window clear the chat editor first. */
+internal fun Modifier.keepManagedInputOnTap(): Modifier = managedInputTapRegion(focusOwner = false)
+
+private fun Modifier.managedInputTapRegion(focusOwner: Boolean): Modifier = composed {
     val view = LocalView.current
     val focus = LocalFocusManager.current
     val state = remember(view, focus) { ComposeInputRegion() }
-    val entry = remember(view, focus) {
-        InputEntry(view, { state.focused }, { state.bounds(view) }) {
+    val entry = remember(view, focus, focusOwner) {
+        InputEntry(view, { focusOwner && state.focused }, { state.bounds(view) }) {
             if (state.focused) focus.clearFocus(force = true)
         }
     }

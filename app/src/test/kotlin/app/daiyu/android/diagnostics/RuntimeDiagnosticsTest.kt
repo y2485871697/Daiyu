@@ -35,16 +35,19 @@ class RuntimeDiagnosticsTest {
         RuntimeDiagnostics.install(directory)
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true
         try {
-            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CONVERSATION_DELETE,
-                RuntimeDiagnostics.Code.DELETE_GLOBAL_BUSY, size = 2, count = 1)
-            repeat(7) { repeat(48) { RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.UI_DISPATCH, RuntimeDiagnostics.Code.END) } }
+            RuntimeDiagnostics.enabled = false
+            RuntimeDiagnostics.conversationDeleteBlocked(RuntimeDiagnostics.ConversationDeleteBlock.GUI_ENTRY, 3)
+            RuntimeDiagnostics.enabled = true
+            RuntimeDiagnostics.conversationDeleteBlocked(RuntimeDiagnostics.ConversationDeleteBlock.PREPARATION, 2)
             RuntimeDiagnostics.awaitWrites()
+            for (index in 0..2) directory.resolve("trace-$index.jsonl").delete()
             val exported = RuntimeDiagnostics.export()
             val row = (0 until exported.length()).map(exported::getJSONObject)
                 .single { it.optString("stage") == "CONVERSATION_DELETE" }
             assertEquals("DELETE_GLOBAL_BUSY", row.getString("code"))
+            assertEquals("PREPARATION", row.getString("deletion_blocker"))
             assertEquals(2L, row.getLong("bytes_or_size"))
-            assertEquals(1L, row.getLong("revision_or_count"))
+            assertFalse(row.has("reason"))
             assertFalse(row.has("conversation_id"))
             assertTrue(directory.resolve("conversation-delete-failures.jsonl").isFile)
             RuntimeDiagnostics.clear()

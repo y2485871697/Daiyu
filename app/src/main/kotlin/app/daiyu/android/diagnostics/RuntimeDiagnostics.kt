@@ -499,6 +499,19 @@ internal object RuntimeDiagnostics {
         emit(stage, code, 0, 0, count, size, critical = code == Code.REJECTED || code == Code.UNKNOWN,
             sourceEpoch = sourceEpoch)
 
+    enum class ConversationDeleteBlock {
+        EMPTY_SELECTION, NOT_READY, RECOVERY_FAILED, CONTROLLER_CLOSED, DATA_OPERATION, PREPARATION,
+        CONVERSATION_CONFIGURATION, CATALOG_READERS, GENERATION_READERS, GENERATION_ENTRY,
+        VIRTUAL_DISPLAY_ENTRY, GUI_ENTRY, PENDING_SHIZUKU, PENDING_PLATFORM_ACTION, UNACCEPTED_TOOLS,
+        NON_PARALLEL_MAIN_RUN, SELECTED_OWNER_BUSY, IDLE_UNAVAILABLE, LIVE_CHILD_TASKS, MANAGED_TERMINAL_JOBS,
+    }
+
+    fun conversationDeleteBlocked(block: ConversationDeleteBlock, selected: Int) {
+        val code = if (block == ConversationDeleteBlock.SELECTED_OWNER_BUSY) Code.DELETE_OWNER_BUSY
+            else Code.DELETE_GLOBAL_BUSY
+        emit(Stage.CONVERSATION_DELETE, code, 0, 0, -1, selected.toLong(), deletionBlock = block)
+    }
+
     /** Sparse projection transitions are kept in the runtime ring even if frame capture is saturated. */
     internal fun compressionProjection(beforeNotices: Int, afterNotices: Int, beforeReceipts: Int, afterReceipts: Int,
         addedBoundaries: Int, removedBoundaries: Int, beforeRows: Int, afterRows: Int, sameRowKeys: Boolean,
@@ -638,12 +651,13 @@ internal object RuntimeDiagnostics {
     }
 
     private fun emit(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
-        failure: Throwable? = null, owner: Thread = Thread.currentThread(), critical: Boolean = false, stack: Boolean = false, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, sourceEpoch: Long = generation.get(), attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null) {
+        failure: Throwable? = null, owner: Thread = Thread.currentThread(), critical: Boolean = false, stack: Boolean = false, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, sourceEpoch: Long = generation.get(), attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null,
+        deletionBlock: ConversationDeleteBlock? = null) {
         val epoch = sourceEpoch
         if (directory == null || (!enabled && attachment == null && presentation == null) || epoch != generation.get()) return
         try {
             val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment, presentation,
-                imageSendTimings = imageSendTimings)
+                imageSendTimings = imageSendTimings, deletionBlock = deletionBlock)
             val retainProtocol = (failure as? app.daiyu.android.domain.ModelRequestException)?.failure ==
                 app.daiyu.android.domain.ModelFailure.PROTOCOL
             executor.execute {
@@ -666,7 +680,8 @@ internal object RuntimeDiagnostics {
     }
 
     private fun row(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
-        failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null): String {
+        failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null,
+        deletionBlock: ConversationDeleteBlock? = null): String {
         val runtime = Runtime.getRuntime()
         val value = JSONObject().put("time_ms", System.currentTimeMillis()).put("stage", stage.name).put("code", code.name)
             .put("process_id", processId).put("process_started_ns", processStartedNs)
@@ -676,6 +691,7 @@ internal object RuntimeDiagnostics {
         if (attachment != null) value.put("attachment", attachment)
         if (presentation != null) value.put("presentation", presentation)
         if (imageSendTimings != null) value.put("image_send_through_ms", imageSendTimings.json())
+        if (deletionBlock != null) value.put("deletion_blocker", deletionBlock.name)
         if (pixels != null) {
             fun bounds(region: app.daiyu.android.gui.GuiBounds) =
                 JSONArray(listOf(region.left, region.top, region.right, region.bottom))

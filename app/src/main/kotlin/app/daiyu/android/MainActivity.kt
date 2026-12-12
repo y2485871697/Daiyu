@@ -7819,7 +7819,12 @@ class MainActivity : ComponentActivity() {
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CONVERSATION_DELETE, HC.DELETE_REQUESTED,
             size = owners.size.toLong())
         prompt = ConfirmPrompt("删除选中的 ${owners.size} 个会话？", "", "删除", true,
-            action = { guard { deleteRetainedConversations(owners) } }, showCloseButton = false, deletionAppearance = true)
+            action = {
+                guard(onDataBusy = {
+                    RuntimeDiagnostics.conversationDeleteBlocked(RuntimeDiagnostics.ConversationDeleteBlock.DATA_OPERATION,
+                        owners.size)
+                }) { deleteRetainedConversations(owners) }
+            }, showCloseButton = false, deletionAppearance = true)
     }
     private fun editRetainedConversation(item: ConversationSummaryUi, folder: Boolean) { guard { editConversation(item.id, folder) } }
     private fun editConversation(id: String, folder: Boolean) {
@@ -7905,9 +7910,12 @@ class MainActivity : ComponentActivity() {
         selectPaneConversation(hit.conversationId, ChatScrollRequest(0, hit.messageId, false, hit.segmentIndex, ownerMessageId = hit.ownerMessageId))
     }
     private fun toast(text: String) { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
-    private fun guard(action: () -> Unit) {
-        try { requireActivityUsable(); check(!controller.dataBusy); action() }
-        catch (_: Exception) { toast("操作或保存失败") }
+    private fun guard(onDataBusy: (() -> Unit)? = null, action: () -> Unit) {
+        try {
+            requireActivityUsable()
+            check(!controller.dataBusy) { onDataBusy?.invoke(); "数据操作进行中" }
+            action()
+        } catch (_: Exception) { toast("操作或保存失败") }
     }
     private fun editComposerSuccessor(successor: ComposerSuccessorDraft, value: String, start: Int, end: Int): Boolean {
         if (currentComposerSuccessor() !== successor || !currentChatControlAvailable() ||

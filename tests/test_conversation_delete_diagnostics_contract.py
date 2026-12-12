@@ -10,20 +10,31 @@ class ConversationDeleteDiagnosticsContractTest(unittest.TestCase):
     def test_delete_admission_keeps_all_existing_busy_guards_and_records_which_gate_rejected(self):
         controller = (APP / "ChatController.kt").read_text()
         gate = controller.split("private fun generationDeletionBlockedReason(", 1)[1].split(
-            "private fun generationDeletionAvailable(", 1)[0]
-        for guard in (
-            "closed", "!ready", "recoveryFailed", "dataBusy", "preparing",
-            "conversationConfigurations.occupied", "catalogDeletionReaders != 0", "generationReaders != 0",
-            "generationEntry != null", "virtualDisplayEntry != null", "guiEntry != null",
-            "pendingShizuku != null", "pendingPlatformAction != null", "unacceptedTools.isNotEmpty()",
-            "mainRuns.values.any { !it.parallelText }", "conversationDeletionBlocked",
+            "private fun recordConversationDelete(", 1)[0]
+        for guard, reason in (
+            ("owners.isEmpty()", "EMPTY_SELECTION"), ("closed", "CONTROLLER_CLOSED"),
+            ("!ready", "NOT_READY"), ("recoveryFailed", "RECOVERY_FAILED"),
+            ("dataBusy", "DATA_OPERATION"), ("preparing", "PREPARATION"),
+            ("conversationConfigurations.occupied", "CONVERSATION_CONFIGURATION"),
+            ("catalogDeletionReaders != 0", "CATALOG_READERS"), ("generationReaders != 0", "GENERATION_READERS"),
+            ("generationEntry != null", "GENERATION_ENTRY"), ("virtualDisplayEntry != null", "VIRTUAL_DISPLAY_ENTRY"),
+            ("guiEntry != null", "GUI_ENTRY"), ("pendingShizuku != null", "PENDING_SHIZUKU"),
+            ("pendingPlatformAction != null", "PENDING_PLATFORM_ACTION"),
+            ("unacceptedTools.isNotEmpty()", "UNACCEPTED_TOOLS"),
+            ("mainRuns.values.any { !it.parallelText }", "NON_PARALLEL_MAIN_RUN"),
+            ("owners.any { conversationDeletionBlocked(ConversationId(it)) }", "SELECTED_OWNER_BUSY"),
+            ("!idleAvailable()", "IDLE_UNAVAILABLE"), ("hasLiveChildTasks()", "LIVE_CHILD_TASKS"),
+            ("managedTerminalJobs.isNotEmpty()", "MANAGED_TERMINAL_JOBS"),
         ):
-            self.assertIn(guard, gate)
-        self.assertIn("check(generationDeletionAvailable(selected)) { \"请等待后台子任务实际结束\" }", controller)
+            self.assertIn(f"{guard} -> DeleteBlock.{reason}", gate)
+        self.assertIn("conversationDeleteBlocked(block, selected?.size ?: -1)", controller)
+        self.assertIn("check(block == null)", controller)
+        self.assertIn("conversationDeleteBlocked(deletionBlock, deletionOwners.size)", controller)
+        self.assertIn("check(deletionBlock == null)", controller)
         self.assertIn("DELETE_WORKER_FAILED", controller)
         self.assertIn("DELETE_COMPLETED", controller)
 
-    def test_retained_diagnostics_contain_only_stage_code_and_counts(self):
+    def test_retained_diagnostics_use_a_closed_blocker_code_and_no_conversation_identity(self):
         diagnostics = (APP / "diagnostics/RuntimeDiagnostics.kt").read_text()
         main = (APP / "MainActivity.kt").read_text()
         self.assertIn("CONVERSATION_DELETE", diagnostics)
@@ -32,6 +43,11 @@ class ConversationDeleteDiagnosticsContractTest(unittest.TestCase):
         for event in ("DELETE_REQUESTED", "DELETE_OWNER_BUSY"):
             self.assertIn(event, main)
         self.assertIn("size = owners.size.toLong()", main)
+        self.assertIn('value.put("deletion_blocker", deletionBlock.name)', diagnostics)
+        self.assertIn('fun conversationDeleteBlocked(block: ConversationDeleteBlock, selected: Int)', diagnostics)
+        self.assertIn('guard(onDataBusy = {', main)
+        self.assertIn('RuntimeDiagnostics.ConversationDeleteBlock.DATA_OPERATION', main)
+        self.assertIn('check(!controller.dataBusy) { onDataBusy?.invoke();', main)
         # The retained event API accepts only categorical codes and bounded aggregate counts.
         self.assertNotIn("conversation.id.value", main.split("Stage.CONVERSATION_DELETE", 1)[1].split("fun confirmDelete(", 1)[0])
 

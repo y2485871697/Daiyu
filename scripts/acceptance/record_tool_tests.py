@@ -589,6 +589,7 @@ COMPRESSION_DIALOG_MODULES = (
 WORKSPACE_ENTRY_PLATFORM_CLASSES = (
     "app.daiyu.android.WorkspaceEntryActionsActivityTest", "app.daiyu.android.PrivateWorkspacePanelTest",
 )
+WORKSPACE_LAZY_PLATFORM_CLASSES = WORKSPACE_ENTRY_PLATFORM_CLASSES + ("app.daiyu.android.OtherPagePositionActivityTest",)
 WORKSPACE_ENTRY_MODULES = (
     "test_workspace_entry_mutations_contract", "test_linux_files_style_contract",
     "test_workspace_picker_contract", "test_workspace_delete_scope",
@@ -1205,7 +1206,8 @@ def command_for(python, env):
             and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(WORKSPACE_IMPORT_PLATFORM_CLASSES)):
         return [python, "-B", "-m", "unittest", *WORKSPACE_IMPORT_MODULES, "-v"], "workspace-import-targeted"
     if (env.get("SMOKE_MODE") == "smoke"
-            and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(WORKSPACE_ENTRY_PLATFORM_CLASSES)):
+            and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) in (
+                sorted(WORKSPACE_ENTRY_PLATFORM_CLASSES), sorted(WORKSPACE_LAZY_PLATFORM_CLASSES))):
         return [python, "-B", "-m", "unittest", *WORKSPACE_ENTRY_MODULES, "-v"], "workspace-entry-targeted"
     if (env.get("SMOKE_MODE") == "smoke"
             and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(SCROLL_POPUP_PLATFORM_CLASSES)):

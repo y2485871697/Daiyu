@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.lifecycle.Lifecycle
@@ -52,14 +53,15 @@ class OtherPagePositionActivityTest : WiredActivityTestCase() {
         repeat(40) { File(nested, "file-${it.toString().padStart(2, '0')}.txt").writeText("fixture") }
         try {
             mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = true) {
-                val panel = rememberLinuxRootfsPanel(root)
-                SettingsScaffoldPage("Rootfs 位置", {}) { item("rootfs") { panel() } }
+                val listState = rememberLazyListState()
+                val panel = rememberLinuxRootfsPanel(root, onDirectoryChanged = { listState.requestScrollToItem(0) })
+                SettingsScaffoldPage("Rootfs 位置", {}, listState = listState, content = panel.content)
             } } }
             awaitUniqueTag("linux-rootfs-entry:nested")
             node("linux-rootfs-entry:nested").performClick()
             val tag = "linux-rootfs-entry:nested/file-30.txt"
-            awaitUniqueTag(tag)
-            node("page:Rootfs 位置").scrollToDescendant(hasTestTag(tag))
+            awaitUniqueTag("linux-rootfs-entry:nested/file-00.txt")
+            node("page:Rootfs 位置").performScrollToKey(tag)
             for (stop in listOf(false, true)) {
                 val before = position("Rootfs 位置", tag)
                 assertTrue(before.scroll > 0f)

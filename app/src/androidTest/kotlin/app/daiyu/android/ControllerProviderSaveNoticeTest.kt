@@ -65,6 +65,68 @@ class ControllerProviderSaveNoticeTest : InstrumentationTestCase() {
         } finally { fixture.close() }
     }
 
+    fun testProviderSaveAndRegistrationDoNotInterruptStreaming() {
+        val snapshots = java.util.concurrent.LinkedBlockingQueue<app.daiyu.android.model.ProviderSnapshot>()
+        val fixture = RunControlFixture(instrumentation.targetContext, onSession = { provider, _, _ -> snapshots.add(provider) })
+        try {
+            val controller = fixture.controller
+            awaitControl("controller ready") { controller.ready }
+            val conversation = fixture.database.create("default")
+            fun send(text: String) {
+                val ticket = ChatController.TextSendTicket()
+                fixture.database.draft(conversation.id, text)
+                controlMain {
+                    assertTrue(controller.sendText(conversation, 1, 1, text, ticket) { result ->
+                        controller.acknowledgeTextSend(ticket)
+                        assertTrue(result is ChatController.TextSendResult.Accepted)
+                    })
+                }
+            }
+            val first = fixture.session(holdSeconds = 90)
+            send("use original connection")
+            assertTrue(first.entered.await(10, TimeUnit.SECONDS))
+            val running = checkNotNull(controller.activeFor(conversation.id)).runId
+            val original = checkNotNull(snapshots.poll(5, TimeUnit.SECONDS))
+            val updated = fixture.settings.load().copy(apiKey = "synthetic-rotated-key")
+            val editor = controller.providers.activeEditor()
+            val editing = controller.providers.editing(editor)
+            val saved = AtomicReference<Boolean>()
+            controlMain {
+                assertTrue(controller.providerConfigurationAvailable())
+                controller.saveProviderSettings(editor, updated, editing, protocolChangeAuthorized = false,
+                    requestOptionsReplacementAuthorized = false, owner = ModelSettingsSaveOwner()) { saved.set(it) }
+                assertFalse(controller.dataBusy)
+            }
+            awaitControl("provider save finished") { saved.get() != null }
+            assertEquals(true, saved.get())
+            assertEquals(updated.apiKey, fixture.settings.load().apiKey)
+            val before = controller.providers.snapshot()
+            val added = AtomicReference<app.daiyu.android.storage.ProviderRegistrySnapshot>()
+            val registered = CountDownLatch(1)
+            controlMain {
+                controller.registerProvider(before.revision, ModelSettingsSaveOwner(), "Concurrent provider",
+                    updated, protocolChangeAuthorized = false, enabled = true,
+                    register = { it() }, afterRegistration = { _, _ -> }) {
+                    added.set(it); registered.countDown()
+                }
+                assertFalse(controller.dataBusy)
+            }
+            assertTrue(registered.await(10, TimeUnit.SECONDS))
+            assertTrue(checkNotNull(added.get()).providers.any { it.name == "Concurrent provider" })
+            assertEquals(before.activeSlotId, controller.providers.snapshot().activeSlotId)
+            assertEquals(running, controller.activeFor(conversation.id)?.runId)
+            assertEquals(1L, first.cancelled.count)
+            assertEquals("synthetic-key", original.apiKey)
+            first.release.countDown()
+            awaitControl("first response persisted") { controller.activeFor(conversation.id) == null }
+            val second = fixture.session(held = false)
+            send("use saved connection")
+            assertTrue(second.entered.await(10, TimeUnit.SECONDS))
+            assertEquals(updated.apiKey, checkNotNull(snapshots.poll(5, TimeUnit.SECONDS)).apiKey)
+            awaitControl("second response persisted") { controller.activeFor(conversation.id) == null }
+        } finally { fixture.close() }
+    }
+
     private fun save(revoked: Boolean) {
         val fixture = RunControlFixture(instrumentation.targetContext)
         try {
@@ -83,12 +145,13 @@ class ControllerProviderSaveNoticeTest : InstrumentationTestCase() {
                     result.set(it)
                     completed.countDown()
                 }
-                assertTrue(fixture.controller.dataBusy)
+                assertFalse(fixture.controller.dataBusy)
+                assertFalse(fixture.controller.providerConfigurationAvailable())
             }
             assertTrue(completed.await(10, TimeUnit.SECONDS))
             assertEquals(!revoked, result.get())
             controlMain {
-                assertFalse(fixture.controller.dataBusy)
+                assertTrue(fixture.controller.providerConfigurationAvailable())
                 if (revoked) assertEquals("提供商或余额保存未完整确认；请重新打开详情核对", fixture.controller.consumeDataNotice())
                 else assertNull(fixture.controller.consumeDataNotice())
             }

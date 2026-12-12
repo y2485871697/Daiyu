@@ -70,7 +70,7 @@ class ProviderSearchSaveContractTest(unittest.TestCase):
         source = (UI / 'ProviderManagementRoute.kt').read_text()
         self.assertIn('reportFailure: (String) -> Unit', source)
         self.assertIn('if (creating === newProvider) newProvider.error = message', source)
-        mutation = source.split('fun mutate(', 1)[1].split('DisposableEffect(controller)', 1)[0]
+        mutation = source.split('fun submitRegistryMutation(', 1)[1].split('fun mutate(', 1)[0]
         self.assertEqual(2, mutation.count('reportFailure('))
         self.assertIn('if (current(p))', mutation)
 

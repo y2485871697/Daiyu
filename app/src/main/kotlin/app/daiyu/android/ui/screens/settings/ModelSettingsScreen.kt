@@ -128,10 +128,12 @@ internal fun ModelSettingsScreen(
     onOAuthLogin: (() -> Unit)? = null,
     oauthLoginRunning: Boolean = false,
     saveSucceeded: Boolean = false,
+    deleteEnabled: Boolean = enabled,
 ) {
     val oauthOnly = draft.oauth != null || onOAuthLogin != null
     val latestDraft by rememberUpdatedSettingsDraft(draft)
     val latestEnabled by rememberUpdatedState(enabled && !LocalProviderConfigurationSavePending.current)
+    val latestDeleteEnabled by rememberUpdatedState(deleteEnabled && !LocalProviderConfigurationSavePending.current)
     val connection = rememberSettingsConnectionTest(draft, enabled, testConnection)
     val balance = rememberProviderBalanceTest(draft, enabled, testBalance)
     var fieldsSaveError by remember(draft) { mutableStateOf<String?>(null) }
@@ -311,8 +313,8 @@ internal fun ModelSettingsScreen(
                     .padding(horizontal = 28.dp, vertical = 8.dp))
         }
         if (onDelete != null) item(key = "provider_delete") {
-            ProviderActionButton(text = "删除提供商", enabled = enabled, onClick = {
-                if (latestEnabled && latestDraft === draft) {
+            ProviderActionButton(text = "删除提供商", enabled = deleteEnabled, onClick = {
+                if (latestDeleteEnabled && latestDraft === draft) {
                     connection.cancel(); balance.cancel(); onDelete()
                 }
             }, colors = deletionButtonColors(),

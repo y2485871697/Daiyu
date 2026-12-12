@@ -23,6 +23,8 @@ import app.daiyu.android.model.catalog.SavedModelCatalogPersistence
 import app.daiyu.android.storage.*
 import app.daiyu.android.ui.components.DaiyuConfirmDialog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
@@ -279,17 +281,17 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
             })
         }
     }
-    fun mutate(expected: ProviderRegistrySnapshot, p: ProviderPagePermit,
+    fun submitRegistryMutation(expected: ProviderRegistrySnapshot, p: ProviderPagePermit,
         completed: ((ProviderRegistrySnapshot) -> Unit)? = null,
         reportFailure: (String) -> Unit = { notice = it },
-        action: (ProviderRepository, Long, () -> Unit) -> ProviderRegistrySnapshot,
+        start: ((ProviderRegistrySnapshot?) -> Unit) -> Unit,
     ) {
         if (!current(p) || registry !== expected || detail != null || loading || busy != null) return
         confirmation = null
         val navigation = serial
         val ticket = Any(); busy = ticket
         try {
-            controller.mutateProviders(expected.revision, p.save, action) { result ->
+            start { result ->
                 if (busy === ticket) busy = null
                 if (current(p)) {
                     if (result != null) {
@@ -301,10 +303,35 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
             }
         } catch (_: Exception) { if (busy === ticket) busy = null; if (current(p)) reportFailure("请等待当前运行或数据操作结束。") }
     }
+    fun mutate(expected: ProviderRegistrySnapshot, p: ProviderPagePermit,
+        completed: ((ProviderRegistrySnapshot) -> Unit)? = null,
+        action: (ProviderRepository, Long, () -> Unit) -> ProviderRegistrySnapshot,
+    ) = submitRegistryMutation(expected, p, completed) { result ->
+        controller.mutateProviders(expected.revision, p.save, action) { result(it) }
+    }
+    fun refreshDirectoryIfIdle() {
+        if (busy == null && !loading && detail == null && creating == null && !checkingRegistry) refresh()
+    }
     DisposableEffect(controller) {
-        val listener: () -> Unit = { version++; if (busy == null && !loading && detail == null && creating == null && !checkingRegistry) refresh() }
+        var ready = controller.ready
+        var dataRevision = controller.dataRevision
+        var catalogRevision = controller.modelDeletionRevision
+        val listener: () -> Unit = {
+            version++
+            // Streaming chunks update admission state, not the provider directory. Re-reading on
+            // every chunk would repeatedly disable Add while the registry was being checked.
+            if (ready != controller.ready || dataRevision != controller.dataRevision || catalogRevision != controller.modelDeletionRevision) {
+                ready = controller.ready
+                dataRevision = controller.dataRevision
+                catalogRevision = controller.modelDeletionRevision
+                refreshDirectoryIfIdle()
+            }
+        }
         controller.observe(listener)
         onDispose { controller.unobserve(listener) }
+    }
+    LaunchedEffect(repo) {
+        repo.changesFlow.drop(1).collect { refreshDirectoryIfIdle() }
     }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -397,9 +424,9 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
         // Loading and detail share one visual route; loading must not discard its entry animation.
         BackHandler(previewEnabled = selectedSlots == null) { back() }
         val p = permit
-        val enabled = version.let { current(p) && controller.ready && controller.active == null &&
-            !controller.dataBusy && !controller.hasLiveChildTasks() && busy == null && !loading && !checkingRegistry &&
-            (detail == null || detail?.live?.get() == true) }
+        val configurationEnabled = version.let { current(p) && controller.providerConfigurationAvailable() &&
+            busy == null && !loading && !checkingRegistry && (detail == null || detail?.live?.get() == true) }
+        val enabled = configurationEnabled && controller.active == null && !controller.hasLiveChildTasks()
         val modelDeletionEnabled = current(p) && controller.ready && !controller.dataBusy &&
             busy == null && !loading && !checkingRegistry && (detail == null || detail?.live?.get() == true)
         val modelScrollOwner = detail?.pageUi ?: pausedDraft?.pageUi
@@ -421,20 +448,20 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
             var modelTab by newProvider.pageUi.modelTab
             app.daiyu.android.diagnostics.ObserveFrameContext("provider-tab", if (modelTab) "models" else "connection")
             val tabs: LazyListScope.() -> Unit = {
-                if (!newProvider.oauthOnly) item("provider-tabs") { ProviderSettingsTabs(modelTab, enabled || configurationSavePending) {
-                    if (current(p) && enabled && busy == null && !controller.dataBusy && creating === newProvider) modelTab = it
+                if (!newProvider.oauthOnly) item("provider-tabs") { ProviderSettingsTabs(modelTab, configurationEnabled || configurationSavePending) {
+                    if (current(p) && configurationEnabled && busy == null && !controller.dataBusy && creating === newProvider) modelTab = it
                 } }
             }
             if (modelTab) ProviderEmptyModelsPage(creationTitle, { back() }, tabs,
                 "请先在配置页保存提供商配置，再添加或拉取模型。",
                 listState = newProvider.pageUi.modelListState, queryState = newProvider.pageUi.modelQuery)
-            else configurationContent(ProviderConfigurationForm(draft, { if (current(p) && enabled && busy == null && !controller.dataBusy && creating === newProvider && newProvider.draft === draft) {
+            else configurationContent(ProviderConfigurationForm(draft, { if (current(p) && configurationEnabled && busy == null && !controller.dataBusy && creating === newProvider && newProvider.draft === draft) {
                 newProvider.balanceTestJob?.cancel(); newProvider.balanceTestJob = null; newProvider.error = null
                 newProvider.pageUi.configurationSaved.value = false; newProvider.draft = it
             } },
                 onSave = { submitted ->
                     val expected = registry
-                    if (current(p) && enabled && creating === newProvider && newProvider.draft === submitted && expected != null) {
+                    if (current(p) && configurationEnabled && creating === newProvider && newProvider.draft === submitted && expected != null) {
                         newProvider.pageUi.configurationSaved.value = false
                         newProvider.pageUi.configurationSaveCommitted = false
                         val value = runCatching {
@@ -447,36 +474,38 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                             submitted.providerSettings(ModelSettings("", "", "", false)).also { it.validateConnection() }
                         }
                         if (value.isFailure) newProvider.error = "未保存，请检查名称、连接配置及密钥。"
-                        else mutate(expected, p, completed = { result ->
+                        else submitRegistryMutation(expected, p, completed = { result ->
                             val added = result.providers.single { candidate -> expected.providers.none { it.slotId == candidate.slotId } }
                             open(added.slotId, savedPageUi = newProvider.pageUi)
                         }, reportFailure = { message ->
                             if (creating === newProvider) newProvider.error = message
-                        }) { repo, revision, admit ->
-                            newProvider.registration.beginSave()
-                            val created = try {
-                                repo.registerConfigured(revision, submitted.providerName.orEmpty().trim(), value.getOrThrow(),
-                                    submitted.protocol != submitted.savedProtocol, enabled = submitted.providerEnabled, admit = admit)
-                                    .also { result ->
-                                        val added = result.providers.single { candidate -> expected.providers.none { it.slotId == candidate.slotId } }
-                                        newProvider.registration.registered(added.slotId)
+                        }) { complete ->
+                            controller.registerProvider(expected.revision, p.save, submitted.providerName.orEmpty().trim(),
+                                value.getOrThrow(), submitted.protocol != submitted.savedProtocol, submitted.providerEnabled,
+                                register = { persist ->
+                                    newProvider.registration.beginSave()
+                                    try {
+                                        persist().also { result ->
+                                            val added = result.providers.single { candidate -> expected.providers.none { it.slotId == candidate.slotId } }
+                                            newProvider.registration.registered(added.slotId)
+                                        }
+                                    } finally { newProvider.registration.finishSave() }
+                                }, afterRegistration = { created, admit ->
+                                    submitted.providerBalanceConfiguration()?.let {
+                                        val added = created.providers.single { candidate -> expected.providers.none { it.slotId == candidate.slotId } }
+                                        val runtime = kotlinx.coroutines.runBlocking { controller.providerBalances.get(added.slotId) }
+                                        repo.withEditor(repo.editor(added.slotId)) { admit(); kotlinx.coroutines.runBlocking { runtime.save(checkNotNull(submitted.providerBalanceConfiguration(added.slotId))) } }
                                     }
-                            } finally { newProvider.registration.finishSave() }
-                            submitted.providerBalanceConfiguration()?.let {
-                                val added = created.providers.single { candidate -> expected.providers.none { it.slotId == candidate.slotId } }
-                                val runtime = kotlinx.coroutines.runBlocking { controller.providerBalances.get(added.slotId) }
-                                repo.withEditor(repo.editor(added.slotId)) { admit(); kotlinx.coroutines.runBlocking { runtime.save(checkNotNull(submitted.providerBalanceConfiguration(added.slotId))) } }
-                            }
-                            newProvider.pageUi.configurationSaveCommitted = true
-                            created
+                                    newProvider.pageUi.configurationSaveCommitted = true
+                                }, completed = complete)
                         }
                     }
                 }, onFetchCatalog = {}, onBack = { back() }, pageTitle = creationTitle, providerName = "",
-                headerContent = tabs, showCatalog = false, enabled = enabled && oauthAttempt == null,
+                headerContent = tabs, showCatalog = false, enabled = configurationEnabled && oauthAttempt == null,
                 savePending = configurationSavePending, errorText = newProvider.error,
                 engineeringUi = engineeringUi,
                 onOAuthLogin = if (!newProvider.oauthOnly) null else ({
-                    if (current(p) && enabled && busy == null && !controller.dataBusy && creating === newProvider && newProvider.draft === draft && oauthAttempt == null) {
+                    if (current(p) && configurationEnabled && busy == null && !controller.dataBusy && creating === newProvider && newProvider.draft === draft && oauthAttempt == null) {
                         oauthRegistryRevision = registry?.revision
                         oauthDraft = newProvider
                         oauthAttempt = java.util.UUID.randomUUID().toString()
@@ -491,7 +520,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 listState = newProvider.pageUi.configurationListState, speechOnly = newProvider.speechOnly,
                 testBalance = { value, requestCancelled, deliver ->
                     val configuration = value.providerBalanceConfiguration()
-                    if (!current(p) || !enabled || busy != null || controller.dataBusy || creating !== newProvider || newProvider.draft !== value ||
+                    if (!current(p) || !configurationEnabled || busy != null || controller.dataBusy || creating !== newProvider || newProvider.draft !== value ||
                         requestCancelled() || configuration == null || !configuration.queryEnabled ||
                         runCatching { configuration.validateProviderBinding() }.isFailure) false
                     else {
@@ -505,7 +534,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                         true
                     }
                 }, testConnection = if (newProvider.oauthOnly && draft.oauth == null) null else { value, cancelled, deliver ->
-                    if (!current(p) || !enabled || busy != null || controller.dataBusy || creating !== newProvider || newProvider.draft !== value || cancelled()) false
+                    if (!current(p) || !configurationEnabled || busy != null || controller.dataBusy || creating !== newProvider || newProvider.draft !== value || cancelled()) false
                     else runCatching { value.providerSettings(ModelSettings("", "", "", false)) }.getOrNull()?.let { settings ->
                         controller.testModelConnection(settings,
                             { !current(p) || creating !== newProvider || newProvider.draft !== value || cancelled() }) {
@@ -521,7 +550,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
             val saved = d.editing.settings
             val detailTitle = pageTitleOverride ?: d.name
             val save: (ModelSettingsDraftUi) -> Unit = { submitted ->
-                if (live() && enabled && busy == null && !controller.dataBusy && d.draft === submitted) {
+                if (live() && configurationEnabled && busy == null && !controller.dataBusy && d.draft === submitted) {
                     d.pageUi.configurationSaved.value = false
                     d.pageUi.configurationSaveCommitted = false
                     val value = runCatching {
@@ -571,13 +600,13 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                     }
                 }
             }
-            val change: (ModelSettingsDraftUi) -> Unit = { if (live() && enabled && busy == null && !controller.dataBusy && d.draft === draft) {
+            val change: (ModelSettingsDraftUi) -> Unit = { if (live() && configurationEnabled && busy == null && !controller.dataBusy && d.draft === draft) {
                 d.balanceTestJob?.cancel(); d.balanceTestJob = null; d.error = null
                 d.pageUi.configurationSaved.value = false; d.draft = it
             } }
             val balanceTest: ProviderBalanceTester = { value, requestCancelled, deliver ->
                 val configuration = value.providerBalanceConfiguration(d.editor.slotId)?.takeIf { runCatching { it.validateProviderBinding(); it.queryEnabled }.getOrDefault(false) }
-                if (!live() || !enabled || busy != null || controller.dataBusy || d.draft !== value || requestCancelled() || configuration == null) false
+                if (!live() || !configurationEnabled || busy != null || controller.dataBusy || d.draft !== value || requestCancelled() || configuration == null) false
                 else {
                     d.balanceTestJob?.cancel()
                     d.balanceTestJob = scope.launch {
@@ -604,7 +633,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
             fun connectionSettings(value: ModelSettingsDraftUi): ModelSettings? = try { value.providerSettings(saved) }
                 catch (_: IllegalArgumentException) { d.error = "自定义请求头无效，请检查后重试。"; null }
             val connection: ModelConnectionTester = { value, requestCancelled, deliver ->
-                if (!live() || !enabled || value.providerRequestDraft().let { !it.headerFieldsValid || !it.bodyFieldsValid } || requestCancelled() || d.draft !== value) false
+                if (!live() || !configurationEnabled || value.providerRequestDraft().let { !it.headerFieldsValid || !it.bodyFieldsValid } || requestCancelled() || d.draft !== value) false
                 else connectionSettings(value)?.let { settings ->
                     controller.testModelConnection(settings,
                         { cancelled() || requestCancelled() || d.draft !== value }) {
@@ -658,8 +687,8 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 app.daiyu.android.diagnostics.ObserveFrameContext("provider-tab", if (modelTab) "models" else "connection")
                 val tabs: LazyListScope.() -> Unit = {
                     item(key = "provider-tabs") {
-                        ProviderSettingsTabs(modelTab, enabled || configurationSavePending) { selected ->
-                            if (live() && enabled && busy == null && !controller.dataBusy && !configurationSavePending) modelTab = selected
+                        ProviderSettingsTabs(modelTab, configurationEnabled || configurationSavePending) { selected ->
+                            if (live() && configurationEnabled && busy == null && !controller.dataBusy && !configurationSavePending) modelTab = selected
                         }
                     }
                 }
@@ -669,7 +698,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                         listState = d.pageUi.modelListState, queryState = d.pageUi.modelQuery)
                 } else configurationContent(ProviderConfigurationForm(draft, change, save, {}, { back() },
                     modifier = connectionModifier, headerContent = tabs, showCatalog = false,
-                    pageTitle = detailTitle, providerName = d.name, enabled = enabled, savePending = configurationSavePending,
+                    pageTitle = detailTitle, providerName = d.name, enabled = configurationEnabled, deleteEnabled = enabled, savePending = configurationSavePending,
                     saveSucceeded = d.pageUi.configurationSaved.value && d.live.get(),
                     engineeringUi = engineeringUi, testConnection = connection,
                     credentialUnavailable = d.editing.credentialUnavailable, requestOptionsUnavailable = d.editing.requestOptionsUnavailable,
@@ -692,7 +721,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 }, modifier = connectionModifier, pageTitle = detailTitle, providerName = d.name,
                 // A normal list visit uses the configuration/model split for every provider.
                 twoTabs = true, ownerCurrent = live,
-                enabled = enabled, modelDeletionEnabled = modelDeletionEnabled, engineeringUi = engineeringUi, errorText = d.error?.takeIf { d.live.get() },
+                enabled = enabled, configurationEnabled = configurationEnabled, modelDeletionEnabled = modelDeletionEnabled, engineeringUi = engineeringUi, errorText = d.error?.takeIf { d.live.get() },
                 credentialUnavailable = d.editing.credentialUnavailable, requestOptionsUnavailable = d.editing.requestOptionsUnavailable,
                 headersUnavailable = d.editing.headersUnavailable,
                 testConnection = connection, localModelActions = actions, testBalance = balanceTest,
@@ -703,10 +732,10 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
         } else if (loading) {
             SettingsScaffoldPage("模型提供商", { back() }) { item { SettingsNote("正在读取提供商详情") } }
         } else if (authentication) {
-            ProviderAuthenticationPage(enabled && oauthAttempt == null, null, onBack = { back() }, onApiKey = {
-                if (current(p) && enabled) creating = NewProviderDraft(ProviderProtocol.RESPONSES)
+            ProviderAuthenticationPage(configurationEnabled && oauthAttempt == null, null, onBack = { back() }, onApiKey = {
+                if (current(p) && configurationEnabled) creating = NewProviderDraft(ProviderProtocol.RESPONSES)
             }, onOAuth = {
-                if (current(p) && enabled && oauthAttempt == null) {
+                if (current(p) && configurationEnabled && oauthAttempt == null) {
                     notice = null
                     creating = NewProviderDraft(ProviderProtocol.RESPONSES, oauthOnly = true)
                 }
@@ -716,11 +745,12 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
             val selection = selectedSlots
             ProviderDirectoryPage(registry, summaries, query, { query = it }, enabled && registry != null,
                 notice, onBack = { back() },
-                onAddOpenAi = { if (current(p) && enabled) authentication = true },
-                onAddAnthropic = { if (current(p) && enabled) creating = NewProviderDraft(ProviderProtocol.MESSAGES) },
-                onAddSpeech = { if (current(p) && enabled) creating = NewProviderDraft(ProviderProtocol.CHAT_COMPLETIONS, speechOnly = true) },
+                onAddOpenAi = { if (current(p) && configurationEnabled) authentication = true },
+                onAddAnthropic = { if (current(p) && configurationEnabled) creating = NewProviderDraft(ProviderProtocol.MESSAGES) },
+                onAddSpeech = { if (current(p) && configurationEnabled) creating = NewProviderDraft(ProviderProtocol.CHAT_COMPLETIONS, speechOnly = true) },
                 onOpen = { if (current(p) && modelDeletionEnabled) open(it.slotId) },
                 navigationEnabled = modelDeletionEnabled,
+                addEnabled = configurationEnabled && registry != null,
                 currentProviderSlotId = currentProviderSlotId,
                 onSelect = { if (current(p) && enabled && registry === displayedRegistry && selectedSlots == null) selectedSlots = setOf(it.slotId) },
                 selectedSlots = selectedSlots,

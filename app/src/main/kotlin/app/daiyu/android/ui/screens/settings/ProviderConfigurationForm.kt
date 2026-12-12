@@ -57,6 +57,7 @@ internal class ProviderConfigurationForm(
     val speechOnly: Boolean = false,
     val onOAuthLogin: (() -> Unit)? = null,
     val oauthLoginRunning: Boolean = false,
+    val deleteEnabled: Boolean = enabled,
 ) {
     @Composable
     fun Content() {
@@ -89,7 +90,7 @@ internal class ProviderConfigurationForm(
                 engineeringUi = engineeringUi, testConnection = testConnection,
                 onManageLocalModels = onManageLocalModels, pageTitle = pageTitle, headerContent = headerContent,
                 showCatalog = showCatalog, providerName = providerName, testBalance = testBalance,
-                onDelete = onDelete, speechOnly = speechOnly, onOAuthLogin = onOAuthLogin,
+                onDelete = onDelete, deleteEnabled = deleteEnabled, speechOnly = speechOnly, onOAuthLogin = onOAuthLogin,
                 oauthLoginRunning = oauthLoginRunning, saveSucceeded = saveSucceeded,
             )
         }

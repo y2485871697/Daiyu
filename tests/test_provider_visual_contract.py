@@ -113,8 +113,8 @@ class ProviderVisualContractTest(unittest.TestCase):
     def test_delete_keeps_color_cancel_and_owner_guards(self):
         source = (SRC / 'ModelSettingsScreen.kt').read_text()
         delete = source.split('if (onDelete != null) item(key = "provider_delete")', 1)[1]
-        for fragment in ('ProviderActionButton(text = "删除提供商", enabled = enabled',
-                         'if (latestEnabled && latestDraft === draft)',
+        for fragment in ('ProviderActionButton(text = "删除提供商", enabled = deleteEnabled',
+                         'if (latestDeleteEnabled && latestDraft === draft)',
                          'connection.cancel(); balance.cancel(); onDelete()',
                          'colors = deletionButtonColors()',
                          'testTag("provider-delete").padding(horizontal = 28.dp, vertical = 4.dp)'):
@@ -125,7 +125,7 @@ class ProviderVisualContractTest(unittest.TestCase):
         anthropic = source.split('SettingsRow("新增 Anthropic"', 1)[1].split('SettingsRow("新增豆包语音"', 1)[0]
         self.assertIn('Box(Modifier.size(24.dp).testTag("provider-add-anthropic-icon"), contentAlignment = Alignment.Center)', anthropic)
         self.assertIn('Text("AI")', anthropic)
-        self.assertIn('onClick = if (enabled && selectedSlots == null) onAddAnthropic else null', anthropic)
+        self.assertIn('onClick = if (addEnabled && selectedSlots == null) onAddAnthropic else null', anthropic)
         for tag in ('provider-add-icon', 'provider-add-speech-icon'):
             self.assertIn(f'Modifier.testTag("{tag}")', source)
 

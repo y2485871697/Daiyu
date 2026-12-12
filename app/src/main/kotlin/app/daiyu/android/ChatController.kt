@@ -2469,7 +2469,7 @@ class ChatController internal constructor(private val application:Application,
         browserChildren.filterNot { it.drained }.forEach { add(it.scope.owner.conversationId) }
     }
     @Synchronized internal fun taskConfigurationBusy(conversation: ConversationId?): Boolean =
-        closed || !ready || recoveryFailed || dataBusy || catalogDeletionReaders != 0 ||
+        closed || !ready || recoveryFailed || dataBusy || providerConfigurationWrite != null || catalogDeletionReaders != 0 ||
             problem?.startsWith("会话恢复失败") == true ||
             (conversation != null && ConversationDatabase.isTemporaryVoice(conversation.value) && !voiceReasoningSources.containsKey(conversation)) ||
             conversationConfigurations.blocks(conversation?.value, configurationTaskOwners())
@@ -2538,6 +2538,7 @@ class ChatController internal constructor(private val application:Application,
     }
     private class DataOperation(var lastProgressAt: Long = -1L)
     private var dataOperation: DataOperation? = null
+    private var providerConfigurationWrite: Any? = null
     @Volatile var dataStatus: String? = null; private set
     @Volatile var dataBusy=false;private set
     @Volatile var dataRevision=0L;private set
@@ -2612,7 +2613,7 @@ class ChatController internal constructor(private val application:Application,
     }
     internal fun testModelConnection(draft: ModelSettings, cancelled: () -> Boolean,
         complete: (app.daiyu.android.model.catalog.ModelConnectionResult) -> Unit): Boolean = synchronized(this) {
-        if (closed || !ready || active != null || dataBusy || cancelled()) return@synchronized false
+        if (closed || !ready || dataBusy || cancelled()) return@synchronized false
         val service = modelCatalog
         try {
             executor.execute {
@@ -5704,7 +5705,7 @@ class ChatController internal constructor(private val application:Application,
         browserChildren.removeAll { it.drained }
         if (browserChildren.isNotEmpty()) return // Child workers/UNKNOWN still own the DB and ledger.
         pruneBackgroundRuns()
-        if(conversationConfigurations.occupied || mainRuns.isNotEmpty() || preparing || generationEntry!=null || virtualDisplayEntry!=null || guiEntry!=null || generationReaders!=0 ||
+        if(providerConfigurationWrite != null || conversationConfigurations.occupied || mainRuns.isNotEmpty() || preparing || generationEntry!=null || virtualDisplayEntry!=null || guiEntry!=null || generationReaders!=0 ||
             supplementReaders!=0 || catalogDeletionReaders!=0 || unacceptedTools.isNotEmpty() || messageActionReaders!=0 || imageReaders!=0 || videoReaders!=0 || childCommandReaders!=0 || titleReaders!=0 || timelineWriters!=0 || contextManagementReaders!=0 || closingStorage) return
         if(!childrenClosed) {
             if(!childrenClosing) {
@@ -6111,6 +6112,7 @@ class ChatController internal constructor(private val application:Application,
         completed: (ProviderRegistrySnapshot?) -> Unit,
     ) {
         check(Looper.myLooper() == Looper.getMainLooper())
+        synchronized(this) { check(generationDeletionBlockedReason(null) == null) { "任务占用中" } }
         invalidateVideoConfiguration()
         var result: ProviderRegistrySnapshot? = null
         dataTask(failureNotice = "提供商操作未确认；请刷新核对", completed = { completed(if (it) result else null) }, work = {
@@ -6122,6 +6124,66 @@ class ChatController internal constructor(private val application:Application,
             "提供商列表已更新"
         })
     }
+    @Synchronized internal fun providerConfigurationAvailable(): Boolean =
+        !closed && ready && !recoveryFailed && !dataBusy && providerConfigurationWrite == null &&
+            !conversationConfigurations.occupied && catalogDeletionReaders == 0
+
+    // Provider edits serialize with other configuration writes, not with running conversations.
+    // Do not take dataBusy (which also fences live tools), or revoke frozen video/image routes.
+    @Synchronized private fun providerConfigurationTask(failureNotice: String,
+        completed: (Boolean) -> Unit, work: () -> String?,
+    ) {
+        check(providerConfigurationAvailable()) { "当前配置不可写" }
+        val operation = Any()
+        providerConfigurationWrite = operation
+        notifyChanged()
+        try { executor.execute {
+            val result = try {
+                synchronized(this) { check(!closed) }
+                Result.success(work())
+            } catch (failure: Exception) { Result.failure(failure) }
+            handler.post {
+                val publish = synchronized(this) {
+                    check(providerConfigurationWrite === operation)
+                    providerConfigurationWrite = null
+                    if (closed) { closeStorageWhenIdle(); false }
+                    else {
+                        val notice = result.getOrElse { failureNotice }
+                        if (notice != null) dataNotice = notice
+                        true
+                    }
+                }
+                if (publish) {
+                    dispatchChanged()
+                    try { completed(result.isSuccess) } catch (_: Exception) { /* Write already finished. */ }
+                }
+            }
+        } } catch (failure: java.util.concurrent.RejectedExecutionException) {
+            providerConfigurationWrite = null
+            notifyChanged()
+            throw failure
+        }
+    }
+
+    internal fun registerProvider(expectedRevision: Long, owner: ModelSettingsSaveOwner,
+        name: String, value: ModelSettings, protocolChangeAuthorized: Boolean, enabled: Boolean,
+        register: (() -> ProviderRegistrySnapshot) -> ProviderRegistrySnapshot,
+        afterRegistration: (ProviderRegistrySnapshot, () -> Unit) -> Unit,
+        completed: (ProviderRegistrySnapshot?) -> Unit,
+    ) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        var result: ProviderRegistrySnapshot? = null
+        providerConfigurationTask("提供商操作未确认；请刷新核对", { completed(if (it) result else null) }) {
+            val admit = { owner.commit { Unit } }
+            val created = register {
+                providers.registerConfigured(expectedRevision, name, value, protocolChangeAuthorized, enabled, admit)
+            }
+            afterRegistration(created, admit)
+            result = created
+            null
+        }
+    }
+
     internal val providerBalances get() = providerBalanceHost()
     internal fun saveProviderSettings(editor: ProviderEditorSlot, value: ModelSettings, expected: EditingSettings,
         protocolChangeAuthorized: Boolean, requestOptionsReplacementAuthorized: Boolean, owner: ModelSettingsSaveOwner,
@@ -6132,8 +6194,7 @@ class ChatController internal constructor(private val application:Application,
         completed: (Boolean) -> Unit,
     ) {
         check(Looper.myLooper() == Looper.getMainLooper())
-        invalidateVideoConfiguration()
-        dataTask(failureNotice = "提供商或余额保存未完整确认；请重新打开详情核对", completed = completed, work = {
+        providerConfigurationTask(failureNotice = "提供商或余额保存未完整确认；请重新打开详情核对", completed = completed, work = {
             val balance = if (replaceBalanceConfiguration) kotlinx.coroutines.runBlocking { providerBalances.get(editor.slotId) } else null
             if (balance != null) check(balance.store.configurationForEditing() == expectedBalanceConfiguration) {
                 "余额配置已变化，请重新打开详情"
@@ -6356,7 +6417,7 @@ class ChatController internal constructor(private val application:Application,
     ) {
         check(Looper.myLooper() == Looper.getMainLooper())
         val admitted = synchronized(this) {
-            if (!ready || closed || dataBusy) false else { catalogDeletionReaders++; true }
+            if (!ready || closed || dataBusy || providerConfigurationWrite != null) false else { catalogDeletionReaders++; true }
         }
         if (!admitted) { completed(app.daiyu.android.model.catalog.CatalogLocalEditResult.CANCELLED); return }
         modelDeletionWorker.execute {
@@ -6579,6 +6640,7 @@ class ChatController internal constructor(private val application:Application,
     // Targeted deletion may overlap other conversations' model slices, not an exclusive entry
     // or another storage operation. Check and seal the exact owners under one admission lock.
     private fun generationDeletionBlockedReason(owners: Set<String>?): DeleteBlock? {
+        if (providerConfigurationWrite != null) return DeleteBlock.DATA_OPERATION
         // Report the first guard that rejects this attempt, not a guess based on the UI.
         if (owners == null) return when {
             !idleAvailable() -> DeleteBlock.IDLE_UNAVAILABLE

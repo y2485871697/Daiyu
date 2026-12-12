@@ -79,6 +79,7 @@ internal fun ProviderDirectoryPage(
     onCancelSelection: () -> Unit = {},
     navigationEnabled: Boolean = enabled,
     currentProviderSlotId: String? = null,
+    addEnabled: Boolean = enabled,
 ) {
     val rows = registry?.providers.orEmpty().filter { registration ->
         query.isBlank() || registration.name.contains(query.trim(), ignoreCase = true) ||
@@ -96,17 +97,17 @@ internal fun ProviderDirectoryPage(
                 SettingsCard {
                     SettingsRow("新增 OpenAi",
                         tag = "provider-add", leading = { DaiyuIcon(DaiyuIcons.Model, null, Modifier.testTag("provider-add-icon")) },
-                        showChevron = true, onClick = if (enabled && selectedSlots == null) onAddOpenAi else null)
+                        showChevron = true, onClick = if (addEnabled && selectedSlots == null) onAddOpenAi else null)
                     SettingsRow("新增 Anthropic",
                         tag = "provider-add-anthropic", leading = {
                             Box(Modifier.size(24.dp).testTag("provider-add-anthropic-icon"), contentAlignment = Alignment.Center) {
                                 Text("AI")
                             }
                         },
-                        showChevron = true, onClick = if (enabled && selectedSlots == null) onAddAnthropic else null)
+                        showChevron = true, onClick = if (addEnabled && selectedSlots == null) onAddAnthropic else null)
                     SettingsRow("新增豆包语音",
                         tag = "provider-add-speech", leading = { DaiyuIcon(DaiyuIcons.Voice, null, Modifier.testTag("provider-add-speech-icon")) },
-                        showChevron = true, onClick = if (enabled && selectedSlots == null) onAddSpeech else null)
+                        showChevron = true, onClick = if (addEnabled && selectedSlots == null) onAddSpeech else null)
                 }
             }
             item("provider-count") {

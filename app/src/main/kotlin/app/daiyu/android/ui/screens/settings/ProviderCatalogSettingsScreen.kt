@@ -80,6 +80,7 @@ internal fun <T> ProviderCatalogSettingsScreen(
     configurationContent: @Composable (ProviderConfigurationForm) -> Unit = { it.Content() },
     configurationSavePending: Boolean = false,
     configurationSaveSucceeded: Boolean = false,
+    configurationEnabled: Boolean = enabled,
 ) {
     val scope = key(persistence) { rememberCoroutineScope() }
     var state by remember(persistence) { mutableStateOf(CatalogImportSession.State()) }
@@ -201,7 +202,8 @@ internal fun <T> ProviderCatalogSettingsScreen(
             catalogStatusText = state.status,
             catalogForDraft = draft,
             catalogEnabled = enabled && !state.saving,
-            enabled = enabled && !state.saving,
+            enabled = configurationEnabled && !state.saving,
+            deleteEnabled = enabled && !state.saving,
             savePending = configurationSavePending,
             saveSucceeded = configurationSaveSucceeded,
             // Deliberately no legacy clickable remote result list: that list changes the active draft.

@@ -23,6 +23,7 @@ internal class ProviderRepository(
     constructor(context: Context, primary: ModelSettingsStore = ModelSettingsStore(context)) : this(
         ProviderRegistry(File(context.filesDir, "provider-registry/state-v1.bin")), stores(context, primary))
     fun snapshot() = registry.snapshot()
+    internal val changesFlow get() = registry.changesFlow
     // Configuration edits must re-emit even when the provider IDs have not changed.
     fun providerIdsFlow() = registry.changesFlow.map { snapshot().providers.map { it.slotId } }
     fun register(expectedRevision: Long, name: String, admit: () -> Unit = {}) = registry.change(expectedRevision) { old ->

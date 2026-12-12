@@ -51,7 +51,7 @@ internal class PerformanceRouteTimeline {
 internal data class PerformanceFrame(
     val vsyncNs: Long, val totalNs: Long, val budgetNs: Long, val refreshHz: Double,
     val stagesNs: LongArray, val callbackDrops: Int, val firstDraw: Boolean,
-) { var scrollTextNs: LongArray? = null }
+) { var scrollText: ScrollTextTiming.FrameSample? = null }
 
 /** Worker-confined one-second windows, split on page, refresh-rate and capture epoch changes. */
 internal class PerformanceFrameBatch(
@@ -101,11 +101,16 @@ internal class PerformanceFrameBatch(
             .put("callback_drops", frames.sumOf { it.callbackDrops.toLong() })
             .put("first_draw_frames", frames.count { it.firstDraw }).put("end_reason", reason)
             .put("frames", raw)
-        if (frames.any { it.scrollTextNs != null }) {
+        if (frames.any { it.scrollText != null }) {
             val costs = JSONArray()
-            frames.forEachIndexed { index, f -> f.scrollTextNs?.let { ns ->
-                costs.put(JSONArray().put(index).also { row -> ns.forEach { row.put(it) } })
+            val longest = JSONArray()
+            frames.forEachIndexed { index, f -> f.scrollText?.let { sample ->
+                costs.put(JSONArray().put(index).also { row -> sample.totals.forEach { row.put(it) } })
+                sample.longestMeasure?.let { m ->
+                    longest.put(JSONArray().put(index).put(m.path.label).put(m.startOffsetNs).put(m.wallNs).put(m.cpuNs))
+                }
             } }
+            if (longest.length() > 0) summary.put("scroll_text_longest_measure_frame_path_start_offset_ns_wall_ns_cpu_ns", longest)
             summary.put("scroll_text_ns_frame_prepare_candidate_nextline_measure_wordwrap_partial", costs)
         }
         emit(epoch, summary)

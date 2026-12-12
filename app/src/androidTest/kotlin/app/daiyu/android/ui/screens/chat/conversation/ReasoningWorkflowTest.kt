@@ -95,6 +95,21 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             SemanticsProperties.StateDescription, if (expanded) "已展开" else "已折叠"))
     }
 
+    private fun drawWorkflowFrame() {
+        ui.mainClock.advanceTimeByFrame()
+        awaitNativeWindowDraw(activity.window.decorView)
+    }
+
+    private fun awaitDrawnWorkflowState(description: String, maxFrames: Int = 160, condition: () -> Boolean) {
+        repeat(maxFrames) {
+            drawWorkflowFrame()
+            if (condition()) return
+        }
+        throw ComposeTimeoutException("$description did not settle in $maxFrames drawn frames " +
+            "(clock=${ui.mainClock.currentTime} ms)\n" +
+            ui.onAllNodes(isRoot(), useUnmergedTree = true).printToString(maxDepth = 16).take(20_000))
+    }
+
     private fun awaitWorkflowDetailUnmounted(tag: String) {
         ui.waitUntil(5_000) {
             ui.mainClock.advanceTimeByFrame()
@@ -132,7 +147,10 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
 
     fun testMiddleBodyWaitsForFirstCardToCloseAndPrecedesTheNextCard() {
         val text = "中间正文" + "甲".repeat(28)
-        runBlocking { projectMarkdown(listOf(text)) }
+        runBlocking {
+            projectMarkdown(listOf(text))
+            projectMarkdown(listOf(text), parser = streamingMarkdownParser)
+        }
         var source by mutableStateOf(message(listOf(tool("first")), emptyList()).copy(status = RunStatus.RUNNING))
         val firstTag = toolEntryTag("first")
         val secondTag = toolEntryTag("second")
@@ -149,11 +167,10 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         ui.mainClock.autoAdvance = false
         try {
             mainThread { source = source.copy(blocks = source.blocks + MessageBlock.Text("middle", text) + tool("second")) }
-            ui.waitUntil(5_000) {
-                ui.mainClock.advanceTimeByFrame()
-                awaitNativeWindowDraw(activity.window.decorView)
+            val middleBody = ui.onNodeWithText(text, useUnmergedTree = true)
+            awaitDrawnWorkflowState("Middle body then second workflow card") {
                 val cards = ui.onAllNodesWithTag("work-process-header").fetchSemanticsNodes()
-                val complete = ui.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().size == 1
+                val complete = middleBody.isDisplayed()
                 if (!complete) assertEquals("A later card must wait for the middle body", 1, cards.size)
                 complete && cards.size == 2
             }
@@ -164,9 +181,8 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             assertTrue(body.bottom <= surfaces[1].boundsInRoot.top)
             assertEquals("已折叠", ui.onAllNodesWithTag("work-process-header").fetchSemanticsNodes()[0].config[SemanticsProperties.StateDescription])
             ui.onAllNodesWithTag(firstTag, useUnmergedTree = true).assertCountEquals(0)
-            ui.waitUntil(5_000) {
-                ui.mainClock.advanceTimeByFrame()
-                ui.onAllNodesWithTag(secondTag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            awaitDrawnWorkflowState("Second tool entry is displayed") {
+                ui.onNodeWithTag(secondTag, useUnmergedTree = true).isDisplayed()
             }
         } finally { ui.mainClock.autoAdvance = true }
     }
@@ -591,7 +607,20 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             ReportedReasoning("r2", "second summary", blockOffset = 1))) }
         ui.onNodeWithText("first summary").assertIsDisplayed()
         ui.onNodeWithText("second summary").assertDoesNotExist()
-        assertWorkflowRowsDoNotOverlap(listOf("work-reasoning:r1", "tool-step:t1", "work-reasoning:r2", "tool-step:t2"))
+        val tags = listOf("work-reasoning:r1", "tool-step:t1", "work-reasoning:r2", "tool-step:t2")
+        // First expand the existing thought and append while it is still expanded. Then
+        // remove its extra height so the geometry assertions are about overlap, not viewport size.
+        val firstHeader = "reported-reasoning-header:${turn.listKey}:reasoning:r1"
+        assertDisclosure(firstHeader, expanded = true)
+        ui.onNodeWithTag(firstHeader).performClick()
+        assertDisclosure(firstHeader, expanded = false)
+        ui.mainClock.autoAdvance = false
+        try {
+            awaitDrawnWorkflowState("All four workflow rows are displayed after the thought closes") {
+                tags.all { ui.onNodeWithTag(it).isDisplayed() }
+            }
+            assertWorkflowRowsDoNotOverlap(tags)
+        } finally { ui.mainClock.autoAdvance = true }
     }
 
     private fun assertWorkflowRowsDoNotOverlap(tags: List<String>) {
@@ -1588,10 +1617,28 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             assertTrue("Observed the real automatic exit's intermediate height", intermediate)
             assertTrue("Automatic exit disposes the completed thought", closed)
             assertDisclosure("work-process-header", expanded = false)
-            ui.onNodeWithTag("work-process-header").performClick()
-            ui.mainClock.advanceTimeBy(600)
+            val header = ui.onNodeWithTag("work-process-header")
+            val surface = ui.onNodeWithTag("work-process-surface")
+            val answer = ui.onNodeWithText("answer", useUnmergedTree = true)
+            // A hidden thought is not enough: manual opening is blocked until the
+            // workflow has handed off to the answer.
+            awaitDrawnWorkflowState("Completed workflow closes and releases the answer") {
+                kotlin.math.abs(surface.fetchSemanticsNode().boundsInRoot.height -
+                    header.fetchSemanticsNode().boundsInRoot.height) <= 1f &&
+                    ui.onAllNodesWithTag("work-reasoning:exit", useUnmergedTree = true).fetchSemanticsNodes().isEmpty() &&
+                    answer.isDisplayed()
+            }
+            header.performClick()
+            val stateTag = "reasoning-step-state:exit"
+            awaitDrawnWorkflowState("Reopened workflow displays the completed thought") {
+                ui.onNodeWithText("正在思考…").assertDoesNotExist()
+                val states = ui.onAllNodesWithTag(stateTag, useUnmergedTree = true).fetchSemanticsNodes()
+                states.forEach { assertEquals("已思考", it.config[SemanticsProperties.StateDescription]) }
+                ui.onNodeWithTag(stateTag, useUnmergedTree = true).isDisplayed()
+            }
+            assertDisclosure("work-process-header", expanded = true)
             ui.onNodeWithText("已思考").assertExists()
-            ui.onNodeWithText("正在思考…").assertDoesNotExist()
+            answer.assertIsDisplayed()
         } finally { ui.mainClock.autoAdvance = true }
     }
 

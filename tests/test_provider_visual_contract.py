@@ -28,7 +28,8 @@ class ProviderVisualContractTest(unittest.TestCase):
         source = (SRC / 'ProviderSettingsComponents.kt').read_text()
         tabs = source.split('internal fun ProviderSettingsTabs(', 1)[1].split('internal fun ProviderProtocolFields(', 1)[0]
         palette = source.split('internal fun providerTabColors(', 1)[1].split('@Composable', 1)[0]
-        for fragment in ('if (selected) return ButtonDefaults.textButtonColorsPrimary()',
+        for fragment in ('val primary = resolveAppearanceActions(LocalAppearanceDark.current)',
+                         'return ButtonDefaults.textButtonColorsPrimary(color = primary.primary, textColor = primary.onPrimary)',
                          'val secondary = conversationAgentColors()',
                          'return ButtonDefaults.textButtonColors(color = secondary.soft, textColor = secondary.onSoft)'):
             self.assertIn(fragment, palette)

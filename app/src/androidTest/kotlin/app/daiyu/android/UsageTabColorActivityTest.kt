@@ -1,0 +1,41 @@
+package app.daiyu.android
+
+import androidx.activity.compose.setContent
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.*
+import androidx.compose.ui.text.TextLayoutResult
+import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.data.model.AppearanceThemeMode
+import app.daiyu.android.data.repository.UsageStatsSnapshot
+import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.app.resolveAppearanceActions
+import app.daiyu.android.ui.screens.stats.UsageStatsScreen
+
+class UsageTabColorActivityTest : WiredActivityTestCase() {
+    fun testUsageTabsUseSettingsActionColorsInLightAndDarkThemes() {
+        for (dark in listOf(false, true)) {
+            val colors = resolveAppearanceActions(dark)
+            mainThread { activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT),
+                    applyInterfaceScale = false) {
+                    UsageStatsScreen(onBack = {}, load = { UsageStatsSnapshot() })
+                }
+            } }
+            for (label in listOf(R.string.stats_tab_overview, R.string.stats_tab_models)) {
+                val title = activity.getString(label)
+                val active = node("usage-tab:$title").assertIsDisplayed()
+                if (label == R.string.stats_tab_models) active.performClick()
+                active.assertIsSelected()
+                val pixels = captureScreenNode(active).toPixelMap()
+                assertEquals("selected tab fill: $title, dark=$dark", colors.primary.toArgb(),
+                    pixels[pixels.width / 8, pixels.height / 2].toArgb())
+                val layouts = mutableListOf<TextLayoutResult>()
+                ui.onNodeWithText(title, useUnmergedTree = true)
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+                assertEquals(colors.onPrimary, layouts.single().layoutInput.style.color)
+            }
+        }
+    }
+}

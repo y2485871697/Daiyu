@@ -28,6 +28,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.ui.app.LocalAppearanceDark
+import app.daiyu.android.ui.app.resolveAppearanceActions
 import app.daiyu.android.ui.components.subagent.conversationAgentColors
 import app.daiyu.android.ui.components.OptionSelectionSheet
 import app.daiyu.android.ui.components.OptionSelectionItem
@@ -38,7 +40,11 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun providerTabColors(selected: Boolean): TextButtonColors {
-    if (selected) return ButtonDefaults.textButtonColorsPrimary()
+    if (selected) {
+        // Usage statistics does not run inside ProviderSettingsTheme. Resolve the same action palette explicitly.
+        val primary = resolveAppearanceActions(LocalAppearanceDark.current)
+        return ButtonDefaults.textButtonColorsPrimary(color = primary.primary, textColor = primary.onPrimary)
+    }
     val secondary = conversationAgentColors()
     return ButtonDefaults.textButtonColors(color = secondary.soft, textColor = secondary.onSoft)
 }

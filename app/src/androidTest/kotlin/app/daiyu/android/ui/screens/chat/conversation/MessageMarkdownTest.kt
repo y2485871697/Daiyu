@@ -70,6 +70,7 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             name == "testNewMixedTextUsesTurnMountBaselineAndLiveRemountDoesNotReplay" ||
             name == "testCompletedReadWaitsForCurrentReceivedTextPublicationWithCachedProjection" ||
             name == "testRequestDisplayAdmissionWaitsForCurrentParsePauseAndNativeFinalDraw" ||
+            name == "testCompletedReplyReleasesPauseWhenFinalSectionFinishesWithoutInput" ||
             name == "testRequestDisplayReceiptWaitsForOpenWorkflowNarrationWithoutCollapsing" ||
             name == "testQueuedUserReceiptWaitsUntilOldWorkCardHasActuallyClosedWithoutAnswer" ||
             name == "testStoppedPresentationAdmitsOnlyItsCurrentParsedPrefixAfterNativeDraw" ||
@@ -869,6 +870,35 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             assertTrue(receipts.single().second > beforeFinalDraw)
             ui.onNodeWithText(display, useUnmergedTree = true).assertTextEquals(display)
             assertTrue(opened.isEmpty())
+        } finally { release.countDown(); ui.mainClock.autoAdvance = true }
+    }
+
+    fun testCompletedReplyReleasesPauseWhenFinalSectionFinishesWithoutInput() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val source = "FINAL ANSWER " + "body ".repeat(12) + "END"
+        var turn by mutableStateOf(ChatTurnUi.Assistant("terminal-controls", status = RunStatus.RUNNING, isStreaming = true))
+        val control = ReplyPresentationControl(turn.listKey, true)
+        val parser: (String) -> List<MarkdownBlock> = { text ->
+            if (text == source) { entered.countDown(); release.await() }
+            MarkdownParser.parse(text)
+        }
+        show {
+            CompositionLocalProvider(LocalMarkdownParser provides parser) {
+                ChatMessageList(listOf(turn), ChatScreenActions(), replyPlayback = ReplyPlayback(control, false))
+            }
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnUiThread { turn = turn.copy(finalText = source, status = RunStatus.COMPLETED, isStreaming = false) }
+            ui.mainClock.advanceTimeBy(100)
+            ui.waitUntil(timeoutMillis = 5_000) { entered.count == 0L }
+            assertTrue(control.needsComposerControls(turn))
+            release.countDown()
+            advanceUntilObserved("final section releases composer controls without scroll, focus or a new turn",
+                maxFrames = source.length * 4 + 24) { !control.needsComposerControls(turn) }
+            assertTrue(control.hasTerminalDrawReceipt(turn))
+            ui.onNodeWithText(source, useUnmergedTree = true).assertTextEquals(source)
         } finally { release.countDown(); ui.mainClock.autoAdvance = true }
     }
 

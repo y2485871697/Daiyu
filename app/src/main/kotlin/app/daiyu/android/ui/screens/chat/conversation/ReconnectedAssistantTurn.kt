@@ -44,16 +44,21 @@ internal fun ReconnectedAssistantTurn(
     val displayed = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
     val settled = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
     val terminalDrawn = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
+    // Read the snapshot receipts in composition, not in the post-apply callback.
+    val allReady = parts.parts.all { ready[it.turn.listKey] == it }
+    val allDisplayed = parts.parts.all { displayed[it.turn.listKey] == it }
+    val allSettled = parts.parts.all { settled[it.turn.listKey] == it }
+    val allDrawn = turn.status == RunStatus.COMPLETED && parts.parts.all { terminalDrawn[it.turn.listKey] == it }
     SideEffect {
-        onContentReady(parts.parts.all { ready[it.turn.listKey] == it })
-        onContentDisplayed(parts.parts.all { displayed[it.turn.listKey] == it })
-        onRevealSettled(parts.parts.all { settled[it.turn.listKey] == it })
-        onTerminalDrawn(turn.status == RunStatus.COMPLETED && parts.parts.all { terminalDrawn[it.turn.listKey] == it })
+        onContentReady(allReady)
+        onContentDisplayed(allDisplayed)
+        onRevealSettled(allSettled)
+        onTerminalDrawn(allDrawn)
     }
     val actionsReady = turn.status != RunStatus.RUNNING && !turn.stopRequested && (
         turn.status == RunStatus.STOPPED ||
             turn.status == RunStatus.COMPLETED && LocalReplyPlayback.current?.control?.stopped == true ||
-            parts.parts.all { ready[it.turn.listKey] == it && settled[it.turn.listKey] == it })
+            allReady && allSettled)
     val identityIndex = parts.parts.indexOfFirst { it.turn.hasVisibleResponse() }.coerceAtLeast(0)
     val liveScope = LocalWorkflowVisualScope.current
     val traceOwner = remember(turn.listKey) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }

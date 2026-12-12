@@ -2331,11 +2331,17 @@ internal fun AssistantTurn(
                 })
         }
     }
+    // Subscribe during composition. A child may publish its final receipt without ever
+    // invalidating this parent otherwise, leaving Pause up until unrelated UI activity.
+    val allReady = sections.indices.all { ready[it] == sections[it] }
+    val allDisplayed = sections.indices.all { displayed[it] == sections[it] }
+    val allSettled = sections.indices.all { settled[it] == sections[it] }
+    val allDrawn = sections.indices.all { drawn[it] == sections[it] }
     SideEffect {
-        onContentReady(sections.indices.all { ready[it] == sections[it] })
-        onContentDisplayed(sections.indices.all { displayed[it] == sections[it] })
-        onRevealSettled(sections.indices.all { settled[it] == sections[it] })
-        onTerminalDrawn(sections.indices.all { drawn[it] == sections[it] })
+        onContentReady(allReady)
+        onContentDisplayed(allDisplayed)
+        onRevealSettled(allSettled)
+        onTerminalDrawn(allDrawn)
     }
     DisposableEffect(turn.listKey) {
         onDispose { onContentReady(false); onRevealSettled(false); onContentDisplayed(false); onTerminalDrawn(false) }

@@ -55,6 +55,25 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
         self.assertIn('toolContinuationDoesNotWaitForDisplayWithoutQueuedUser',
                       (runtime / 'ChatRunnerContinuationTest.kt').read_text())
 
+    def test_child_receipt_alone_invalidates_section_and_reconnect_aggregates(self):
+        for name, expected in (
+            ('ChatMessageList.kt', 'sections.indices.all { drawn[it] == sections[it] }'),
+            ('ReconnectedAssistantTurn.kt', 'parts.parts.all { terminalDrawn[it.turn.listKey] == it }'),
+        ):
+            text = (CHAT / name).read_text()
+            start = text.index('    val allReady =')
+            effect = text.index('    SideEffect {', start)
+            aggregated = text[start:effect]
+            published = text[effect:].split('    }', 1)[0]
+            self.assertIn(expected, aggregated)
+            for aggregate, callback in (
+                ('allReady', 'onContentReady'), ('allDisplayed', 'onContentDisplayed'),
+                ('allSettled', 'onRevealSettled'), ('allDrawn', 'onTerminalDrawn'),
+            ):
+                self.assertIn(f'val {aggregate} =', aggregated)
+                self.assertIn(f'{callback}({aggregate})', published)
+            self.assertNotIn('.all {', published)
+
     def test_surface_and_draw_receipt_are_connected_to_current_source(self):
         main = (APP / 'MainActivity.kt').read_text()
         for token in ('controller.replyAdmission.surface(this@MainActivity, visibleConversation)',

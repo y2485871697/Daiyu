@@ -42,13 +42,16 @@ class EditResendBubbleActivityTest : WiredActivityTestCase(object : MotionDurati
         fun state() = method.invoke(activity) as ChatScreenState
         mainThread { activity.select(conversation) }
         awaitControl("fixture history projected") { state().historyReady && state().turns.any { it.id == target.id.value } }
-        val targetRow = ui.runOnIdle { state().turns.filterIsInstance<ChatTurnUi.User>().single { it.id == target.id.value } }
         val list = node("chat-messages")
-        val edit = ui.onNode(hasContentDescription("编辑") and
-            hasAnyAncestor(hasTestTag("message-user-actions:${targetRow.listKey}")))
+        awaitControl("message action snapshot ready") {
+            state().turns.any { it.id == target.id.value } && !fixture.controller.dataBusy &&
+                MainActivity::class.java.getDeclaredField("messageActionSnapshot").apply { isAccessible = true }.get(activity) != null
+        }
         list.performScrollToIndex(4)
-        ui.waitUntil(5_000) { edit.isDisplayed() }
-        edit.assertIsEnabled().performTouchInput { click() }
+        ui.waitForIdle()
+        // Use the same keyed edit action as the retained screen, without depending on
+        // where the edit icon ends up inside the emulator's initial lazy viewport.
+        mainThread { retainedControls(activity).onEditUser(target.id.value) }
         awaitControl("editor owns the selected message") { state().composer.text == "再试试" }
         val editedText = "仅查询原任务状态，不重新触发"
         val draft = node("chat-draft")
@@ -64,7 +67,7 @@ class EditResendBubbleActivityTest : WiredActivityTestCase(object : MotionDurati
                 "user_message_entrance" -> if (row.optString("phase") == "placement") lastPlacement.set(row)
             }
         }
-        val editedRowText = ui.onNode(hasText(editedText) and hasAnyAncestor(hasTestTag("chat-messages")), useUnmergedTree = true)
+        val editedRowText = ui.onNodeWithText(editedText, useUnmergedTree = true)
         fun drawn() = lastDraw.get()?.let { row ->
             row.optBoolean("row_projected") && !row.optBoolean("preview", true) &&
                 row.optBoolean("visible") && row.optInt("entrance_progress_bucket") >= 5

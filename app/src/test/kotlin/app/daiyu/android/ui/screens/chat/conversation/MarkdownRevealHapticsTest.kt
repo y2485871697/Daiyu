@@ -469,6 +469,29 @@ class MarkdownRevealHapticsTest {
         assertFalse(control.needsComposerControls(done))
     }
 
+    @Test fun detachedTerminalPresentationReleasesPauseWithoutInventingDraw() {
+        val live = ChatTurnUi.Assistant("reply", status = app.daiyu.android.domain.RunStatus.RUNNING)
+        val done = live.copy(status = app.daiyu.android.domain.RunStatus.COMPLETED, finalText = "正文已完成")
+        val control = ReplyPresentationControl(live.listKey, true)
+        val narration = Any()
+        control.releaseDetachedControls(done)
+        assertTrue("An unsettled projection must keep Pause", control.needsComposerControls(done))
+        control.setSettled(done, true)
+        control.reportPending(narration, true)
+        control.releaseDetachedControls(done)
+        assertTrue("Pending workflow narration must keep Pause", control.needsComposerControls(done))
+        control.reportPending(narration, false)
+        val revised = done.copy(finalText = "另一份快照")
+        control.releaseDetachedControls(revised)
+        assertTrue("The receipt must match the settled projection", control.needsComposerControls(done))
+        assertTrue(control.canReleaseDetachedControls(done))
+        control.releaseDetachedControls(done)
+        assertFalse(control.needsComposerControls(done))
+        assertFalse(control.needsComposerControls(revised))
+        assertFalse(control.hasTerminalDrawReceipt(done))
+        assertFalse(control.finished)
+    }
+
     @Test fun backgroundDoesNotReplayBaselineOrFinishedReasoning() {
         val source = MarkdownTypingSource("body", "历史正文")
         val historical = backgroundInkPart(ReplyTypingLane(listOf(source)), source, source.text, DetachedLane.BODY)

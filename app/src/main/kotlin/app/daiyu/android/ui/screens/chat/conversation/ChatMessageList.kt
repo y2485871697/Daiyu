@@ -2227,6 +2227,10 @@ internal fun ChatMessageList(
                                 else workflowAdmissions.scope(turn.listKey, initialPositionPending)
                             val playback = if (turn.workflowPrefixSealed) null
                                 else visualScope.replyPlayback(replyPlayback?.takeIf { it.control.matches(turn) })
+                            // Observe the exact settled projection and pending lanes in composition;
+                            // their final update must re-run the row receipt without a new gesture.
+                            val detachedControlsReady = turn.listKey == tailAssistant?.listKey && detachedBody.value &&
+                                playback?.control?.canReleaseDetachedControls(turn) == true
                             androidx.compose.runtime.CompositionLocalProvider(
                             LocalReplyPlayback provides playback,
                             LocalReplyCursorDetached provides (playback != null && turn.listKey == tailAssistant?.listKey && detachedReplyOwnsCursor()),
@@ -2291,8 +2295,9 @@ internal fun ChatMessageList(
                                                 playback != null && playback.control === replyPlayback?.control))
                                     }
                                     if (drawn && presentationActive && pageActive && scrollResumed && !initialPositionPending &&
-                                        !currentRetainingRows && currentTurn && !detached) {
-                                        playback?.control?.confirmTerminalDraw(turn)
+                                        !currentRetainingRows && currentTurn) {
+                                        if (!detached) playback?.control?.confirmTerminalDraw(turn)
+                                        else if (detachedControlsReady) playback?.control?.releaseDetachedControls(turn)
                                     }
                                 })
                             turnExtras(turn)

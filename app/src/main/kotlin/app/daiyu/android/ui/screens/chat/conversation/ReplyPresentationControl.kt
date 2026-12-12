@@ -97,6 +97,18 @@ internal class ReplyPresentationControl(
         terminalGateObservation = null
         terminalFeedbackArmed = false
     }
+    fun canReleaseDetachedControls(turn: ChatTurnUi.Assistant) = turn.status == RunStatus.COMPLETED &&
+        needsComposerControls(turn) && settledTurn == turn && pendingLanes.isEmpty() && !hasUnspentInk()
+
+    // The current mounted row reports terminal presentation complete, but scroll detachment
+    // forbids a foreground draw receipt. Relinquish only the composer, not the cursor or draw state.
+    fun releaseDetachedControls(turn: ChatTurnUi.Assistant) {
+        if (!canReleaseDetachedControls(turn)) return
+        backgroundControlReceipt = turn
+        terminalGateObservation = null
+        terminalFeedbackArmed = false
+    }
+
     fun settleBackgroundBody(turn: ChatTurnUi.Assistant, lane: ReplyTypingLane) {
         if (!matches(turn) || turn.status != RunStatus.COMPLETED || lane.inks.values.any { it.hasRemaining }) return
         clearLanePending(lane)

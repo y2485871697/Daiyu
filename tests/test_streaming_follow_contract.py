@@ -106,9 +106,7 @@ class StreamingFollowContract(unittest.TestCase):
         self.assertIn("listState.animateScrollToItem(liveTarget)", self.source)
         self.assertIn("projectionReady(it)", self.source)
         resume = self.follow.split("val resumeReady =", 1)[1].split("Triple(canFollowBottom()", 1)[0]
-        self.assertIn("!resumeNeedsProjection(tail, layout)", resume)
-        gate = self.source.split("fun resumeNeedsProjection(", 1)[1].split("LaunchedEffect(listState, resumeFollowEpoch)", 1)[0]
-        self.assertIn("projectionReady(tail)", gate)
+        self.assertIn("projectionReady(tail)", resume)
         self.assertNotIn("revealSettled(", resume)
 
     def test_idle_wait_rechecks_current_layout_without_ending_the_worker(self):

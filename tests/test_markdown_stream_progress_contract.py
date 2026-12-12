@@ -70,12 +70,9 @@ class MarkdownStreamProgressContract(unittest.TestCase):
 
     def test_resume_follow_accepts_displayed_streaming_prefix_without_relaxing_exact_readiness(self):
         chat = (BASE / 'ChatMessageList.kt').read_text()
-        gate = chat.split('fun resumeNeedsProjection(', 1)[1].split('LaunchedEffect(listState, resumeFollowEpoch)', 1)[0]
-        self.assertIn('if (!resumeFollowPending || tail == null || tail.isStreaming) return false', gate)
-        self.assertIn('if (projectionReady(tail)) return false', gate)
-        self.assertIn('val resumeReady = !resumeNeedsProjection(tail, layout)', chat)
+        self.assertIn('val resumeReady = !resumeFollowPending || tail == null || tail.isStreaming ||', chat)
         self.assertIn('if (!protectMeasuredTail && resumeFollowPending && tail != null && !tail.isStreaming &&', chat)
-        self.assertIn('if (resumeNeedsProjection(tail, layout)) {', chat)
+        self.assertIn('if (resumeFollowPending && tail != null && !tail.isStreaming &&', chat)
         self.assertGreaterEqual(chat.count('(!projectionReady(tail) || !revealSettled(tail))'), 2)
         self.assertIn('onContentDisplayed(hasDisplayBody || contentReady)', chat)
         self.assertIn('onContentDisplayed(false)', chat)

@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import android.database.sqlite.SQLiteDatabase
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
@@ -28,6 +29,8 @@ import app.daiyu.android.domain.usage.UsageOrigin
 import app.daiyu.android.domain.usage.aggregateAttributedUsage
 import app.daiyu.android.model.usage.AttributedUsageStats
 import app.daiyu.android.model.usage.ChildUsageCoverage
+import app.daiyu.android.storage.ConversationUsageStore
+import app.daiyu.android.storage.UsageStatisticsStore
 import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.components.UsagePalette
 import app.daiyu.android.ui.screens.stats.UsageStatsScreen
@@ -182,14 +185,45 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testIncompleteModelMetricsShowZeroAndKeepReportedValues() {
-        val model = ModelUsageModelUi("incomplete", "Incomplete model", 200, 70, 1, 1,
-            cachedTokens = 40, cacheCreationTokens = 10,
-            cachedComplete = false, creationComplete = false)
-        val stats = empty().copy(tokenAccountingAvailable = true,
-            modelUsage = ModelUsageSnapshot(listOf(ModelUsageProviderUi("provider", "Provider", listOf(model)))))
+    fun testIncompleteCacheReportsKeepKnownSubtotalsOnTheExistingRows() {
+        val stats = SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE conversations(id TEXT PRIMARY KEY)")
+            db.execSQL("CREATE TABLE messages(id TEXT PRIMARY KEY,conversation_id TEXT,role TEXT,blocks TEXT)")
+            ConversationUsageStore.installSchema(db)
+            db.beginTransaction()
+            try {
+                UsageStatisticsStore.install(db)
+                db.execSQL("INSERT INTO conversations VALUES('one')")
+                UsageStatisticsStore.created(db, "one", 0)
+                val model = UsageStatisticsStore.ModelIdentity("provider", "Provider", "model", "Incomplete model")
+                UsageStatisticsStore.record(db, "known-live", "one", model, 100,
+                    UsageStatisticsStore.Fields(200, 70, 40, 10), null)
+                UsageStatisticsStore.record(db, "missing-live", "one", model, 200,
+                    UsageStatisticsStore.Fields(10, 1, null, null), null)
+                UsageStatisticsStore.record(db, "known-other", null, model, 300,
+                    UsageStatisticsStore.Fields(20, 2, 6, 2), null)
+                UsageStatisticsStore.snapshot(db, 0).also { db.setTransactionSuccessful() }
+            } finally {
+                db.endTransaction()
+            }
+        }
         show { stats }
+        assertMetric(R.string.stats_page_token_total, "281 / 303")
+        assertMetric(R.string.stats_page_cached_tokens, "40 / 46")
+        assertMetric(R.string.stats_page_cache_creation_tokens, "10 / 12")
+        assertMetric(R.string.stats_page_fresh_input_tokens, "0")
         selectTab(R.string.stats_tab_models)
+        val byModel = listOf(R.string.stats_page_cached_tokens to "46",
+            R.string.stats_page_cache_creation_tokens to "12", R.string.stats_model_cache_hit_rate to "0")
+        val totals = hasAnyAncestor(hasTestTag("usage-model-total"))
+        fun assertModelValues(scope: SemanticsMatcher) {
+            for ((label, value) in byModel) {
+                val row = hasTestTag("usage-model-metric:${activity.getString(label)}") and scope
+                usagePage().scrollToDescendant(row)
+                ui.onNode(hasText(value) and hasAnyAncestor(row), useUnmergedTree = true).assertIsDisplayed()
+            }
+        }
+        assertModelValues(totals)
         usagePage().scrollToDescendant(hasText("Incomplete model"))
         ui.onNode(hasText("Incomplete model") and hasClickAction()).performClick()
         awaitVisualIdle()
@@ -198,15 +232,8 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
             usagePage().scrollToDescendant(metric)
             ui.onNode(metric, useUnmergedTree = true).assertIsDisplayed()
         }
-        ui.onAllNodes(hasText("0") and hasAnyAncestor(hasTestTag("usage-model-metric:${activity.getString(R.string.stats_page_cache_creation_tokens)}")),
-            useUnmergedTree = true).assertCountEquals(2)
-        ui.onAllNodes(hasText("70") and hasAnyAncestor(hasTestTag("usage-model-metric:${activity.getString(R.string.stats_page_output_tokens)}")),
-            useUnmergedTree = true).assertCountEquals(2)
+        assertModelValues(!totals)
         ui.onAllNodesWithText("—").assertCountEquals(0)
-        assertFalse(model.cachedComplete)
-        assertFalse(model.creationComplete)
-        assertEquals(40L, model.cachedTokens)
-        assertEquals(10L, model.cacheCreationTokens)
         assertEquals(0, fixture.opens.get())
     }
 

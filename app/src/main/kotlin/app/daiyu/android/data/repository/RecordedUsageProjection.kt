@@ -58,11 +58,15 @@ internal fun formatReportedUsage(value: ReportedTokenSubtotal): String {
 internal data class UsageTokenMetrics(
     val input: Long? = null, val output: Long? = null,
     val cached: Long? = null, val creation: Long? = null, val total: Long? = null,
+    // Cache rows can show the reported sum without treating it as a complete metric for ratios.
+    val reportedCached: Long? = cached, val reportedCreation: Long? = creation,
 ) {
     operator fun plus(other: UsageTokenMetrics) = UsageTokenMetrics(
         sumKnownTokens(input, other.input), sumKnownTokens(output, other.output),
         sumKnownTokens(cached, other.cached), sumKnownTokens(creation, other.creation),
         sumKnownTokens(total, other.total),
+        sumKnownTokens(reportedCached, other.reportedCached),
+        sumKnownTokens(reportedCreation, other.reportedCreation),
     )
 }
 

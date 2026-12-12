@@ -39,11 +39,22 @@ internal data class UsageStatsSnapshot(
         val models = filtered.models
         fun metric(complete: (ModelUsageModelUi) -> Boolean, value: (ModelUsageModelUi) -> Long): Long? =
             if (models.all(complete) && models.tokenSumAvailable(value)) models.safeTokenSum(value) else null
+        fun reportedSubtotal(value: (ModelUsageModelUi) -> Long?): Long? {
+            var total = 0L
+            for (model in models) {
+                val count = value(model) ?: return null
+                if (total > Long.MAX_VALUE - count) return null
+                total += count
+            }
+            return total
+        }
         val input = metric({ it.inputComplete }, { it.inputTokens })
         val output = metric({ it.outputComplete }, { it.outputTokens })
         return UsageTokenMetrics(input, output, metric({ it.cachedComplete }, { it.cachedTokens }),
             metric({ it.creationComplete }, { it.cacheCreationTokens }),
-            if (input == null || output == null || input > Long.MAX_VALUE - output) null else input + output)
+            if (input == null || output == null || input > Long.MAX_VALUE - output) null else input + output,
+            reportedCached = reportedSubtotal { it.reportedCachedTokens },
+            reportedCreation = reportedSubtotal { it.reportedCreationTokens })
     }
     val totalConversations: Int get() = currentConversations
     val totalMessages: Int get() = currentMessages

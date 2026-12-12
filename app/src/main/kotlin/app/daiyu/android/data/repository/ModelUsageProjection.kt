@@ -68,6 +68,11 @@ internal data class ModelUsageModelUi(
     val cachedComplete: Boolean = true,
     val creationComplete: Boolean = true,
 ) {
+    val reportedCachedTokens: Long? get() =
+        cachedTokens.takeIf { cachedComplete || events.tokenSumAvailable { it.cachedTokens } }
+    val reportedCreationTokens: Long? get() =
+        cacheCreationTokens.takeIf { creationComplete || events.tokenSumAvailable { it.cacheCreationTokens } }
+
     /** Uncached prefix: full prompt minus reads and writes. */
     val freshInputTokens: Long
         get() = ((inputTokens - cachedTokens).coerceAtLeast(0L) - cacheCreationTokens).coerceAtLeast(0L)

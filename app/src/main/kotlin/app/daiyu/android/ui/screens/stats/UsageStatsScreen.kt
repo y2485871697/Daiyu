@@ -644,11 +644,11 @@ private fun ModelUsageRow(
                 )
                 ModelMetricRow(
                     label = stringResource(R.string.stats_page_cached_tokens),
-                    value = formatStatsTokens(model.cachedTokens.takeIf { model.cachedComplete }),
+                    value = formatStatsTokens(model.reportedCachedTokens),
                 )
                 ModelMetricRow(
                     label = stringResource(R.string.stats_page_cache_creation_tokens),
-                    value = formatStatsTokens(model.cacheCreationTokens.takeIf { model.creationComplete }),
+                    value = formatStatsTokens(model.reportedCreationTokens),
                 )
                 ModelMetricRow(
                     label = stringResource(R.string.stats_model_cache_hit_rate),
@@ -826,8 +826,8 @@ private fun UsageTokenRows(tokens: UsageTokenMetrics) {
     ModelMetricRow("输入（含缓存）", formatStatsTokens(tokens.input))
     ModelMetricRow(stringResource(R.string.stats_page_fresh_input_tokens), formatStatsTokens(freshInput(tokens)))
     ModelMetricRow(stringResource(R.string.stats_page_output_tokens), formatStatsTokens(tokens.output))
-    ModelMetricRow(stringResource(R.string.stats_page_cached_tokens), formatStatsTokens(tokens.cached))
-    ModelMetricRow(stringResource(R.string.stats_page_cache_creation_tokens), formatStatsTokens(tokens.creation))
+    ModelMetricRow(stringResource(R.string.stats_page_cached_tokens), formatStatsTokens(tokens.reportedCached))
+    ModelMetricRow(stringResource(R.string.stats_page_cache_creation_tokens), formatStatsTokens(tokens.reportedCreation))
 }
 
 @Composable
@@ -873,9 +873,9 @@ private fun StatsGrid(stats: UsageStatsSnapshot, modifier: Modifier = Modifier) 
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Keyboard,
             stringResource(R.string.stats_page_fresh_input_tokens), scoped(currentTokens?.let(::freshInput), freshInput(tokens)))
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Bolt,
-            stringResource(R.string.stats_page_cached_tokens), scoped(currentTokens?.cached, tokens.cached))
+            stringResource(R.string.stats_page_cached_tokens), scoped(currentTokens?.reportedCached, tokens.reportedCached))
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Add,
-            stringResource(R.string.stats_page_cache_creation_tokens), scoped(currentTokens?.creation, tokens.creation))
+            stringResource(R.string.stats_page_cache_creation_tokens), scoped(currentTokens?.reportedCreation, tokens.reportedCreation))
         StatCard(
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
             icon = Icons.Rounded.RocketLaunch,

@@ -108,9 +108,11 @@ class UsageStatisticsPortContractTest(unittest.TestCase):
         self.assertNotIn('"—"', source)
         self.assertIn('value?.let(::formatTokenCount) ?: "—"', read('data/repository/RecordedUsageProjection.kt'))
         for value in ('model.totalTokens', 'model.freshInputTokens', 'model.outputTokens',
-                      'model.cachedTokens', 'model.cacheCreationTokens',
                       'model.dailyAverageTokens', 'model.conversationAverageTokens'):
             self.assertIn('formatStatsTokens(' + value + '.takeIf {', source)
+        for value in ('model.reportedCachedTokens', 'model.reportedCreationTokens',
+                      'tokens.reportedCached', 'tokens.reportedCreation'):
+            self.assertIn(f'formatStatsTokens({value})', source)
         self.assertIn('val input = tokens.input ?: return null', source)
         self.assertIn('val cached = tokens.cached ?: return null', source)
         self.assertIn('val creation = tokens.creation ?: return null', source)

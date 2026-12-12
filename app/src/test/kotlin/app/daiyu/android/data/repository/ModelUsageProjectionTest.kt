@@ -22,6 +22,53 @@ class ModelUsageProjectionTest {
         assertFalse(filtered.inputComplete); assertFalse(filtered.cachedComplete); assertTrue(filtered.outputComplete)
         assertEquals(2L, filtered.outputTokens)
     }
+    @Test fun cacheSubtotalsSurviveMissingFieldsWithoutChangingTotalsOrCoverage() {
+        val events = listOf(
+            ModelUsageEvent(100, 200, 70, 40, 10),
+            ModelUsageEvent(200, 20, 3, cachedReported = false, creationReported = false),
+        )
+        val source = ModelUsageModelUi("m", "Model", 0, 0, 0, 0, events)
+        val stats = UsageStatsSnapshot(tokenAccountingAvailable = true)
+        fun metrics(vararg models: ModelUsageModelUi) = stats.modelTokens(ModelUsageSnapshot(
+            listOf(ModelUsageProviderUi("p", "Provider", models.toList()))))
+        val both = source.filtered(100, 200)!!
+        assertEquals(40L, both.reportedCachedTokens)
+        assertEquals(10L, both.reportedCreationTokens)
+        assertFalse(both.cachedComplete)
+        assertFalse(both.creationComplete)
+        val missing = source.filtered(200, 200)!!.copy(id = "missing")
+        val known = source.filtered(100, 100)!!
+        assertEquals(0L, missing.reportedCachedTokens)
+        assertEquals(0L, missing.reportedCreationTokens)
+        assertEquals(0L, metrics(missing).reportedCached)
+        assertEquals(40L, metrics(known).cached)
+        for (aggregate in listOf(metrics(both), metrics(known, missing))) {
+            assertEquals(40L, aggregate.reportedCached)
+            assertEquals(10L, aggregate.reportedCreation)
+            assertEquals(293L, aggregate.total)
+            assertNull(aggregate.cached)
+            assertNull(aggregate.creation)
+        }
+    }
+
+    @Test fun overflowingCacheSubtotalIsNotDisplayedAsAnExactNumber() {
+        val model = ModelUsageModelUi("m", "Model", 0, 0, 0, 0, listOf(
+            ModelUsageEvent(1, 100, 1, Long.MAX_VALUE, Long.MAX_VALUE),
+            ModelUsageEvent(2, 100, 1, 1, creationReported = false),
+            ModelUsageEvent(3, 100, 1, cacheCreationTokens = 1, cachedReported = false),
+        )).filtered(1, 3)!!
+        assertNull(model.reportedCachedTokens)
+        assertNull(model.reportedCreationTokens)
+        val known = ModelUsageModelUi("known", "Known", 100, 1, 0, 1, cachedTokens = 40, cacheCreationTokens = 10)
+        val full = known.copy(id = "large", cachedTokens = Long.MAX_VALUE, cacheCreationTokens = Long.MAX_VALUE)
+        for (other in listOf(model, full)) {
+            val tokens = UsageStatsSnapshot(tokenAccountingAvailable = true).modelTokens(ModelUsageSnapshot(
+                listOf(ModelUsageProviderUi("p", "Provider", listOf(known, other)))))
+            assertNull(tokens.reportedCached)
+            assertNull(tokens.reportedCreation)
+        }
+    }
+
     @Test fun cachesAreSubsetsAndNeverCountedAgainInTotal() {
         val model = ModelUsageModelUi("m", "Model", 100, 20, 2, 4, cachedTokens = 40, cacheCreationTokens = 10)
         assertEquals(120L, model.totalTokens); assertEquals(50L, model.freshInputTokens)

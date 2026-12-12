@@ -29,7 +29,7 @@ class CatalogModelEditTest {
     @Test fun editAndClearContextPreserveIdentityPolicyAndCapabilityChoices() {
         val original = SavedCatalogModel("local-model", "Original", CatalogModelParameters(batteryEnabled = true,
             requestOptions = app.daiyu.android.model.ProviderRequestOptions(customBody = "{\"temperature\":0.25}")))
-        val edit = CatalogModelEdit("local-model", "Updated", "4096", true, false)
+        val edit = CatalogModelEdit.from(original).copy(displayName = "Updated", contextWindow = "4096", vision = false)
         val changed = edit.applyTo(original)
         assertEquals(original.settings.localIdentity, changed.settings.localIdentity)
         assertEquals(original.settings.requestOptions, changed.settings.requestOptions)
@@ -44,6 +44,8 @@ class CatalogModelEditTest {
         val form = CatalogModelEdit("model", "Model")
         assertTrue(form.reasoning)
         assertTrue(form.vision)
+        assertTrue(form.searchTools)
+        assertTrue(form.preferNativeSearch)
         val fresh = form.newRecord()
         assertTrue(fresh.settings.reasoningSupported)
         assertTrue(fresh.settings.visionSupported)
@@ -79,9 +81,7 @@ class CatalogModelEditTest {
                 requestOptions = app.daiyu.android.model.ProviderRequestOptions(openAiWebSearchEnabled = !search))
             assertEquals(search, CatalogModelParameters.updated(stale, reopened).settings.requestOptions.openAiWebSearchEnabled)
             assertEquals(search, reopened.settings.applyTo(stale, "a").requestOptions.openAiWebSearchEnabled)
-            assertFalse(CatalogModelParameters.newModel(RemoteModel("b")).settings.requestOptions.openAiWebSearchEnabled)
         }
-        assertFalse(CatalogModelEdit("new", "New").searchTools)
         val legacy = app.daiyu.android.storage.ModelSettings("https://example.invalid", "a", "key", false,
             requestOptions = app.daiyu.android.model.ProviderRequestOptions(openAiWebSearchEnabled = true))
         assertTrue(CatalogModelEdit.from(CatalogModelParameters.fromCurrent(legacy)).searchTools)

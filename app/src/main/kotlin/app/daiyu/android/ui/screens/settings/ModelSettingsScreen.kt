@@ -67,7 +67,7 @@ internal data class ModelSettingsDraftUi(
     val bodyFieldRows: List<ProviderFieldRow>? = null,
     val headerFieldsError: String? = null,
     val bodyFieldsError: String? = null,
-    val providerEnabled: Boolean = false,
+    val providerEnabled: Boolean = true,
     val balanceOption: app.daiyu.android.balance.BalanceOption = app.daiyu.android.balance.BalanceOption(),
     val balanceConfiguration: app.daiyu.android.balance.BalanceConfiguration? = null,
     val promptCacheRetention: DaiyuPromptCacheRetention = DaiyuPromptCacheRetention.ONE_HOUR,
@@ -231,7 +231,7 @@ internal fun ModelSettingsScreen(
             item(key = "provider_enabled") {
                 SettingsSectionTitle("偏好与策略")
                 SettingsCard {
-                    SettingsSwitchRow("启用此 Provider", draft.providerEnabled, enabled = enabled) {
+                    SettingsSwitchRow("启用", draft.providerEnabled, enabled = enabled) {
                         changeDraft(draft.copy(providerEnabled = it))
                     }
                 }

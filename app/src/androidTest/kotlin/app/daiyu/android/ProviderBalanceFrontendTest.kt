@@ -107,7 +107,7 @@ class ProviderBalanceFrontendTest : WiredActivityTestCase() {
         val registry = fixture.controller.providers.snapshot()
         for (dark in listOf(false, true)) {
             val fake = Fake(); show(fake, dark)
-            reveal("settings-switch:启用此 Provider", title).assertIsOn().performClick()
+            reveal("settings-switch:启用", title).assertIsOn().performClick()
             assertFalse(draft.providerEnabled)
             reveal("settings-switch:余额", title).assertIsOff().performClick()
             reveal("provider-balance-test", title).assertIsNotEnabled()

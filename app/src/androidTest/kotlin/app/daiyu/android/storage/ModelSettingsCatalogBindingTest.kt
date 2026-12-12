@@ -54,7 +54,8 @@ class ModelSettingsCatalogBindingTest : InstrumentationTestCase() {
         store.save(store.load().copy(batteryEnabled = true))
         assertFalse(store.loadForRun().requestOptions.openAiWebSearchEnabled)
         store.selectCatalogModel(store.load(), store.modelCatalogSnapshot().selectionFor("search-b")!!)
-        assertFalse(store.loadForRun().requestOptions.openAiWebSearchEnabled)
+        assertTrue(store.loadForRun().requestOptions.openAiWebSearchEnabled)
+        assertTrue(store.loadForRun().requestOptions.preferNativeSearch)
         store.selectCatalogModel(store.load(), store.modelCatalogSnapshot().selectionFor("search-a")!!)
         assertFalse(store.loadForRun().requestOptions.openAiWebSearchEnabled)
         val enableTicket = store.modelCatalogSnapshot().selectionFor("search-a")!!
@@ -64,14 +65,16 @@ class ModelSettingsCatalogBindingTest : InstrumentationTestCase() {
         store.save(store.load().copy(deviceStatusEnabled = true))
         assertTrue(store.loadForRun().requestOptions.openAiWebSearchEnabled)
         store.selectCatalogModel(store.load(), store.modelCatalogSnapshot().selectionFor("search-b")!!)
-        assertFalse(store.loadForRun().requestOptions.openAiWebSearchEnabled)
+        assertTrue(store.loadForRun().requestOptions.openAiWebSearchEnabled)
+        assertTrue(store.loadForRun().requestOptions.preferNativeSearch)
         val reopened = ModelSettingsStore(context, prefix)
-        assertFalse(reopened.loadForRun().requestOptions.openAiWebSearchEnabled)
+        assertTrue(reopened.loadForRun().requestOptions.openAiWebSearchEnabled)
+        assertTrue(reopened.loadForRun().requestOptions.preferNativeSearch)
         reopened.selectCatalogModel(reopened.load(), reopened.modelCatalogSnapshot().selectionFor("search-a")!!)
         assertTrue(reopened.loadForRun().requestOptions.openAiWebSearchEnabled)
         assertFalse(reopened.loadForRun().requestOptions.preferNativeSearch)
         assertFalse(store.loadForRun().requestOptions.preferNativeSearch)
-        assertFalse(reopened.modelCatalogSnapshot().models.single { it.id == "search-b" }.settings.requestOptions.openAiWebSearchEnabled)
+        assertTrue(reopened.modelCatalogSnapshot().models.single { it.id == "search-b" }.settings.requestOptions.preferNativeSearch)
     }
 
     fun testSavedCustomModelRemainsUsableWithDefaultCapabilities() {
@@ -116,7 +119,7 @@ class ModelSettingsCatalogBindingTest : InstrumentationTestCase() {
         val connection = initial.copy(model = "")
         val registered = repository.registerConfigured(before.revision, "Connection only", connection, false) {}
         val added = registered.providers.single { it.slotId != ProviderRegistry.PRIMARY }
-        assertFalse(added.enabled)
+        assertTrue(added.enabled)
         assertEquals(before.activeSlotId, registered.activeSlotId)
         val editor = repository.editor(added.slotId)
         assertEquals(connection, repository.editing(editor).settings)
@@ -133,7 +136,13 @@ class ModelSettingsCatalogBindingTest : InstrumentationTestCase() {
         } catch (expected: IllegalArgumentException) {
             assertEquals("请先在模型页选择模型", expected.message)
         }
-        rejectsSelection { repository.activate(registered.revision, added.slotId) }
+        try {
+            repository.activate(registered.revision, added.slotId)
+            fail("an enabled provider without a model must not become active")
+        } catch (expected: IllegalArgumentException) {
+            assertEquals("请先在模型页选择模型", expected.message)
+        }
+        assertEquals(before.activeSlotId, repository.snapshot().activeSlotId)
         repository.withEditor(editor) { target ->
             val custom = CatalogModelEdit("manual-id", "My model", "8192", true, false).newRecord()
             assertEquals(CatalogCommitResult.COMMITTED, target.modelCatalog.compareAndAppend(
@@ -432,7 +441,7 @@ class ModelSettingsCatalogBindingTest : InstrumentationTestCase() {
         val selected = store.load()
         assertFalse(selected.batteryEnabled)
         assertFalse(selected.deviceStatusEnabled)
-        assertEquals(ProviderRequestOptions(), selected.requestOptions)
+        assertEquals(ProviderRequestOptions(openAiWebSearchEnabled = true), selected.requestOptions)
         val local = store.localModelCatalogSnapshot()!!
         store.selectCatalogModel(selected, local.selectionFor(a.model)!!)
         assertEquals(a, store.load())

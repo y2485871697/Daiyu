@@ -108,10 +108,11 @@ class CatalogModelParametersTest {
         val one = CatalogModelParameters.newModel(RemoteModel("one", "One"))
         val two = CatalogModelParameters.newModel(RemoteModel("two", "Two"))
         assertEquals("One", one.displayName)
-        assertEquals(ProviderRequestOptions(), one.settings.requestOptions)
+        assertEquals(ProviderRequestOptions(openAiWebSearchEnabled = true), one.settings.requestOptions)
         assertFalse(one.settings.batteryEnabled)
         assertFalse(one.settings.deviceStatusEnabled)
         for (record in listOf(one, two)) {
+            assertTrue(record.settings.requestOptions.nativeSearchRequested)
             assertTrue(record.settings.reasoningSupported)
             assertTrue(record.settings.visionSupported)
             val projected = record.settings.applyTo(ModelSettings("https://example.invalid", "old", "key", false,
@@ -145,7 +146,7 @@ class CatalogModelParametersTest {
         val updated = CatalogModelParameters.updated(current, existing)
         assertEquals(existing.settings.localIdentity, updated.settings.localIdentity)
         assertEquals(existing.displayName, updated.displayName)
-        assertEquals(current.requestOptions, updated.settings.requestOptions)
+        assertEquals(current.requestOptions.copy(openAiWebSearchEnabled = true), updated.settings.requestOptions)
         assertTrue(updated.settings.batteryEnabled)
         assertTrue(updated.settings.deviceStatusEnabled)
     }

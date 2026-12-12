@@ -29,7 +29,7 @@ class ModelEditorDefaultsContractTest(unittest.TestCase):
         self.assertIn('if (nativeSupported || !it)', switches)
         self.assertIn('nativeSupported || value.searchTools && value.preferNativeSearch', source)
         edit = (MAIN / "model/catalog/CatalogModelEdit.kt").read_text()
-        self.assertIn('val searchTools: Boolean = false', edit)
+        self.assertIn('val searchTools: Boolean = true', edit)
         self.assertIn('val preferNativeSearch: Boolean = true', edit)
         row = (MAIN / "ui/screens/settings/SettingsUiComponents.kt").read_text().split("internal fun SettingsRow(", 1)[1]
         self.assertIn("verticalAlignment = Alignment.CenterVertically", row.split("internal fun SettingsSwitchRow", 1)[0])
@@ -59,6 +59,7 @@ class ModelEditorDefaultsContractTest(unittest.TestCase):
     def test_append_only_import_uses_shared_model_defaults_not_name_heuristics(self):
         source = (MAIN / "model/catalog/CatalogModelParameters.kt").read_text()
         self.assertIn("fun newModel(remote: RemoteModel, source: CatalogModelSource = CatalogModelSource.REMOTE)", source)
+        self.assertIn("ProviderRequestOptions(openAiWebSearchEnabled = true)", source)
         store = (MAIN / "model/catalog/SavedModelCatalogStore.kt").read_text()
         self.assertIn("filterNot { remoteModelKey(it.id) in existingIds }", store)
         self.assertIn("createModel(remote)", store)

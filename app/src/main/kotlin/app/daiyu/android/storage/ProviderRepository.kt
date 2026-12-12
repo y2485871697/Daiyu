@@ -32,7 +32,7 @@ internal class ProviderRepository(
         old.copy(providers = old.providers + RegisteredProvider(id, name, false))
     }
     fun registerConfigured(expectedRevision: Long, name: String, value: ModelSettings,
-        protocolChangeAuthorized: Boolean, enabled: Boolean = false, admit: () -> Unit,
+        protocolChangeAuthorized: Boolean, enabled: Boolean = true, admit: () -> Unit,
     ) = registry.change(expectedRevision) { old ->
         admit(); ProviderRegistry.requireValidName(name); value.validateConnection()
         val id = UUID.randomUUID().toString()

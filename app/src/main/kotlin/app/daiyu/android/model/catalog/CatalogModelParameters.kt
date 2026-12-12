@@ -13,7 +13,7 @@ internal data class CatalogModelParameters(
     val localIdentity: String = UUID.randomUUID().toString(),
     val batteryEnabled: Boolean = false,
     val deviceStatusEnabled: Boolean = false,
-    val requestOptions: ProviderRequestOptions = ProviderRequestOptions(),
+    val requestOptions: ProviderRequestOptions = ProviderRequestOptions(openAiWebSearchEnabled = true),
     val contextWindowOverride: Int? = null,
     val reasoningOverride: Boolean? = null,
     val visionOverride: Boolean? = null,

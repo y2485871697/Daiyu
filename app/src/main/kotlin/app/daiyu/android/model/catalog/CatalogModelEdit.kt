@@ -7,7 +7,7 @@ internal data class CatalogModelEdit(
     val contextWindow: String = "",
     val reasoning: Boolean = true,
     val vision: Boolean = true,
-    val searchTools: Boolean = false,
+    val searchTools: Boolean = true,
     val preferNativeSearch: Boolean = true,
 ) {
     fun validate() {

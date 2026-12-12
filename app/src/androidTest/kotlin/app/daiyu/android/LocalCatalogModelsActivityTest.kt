@@ -34,7 +34,8 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         val snapshot = fixture.settings.modelCatalogSnapshot()
         if (snapshot.models.none { it.id == "extra-local" }) assertEquals(CatalogCommitResult.COMMITTED,
             fixture.settings.modelCatalog.compareAndAppend(snapshot.providerIdentity, snapshot.revision,
-                listOf(SavedCatalogModel("extra-local", "Extra local model", CatalogModelParameters()))) { false })
+                listOf(SavedCatalogModel("extra-local", "Extra local model",
+                    CatalogModelParameters(requestOptions = app.daiyu.android.model.ProviderRequestOptions(openAiWebSearchEnabled = false))))) { false })
         fixture.controller.modelCatalog = ModelCatalogService({ error("local edits must not load credentials for remote fetching") },
             RemoteModelFetcher { error("local edits must not fetch models") })
         openModels()
@@ -225,7 +226,6 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         node("catalog-model-editor").scrollToDescendant(hasTestTag("settings-switch:支持视觉"))
         node("settings-switch:支持视觉").assertIsOn()
         node("catalog-model-editor").scrollToDescendant(hasTestTag("settings-switch:搜索工具"))
-        editorSwitch("settings-switch:搜索工具").assertIsOff().performClick()
         awaitEditorSwitch("settings-switch:搜索工具", true)
         node("catalog-model-auto").assertDoesNotExist()
         assertEquals(before, fixture.settings.localModelCatalogSnapshot())
@@ -239,6 +239,7 @@ class LocalCatalogModelsActivityTest : WiredActivityTestCase() {
         assertEquals(true, record.settings.reasoningOverride)
         assertEquals(true, record.settings.visionOverride)
         assertTrue(record.settings.requestOptions.openAiWebSearchEnabled)
+        assertTrue(record.settings.requestOptions.preferNativeSearch)
         assertEquals(saved, fixture.settings.load())
         assertEquals(0, fixture.opens.get())
         reveal("local-model-add").performClick()

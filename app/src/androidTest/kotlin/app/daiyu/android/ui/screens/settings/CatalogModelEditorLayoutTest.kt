@@ -254,30 +254,30 @@ class CatalogModelEditorLayoutTest : WiredActivityTestCase() {
                 ui.onNodeWithText(summary).assertDoesNotExist()
             node("settings-switch:支持推理").assertDoesNotExist()
             ui.onNodeWithText("支持推理").assertDoesNotExist()
-            for ((title, on) in listOf("支持视觉" to true, "搜索工具" to false)) {
+            for (title in listOf("支持视觉", "搜索工具")) {
                 val rowControl = revealEditor("settings-switch:$title")
                 val control = capabilitySwitch("settings-switch:$title")
-                if (on) control.assertIsOn() else control.assertIsOff()
+                control.assertIsOn()
                 val row = rowControl.fetchSemanticsNode().boundsInRoot
                 val label = ui.onNode(hasText(title) and hasAnyAncestor(hasTestTag("catalog-model-capabilities")),
                     useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
                 assertEquals("$title vertical center", row.center.y, label.center.y, 1f)
                 assertTrue("$title fits row", label.left >= row.left && label.right <= row.right)
             }
-            capabilitySwitch("settings-switch:搜索工具").assertIsOff().performClick()
-            capabilitySwitch("settings-switch:搜索工具").assertIsOn()
+            capabilitySwitch("settings-switch:搜索工具").performClick()
+            capabilitySwitch("settings-switch:搜索工具").assertIsOff()
             revealEditor("settings-switch:支持视觉").performClick().assertIsOff()
             node("dialog-confirm").performClick()
             val configured = checkNotNull(saved)
             assertEquals(reasoning, configured.reasoning)
             assertFalse(configured.vision)
-            assertTrue(configured.searchTools)
+            assertFalse(configured.searchTools)
             node("dialog-cancel").performClick()
             show(dark = dark, fontScale = fontScale, initial = configured)
             open()
             node("settings-switch:支持推理").assertDoesNotExist()
             revealEditor("settings-switch:支持视觉").assertIsOff()
-            capabilitySwitch("settings-switch:搜索工具").assertIsOn()
+            capabilitySwitch("settings-switch:搜索工具").assertIsOff()
             node("dialog-cancel").performClick()
         }
         assertEquals(0, fixture.opens.get())
@@ -286,15 +286,15 @@ class CatalogModelEditorLayoutTest : WiredActivityTestCase() {
     fun testSearchDisclosureIsSupportedOnlyAndIndependentFromMaster() {
         show(nativeSupported = true)
         open()
-        revealEditor("settings-switch:搜索工具:toggle").assertIsOff()
+        revealEditor("settings-switch:搜索工具:toggle").assertIsOn()
         revealEditor("catalog-model-search-expand").performClick()
-        revealEditor("settings-switch:原生搜索").assertExists()
+        revealEditor("settings-switch:原生搜索").assertIsOn().assertIsEnabled()
         revealEditor("settings-switch:搜索工具").performTouchInput {
             click(androidx.compose.ui.geometry.Offset(width * .25f, centerY))
         }
         node("settings-switch:原生搜索").assertDoesNotExist()
         revealEditor("settings-switch:搜索工具").performClick()
-        revealEditor("settings-switch:搜索工具:toggle").assertIsOff()
+        revealEditor("settings-switch:搜索工具:toggle").assertIsOn().performClick().assertIsOff()
         revealEditor("settings-switch:原生搜索").assertIsOn().assertIsNotEnabled()
         revealEditor("settings-switch:搜索工具:toggle").performClick().assertIsOn()
         revealEditor("settings-switch:原生搜索").assertIsEnabled().performClick().assertIsOff()
@@ -403,7 +403,7 @@ class CatalogModelEditorLayoutTest : WiredActivityTestCase() {
         for (tag in listOf("local-model-delete:layout-model", "settings-switch:支持视觉", "settings-switch:搜索工具"))
             revealEditor(tag).assertIsNotEnabled().performTouchInput { click(center) }
         revealEditor("settings-switch:支持视觉").assertIsOn()
-        revealEditor("settings-switch:搜索工具").assertIsOff()
+        capabilitySwitch("settings-switch:搜索工具").assertIsOn()
         for (tag in listOf("dialog-confirm", "dialog-cancel"))
             node(tag).assertIsNotEnabled().performTouchInput { click(center) }
         assertEquals(1, saves)

@@ -58,7 +58,7 @@ class ChatInitialPositionContract(unittest.TestCase):
     def test_selection_publishes_target_and_fresh_bottom_request_together(self):
         host = HOST.read_text()
         select = host.split('private fun select(conversation: Conversation?, prepared:', 1)[1].split('private fun sendDraft(', 1)[0]
-        self.assertIn('refresh()\n        publishChat(rowsChanged = false, scrollRequest = prepared?.scrollTarget?.copy(serial = ++scrollSerial)\n            ?: ChatScrollRequest(++scrollSerial))', select)
+        self.assertIn('refresh()\n        publishChat(rowsChanged = false, scrollRequest = prepared?.scrollTarget?.copy(serial = ++scrollSerial)\n            ?: ChatScrollRequest(++scrollSerial, allowPendingProjection = prepared?.sidebarSwitch == true))', select)
         self.assertNotIn('publishChat(); jumpToBottom()', select)
         publish = host.split('private fun publishChat(rowsChanged:', 1)[1].split('private fun requestScroll(', 1)[0]
         self.assertIn('val remapTurns = rowsChanged || chatState.conversationKey != selected?.id?.value ||', publish)
@@ -95,6 +95,17 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('projectionReady(it) && revealSettled(it)', chat)
         self.assertNotIn('animateScroll', initial)
         self.assertLess(initial.index('listState.scrollBy(overflow.toFloat())'), initial.rindex('aligned = true'))
+
+    def test_sidebar_skips_only_projection_wait_after_measured_tail_alignment(self):
+        chat = CHAT.read_text()
+        initial = chat.split('if (initialPositionPending || userMessageEntrance?.request?.claimed == false) {', 1)[1].split('consumedScrollSerial = request.serial', 1)[0]
+        self.assertIn('if (!allowPendingProjection) {', initial)
+        gate = initial.split('if (!allowPendingProjection) {', 1)[1].split('aligned = true', 1)[0]
+        self.assertIn('it.listKey in visibleKeys && it.status != RunStatus.RUNNING && !projectionReady(it)', gate)
+        self.assertLess(initial.index('listState.scrollBy(overflow.toFloat())'), initial.index('if (!allowPendingProjection) {'))
+        self.assertLess(initial.index('if (!allowPendingProjection) {'), initial.index('aligned = true'))
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()
+        self.assertIn('testSidebarHandoffCommitsPositionedPageWhileOneProjectionIsBlocked', device)
 
     def test_empty_snapshot_preserves_pending_and_first_measure_is_seeded(self):
         chat = CHAT.read_text()

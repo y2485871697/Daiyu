@@ -106,6 +106,8 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             mainThread { visit = "new" }
             ui.waitUntil(5_000) { parsed.count == 0L }
             ui.waitUntil(5_000) { "new" in presented }
+            ui.onNodeWithText("new question", useUnmergedTree = true).assertIsDisplayed()
+            ui.onNodeWithText("old question", useUnmergedTree = true).assertDoesNotExist()
             assertEquals(1L, release.count)
             release.countDown()
             ui.waitUntil(5_000) {

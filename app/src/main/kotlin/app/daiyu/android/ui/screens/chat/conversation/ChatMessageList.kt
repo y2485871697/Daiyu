@@ -1333,11 +1333,14 @@ internal fun ChatMessageList(
                             listState.scrollBy(overflow.toFloat())
                             continue
                         }
-                        val visibleKeys = layout.visibleItemsInfo.map { it.key }.toSet()
-                        // Hidden initial rows cannot acknowledge a draw until this positioning gate opens.
-                        if (currentTurns.filterIsInstance<ChatTurnUi.Assistant>().any {
-                            it.listKey in visibleKeys && it.status != RunStatus.RUNNING && !projectionReady(it)
-                        }) continue
+                        // Normal restore keeps its fully formatted first frame. A sidebar switch
+                        // hands off after real tail alignment, even if some bodies are still formatting.
+                        if (!allowPendingProjection) {
+                            val visibleKeys = layout.visibleItemsInfo.map { it.key }.toSet()
+                            if (currentTurns.filterIsInstance<ChatTurnUi.Assistant>().any {
+                                it.listKey in visibleKeys && it.status != RunStatus.RUNNING && !projectionReady(it)
+                            }) continue
+                        }
                         initialPositionPending = retainInitialChatPosition(initialPositionPending, followBottom, aligned = true)
                         break
                     }

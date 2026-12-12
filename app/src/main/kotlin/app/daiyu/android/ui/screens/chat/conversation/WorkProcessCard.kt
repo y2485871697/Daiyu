@@ -132,11 +132,13 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     val colors = conversationColors()
     val headerHeight = remember(ownerKey) { androidx.compose.runtime.mutableIntStateOf(0) }
     val surfaceTrace = remember(ownerKey) { WorkflowSurfaceTrace() }
+    val timelineGeometry = remember(ownerKey) { WorkflowTimelineGeometry() }
     val title = work.title
     val progressSummary = displayedWork.progressSummary
     CompositionLocalProvider(LocalWorkflowDisclosureParent provides disclosure,
         LocalWorkflowNodeMotions provides motions,
         LocalWorkflowMotionOwner provides ownerKey,
+        LocalWorkflowTimelineGeometry provides timelineGeometry,
         LocalWorkflowNodeMotionEnabled provides (expanded && !stopped && work.controlActivity != ToolActivityUi.PAUSED && work.controlActivity != ToolActivityUi.PAUSING),
         LocalReasoningPaused provides (work.controlActivity == ToolActivityUi.PAUSED || work.controlActivity == ToolActivityUi.PAUSING)) {
     Column(modifier.fillMaxWidth().then(disclosure.containerModifier)
@@ -157,7 +159,8 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
                         surfaceTrace.kinds = surfaceTrace.kinds or token
                         app.daiyu.android.diagnostics.RuntimeDiagnostics.workflowSurfaceGeometry(surfaceTrace.id,
                             kind, layout, header, painted, available, detailExtent.fullHeight, expanded, stopped, idle,
-                            items.size, contentMounted, work.running)
+                            items.size, contentMounted, work.running, timelineGeometry.measuredItems,
+                            timelineGeometry.fullyAllocatedItems, timelineGeometry.naturalHeight, timelineGeometry.railExtent)
                     }
                 }
             })

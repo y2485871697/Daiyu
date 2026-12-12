@@ -86,6 +86,15 @@ internal class WorkflowItemLayout {
 internal val LocalWorkflowItemLayout = staticCompositionLocalOf<WorkflowItemLayout?> { null }
 private val LocalWorkflowTimelineLayout = staticCompositionLocalOf { false }
 
+// Plain diagnostic fields only: measurements never invalidate composition or drive animation.
+internal class WorkflowTimelineGeometry {
+    var measuredItems = -1
+    var fullyAllocatedItems = -1
+    var naturalHeight = -1
+    var railExtent = -1
+}
+internal val LocalWorkflowTimelineGeometry = staticCompositionLocalOf<WorkflowTimelineGeometry?> { null }
+
 @Composable
 internal fun WorkflowTimelineItem(item: MessageContentUi, motion: WorkflowLineMotion?, spacingAfter: Dp,
     content: @Composable () -> Unit) {
@@ -108,6 +117,7 @@ internal fun WorkflowTimelineItem(item: MessageContentUi, motion: WorkflowLineMo
 @Composable
 internal fun WorkflowTimelineColumn(timeline: Boolean, content: @Composable () -> Unit) {
     val enabled = LocalWorkflowNodeMotionEnabled.current
+    val trace = LocalWorkflowTimelineGeometry.current
     if (!timeline || LocalWorkflowNodeMotions.current == null) {
         Column { content() }
         return
@@ -174,6 +184,14 @@ internal fun WorkflowTimelineColumn(timeline: Boolean, content: @Composable () -
                 val occupied = sourceBottom + (targetBottom - sourceBottom) * travel
                 extent = maxOf(extent, occupied.roundToInt().coerceAtMost(naturalTop))
             }
+        }
+        if (trace != null && app.daiyu.android.diagnostics.RuntimeDiagnostics.enabled) {
+            trace.measuredItems = placeables.size
+            trace.fullyAllocatedItems = itemLayouts.indices.count { index ->
+                itemLayouts[index]?.let { it.allocatedHeight >= placeables[index].height } ?: true
+            }
+            trace.naturalHeight = naturalTop
+            trace.railExtent = extent
         }
         val width = placeables.maxOfOrNull { it.width } ?: constraints.minWidth
         layout(constraints.constrainWidth(width), constraints.constrainHeight(extent)) {

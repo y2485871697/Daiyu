@@ -525,13 +525,16 @@ internal object RuntimeDiagnostics {
     /** Retain rare card anomalies independently of the high-volume frame trace. */
     internal fun workflowSurfaceGeometry(card: Long, kind: Int, layout: Int, header: Int, painted: Int,
         available: Int, detail: Int, expanded: Boolean, stopped: Boolean, idle: Boolean,
-        expectedItems: Int, contentMounted: Boolean, running: Boolean) {
+        expectedItems: Int, contentMounted: Boolean, running: Boolean,
+        timelineItems: Int = -1, allocatedItems: Int = -1, timelineNatural: Int = -1, timelineExtent: Int = -1) {
         if (!enabled) return
         try {
             val metrics = JSONObject().put("card", card).put("kind", kind).put("layout_px", layout)
                 .put("header_px", header).put("painted_px", painted).put("available_px", available)
                 .put("full_detail_px", detail).put("expanded", expanded).put("stopped", stopped).put("idle", idle)
                 .put("expected_items", expectedItems).put("content_mounted", contentMounted).put("running", running)
+                .put("timeline_items", timelineItems).put("allocated_items", allocatedItems)
+                .put("timeline_natural_px", timelineNatural).put("timeline_extent_px", timelineExtent)
             emit(Stage.CHAT_PRESENTATION, Code.WORKFLOW_SURFACE_GEOMETRY, 0, 0, card, painted.toLong(), presentation = metrics)
         } catch (_: Throwable) { dropped.incrementAndGet() }
     }

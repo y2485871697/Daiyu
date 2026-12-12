@@ -286,6 +286,7 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         node("chat-send-preview").assertDoesNotExist()
     }
 
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     fun testDraftImagePreviewKeepsKeyboardAndEditorFocus() {
         setDraft("预览时继续输入")
         pick(1); waitImages(1)
@@ -296,9 +297,20 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         awaitImeFrame(editor, visible = true)
         repeat(2) {
             thumbnail.assertIsDisplayed().performTouchInput { click() }
-            node("chat-media-preview-viewport").assertIsDisplayed()
+            val viewport = node("chat-media-preview-viewport").assertIsDisplayed().fetchSemanticsNode()
             awaitImeFrame(editor, visible = true)
             editor.assertIsFocused()
+            mainThread {
+                val window = activity.window.decorView
+                val insets = checkNotNull(androidx.core.view.ViewCompat.getRootWindowInsets(window))
+                val ime = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime()).bottom
+                val viewportBottom = viewport.positionOnScreen.y + viewport.size.height
+                val location = IntArray(2)
+                window.getLocationOnScreen(location)
+                val windowBottom = location[1] + window.height
+                assertTrue("Preview must cover the keyboard region without IME padding",
+                    ime > 0 && viewportBottom >= windowBottom - ime / 4f)
+            }
             node("chat-media-preview-close").performTouchInput { click() }
             node("chat-media-preview-viewport").assertDoesNotExist()
             awaitImeFrame(editor, visible = true)

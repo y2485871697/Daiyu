@@ -8,6 +8,7 @@ import android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
 import android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND
 import android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
+import android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -30,8 +31,11 @@ internal fun DraftMediaPreviewWindow(content: @Composable () -> Unit) {
         val window = checkNotNull(dialog.window)
         window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         window.clearFlags(FLAG_DIM_BEHIND)
-        // Set both flags before adding the window: non-focusable, and behind the IME.
-        window.addFlags(FLAG_NOT_FOCUSABLE or FLAG_ALT_FOCUSABLE_IM)
+        // Keep the editor focused, but draw and intercept touches above the IME.
+        // Combining these flags would instead place this window behind the IME.
+        window.clearFlags(FLAG_ALT_FOCUSABLE_IM)
+        window.addFlags(FLAG_NOT_FOCUSABLE)
+        window.setSoftInputMode(SOFT_INPUT_ADJUST_NOTHING)
         val hostFlags = (host.rootView.layoutParams as? android.view.WindowManager.LayoutParams)?.flags ?: 0
         if (hostFlags and FLAG_SECURE != 0) window.addFlags(FLAG_SECURE)
         WindowCompat.setDecorFitsSystemWindows(window, false)

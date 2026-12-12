@@ -75,19 +75,23 @@ class AttachmentPreviewSystemBarsContract(unittest.TestCase):
         self.assertIn("testCompactPreviewPagesBothWaysAndRetriesWithoutChangingTheDraft", fixture)
         self.assertIn("assertEquals(2048, fullEdge.get())", fixture)
 
-    def test_draft_preview_window_never_takes_focus_when_the_ime_is_visible(self):
+    def test_draft_preview_covers_ime_without_taking_editor_focus(self):
         host = (SRC / "ui/media/ChatMediaPreviewHost.kt").read_text()
         window = (SRC / "ui/media/DraftMediaPreviewWindow.kt").read_text()
         self.assertIn("draftPreviewKind != null &&", host)
         self.assertIn("isVisible(WindowInsetsCompat.Type.ime()) == true", host)
         self.assertIn("if (keepHostIme) DraftMediaPreviewWindow(viewer) else Dialog(", host)
         self.assertIn('testTag("chat-media-preview-close")', host)
-        self.assertIn("val hostIme = if (keepHostIme) WindowInsets.ime else null", host)
-        self.assertLess(window.index("window.addFlags(FLAG_NOT_FOCUSABLE or FLAG_ALT_FOCUSABLE_IM)"),
+        self.assertNotIn("WindowInsets.ime", host)
+        self.assertIn("window.clearFlags(FLAG_ALT_FOCUSABLE_IM)", window)
+        self.assertIn("window.setSoftInputMode(SOFT_INPUT_ADJUST_NOTHING)", window)
+        self.assertNotIn("FLAG_NOT_TOUCHABLE", window)
+        self.assertLess(window.index("window.addFlags(FLAG_NOT_FOCUSABLE)"),
                         window.index("dialog.show()"))
         self.assertNotIn(".hide(", window)
         device = (DEVICE / "ImageChatHostActivityTest.kt").read_text()
         probe = device.split("fun testDraftImagePreviewKeepsKeyboardAndEditorFocus()", 1)[1].split("\n    fun ", 1)[0]
+        self.assertIn("viewportBottom >= windowBottom - ime / 4f", probe)
         self.assertEqual(3, probe.count("awaitImeFrame(editor, visible = true)"))
         self.assertIn('node("chat-media-preview-close").performTouchInput', probe)
 

@@ -13,8 +13,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -52,7 +50,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -155,7 +152,6 @@ internal fun ChatMediaPreviewDialog(selection: ChatMediaPreviewSelection,
         draftPreviewKind != null &&
             ViewCompat.getRootWindowInsets(hostView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
     }
-    val hostIme = if (keepHostIme) WindowInsets.ime else null
     val viewer: @Composable () -> Unit = {
         if (draftPreviewKind != null) {
             val dialogView = LocalView.current
@@ -165,10 +161,7 @@ internal fun ChatMediaPreviewDialog(selection: ChatMediaPreviewSelection,
             }
         }
         if (!keepHostIme) ChatMediaPreviewHideStatusBars()
-        val contentInsets = if (hostIme == null) Modifier else {
-            val bottom = with(LocalDensity.current) { hostIme.getBottom(this).toDp() }
-            Modifier.statusBarsPadding().padding(bottom = bottom)
-        }
+        val contentInsets = if (keepHostIme) Modifier.statusBarsPadding() else Modifier
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).then(contentInsets)
             .testTag("chat-media-preview-viewport")) {
             // Rotate only the preview viewport; keep the Activity, player and media owner intact.

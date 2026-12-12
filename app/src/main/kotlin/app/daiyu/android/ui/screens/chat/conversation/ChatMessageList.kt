@@ -123,6 +123,11 @@ internal val ChatTurnSpacing = 26.dp
 private data class ReplyAdmissionFrame(val revision: Long, val turns: List<ChatTurnUi.Assistant>, val hidden: Boolean)
 
 
+private class RegenerationPositionTrace {
+    val id = app.daiyu.android.diagnostics.ChatGeometryTrace.newId()
+    var drawState: List<Any?>? = null
+}
+
 private class FollowClearanceLayout : RemeasurementModifier {
     var remeasurement: Remeasurement? = null
     var correcting = false
@@ -1270,10 +1275,25 @@ internal fun ChatMessageList(
     val landedReply = tailAssistant != null &&
         (tailAssistant.id == submissionPreview?.settledAssistantId ||
             submissionPreview == null && regeneration?.original?.none { it.listKey == tailAssistant.listKey } == true)
+    val regenerationTraceKey = regeneration?.key ?: bottomRegeneration?.key
+    val regenerationTrace = remember(regenerationTraceKey) {
+        regenerationTraceKey?.let { RegenerationPositionTrace() }
+    }
     SideEffect {
-        if (regeneration != null && revisionExit == null && placedRegeneration != landedReply &&
+        val regenerationCanPlace = regeneration != null && revisionExit == null && placedRegeneration != landedReply &&
             touchEpoch == regenerationGesture && scrollRequest?.serial == regenerationNavigation && !currentDragging &&
-            scrollResumed && pageActive && presentationActive && !currentRetainingRows && tailIndex >= 0) {
+            scrollResumed && pageActive && presentationActive && !currentRetainingRows && tailIndex >= 0
+        if (regenerationTrace != null && app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+            app.daiyu.android.diagnostics.ChatGeometryTrace.record("regeneration_position_gate",
+                "trace" to regenerationTrace.id, "has_preview" to (bottomRegeneration != null),
+                "has_revision" to (regeneration != null), "fading_original" to (revisionExit != null),
+                "tail_index" to tailIndex, "accepted_reply" to landedReply, "placed" to placedRegeneration,
+                "touch_changed" to (touchEpoch != regenerationGesture),
+                "navigation_changed" to (scrollRequest?.serial != regenerationNavigation),
+                "dragging" to currentDragging, "resumed" to scrollResumed, "page_active" to pageActive,
+                "presentation_active" to presentationActive, "retaining_rows" to currentRetainingRows,
+                "can_place" to regenerationCanPlace)
+        if (regenerationCanPlace) {
             replacementSpace.clearAnchor()
             disclosureViewport.cancelAnchor()
             // Apply the cut and its final bottom alignment in the same list measure.
@@ -1284,7 +1304,8 @@ internal fun ChatMessageList(
             placedRegeneration = landedReply
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
                 app.daiyu.android.diagnostics.ChatGeometryTrace.record("regeneration_position",
-                    "accepted_reply" to landedReply, "tail_index" to tailIndex, "touch_epoch" to touchEpoch)
+                    "accepted_reply" to landedReply, "tail_index" to tailIndex, "touch_epoch" to touchEpoch,
+                    "trace" to regenerationTrace?.id)
         }
     }
     LaunchedEffect(scrollRequest, requestedIndex, turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows) {
@@ -1966,6 +1987,26 @@ internal fun ChatMessageList(
                         val layout = listState.layoutInfo
                         val first = layout.visibleItemsInfo.firstOrNull { it.size > 0 && it.offset + it.size > layout.viewportStartOffset }
                         val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
+                        regenerationTrace?.let { trace ->
+                            val measuredTail = layout.visibleItemsInfo.lastOrNull { it.key == currentTailKey }
+                            val tailOverflow = measuredTail?.let {
+                                it.offset + it.size + layout.afterContentPadding - layout.viewportEndOffset
+                            }
+                            val atEnd = tailOverflow != null && tailOverflow <= 1
+                            val fading = currentRevisionExit != null
+                            val state = listOf(fading, placedRegeneration, initialPositionPending,
+                                measuredTail != null, atEnd, followBottom, touchEpoch)
+                            if (trace.drawState != state) {
+                                trace.drawState = state
+                                app.daiyu.android.diagnostics.ChatGeometryTrace.record("regeneration_position_draw",
+                                    "trace" to trace.id, "fading_original" to fading,
+                                    "placed" to placedRegeneration, "drawing" to !initialPositionPending,
+                                    "tail_measured" to (measuredTail != null), "tail_overflow_px" to tailOverflow,
+                                    "first_index" to first?.index, "first_offset_px" to first?.offset,
+                                    "tail_status" to tail?.status?.name, "follow_bottom" to followBottom,
+                                    "touch_epoch" to touchEpoch)
+                            }
+                        }
                         app.daiyu.android.diagnostics.ChatGeometryTrace.record("chat_list_draw",
                             "drawing" to !initialPositionPending, "retaining_rows" to currentRetainingRows,
                             "list_top_px" to coords?.positionInWindow()?.y, "list_height_px" to coords?.size?.height,

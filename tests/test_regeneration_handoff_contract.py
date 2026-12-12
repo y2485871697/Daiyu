@@ -57,6 +57,21 @@ class RegenerationHandoffContract(unittest.TestCase):
                        'testPauseBeforeModelPreparationDoesNotCancelOrRestoreTheCut'):
             self.assertIn(oracle, device)
 
+    def test_position_diagnostics_distinguish_the_gate_request_and_draw(self):
+        rows = (CHAT / 'ChatMessageList.kt').read_text()
+        gate = rows.split('val regenerationCanPlace =', 1)[1].split('LaunchedEffect(scrollRequest,', 1)[0]
+        self.assertLess(gate.index('"regeneration_position_gate"'), gate.index('if (regenerationCanPlace)'))
+        self.assertLess(gate.index('requestScrollToItem(tailIndex'), gate.index('"regeneration_position"'))
+        for token in ('"fading_original"', '"touch_changed"', '"navigation_changed"',
+                      '"trace" to regenerationTrace.id', '"trace" to regenerationTrace?.id'):
+            self.assertIn(token, gate)
+        draw = rows.split('.drawWithContent {\n                    if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)', 1)[1]
+        draw = draw.split('"chat_list_draw"', 1)[0]
+        for token in ('it.key == currentTailKey', 'layout.afterContentPadding - layout.viewportEndOffset',
+                      'trace.drawState != state', '"regeneration_position_draw"',
+                      '"trace" to trace.id', '"tail_overflow_px"'):
+            self.assertIn(token, draw)
+
     def test_regeneration_handoff_never_reenters_the_conversation_or_loses_frozen_identity(self):
         main = (APP / 'MainActivity.kt').read_text()
         receipt = main.split('is MessageActionResult.Regenerated -> {', 1)[1].split('is MessageActionResult.Rejected', 1)[0]

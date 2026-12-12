@@ -109,8 +109,11 @@ import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.domain.BottomFollowMotion
 import app.daiyu.android.domain.BottomFollowViewport
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -1986,32 +1989,58 @@ internal fun ChatMessageList(
     DisposableEffect(userMessageEntrance, listState) {
         onDispose { userMessageEntrance?.updatePlacement(listState, false) }
     }
+    fun entrancePlacement(entrance: UserMessageEntranceMotion): String {
+        val layout = listState.layoutInfo
+        val item = layout.visibleItemsInfo.firstOrNull { item ->
+            val row = currentTurns.getOrNull(item.index - currentHistoryPrefix) as? ChatTurnUi.User
+            row != null && item.key == row.listKey &&
+                (row.matchesKey(entrance.request.key) || row.matchesKey(entrance.request.messageId))
+        }
+        val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
+        return when {
+            !presentationActive || !pageActive || !scrollResumed -> "inactive"
+            initialPositionPending || currentRetainingRows -> "initial_layout"
+            currentScrollSerial != null && currentScrollSerial != consumedScrollSerial -> "pending_scroll"
+            item == null -> "row_not_measured"
+            item.size <= 0 || item.offset >= visibleBottom || item.offset + item.size <= layout.viewportStartOffset -> "row_outside_viewport"
+            followBottom && listState.canScrollForward -> "tail_not_aligned"
+            item.offset + item.size > visibleBottom - currentFollowClearancePx + 1 -> "row_below_clearance"
+            else -> "ready"
+        }
+    }
     LaunchedEffect(userMessageEntrance, listState) {
         val entrance = userMessageEntrance ?: return@LaunchedEffect
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            val item = layout.visibleItemsInfo.firstOrNull { item ->
-                val row = currentTurns.getOrNull(item.index - currentHistoryPrefix) as? ChatTurnUi.User
-                row != null && item.key == row.listKey &&
-                    (row.matchesKey(entrance.request.key) || row.matchesKey(entrance.request.messageId))
-            }
-            val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
-            when {
-                !presentationActive || !pageActive || !scrollResumed -> "inactive"
-                initialPositionPending || currentRetainingRows -> "initial_layout"
-                currentScrollSerial != null && currentScrollSerial != consumedScrollSerial -> "pending_scroll"
-                item == null -> "row_not_measured"
-                item.size <= 0 || item.offset >= visibleBottom || item.offset + item.size <= layout.viewportStartOffset -> "row_outside_viewport"
-                followBottom && listState.canScrollForward -> "tail_not_aligned"
-                item.offset + item.size > visibleBottom - currentFollowClearancePx + 1 -> "row_below_clearance"
-                else -> "ready"
-            }
-        }.collect { placement ->
+        snapshotFlow { entrancePlacement(entrance) }.collect { placement ->
             val positioned = placement == "ready"
             entrance.updatePlacement(listState, positioned)
             entrance.request.trace("placement", "ready" to positioned, "reason" to placement,
                 "edit" to (submissionPreview?.isEdit == true), "revision_exit" to (currentRevisionExit != null),
                 "replacement_space" to holdingReplacement)
+        }
+    }
+
+    // One delayed sample per edit: separate a missing row, a viewport gate and an
+    // entrance still transparent after the normal revision/IME/entrance transitions.
+    LaunchedEffect(userMessageEntrance, listState) {
+        val entrance = userMessageEntrance?.takeIf { it.request.editReplacement } ?: return@LaunchedEffect
+        val gestureAtStart = touchEpoch
+        delay(900)
+        fun blocked(placement: String) = placement != "inactive" &&
+            (placement == "row_not_measured" || placement == "row_outside_viewport" || entrance.progress.value == 0f)
+        val placement = entrancePlacement(entrance)
+        if (!blocked(placement)) return@LaunchedEffect
+        val projected = currentTurns.any { it is ChatTurnUi.User &&
+            (it.matchesKey(entrance.request.key) || it.matchesKey(entrance.request.messageId)) }
+        android.util.Log.w("DaiyuEditBubble", "edit_bubble_waiting placement=$placement projected=$projected " +
+            "revision_ready=${entrance.request.revisionReady} revision_exit=${currentRevisionExit != null} " +
+            "positioned=${entrance.positioned} progress_bucket=${(entrance.progress.value * 10).toInt()} " +
+            "replacement_space=$holdingReplacement follow_bottom=$followBottom gesture=${touchEpoch != gestureAtStart}")
+        val recovered = withTimeoutOrNull(10_000) {
+            snapshotFlow { entrancePlacement(entrance).let { it to blocked(it) } }.first { !it.second }.first
+        }
+        if (recovered != null && recovered != "inactive") {
+            android.util.Log.i("DaiyuEditBubble", "edit_bubble_wait_cleared placement=$recovered " +
+                "replacement_space=$holdingReplacement follow_bottom=$followBottom gesture=${touchEpoch != gestureAtStart}")
         }
     }
 

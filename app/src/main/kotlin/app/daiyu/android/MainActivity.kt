@@ -1564,7 +1564,7 @@ class MainActivity : ComponentActivity() {
             }
             if (value != "chat") { cancelPaneConversationSelection(); cancelShizukuEditor(); cancelBrowserEditor() }
             speechHost.setVisible(value == "chat" && !sidebarVisible)
-            // The compression sheet covers chat without replacing its rendered history.
+            // Search and compression cover chat without replacing its rendered history.
             // Only thumbnails survive; the original-preview and picker leases still end.
             imageHost.setVisible(value == "chat" && !sidebarVisible, selected?.id?.value,
                 keepThumbnails = retainsChatThumbnails(value))
@@ -7455,7 +7455,10 @@ class MainActivity : ComponentActivity() {
             FeatureRoute.CHAT, FeatureRoute.USER_MESSAGE -> Unit
         }
     }
-    private fun retainsChatThumbnails(page: String): Boolean = page == "chat" || page == "context-management"
+    private fun retainsChatThumbnails(page: String): Boolean = when (page) {
+        "chat", "context-management", "history-search" -> true
+        else -> false
+    }
 
     private fun openSidebar() { guard {
         cancelPaneConversationSelection()

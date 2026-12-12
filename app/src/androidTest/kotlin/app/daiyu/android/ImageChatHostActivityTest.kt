@@ -706,6 +706,14 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
     }
 
     fun testCompressionSheetKeepsHistoryThumbnailWithoutOriginalPreviewLease() {
+        assertSheetKeepsHistoryThumbnail(ChatMenuAction.COMPRESS_CONTEXT, "context-management", "context-close")
+    }
+
+    fun testHistorySearchKeepsHistoryThumbnailWithoutOriginalPreviewLease() {
+        assertSheetKeepsHistoryThumbnail(ChatMenuAction.SEARCH, "search-history-dialog")
+    }
+
+    private fun assertSheetKeepsHistoryThumbnail(action: ChatMenuAction, sheetTag: String, closeTag: String? = null) {
         sendImageToHistory()
         val loader = checkNotNull(host().historyLoader)
         val draftLoader = host().draftLoader
@@ -715,17 +723,20 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         repeat(2) { attempt ->
             val originals = checkNotNull(host().mediaPreviews)
             ui.onNodeWithContentDescription("更多").assertIsDisplayed().performClick()
-            awaitUniqueTag("chat-menu:COMPRESS_CONTEXT")
-            node("chat-menu:COMPRESS_CONTEXT").scrollToVisible().assertIsEnabled().performClick()
-            awaitUniqueTag("context-management")
+            val entry = "chat-menu:${action.name}"
+            awaitUniqueTag(entry)
+            node(entry).scrollToVisible().assertIsEnabled().performClick()
+            awaitUniqueTag(sheetTag)
             ui.waitForIdle()
             assertSame(loader, host().historyLoader)
+            assertSame(draftLoader, host().draftLoader)
             assertFalse(originals.isOpen())
             assertNull(host().mediaPreviews)
             assertEquals(imageNode, image.fetchSemanticsNode().id)
-            if (attempt == 0) node("context-close").performClick()
+            ui.onNodeWithTag("message-image-unavailable:1", useUnmergedTree = true).assertDoesNotExist()
+            if (attempt == 0 && closeTag != null) node(closeTag).performClick()
             else mainThread { activity.onBackPressedDispatcher.onBackPressed() }
-            node("context-management").assertDoesNotExist()
+            node(sheetTag).assertDoesNotExist()
             assertSame(loader, host().historyLoader)
             assertSame(draftLoader, host().draftLoader)
             assertEquals(imageNode, image.fetchSemanticsNode().id)

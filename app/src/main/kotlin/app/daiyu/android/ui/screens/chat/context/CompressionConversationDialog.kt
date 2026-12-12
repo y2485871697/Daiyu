@@ -89,10 +89,7 @@ internal fun CompressionConversationDialog(
                     }
                 }
                 item("protocol-title") {
-                    Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("请求接口", fontSize = 14.sp)
-                        Text("仅用于手动压缩，不影响自动压缩或正常对话。", color = colors.muted, fontSize = 12.sp)
-                    }
+                    Text("请求接口", modifier = Modifier.padding(top = 6.dp), fontSize = 14.sp)
                 }
                 item("protocols") {
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.soft)) {

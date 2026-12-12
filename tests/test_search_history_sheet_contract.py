@@ -14,8 +14,9 @@ class SearchHistorySheetContract(unittest.TestCase):
         self.assertEqual({key.strip() for key in keys.split(',') if key.strip()}, {
             'chatPageState', 'pageState', 'pageCompression', 'pageActions', 'pageGeneration',
             'pageImageLoader', 'pageAssistant', 'pageUserMessageEntrance',
-            'mediaGallery', 'speechMessageId', 'speechPreparingMessageId', 'routeActive',
+            'mediaGallery', 'pendingMediaGalleries', 'speechMessageId', 'speechPreparingMessageId', 'routeActive',
         })
+        self.assertIn('pendingGalleries = pendingMediaGalleries', body)
         self.assertIn('suppliedUserMessageEntrance = pageUserMessageEntrance', body)
         self.assertIn('call.sessionKey == floatingCallMotionKey', body)
         self.assertIn('@Composable { presented, onReady ->', body)

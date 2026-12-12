@@ -14,11 +14,13 @@ class ImageSidebarVisibilityContract(unittest.TestCase):
         self.assertIn("imageHost.setVisible(false, selected?.id?.value,", opening)
         self.assertIn("speechHost.setVisible(false)", opening)
 
-    def test_only_chat_and_its_compression_sheet_retain_thumbnails(self):
+    def test_only_chat_and_its_search_and_compression_sheets_retain_thumbnails(self):
         source = (SRC / "MainActivity.kt").read_text()
         self.assertIn('imageHost.setVisible(value == "chat" && !sidebarVisible, selected?.id?.value,\n'
                       '                keepThumbnails = retainsChatThumbnails(value))', source)
-        self.assertIn('private fun retainsChatThumbnails(page: String): Boolean = page == "chat" || page == "context-management"', source)
+        self.assertIn('private fun retainsChatThumbnails(page: String): Boolean = when (page) {\n'
+                      '        "chat", "context-management", "history-search" -> true\n'
+                      '        else -> false', source)
         dismissing = source.split("private fun dismissSidebarState()", 1)[1].split("private fun dismissSidebar()", 1)[0]
         self.assertIn('imageHost.setVisible(retainedPage == "chat", selected?.id?.value,\n'
                       '            keepThumbnails = retainsChatThumbnails(retainedPage))', dismissing)
@@ -67,6 +69,7 @@ class ImageSidebarVisibilityContract(unittest.TestCase):
         regression = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ImageChatHostActivityTest.kt").read_text()
         for check in ("testSidebarKeepsHistoryImageAndLoaderAcrossRepeatedOpenAndDismiss",
                       "testCompressionSheetKeepsHistoryThumbnailWithoutOriginalPreviewLease",
+                      "testHistorySearchKeepsHistoryThumbnailWithoutOriginalPreviewLease",
                       "testRealPageExitRevokesThumbnailRetainedWhileSidebarWasOpen",
                       "assertSame(loader, host().historyLoader)", "assertFalse(media.isOpen())",
                       'node("drawer-dock-settings").performClick()', "assertFalse(pickerOpened)",

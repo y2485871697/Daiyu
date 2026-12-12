@@ -106,6 +106,8 @@ class CompressionConversationDialogTest : WiredActivityTestCase() {
         for (dark in listOf(false, true)) for (scale in listOf(1f, .8f)) {
             show(dark, scale)
             ui.onNodeWithText("压缩会话").assertIsDisplayed()
+            ui.onNodeWithText("请求接口").assertExists()
+            ui.onNodeWithText("仅用于手动压缩", substring = true).assertDoesNotExist()
             node("compression-dialog-custom").assertIsOn()
             node("compression-dialog-model").assertTextContains("deepseek-v4-1-flash")
             api(ProviderProtocol.CHAT_COMPLETIONS).assertIsSelected()

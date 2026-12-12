@@ -64,7 +64,7 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         self.assertIn('val hideVideoSubmission = videoReceiptRequest?.let', activity)
         self.assertIn('mediaSubmissionKey = pendingMedia?.preview?.key ?: queuedMediaDraftKey ?: imageHost.submissionVisualKey', activity)
         self.assertIn('PendingDraftMedia(turn.text, turn.draftMedia)', (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text())
-        self.assertIn('pendingMedia?.preview ?: sendPreview', activity)
+        self.assertIn('pendingMedia?.takeIf { it.appendTo == null }?.preview ?: sendPreview', activity)
         self.assertNotIn('val imagePreview', activity)
         self.assertNotIn('admitPreparedMessageMedia', activity)
         listing = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
@@ -95,6 +95,17 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         loader = host.split('override suspend fun loadVideo', 1)[1].split('override fun cached(owner:', 1)[0]
         self.assertIn('it.acceptedDraftCover && maxEdge == CHAT_INLINE_VIDEO_EDGE', loader)
         self.assertNotIn('controller.validateMessageVideo(', loader)
+
+    def test_queued_media_never_projects_a_preview_or_falls_back_to_a_main_send(self):
+        activity = (SRC / 'MainActivity.kt').read_text()
+        self.assertNotIn('queuedMediaPreviews', activity)
+        start = activity.split('private fun startComposerMedia(', 1)[1].split('private fun discardComposerMedia(', 1)[0]
+        self.assertIn('if (appendTo == null) {\n            userMessageEntrance = UserMessageEntrance(key)', start)
+        self.assertIn('if (appendTo != null) {\n                if (!submitSupplement(appendTo, text, pending))', start)
+        self.assertIn('pendingMedia?.takeIf { it.appendTo == null }?.preview', activity)
+        self.assertIn('queuedSupplementEntrances.add(ticket.messageId.value)', activity)
+        screen = (SRC / 'ui/screens/chat/conversation/ChatScreen.kt').read_text()
+        self.assertIn('state.acceptedMediaPreviews.fold(state.turns, ::submissionTurns)', screen)
 
     def test_queued_media_installs_only_exact_durable_thumbnails_before_entrance(self):
         activity = (SRC / 'MainActivity.kt').read_text()

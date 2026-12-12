@@ -1223,6 +1223,40 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             handlerField.set(controller, originalHandler)
         }
     }
+    fun testQueuedImageStaysOutOfChatUntilRequestBoundary() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        answer = { sink ->
+            entered.countDown()
+            check(release.await(45, TimeUnit.SECONDS))
+            sink(ModelEvent.TextFinal("answer", "completed"))
+        }
+        setImageCapability()
+        pick(1); waitImages(1)
+        mainThread { retainedControls(activity).onSend("") }
+        try {
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            awaitControl("initial image is accepted while the request is held") { !host().sending && controller.active != null }
+            ui.waitForIdle()
+            val owner = checkNotNull(controller.active)
+            pick(1); waitImages(1)
+            val caption = "这张图片仍在排队"
+            setDraft(caption)
+            mainThread { assertTrue(retainedControls(activity).onSupplement(caption)) }
+            awaitControl("the image is durably queued and its editor has settled") {
+                controller.queuedSupplements(owner.conversationId).size == 1 && controller.supplementDraft.pending == null
+            }
+            val queued = controller.queuedSupplements(owner.conversationId).single().message
+            node("queued-messages-open").assertIsDisplayed()
+            node("chat-send-preview").assertDoesNotExist()
+            ui.onNodeWithText(caption, useUnmergedTree = true).assertDoesNotExist()
+            assertEquals(0, controller.database.messages(owner.conversationId).count { it.second.id == queued.id })
+            assertEquals(1, calls.get())
+            mainThread { retainedControls(activity).onCancelQueuedSupplement(queued.id.value) }
+            awaitControl("cancellation removes only the queued image") { controller.queuedSupplements(owner.conversationId).isEmpty() }
+        } finally { release.countDown() }
+    }
+
     fun testStreamingAllowsNextImageDraftWithoutSendingOrLosingIt() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

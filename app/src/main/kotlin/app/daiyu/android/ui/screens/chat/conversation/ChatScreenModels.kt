@@ -21,7 +21,7 @@ data class ChatScreenState(
     val compressionActivity: app.daiyu.android.timeline.CompressionActivity? = null,
     val compressionActivities: List<app.daiyu.android.timeline.CompressionActivity> = emptyList(),
     val submissionPreview: ChatSubmissionPreview? = null,
-    val queuedMediaPreviews: List<ChatSubmissionPreview> = emptyList(),
+    val acceptedMediaPreviews: List<ChatSubmissionPreview> = emptyList(),
     val userMessageEntrance: UserMessageEntrance? = null,
     val historyReady: Boolean = true,
     val indexedHistory: IndexedChatHistory? = null,

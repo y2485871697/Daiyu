@@ -1793,7 +1793,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private val acceptedMediaPreviews = linkedMapOf<String, Pair<ConversationId, ChatSubmissionPreview>>()
-    private val queuedMediaPreviews = linkedMapOf<String, Pair<ConversationId, ChatSubmissionPreview>>()
     private var acceptedTextPreview: Pair<ConversationId, app.daiyu.android.ui.screens.chat.conversation.ChatSubmissionPreview>? = null
     private var userMessageEntrance: UserMessageEntrance? = null
     private var userEntranceVideoRequest: VideoDraftRequest? = null
@@ -2795,9 +2794,9 @@ class MainActivity : ComponentActivity() {
                                         chatMediaPreviewGallery(archive?.mediaTurns(prefix).orEmpty() + chatState.turns,
                                             mediaLease, bindings, pageImageLoader)
                                     } }.value
-                            val pendingMediaGalleries = remember(pageState.submissionPreview, pageState.queuedMediaPreviews,
+                            val pendingMediaGalleries = remember(pageState.submissionPreview, pageState.acceptedMediaPreviews,
                                 images, videos, mediaLease) {
-                                (listOfNotNull(pageState.submissionPreview) + pageState.queuedMediaPreviews).distinctBy { it.key }
+                                (listOfNotNull(pageState.submissionPreview) + pageState.acceptedMediaPreviews).distinctBy { it.key }
                                     .mapNotNull { row ->
                                         row.draftMedia.mapNotNull { tile -> tile.preview?.takeIf { it.available() }?.item }
                                             .takeIf { it.isNotEmpty() }
@@ -4192,7 +4191,6 @@ class MainActivity : ComponentActivity() {
                     if (controller.cancelQueuedSupplement(conversation, MessageId(id))) {
                         queuedSupplementEntrances.remove(id)
                         queuedSupplementThumbnails.remove(id)
-                        queuedMediaPreviews.remove(id)
                     } else toast("该消息已进入请求边界或结果未确认，未取消")
                     publishChat()
                 }
@@ -8315,17 +8313,21 @@ class MainActivity : ComponentActivity() {
             (appendTo != null && !controller.canSupplement(appendTo))) return false
         val key = java.util.UUID.randomUUID().toString()
         val pending = PendingComposerMedia(composerMediaOwner(), text, session, ComposerMediaSlots(images, videos),
-            appendTo, controller.dataRevision, ChatSubmissionPreview(key, text, draftMedia = draftMediaTiles(key, images, videos)))
+            appendTo, controller.dataRevision, ChatSubmissionPreview(key, text,
+                draftMedia = if (appendTo == null) draftMediaTiles(key, images, videos) else emptyList()))
         pendingComposerMedia = pending
-        userMessageEntrance = UserMessageEntrance(key)
-        publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))
+        // A supplement owns only the composer until the runner admits it at a request boundary.
+        if (appendTo == null) {
+            userMessageEntrance = UserMessageEntrance(key)
+            publishChat(rowsChanged = false, scrollRequest = ChatScrollRequest(++scrollSerial))
+        } else publishChat(rowsChanged = false)
         lifecycleScope.launch {
             fun current() = pendingComposerMedia === pending && activityUsable() &&
                 pending.editor == composerMediaOwner() && pending.data == controller.dataRevision &&
                 imageHost.session === session && pending.text == draft
             val result = combine(session.attachments.state, snapshotFlow { videoHost.state }) { imageState, videoState ->
                 if (!current()) ComposerMediaSlots.State.INVALID else {
-                    pending.preview = pending.preview.copy(draftMedia = draftMediaTiles(key, imageState, videoState))
+                    if (appendTo == null) pending.preview = pending.preview.copy(draftMedia = draftMediaTiles(key, imageState, videoState))
                     publishChat(rowsChanged = false)
                     pending.slots.state(imageState, videoState)
                 }
@@ -8336,7 +8338,7 @@ class MainActivity : ComponentActivity() {
                     videoHost.state) != ComposerMediaSlots.State.READY) {
                 discardComposerMedia(pending); return@launch
             }
-            if (appendTo != null && controller.canSupplement(appendTo)) {
+            if (appendTo != null) {
                 if (!submitSupplement(appendTo, text, pending)) discardComposerMedia(pending)
             } else if (controller.parallelTextAvailable(selected?.id) && !compressionSendBlocked()) {
                 if (pending.slots.hasVideos) {
@@ -8402,8 +8404,7 @@ class MainActivity : ComponentActivity() {
         val retainedVideos = videoHost
         val retainedDraft = supplementDraft
         val frozenVideoTicket = videoTicket
-        if (media == null) queuedSupplementEntrances.add(ticket.messageId.value)
-        else queuedMediaPreviews[ticket.messageId.value] = owner.conversationId to media.preview.copy(settledUserId = ticket.messageId.value)
+        queuedSupplementEntrances.add(ticket.messageId.value)
         if (images.isNotEmpty() || frozenVideoTicket != null) {
             val covers = frozenVideoTicket?.let(retainedVideos::draftCoversFor).orEmpty()
             val thumbnails = retainedImages.prepareQueuedThumbnails(owner.conversationId.value, ticket.messageId.value, images, covers)
@@ -8415,8 +8416,6 @@ class MainActivity : ComponentActivity() {
             if (!queued) {
                 queuedSupplementEntrances.remove(ticket.messageId.value)
                 queuedSupplementThumbnails.remove(ticket.messageId.value)
-                queuedMediaPreviews.remove(ticket.messageId.value)
-                if (media != null && userMessageEntrance?.key == media.preview.key) userMessageEntrance = null
             }
             try {
                 imageTicket?.let { retainedImages.finishSupplement(it, queued) }
@@ -8896,7 +8895,7 @@ class MainActivity : ComponentActivity() {
                 videoSending && videoReceiptEditor == videoUi.editor() && request.conversation == selected?.id?.value
             } == true
             val queuedMediaDraftKey = supplementDraft.pending?.takeIf {
-                it.editor == supplementEditor() && it.messageId.value in queuedMediaPreviews
+                it.editor == supplementEditor() && it.messageId == queuedComposerSuccessor?.first
             }?.messageId?.value
             val successor = currentComposerSuccessor()
             val hideSubmittedDraft = hideTextSubmission || regeneration?.editedText != null || imageSubmitting ||
@@ -8918,7 +8917,7 @@ class MainActivity : ComponentActivity() {
                     text = preview.editedText, replaceFromKey = key, settledAssistantId = preview.assistantId,
                     settledUserId = preview.userId.takeIf { preview.editedText != null },
                     editMedia = submittedEditMedia?.takeIf { it.first == preview.key }?.second)
-            } ?: pendingMedia?.preview ?: sendPreview
+            } ?: pendingMedia?.takeIf { it.appendTo == null }?.preview ?: sendPreview
             toolPresentations.scope(selected?.id?.value)
             val receiptsReady = prepareToolReceipts()
             prepareMessageMedia()
@@ -9040,11 +9039,8 @@ class MainActivity : ComponentActivity() {
                             acceptedVideoCovers = null
                         }
                     }
-                    if (acceptedMediaPreviews.isNotEmpty() || queuedMediaPreviews.isNotEmpty()) {
-                        projected.forEach { row -> if (row is ChatTurnUi.User && !row.pending) {
-                            acceptedMediaPreviews.remove(row.id)
-                            queuedMediaPreviews.remove(row.id)
-                        } }
+                    if (acceptedMediaPreviews.isNotEmpty()) {
+                        projected.forEach { row -> if (row is ChatTurnUi.User && !row.pending) acceptedMediaPreviews.remove(row.id) }
                     }
                     if (queuedSupplementEntrances.isNotEmpty() || queuedSupplementThumbnails.isNotEmpty()) {
                         var admitted: ChatTurnUi.User? = null
@@ -9059,15 +9055,9 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 submissionPreview = submissionPreview,
-                queuedMediaPreviews = run {
-                    val conversation = selected?.id
-                    if (conversation == null || acceptedMediaPreviews.isEmpty() && queuedMediaPreviews.isEmpty()) emptyList() else {
-                        val rejected = controller.queuedSupplements(conversation).filter { it.state != SupplementQueueStore.State.QUEUED }
-                        rejected.forEach { queuedMediaPreviews.remove(it.message.id.value) }
-                        (acceptedMediaPreviews.values + queuedMediaPreviews.values)
-                            .filter { it.first == conversation }.map { it.second }
-                    }
-                },
+                acceptedMediaPreviews = selected?.id?.let { conversation ->
+                    acceptedMediaPreviews.values.filter { it.first == conversation }.map { it.second }
+                }.orEmpty(),
                 userMessageEntrance = userMessageEntrance,
                 statusText = controller.problem ?: when {
                     controller.dataBusy -> controller.dataStatus;

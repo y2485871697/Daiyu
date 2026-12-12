@@ -610,7 +610,10 @@ internal object MarkdownParser {
                     val afterPunctuation = after?.isMarkdownPunctuation() == true
                     // CJK prose does not require spaces around quoted or punctuated emphasis.
                     val cjkOpening = c == '*' && before?.isCjkLetter() == true && afterPunctuation
-                    val cjkClosing = c == '*' && after?.isCjkLetter() == true && beforePunctuation
+                    // A bold label can be immediately followed by a number, e.g. **验证结果：**159.
+                    val cjkClosing = c == '*' && beforePunctuation && after != null &&
+                        (after.isCjkLetter() || (count == 2 && Character.isDigit(after) &&
+                            source[i - 1] in "：，。；！？、）】》」』”’"))
                     val left = !afterSpace && (!afterPunctuation || beforeSpace || beforePunctuation || cjkOpening)
                     val right = !beforeSpace && (!beforePunctuation || afterSpace || afterPunctuation || cjkClosing)
                     flush(); tokens += Token(delimiter = c, count = count,

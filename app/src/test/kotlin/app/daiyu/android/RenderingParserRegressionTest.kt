@@ -89,13 +89,24 @@ class RenderingParserRegressionTest {
         }
     }
 
+    @Test fun cjkPunctuationClosesBoldBeforeAdjacentDigits() {
+        val tail = "159 项检查全部通过，已触发增量 Release 编译，正在排队。"
+        val source = "**验证结果：**$tail"
+        val expected = listOf(MarkdownBlock.Paragraph(listOf(b(t("验证结果：")), t(tail))))
+        assertEquals(expected, MarkdownParser.parse(source))
+        assertEquals(expected, MarkdownParser.parseStreaming(source))
+        assertEquals(expected, MarkdownParser.parseDocument(source).blocks)
+        assertEquals(listOf(MarkdownInline.Code(source)), MarkdownParser.inline("`$source`"))
+        assertEquals(listOf(b(t("完成。")), t("１２３ 项")), MarkdownParser.inline("**完成。**１２３ 项"))
+    }
+
     @Test fun cjkCompatibilityPreservesExplicitLiteralAndNonCjkBoundaries() {
         val escaped = "\\*\\*重点。\\*\\*后文"
         assertEquals("**重点。**后文", plain(MarkdownParser.inline(escaped)))
         assertFalse(MarkdownParser.inline(escaped).any { it is MarkdownInline.Emphasis })
         assertEquals(listOf(MarkdownInline.Code("**重点。**后文")),
             MarkdownParser.inline("`**重点。**后文`"))
-        for (source in listOf("foo**(bar)**baz", "中文__“重点”__继续", "** 重点 **", "2 * 3 = 6")) {
+        for (source in listOf("foo**(bar)**baz", "**Result:**159", "中文__“重点”__继续", "** 重点 **", "2 * 3 = 6")) {
             assertFalse(source, MarkdownParser.inline(source).any { it is MarkdownInline.Emphasis })
             assertEquals(source, source, plain(MarkdownParser.inline(source)))
         }

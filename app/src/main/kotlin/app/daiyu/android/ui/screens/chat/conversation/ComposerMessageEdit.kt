@@ -5,13 +5,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -21,7 +20,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.layout.ContentScale
+import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.screens.chat.attachments.ComposerImageAttachmentChip
+import app.daiyu.android.ui.screens.chat.attachments.ComposerVideoAttachmentChip
+import app.daiyu.android.ui.screens.chat.attachments.composerVideoAttachmentLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
@@ -33,7 +35,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.daiyu.android.media.video.MessageVideoReference
 import app.daiyu.android.ui.app.LocalAppearanceDark
 import app.daiyu.android.ui.app.resolveAppearanceActions
 import top.yukonga.miuix.kmp.basic.Text
@@ -88,12 +89,32 @@ private fun ComposerEditImageThumbnail(image: MessageImageUi, number: Int, loade
     }
 }
 
+@Composable
+private fun ComposerEditVideoThumbnail(video: MessageVideoUi, number: Int, loader: MessageImageLoader?) {
+    val verified = if (video.expectedOwner == video.reference.owner)
+        loader?.verifiedInlineVideo(video.expectedOwner, video.reference, CHAT_INLINE_VIDEO_EDGE) else null
+    val result by produceState<MessageImageLoadResult>(
+        verified?.let(MessageImageLoadResult::Ready) ?: MessageImageLoadResult.Loading, video, loader,
+    ) {
+        value = verified?.let(MessageImageLoadResult::Ready)
+            ?: withContext(Dispatchers.IO) { loadMessageVideo(video, loader, CHAT_INLINE_VIDEO_EDGE) }
+    }
+    ObserveComposerAttachmentVisual(result)
+    when (val current = result) {
+        is MessageImageLoadResult.Ready -> Image(current.bitmap, "第 $number 个视频的封面",
+            Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        else -> androidx.compose.material3.Icon(DaiyuIcons.Video,
+            if (current == MessageImageLoadResult.Loading) "正在读取封面…" else "封面不可用",
+            Modifier.size(18.dp).testTag("message-edit-video-cover:$number"), tint = chatChromeColors().muted)
+    }
+}
+
 /** Borrow message-owned references for display only; never hand them to deletable draft hosts. */
 @Composable
-internal fun ComposerEditAttachments(images: List<MessageContentUi.Image>, videos: List<MessageVideoReference>,
+internal fun ComposerEditAttachments(images: List<MessageContentUi.Image>, videos: List<MessageVideoUi>,
     loader: MessageImageLoader?, enabled: Boolean = false,
     onRemoveImage: (MessageContentUi.Image) -> Unit = {},
-    onRemoveVideo: (MessageVideoReference) -> Unit = {}) {
+    onRemoveVideo: (MessageVideoUi) -> Unit = {}) {
     if (images.isEmpty() && videos.isEmpty()) return
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
         .padding(horizontal = 14.dp, vertical = 8.dp).testTag("message-edit-attachments"),
@@ -112,16 +133,14 @@ internal fun ComposerEditAttachments(images: List<MessageContentUi.Image>, video
             }
         }
         videos.forEachIndexed { index, video ->
-            Column(Modifier.widthIn(min = 96.dp, max = 144.dp).heightIn(min = 72.dp)
-                .clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.surfaceVariant)
-                .padding(10.dp).testTag("message-edit-video:$index"),
-                verticalArrangement = Arrangement.Center) {
-                Text("视频 ${index + 1}", style = MiuixTheme.textStyles.footnote1)
-                Text("${video.width} × ${video.height} · ${video.durationMs / 1000}s",
-                    style = MiuixTheme.textStyles.footnote1.copy(fontSize = 11.sp),
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                if (enabled) Text("移除", Modifier.conversationClickable { onRemoveVideo(video) }
-                    .testTag("message-edit-video-remove:$index"), style = MiuixTheme.textStyles.footnote1)
+            key(video, loader) {
+                val number = index + 1
+                ComposerVideoAttachmentChip(number, composerVideoAttachmentLabel(number, video.reference.durationMs),
+                    removable = enabled, onRemove = { onRemoveVideo(video) },
+                    modifier = Modifier.testTag("message-edit-video:$index"),
+                    thumbnailModifier = Modifier.testTag("message-edit-video-thumbnail:$index"),
+                    removeModifier = Modifier.testTag("message-edit-video-remove:$index"),
+                ) { ComposerEditVideoThumbnail(video, number, loader) }
             }
         }
     }

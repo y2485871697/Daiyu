@@ -2894,8 +2894,12 @@ class MainActivity : ComponentActivity() {
                                                         terminalEditor == null && virtualDisplayEditor == null &&
                                                         !videoSending && !imageHost.sending && !shizukuWritesBlocked &&
                                                         chatState.composer.enabled
+                                                val videoOwner = app.daiyu.android.media.video.MessageVideoOwner(
+                                                    editor.target.conversationId.value, editor.target.messageId.value)
                                                 app.daiyu.android.ui.screens.chat.conversation.ComposerEditAttachments(
-                                                    editor.images, editor.videos, imageHost.historyLoader,
+                                                    editor.images, editor.videos.map {
+                                                        app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi(videoOwner, it)
+                                                    }, imageHost.historyLoader,
                                                     enabled = editImageRemovalCurrent(),
                                                     onRemoveImage = { item ->
                                                         if (editImageRemovalCurrent() && item in editor.images) {
@@ -2904,7 +2908,8 @@ class MainActivity : ComponentActivity() {
                                                             inlineMessageEditor = editor.copy(images = retained)
                                                             publishChat(rowsChanged = false)
                                                         }
-                                                    }, onRemoveVideo = { video ->
+                                                    }, onRemoveVideo = { item ->
+                                                        val video = item.reference
                                                         if (editImageRemovalCurrent() && video in editor.videos) {
                                                             inlineMessageEditor = editor.copy(videos = editor.videos.filterNot { it == video })
                                                             publishChat(rowsChanged = false)

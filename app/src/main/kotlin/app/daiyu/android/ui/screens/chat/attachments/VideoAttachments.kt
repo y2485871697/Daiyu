@@ -298,32 +298,55 @@ private fun CompactVideoAttachment(
     onPreview: () -> Unit,
     onCover: (VideoChatHost.Item.Ready, ImageBitmap) -> Unit,
 ) {
-    val colors = chatChromeColors()
-    Row(Modifier.width(188.dp).clip(RoundedCornerShape(12.dp))
-        .background(colors.accent.copy(alpha = .08f))
-        .testTag("video_attachments_item:${item.key}").padding(4.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).then(
-            if (item is VideoChatHost.Item.Ready && state.visible) Modifier.clickable(
-                interactionSource = remember { MutableInteractionSource() }, indication = null,
-                role = Role.Button, onClickLabel = "播放第 ${index + 1} 个视频", onClick = onPreview,
-            ) else Modifier,
-        ).testTag("video_attachments_thumbnail:${item.key}"), contentAlignment = Alignment.Center) {
-            if (item is VideoChatHost.Item.Ready) VideoCover(host, state, item, 256, compact = true, onLoaded = { onCover(item, it) })
-            else androidx.compose.material3.Icon(DaiyuIcons.Video, null, Modifier.size(18.dp), tint = colors.accent)
-        }
-        Text(when (item) {
-            is VideoChatHost.Item.Ready -> "视频 ${index + 1} · ${item.video.durationMs / 1000} 秒"
-            is VideoChatHost.Item.Importing -> "正在导入原视频…"
-            is VideoChatHost.Item.Failed -> videoFailureText(item.failure)
-        }, Modifier.weight(1f).testTag(when (item) {
+    val number = index + 1
+    val thumbnailAction = if (item is VideoChatHost.Item.Ready && state.visible) Modifier.clickable(
+        interactionSource = remember { MutableInteractionSource() }, indication = null,
+        role = Role.Button, onClickLabel = "播放第 $number 个视频", onClick = onPreview,
+    ) else Modifier
+    ComposerVideoAttachmentChip(number, when (item) {
+        is VideoChatHost.Item.Ready -> composerVideoAttachmentLabel(number, item.video.durationMs)
+        is VideoChatHost.Item.Importing -> "正在导入原视频…"
+        is VideoChatHost.Item.Failed -> videoFailureText(item.failure)
+    }, removable = canRemove, onRemove = { host.remove(item.key, state) },
+        modifier = Modifier.testTag("video_attachments_item:${item.key}"),
+        thumbnailModifier = thumbnailAction.testTag("video_attachments_thumbnail:${item.key}"),
+        labelModifier = Modifier.testTag(when (item) {
             is VideoChatHost.Item.Ready -> "video_attachments_ready:${item.key}"
             is VideoChatHost.Item.Importing -> "video_attachments_importing:${item.key}"
             is VideoChatHost.Item.Failed -> "video_attachments_failed:${item.key}"
-        }), fontSize = 10.sp, lineHeight = 14.sp, color = colors.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        ChatIconButton(DaiyuIcons.Close, "移除第 ${index + 1} 个视频", { host.remove(item.key, state) },
-            Modifier.size(24.dp).testTag("video_attachments_remove:${item.key}"),
-            enabled = canRemove, iconSize = 12.dp, tint = colors.muted)
+        }),
+        removeModifier = Modifier.testTag("video_attachments_remove:${item.key}"),
+    ) {
+        if (item is VideoChatHost.Item.Ready) VideoCover(host, state, item, 256, compact = true, onLoaded = { onCover(item, it) })
+        else androidx.compose.material3.Icon(DaiyuIcons.Video, null, Modifier.size(18.dp), tint = chatChromeColors().accent)
+    }
+}
+
+internal fun composerVideoAttachmentLabel(number: Int, durationMs: Long) = "视频 $number · ${durationMs / 1000} 秒"
+
+/** Shared draft / history editor appearance. The caller supplies each asset's own operations. */
+@Composable
+internal fun ComposerVideoAttachmentChip(
+    number: Int,
+    label: String,
+    removable: Boolean,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+    thumbnailModifier: Modifier = Modifier,
+    labelModifier: Modifier = Modifier,
+    removeModifier: Modifier = Modifier,
+    thumbnail: @Composable () -> Unit,
+) {
+    val colors = chatChromeColors()
+    Row(Modifier.width(188.dp).clip(RoundedCornerShape(12.dp))
+        .background(colors.accent.copy(alpha = .08f)).then(modifier).padding(4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).then(thumbnailModifier),
+            contentAlignment = Alignment.Center) { thumbnail() }
+        Text(label, Modifier.weight(1f).then(labelModifier), fontSize = 10.sp, lineHeight = 14.sp,
+            color = colors.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        ChatIconButton(DaiyuIcons.Close, "移除第 $number 个视频", onRemove, Modifier.size(24.dp).then(removeModifier),
+            enabled = removable, iconSize = 12.dp, tint = colors.muted)
     }
 }
 

@@ -39,7 +39,12 @@ class MessageComposerEditContract(unittest.TestCase):
 
     def test_message_owned_attachments_are_borrowed_not_imported(self):
         main = (SRC / 'MainActivity.kt').read_text()
-        self.assertIn('editor.images, editor.videos, imageHost.historyLoader', main)
+        edit = main.split('fun editImageRemovalCurrent()', 1)[1].split('val additions by', 1)[0]
+        self.assertIn('editor.target.conversationId.value, editor.target.messageId.value', edit)
+        self.assertIn('editor.images, editor.videos.map', edit)
+        self.assertIn('MessageVideoUi(videoOwner, it)', edit)
+        self.assertIn('imageHost.historyLoader', edit)
+        self.assertIn('inlineMessageEditor = editor.copy(videos = editor.videos.filterNot { it == video })', edit)
         media = (UI / 'ComposerMessageEdit.kt').read_text()
         self.assertIn('ComposerImageAttachmentChip(number,', media)
         self.assertIn('loadMessageImage(image, loader, 256)', media)
@@ -50,6 +55,11 @@ class MessageComposerEditContract(unittest.TestCase):
         self.assertNotIn('ImageAttachmentItem.Ready', media)
         self.assertNotIn('ImageAttachmentOwner(', media)
         self.assertIn('videos.forEachIndexed', media)
+        self.assertIn('ComposerVideoAttachmentChip(number, composerVideoAttachmentLabel', media)
+        self.assertIn('loadMessageVideo(video, loader, CHAT_INLINE_VIDEO_EDGE)', media)
+        self.assertIn('ContentScale.Fit', media)
+        draft_video = (UI.parent / 'attachments' / 'VideoAttachments.kt').read_text()
+        self.assertIn('ComposerVideoAttachmentChip(number, when (item)', draft_video)
         for forbidden in ('discard', 'import(', 'remove(', 'VideoChatHost', 'ImageAttachmentStore'):
             self.assertNotIn(forbidden, media)
         store = (SRC / 'storage/MessageActionStore.kt').read_text().split('fun originalUserEdit(', 1)[1].split('fun branch(', 1)[0]

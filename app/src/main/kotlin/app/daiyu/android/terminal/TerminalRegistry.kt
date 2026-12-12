@@ -727,11 +727,20 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         return false
     }
 
-    /** The retained daemon handle, process exit AND output pump completion are authoritative. */
-    internal fun awaitJobTermination(id: String, timeoutMillis: Long): Boolean {
+    /** A conversation-owned async has an exact existing registry and handle. Observe, never signal. */
+    internal fun awaitManagedAsyncTermination(id: String, timeoutMillis: Long): Boolean =
+        awaitOwnedJobTermination(id, timeoutMillis, managedAsync = true)
+
+    /** Original daemon wait, only after its catalog has closed the transport. */
+    internal fun awaitJobTermination(id: String, timeoutMillis: Long): Boolean =
+        awaitOwnedJobTermination(id, timeoutMillis, managedAsync = false)
+
+    private fun awaitOwnedJobTermination(id: String, timeoutMillis: Long, managedAsync: Boolean): Boolean {
         require(timeoutMillis in 1..30000)
-        if (synchronized(dispatchLifecycle) { !closed || activeDispatches != 0 }) return false
-        val job = synchronized(jobs) { jobs[id]?.takeIf { owns(it) && it.scope == scope } } ?: return false
+        if (synchronized(dispatchLifecycle) { activeDispatches != 0 || (!managedAsync && !closed) }) return false
+        val job = synchronized(jobs) { jobs[id]?.takeIf {
+            owns(it) && it.scope == scope && (!managedAsync || it.mode == "async")
+        } } ?: return false
         val (completion, handle, reader) = synchronized(job) { Triple(job.completion, job.handle, job.reader) }
         if (completion != null) return true
         if (handle == null) {

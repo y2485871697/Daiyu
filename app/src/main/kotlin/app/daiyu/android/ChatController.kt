@@ -178,7 +178,9 @@ class ChatController internal constructor(private val application:Application,
     shizukuAuthorizationOverride: app.daiyu.android.shizuku.ShizukuAuthorization? = null,
     private val acquireExecution: (() -> Unit) -> app.daiyu.android.execution.UserExecutionLeases.Lease? = { onStop ->
         app.daiyu.android.execution.UserExecutionService.acquire(application, onStop)
-    }, private val runExecutor: java.util.concurrent.ExecutorService = Executors.newCachedThreadPool()) {
+    }, private val runExecutor: java.util.concurrent.ExecutorService = Executors.newCachedThreadPool(),
+    private val approveOrdinaryTerminalJob: (android.content.Context, TerminalJobPlan, app.daiyu.android.domain.tools.TaskAuthorization) -> TerminalJobSession =
+        { app, plan, approval -> TerminalJobSession.approve(app, plan, approval) }) {
     // Voice credentials remain independent from chat settings.
     internal val voiceAccounts by lazy { app.daiyu.android.voice.account.VoiceAccountResources.forContext(application) }
     internal val voiceRuntime by lazy {
@@ -830,7 +832,9 @@ class ChatController internal constructor(private val application:Application,
 
     internal fun modifyWorkspaceEntryOnWorker(source: String, path: String,
         entry: app.daiyu.android.workspace.PrivateWorkspaceFiles.Entry, name: String?, cancelled: () -> Boolean) =
-        conversationWorkspaces.modifyEntry(source, path, entry, name, cancelled)
+        withTerminalWorkspaceMutation(entry, name) {
+            conversationWorkspaces.modifyEntry(source, path, entry, name, cancelled)
+        }
 
     internal fun createWorkspaceDirectoryOnWorker(source: String, path: String, name: String, cancelled: () -> Boolean) =
         conversationWorkspaces.createDirectory(source, path, name, cancelled)
@@ -1902,6 +1906,7 @@ class ChatController internal constructor(private val application:Application,
                     browserChildrenChanged()
                 }
                 synchronized(this) { backgroundRuns[owner.runId] }?.revoke()
+                stopManagedTerminalJobs(owner.runId)
             }
         } ?: run {
             synchronized(this) { problem = "后台执行服务启动失败"; notifyChanged() }
@@ -1924,8 +1929,9 @@ class ChatController internal constructor(private val application:Application,
             val (run, lease) = entries.next()
             if (mainRuns.values.any { it.initial.runId == run } || backgroundRuns[run]?.isReleased() == false ||
                 browserChildren.any { it.parent.identity.runId == run && !it.drained }) continue
-            entries.remove()
             childRunFactories.remove(run)
+            if (managedTerminalJobs.keys.any { it.plan.runId == run }) continue
+            entries.remove()
             app.daiyu.android.execution.UserExecutionService.release(lease)
         }
     }
@@ -3703,9 +3709,59 @@ class ChatController internal constructor(private val application:Application,
     @Synchronized internal fun terminalPreparation(): ControllerTerminalPreparation? = preparation?.terminal
     @Synchronized internal fun terminalJobPreparation(): ControllerTerminalJobPreparation? = preparation?.terminalJob
 
-    // Kept after catalog/run drain: daemon lifetime is independent of run, not of app process.
+    // Live handles survive their catalog, but not loss of the original app process.
     // Bounded fail-closed retention; never evict UNKNOWN evidence to create dispatch capacity.
     private val retainedTerminalJobs = mutableListOf<TerminalJobSession>()
+    // Distinct from mainRuns and configuration task owners. Only actual resource conflicts consult it.
+    private val managedTerminalJobs = linkedMapOf<TerminalJobSession, java.nio.file.Path>()
+    private val terminalWorkspaceMutations = mutableSetOf<java.nio.file.Path>()
+    internal class TerminalWorkspaceInUse : IllegalStateException("workspace_in_use_by_terminal_job")
+
+    private fun workspaceOverlaps(a: java.nio.file.Path, b: java.nio.file.Path) = a.startsWith(b) || b.startsWith(a)
+
+    private inline fun <T> withTerminalWorkspaceMutation(entry: app.daiyu.android.workspace.PrivateWorkspaceFiles.Entry,
+        name: String?, work: () -> T): T {
+        val root = app.daiyu.android.workspace.PrivateWorkspacePaths(application.filesDir).ensureRoot().toPath()
+        val source = root.resolve(entry.relative).normalize()
+        require(source != root && source.startsWith(root))
+        val destination = name?.let { source.resolveSibling(it).normalize() }
+        val paths = setOfNotNull(source, destination)
+        synchronized(this) {
+            if (paths.any { path -> managedTerminalJobs.values.any { workspaceOverlaps(path, it) } })
+                throw TerminalWorkspaceInUse()
+            check(paths.none { path -> terminalWorkspaceMutations.any { workspaceOverlaps(path, it) } }) {
+                "workspace_mutation_in_progress"
+            }
+            terminalWorkspaceMutations.addAll(paths)
+        }
+        try { return work() }
+        finally { synchronized(this) { terminalWorkspaceMutations.removeAll(paths) } }
+    }
+
+    @Synchronized private fun retainOrdinaryTerminalJob(assistant: Message, session: TerminalJobSession,
+        workspace: java.nio.file.Path): Boolean {
+        if (!isRunUnfenced(assistant) || retainedTerminalJobs.size >= 64) return false
+        if (session.plan.mode == "async") {
+            if (terminalWorkspaceMutations.any { workspaceOverlaps(workspace, it) }) return false
+            managedTerminalJobs[session] = workspace
+        }
+        retainedTerminalJobs.add(session)
+        return true
+    }
+
+    private fun managedTerminalJobDrained(session: TerminalJobSession) {
+        handler.post { synchronized(this) {
+            if (managedTerminalJobs.remove(session) != null) {
+                pruneExecutionLeases()
+                if (!closed) notifyChanged()
+            }
+        } }
+    }
+
+    private fun stopManagedTerminalJobs(run: RunId? = null) {
+        val owned = synchronized(this) { managedTerminalJobs.keys.filter { run == null || it.plan.runId == run } }
+        owned.forEach { it.close() }
+    }
     @Synchronized internal fun terminalJobRuns(conversation: ConversationId): List<TerminalJobSession> =
         retainedTerminalJobs.filter { it.plan.conversationId == conversation }.toList()
     internal data class TerminalJobsSnapshot(val sessions: List<TerminalJobSession>,
@@ -4946,11 +5002,9 @@ class ChatController internal constructor(private val application:Application,
                                     jobHost.freezeTerminalLaunchOnWorker(jobReference, application.cacheDir,
                                         workspace.resolved.hostDirectory, workspace.linux(jobReference))
                             } }, pinWorkspace = { workspace.retain() }, retainJob = { session ->
-                                synchronized(this) {
-                                    if (closed || retainedTerminalJobs.size >= 64) false
-                                    else { retainedTerminalJobs.add(session); true }
-                                }
-                            }, readPrevious = { id ->
+                                retainOrdinaryTerminalJob(assistant, session, workspace.resolved.hostDirectory.toPath())
+                            }, managedJobDrained = ::managedTerminalJobDrained, approveJob = approveOrdinaryTerminalJob,
+                            readPrevious = { id ->
                                 val conversation = realOwner.conversationId
                                 val original = terminalJobRuns(conversation).find { it.jobId == id }
                                 original?.inspectOnWorker()?.takeIf { it.optBoolean("ok") }
@@ -6525,13 +6579,15 @@ class ChatController internal constructor(private val application:Application,
      * A failed/ambiguous delete remains sealed; neither retry nor import may reopen that owner.
      */
     @Synchronized internal fun conversationDeletionBlocked(id: ConversationId): Boolean =
-        id.value in configurationTaskOwners() || hasLiveChildTasks(id)
+        id.value in configurationTaskOwners() || hasLiveChildTasks(id) ||
+            managedTerminalJobs.keys.any { it.plan.conversationId == id }
 
     // Targeted deletion may overlap other conversations' model slices, not an exclusive entry
     // or another storage operation. Check and seal the exact owners under one admission lock.
     private fun generationDeletionBlockedReason(owners: Set<String>?): RuntimeDiagnostics.Code? =
         if (owners == null) {
-            if (idleAvailable() && !hasLiveChildTasks()) null else RuntimeDiagnostics.Code.DELETE_GLOBAL_BUSY
+            if (idleAvailable() && !hasLiveChildTasks() && managedTerminalJobs.isEmpty()) null
+            else RuntimeDiagnostics.Code.DELETE_GLOBAL_BUSY
         } else when {
             owners.isEmpty() || !ready || recoveryFailed || closed || dataBusy || preparing ||
                 conversationConfigurations.occupied || catalogDeletionReaders != 0 || generationReaders != 0 ||
@@ -6954,6 +7010,7 @@ class ChatController internal constructor(private val application:Application,
         synchronized(this) {pendingPlatformAction}?.let(::rejectPlatformAction)
         synchronized(this) {pendingShizuku}?.let(::rejectShizuku)
         val lifetimes=synchronized(this) {mainRuns.values.toList().onEach(::fenceRun)}
+        stopManagedTerminalJobs()
         lifetimes.forEach { lifetime ->
             refreshBalancesAfterStreaming(lifetime)
             lifetime.auxiliary?.cancel()
@@ -6981,6 +7038,7 @@ class ChatController internal constructor(private val application:Application,
             compressionWaitSpans.clear()
             mainRuns.values.toList().onEach(::fenceRun).also {runRevocationListeners.clear()}
         }
+        stopManagedTerminalJobs()
         invalidateCurrentContextManagement()
         // Fence/cancel the independent title owner before storage drain. No UI join.
         if (titleCoordinatorDelegate.isInitialized()) titleCoordinator.close()

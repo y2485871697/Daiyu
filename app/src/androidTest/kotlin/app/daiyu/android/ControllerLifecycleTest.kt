@@ -6,6 +6,12 @@ import android.content.SharedPreferences
 import android.os.Looper
 import android.test.InstrumentationTestCase
 import app.daiyu.android.domain.*
+import app.daiyu.android.domain.tools.TaskAuthorization
+import app.daiyu.android.integration.tools.TerminalJobPlan
+import app.daiyu.android.integration.tools.TerminalJobSession
+import app.daiyu.android.integration.tools.TerminalJobTransport
+import java.io.File
+import org.json.JSONObject
 import app.daiyu.android.storage.*
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -31,14 +37,14 @@ class ControllerLifecycleTest:InstrumentationTestCase() {
             }
         }
     }
-    private class Session:ModelSession {
+    private class Session(private val response: ((List<ToolOutput>, (ModelEvent)->Unit) -> Unit)? = null):ModelSession {
         val entered=CountDownLatch(1)
         val release=CountDownLatch(1)
         val sink=AtomicReference<((ModelEvent)->Unit)?>()
         override fun next(outputs:List<ToolOutput>,sink:(ModelEvent)->Unit) {
             this.sink.set(sink);entered.countDown()
             check(release.await(10,TimeUnit.SECONDS))
-            sink(ModelEvent.TextDelta("body","answer"))
+            if (response == null) sink(ModelEvent.TextDelta("body","answer")) else response.invoke(outputs, sink)
         }
         override fun cancel() {release.countDown()}
     }
@@ -58,7 +64,10 @@ class ControllerLifecycleTest:InstrumentationTestCase() {
         try {assertTrue("controller state timeout",done.await(10,TimeUnit.SECONDS));instrumentation.waitForIdleSync()}
         finally {main {f.controller.unobserve(listener)}}
     }
-    private fun fresh(awaitRecovery:Boolean=true,beforeController:(ConversationDatabase)->Unit={}):Fixture {
+    private fun fresh(awaitRecovery:Boolean=true,
+        approveJob: (Context, TerminalJobPlan, TaskAuthorization) -> TerminalJobSession =
+            { app, plan, authorization -> TerminalJobSession.approve(app, plan, authorization) },
+        beforeController:(ConversationDatabase)->Unit={}):Fixture {
         val id=UUID.randomUUID().toString()
         val app=FixtureApplication(testContext(instrumentation.targetContext,"controller-lifecycle-$id-"))
         val db=ConversationDatabase(app)
@@ -72,7 +81,7 @@ class ControllerLifecycleTest:InstrumentationTestCase() {
                 calls.incrementAndGet()
                 synchronized(sessions) {sessions.removeAt(0)}
             }
-        }, providerBalanceHost = { app.balances })
+        }, providerBalanceHost = { app.balances }, approveOrdinaryTerminalJob = approveJob)
         val f=Fixture(app,db,settings,alias,controller,calls,sessions)
         fixtures.add(f)
         if(awaitRecovery) awaitState(f) {controller.ready}
@@ -93,6 +102,83 @@ class ControllerLifecycleTest:InstrumentationTestCase() {
             java.util.Collections.list(keys.aliases()).filter {it==f.alias || it.startsWith("${f.alias}.")}.forEach {keys.deleteEntry(it)}
         }} finally {super.tearDown()}
     }
+    fun testModelAsyncDoesNotBlockTheNextReplyOrWorkspaceBinding() {
+        val jobId = UUID.randomUUID().toString()
+        val processDone = CountDownLatch(1)
+        val watching = CountDownLatch(1)
+        val launches = AtomicInteger()
+        val closes = AtomicInteger()
+        val backend = object : TerminalJobTransport {
+            override fun execute(name: String, arguments: JSONObject): JSONObject = when (name) {
+                "terminal_open" -> JSONObject().put("ok", true).put("session_id", "original")
+                "terminal_exec" -> {
+                    check(arguments.getString("mode") == "async")
+                    launches.incrementAndGet()
+                    JSONObject().put("ok", true).put("state", "dispatched").put("job_id", jobId)
+                }
+                else -> error("unexpected operation")
+            }
+            override fun inspect(id: String) = JSONObject().put("ok", id == jobId).put("job_id", id)
+                .put("state", if (processDone.count == 0L) "exited" else "running")
+            override fun stop(id: String): JSONObject = error("reply must not stop this job")
+            override fun close() { closes.incrementAndGet() }
+            override fun awaitOrdinaryTermination(timeoutMillis: Long): Boolean = processDone.count == 0L
+            override fun awaitManagedAsyncTermination(id: String, timeoutMillis: Long): Boolean {
+                check(id == jobId)
+                watching.countDown()
+                return processDone.await(timeoutMillis, TimeUnit.MILLISECONDS)
+            }
+        }
+        val f = fresh(approveJob = { _, plan, approval -> TerminalJobSession.approved(plan, approval) { backend } })
+        val c = f.db.create("default")
+        val root = File(f.app.filesDir, "workspace").canonicalFile
+        val original = File(root, "old")
+        val future = File(root, "new")
+        assertTrue(original.mkdirs()); assertTrue(future.mkdirs())
+        try {
+            assertTrue(f.controller.saveWorkspaceOnWorker(c.id, null, "private", original.path))
+            val originalBinding = f.controller.workspaceEditorOnWorker(c.id).binding
+            var round = 0
+            val first = Session { _, sink ->
+                if (round++ == 0) sink(ModelEvent.ToolReady(ToolInvocation(ToolCallId("async-once"), TerminalJobSession.START,
+                    JSONObject().put("command", "printf test").put("environment", "android").put("mode", "async").toString())))
+                else sink(ModelEvent.TextDelta("body", "job accepted"))
+            }
+            synchronized(f.sessions) { f.sessions.add(first) }
+            first.release.countDown()
+            assertNotNull(f.controller.send(c, "start background job"))
+            assertTrue("background observer did not start", watching.await(10, TimeUnit.SECONDS))
+            awaitState(f) { f.controller.activeFor(c.id) == null }
+            val originalJob = f.controller.terminalJobRuns(c.id).single()
+            assertEquals(jobId, originalJob.jobId)
+            assertEquals(original.path, originalJob.plan.configuration.workingDirectory?.canonicalPath)
+            assertEquals("running", f.controller.inspectTerminalJobOnWorker(c.id, originalJob).getString("state"))
+            assertEquals(0, closes.get())
+            assertTrue(f.controller.parallelTextAvailable(c.id))
+            assertFalse(f.controller.taskConfigurationBusy(c.id))
+            assertTrue(f.controller.saveWorkspaceOnWorker(c.id, originalBinding, "private", future.path))
+            assertTrue(f.controller.conversationDeletionBlocked(c.id))
+            val entry = f.controller.workspaceDirectoryOnWorker("private", root.path).entries.single { it.name == "old" }
+            try {
+                f.controller.modifyWorkspaceEntryOnWorker("private", root.path, entry, "moved") { false }
+                fail("the original job still owns this workspace")
+            } catch (_: ChatController.TerminalWorkspaceInUse) { }
+            assertTrue(original.isDirectory)
+            val second = session(f)
+            second.release.countDown()
+            assertNotNull(f.controller.send(c, "continue while collecting"))
+            awaitState(f) { f.controller.activeFor(c.id) == null }
+            assertEquals(1, launches.get())
+            assertEquals(0, closes.get())
+            processDone.countDown()
+            awaitState(f) { !f.controller.conversationDeletionBlocked(c.id) }
+            assertSame(originalJob, f.controller.terminalJobRuns(c.id).single())
+            assertEquals("exited", f.controller.inspectTerminalJobOnWorker(c.id, originalJob).getString("state"))
+        } finally {
+            processDone.countDown()
+        }
+    }
+
     fun testReentrantSendAndDataTaskCannotReserveTwiceDuringSettingsRead() {
         val f=fresh();val c=f.db.create("default");f.db.draft(c.id,"retained until accepted")
         val s=session(f);var checks=0

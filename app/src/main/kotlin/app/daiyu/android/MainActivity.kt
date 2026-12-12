@@ -2379,6 +2379,10 @@ class MainActivity : ComponentActivity() {
                 }
                 if (workspacePresented(changing) && workspaceVisit === changing) workspaceVisit = changing.copy(busy = false, directory = directory)
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: ChatController.TerminalWorkspaceInUse) {
+                if (workspacePresented(changing) && workspaceVisit === changing) workspaceVisit = changing.copy(
+                    busy = false, error = "此目录或条目仍由后台终端任务使用，暂不能修改")
+            }
             catch (_: Exception) {
                 val refreshed = try { withContext(Dispatchers.IO) { controller.workspaceDirectoryOnWorker(visit.source, visit.path) } }
                 catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }

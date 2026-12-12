@@ -100,12 +100,13 @@ internal interface TerminalJobTransport : AutoCloseable {
     fun stop(id: String): JSONObject
     fun awaitOrdinaryTermination(timeoutMillis: Long): Boolean
     fun awaitJobTermination(id: String, timeoutMillis: Long): Boolean = false
+    fun awaitManagedAsyncTermination(id: String, timeoutMillis: Long): Boolean = false
 }
 
 /** Factory failed before any process or probe was started; unknown factories must not use this. */
 internal class TerminalJobNotStarted(cause: Throwable) : IllegalStateException(cause.message, cause)
 
-/** Retained by Controller even after catalog drain: Android daemon belongs to conversation, not run.
+/** Retained by Controller for history and, for handed-off async or daemon jobs, across replies.
  * No restoration of live handles/authority across app restart. All blocking work is worker-only. */
 internal class TerminalJobSession private constructor(
     val plan: TerminalJobPlan,
@@ -127,6 +128,7 @@ internal class TerminalJobSession private constructor(
     private var drained = false
     private var joining = false
     private var workspaceObservationStarted = false
+    private var managedObservationStarted = false
     private var job: String? = null
     val jobId: String? get() = synchronized(lock) { job }
 
@@ -245,6 +247,39 @@ internal class TerminalJobSession private constructor(
         return if (pair.first != null && pair.second != null) pair.first!!.stop(pair.second!!)
         else JSONObject().put("ok", false).put("execution", "unknown").put("error", "terminal_job_handle_unavailable")
     }
+    /** After the one dispatch settles, observe the original handle without stopping or replaying it.
+     * Unknown without a handle retains its resource pin and stays visible, but does not own the reply lane. */
+    fun observeManagedAsyncCompletion(onDrained: () -> Unit) {
+        require(plan.mode == "async")
+        val (transport, id, noDispatch) = synchronized(lock) {
+            check(!active)
+            if (managedObservationStarted) return
+            managedObservationStarted = true
+            Triple(backend, job, !attempted || definitelyNotStarted)
+        }
+        if (!noDispatch && (id == null || transport == null)) return
+        Thread({
+            try {
+                if (id != null && transport != null) {
+                    while (!transport.awaitManagedAsyncTermination(id, 30_000)) Thread.sleep(1000)
+                    // The observed registry owns one job. Its process and output are already settled.
+                    // Close its admission without requesting a second stop if it was explicitly stopped.
+                    close()
+                    (plan.launch as? TerminalPtyLaunch.Linux)?.release()
+                    plan.releaseWorkspace()
+                } else {
+                    close()
+                    if (!awaitCloseOnWorker(30_000)) return@Thread
+                }
+                onDrained()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (_: Exception) {
+                RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.RUN_CLEANUP, Code.TERMINAL_DRAIN_OBSERVER_FAILED)
+            }
+        }, "terminal-conversation-job-drain").apply { isDaemon = true; start() }
+    }
+
     override fun close() {
         synchronized(lock) {
             if (closed) return
@@ -352,6 +387,8 @@ internal class TerminalJobSession private constructor(
                     override fun close() = registry.close()
                     override fun awaitOrdinaryTermination(timeoutMillis: Long) = registry.awaitOrdinaryTermination(timeoutMillis)
                     override fun awaitJobTermination(id: String, timeoutMillis: Long) = registry.awaitJobTermination(id, timeoutMillis)
+                    override fun awaitManagedAsyncTermination(id: String, timeoutMillis: Long) =
+                        registry.awaitManagedAsyncTermination(id, timeoutMillis)
                 }
             }
         internal fun approved(plan: TerminalJobPlan, authorization: TaskAuthorization,

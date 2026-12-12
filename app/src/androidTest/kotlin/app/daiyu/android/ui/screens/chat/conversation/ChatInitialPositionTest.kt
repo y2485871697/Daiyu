@@ -69,6 +69,51 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
     private val reads = CopyOnWriteArrayList<Set<String>>()
     private val advances = CopyOnWriteArrayList<String>()
 
+    fun testSidebarHandoffCommitsPositionedPageWhileOneProjectionIsBlocked() {
+        val source = "# Pending sidebar answer ${java.util.UUID.randomUUID()}"
+        val parsed = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val presented = CopyOnWriteArrayList<String>()
+        var visit by mutableStateOf("old")
+        val parser: (String) -> List<MarkdownBlock> = { text ->
+            if (text == source) {
+                parsed.countDown()
+                check(release.await(30, TimeUnit.SECONDS))
+            }
+            MarkdownParser.parse(text)
+        }
+        try {
+            mainThread {
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        CompositionLocalProvider(LocalMarkdownParser provides parser) {
+                            val page = visit
+                            ChatPageHost(page, onPresentedDraw = { presented += page }) { _, ready ->
+                                val switching = page == "new"
+                                val turns = listOf(ChatTurnUi.User("$page-user", "$page question")) +
+                                    if (switching) listOf(ChatTurnUi.Assistant("$page-reply", finalText = source,
+                                        status = RunStatus.COMPLETED)) else emptyList()
+                                ChatMessageList(turns, ChatScreenActions(),
+                                    scrollRequest = ChatScrollRequest(if (switching) 2L else 1L,
+                                        allowPendingProjection = switching),
+                                    onPresentationReady = ready)
+                            }
+                        }
+                    }
+                }
+            }
+            ui.waitUntil(5_000) { "old" in presented }
+            mainThread { visit = "new" }
+            ui.waitUntil(5_000) { parsed.count == 0L }
+            ui.waitUntil(5_000) { "new" in presented }
+            assertEquals(1L, release.count)
+            release.countDown()
+            ui.waitUntil(5_000) {
+                ui.onAllNodesWithText(source.removePrefix("# "), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+        } finally { release.countDown() }
+    }
+
     private fun mount(parser: (String) -> List<MarkdownBlock> = { MarkdownParser.parse(it) }) {
         mainThread {
             activity.setContent {

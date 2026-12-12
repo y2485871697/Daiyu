@@ -1591,6 +1591,7 @@ class MainActivity : ComponentActivity() {
         val preparedThumbnails: ImageChatHost.QueuedThumbnails? = null,
         val indexedHistory: app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory? = null,
         val scrollTarget: ChatScrollRequest? = null,
+        val sidebarSwitch: Boolean = false,
     )
     internal var paneConversationReader: (String) -> PaneConversationSnapshot? = { id ->
         controller.database.visibleConversation(ConversationId(id))?.let { conversation ->
@@ -1598,6 +1599,7 @@ class MainActivity : ComponentActivity() {
                 controller.database.initialChatDisplay(conversation.id))
         }
     }
+    internal var paneHistoryIndexReader: (ConversationId, Long?, Boolean) -> IndexedChatHistory = ::createHistoryIndex
     internal var paneDisplayWindowReader: (ConversationId) -> app.daiyu.android.storage.MessageDisplayWindow =
         { id -> controller.database.displayMessages(id, limit = ChatHistoryPayload.MAX_ROWS) }
     internal var panePresentationPreparer: (String, PaneConversationSnapshot, () -> Unit) ->
@@ -6475,6 +6477,8 @@ class MainActivity : ComponentActivity() {
         val tail = displayWindow?.rows ?: shown
         val before = tail.firstOrNull()?.first ?: return
         val existing = indexedHistory
+        // The pane owns its staged read until it releases the selection request.
+        if (existing == null && displayWindow != null && paneDisplayPreparationPending(id)) return
         val last = existing?.index?.rows?.lastOrNull()?.seq
         val timeline = controller.timelineVersion
         val timestamps = appearance.messageTimestampsEnabled
@@ -7504,12 +7508,14 @@ class MainActivity : ComponentActivity() {
         val owner = selected?.id
         val editor = editorGeneration
         val initial = !selectionReady
-        val switchTrace = if (!initial && sidebarVisible && target == null) SidebarSwitchTrace(id, lifecycleTraceId) else null
+        val sidebarSwitch = !initial && sidebarVisible && target == null
+        val switchTrace = if (sidebarSwitch) SidebarSwitchTrace(id, lifecycleTraceId) else null
         sidebarSwitchTrace = switchTrace
         if (initial) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE, RuntimeDiagnostics.Code.BEGIN,
             count = lifecycleTraceId)
         val read = paneConversationReader
         val prepare = panePresentationPreparer
+        val readHistoryIndex = paneHistoryIndexReader
         paneSelectionRequest = request
         pendingPaneConversationId = id
         paneState = paneState.copy(selectedConversationId = id)
@@ -7533,15 +7539,16 @@ class MainActivity : ComponentActivity() {
                         if (initial && revisionRetries == 0) logChatRestore("prepare",
                             "rows=${readSnapshot.display?.rows?.size ?: readSnapshot.messages.size}")
                         val context = coroutineContext
-                        // Activity recreation should show the recent window before reading older rows.
-                        // Explicit navigation may need its target's archived position on the first frame.
-                        val indexed = if (initial && target == null && readSnapshot.display != null) null else {
+                        // A normal sidebar selection or mount can present the recent window first.
+                        // Exact navigation may need the archived position before handing off.
+                        val indexed = if ((initial || sidebarSwitch) && target == null && readSnapshot.display != null) null else {
                             switchTrace?.stage("old_history_begin", attempt)
                             val before = (readSnapshot.display?.rows ?: readSnapshot.messages).firstOrNull()?.first
-                            runInterruptible { createHistoryIndex(readSnapshot.conversation.id, before, timestamps) }
+                            runInterruptible { readHistoryIndex(readSnapshot.conversation.id, before, timestamps) }.also {
+                                switchTrace?.stage("old_history_ready", attempt, "rows=${it.index.rows.size}")
+                            }
                         }
-                        switchTrace?.stage("old_history_ready", attempt, "rows=${indexed?.index?.rows?.size ?: 0}")
-                        val snapshot = readSnapshot.copy(indexedHistory = indexed, scrollTarget = target)
+                        val snapshot = readSnapshot.copy(indexedHistory = indexed, scrollTarget = target, sidebarSwitch = sidebarSwitch)
                         val prepared = preparePaneSnapshot(id, snapshot, prepare, revision.data) { context.ensureActive() }
                         switchTrace?.stage("recent_prepared", attempt)
                         if (!initial && prepared.display != null && !controller.isMainContextCompressing(prepared.conversation.id)) {
@@ -7580,10 +7587,28 @@ class MainActivity : ComponentActivity() {
                     if (initial) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE, RuntimeDiagnostics.Code.END,
                         count = lifecycleTraceId, size = snapshot.display?.rows?.size?.toLong() ?: snapshot.messages.size.toLong())
                     val firstWindow = snapshot.display
+                    val generation = editorGeneration
+                    val historyTimeline = controller.timelineVersion
+                    val asyncIndex = if (sidebarSwitch && firstWindow != null && firstWindow.rows.isNotEmpty()) {
+                        val before = firstWindow.rows.first().first
+                        try { runInterruptible(Dispatchers.IO) { readHistoryIndex(snapshot.conversation.id, before, timestamps) } }
+                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { null }
+                    } else null
+                    if (asyncIndex != null && paneSelectionRequest === request && activityUsable() &&
+                        paneRefreshAllowed() && retainedPage == "chat" && selected?.id == snapshot.conversation.id && editorGeneration == generation &&
+                        revision == currentPaneRevision() && historyTimeline == controller.timelineVersion &&
+                        timestamps == appearance.messageTimestampsEnabled &&
+                        displayWindow === firstWindow && !refreshHistoryLoading) {
+                        indexedHistory = asyncIndex
+                        indexedHistoryData = revision.data
+                        indexedHistoryTimeline = historyTimeline
+                        indexedHistoryTimestamps = timestamps
+                        publishChat(rowsChanged = false)
+                    }
                     if (firstWindow != null && firstWindow.rows.isNotEmpty() &&
-                        snapshot.indexedHistory?.index?.rows?.size?.let { it <= 50 } == true &&
+                        indexedHistory?.index?.takeIf { it.conversation == snapshot.conversation.id }?.rows?.size?.let { it <= 50 } == true &&
                         (firstWindow.deferredRows > 0 || firstWindow.rows.size >= 50)) {
-                        val generation = editorGeneration
                         // The latest run is already published. Older rows cannot delay first content.
                         val expanded = try { withContext(Dispatchers.IO) {
                             val context = coroutineContext
@@ -8018,7 +8043,7 @@ class MainActivity : ComponentActivity() {
         childStatusVisit = null; usageVisit = null; revokeWorkspaceVisit(); collaborationOwner = null; collaborationVisible = false
         refresh()
         publishChat(rowsChanged = false, scrollRequest = prepared?.scrollTarget?.copy(serial = ++scrollSerial)
-            ?: ChatScrollRequest(++scrollSerial))
+            ?: ChatScrollRequest(++scrollSerial, allowPendingProjection = prepared?.sidebarSwitch == true))
         refreshConfirmedModelLabel()
     }
     private fun compressionSendBlocked(conversationId: ConversationId? = selected?.id): Boolean {

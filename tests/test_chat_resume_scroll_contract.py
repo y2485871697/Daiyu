@@ -284,7 +284,7 @@ class ChatResumeScrollContract(unittest.TestCase):
             'SideEffect { onViewportReady(!initialPositionPending && incomingTurns.isNotEmpty()) }', 1
         )[1].split('DisposableEffect(userMessageEntrance, listState)', 1)[0]
         formatted = callback.split('val formatted =', 1)[1].split('val confirmedEmpty =', 1)[0]
-        self.assertEqual('layout.visibleItemsInfo.none { item -> '
+        self.assertEqual('allowPendingProjection || layout.visibleItemsInfo.none { item -> '
                          'val turn = currentAssistants[item.key] ?: return@none false !projectionReady(turn) }',
                          ' '.join(formatted.split()))
         self.assertNotIn('revealSettled(', callback)

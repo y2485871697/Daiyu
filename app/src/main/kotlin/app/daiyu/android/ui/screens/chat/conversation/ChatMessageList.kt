@@ -725,6 +725,7 @@ internal fun ChatMessageList(
     val exactNavigationOwnsScroll by rememberUpdatedState(
         (scrollRequest?.messageId != null || scrollRequest?.listKey != null) && touchEpoch == requestTouchEpoch)
     val currentScrollSerial by rememberUpdatedState(scrollRequest?.serial)
+    val allowPendingProjection by rememberUpdatedState(scrollRequest?.allowPendingProjection == true)
     val workflowTailOwner = remember(tailAssistant) { tailAssistant?.takeIf { it.workflowContent().work != null }?.listKey }
     val currentWorkflowTailOwner by rememberUpdatedState(workflowTailOwner)
     val nestedStates = remember { mutableMapOf<String, StreamingTailViewport>() }
@@ -1817,7 +1818,9 @@ internal fun ChatMessageList(
     LaunchedEffect(listState) {
         snapshotFlow {
             val layout = listState.layoutInfo
-            val formatted = layout.visibleItemsInfo.none { item ->
+            // Markdown may finish after the new owner is visible. Do not let a single row
+            // pin a non-interactive old page over an otherwise ready sidebar destination.
+            val formatted = allowPendingProjection || layout.visibleItemsInfo.none { item ->
                 val turn = currentAssistants[item.key] ?: return@none false
                 !projectionReady(turn)
             }

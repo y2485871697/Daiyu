@@ -6,15 +6,17 @@ SRC = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/andro
 
 
 class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
-    def test_regular_switch_measures_read_index_preparation_and_publication_separately(self):
+    def test_regular_switch_publishes_before_reading_the_archive(self):
         activity = (SRC / 'MainActivity.kt').read_text()
         switch = activity.split('private fun selectPaneConversation(id: String, target:', 1)[1]
         switch = switch.split('private fun prepareHistoryThumbnails', 1)[0]
-        self.assertIn('if (!initial && sidebarVisible && target == null) SidebarSwitchTrace', switch)
+        self.assertIn('val sidebarSwitch = !initial && sidebarVisible && target == null', switch)
+        self.assertIn('if (sidebarSwitch) SidebarSwitchTrace', switch)
         stages = ['SidebarSwitchTrace(id, lifecycleTraceId)', 'paneState = paneState.copy(selectedConversationId = id)',
-                  'read(id)', 'stage("recent_read"', 'createHistoryIndex(', 'stage("old_history_ready"',
+                  'read(id)', 'stage("recent_read"',
                   'preparePaneSnapshot(', 'stage("recent_prepared"', 'prepareHistoryThumbnails(',
-                  'stage("publish_begin"', 'select(snapshot.conversation, snapshot)', 'published(editorGeneration, attempt)']
+                  'stage("publish_begin"', 'select(snapshot.conversation, snapshot)', 'published(editorGeneration, attempt)',
+                  'val asyncIndex', 'runInterruptible(Dispatchers.IO) { readHistoryIndex(snapshot.conversation.id, before, timestamps) }']
         offsets = [switch.index(stage) for stage in stages]
         self.assertEqual(offsets, sorted(offsets))
         self.assertIn('if (!published) switchTrace?.finish("not_published"', switch)

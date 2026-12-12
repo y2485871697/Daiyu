@@ -380,6 +380,49 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         fixture.database.save(answer.copy(status = RunStatus.COMPLETED))
     }
 
+    fun testSidebarSwitchDrawsRecentPageWhileArchiveIndexIsBlocked() {
+        val (_, second, third) = prepareConversations()
+        repeat(6) { seedOlderHistory(second, it) }
+        seedToolHistory(second)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val owners = java.util.concurrent.CopyOnWriteArrayList<Any?>()
+        val reader = activity.paneHistoryIndexReader
+        val probe = ChatPageHostProbe.observer
+        mainThread {
+            activity.paneHistoryIndexReader = { id, before, timestamps ->
+                if (id == second.id) {
+                    entered.countDown()
+                    check(release.await(30, TimeUnit.SECONDS))
+                }
+                reader(id, before, timestamps)
+            }
+            ChatPageHostProbe.observer = ChatPageHostProbe.Observer(onDraw = { owner, _, _ -> owners += owner })
+        }
+        try {
+            click(second)
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            assertSelected(second, "draft-1")
+            ui.waitUntil(10_000) { second.id.value in owners }
+            mainThread {
+                assertNull(chatState().indexedHistory)
+                assertEquals("prepared history body", chatState().turns.filterIsInstance<ChatTurnUi.Assistant>().last().finalText)
+            }
+            assertEquals(1L, release.count)
+            click(third)
+            assertSelected(third, "draft-2")
+            ui.waitUntil(10_000) { third.id.value in owners }
+            release.countDown()
+            mainThread { assertEquals(third.id.value, chatState().conversationKey) }
+        } finally {
+            release.countDown()
+            mainThread {
+                activity.paneHistoryIndexReader = reader
+                ChatPageHostProbe.observer = probe
+            }
+        }
+    }
+
     fun testLatestBodyIsVisibleBeforeOlderDisplayReadCompletes() {
         assertLatestBodyVisibleBeforeOlderRead(unansweredTail = false)
     }

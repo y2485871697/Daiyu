@@ -487,6 +487,12 @@ class ChatController internal constructor(private val application:Application,
     private val reasoningListeners=mutableMapOf<(Message, ModelEvent)->Unit,Any>()
     private val runRevocationListeners=mutableSetOf<(Message)->Unit>()
     private var closed=false
+    private enum class PreparationRevocation {
+        CONTEXT_VISIT, GLOBAL_STOP, CONTROLLER_CLOSE, VIDEO_ROUTE, EXECUTION_LEASE,
+        VOICE_DISCARD, TEXT_CANCEL, TEXT_UI_DETACH, SHIZUKU, PLATFORM_ACTION,
+        GUI, VIRTUAL_DISPLAY, TERMINAL_JOB, TERMINAL, MCP, BROWSER,
+    }
+
     // The existing preparation lane is retained until the worker (and device cleanup) exits.
     // Identity, not a Boolean reset, prevents an old completion from clearing a newer owner.
     private class Preparation(val assistantId: String?, val conversationOwner: ConversationId?, var textTicket: TextSendTicket? = null) {
@@ -504,7 +510,13 @@ class ChatController internal constructor(private val application:Application,
         var composerSendPause: ComposerSendPause? = textTicket?.pauseControl
         var admittedUserId: String? = null
         val cancellation = ContextPreparationCancellation()
-        var revoked = false
+        var revocation: PreparationRevocation? = null
+            private set
+        val revoked: Boolean get() = revocation != null
+        // Called under the controller monitor. Preserve the first trigger if cleanup also revokes.
+        fun revoke(source: PreparationRevocation) {
+            if (revocation == null) revocation = source
+        }
         var committing = false
         var persistenceUnconfirmed = false
         var browser: ControllerBrowserPreparation? = null
@@ -736,7 +748,7 @@ class ChatController internal constructor(private val application:Application,
         val token = synchronized(this) {
             val visit = contextVisit?.takeIf { it.adapter === expected } ?: return
             contextVisit = null
-            visit.token?.also { it.revoked = true }
+            visit.token?.also { it.revoke(PreparationRevocation.CONTEXT_VISIT) }
         }
         // Transport callbacks and adapter cancellation are deliberately outside the monitor.
         try { token?.cancellation?.cancel() } finally {
@@ -787,12 +799,12 @@ class ChatController internal constructor(private val application:Application,
         closed || preparation !== token || token.revoked || token.cancellation.isCancelled
     }
     // Fence under the short monitor; transport cancellation callbacks must run OUTSIDE it.
-    private fun cancelPreparation() {
+    private fun cancelPreparation(source: PreparationRevocation) {
         val token = synchronized(this) {
             guiEntry?.let { it.revoked = true; it.session?.close() }
             virtualDisplayEntry?.let { it.revoked = true; it.session?.close() }
             preparation?.also { token ->
-                token.revoked = true; token.video?.revoke()
+                token.revoke(source); token.video?.revoke()
                 compressionActivitiesById.entries.removeAll {
                     val remove = it.value.waiting && it.value.conversationId == token.conversationOwner?.value && it.value.taskId == null
                     if (remove) compressionWaitSpans.remove(it.key)?.end()
@@ -940,7 +952,7 @@ class ChatController internal constructor(private val application:Application,
         val token = synchronized(this) {
             videoRouteEpoch.incrementAndGet()
             preparation?.takeIf { it.videoRequired && !it.videoCommitted }?.also {
-                it.revoked = true
+                it.revoke(PreparationRevocation.VIDEO_ROUTE)
                 it.video?.revoke()
             }
         }
@@ -1893,7 +1905,7 @@ class ChatController internal constructor(private val application:Application,
     private fun beginExecution(token: Preparation): Boolean {
         if (token.execution != null) return !preparationCancelled(token)
         val lease = acquireExecution {
-            val admitted = synchronized(this) { token.revoked = true; token.admittedVoiceOwner }
+            val admitted = synchronized(this) { token.revoke(PreparationRevocation.EXECUTION_LEASE); token.admittedVoiceOwner }
             token.cancellation.cancel()
             token.browser?.cancel()
             token.mcp?.cancel()
@@ -2866,7 +2878,7 @@ class ChatController internal constructor(private val application:Application,
         // Remove admission before requesting cancellation; a late recognition cannot restart this call.
         val (token, installedOwner) = synchronized(this) {
             if (voiceReasoningSources.remove(owner) == null) return
-            val token = preparation?.takeIf { it.conversationOwner == owner }?.also { it.revoked = true }
+            val token = preparation?.takeIf { it.conversationOwner == owner }?.also { it.revoke(PreparationRevocation.VOICE_DISCARD) }
             token to mainRuns[owner]?.takeUnless { it.fenced }?.initial
         }
         token?.cancellation?.cancel()
@@ -2958,15 +2970,18 @@ class ChatController internal constructor(private val application:Application,
         val survives = synchronized(this) {
             pendingTextState?.let { it.ticket === ticket && it.survivesActivityDestroy } == true
         }
-        if (!survives) cancelTextSend(ticket)
+        if (!survives) cancelTextSend(ticket, PreparationRevocation.TEXT_UI_DETACH)
     }
     /** Cancellation is scoped to the original editor submission, never a later preparation. */
-    internal fun cancelTextSend(ticket: TextSendTicket): Boolean {
+    internal fun cancelTextSend(ticket: TextSendTicket): Boolean =
+        cancelTextSend(ticket, PreparationRevocation.TEXT_CANCEL)
+
+    private fun cancelTextSend(ticket: TextSendTicket, source: PreparationRevocation): Boolean {
         synchronized(this) { guiEntry?.takeIf { it.textTicket === ticket } }?.let { return cancelGui(it) }
         synchronized(this) { virtualDisplayEntry?.takeIf { it.textTicket === ticket } }
             ?.let { return cancelVirtualDisplay(it) }
         val token = synchronized(this) {
-            preparation?.takeIf { it.textTicket === ticket }?.also { it.revoked = true; it.video?.revoke() }
+            preparation?.takeIf { it.textTicket === ticket }?.also { it.revoke(source); it.video?.revoke() }
         } ?: return false
         token.cancellation.cancel()
         replyAdmission.wake()
@@ -2992,7 +3007,7 @@ class ChatController internal constructor(private val application:Application,
         val (draft, token)=synchronized(this) {
             if(pendingShizuku!==preview) return
             val token=checkNotNull(pendingShizukuToken)
-            token.revoked=true
+            token.revoke(PreparationRevocation.SHIZUKU)
             (!preview.isSubmitted()) to token
         }
         token.cancellation.cancel()
@@ -3086,7 +3101,7 @@ class ChatController internal constructor(private val application:Application,
     internal fun rejectPlatformAction(preview: ControllerPlatformActionPreparation) {
         val token = synchronized(this) {
             if (pendingPlatformAction !== preview) null
-            else pendingPlatformToken?.also { it.revoked = true }
+            else pendingPlatformToken?.also { it.revoke(PreparationRevocation.PLATFORM_ACTION) }
         }
         preview.cancel()
         token?.cancellation?.cancel()
@@ -3326,7 +3341,7 @@ class ChatController internal constructor(private val application:Application,
             if (guiEntry !== entry) return false
             entry.revoked = true
             entry.session?.close() // synchronous admission fence; physical release is separately observed
-            val pending = preparation?.takeIf { it.gui === entry }?.also { it.revoked = true }
+            val pending = preparation?.takeIf { it.gui === entry }?.also { it.revoke(PreparationRevocation.GUI) }
             val running = mainRuns[entry.conversationId]?.takeIf { it.initial.id == entry.assistantId &&
                 it.initial.runId == entry.runId && it.initial.conversationId == entry.conversationId }
                 ?.also { fenceRun(it) }
@@ -3406,7 +3421,7 @@ class ChatController internal constructor(private val application:Application,
             if (virtualDisplayEntry !== entry) return false
             entry.revoked = true
             entry.session?.close()
-            val pending = preparation?.also { it.revoked = true }
+            val pending = preparation?.also { it.revoke(PreparationRevocation.VIRTUAL_DISPLAY) }
             val running = mainRuns[entry.conversationId]?.takeIf { it.initial.id == entry.assistantId && it.initial.runId == entry.runId &&
                 it.initial.conversationId == entry.conversationId }?.also { fenceRun(it) }
             Triple(running, pending, entry.submitted)
@@ -3875,7 +3890,7 @@ class ChatController internal constructor(private val application:Application,
     }
     internal fun rejectTerminalJob(pending: ControllerTerminalJobPreparation) {
         val token = synchronized(this) {
-            preparation?.takeIf { it.terminalJob === pending }?.also { it.revoked = true }
+            preparation?.takeIf { it.terminalJob === pending }?.also { it.revoke(PreparationRevocation.TERMINAL_JOB) }
         } ?: return
         token.cancellation.cancel()
         if (!token.submitted) finishPreparation(token)
@@ -3986,7 +4001,7 @@ class ChatController internal constructor(private val application:Application,
 
     internal fun rejectTerminal(pending: ControllerTerminalPreparation) {
         val token = synchronized(this) {
-            preparation?.takeIf { it.terminal === pending }?.also { it.revoked = true }
+            preparation?.takeIf { it.terminal === pending }?.also { it.revoke(PreparationRevocation.TERMINAL) }
         } ?: return
         token.cancellation.cancel()
         if (!token.submitted) finishPreparation(token)
@@ -4090,7 +4105,7 @@ class ChatController internal constructor(private val application:Application,
     }
     internal fun rejectMcp(pending: ControllerMcpPreparation) {
         val token = synchronized(this) {
-            preparation?.takeIf { it.mcp === pending }?.also { it.revoked = true }
+            preparation?.takeIf { it.mcp === pending }?.also { it.revoke(PreparationRevocation.MCP) }
         } ?: return
         token.cancellation.cancel(); pending.cancel()
         if (!token.submitted) finishPreparation(token)
@@ -4194,7 +4209,7 @@ class ChatController internal constructor(private val application:Application,
 
     internal fun rejectBrowser(pending: ControllerBrowserPreparation) {
         val token = synchronized(this) {
-            preparation?.takeIf { it.browser === pending }?.also { it.revoked = true }
+            preparation?.takeIf { it.browser === pending }?.also { it.revoke(PreparationRevocation.BROWSER) }
         } ?: return
         token.cancellation.cancel()
         pending.cancel()
@@ -5412,7 +5427,7 @@ class ChatController internal constructor(private val application:Application,
             if (interruption != null) {
                 // This branch already has a durable user message. Keep the gate observable even
                 // when verbose diagnostics are off; the log contains fixed categories only.
-                android.util.Log.w("DaiyuChatSend", "accepted_run_interrupted phase=install cause=$interruption")
+                logAcceptedRunInterruption("install", interruption, token)
                 false
             } else {
                 if(imageAttempt!=null) { imageProvider=provider; imageProviderConfiguration=frozenProvider }
@@ -5441,10 +5456,9 @@ class ChatController internal constructor(private val application:Application,
                             token.revoked -> "preparation_revoked"
                             lifetime.fenced -> "run_fenced"
                             else -> null
-                        }
+                        }.also { if (it != null) logAcceptedRunInterruption("first_slice", it, token) }
                     }
                     if (interruption != null) {
-                        android.util.Log.w("DaiyuChatSend", "accepted_run_interrupted phase=first_slice cause=$interruption")
                         val interrupted=assistant.copy(status=RunStatus.INTERRUPTED)
                         database.save(interrupted)
                         RunSlice.Completed(interrupted)
@@ -5462,6 +5476,12 @@ class ChatController internal constructor(private val application:Application,
         imageSendTimings?.reached(ImageSendMilestone.RUN_INSTALL_END)
         return saved
     }
+    // Fixed categories only: no chat content, credentials, or conversation identifiers.
+    private fun logAcceptedRunInterruption(phase: String, cause: String, token: Preparation) {
+        val source = token.revocation?.name ?: "none"
+        android.util.Log.w("DaiyuChatSend", "accepted_run_interrupted phase=$phase cause=$cause revocation_source=$source")
+    }
+
     private fun enqueueSlice(lifetime:RunResources,allowStopped:Boolean=false,work:()->RunSlice) {
         check(!lifetime.busy)
         lifetime.busy=true
@@ -7074,7 +7094,7 @@ class ChatController internal constructor(private val application:Application,
         synchronized(this) { generationEntry }?.let { entry ->
             if (!entry.submitted) abandonGeneration(entry) else entry.session?.revokeAdmission()
         }
-        cancelPreparation()
+        cancelPreparation(PreparationRevocation.GLOBAL_STOP)
         replyAdmission.wake()
         synchronized(this) {pendingImage}?.cancel()
         synchronized(this) {pendingPlatformAction}?.let(::rejectPlatformAction)
@@ -7100,7 +7120,7 @@ class ChatController internal constructor(private val application:Application,
             if(!closed) {
                 closed=true;ready=false;dataOperation=null;dataStatus=null;dataBusy=false;failedPresentation.clear()
                 toolScreenshotPreviews.clear()
-                preparation?.revoked=true
+                preparation?.revoke(PreparationRevocation.CONTROLLER_CLOSE)
                 imageProvider=null; imageProviderConfiguration=null
                 configurationRestorePreview=null;dataNotice=null;listeners.clear();reasoningListeners.clear();nativeSearchListeners.clear();voiceCompressionListeners.clear()
             }
@@ -7112,7 +7132,7 @@ class ChatController internal constructor(private val application:Application,
         invalidateCurrentContextManagement()
         // Fence/cancel the independent title owner before storage drain. No UI join.
         if (titleCoordinatorDelegate.isInitialized()) titleCoordinator.close()
-        cancelPreparation()
+        cancelPreparation(PreparationRevocation.CONTROLLER_CLOSE)
         synchronized(this) {pendingImage}?.cancel()
         synchronized(this) {pendingPlatformAction}?.let(::rejectPlatformAction)
         synchronized(this) {pendingShizuku}?.let(::rejectShizuku)

@@ -4,7 +4,7 @@ import java.net.URI
 
 /** Presentation only: use the already-scrubbed documents, never the stored raw receipt. */
 internal sealed interface BrowserToolReceipt {
-    data class Navigation(val title: String?, val site: String, val details: ToolDisclosureUi) : BrowserToolReceipt
+    data class Navigation(val document: ToolDisclosureUi) : BrowserToolReceipt
     data class Body(val document: ToolDisclosureUi, val moreAvailable: Boolean) : BrowserToolReceipt
 }
 
@@ -47,7 +47,7 @@ private fun browserNavigation(layout: ToolBodyLayout, rich: ToolRichDetailsUi): 
     val lines = doc?.text?.lineSequence()?.iterator()
     val url = result?.text ?: lines?.next()?.removePrefix("Navigated to ")?.trim()?.takeIf { it.isNotEmpty() }
         ?: return layout // A requested URL is not proof of where the browser landed.
-    val site = runCatching { URI(url).host }.getOrNull() ?: return layout
+    if (runCatching { URI(url).host }.getOrNull() == null) return layout
     // Always advance past the receipt's URL, even when a structured URL was returned too.
     if (result != null) lines?.next()
     val rest = lines?.asSequence()?.toList().orEmpty()
@@ -63,5 +63,5 @@ private fun browserNavigation(layout: ToolBodyLayout, rich: ToolRichDetailsUi): 
     return layout.copy(inputs = layout.inputs.filterNot { it === request },
         documents = layout.documents.filterNot { it === result || it === doc },
         prose = layout.prose?.takeUnless { it.text == "已收到回执" },
-        browser = BrowserToolReceipt.Navigation(title, site, ToolDisclosureUi("页面信息", details)))
+        browser = BrowserToolReceipt.Navigation(ToolDisclosureUi("页面信息", details)))
 }

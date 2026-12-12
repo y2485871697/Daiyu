@@ -47,11 +47,14 @@ internal fun ToolCategoryContent(category: String, details: ToolCategoryDetailsU
             return@Column
         }
         if (rich.bodyRestricted) {
-            body.prose?.let { Document(it) }
+            body.prose?.let { if (category == "browser") BrowserToolText(it.copy(title = "浏览器回执")) else Document(it) }
             return@Column
         }
         if (category !in setOf("terminal", "background_job", "device_read", "system_action", "generation")) Fields(body.fields)
-        body.inputs.forEach { InputDocument(it) }
+        body.inputs.forEach {
+            if (category == "browser") BrowserToolText(if (it.title == "页面 · 已去除认证和查询参数") it.copy(title = "请求地址") else it)
+            else InputDocument(it)
+        }
         body.browser?.let { BrowserToolReceiptContent(it) }
         if (category == "generation") Fields(body.fields)
         if (category == "device_read") body.prose?.let { Document(it) }
@@ -60,20 +63,18 @@ internal fun ToolCategoryContent(category: String, details: ToolCategoryDetailsU
         }
         EntryList(rich.entries, "返回条目", private = category in setOf("memory", "personal_search", "gui"))
         body.documents.forEach {
-            if (category == "browser" && !it.code) BrowserToolText(it)
+            if (category == "browser") BrowserToolText(it)
             else Document(it, showTitle = !body.plainDocuments || category == "workspace" && it.code)
         }
-        if (category != "device_read") body.prose?.let { Document(it) }
+        if (category != "device_read") body.prose?.let {
+            if (category == "browser") BrowserToolText(it.copy(title = "浏览器回执")) else Document(it)
+        }
         if (category in setOf("terminal", "background_job")) Fields(body.fields)
     }
 }
 
 @Composable
 private fun InputDocument(document: ToolDisclosureUi) {
-    if (document.title == "页面 · 已去除认证和查询参数") {
-        BrowserToolText(document.copy(title = "请求地址"))
-        return
-    }
     if (document.title in setOf("路径", "范围", "来源", "目标", "读取来源", "外部链接 · 不自动打开", "应用查询", "检索条件", "搜索条件", "技能查询", "历史查询", "资源", "授权文件URI", "授权目录URI")) {
         val label = when (document.title) {
             "授权文件URI", "授权目录URI" -> "路径"
@@ -140,6 +141,13 @@ internal fun ToolDocument(document: ToolDisclosureUi) = Document(document)
 private fun CategoryDocument(document: ToolDisclosureUi) = Document(document)
 
 @Composable
+internal fun toolDocumentFrame(): Modifier {
+    val colors = conversationColors()
+    val shape = RoundedCornerShape(8.dp)
+    return Modifier.fillMaxWidth().clip(shape).background(colors.soft).border(1.dp, colors.line, shape)
+}
+
+@Composable
 private fun Document(document: ToolDisclosureUi, showTitle: Boolean = true) {
     var opened by remember(document) { mutableStateOf(false) }
     val log = document.title in setOf("终端输出", "标准输出", "标准错误", "已收到输出", "任务日志", "守护日志", "运行回执")
@@ -152,11 +160,8 @@ private fun Document(document: ToolDisclosureUi, showTitle: Boolean = true) {
         fontFamily = if (code) FontFamily.Monospace else FontFamily.Default)
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         if (showTitle && document.title.isNotBlank()) SectionTitle(toolDocumentTitle(document.title))
-        val shape = RoundedCornerShape(8.dp)
         // A prose return is a paragraph, not another nested card.
-        val surface = if (code) Modifier.fillMaxWidth().clip(shape)
-            .background(colors.soft).border(1.dp, colors.line, shape)
-        else Modifier.fillMaxWidth()
+        val surface = if (code) toolDocumentFrame() else Modifier.fillMaxWidth()
         val previewPadding = if (log) PaddingValues(horizontal = 8.dp, vertical = 6.dp)
             else PaddingValues(start = 9.dp, end = 9.dp, top = 8.dp, bottom = 12.dp)
         if (tappable) Box(surface.testTag("tool-document:${document.title}")

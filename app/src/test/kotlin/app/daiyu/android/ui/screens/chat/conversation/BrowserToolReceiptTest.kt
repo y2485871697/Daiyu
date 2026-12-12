@@ -5,16 +5,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BrowserToolReceiptTest {
-    @Test fun browserNavigationShowsTheLandedSiteAndKeepsRedirectDetailsRedacted() {
+    @Test fun browserNavigationShowsTheLandedAddressAndKeepsRedirectDetailsRedacted() {
         val requested = "https://user:password@start.invalid/find?token=request-secret#start"
         val landed = "https://end.invalid/very/long/article/path?auth=result-secret#end"
         val args = JSONObject().put("action", "navigate").put("url", requested).toString()
         val result = JSONObject().put("text", "Navigated to $landed\n  Title: 页面标题\nDialog dismissed").toString()
         val body = toolBodyLayout("browser", ToolCardPresentations.presentForChat("browser_write", args, result).details)
         val page = body.browser as BrowserToolReceipt.Navigation
-        assertEquals("页面标题", page.title)
-        assertEquals("end.invalid", page.site)
-        assertEquals("页面标题\n页面地址：https://end.invalid/very/long/article/path\n请求地址：https://start.invalid/find\nDialog dismissed", page.details.text)
+        assertEquals("页面标题\n页面地址：https://end.invalid/very/long/article/path\n请求地址：https://start.invalid/find\nDialog dismissed", page.document.text)
         assertTrue(body.inputs.isEmpty())
         assertTrue(body.documents.isEmpty())
         assertNull(body.prose)
@@ -24,7 +22,7 @@ class BrowserToolReceiptTest {
         val args = """{"action":"navigate","url":"https://site.invalid/page"}"""
         fun body(result: String?) = toolBodyLayout("browser", ToolCategoryDetails.project("browser", args, result))
         val receipt = body("""{"url":"https://site.invalid/page","title":"Site","text":"Navigated to https://site.invalid/page"}""")
-        assertEquals("Site\n页面地址：https://site.invalid/page", (receipt.browser as BrowserToolReceipt.Navigation).details.text)
+        assertEquals("Site\n页面地址：https://site.invalid/page", (receipt.browser as BrowserToolReceipt.Navigation).document.text)
         assertNull(body(null).browser)
         assertNull(body("""{"ok":false,"text":"Navigated to https://site.invalid/page"}""").browser)
     }

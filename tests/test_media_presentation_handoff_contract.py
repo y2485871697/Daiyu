@@ -31,6 +31,20 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         self.assertIn('Stage.MEDIA_SEND_HISTORY_APPLY', history)
         self.assertEqual(history.count('loadAcceptedHistory(conversation, animateUserMessage, mediaRevision)'), 2)
 
+    def test_accepted_history_prepares_tool_cards_off_main_and_only_adopts_current_rows(self):
+        main = (SRC / 'MainActivity.kt').read_text()
+        history = main.split('    private fun loadAcceptedHistory(', 1)[1].split('    private fun readAcceptedWindow', 1)[0]
+        worker, admission = history.split('            if (!activityUsable()', 1)
+        self.assertLess(worker.index('toolPresentations.copyForHistoryPage('), worker.index('withContext(Dispatchers.IO)'))
+        self.assertLess(worker.index('withContext(Dispatchers.IO)'), worker.index('prepareHistoryPresentations('))
+        self.assertIn('presentations = presentationSeed, checkActive = { context.ensureActive() }', worker)
+        self.assertNotIn('toolPresentations.adoptPrepared(', worker)
+        self.assertLess(admission.index('capturedDisplay !== displayWindow'), admission.index('val presentations = prepared?.second'))
+        apply = main.split('    private fun applyAcceptedHistory(', 1)[1].split('    @Composable private fun PromptSurface', 1)[0]
+        self.assertLess(apply.index('chatState.contentRevision != content'), apply.index('toolPresentations.adoptPrepared('))
+        self.assertLess(apply.index('toolPresentations.adoptPrepared('), apply.index('publishChat()'))
+        self.assertNotIn('prepareHistoryPresentations(', apply)
+
     def test_image_preparation_times_history_verification_and_commit_separately(self):
         controller = (SRC / 'ChatController.kt').read_text()
         send = controller.split('    private fun sendPrepared(', 1)[1].split('    private fun enqueueSlice(', 1)[0]

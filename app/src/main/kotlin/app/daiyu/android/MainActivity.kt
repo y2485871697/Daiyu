@@ -6638,14 +6638,30 @@ class MainActivity : ComponentActivity() {
         val first = shown.firstOrNull()?.first
         val data = controller.dataRevision
         val owner = loadedHistoryOwner(conversation.id)
+        // Copy only presentation entries for the captured rows; the worker must never mutate
+        // the activity cache while the current chat is still rendering or streaming.
+        val presentationSeed = toolPresentations.copyForHistoryPage(capturedWindow.asSequence()
+            .flatMap { (_, message) ->
+                if (message.historySegments.isEmpty()) message.blocks.asSequence()
+                else message.historySegments.asSequence().flatMap { it.blocks.asSequence() }
+            })
         lifecycleScope.launch {
-            val rows = try {
-                withContext(Dispatchers.IO) { runInterruptible {
-                    if (mediaRevision == null) readAcceptedWindow(conversation.id, first)
-                    else RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.MEDIA_SEND_HISTORY_READ, revision = mediaRevision) {
-                        readAcceptedWindow(conversation.id, first)
+            val prepared = try {
+                withContext(Dispatchers.IO) {
+                    val rows = runInterruptible {
+                        if (mediaRevision == null) readAcceptedWindow(conversation.id, first)
+                        else RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.MEDIA_SEND_HISTORY_READ, revision = mediaRevision) {
+                            readAcceptedWindow(conversation.id, first)
+                        }
                     }
-                } }
+                    val context = coroutineContext
+                    val presentations = try {
+                        prepareHistoryPresentations(conversation.id.value, rows.map { it.second },
+                            presentations = presentationSeed, checkActive = { context.ensureActive() })
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                    rows to presentations
+                }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) { null }
@@ -6666,15 +6682,18 @@ class MainActivity : ComponentActivity() {
                 loadAcceptedHistory(conversation, animateUserMessage, mediaRevision)
                 return@launch
             }
+            val rows = prepared?.first
             if (animateUserMessage) rows?.lastOrNull { it.second.role == Message.USER_ROLE }?.second?.let { user ->
                 if (userMessageEntrance?.messageId != user.id.value && shown.none { it.second.id == user.id }) {
                     userMessageEntrance = UserMessageEntrance(user.id.value)
                 }
             }
-            if (mediaRevision == null) applyAcceptedHistory(conversation, generation, request, chatState.contentRevision, rows)
+            val currentRevision = chatState.contentRevision
+            val presentations = prepared?.second
+            if (mediaRevision == null) applyAcceptedHistory(conversation, generation, request, currentRevision, rows, presentations)
             else RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.MEDIA_SEND_HISTORY_APPLY,
                 revision = mediaRevision, size = rows?.size?.toLong() ?: -1L) {
-                applyAcceptedHistory(conversation, generation, request, chatState.contentRevision, rows)
+                applyAcceptedHistory(conversation, generation, request, currentRevision, rows, presentations)
             }
         }
     }
@@ -6686,7 +6705,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyAcceptedHistory(conversation: Conversation, generation: Long, request: Long,
-        content: Long, rows: List<Pair<Long, Message>>?) {
+        content: Long, rows: List<Pair<Long, Message>>?, presentations: ToolPresentationCache?) {
         if (!activityUsable() || selected?.id != conversation.id || editorGeneration != generation ||
             request != historyRequestSerial) return
         // Any intervening stream/final refresh, earlier-window expansion or scroll publication
@@ -6700,6 +6719,10 @@ class MainActivity : ComponentActivity() {
             if (active != null && Triple(it.second.conversationId, it.second.id, it.second.runId) == owner)
                 it.first to active else it
         }.toMutableList()
+        if (presentations != null) {
+            toolPresentations.scope(conversation.id.value)
+            toolPresentations.adoptPrepared(presentations)
+        }
         prepareMessageActionSnapshot(); publishChat(); jumpToBottom()
     }
 

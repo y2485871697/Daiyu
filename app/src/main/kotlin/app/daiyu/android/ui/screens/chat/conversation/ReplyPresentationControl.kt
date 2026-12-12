@@ -107,13 +107,13 @@ internal class ReplyPresentationControl(
 
     fun lane(slot: Any, parser: MarkdownParserIdentity, epoch: Long, baseline: () -> List<MarkdownTypingSource>): ReplyTypingLane =
         lanes.getOrPut(LaneKey(slot, parser, epoch)) { ReplyTypingLane(baseline().toList()) }
-    fun skipLane(slot: Any) {
+    fun skipLane(slot: Any, reason: ReplyLaneSkip) {
         val skipped = lanes.keys.filter { it.slot == slot }
         skipped.forEach { key -> lanes.remove(key)?.let { lane ->
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
                 app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_reveal_lane_removed",
                     "reply" to diagnosticId, "lane_instance" to lane.diagnosticId,
-                    "epoch" to key.epoch, "reasoning" to (slot is List<*> && slot.firstOrNull() == "reasoning"),
+                    "epoch" to key.epoch, "reason" to reason.name, "reasoning" to (slot is List<*> && slot.firstOrNull() == "reasoning"),
                     "cursor" to lane.inks.values.sumOf { it.position.toInt() })
             clearLanePending(lane)
         } }
@@ -201,6 +201,12 @@ internal class ChatReplyPresentationRetention(private val capacity: Int = 8) {
 // The row's decorated disclosure/test key is not the reply identity used by detached playback.
 internal fun reasoningPresentationLane(replyKey: String, itemId: String): List<String> =
     listOf("reasoning", replyKey, itemId)
+
+internal enum class ReplyLaneSkip { WORKFLOW_HANDOFF, NARRATION_BASELINE, REASONING_HIDDEN, REASONING_STATIC }
+
+/** Process-local correlation only; the composite key is never written to the trace. */
+internal fun replyDrawSourceId(row: String?, lane: String, item: String): Long? =
+    row?.let { ChatGeometryTrace.replayOwnerId("draw:${it.length}:$it:$lane:$item") }
 
 internal class ReplyTypingLane(val baseline: List<MarkdownTypingSource>) {
     val diagnosticId by lazy(LazyThreadSafetyMode.NONE) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }

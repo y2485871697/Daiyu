@@ -109,7 +109,7 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         self.assertIn('if (!cursorDetached) motion.receive', typing)
         self.assertIn('if (cursorDetached && !streamSnapshot) motion.target', typing)
         workflow = (CHAT / 'WorkflowNarration.kt').read_text()
-        self.assertIn('if (!cursorDetached && baselineOnly && admission != null) playback?.control?.skipLane(admission)', workflow)
+        self.assertIn('if (!cursorDetached && baselineOnly && admission != null) playback?.control?.skipLane(admission, ReplyLaneSkip.NARRATION_BASELINE)', workflow)
         self.assertIn('releaseReason = "narration_target_replaced"', (CHAT / 'BackgroundReplyBody.kt').read_text())
 
     def test_pacing_suppresses_network_debt_but_keeps_existing_motor_policy(self):

@@ -87,7 +87,7 @@ class ReleaseChatRecoveryContract(unittest.TestCase):
         self.assertNotIn('workReasoning.isEmpty()', source)
         handoff = source.split('onDisclosureHandoffReady = { ready ->', 1)[1].split('onExpandedChange', 1)[0]
         self.assertIn('if (ready)', handoff)
-        self.assertLess(handoff.index('skipLane(it)'), handoff.index('onAnswerReleased()'))
+        self.assertLess(handoff.index('skipLane(it, ReplyLaneSkip.WORKFLOW_HANDOFF)'), handoff.index('onAnswerReleased()'))
         work = (CHAT / 'WorkProcessCard.kt').read_text()
         self.assertIn('reasoningReady && fullyClosed && !contentMounted', work)
         self.assertIn('onDispose { contentMounted = false }', work)

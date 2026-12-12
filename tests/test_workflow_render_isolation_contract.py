@@ -27,7 +27,7 @@ class WorkflowRenderIsolationContract(unittest.TestCase):
         self.assertNotIn('SideEffect { if (narration.reveal.settled)', host)
         renderer = source.split('internal fun rememberAssistantTextBody(', 1)[1].split('private fun AssistantWorkflow', 1)[0]
         for token in ('rememberUpdatedState(projection)', 'rememberUpdatedState(reveal)',
-                      'rememberUpdatedState(generationComplete)', 'return remember(plainNarration, streamAnswer, reportNarrationDraw) { { text, modifier ->',
+                      'rememberUpdatedState(generationComplete)', 'return remember(plainNarration, streamAnswer, reportNarrationDraw, traceRow) { { text, modifier ->',
                       'accepted?.blocksAt(index)', 'sourceWindow = accepted?.windows?.getOrNull(index) ?: text.markdownWindow',
                       'currentReveal.value', 'currentComplete.value'):
             self.assertIn(token, renderer)

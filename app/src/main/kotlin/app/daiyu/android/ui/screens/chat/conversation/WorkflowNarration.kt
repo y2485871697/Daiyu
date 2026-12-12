@@ -150,7 +150,7 @@ internal fun WorkflowNarrationContent(
         val projection = rememberMarkdownProjection(texts, streaming = running, windows = sources.map { it.window })
         val displayExpanded = expanded || exiting
         val baselineOnly = !displayExpanded || stopped || playback?.control?.finished == true
-        SideEffect { if (!cursorDetached && baselineOnly && admission != null) playback?.control?.skipLane(admission) }
+        SideEffect { if (!cursorDetached && baselineOnly && admission != null) playback?.control?.skipLane(admission, ReplyLaneSkip.NARRATION_BASELINE) }
         val blocked = workflowBlockedTextSources(steps, reasoningReady) +
             if (baselineOnly) emptySet() else admission?.blockedText(steps).orEmpty()
         // Reopening is a silent baseline; reasoning handoff never resets this owner.

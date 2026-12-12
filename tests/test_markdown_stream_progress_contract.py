@@ -38,7 +38,7 @@ class MarkdownStreamProgressContract(unittest.TestCase):
             '\n@Composable\ninternal fun UserMessageText', 1)[0]
         for token in [
             'val textBody = rememberAssistantTextBody(emptySet(), bodySources, projection, reveal, generationComplete,',
-            'streamAnswer = true, reportNarrationDraw = leadingText.isNotEmpty(), streamingPart = streamingPart)',
+            'streamAnswer = true, reportNarrationDraw = leadingText.isNotEmpty(), streamingPart = streamingPart, traceRow = turn.listKey)',
             'work?.takeIf { workflowVisible }?.let {',
             'AssistantWorkflow(it, ordered.steps, turn.listKey,',
             'MessageContent(ordered.body, actions, imageLoader, markdown = true',

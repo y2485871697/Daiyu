@@ -35,7 +35,7 @@ class WorkflowNarrationContract(unittest.TestCase):
         self.assertIn('admission = visualAdmission, exiting = !expanded', chat)
         handoff = chat.split('onDisclosureHandoffReady = { ready ->', 1)[1].split('onExpandedChange', 1)[0]
         self.assertIn('if (ready)', handoff)
-        self.assertLess(handoff.index('skipLane(it)'), handoff.index('onAnswerReleased()'))
+        self.assertLess(handoff.index('skipLane(it, ReplyLaneSkip.WORKFLOW_HANDOFF)'), handoff.index('onAnswerReleased()'))
         tests = (ROOT / 'app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/WorkflowNarrationCompositionTest.kt').read_text()
         for assertion in ('closingNarrationRetainsItsPrefixAndReversalResumesTheSameOwner',
                           'assertSame("Exit must not replace the reveal with a full-text baseline"',

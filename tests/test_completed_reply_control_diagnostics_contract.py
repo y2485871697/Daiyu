@@ -33,6 +33,20 @@ class CompletedReplyControlDiagnosticsContractTest(unittest.TestCase):
         self.assertNotIn('mutableStateOf', observation)
         self.assertIn('terminalGateObservation?.takeIf { it.first == turn }', observation)
 
+    def test_replay_draws_correlate_across_remounts_and_lane_removal_records_the_cause(self):
+        root = Path(__file__).resolve().parents[1]
+        chat = root / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
+        listing = (chat / 'ChatMessageList.kt').read_text()
+        self.assertIn('traceRow = turn.listKey', listing)
+        self.assertIn('traceRow = ownerKey', listing)
+        self.assertIn('"draw_source" to replyDrawSourceId(traceRow', listing)
+        control = (chat / 'ReplyPresentationControl.kt').read_text()
+        self.assertIn('"reason" to reason.name', control)
+        self.assertIn('fun replyDrawSourceId(row: String?, lane: String, item: String): Long?', control)
+        reasoning = (chat / 'ReportedReasoningCard.kt').read_text()
+        self.assertIn('"draw_source" to replyDrawSourceId(replyKey, "reasoning", summary.itemId)', reasoning)
+        self.assertIn('if (staticExpansion) ReplyLaneSkip.REASONING_STATIC else ReplyLaneSkip.REASONING_HIDDEN', reasoning)
+
     def test_workflow_repeat_trace_counts_started_animations_not_composition(self):
         root = Path(__file__).resolve().parents[1]
         chat = root / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'

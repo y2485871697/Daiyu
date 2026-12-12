@@ -34,6 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
@@ -101,7 +102,10 @@ internal fun ReportedReasoningCard(
             val presentationLane = reasoningPresentationLane(replyKey, summary.itemId)
             val playback = LocalReplyPlayback.current
             // A hidden foreground composition may coexist with the detached cursor owner.
-            SideEffect { if (!detached && (!revealGate || staticExpansion)) playback?.control?.skipLane(presentationLane) }
+            SideEffect {
+                if (!detached && (!revealGate || staticExpansion)) playback?.control?.skipLane(presentationLane,
+                    if (staticExpansion) ReplyLaneSkip.REASONING_STATIC else ReplyLaneSkip.REASONING_HIDDEN)
+            }
             val completedOffscreen = handoff?.completedInBackground(summary, sourceWindow, revealResetEpoch) == true
             val ticket = remember(visualScope, replyKey, summary.itemId) {
                 ReasoningRevealTicket(visualScope?.claimReasoning(replyKey, summary.itemId) == true)
@@ -239,14 +243,27 @@ internal fun ReportedReasoningCard(
                                         generationComplete = displayed == summary.text,
                                         sourceWindow = projection?.windows?.singleOrNull() ?: LocalReasoningSourceWindows.current[summary.itemId])
                                 }
-                            } else RevealedMessageMarkdown(
-                                displayed, projection?.blocksAt(0), display.reveal, summary.itemId, Modifier.fillMaxWidth(),
-                                generationComplete = generationComplete && projection != null && displayed == summary.text,
-                                deferBlockReveal = true, bodyPaintFeedback = (displayThinking || display.firstPresentation) && !paused && !stopped && parentExpanded && !manuallyCollapsed &&
-                                    reasoningPaintFeedback(summary.activeSinceNanos != null && !generationComplete,
-                                        observedLive || display.firstPresentation, display.waitingForReveal, manualExpansion),
-                                sourceWindow = projection?.windows?.singleOrNull() ?: LocalReasoningSourceWindows.current[summary.itemId],
-                            )
+                            } else {
+                                val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+                                val bodyModifier = Modifier.fillMaxWidth().then(if (!trace.active) Modifier else Modifier.drawWithContent {
+                                    drawContent()
+                                    val reveal = display.reveal
+                                    val ink = reveal.publication.inks[summary.itemId]
+                                    trace.sample("reply_text_draw", "owner" to reveal.diagnosticOwner, "part" to 0,
+                                        "lane" to "reasoning", "draw_source" to replyDrawSourceId(replyKey, "reasoning", summary.itemId),
+                                        "source_chars" to summary.text.length, "parsed_chars" to displayed.length,
+                                        "visible_chars" to reveal.limit(summary.itemId), "ink_cursor_chars" to ink?.position,
+                                        "detached_cursor" to ink?.detached)
+                                })
+                                RevealedMessageMarkdown(
+                                    displayed, projection?.blocksAt(0), display.reveal, summary.itemId, bodyModifier,
+                                    generationComplete = generationComplete && projection != null && displayed == summary.text,
+                                    deferBlockReveal = true, bodyPaintFeedback = (displayThinking || display.firstPresentation) && !paused && !stopped && parentExpanded && !manuallyCollapsed &&
+                                        reasoningPaintFeedback(summary.activeSinceNanos != null && !generationComplete,
+                                            observedLive || display.firstPresentation, display.waitingForReveal, manualExpansion),
+                                    sourceWindow = projection?.windows?.singleOrNull() ?: LocalReasoningSourceWindows.current[summary.itemId],
+                                )
+                            }
                         }
                     }
                 }

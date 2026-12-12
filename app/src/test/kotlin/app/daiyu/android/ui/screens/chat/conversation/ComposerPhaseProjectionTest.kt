@@ -150,7 +150,7 @@ class ComposerPhaseProjectionTest {
         assertSame(lane, remounted)
         assertEquals(emptyList<MarkdownTypingSource>(), remounted.baseline)
         assertEquals(before, remounted.motion.visible(target))
-        state.skipLane("body")
+        state.skipLane("body", ReplyLaneSkip.WORKFLOW_HANDOFF)
         assertNotSame(lane, state.lane("body", parser, 0) { listOf(source) })
     }
 

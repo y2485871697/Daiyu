@@ -2577,7 +2577,7 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
     }
     val leadingText = remember(ordered.leading) { ordered.leading.filterIsInstance<MessageContentUi.Text>() }
     val textBody = rememberAssistantTextBody(emptySet(), bodySources, projection, reveal, generationComplete,
-        streamAnswer = true, reportNarrationDraw = leadingText.isNotEmpty(), streamingPart = streamingPart)
+        streamAnswer = true, reportNarrationDraw = leadingText.isNotEmpty(), streamingPart = streamingPart, traceRow = turn.listKey)
     val scope = LocalWorkflowVisualScope.current
     val workflowVisible = scope == null || scope.leadingAlreadyReleased(turn.listKey) || turn.reasoningStopped ||
         LocalReplyPlayback.current?.control?.finished == true ||
@@ -2661,13 +2661,13 @@ private fun UserMessageBody(text: String, modifier: Modifier = Modifier) {
 @Composable
 internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: List<MarkdownTypingSource>, projection: MarkdownProjection?,
     reveal: MarkdownReveal, generationComplete: Boolean, streamAnswer: Boolean = false,
-    reportNarrationDraw: Boolean = false, streamingPart: String? = null): @Composable (MessageContentUi.Text, Modifier) -> Unit {
+    reportNarrationDraw: Boolean = false, streamingPart: String? = null, traceRow: String? = null): @Composable (MessageContentUi.Text, Modifier) -> Unit {
     val currentSources = rememberUpdatedState(sources)
     val currentProjection = rememberUpdatedState(projection)
     val currentReveal = rememberUpdatedState(reveal)
     val currentComplete = rememberUpdatedState(generationComplete)
     val currentStreamingPart = rememberUpdatedState(streamingPart)
-    return remember(plainNarration, streamAnswer, reportNarrationDraw) { { text, modifier ->
+    return remember(plainNarration, streamAnswer, reportNarrationDraw, traceRow) { { text, modifier ->
         val index = currentSources.value.indexOfFirst { it.id == text.itemId }
         val accepted = currentProjection.value
         val displayed = accepted?.sources?.getOrNull(index)?.takeIf { text.text.startsWith(it) } ?: text.text
@@ -2680,6 +2680,7 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
                 val ink = current.publication.inks[text.itemId]
                 app.daiyu.android.diagnostics.ChatGeometryTrace.sample("reply_text_draw",
                     "owner" to current.diagnosticOwner, "part" to index, "lane" to if (streamAnswer) "body" else "workflow",
+                    "draw_source" to replyDrawSourceId(traceRow, if (streamAnswer) "body" else "workflow", text.itemId),
                     "source_chars" to text.text.length, "parsed_chars" to displayed.length,
                     "visible_chars" to current.limit(text.itemId), "ink_cursor_chars" to ink?.position,
                     "ink_baseline_chars" to ink?.baselineEnd, "has_painted_glyph" to ink?.hasPaintedGlyph,
@@ -2760,7 +2761,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
             // SideEffect could change without scheduling a new parent composition.
             onWorkflowSettled(workflowTextSettled && (!requireWorkflowClose || ready))
             if (ready) {
-                visualAdmission?.let { playback?.control?.skipLane(it) }
+                visualAdmission?.let { playback?.control?.skipLane(it, ReplyLaneSkip.WORKFLOW_HANDOFF) }
                 onAnswerReleased()
             }
         },
@@ -2778,7 +2779,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
                 admission = visualAdmission, exiting = !expanded) { narration ->
                 val narrationSettled = narration.reveal.settled && narration.reveal.bodyInkComplete()
                 SideEffect { if (narrationSettled) settledPhase = textPhase }
-                val textBody = rememberAssistantTextBody(plainNarration, textSources, narration.projection, narration.reveal, generationComplete, reportNarrationDraw = true)
+                val textBody = rememberAssistantTextBody(plainNarration, textSources, narration.projection, narration.reveal, generationComplete, reportNarrationDraw = true, traceRow = ownerKey)
                 MessageContent(steps, actions, imageLoader, markdown = true, dedicatedTool = dedicatedTool,
                     workflowTimeline = true, entryVisible = narration.entryVisible, imageOffset = imageOffset,
                     toolContent = toolContent, flowRunning = work.running,

@@ -708,22 +708,31 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
     fun testCompressionSheetKeepsHistoryThumbnailWithoutOriginalPreviewLease() {
         sendImageToHistory()
         val loader = checkNotNull(host().historyLoader)
-        val originals = checkNotNull(host().mediaPreviews)
+        val draftLoader = host().draftLoader
+        val image = ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true)
+        val imageNode = image.fetchSemanticsNode().id
         dismissIme()
-        ui.onNodeWithContentDescription("更多").assertIsDisplayed().performClick()
-        awaitUniqueTag("chat-menu:COMPRESS_CONTEXT")
-        node("chat-menu:COMPRESS_CONTEXT").scrollToVisible().assertIsEnabled().performClick()
-        awaitUniqueTag("context-management")
-        ui.waitForIdle()
-        assertSame(loader, host().historyLoader)
-        assertFalse(originals.isOpen())
-        assertNull(host().mediaPreviews)
-        ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true).assertExists()
-        ui.onNodeWithTag("message-image-unavailable:1", useUnmergedTree = true).assertDoesNotExist()
-        mainThread { activity.onBackPressedDispatcher.onBackPressed() }
-        node("context-management").assertDoesNotExist()
-        assertSame(loader, host().historyLoader)
-        assertTrue(checkNotNull(host().mediaPreviews).isOpen())
+        repeat(2) { attempt ->
+            val originals = checkNotNull(host().mediaPreviews)
+            ui.onNodeWithContentDescription("更多").assertIsDisplayed().performClick()
+            awaitUniqueTag("chat-menu:COMPRESS_CONTEXT")
+            node("chat-menu:COMPRESS_CONTEXT").scrollToVisible().assertIsEnabled().performClick()
+            awaitUniqueTag("context-management")
+            ui.waitForIdle()
+            assertSame(loader, host().historyLoader)
+            assertFalse(originals.isOpen())
+            assertNull(host().mediaPreviews)
+            assertEquals(imageNode, image.fetchSemanticsNode().id)
+            if (attempt == 0) node("context-close").performClick()
+            else mainThread { activity.onBackPressedDispatcher.onBackPressed() }
+            node("context-management").assertDoesNotExist()
+            assertSame(loader, host().historyLoader)
+            assertSame(draftLoader, host().draftLoader)
+            assertEquals(imageNode, image.fetchSemanticsNode().id)
+            ui.onNodeWithTag("message-image-unavailable:1", useUnmergedTree = true).assertDoesNotExist()
+            assertTrue(checkNotNull(host().mediaPreviews).isOpen())
+            assertNotSame(originals, host().mediaPreviews)
+        }
         assertEquals(1, calls.get())
     }
 

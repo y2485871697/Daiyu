@@ -44,10 +44,9 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
         self.assertIn('onBack = { returnToChat(refreshState = false) }, onRoute = { route -> openSettingsFromPage(route) }', self.main)
         self.assertIn('if (skillsReturnPage == "settings") retainedPage = "settings" else returnToChat(refreshState = false)', self.main)
         state = body(self.main, 'private fun dismissSidebarState()')
-        self.assertEqual('''
-        sidebarVisible = false; speechHost.setVisible(retainedPage == "chat")
-        imageHost.setVisible(retainedPage == "chat", selected?.id?.value)
-    ''', state)
+        self.assertIn('sidebarVisible = false; speechHost.setVisible(retainedPage == "chat")', state)
+        self.assertIn('imageHost.setVisible(retainedPage == "chat", selected?.id?.value,\n'
+                      '            keepThumbnails = retainsChatThumbnails(retainedPage))', state)
         dismiss = body(self.main, 'private fun dismissSidebar()')
         self.assertEqual('''
         dismissSidebarState()

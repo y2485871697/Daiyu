@@ -1567,7 +1567,7 @@ class MainActivity : ComponentActivity() {
             // The compression sheet covers chat without replacing its rendered history.
             // Only thumbnails survive; the original-preview and picker leases still end.
             imageHost.setVisible(value == "chat" && !sidebarVisible, selected?.id?.value,
-                keepThumbnails = value == "chat" || value == "context-management")
+                keepThumbnails = retainsChatThumbnails(value))
             retainedPageState = value
             refreshFloatingCall()
             syncHaptics()
@@ -7435,17 +7435,22 @@ class MainActivity : ComponentActivity() {
             FeatureRoute.CHAT, FeatureRoute.USER_MESSAGE -> Unit
         }
     }
+    private fun retainsChatThumbnails(page: String): Boolean = page == "chat" || page == "context-management"
+
     private fun openSidebar() { guard {
         cancelPaneConversationSelection()
         cancelShizukuEditor()
         cancelBrowserEditor()
         updatePane(); speechHost.setVisible(false)
-        imageHost.setVisible(false, selected?.id?.value, keepThumbnails = retainedPage == "chat")
+        imageHost.setVisible(false, selected?.id?.value, keepThumbnails = retainsChatThumbnails(retainedPage))
         sidebarVisible = true; publishChat()
     } }
     private fun dismissSidebarState() {
         sidebarVisible = false; speechHost.setVisible(retainedPage == "chat")
-        imageHost.setVisible(retainedPage == "chat", selected?.id?.value)
+        // returnToChat calls this before changing the route. A covering sheet must not
+        // drop the thumbnail lease during that intermediate visibility update.
+        imageHost.setVisible(retainedPage == "chat", selected?.id?.value,
+            keepThumbnails = retainsChatThumbnails(retainedPage))
     }
     private fun dismissSidebar() {
         dismissSidebarState()

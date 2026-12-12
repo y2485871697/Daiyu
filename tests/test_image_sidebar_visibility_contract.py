@@ -10,14 +10,18 @@ class ImageSidebarVisibilityContract(unittest.TestCase):
     def test_sidebar_retains_thumbnails_only_while_chat_is_retained(self):
         source = (SRC / "MainActivity.kt").read_text()
         opening = source.split("private fun openSidebar()", 1)[1].split("private fun dismissSidebar()", 1)[0]
-        self.assertIn('keepThumbnails = retainedPage == "chat"', opening)
+        self.assertIn('keepThumbnails = retainsChatThumbnails(retainedPage)', opening)
         self.assertIn("imageHost.setVisible(false, selected?.id?.value,", opening)
         self.assertIn("speechHost.setVisible(false)", opening)
 
     def test_only_chat_and_its_compression_sheet_retain_thumbnails(self):
         source = (SRC / "MainActivity.kt").read_text()
         self.assertIn('imageHost.setVisible(value == "chat" && !sidebarVisible, selected?.id?.value,\n'
-                      '                keepThumbnails = value == "chat" || value == "context-management")', source)
+                      '                keepThumbnails = retainsChatThumbnails(value))', source)
+        self.assertIn('private fun retainsChatThumbnails(page: String): Boolean = page == "chat" || page == "context-management"', source)
+        dismissing = source.split("private fun dismissSidebarState()", 1)[1].split("private fun dismissSidebar()", 1)[0]
+        self.assertIn('imageHost.setVisible(retainedPage == "chat", selected?.id?.value,\n'
+                      '            keepThumbnails = retainsChatThumbnails(retainedPage))', dismissing)
         self.assertNotIn("keepThumbnails = true", source)
 
     def test_interaction_end_does_not_clear_or_renew_the_thumbnail_loader(self):

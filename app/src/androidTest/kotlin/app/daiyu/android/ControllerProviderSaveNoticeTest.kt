@@ -1,6 +1,7 @@
 package app.daiyu.android
 
 import android.test.InstrumentationTestCase
+import app.daiyu.android.model.catalog.selectionFor
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -72,18 +73,23 @@ class ControllerProviderSaveNoticeTest : InstrumentationTestCase() {
             val controller = fixture.controller
             awaitControl("controller ready") { controller.ready }
             val conversation = fixture.database.create("default")
-            fun send(text: String) {
+            fun send(text: String, draftRevision: Long) {
                 val ticket = ChatController.TextSendTicket()
+                val receipt = AtomicReference<ChatController.TextSendResult>()
                 fixture.database.draft(conversation.id, text)
+                val current = fixture.database.conversations().single { it.id == conversation.id }
                 controlMain {
-                    assertTrue(controller.sendText(conversation, 1, 1, text, ticket) { result ->
+                    assertTrue(controller.sendText(current, 1, draftRevision, text, ticket) { result ->
                         controller.acknowledgeTextSend(ticket)
-                        assertTrue(result is ChatController.TextSendResult.Accepted)
+                        receipt.set(result)
                     })
                 }
+                awaitControl("send receipt $draftRevision") { receipt.get() != null }
+                assertTrue("send $draftRevision: ${receipt.get()?.javaClass?.simpleName}, ${controller.problem}",
+                    receipt.get() is ChatController.TextSendResult.Accepted)
             }
             val first = fixture.session(holdSeconds = 90)
-            send("use original connection")
+            send("use original connection", 1)
             assertTrue(first.entered.await(10, TimeUnit.SECONDS))
             val running = checkNotNull(controller.activeFor(conversation.id)).runId
             val original = checkNotNull(snapshots.poll(5, TimeUnit.SECONDS))
@@ -119,8 +125,19 @@ class ControllerProviderSaveNoticeTest : InstrumentationTestCase() {
             assertEquals("synthetic-key", original.apiKey)
             first.release.countDown()
             awaitControl("first response persisted") { controller.activeFor(conversation.id) == null }
+            // Changing a credential deliberately replaces catalog identities. Rebind only
+            // after the old run drains; registration itself must not switch conversations.
+            val replacement = controller.providers.activeEditor()
+            val selection = checkNotNull(controller.providers.catalogSnapshot(replacement).selectionFor(updated.model))
+            val selected = AtomicReference<Boolean>()
+            controlMain {
+                controller.selectActiveProviderCatalogModel(null, null, replacement, updated, selection,
+                    completed = { selected.set(it) }, conversation = conversation.id)
+            }
+            awaitControl("replacement model selected") { selected.get() != null }
+            assertEquals(true, selected.get())
             val second = fixture.session(held = false)
-            send("use saved connection")
+            send("use saved connection", 2)
             assertTrue(second.entered.await(10, TimeUnit.SECONDS))
             assertEquals(updated.apiKey, checkNotNull(snapshots.poll(5, TimeUnit.SECONDS)).apiKey)
             awaitControl("second response persisted") { controller.activeFor(conversation.id) == null }

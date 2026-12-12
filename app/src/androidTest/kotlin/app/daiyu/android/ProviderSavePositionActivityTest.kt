@@ -243,7 +243,8 @@ class ProviderSavePositionActivityTest : WiredActivityTestCase() {
         try {
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             node("model-save").performClick()
-            ui.waitUntil(5_000) { fixture.controller.dataBusy }
+            ui.waitUntil(5_000) { !fixture.controller.providerConfigurationAvailable() }
+            assertFalse(fixture.controller.dataBusy)
             ui.waitForIdle()
             host.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Disabled))
             ui.onNodeWithTag("model-save").assertDoesNotExist()
@@ -254,7 +255,8 @@ class ProviderSavePositionActivityTest : WiredActivityTestCase() {
             assertEquals("save keeps the normal blue channel", expected.blue, actual.blue, .02f)
             host.performTouchInput { click(sample) }
             mainThread { staleSave(); staleSave() }
-            assertTrue(fixture.controller.dataBusy)
+            assertFalse(fixture.controller.providerConfigurationAvailable())
+            assertFalse(fixture.controller.dataBusy)
             release.countDown()
             held.get(5, TimeUnit.SECONDS)
             awaitSavedForm(title)

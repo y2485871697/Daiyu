@@ -202,6 +202,43 @@ class ControllerReconnectIntegrationTest : InstrumentationTestCase() {
                     .put("type", "output_text").put("text", "ab")))))
             .put("usage", JSONObject().put("input_tokens", 10).put("output_tokens", 2))))
 
+    fun testStructuredGatewayStreamErrorReconnectsButTheSameProseAloneDoesNot() {
+        for ((type, enabled, expectRetry) in listOf(
+            Triple("gateway_error", true, true),
+            Triple("invalid_request_error", true, false),
+            Triple("gateway_error", false, false),
+        )) {
+            val connections = CopyOnWriteArrayList<LocalHttps>()
+            val failure = wire("error", 0, JSONObject().put("error", JSONObject()
+                .put("type", type).put("message", "gateway error: upstream failed or timed out before response")))
+            val f = fresh(endpoint = "https://gateway.invalid/v1/responses") { config ->
+                ResponsesModel(config) { url ->
+                    check(connections.size < 2) { "unexpected third transport" }
+                    LocalHttps(url, if (connections.isEmpty()) failure else partialWire() + finalWire())
+                        .also(connections::add)
+                }
+            }
+            f.controller.reconnectSettings.save(ReconnectSettings(
+                if (enabled) ReconnectDurationPreset.WINDOW_30S else ReconnectDurationPreset.NONE))
+            assertTrue(send(f) is ChatController.TextSendResult.Accepted)
+            val id = f.db.conversations().single().id
+            awaitControl("gateway fixture reaches its terminal state") {
+                f.controller.active == null && f.db.messages(id).last().second.status != RunStatus.RUNNING
+            }
+            val answer = f.db.messages(id).last().second
+            assertEquals(if (expectRetry) RunStatus.COMPLETED else RunStatus.FAILED, answer.status)
+            assertEquals(List(if (expectRetry) 2 else 1) { "POST" }, connections.map { it.requestMethod })
+            if (expectRetry) {
+                assertEquals("ab", answer.blocks.filterIsInstance<MessageBlock.Text>().single().text)
+                awaitControl("one gateway reconnect success is persisted") {
+                    app.daiyu.android.timeline.ChatTimelineStore.read(f.db.readableDatabase, id.value)
+                        .filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
+                        .singleOrNull()?.let { it.status == "succeeded" && it.reason.contains("gateway_error") } == true
+                }
+            }
+        }
+    }
+
     fun testOfficialOptInUsesOriginalFactoryAndReasoningFrozenRequestForPostAndGet() {
         val entered = CountDownLatch(1)
         val assemble = CountDownLatch(1)

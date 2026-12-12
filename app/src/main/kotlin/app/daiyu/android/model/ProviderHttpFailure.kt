@@ -118,12 +118,22 @@ internal object ProviderHttpFailure {
             status == 403 || kinds.any { it in setOf("permission_error", "permission_denied", "PERMISSION_DENIED") } -> ModelFailure.PERMISSION
             status == 429 || kinds.any { it in setOf("rate_limit_error", "rate_limit_exceeded", "insufficient_quota", "RESOURCE_EXHAUSTED") } -> ModelFailure.RATE_LIMIT
             status != null && status in 500..599 || kinds.any { it in setOf("api_error", "server_error", "overloaded_error", "UNAVAILABLE", "INTERNAL") } -> ModelFailure.SERVER
+            isStreamGatewayError(error) -> ModelFailure.SERVER
             else -> ModelFailure.REQUEST
         }
         val detail = if (failure == ModelFailure.REQUEST) diagnostic(error, null)
             else ModelRequestDiagnostic(providerCode = providerCode(error))
         return ModelRequestException(if (detail.rejection == RequestRejection.CONTEXT_LIMIT) ModelFailure.CONTEXT_LIMIT else failure, detail.copy(providerDetail = providerDetail(error,
             requestId ?: scalar(error, "request_id"), secrets)))
+    }
+
+    // A structured gateway failure may arrive inside an HTTP-success stream. Do not infer
+    // retry eligibility from the diagnostic prose or override an explicit rejection type.
+    fun isStreamGatewayError(error: JSONObject?): Boolean {
+        val type = error?.opt("type") as? String
+        val code = error?.opt("code") as? String
+        return type == "gateway_error" && (code == null || code == "gateway_error") ||
+            code == "gateway_error" && (type == null || type == "error")
     }
 
     private fun diagnostic(error: JSONObject?, status: Int?, request: JSONObject? = null): ModelRequestDiagnostic {

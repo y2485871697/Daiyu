@@ -44,6 +44,24 @@ class ProviderDetailedFailureTest {
         assertEquals("RESOURCE_EXHAUSTED", gemini.diagnostic!!.providerDetail!!.type)
         assertNull(gemini.diagnostic!!.httpStatus)
     }
+    @Test fun onlyTheStructuredGatewaySignatureChangesRetryClassification() {
+        val text = "gateway error: upstream failed or timed out before response"
+        fun event(type: String, code: String? = null) = JSONObject().put("type", type)
+            .put("message", text).apply { if (code != null) put("code", code) }
+        val gateway = ProviderHttpFailure.event(event("gateway_error"))
+        assertEquals(ModelFailure.SERVER, gateway.failure)
+        assertEquals("gateway_error", gateway.diagnostic!!.providerDetail!!.type)
+        assertNull(gateway.diagnostic!!.httpStatus)
+        assertEquals(ModelFailure.SERVER, ProviderHttpFailure.event(event("error", "gateway_error")).failure)
+        assertEquals(ModelFailure.REQUEST, ProviderHttpFailure.event(event("invalid_request_error", "gateway_error")).failure)
+        assertEquals(ModelFailure.CONTEXT_LIMIT, ProviderHttpFailure.event(event("gateway_error", "context_length_exceeded")).failure)
+        val wire = JSONObject().put("type", "error").put("error", event("gateway_error"))
+        try {
+            MessagesStream.read(("data: $wire\n\n").reader().buffered(), { false }) {}
+            fail("expected Messages to keep the shared gateway classification")
+        } catch (failure: ModelRequestException) { assertEquals(ModelFailure.SERVER, failure.failure) }
+    }
+
     @Test fun sseRedactsRawInputBeforeUrlAndCredentialNormalizationAcrossThreeDecoders() {
         val input = "联系 Alice https://internal.invalid/A123"
         val error = JSONObject().put("code", "vendor_reject").put("message", "Rejected $input 林小姐 ZyX654321")

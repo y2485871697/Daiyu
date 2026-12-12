@@ -70,15 +70,16 @@ internal object MessagesStream {
                 when (type) {
                     "ping" -> Unit
                     "error" -> {
-                        val type = event.getJSONObject("error").getString("type")
+                        val error = event.getJSONObject("error")
+                        val type = error.getString("type")
                         throw ModelRequestException(when (type) {
                             "authentication_error" -> ModelFailure.AUTHENTICATION
                             "permission_error" -> ModelFailure.PERMISSION
                             "not_found_error" -> ModelFailure.ENDPOINT
                             "rate_limit_error" -> ModelFailure.RATE_LIMIT
                             "api_error", "overloaded_error" -> ModelFailure.SERVER
-                            else -> ModelFailure.REQUEST
-                        }, ProviderHttpFailure.event(event.optJSONObject("error"),
+                            else -> if (ProviderHttpFailure.isStreamGatewayError(error)) ModelFailure.SERVER else ModelFailure.REQUEST
+                        }, ProviderHttpFailure.event(error,
                             (reader as? ProviderRequestTrace.Reader)?.trace?.diagnosticRedactions.orEmpty(), event.optString("request_id").takeIf(String::isNotBlank)).diagnostic)
                     }
                     "message_start" -> {

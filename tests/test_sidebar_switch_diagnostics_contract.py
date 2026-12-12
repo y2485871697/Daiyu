@@ -51,3 +51,17 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         for gate in ('positionPending', 'scrollSettled', 'projectionMissing', 'committed', 'inputOwned'):
             self.assertIn(gate + '=', trace)
         self.assertIn('if (listSamples >= 16) return', trace)
+
+    def test_window_submission_observation_is_distinct_from_draw_and_never_requests_frames(self):
+        activity = (SRC / 'MainActivity.kt').read_text()
+        reporter = activity.split('private fun reportSidebarSwitchDraw', 1)[1].split('private fun cancelPaneConversationSelection', 1)[0]
+        self.assertLess(reporter.index('trace.firstDraw('), reporter.index('trace.observeWindowSubmission('))
+        self.assertIn('if (drawerOpen) trace.observeWindowSubmission', reporter)
+        self.assertIn('chatState.conversationKey == owner && editorGeneration == generation && sidebarVisible', reporter)
+        trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
+        observer = trace.split('fun observeWindowSubmission(', 1)[1].split('fun finish(', 1)[0]
+        self.assertIn('Build.VERSION.SDK_INT < 29 || !view.isHardwareAccelerated', observer)
+        self.assertIn('tree.registerFrameCommitCallback(callback)', observer)
+        self.assertIn('tree.unregisterFrameCommitCallback(callback)', observer)
+        self.assertIn('log("window_submission_unobserved"', observer)
+        self.assertNotIn('invalidate(', observer)

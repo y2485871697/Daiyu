@@ -7473,7 +7473,14 @@ class MainActivity : ComponentActivity() {
         paneSelectionRequest != null && pendingPaneConversationId == id.value
 
     private fun reportSidebarSwitchDraw(owner: String?, generation: Long) {
-        if (sidebarSwitchTrace?.firstDraw(owner, generation, sidebarVisible) == true) sidebarSwitchTrace = null
+        val trace = sidebarSwitchTrace ?: return
+        val drawerOpen = sidebarVisible
+        if (trace.firstDraw(owner, generation, drawerOpen)) {
+            sidebarSwitchTrace = null
+            if (drawerOpen) trace.observeWindowSubmission(window.decorView) {
+                chatState.conversationKey == owner && editorGeneration == generation && sidebarVisible
+            }
+        }
     }
 
     private fun cancelPaneConversationSelection() {

@@ -1,9 +1,11 @@
 package app.daiyu.android.diagnostics
 
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.View
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -75,6 +77,32 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         if (drawnOwner != owner || shownGeneration != generation) return false
         finish("first_draw", "drawerOpen=$sidebarOpen")
         return true
+    }
+
+    /** Submission after the Compose draw, not proof of which pixels the display showed. */
+    fun observeWindowSubmission(view: View, stillSelectedWithDrawerOpen: () -> Boolean) {
+        if (Build.VERSION.SDK_INT < 29 || !view.isHardwareAccelerated || !view.isAttachedToWindow) {
+            log("window_submission_unavailable")
+            return
+        }
+        val tree = view.viewTreeObserver
+        if (!tree.isAlive) return
+        val awaiting = AtomicBoolean(true)
+        val callback = Runnable {
+            val committedAt = SystemClock.uptimeMillis() - started
+            main.post {
+                if (awaiting.compareAndSet(true, false)) log("window_submitted",
+                    "submittedMs=$committedAt sameSelectionAndDrawer=${stillSelectedWithDrawerOpen()}")
+            }
+        }
+        tree.registerFrameCommitCallback(callback)
+        // Do not request another draw: doing so could hide a missing invalidation.
+        main.postDelayed({
+            if (awaiting.compareAndSet(true, false)) {
+                if (tree.isAlive) tree.unregisterFrameCommitCallback(callback)
+                log("window_submission_unobserved", "sameSelectionAndDrawer=${stillSelectedWithDrawerOpen()}")
+            }
+        }, 2_000L)
     }
 
     fun finish(reason: String, detail: String = "") {

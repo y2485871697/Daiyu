@@ -306,10 +306,18 @@ internal fun DaiyuChatScreen(
     }
     val reply = presentationReply(presentationTurns)
     val runtimePhase = state.composer.phase
-    val (presentation, reusedPresentation) = remember(state.conversationKey, reply?.listKey, presentationRetention) {
+    val (presentation, reusedPresentation, reopenedRunningReply) = remember(state.conversationKey, reply?.listKey, presentationRetention) {
         val retained = presentationRetention?.find(state.conversationKey, reply?.listKey)
-        (retained ?: ReplyPresentationControl(reply?.listKey,
-            reply?.status == app.daiyu.android.domain.RunStatus.RUNNING)) to (retained != null)
+        val canRestoreSnapshot = retained != null && !retained.stopped && !retained.pauseRequested &&
+            reply != null && !reply.stopRequested && !reply.reasoningStopped
+        // A reply completed away from this chat is history, not an unfinished animation.
+        val reopenCompleted = canRestoreSnapshot && runtimePhase == ComposerPhase.IDLE &&
+            reply?.status == app.daiyu.android.domain.RunStatus.COMPLETED
+        val control = if (reopenCompleted) ReplyPresentationControl(reply?.listKey, initiallyLive = false).apply { finish() }
+            else retained ?: ReplyPresentationControl(reply?.listKey, reply?.status == app.daiyu.android.domain.RunStatus.RUNNING)
+        val reopening = reply?.takeIf { canRestoreSnapshot && runtimePhase == ComposerPhase.RUNNING &&
+            it.status == app.daiyu.android.domain.RunStatus.RUNNING }
+        Triple(control, retained != null, reopening)
     }
     SideEffect {
         val conversation = state.conversationKey
@@ -513,7 +521,8 @@ internal fun DaiyuChatScreen(
                     indexedHistory = state.indexedHistory, indexedPrefixSize = state.indexedPrefixSize,
                     retainUnconfirmedRows = !state.historyReady, userMessageEntrance = userMessageEntrance,
                     hasTurnExtras = hasTurnExtras, replyPlayback = playback, submissionPreview = state.submissionPreview,
-                    revisionExit = revisionExit, regeneration = revision?.takeIf { it.regeneration })
+                    revisionExit = revisionExit, regeneration = revision?.takeIf { it.regeneration },
+                    reopenedRunningReply = reopenedRunningReply)
             }
         }, composer = { backdrop ->
             ChatComposer(composer, composerActions, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,

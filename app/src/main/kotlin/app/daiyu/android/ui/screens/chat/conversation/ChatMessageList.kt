@@ -525,6 +525,7 @@ internal fun ChatMessageList(
     submissionPreview: ChatSubmissionPreview? = null,
     revisionExit: MessageRevisionExit? = null,
     regeneration: MessageRevisionExit? = null,
+    reopenedRunningReply: ChatTurnUi.Assistant? = null,
 ) {
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
@@ -733,6 +734,22 @@ internal fun ChatMessageList(
     replyPlayback?.let { playback ->
         tailAssistant?.takeIf(playback.control::matches)?.let { turn ->
             workflowAdmissions.scope(turn.listKey, initialPositionPending).retainReplyControl(playback.control)
+        }
+    }
+    val reopenedSnapshot = reopenedRunningReply?.takeIf { historyReady && it.listKey == tailAssistant?.listKey }
+    val reopenedControl = replyPlayback?.control
+    if (reopenedSnapshot != null && reopenedControl != null && reopenedControl.matches(reopenedSnapshot)) {
+        val control = reopenedControl
+        val restored = remember(control, reopenedSnapshot) { booleanArrayOf(false) }
+        SideEffect {
+            if (!restored[0] && !control.pauseRequested && !control.stopped && !control.finished) {
+                // Older reconnect parts already have historical scopes. Only seed the part
+                // that shares the live reply's scope, using the snapshot captured on entry.
+                val part = if (reconnects.isEmpty()) null else reconnectParts(reopenedSnapshot, reconnects).parts.lastOrNull()
+                val row = part?.turn?.listKey ?: reopenedSnapshot.listKey
+                control.workflowScope.restoreWorkflowSnapshot(row, part?.workflow ?: reopenedSnapshot.workflowContent())
+                restored[0] = true
+            }
         }
     }
     SideEffect { workflowAdmissions.retain(assistantTurns.keys) }

@@ -64,6 +64,30 @@ class WorkflowNarrationCompositionTest {
         assertNull(retention.find("conversation", "other-reply"))
     }
 
+    @Test fun reopenedWorkflowAdmitsOnlyTheReceivedSnapshotAcrossSections() {
+        fun tool(id: String, state: WorkStepState) = MessageContentUi.Tool(WorkStepUi(id, id, "", state))
+        val first = tool("first", WorkStepState.OK)
+        val active = tool("active", WorkStepState.PENDING)
+        val later = tool("later", WorkStepState.OK)
+        val body = MessageContentUi.Text("between", "Separates the existing workflow sections")
+        val turn = ChatTurnUi.Assistant("reopen", status = app.daiyu.android.domain.RunStatus.RUNNING,
+            content = listOf(first, body, active))
+        val snapshot = turn.workflowContent()
+        assertEquals(2, snapshot.presentationSections().size)
+        val scope = ReplyPresentationControl(turn.listKey, true).workflowScope
+        scope.restoreWorkflowSnapshot(turn.listKey, snapshot)
+        val last = workflowSectionKey(turn.listKey, 1)
+        assertTrue(scope.owner(turn.listKey, listOf(first), running = true).contains("tool:first"))
+        val live = scope.owner(last, listOf(active, later), running = true)
+        assertTrue(live.contains("tool:active"))
+        assertFalse(live.contains("tool:later"))
+        val motion = scope.motions(last, listOf(active, later), running = true)
+        assertFalse(motion.appear("tool:active"))
+        assertTrue(motion.complete("tool:active"))
+        assertTrue(motion.appear("tool:later"))
+        assertFalse(scope.backgroundClosed(last, listOf(active)))
+    }
+
     @Test fun retentionIsBoundedAndOnlyAnActivePageRefreshesRecency() {
         val retention = ChatReplyPresentationRetention(capacity = 2)
         val first = ReplyPresentationControl("reply-a", true)

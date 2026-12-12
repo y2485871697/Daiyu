@@ -54,6 +54,14 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
         prefix.filterIsInstance<MessageContentUi.Tool>().forEach { backgroundTools.add(it.step.renderKey) }
         if (prefix.isNotEmpty()) replyEntrances.add(ReplyEntrancePart.FirstWorkflow)
     }
+    // Reopening a chat displays already accepted steps without replaying entrances.
+    // Do not close the workflow or invent a foreground paint receipt.
+    fun restoreWorkflowSnapshot(row: String, snapshot: AssistantWorkflowContent) {
+        snapshot.presentationSections().forEachIndexed { index, section ->
+            val steps = section.withResolvedTerminalCards().steps
+            if (steps.isNotEmpty()) advanceBackgroundEntry(workflowSectionKey(row, index), steps, through = steps.size)
+        }
+    }
     private val replyEntrances = mutableSetOf<ReplyEntrancePart>()
     fun claimReplyEntrance(part: ReplyEntrancePart) = !baseline && replyEntrances.add(part)
     private var replyControl: ReplyPresentationControl? = null

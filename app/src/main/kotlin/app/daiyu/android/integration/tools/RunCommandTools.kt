@@ -449,6 +449,7 @@ internal class RunCommandTools(
             TerminalUnknownDiagnostic.validatedReason(value.optString("unknown_reason"))
                 ?: TerminalUnknownDiagnostic.validatedReason(value.optString("error"))
                 ?: when {
+                    value.optString("error") == "receipt_lost" -> "transport_receipt_lost"
                     value.optString("state") == "running" && !value.isNull("process_identity_failure") -> "running_identity_unconfirmed"
                     value.optString("state") == "exited" && value.opt("output_complete") == false -> "output_finalization_unconfirmed"
                     value.optString("state") == "exited" && value.isNull("exit_code") -> "exit_receipt_missing"

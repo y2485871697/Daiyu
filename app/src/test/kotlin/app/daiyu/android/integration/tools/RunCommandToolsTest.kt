@@ -83,7 +83,7 @@ class RunCommandToolsTest {
                 assertArrayEquals(byteArrayOf(1, 2, 3), bytes)
                 imageReceipts++
                 "image-receipt"
-            }, create = { _, configuration ->
+            }, create = { environmentName, configuration ->
                 configurations.add(configuration)
                 created++; onCreate()
                 object : CommandTransport {
@@ -102,7 +102,7 @@ class RunCommandToolsTest {
                         return JSONObject().put("ok", true).put("execution", if (pendingReads > 0) "unknown" else execution)
                             .put("wait_pending", pendingReads > 0).put("exit_code", if (pendingReads > 0) JSONObject.NULL else exitCode ?: JSONObject.NULL)
                             .put("job_id", "00000000-0000-0000-0000-000000000001").put("stdout", "exact\n")
-                            .put("owner", owner.conversationId.value).put("scope", "${owner.runId.value}-android")
+                            .put("owner", owner.conversationId.value).put("scope", "${owner.runId.value}-$environmentName")
                             .put("session_id", "session").put("backend", openIdentity.getString("backend")).put("mode", "sync")
                             .put("state", if (pendingReads > 0) "running" else "exited").put("output_complete", pendingReads == 0)
                             .put("scope_drain_confirmed", openIdentity.optBoolean("scope_drain_required") ||
@@ -118,7 +118,7 @@ class RunCommandToolsTest {
                         return JSONObject().put("ok", true).put("execution", if (pendingReads > 0) "unknown" else "executed")
                             .put("wait_pending", pendingReads > 0).put("exit_code", if (pendingReads > 0) JSONObject.NULL else exitCode ?: JSONObject.NULL)
                             .put("job_id", id).put("stdout", "exact\n")
-                            .put("owner", owner.conversationId.value).put("scope", "${owner.runId.value}-android")
+                            .put("owner", owner.conversationId.value).put("scope", "${owner.runId.value}-$environmentName")
                             .put("session_id", "session").put("backend", openIdentity.getString("backend")).put("mode", "sync")
                             .put("state", if (pendingReads > 0) "running" else "exited")
                             .put("output_complete", pendingReads == 0).put("scope_drain_confirmed", true)
@@ -481,7 +481,9 @@ class RunCommandToolsTest {
                 directorySync = app.daiyu.android.terminal.TerminalDurability::syncDirectory, rootfsAccess = access).apply { select(installation) }
             val launch = TerminalPtyLaunch.Linux.freeze(store, app.daiyu.android.terminal.LinuxGenerationRef("env", "generation"),
                 File(files, "tmp").apply { mkdirs() }, files)
-            val fixture = Fixture(linuxLaunch = launch, fileImages = true)
+            val fixture = Fixture(linuxLaunch = launch, fileImages = true).apply {
+                openIdentity.put("backend", "linux:debian")
+            }
             try {
                 assertTrue(fixture.dispatch("extract", environment = "linux") is DispatchOutcome.Confirmed)
                 assertTrue(fixture.image() is DispatchOutcome.Confirmed)

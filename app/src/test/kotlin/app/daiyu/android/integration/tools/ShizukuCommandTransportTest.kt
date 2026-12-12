@@ -139,8 +139,9 @@ class ShizukuCommandTransportTest {
     @Test fun unknownDispatchReturnsOwnedJobAndDiagnosticsWithoutReconnectOrResend() {
         val f = Fixture(config); f.backend.dispatch = ShizukuDispatch.Unknown("unknown", "receipt_lost")
         val result = f.call() as DispatchOutcome.Unknown
-        val job = result.code.substringAfter("job_id=")
-        assertTrue(job.matches(Regex("[a-f0-9-]{36}")))
+        val diagnostic = checkNotNull(app.daiyu.android.domain.TerminalUnknownDiagnostic.parse(result.code))
+        val job = checkNotNull(diagnostic.jobId)
+        assertEquals("transport_receipt_lost", diagnostic.reason)
         assertTrue(f.call("different", "touch /must-not-run") is DispatchOutcome.NotExecuted)
         val read = JSONObject(f.read(job).payload)
         assertTrue(read.getBoolean("ok")); assertEquals("unknown", read.getString("execution"))

@@ -41,11 +41,9 @@ internal data class UsageStatsSnapshot(
             if (models.all(complete) && models.tokenSumAvailable(value)) models.safeTokenSum(value) else null
         val input = metric({ it.inputComplete }, { it.inputTokens })
         val output = metric({ it.outputComplete }, { it.outputTokens })
-        val cached = metric({ it.cachedComplete }, { it.cachedTokens })
-        val partialCached = if (cached != null) null else models.mapNotNull { it.reportedCacheSubtotal }
-            .takeIf { it.isNotEmpty() && it.tokenSumAvailable { value -> value } }?.safeTokenSum { it }
-        return UsageTokenMetrics(input, output, cached, metric({ it.creationComplete }, { it.cacheCreationTokens }),
-            if (input == null || output == null || input > Long.MAX_VALUE - output) null else input + output, partialCached)
+        return UsageTokenMetrics(input, output, metric({ it.cachedComplete }, { it.cachedTokens }),
+            metric({ it.creationComplete }, { it.cacheCreationTokens }),
+            if (input == null || output == null || input > Long.MAX_VALUE - output) null else input + output)
     }
     val totalConversations: Int get() = currentConversations
     val totalMessages: Int get() = currentMessages

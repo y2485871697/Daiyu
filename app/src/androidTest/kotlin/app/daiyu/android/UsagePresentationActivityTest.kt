@@ -157,71 +157,70 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testMissingAccountingIsNotPresentedAsReportedZero() {
+    fun testMissingAccountingDisplaysZeroWithoutChangingAvailability() {
         show { empty() }
         node("usage-heatmap").assertExists()
         listOf(R.string.stats_page_total_conversations, R.string.stats_page_total_messages,
-            R.string.stats_page_launch_count).forEach { assertMetric(it, "0") }
-        listOf(R.string.stats_page_token_total, R.string.stats_page_output_tokens,
+            R.string.stats_page_token_total, R.string.stats_page_output_tokens,
             R.string.stats_page_cached_tokens, R.string.stats_page_cache_creation_tokens,
-            R.string.stats_page_fresh_input_tokens).forEach { assertMetric(it, "—") }
-        assertMetric("输入（含缓存）", "—")
+            R.string.stats_page_launch_count).forEach { assertMetric(it, "0") }
+        assertMetric("输入（含缓存）", "0")
+        assertMetric(R.string.stats_page_fresh_input_tokens, "0")
         selectTab(R.string.stats_tab_models)
+        ui.waitUntil(5_000) {
+            ui.mainClock.advanceTimeByFrame()
+            ui.onAllNodesWithTag("usage-model-total").fetchSemanticsNodes().size == 1
+        }
         usagePage().scrollToDescendant(hasTestTag("usage-model-total"))
         node("usage-model-total").assertIsDisplayed()
-        ui.onAllNodes(hasText("—") and hasAnyAncestor(hasTestTag("usage-model-total")),
+        ui.onAllNodes(hasText("0") and hasAnyAncestor(hasTestTag("usage-model-total")),
             useUnmergedTree = true).assertCountEquals(7)
+        ui.onAllNodesWithText("—").assertCountEquals(0)
+        node("usage-model-filter").assertExists()
+        ui.onAllNodesWithText("0%").assertCountEquals(0)
+        ui.onAllNodesWithText("0.0%").assertCountEquals(0)
         assertEquals(0, fixture.opens.get())
     }
 
-    private fun assertModelMetric(label: Int, value: String, inTotals: Boolean) {
-        val tag = "usage-model-metric:${activity.getString(label)}"
-        val scope = hasAnyAncestor(hasTestTag("usage-model-total"))
-        val row = hasTestTag(tag) and (if (inTotals) scope else !scope)
-        usagePage().scrollToDescendant(row)
-        ui.onNode(hasText(value) and hasAnyAncestor(row), useUnmergedTree = true).assertIsDisplayed()
-    }
-
-    fun testPartialCachedSubtotalAndUnknownRateDoNotHideKnownUncachedInputInModel() {
-        val gpt = ModelUsageModelUi("known", "Known cache model", 200, 70, 1, 1,
-            cachedTokens = 40, creationComplete = false)
-        val other = ModelUsageModelUi("unreported", "Missing cache model", 20, 10, 1, 1,
+    fun testIncompleteModelMetricsShowZeroAndKeepReportedValues() {
+        val model = ModelUsageModelUi("incomplete", "Incomplete model", 200, 70, 1, 1,
+            cachedTokens = 40, cacheCreationTokens = 10,
             cachedComplete = false, creationComplete = false)
-        val exact = gpt.accountingTokens
-        val partial = UsageTokenMetrics(220, 80, total = 300, partialCached = 40)
-        val stats = empty().copy(currentDataAvailable = true, lifetimeAccountingAvailable = true, tokenAccountingAvailable = true,
-            currentAccountingTokens = exact, lifetimeAccountingTokens = partial,
-            modelUsage = ModelUsageSnapshot(listOf(ModelUsageProviderUi("provider", "Provider", listOf(gpt, other)))))
+        val stats = empty().copy(tokenAccountingAvailable = true,
+            modelUsage = ModelUsageSnapshot(listOf(ModelUsageProviderUi("provider", "Provider", listOf(model)))))
         show { stats }
-        val part = activity.getString(R.string.stats_tokens_partial, "40")
-        assertMetric(R.string.stats_page_token_total, "270 / 300")
-        assertMetric(R.string.stats_page_cached_tokens, "40 / $part")
-        assertMetric(R.string.stats_page_fresh_input_tokens, "160 / —")
         selectTab(R.string.stats_tab_models)
-        assertModelMetric(R.string.stats_page_cached_tokens, part, inTotals = true)
-        assertModelMetric(R.string.stats_model_cache_hit_rate, "—", inTotals = true)
-        usagePage().scrollToDescendant(hasText("Known cache model"))
-        ui.onNode(hasText("Known cache model") and hasClickAction()).performClick()
+        usagePage().scrollToDescendant(hasText("Incomplete model"))
+        ui.onNode(hasText("Incomplete model") and hasClickAction()).performClick()
         awaitVisualIdle()
-        assertModelMetric(R.string.stats_page_fresh_input_tokens, "160", inTotals = false)
-        assertModelMetric(R.string.stats_page_cache_creation_tokens, "—", inTotals = false)
-        assertModelMetric(R.string.stats_model_cache_hit_rate,
-            app.daiyu.android.ui.screens.stats.formatCacheHitRate(40, 200), inTotals = false)
+        for (label in listOf(R.string.stats_model_daily_avg, R.string.stats_model_conversation_avg)) {
+            val metric = hasText("0") and hasAnyAncestor(hasTestTag("usage-model-metric:${activity.getString(label)}"))
+            usagePage().scrollToDescendant(metric)
+            ui.onNode(metric, useUnmergedTree = true).assertIsDisplayed()
+        }
+        ui.onAllNodes(hasText("0") and hasAnyAncestor(hasTestTag("usage-model-metric:${activity.getString(R.string.stats_page_cache_creation_tokens)}")),
+            useUnmergedTree = true).assertCountEquals(2)
+        ui.onAllNodes(hasText("70") and hasAnyAncestor(hasTestTag("usage-model-metric:${activity.getString(R.string.stats_page_output_tokens)}")),
+            useUnmergedTree = true).assertCountEquals(2)
+        ui.onAllNodesWithText("—").assertCountEquals(0)
+        assertFalse(model.cachedComplete)
+        assertFalse(model.creationComplete)
+        assertEquals(40L, model.cachedTokens)
+        assertEquals(10L, model.cacheCreationTokens)
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testReportedZeroStillShowsZeroButZeroDenominatorHasNoCacheRate() {
+    fun testZeroInputModelCacheRateDisplaysZero() {
         val model = ModelUsageModelUi("zero-input", "Zero input model", 0, 0, 0, 0)
         show { empty().copy(tokenAccountingAvailable = true,
             modelUsage = ModelUsageSnapshot(listOf(ModelUsageProviderUi("provider", "Provider", listOf(model))))) }
         selectTab(R.string.stats_tab_models)
-        assertModelMetric(R.string.stats_page_cached_tokens, "0", inTotals = true)
-        assertModelMetric(R.string.stats_model_cache_hit_rate, "—", inTotals = true)
         usagePage().scrollToDescendant(hasText("Zero input model"))
         ui.onNode(hasText("Zero input model") and hasClickAction()).performClick()
         awaitVisualIdle()
-        assertModelMetric(R.string.stats_page_cached_tokens, "0", inTotals = false)
-        assertModelMetric(R.string.stats_model_cache_hit_rate, "—", inTotals = false)
+        ui.onAllNodes(hasText("0") and hasAnyAncestor(hasTestTag("usage-model-metric:${activity.getString(R.string.stats_model_cache_hit_rate)}")),
+            useUnmergedTree = true).assertCountEquals(2)
+        ui.onAllNodesWithText("—").assertCountEquals(0)
         assertEquals(0, fixture.opens.get())
     }
 

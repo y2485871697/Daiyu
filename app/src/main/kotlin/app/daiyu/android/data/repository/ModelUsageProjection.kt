@@ -68,18 +68,6 @@ internal data class ModelUsageModelUi(
     val cachedComplete: Boolean = true,
     val creationComplete: Boolean = true,
 ) {
-    val reportedCacheSubtotal: Long?
-        get() = if (cachedComplete) cachedTokens else events.filter { it.cachedReported }
-            .takeIf { it.isNotEmpty() && it.tokenSumAvailable { row -> row.cachedTokens } }
-            ?.safeTokenSum { it.cachedTokens }
-
-    val accountingTokens: UsageTokenMetrics get() = UsageTokenMetrics(
-        inputTokens.takeIf { inputComplete }, outputTokens.takeIf { outputComplete },
-        cachedTokens.takeIf { cachedComplete }, cacheCreationTokens.takeIf { creationComplete },
-        totalTokens.takeIf { inputComplete && outputComplete && inputTokens <= Long.MAX_VALUE - outputTokens },
-        reportedCacheSubtotal.takeUnless { cachedComplete },
-    )
-
     /** Uncached prefix: full prompt minus reads and writes. */
     val freshInputTokens: Long
         get() = ((inputTokens - cachedTokens).coerceAtLeast(0L) - cacheCreationTokens).coerceAtLeast(0L)

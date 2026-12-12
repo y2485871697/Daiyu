@@ -188,28 +188,21 @@ internal object UsageStatisticsStore {
         check(db.insertWithOnConflict(REQUESTS, null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
     }
 
-    data class Totals(val input: Long?, val output: Long?, val cached: Long?, val creation: Long?, val partialCached: Long?) {
+    data class Totals(val input: Long?, val output: Long?, val cached: Long?, val creation: Long?) {
         val metrics get() = UsageTokenMetrics(input, output, cached, creation,
-            if (input == null || output == null || input > Long.MAX_VALUE - output) null else input + output, partialCached)
+            if (input == null || output == null || input > Long.MAX_VALUE - output) null else input + output)
     }
     private fun totals(db: SQLiteDatabase, live: Boolean): Totals {
         var input: Long? = 0; var output: Long? = 0; var cached: Long? = 0; var creation: Long? = 0
-        var reportedCacheSum: Long? = 0L
-        var hasCacheReport = false
         fun plus(a: Long?, b: Long?): Long? = if (a == null || b == null || a > Long.MAX_VALUE - b) null else a + b
         val where = if (live) " WHERE EXISTS(SELECT 1 FROM conversations c WHERE c.id=r.conversation_id)" else ""
         db.rawQuery("SELECT input_tokens,output_tokens,cached_tokens,cache_creation_tokens FROM $REQUESTS r$where", null).use { c ->
             while (c.moveToNext()) {
                 input = plus(input, token(c, 0)); output = plus(output, token(c, 1))
-                val cacheReport = token(c, 2)
-                cached = plus(cached, cacheReport); creation = plus(creation, token(c, 3))
-                if (cacheReport != null) {
-                    hasCacheReport = true
-                    reportedCacheSum = plus(reportedCacheSum, cacheReport)
-                }
+                cached = plus(cached, token(c, 2)); creation = plus(creation, token(c, 3))
             }
         }
-        return Totals(input, output, cached, creation, reportedCacheSum.takeIf { hasCacheReport && cached == null })
+        return Totals(input, output, cached, creation)
     }
 
     fun snapshot(db: SQLiteDatabase, launchCount: Int): UsageStatsSnapshot {

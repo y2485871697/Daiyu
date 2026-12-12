@@ -35,11 +35,11 @@ class BackgroundPageRetentionContractTest(unittest.TestCase):
 
     def test_new_provider_callbacks_recheck_their_original_foreground_permit(self):
         route = source('ProviderManagementRoute.kt')
-        self.assertIn('if (current(p) && enabled && busy == null && !controller.dataBusy && creating === newProvider && newProvider.draft === draft)', route)
-        self.assertIn('if (current(p) && enabled && creating === newProvider && newProvider.draft === submitted', route)
+        self.assertIn('if (current(p) && configurationEnabled && busy == null && !controller.dataBusy && creating === newProvider && newProvider.draft === draft)', route)
+        self.assertIn('if (current(p) && configurationEnabled && creating === newProvider && newProvider.draft === submitted', route)
         for entry in ('onAddOpenAi', 'onAddAnthropic', 'onAddSpeech'):
-            self.assertIn(entry + ' = { if (current(p) && enabled)', route)
-        self.assertIn('if (current(p) && enabled) creating = NewProviderDraft(ProviderProtocol.RESPONSES)', route)
+            self.assertIn(entry + ' = { if (current(p) && configurationEnabled)', route)
+        self.assertIn('if (current(p) && configurationEnabled) creating = NewProviderDraft(ProviderProtocol.RESPONSES)', route)
 
     def test_new_provider_tabs_and_positions_share_visit_memory(self):
         route = source('ProviderManagementRoute.kt')

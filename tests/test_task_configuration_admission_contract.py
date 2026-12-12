@@ -104,7 +104,8 @@ class TaskConfigurationAdmissionContractTest(unittest.TestCase):
         self.assertNotIn('problem=', assistant)
         self.assertNotIn('reservePreparation(', assistant)
         self.assertIn('database.bindAssistant(owner, expected, replacement)', assistant)
-        self.assertIn('if(conversationConfigurations.occupied || mainRuns.isNotEmpty()', text)
+        self.assertIn('conversationConfigurations.occupied || mainRuns.isNotEmpty()', close_storage)
+        self.assertIn('providerConfigurationWrite != null', close_storage)
 
     def test_actual_sql_query_distinguishes_running_other_conversation_from_idle_binding(self):
         source = (SRC / 'assistants/SqliteAssistantStore.kt').read_text()

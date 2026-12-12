@@ -37,6 +37,38 @@ internal enum class SummaryReference(val locator: String) {
         }
     }
 
+    internal fun matchesStreamed(shape: List<Message>, count: Long, revision: String,
+        read: (Message) -> Message): Boolean {
+        if (count !in 1L..Int.MAX_VALUE.toLong()) return false
+        val cut = count.toInt()
+        return when (this) {
+            PHYSICAL -> cut <= shape.size && isCompleteContextPrefix(shape, cut) &&
+                ContextRevision.digest(shape.asSequence().take(cut).map(read)) == revision
+            LOGICAL -> {
+                val entries = MessageHistory.expandWithSources(shape)
+                if (cut > entries.size || !TokenTailCompression.isSafeCut(entries.map { it.message }, cut)) return false
+                // The full list is always a closed physical prefix; only its existence is needed.
+                val originals = sequence {
+                    var emitted = 0
+                    var entry = 0
+                    while (emitted < cut) {
+                        val index = entries[entry].sourcePhysicalIndex
+                        val rows = MessageHistory.expand(listOf(read(shape[index])))
+                        for (row in rows) {
+                            if (emitted == cut) break
+                            check(entries[entry].sourcePhysicalIndex == index)
+                            check(entries[entry].message.id == row.id && entries[entry].message.role == row.role)
+                            yield(row)
+                            ++emitted
+                            ++entry
+                        }
+                    }
+                }
+                ContextRevision.digest(originals) == revision
+            }
+        }
+    }
+
     companion object {
         fun from(locator: String): SummaryReference? = entries.firstOrNull { it.locator == locator }
     }

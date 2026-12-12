@@ -712,9 +712,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
         plans.forEach { plan ->
             val fit = plan.fit
             if (fit == null) {
-                check(db.delete("context_archives", "id=? AND conversation_id=?", arrayOf(plan.archive, id.value)) == 1)
-                db.delete("chat_timeline_events", "id=? AND conversation_id=?", arrayOf(plan.archive, id.value))
-                check(!db.rawQuery("SELECT 1 FROM context_archives WHERE id=?", arrayOf(plan.archive)).use { it.moveToFirst() })
+                removeActionArchive(db, id, plan.archive)
             } else if (plan.cut != null) {
                 val prefix = retained.take(fit.physicalCount)
                 val revision = ContextRevision.digest(prefix)
@@ -726,7 +724,33 @@ class ContextService internal constructor(private val store: ConversationDatabas
                 }
             }
         }
-        if (referencesOnly) return
+        if (!referencesOnly) reconcileActionTimeline(db, id, retained)
+    }
+
+    /** Only tagged summary references: use projected topology, hash exact originals one row at a time. */
+    internal fun retainStreamedActionArchives(db: SQLiteDatabase, id: ConversationId,
+        retained: List<Message>, read: (Message) -> Message) {
+        check(db.inTransaction())
+        val invalid = db.rawQuery("SELECT id,prefix_count,revision,blob_hash FROM context_archives " +
+            "WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%'", arrayOf(id.value)).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    val kind = checkNotNull(SummaryReference.from(c.getString(3))) { "截断期间存档格式已变化" }
+                    if (!kind.matchesStreamed(retained, c.getLong(1), c.getString(2), read)) add(c.getString(0))
+                }
+            }
+        }
+        invalid.forEach { removeActionArchive(db, id, it) }
+        reconcileActionTimeline(db, id, retained)
+    }
+
+    private fun removeActionArchive(db: SQLiteDatabase, id: ConversationId, archive: String) {
+        check(db.delete("context_archives", "id=? AND conversation_id=?", arrayOf(archive, id.value)) == 1)
+        db.delete("chat_timeline_events", "id=? AND conversation_id=?", arrayOf(archive, id.value))
+        check(!db.rawQuery("SELECT 1 FROM context_archives WHERE id=?", arrayOf(archive)).use { it.moveToFirst() })
+    }
+
+    private fun reconcileActionTimeline(db: SQLiteDatabase, id: ConversationId, retained: List<Message>) {
         val active = db.rawQuery("SELECT id FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%' ORDER BY created DESC,id DESC LIMIT 1",
             arrayOf(id.value)).use { if (it.moveToFirst()) it.getString(0) else null }
         if (active != null) {

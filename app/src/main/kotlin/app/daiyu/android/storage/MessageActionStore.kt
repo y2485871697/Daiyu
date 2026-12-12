@@ -102,15 +102,17 @@ internal class MessageActionStore(private val database: ConversationDatabase,
 
     // Decode one physical owner at a time. Keep only identities, segment topology and digests.
     private fun readActionProjection(db: SQLiteDatabase, id: ConversationId, branchOnly: Boolean,
-        branchPrefixSize: Int? = null, branchAuthorization: Boolean = false): ActionProjection {
+        branchPrefixSize: Int? = null, branchAuthorization: Boolean = false, mutation: Boolean = false): ActionProjection {
         check(db.inTransaction())
-        val rowBudget = actionRowBudget()
+        val rowBudget = if (mutation) mutationRowBudget() else actionRowBudget()
+        var projectionEntries = 0L
         val sizes = linkedMapOf<String, Long>()
         val ids = db.rawQuery("SELECT id,status,${ChatHistoryPayload.RAW_BYTES_SQL} FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { c ->
             buildList {
                 while (c.moveToNext()) {
                     if (branchOnly && c.getString(1) == RunStatus.RUNNING.name) break
                     if (branchPrefixSize != null && size == branchPrefixSize) break
+                    if (mutation) require(size < 50_000) { "历史索引超过安全核对上限" }
                     val key = c.getString(0)
                     sizes[key] = c.getLong(2)
                     add(key)
@@ -124,11 +126,16 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         val baseline = ArrayList<MessageEditBaseline.Row>(ids.size)
         fun read(key: String, occupied: Long = 0): Message {
             require(sizes.getValue(key) <= rowBudget - occupied) { "单条消息超出安全核对上限" }
-            return database.storedMessage(db, id, key, strictBlocks = true)
+            return database.storedMessage(db, id, key, strictBlocks = true, compactRead = mutation)
         }
         val revision = ContextRevision.digest(ids.asSequence().map { key ->
             if (cancelled() || Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
             val row = read(key)
+            if (mutation) {
+                projectionEntries += 1L + row.historySegments.size + row.blocks.size +
+                    row.historySegments.sumOf { it.blocks.size.toLong() }
+                require(projectionEntries <= 100_000) { "历史索引超过安全核对上限" }
+            }
             if (metadata != null) {
                 // Keep the existing archive revision format, but also bind scalar fields it omits.
                 fun scalar(value: Long?) { metadata.update("$value;".toByteArray(Charsets.UTF_8)) }
@@ -140,9 +147,9 @@ internal class MessageActionStore(private val database: ConversationDatabase,
                     }
                 }
             }
-            if (!branchAuthorization) rowRevisions[key] = ContextRevision.digest(listOf(row))
-            if (!branchOnly && !branchAuthorization) baseline.add(MessageEditBaseline.captureRow(row, rowRevisions.getValue(key)))
-            if (!branchAuthorization && row.role == Message.ASSISTANT_ROLE) {
+            if (!branchAuthorization) rowRevisions[key] = if (mutation) mutationWitness(row) else ContextRevision.digest(listOf(row))
+            if (!branchOnly && !branchAuthorization && !mutation) baseline.add(MessageEditBaseline.captureRow(row, rowRevisions.getValue(key)))
+            if (!branchAuthorization && !mutation && row.role == Message.ASSISTANT_ROLE) {
                 val blocks = if (row.historySegments.isEmpty()) row.blocks else
                     row.historySegments.filter { it.role == Message.ASSISTANT_ROLE }.flatMap { it.blocks }
                 calls[row.id] = blocks.filterIsInstance<MessageBlock.Tool>().map { it.invocation.id }
@@ -159,10 +166,10 @@ internal class MessageActionStore(private val database: ConversationDatabase,
                     }
                 }
             }
-            fun project(blocks: List<MessageBlock>): List<MessageBlock> = if (!branchAuthorization) emptyList() else
+            fun project(blocks: List<MessageBlock>): List<MessageBlock> = if (!branchAuthorization && !mutation) emptyList() else
                 blocks.mapNotNull { block -> when (block) {
                     is MessageBlock.Text -> null
-                    is MessageBlock.Image, is MessageBlock.Video -> block
+                    is MessageBlock.Image, is MessageBlock.Video -> block.takeIf { !mutation }
                     is MessageBlock.Tool -> block.copy(invocation = block.invocation.copy(arguments = ""), result = block.result?.let { "" })
                 } }
             rows.add(row.copy(blocks = project(row.blocks), protocolItems = emptyList(), reportedReasoning = emptyList(),
@@ -173,7 +180,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         })
         MessageHistory.validate(rows)
         return ActionProjection(rows, revision, rowRevisions, calls,
-            if (branchOnly || branchAuthorization) null else MessageEditBaseline.fromRows(baseline, rows.none { it.status == RunStatus.RUNNING }),
+            if (branchOnly || branchAuthorization || mutation) null else MessageEditBaseline.fromRows(baseline, rows.none { it.status == RunStatus.RUNNING }),
             metadata?.digest()?.joinToString("") { "%02x".format(it.toInt() and 255) })
     }
 
@@ -218,10 +225,93 @@ internal class MessageActionStore(private val database: ConversationDatabase,
 
     /** Delete the selected displayed segment and its tail, never the preceding user question. */
     fun deleteTurn(target: MessageActionTarget) = transactions.run { db ->
-        val history = authorize(db, target)
+        if (supportsStreamedCut(db, target.conversationId)) deleteTurnStreamed(db, target)
+        else {
+            // Legacy blob archives and generated originals still require the guarded full verifier.
+            val history = authorize(db, target)
+            val retained = MessageHistoryCut.prefix(history, MessageHistoryCut.index(history, target))
+            context.validateActionArchives(db, target.conversationId, history)
+            commitPrefix(db, target.conversationId, history, retained)
+        }
+    }
+
+    private fun supportsStreamedCut(db: SQLiteDatabase, id: ConversationId): Boolean {
+        fun exists(sql: String, vararg args: String) =
+            db.rawQuery(sql, arrayOf(*args)).use { it.moveToFirst() }
+        if (exists("SELECT 1 FROM context_archives WHERE conversation_id=? AND " +
+                "blob_hash NOT IN (?,?) LIMIT 1", id.value,
+                app.daiyu.android.context.SummaryReference.PHYSICAL.locator,
+                app.daiyu.android.context.SummaryReference.LOGICAL.locator)) return false
+        for (table in listOf("generation_attempts", "generation_outputs")) {
+            if (!app.daiyu.android.backup.BackupHistoryRows.exists(db, table)) return false
+        }
+        return !exists("SELECT 1 FROM generation_attempts WHERE conversation_id=? LIMIT 1", id.value) &&
+            !exists("SELECT 1 FROM generation_outputs WHERE conversation_id=? LIMIT 1", id.value) &&
+            (!app.daiyu.android.backup.BackupHistoryRows.exists(db, "neutral_backup_history") ||
+                !exists("SELECT 1 FROM neutral_backup_history WHERE kind IN ('generation_output','generation_static_output') " +
+                    "AND owner_message_id IN (SELECT id FROM messages WHERE conversation_id=?) LIMIT 1", id.value))
+    }
+
+    private fun mutationRowBudget(): Long = minOf(actionRowBudget(), HistoryMemoryBudget.current().mutationBytes)
+
+    private fun mutationWitness(row: Message): String {
+        // The archive digest format omits presentation scalars; the commit witness must not.
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+        fun scalar(value: Long?) { hash.update("$value;".toByteArray(Charsets.UTF_8)) }
+        hash.update(ContextRevision.digest(listOf(row)).toByteArray(Charsets.UTF_8))
+        scalar(row.createdAt)
+        row.historySegments.forEach { segment ->
+            scalar(segment.createdAt)
+            segment.reportedReasoning.forEach { reason ->
+                scalar(reason.elapsedMillis); scalar(reason.blockOffset?.toLong())
+            }
+        }
+        return hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+
+    private fun deleteTurnStreamed(db: SQLiteDatabase, target: MessageActionTarget) {
+        check(db.inTransaction())
+        val id = target.conversationId
+        validateTargetBinding(db, target)
+        val projection = readActionProjection(db, id, branchOnly = false, mutation = true)
+        require(projection.revision == target.revision) { "消息或历史版本已变化；请刷新后重试" }
+        val history = projection.rows
+        validateIdentity(target, history)
         val retained = MessageHistoryCut.prefix(history, MessageHistoryCut.index(history, target))
-        context.validateActionArchives(db, target.conversationId, history)
-        commitPrefix(db, target.conversationId, history, retained)
+        val byId = retained.associateBy { it.id }
+        val expected = projection.rowRevisions.toMutableMap()
+        val rowBudget = mutationRowBudget()
+        fun read(key: String): Message {
+            if (cancelled() || Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+            val bytes = db.rawQuery("SELECT ${ChatHistoryPayload.RAW_BYTES_SQL} FROM messages WHERE conversation_id=? AND id=?",
+                arrayOf(id.value, key)).use { check(it.moveToFirst()) { "消息读回缺失" }; it.getLong(0) }
+            require(bytes <= rowBudget) { "单条消息超出安全核对上限" }
+            return database.storedMessage(db, id, key, strictBlocks = true, compactRead = true)
+        }
+        for (before in history) {
+            val after = byId[before.id]
+            if (after == before) continue
+            val source = read(before.id.value)
+            check(mutationWitness(source) == expected.getValue(before.id.value)) { "截断前消息版本已变化" }
+            if (after == null) {
+                UsageStatisticsStore.retireMessages(db, listOf(source))
+                deletePhysicalRow(db, source)
+                expected.remove(before.id.value)
+            } else {
+                val trimmed = MessageHistoryCut.retainSegments(source, after.historySegments.size)
+                check(db.update("messages", ContextService.messageValues(trimmed), "id=? AND conversation_id=?",
+                    arrayOf(trimmed.id.value, id.value)) == 1) { "截断回执未确认" }
+                expected[before.id.value] = mutationWitness(trimmed)
+            }
+        }
+        context.retainStreamedActionArchives(db, id, retained) { read(it.id.value) }
+        finishPrefix(db, id)
+        check(supportsStreamedCut(db, id)) { "截断期间出现新原件或存档" }
+        check(binding(db, id) == target.assistantId) { "截断期间助手所有者已变化" }
+        check(db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { c ->
+            retained.all { row -> c.moveToNext() && c.getString(0) == row.id.value &&
+                mutationWitness(read(row.id.value)) == expected.getValue(row.id.value) } && !c.moveToNext()
+        }) { "修订后历史回执不一致" }
     }
 
     fun prepareRegeneration(target: MessageActionTarget, replacementText: String? = null,
@@ -353,11 +443,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         val removed = history.filter { it.id !in byId }
         app.daiyu.android.backup.MessageGenerationCut.retain(db, id, history, retained)
         UsageStatisticsStore.retireMessages(db, removed.filter { it.id != preservedUser })
-        removed.forEach { row ->
-            db.delete("neutral_assets", "message_id=?", arrayOf(row.id.value))
-            check(db.delete("messages", "id=? AND conversation_id=? AND run_id=?",
-                arrayOf(row.id.value, row.conversationId.value, row.runId.value)) == 1) { "删除回执未确认" }
-        }
+        removed.forEach { deletePhysicalRow(db, it) }
         retained.forEach { row ->
             val before = history.single { it.id == row.id }
             if (row != before) {
@@ -369,6 +455,19 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         MessageHistory.validate(retained)
         check(database.matchesStoredHistory(db, id, retained, strictBlocks = true)) { "修订后历史回执不一致" }
         app.daiyu.android.backup.MessageGenerationCut.verify(db, id, retained)
+        finishPrefix(db, id)
+    }
+
+    private fun deletePhysicalRow(db: SQLiteDatabase, row: Message) {
+        db.delete("neutral_assets", "message_id=?", arrayOf(row.id.value))
+        check(!db.rawQuery("SELECT 1 FROM neutral_assets WHERE message_id=? LIMIT 1", arrayOf(row.id.value)).use { it.moveToFirst() }) {
+            "附件引用删除回执未确认"
+        }
+        check(db.delete("messages", "id=? AND conversation_id=? AND run_id=?",
+            arrayOf(row.id.value, row.conversationId.value, row.runId.value)) == 1) { "删除回执未确认" }
+    }
+
+    private fun finishPrefix(db: SQLiteDatabase, id: ConversationId) {
         check(db.update("conversations", android.content.ContentValues().apply { put("updated", System.currentTimeMillis()) },
             "id=?", arrayOf(id.value)) == 1)
         CloudContextUsageStore.invalidate(db, id)

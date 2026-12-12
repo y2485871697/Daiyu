@@ -67,6 +67,25 @@ class LargeHistoryStorageContractTest(unittest.TestCase):
         self.assertLess(production.rindex("verifySource(); checkCancelled()"),
                         production.index("db.setTransactionSuccessful()"))
 
+    def test_streamed_delete_checks_originals_without_weakening_legacy_guard(self):
+        root = DATABASE.parent.parent
+        source = (root / "storage/MessageActionStore.kt").read_text()
+        main = source.split("fun deleteTurn(target:", 1)[1].split("private fun supportsStreamedCut", 1)[0]
+        self.assertIn("if (supportsStreamedCut(db, target.conversationId)) deleteTurnStreamed", main)
+        self.assertIn("val history = authorize(db, target)", main)
+        self.assertIn("ChatHistoryPayload.requireMutationFits(db, target.conversationId)", source)
+        streamed = source.split("private fun deleteTurnStreamed", 1)[1].split("fun prepareRegeneration", 1)[0]
+        self.assertNotIn("ContextService.read", streamed)
+        for check in ("projection.revision == target.revision", "validateIdentity(target, history)",
+                      "mutationRowBudget()", "mutationWitness(source) == expected.getValue",
+                      "retainStreamedActionArchives", "mutationWitness(read(row.id.value)) == expected.getValue"):
+            self.assertIn(check, streamed)
+        summary = (root / "context/SummaryReference.kt").read_text().split("fun matchesStreamed", 1)[1]
+        for op in ("isCompleteContextPrefix", "TokenTailCompression.isSafeCut", "ContextRevision.digest(originals)"):
+            self.assertIn(op, summary)
+        device = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ControllerMessageActionsTest.kt").read_text()
+        self.assertIn("testStreamedDeleteChecksEveryRowWithABoundedDecodeAndKeepsOnlyMatchingSummaries", device)
+
     def test_branch_failure_records_site_without_messages_or_retry(self):
         controller = (DATABASE.parent.parent / "ChatController.kt").read_text()
         logger = controller.split("private fun logBranchActionFailure(", 1)[1].split("internal data class RegenerationPreview", 1)[0]

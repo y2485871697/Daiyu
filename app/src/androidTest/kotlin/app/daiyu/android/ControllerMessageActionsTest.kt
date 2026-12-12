@@ -793,6 +793,50 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(before.size, store.snapshot(owner.id).targets.size)
     }
 
+    fun testStreamedDeleteChecksEveryRowWithABoundedDecodeAndKeepsOnlyMatchingSummaries() {
+        val f = fresh(); val owner = seed(f, n = 4)
+        val db = f.db.writableDatabase
+        history(f, owner.id).filter { it.role == Message.ASSISTANT_ROLE }.forEachIndexed { index, row ->
+            val text = "$index-" + "填".repeat(5_000)
+            val changed = row.copy(blocks = listOf(MessageBlock.Text("large", text)),
+                createdAt = 100L + index)
+            assertEquals(1, db.update("messages", ContextService.messageValues(changed), "id=?", arrayOf(row.id.value)))
+        }
+        val rowBudget = 18L * 1024
+        db.rawQuery("SELECT SUM(${ChatHistoryPayload.RAW_BYTES_SQL}),MAX(${ChatHistoryPayload.RAW_BYTES_SQL}) " +
+            "FROM messages WHERE conversation_id=?", arrayOf(owner.id.value)).use {
+            assertTrue(it.moveToFirst()); assertTrue(it.getLong(0) > 3 * rowBudget); assertTrue(it.getLong(1) < rowBudget)
+        }
+        val store = MessageActionStore(f.db, ContextService(f.app, f.db),
+            MessageImageAssetStore(File(f.app.filesDir, "streamed-delete-images")), actionRowBudget = { rowBudget })
+        val before = history(f, owner.id)
+        val revision = app.daiyu.android.domain.context.ContextRevision
+        for ((name, count, kind) in listOf(Triple("keep-physical", 2, "physical"),
+            Triple("keep-logical", 3, "logical"), Triple("drop-covering", 6, "logical"))) {
+            db.insertOrThrow("context_archives", null, android.content.ContentValues().apply {
+                put("id", name); put("conversation_id", owner.id.value); put("prefix_count", count)
+                put("revision", revision.digest(before.take(count))); put("summary", name)
+                put("blob_hash", "history-prefix-v1:$kind"); put("created", count.toLong()); put("active", 1)
+            })
+        }
+        val target = store.snapshot(owner.id).targets.getValue(before[4].id.value)
+        db.execSQL("CREATE TRIGGER mutate_streamed_prefix AFTER DELETE ON messages " +
+            "BEGIN UPDATE messages SET created_at=999 WHERE id='${before[1].id.value}'; END")
+        try {
+            assertTrue(runCatching { store.deleteTurn(target) }.exceptionOrNull() is IllegalStateException)
+            assertEquals(before, history(f, owner.id))
+        } finally { db.execSQL("DROP TRIGGER mutate_streamed_prefix") }
+        store.deleteTurn(target)
+        assertEquals(before.take(4), history(f, owner.id))
+        db.rawQuery("SELECT id,active FROM context_archives WHERE conversation_id=? ORDER BY id", arrayOf(owner.id.value)).use {
+            assertTrue(it.moveToNext()); assertEquals("keep-logical", it.getString(0)); assertEquals(1, it.getInt(1))
+            assertTrue(it.moveToNext()); assertEquals("keep-physical", it.getString(0)); assertEquals(0, it.getInt(1))
+            assertFalse(it.moveToNext())
+        }
+        assertTrue(runCatching { store.deleteTurn(target) }.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(before.take(4), history(f, owner.id))
+    }
+
     fun testBranchCopiesPrefixLargerThanRowBudgetAndRejectsStaleOrMutatedSource() {
         val f = fresh(); val owner = seed(f, n = 4)
         val db = f.db.writableDatabase

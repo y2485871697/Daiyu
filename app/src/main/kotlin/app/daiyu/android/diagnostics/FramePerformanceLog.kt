@@ -124,6 +124,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
 ) {
     private val lock = Any()
     private val fileLock = Any()
+    private val motionFileBytes = minOf(maxFileBytes, 512L * 1024)
     @Volatile private var enabled = false
     @Volatile private var epoch = 0L
     private var executor: ThreadPoolExecutor? = null
@@ -162,27 +163,32 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                     synchronized(fileLock) write@{
                         if (expectedEpoch != epoch) return@write
                         rows.forEach { row ->
-                            try { writeRow(row) } catch (_: Exception) { writeFailures.incrementAndGet() }
+                            try {
+                                val bytes = (row.toString() + "\n").toByteArray(Charsets.UTF_8)
+                                try { writeRow(bytes, "frames", maxFileBytes) }
+                                catch (_: Exception) { writeFailures.incrementAndGet() }
+                                if (row.optString("kind") == "chat_geometry" && row.optString("event") in workflowMotionEvents)
+                                    writeRow(bytes, "workflow-motion", motionFileBytes)
+                            } catch (_: Exception) { writeFailures.incrementAndGet() }
                         }
                     }
                 }
             } catch (_: java.util.concurrent.RejectedExecutionException) { queueDrops.incrementAndGet() }
         }
     }
-    private fun writeRow(row: JSONObject) {
-        val bytes = (row.toString() + "\n").toByteArray(Charsets.UTF_8)
-        require(bytes.size <= maxFileBytes)
+    private fun writeRow(bytes: ByteArray, prefix: String, fileBytes: Long) {
+        require(bytes.size <= fileBytes)
         check(directory.isDirectory || directory.mkdirs())
-        val current = File(directory, "frames-0.jsonl")
+        val current = File(directory, "$prefix-0.jsonl")
         val incompleteTail = if (current.length() > 0) java.io.RandomAccessFile(current, "r").use {
             it.seek(it.length() - 1); it.read() != 10
         } else false
-        if (current.length() + bytes.size + (if (incompleteTail) 1 else 0) > maxFileBytes) {
-            val oldest = File(directory, "frames-2.jsonl")
+        if (current.length() + bytes.size + (if (incompleteTail) 1 else 0) > fileBytes) {
+            val oldest = File(directory, "$prefix-2.jsonl")
             check(!oldest.exists() || oldest.delete())
             for (index in 1 downTo 0) {
-                val source = File(directory, "frames-$index.jsonl")
-                check(!source.exists() || source.renameTo(File(directory, "frames-${index + 1}.jsonl")))
+                val source = File(directory, "$prefix-$index.jsonl")
+                check(!source.exists() || source.renameTo(File(directory, "$prefix-${index + 1}.jsonl")))
             }
         }
         val originalLength = current.length()
@@ -195,7 +201,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     }
     fun clear() = synchronized(fileLock) {
         synchronized(lock) { epoch++ } // Queued writes and in-progress callback windows belong to the old capture epoch.
-        for (index in 0..2) File(directory, "frames-$index.jsonl").let { check(!it.exists() || it.delete()) }
+        for (prefix in listOf("frames", "workflow-motion")) for (index in 0..2)
+            File(directory, "$prefix-$index.jsonl").let { check(!it.exists() || it.delete()) }
         queueDrops.set(0); writeFailures.set(0); captureFailures.set(0)
     }
     fun export(): JSONObject {
@@ -214,18 +221,23 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
             barrier.get(5, TimeUnit.SECONDS)
         }
         return synchronized(fileLock) {
-            val windows = JSONArray()
             var corruptRows = 0L
-            for (index in 2 downTo 0) {
-                val source = File(directory, "frames-$index.jsonl")
-                if (source.exists()) {
-                    require(source.length() <= maxFileBytes)
-                    source.useLines { lines -> lines.forEach { line ->
-                        if (line.isNotBlank()) try { windows.put(JSONObject(line)) }
-                        catch (_: Exception) { corruptRows++ }
-                    } }
+            fun exportRows(prefix: String, fileBytes: Long): JSONArray {
+                val result = JSONArray()
+                for (index in 2 downTo 0) {
+                    val source = File(directory, "$prefix-$index.jsonl")
+                    if (source.exists()) {
+                        require(source.length() <= fileBytes)
+                        source.useLines { lines -> lines.forEach { line ->
+                            if (line.isNotBlank()) try { result.put(JSONObject(line)) }
+                            catch (_: Exception) { corruptRows++ }
+                        } }
+                    }
                 }
+                return result
             }
+            val windows = exportRows("frames", maxFileBytes)
+            val workflowMotion = exportRows("workflow-motion", motionFileBytes)
             JSONObject().put("format", "daiyu-page-frames").put("version", 1)
                 .put("units", "microseconds unless named otherwise").put("max_retained_bytes", maxFileBytes * 3)
                 .put("queue_dropped_windows", queueDrops.get()).put("write_failures", writeFailures.get())
@@ -237,7 +249,14 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                     "Budget uses API31 deadline, otherwise observed display refresh period; first-draw excluded from budget ratios. " +
                     "Unavailable metrics are -1. Callback drops and writer losses are not display dropped-frame counts. " +
                     "Oldest windows rotate out; recording itself adds overhead.")
-                .put("windows", windows)
+                .put("windows", windows).put("workflow_motion", workflowMotion)
+                .put("workflow_motion_max_retained_bytes", motionFileBytes * 3)
         }
+    }
+
+    private companion object {
+        // Keep existing numeric geometry apart from noisy frame and text rows.
+        val workflowMotionEvents = setOf("workflow_extent_animation_start", "disclosure_draw", "tail", "restore",
+            "follow", "list_anchor_correction")
     }
 }

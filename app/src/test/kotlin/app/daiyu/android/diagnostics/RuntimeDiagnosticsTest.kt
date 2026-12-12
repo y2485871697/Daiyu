@@ -11,6 +11,29 @@ class RuntimeDiagnosticsTest {
         RuntimeDiagnostics::class.java.getDeclaredField("directory").apply { isAccessible = true }
             .get(RuntimeDiagnostics) as java.io.File
 
+    @Test fun sampledToolCardOutcomesSurviveTraceRotationWithoutRetainingTextHaptics() {
+        RuntimeDiagnostics.install(Files.createTempDirectory("tool-card-haptics").toFile())
+        val root = installedTraceRoot()
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false
+        val stage = RuntimeDiagnostics.Stage.REPLY_HAPTIC
+        val draw = RuntimeDiagnostics.Code.TOOL_CARD_DRAW
+        val skipped = RuntimeDiagnostics.Code.TOOL_CARD_MOTOR_SKIPPED
+        try {
+            RuntimeDiagnostics.event(stage, draw)
+            RuntimeDiagnostics.enabled = true
+            RuntimeDiagnostics.event(stage, skipped)
+            RuntimeDiagnostics.event(stage, RuntimeDiagnostics.Code.INK_DRAW)
+            RuntimeDiagnostics.awaitWrites()
+            for (index in 0..2) root.resolve("trace-$index.jsonl").delete()
+            val rows = RuntimeDiagnostics.export()
+            assertEquals(1, rows.length())
+            assertEquals(skipped.name, rows.getJSONObject(0).getString("code"))
+            assertTrue(root.resolve("tool-card-haptics.jsonl").isFile)
+            RuntimeDiagnostics.clear()
+            assertFalse(root.resolve("tool-card-haptics.jsonl").exists())
+        } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
+    }
+
     @Test fun caughtRunSliceFailureSurvivesTraceChurnWithoutExceptionMessages() {
         RuntimeDiagnostics.install(Files.createTempDirectory("run-slice-failures").toFile())
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true

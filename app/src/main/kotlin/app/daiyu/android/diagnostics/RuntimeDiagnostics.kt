@@ -47,7 +47,7 @@ internal object RuntimeDiagnostics {
         NOT_VISIBLE, NOT_ALLOWED, THROTTLED, VISIBLE_HAPTIC_SUBMITTED, MOTOR_SYSTEM_DISABLED,
         MOTOR_UNAVAILABLE, MOTOR_PERMISSION_DENIED, MOTOR_FAILED,
         TOOL_CARD_ARRIVAL, TOOL_CARD_DRAW, TOOL_CARD_MOTOR, REASONING_COMPLETE_HAPTIC,
-        TOOL_CARD_PAINT_ACCEPTED, TOOL_CARD_PAINT_REJECTED,
+        TOOL_CARD_PAINT_ACCEPTED, TOOL_CARD_PAINT_REJECTED, TOOL_CARD_MOTOR_SKIPPED, TOOL_CARD_MOTOR_REJECTED,
         CLEANUP_GUI, CLEANUP_LIVE_MCP, CLEANUP_MCP, CLEANUP_CHILD_MODELS,
         CLEANUP_DEVICE, CLEANUP_PLATFORM_ACTION, CLEANUP_SHIZUKU, CLEANUP_TERMINAL,
         CLEANUP_TERMINAL_JOB, CLEANUP_BROWSER, CLEANUP_SKILL, CLEANUP_REFERENCE,
@@ -668,6 +668,8 @@ internal object RuntimeDiagnostics {
                     if (stage == Stage.RUN_CLEANUP) appendRetainedRow(RUN_CLEANUP_FAILURES, row)
                     if (imageSendTimings != null) appendRetainedRow(IMAGE_SEND_TIMINGS, row)
                     if (code == Code.WORKFLOW_SURFACE_GEOMETRY) appendRetainedRow(WORKFLOW_GEOMETRY, row)
+                    if (stage == Stage.REPLY_HAPTIC && code in toolCardHapticCodes)
+                        appendRetainedRow(TOOL_CARD_HAPTICS, row, limit = TOOL_CARD_HAPTIC_LIMIT)
                     if (stage == Stage.CONVERSATION_DELETE && code in setOf(
                             Code.DELETE_OWNER_BUSY, Code.DELETE_GLOBAL_BUSY, Code.DELETE_WORKER_FAILED))
                         appendRetainedRow(CONVERSATION_DELETE_FAILURES, row)
@@ -777,11 +779,11 @@ internal object RuntimeDiagnostics {
     }
 
     // The noisy UI ring can rotate in seconds. Keep a bounded tail per retained category.
-    private fun appendRetainedRow(name: String, row: String) {
+    private fun appendRetainedRow(name: String, row: String, limit: Int = 8) {
         val root = directory ?: return
         check(root.isDirectory || root.mkdirs())
         val file = File(root, name)
-        val rows = if (file.isFile && file.length() <= 128 * 1024) file.readLines().takeLast(7) else emptyList()
+        val rows = if (file.isFile && file.length() <= 128 * 1024) file.readLines().takeLast(limit - 1) else emptyList()
         val tmp = File(root, "$name.tmp")
         try {
             tmp.writeText((rows + row).joinToString("\n", postfix = "\n"))
@@ -862,7 +864,7 @@ internal object RuntimeDiagnostics {
         val retained = retainedTraceFiles.flatMap { name ->
             val file = File(root, name)
             if (file.isFile && file.length() <= 128 * 1024) {
-                file.readLines().takeLast(8).mapNotNull { line ->
+                file.readLines().takeLast(if (name == TOOL_CARD_HAPTICS) TOOL_CARD_HAPTIC_LIMIT else 8).mapNotNull { line ->
                     try { JSONObject(line) } catch (_: org.json.JSONException) { null }
                 }
             } else emptyList()
@@ -893,7 +895,11 @@ internal object RuntimeDiagnostics {
     private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"
     private const val CHAT_RECOVERY = "chat-recovery.jsonl"
     private const val CONVERSATION_DELETE_FAILURES = "conversation-delete-failures.jsonl"
+    private const val TOOL_CARD_HAPTIC_LIMIT = 64
+    private const val TOOL_CARD_HAPTICS = "tool-card-haptics.jsonl"
+    private val toolCardHapticCodes = setOf(Code.TOOL_CARD_ARRIVAL, Code.TOOL_CARD_DRAW, Code.TOOL_CARD_MOTOR,
+        Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
     private val retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, IMAGE_SEND_TIMINGS,
-        WORKFLOW_GEOMETRY, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, RUN_CLEANUP_FAILURES)
+        WORKFLOW_GEOMETRY, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS)
     internal const val FILE_BYTES = 512 * 1024
 }

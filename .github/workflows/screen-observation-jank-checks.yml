@@ -140,7 +140,7 @@ jobs:
             classes=(app.daiyu.android.ui.screens.chat.conversation.ChatMenuIsolationCompositionTest)
           fi
           if [[ "$SCREEN_JANK_CHECK_SCOPE" == ui-jank ]]; then
-            classes=(app.daiyu.android.diagnostics.JankIncidentBufferTest app.daiyu.android.diagnostics.FramePerformanceLogTest app.daiyu.android.diagnostics.DiagnosticLogStoreTest app.daiyu.android.ui.screens.chat.conversation.ChatMenuIsolationCompositionTest)
+            classes=(app.daiyu.android.diagnostics.JankIncidentBufferTest app.daiyu.android.diagnostics.FramePerformanceLogTest app.daiyu.android.diagnostics.DiagnosticLogStoreTest app.daiyu.android.diagnostics.RuntimeDiagnosticsTest app.daiyu.android.ui.screens.chat.conversation.ChatMenuIsolationCompositionTest)
           fi
           if [[ $SCREEN_JANK_CHECK_SCOPE == page-back ]]; then
             classes=(app.daiyu.android.diagnostics.PopupPerformanceTest app.daiyu.android.diagnostics.RuntimeDiagnosticsTest app.daiyu.android.diagnostics.JankIncidentBufferTest app.daiyu.android.diagnostics.BackPerformanceRecorderTest app.daiyu.android.diagnostics.BackPerformanceRuntimeTest app.daiyu.android.diagnostics.DiagnosticLogStoreTest app.daiyu.android.diagnostics.FramePerformanceLogTest app.daiyu.android.ui.screens.chat.conversation.ReconnectPartsTest app.daiyu.android.ui.screens.chat.conversation.ReconnectIndexTest app.daiyu.android.ui.navigation.RootExitConfirmationTest app.daiyu.android.ui.navigation.PageBackMotionTest app.daiyu.android.ChatGptSpeedSelectionTest app.daiyu.android.MessageActionRenderedRevisionTest)
@@ -173,7 +173,7 @@ jobs:
           if os.environ['SCREEN_JANK_CHECK_SCOPE'] == 'menu-scroll':
               expected = {'ChatMenuIsolationCompositionTest'}
           if os.environ['SCREEN_JANK_CHECK_SCOPE'] == 'ui-jank':
-              expected = {'JankIncidentBufferTest', 'FramePerformanceLogTest', 'DiagnosticLogStoreTest', 'ChatMenuIsolationCompositionTest'}
+              expected = {'JankIncidentBufferTest', 'FramePerformanceLogTest', 'DiagnosticLogStoreTest', 'RuntimeDiagnosticsTest', 'ChatMenuIsolationCompositionTest'}
           if os.environ['SCREEN_JANK_CHECK_SCOPE'] == 'page-back':
               expected = {'PopupPerformanceTest', 'RuntimeDiagnosticsTest', 'JankIncidentBufferTest', 'BackPerformanceRecorderTest', 'BackPerformanceRuntimeTest', 'DiagnosticLogStoreTest',
                           'FramePerformanceLogTest', 'ReconnectPartsTest', 'ReconnectIndexTest',

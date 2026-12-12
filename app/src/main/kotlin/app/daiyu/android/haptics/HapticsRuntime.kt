@@ -173,8 +173,12 @@ class HapticsRuntime internal constructor(
             }
         }
         fun toolCardDrawn(id: String) = dispatch {
-            if (!disposed && engine.toolCardDrawn(owner, id) == HapticDelivery.PLAYED) {
-                HapticTrace.mark(HC.TOOL_CARD_MOTOR)
+            if (disposed) return@dispatch
+            val result = engine.toolCardDrawn(owner, id)
+            when (result) {
+                HapticDelivery.PLAYED -> HapticTrace.mark(HC.TOOL_CARD_MOTOR)
+                null -> HapticTrace.mark(HC.TOOL_CARD_MOTOR_SKIPPED)
+                else -> HapticTrace.mark(HC.TOOL_CARD_MOTOR_REJECTED, result.ordinal)
             }
         }
         fun reasoningCompleted(id: String) = dispatch {

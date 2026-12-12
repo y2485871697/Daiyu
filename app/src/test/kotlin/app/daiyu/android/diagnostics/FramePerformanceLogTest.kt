@@ -47,6 +47,25 @@ class FramePerformanceLogTest {
         assertEquals(99, rows.getJSONObject(rows.length() - 1).getInt("sample"))
         assertTrue(rows.getJSONObject(0).getInt("sample") > 0)
     }
+    @Test fun workflowMotionSurvivesOrdinaryRotationAndClearsWithCapture() = fixture { dir, log ->
+        log.setEnabled(true)
+        val epoch = log.captureEpoch()!!
+        val motion = row(-1).put("kind", "chat_geometry").put("event", "list_anchor_correction")
+        log.appendRows(epoch, listOf(motion, row(-2).put("kind", "chat_geometry").put("event", "reply_text_draw")))
+        repeat(24) {
+            log.append(epoch, row(it).put("fixed", "x".repeat(500))); log.export()
+        }
+        val snapshot = log.export()
+        val windows = snapshot.getJSONArray("windows")
+        assertTrue(windows.getJSONObject(0).getInt("sample") >= 0)
+        val saved = snapshot.getJSONArray("workflow_motion")
+        assertEquals(1, saved.length())
+        assertEquals(motion.toString(), saved.getJSONObject(0).toString())
+        assertTrue(File(dir, "workflow-motion-0.jsonl").isFile)
+        log.clear()
+        assertEquals(0, log.export().getJSONArray("workflow_motion").length())
+        assertFalse(File(dir, "workflow-motion-0.jsonl").exists())
+    }
     @Test fun truncatedRecordDoesNotDestroyValidEventExport() = fixture { dir, log ->
         File(dir, "frames-0.jsonl").writeText("{\"page\":\"chat\"}\n{\"unfinished\"")
         val snapshot = log.export()

@@ -222,6 +222,88 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         awaitControl("paused committed run drained") { fixture.controller.active == null && !fixture.controller.dataBusy }
     }
 
+    fun testRegenerationFirstDrawAfterCutLandsOnRetainedQuestionAndDoesNotHop() {
+        val session = fixture.session(holdSeconds = 120)
+        val conversation = fixture.database.create("default")
+        fun append(id: String, question: String, lines: Int): Message {
+            val user = Message(MessageId("$id-user"), conversation.id, RunId("$id-run"), Message.USER_ROLE,
+                listOf(MessageBlock.Text("question", question)), RunStatus.COMPLETED)
+            val answer = user.copy(id = MessageId("$id-answer"), role = Message.ASSISTANT_ROLE,
+                blocks = listOf(MessageBlock.Text("answer", List(lines) { "$id reply line $it" }.joinToString("\n"))),
+                status = RunStatus.RUNNING)
+            fixture.database.send(user, answer)
+            fixture.database.save(answer.copy(status = RunStatus.COMPLETED))
+            return user
+        }
+        append("previous", "上一轮问题", 90)
+        val retained = append("selected", "再来一个", 100)
+        val original = fixture.database.messages(conversation.id)
+        mainThread { activity.select(conversation) }
+        awaitControl("regeneration history ready") {
+            field("messageActionSnapshot") != null && !fixture.controller.dataBusy && state().turns.size == 4
+        }
+        val question = ui.onNodeWithTag("chat-turn:${retained.id.value}")
+        val oldReply = ui.onNodeWithTag("chat-turn:selected-answer")
+        val list = ui.onNodeWithTag("chat-messages")
+        val composer = ui.onNodeWithTag("chat-composer-surface")
+        val automatic = ui.mainClock.autoAdvance
+        ui.mainClock.autoAdvance = false
+        try {
+            fun drawNextFrame() {
+                ui.mainClock.advanceTimeByFrame()
+                ui.waitForIdle()
+                awaitNativeWindowDraw(activity.window.decorView)
+            }
+            list.performScrollToIndex(3)
+            drawNextFrame()
+            oldReply.assertIsDisplayed()
+            question.assertIsNotDisplayed()
+            val composerBefore = composer.fetchSemanticsNode().boundsInRoot
+            val tolerance = 140 * activity.resources.displayMetrics.density
+            fun assertLanded(phase: String) {
+                assertTrue("$phase: retained question must be visible without waiting for another scroll", question.isDisplayed())
+                val questionBounds = question.fetchSemanticsNode().boundsInRoot
+                val viewport = list.fetchSemanticsNode().boundsInRoot
+                val composerBounds = composer.fetchSemanticsNode().boundsInRoot
+                assertTrue("$phase: retained question must be in front of the composer: $questionBounds / $viewport / $composerBounds",
+                    questionBounds.bottom > viewport.top && questionBounds.top < viewport.bottom &&
+                        composerBounds.top - questionBounds.bottom in 0f..tolerance)
+                assertEquals("$phase: the composer must not move", composerBefore, composerBounds)
+            }
+            controlMain { retainedControls(activity).onRegenerate("selected-answer") }
+            ui.waitUntil(5_000) {
+                drawNextFrame()
+                var cutPublished = false
+                controlMain { cutPublished = state().submissionPreview?.replaceFromKey != null &&
+                    state().turns.none { it.id == "selected-answer" } }
+                val firstAfterCut = cutPublished && !oldReply.isDisplayed()
+                // Do not wait for the question to become visible: that would accept a late correction.
+                if (firstAfterCut) assertLanded("first frame after the old reply exits")
+                firstAfterCut
+            }
+            assertTrue("Preparation is held before the model request", preparing.await(5, TimeUnit.SECONDS))
+            assertEquals(0, fixture.opens.get())
+            assertEquals(original.dropLast(1), fixture.database.messages(conversation.id))
+            repeat(5) { drawNextFrame(); assertLanded("waiting for replacement frame $it") }
+
+            release.countDown()
+            val open = ui.onNodeWithTag("chat-control")
+            ui.waitUntil(5_000) {
+                drawNextFrame()
+                assertLanded("handoff before any reply text")
+                session.entered.count == 0L && open.isDisplayed()
+            }
+            repeat(5) { drawNextFrame(); assertLanded("accepted replacement frame $it") }
+            oldReply.assertDoesNotExist()
+            assertEquals(1, fixture.opens.get())
+        } finally {
+            ui.mainClock.autoAdvance = automatic
+            release.countDown()
+            session.release.countDown()
+        }
+        awaitControl("regenerated run finishes") { fixture.controller.active == null }
+    }
+
     fun testRegeneratingTallAnswerRestoresARetainedQuestionInsteadOfAnEmptyPlaceholderViewport() {
         fun phase(name: String) { android.util.Log.i("DaiyuFormalPhase", "retained-tall-question:$name") }
         phase("seed")

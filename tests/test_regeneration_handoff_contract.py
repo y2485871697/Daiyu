@@ -57,6 +57,18 @@ class RegenerationHandoffContract(unittest.TestCase):
                        'testPauseBeforeModelPreparationDoesNotCancelOrRestoreTheCut'):
             self.assertIn(oracle, device)
 
+    def test_geometry_fixture_checks_the_first_post_cut_draw_without_waiting_for_correct_position(self):
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
+        fixture = device.split('fun testRegenerationFirstDrawAfterCutLandsOnRetainedQuestionAndDoesNotHop()', 1)[1].split('    fun test', 1)[0]
+        first_frame = fixture.split('val firstAfterCut = ', 1)[1].split('assertTrue("Preparation is held', 1)[0]
+        self.assertTrue(first_frame.startswith('cutPublished && !oldReply.isDisplayed()'))
+        self.assertIn('if (firstAfterCut) assertLanded(', first_frame)
+        self.assertNotIn('question.isDisplayed()', first_frame)
+        for token in ('ui.mainClock.autoAdvance = false', 'awaitNativeWindowDraw(activity.window.decorView)',
+                      'composerBounds.top - questionBounds.bottom', 'assertEquals(0, fixture.opens.get())',
+                      'assertLanded("handoff before any reply text")', 'session.release.countDown()'):
+            self.assertIn(token, fixture)
+
     def test_position_diagnostics_distinguish_the_gate_request_and_draw(self):
         rows = (CHAT / 'ChatMessageList.kt').read_text()
         gate = rows.split('val regenerationCanPlace =', 1)[1].split('LaunchedEffect(scrollRequest,', 1)[0]

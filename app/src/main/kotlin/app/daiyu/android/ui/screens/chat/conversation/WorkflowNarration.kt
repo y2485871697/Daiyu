@@ -57,7 +57,8 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
     // Reopening a chat displays already accepted steps without replaying entrances.
     // Do not close the workflow or invent a foreground paint receipt.
     fun restoreWorkflowSnapshot(row: String, snapshot: AssistantWorkflowContent) {
-        snapshot.presentationSections().forEachIndexed { index, section ->
+        val sections = snapshot.presentationSections()
+        sections.forEachIndexed { index, section ->
             val key = workflowSectionKey(row, index)
             val steps = section.withResolvedTerminalCards().steps
             if (steps.isNotEmpty()) advanceBackgroundEntry(key, steps, through = steps.size)
@@ -67,7 +68,10 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
                 .map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }
             if (body.isNotEmpty()) reopenedBodies[key] = body
         }
+        reopenedSectionCounts[row] = sections.size
     }
+    private val reopenedSectionCounts = mutableStateMapOf<String, Int>()
+    fun reopenedSectionCount(row: String): Int = reopenedSectionCounts[row] ?: 0
     private val reopenedBodies = mutableStateMapOf<String, List<MarkdownTypingSource>>()
     fun reopenedBody(key: String): List<MarkdownTypingSource> = reopenedBodies[key].orEmpty()
     private val replyEntrances = mutableSetOf<ReplyEntrancePart>()

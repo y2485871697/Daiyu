@@ -32,7 +32,7 @@ class WorkflowBodySmokeScopeTests(unittest.TestCase):
         background = (chat_dir / 'BackgroundReplyBody.kt').read_text()
         self.assertIn('sectionComplete = !last', chat)
         self.assertIn('if (it && !last && index > passedThrough) passedThrough = index', chat)
-        self.assertIn('if (historicalSections || index <= passedThrough + 1) key(sectionKey)', chat)
+        self.assertIn('if (historicalSections || index < reopenedSections || index <= passedThrough + 1) key(sectionKey)', chat)
         self.assertIn('var passedThrough by rememberSaveable(turn.listKey, revealResetEpoch)', chat)
         self.assertIn('workflowSectionKey(turn.listKey, index)', chat)
         self.assertIn('workflowSectionKey(rowKey, index)', background)

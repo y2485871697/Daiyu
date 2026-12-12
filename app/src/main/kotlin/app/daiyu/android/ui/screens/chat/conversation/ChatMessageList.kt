@@ -2553,6 +2553,7 @@ internal fun AssistantTurn(
     val observedLive = remember(turn.listKey, turn.workflowPrefixSealed) { !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING }
     val scope = LocalWorkflowVisualScope.current
     val playbackControl = LocalReplyPlayback.current?.control
+    val reopenedSections = scope?.reopenedSectionCount(turn.listKey) ?: 0
     val historicalSections = !observedLive && !turn.reasoningStopped &&
         (turn.workflowPrefixSealed || turn.status != RunStatus.RUNNING && scope?.historicalBaseline == true) &&
         (playbackControl == null || playbackControl.finished && !playbackControl.stopped)
@@ -2562,6 +2563,7 @@ internal fun AssistantTurn(
                 "scope" to scope?.diagnosticId, "sections" to sections.size,
                 "source_segments" to turn.sourceListKeys.size,
                 "historical" to historicalSections, "passed_through" to passedThrough,
+                "reopened_sections" to reopenedSections,
                 "source_body_boundaries" to sections.dropLast(1).count { section ->
                     section.body.any { it !is MessageContentUi.Text || it.text.isNotBlank() }
                 })
@@ -2591,7 +2593,9 @@ internal fun AssistantTurn(
             imageOffset += (section.leading + section.steps + section.body + section.pending).count { it is MessageContentUi.Image }
             // Keep earlier sections mounted. A completed body hands off to the next card only
             // after its glyphs were drawn; reopening an older card does not revoke that handoff.
-            if (historicalSections || index <= passedThrough + 1) key(sectionKey) {
+            // Received sections are already ordered in the reopen snapshot. Mount them without
+            // replaying earlier section handoffs; newly received sections still wait for real receipts.
+            if (historicalSections || index < reopenedSections || index <= passedThrough + 1) key(sectionKey) {
                 val sectionTurn = remember(turn, sectionKey, last) {
                     if (index == 0 && last) turn else turn.copy(listKey = sectionKey, error = turn.error.takeIf { last })
                 }

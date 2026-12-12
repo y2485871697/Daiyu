@@ -242,23 +242,24 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                     reopened().any { it.optString("event") == "workflow_progress_frontier" && it.optBoolean("active") }
             }
             val returned = reopened()
+            val returnScope = returned.first { binding(it, "mount") }.getLong("scope")
+            val failures = mutableListOf<String>()
             for (text in receivedText) {
                 val firstDraw = returned.first { textDraw(it, text) }
-                assertTrue("Already received body was replayed on its first draw: chars=${text.length}, frame=$firstDraw",
-                    fullyDrawn(firstDraw, text))
+                if (!fullyDrawn(firstDraw, text))
+                    failures += "Already received body was replayed on its first draw: chars=${text.length}, frame=$firstDraw"
             }
-            val returnScope = returned.first { binding(it, "mount") }.getLong("scope")
-            val activeFrontiers = returned.filter {
+            val firstByCard = returned.filter {
                 it.optString("event") == "workflow_progress_frontier" && it.optBoolean("active") && it.optLong("scope") == returnScope
+            }.distinctBy { it.getLong("row") }
+            if (firstByCard.size != 3 || firstByCard.sumOf { it.optInt("admitted_entries", 0) } != 4)
+                failures += "Expected three cards and four steps on first active presentation: $firstByCard"
+            val returnedCardRows = firstByCard.map { it.getLong("row") }.toSet()
+            val animations = returned.filter {
+                it.optString("event") == "workflow_node_animation_start" && it.optLong("row") in returnedCardRows
             }
-            assertTrue("The retained scope must report active card rows", activeFrontiers.isNotEmpty())
-            val firstByCard = activeFrontiers.groupBy { it.getLong("row") }.values.map { it.first() }
-            assertEquals("All three card sections must reach the returning page", 3, firstByCard.size)
-            assertEquals("Already received steps must all be admitted on first active presentation", 4,
-                firstByCard.sumOf { it.optInt("admitted_entries", 0) })
-            assertTrue("Workflow item animated again after returning", returned.none {
-                it.optString("event") == "workflow_node_animation_start" && it.optBoolean("repeat")
-            })
+            if (animations.isNotEmpty()) failures += "Received workflow nodes played an animation on return: $animations"
+            assertTrue(failures.joinToString("\n"), failures.isEmpty())
         } finally {
             ui.mainClock.autoAdvance = true
             lease.close()

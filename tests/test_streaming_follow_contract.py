@@ -47,7 +47,7 @@ class StreamingFollowContract(unittest.TestCase):
     def test_measured_overflow_is_integrated_not_paid_as_a_single_scroll(self):
         self.assertIn("val followDistance = maxOf(overflow.toFloat(), obscuredTail.toFloat())", self.follow)
         self.assertIn("if (followDistance <= 0f)", self.follow)
-        self.assertIn("val alignment = resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing", self.follow)
+        self.assertIn("val alignment = sidebarLandingOwnsFollow() || resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing", " ".join(self.follow.split()))
         self.assertIn("last.size >= layout.viewportSize.height - currentOcclusionPx", self.follow)
         self.assertIn("if (!alignment && !documentOverflow)", self.follow)
         self.assertIn("var delta = if (alignment || documentOverflow) followDistance else 0f", self.follow)
@@ -63,7 +63,7 @@ class StreamingFollowContract(unittest.TestCase):
         self.assertIn("maxOf(frameOverflow.toFloat(), frameObscuredTail.toFloat())", self.follow)
 
     def test_settled_follow_observes_real_extent_and_reconciles_only_stale_lazy_geometry(self):
-        self.assertIn("Triple(resumeReady, currentNestedTail.contentHeight, Triple(currentTailKey, currentNestedTail, currentNestedTail.textClearance.typingPending))", " ".join(self.follow.split()))
+        self.assertIn("Triple(resumeReady to sidebarLandingOwnsFollow(), currentNestedTail.contentHeight, Triple(currentTailKey, currentNestedTail, currentNestedTail.textClearance.typingPending))", " ".join(self.follow.split()))
         self.assertIn("currentNestedTail.bounded && currentTailKey == assistantOwnerKey", self.follow)
         self.assertIn("currentNestedTail.contentHeight > 0 && last.size != currentNestedTail.contentHeight", self.follow)
         stale = self.follow.split("last.size != currentNestedTail.contentHeight", 1)[1].split("observeFollowViewport(layout)", 1)[0]

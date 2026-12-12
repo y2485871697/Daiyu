@@ -78,7 +78,8 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('onSidebarSwitchListDraw.takeIf { authorized && routeVisible && resumed }', host)
         messages = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         list_draw = messages.split('LazyColumn(state = listState, userScrollEnabled', 1)[1]
-        self.assertIn('if (!initialPositionPending) {\n                        drawContent()\n                        switchListDraw?.invoke', list_draw)
+        paint = list_draw.split('if (!initialPositionPending) {\n                        drawContent()', 1)[1]
+        self.assertLess(paint.index('switchListDraw?.invoke'), paint.index('val receipt = replyDraw.value'))
         snapshot = list_draw.split('switchListDraw?.invoke {', 1)[1].split('val receipt = replyDraw.value', 1)[0]
         for signal in ('item.offset', 'item.size', 'firstVisibleItemScrollOffset', 'pendingSettled',
                        'pendingRunning', 'currentOcclusionPx', 'tail.followDiagnostic', 'userMessageEntrance?.progress'):

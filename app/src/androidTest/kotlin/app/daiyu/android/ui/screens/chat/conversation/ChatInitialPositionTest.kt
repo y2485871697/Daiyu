@@ -116,6 +116,55 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         } finally { release.countDown() }
     }
 
+    fun testSidebarTailGrowthBeforeHandoffDoesNotAnimateIntoView() {
+        val measured = java.util.concurrent.atomic.AtomicBoolean(false)
+        val frames = CopyOnWriteArrayList<String>()
+        var visit by mutableStateOf("old")
+        var tall by mutableStateOf(false)
+        val previousProbe = ChatPageHostProbe.observer
+        try {
+            mainThread {
+                ChatPageHostProbe.observer = ChatPageHostProbe.Observer(allowReady = { owner ->
+                    if (owner == "new") {
+                        measured.set(true)
+                        false
+                    } else true
+                })
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        Box(Modifier.size(320.dp, 260.dp)) {
+                            val page = visit
+                            val switching = page == "new"
+                            ChatPageHost(page, onSidebarSwitchListDraw = { if (switching) frames += it() }) { _, ready ->
+                                val turns = listOf(ChatTurnUi.User("$page-user", "$page question"),
+                                    ChatTurnUi.Assistant("$page-tail", status = RunStatus.COMPLETED))
+                                ChatMessageList(turns, ChatScreenActions(),
+                                    scrollRequest = ChatScrollRequest(if (switching) 2L else 1L, allowPendingProjection = switching),
+                                    turnExtras = { Box(Modifier.fillMaxWidth().height(if (switching && tall) 3400.dp else 50.dp)) },
+                                    onPresentationReady = ready)
+                            }
+                        }
+                    }
+                }
+            }
+            ui.onNodeWithText("old question").assertIsDisplayed()
+            mainThread { visit = "new" }
+            ui.waitUntil(5_000) { measured.get() }
+            mainThread {
+                tall = true
+                // Re-evaluate the test-only handoff gate even if page readiness stayed true.
+                ChatPageHostProbe.observer = ChatPageHostProbe.Observer()
+            }
+            ui.waitUntil(5_000) { frames.isNotEmpty() }
+            val first = frames.first()
+            val overflow = first.substringAfter("tailOverflow=").substringBefore(' ').toInt()
+            assertTrue("Sidebar presented a reply before its tail was aligned: $first", overflow <= 1)
+            assertTrue("First frame still exposed the preceding bubble: $first", "rows=a1:" in first)
+        } finally {
+            mainThread { ChatPageHostProbe.observer = previousProbe }
+        }
+    }
+
     fun testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw() {
         val archived = 150
         val id = app.daiyu.android.domain.ConversationId("async-archive")

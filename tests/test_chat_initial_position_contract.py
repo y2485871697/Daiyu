@@ -107,6 +107,19 @@ class ChatInitialPositionContract(unittest.TestCase):
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()
         self.assertIn('testSidebarHandoffCommitsPositionedPageWhileOneProjectionIsBlocked', device)
 
+    def test_sidebar_late_tail_growth_aligns_before_handoff_without_paced_follow(self):
+        chat = CHAT.read_text()
+        self.assertIn('mutableStateOf(allowPendingProjection && initialPositionPending)', chat)
+        self.assertIn('followBottom && touchEpoch == requestTouchEpoch', chat)
+        self.assertIn('val landingReady = !sidebarLandingOwnsFollow() || sidebarLandingAligned(layout)', chat)
+        self.assertIn('formatted && landingReady', chat)
+        self.assertIn('val alignment = sidebarLandingOwnsFollow() ||', chat)
+        self.assertIn('var delta = if (alignment || documentOverflow) followDistance else 0f', chat)
+        self.assertIn('(!sidebarLandingOwnsFollow() || sidebarLandingAligned(listState.layoutInfo))', chat)
+        self.assertIn('chatView.post { sidebarLandingPending = false }', chat)
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()
+        self.assertIn('testSidebarTailGrowthBeforeHandoffDoesNotAnimateIntoView', device)
+
     def test_async_archive_reindexes_the_measured_recent_anchor_before_drawing(self):
         chat = CHAT.read_text()
         attach = chat.split('val appliedArchivePrefix = remember(listState)', 1)[1].split('val allowPendingProjection', 1)[0]

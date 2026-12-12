@@ -114,7 +114,7 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('clearanceLayout.viewportLoss.reset()', disabled)
         self.assertIn('clearanceLayout.followViewport = null', disabled)
         self.assertIn('listState.scrollToItem(index)', follow)
-        self.assertIn('layout.viewportSize, Triple(layout.beforeContentPadding, layout.afterContentPadding, currentOcclusionPx + currentFollowClearancePx), Triple(resumeReady, currentNestedTail.contentHeight, Triple(currentTailKey, currentNestedTail, currentNestedTail.textClearance.typingPending))))', ' '.join(follow.split()))
+        self.assertIn('layout.viewportSize, Triple(layout.beforeContentPadding, layout.afterContentPadding, currentOcclusionPx + currentFollowClearancePx), Triple(resumeReady to sidebarLandingOwnsFollow(), currentNestedTail.contentHeight, Triple(currentTailKey, currentNestedTail, currentNestedTail.textClearance.typingPending))))', ' '.join(follow.split()))
         observation = self.chat.split('fun observeFollowViewport(', 1)[1].split('fun correctFollowClearance()', 1)[0]
         self.assertIn('val viewport = Triple(layout.viewportSize, layout.beforeContentPadding, currentOcclusionPx + currentFollowClearancePx)', ' '.join(observation.split()))
         self.assertNotIn('layout.afterContentPadding', observation)
@@ -126,7 +126,7 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('projectionReady(tail)', resume)
         self.assertNotIn('revealSettled(', resume)
         self.assertIn('if (followDistance <= 0f)', follow)
-        self.assertIn('val alignment = resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing', follow)
+        self.assertIn('val alignment = sidebarLandingOwnsFollow() || resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing', ' '.join(follow.split()))
         self.assertIn("last.size >= layout.viewportSize.height - currentOcclusionPx", follow)
         self.assertIn("if (!alignment && !documentOverflow)", follow)
         self.assertIn('var delta = if (alignment || documentOverflow) followDistance else 0f', follow)

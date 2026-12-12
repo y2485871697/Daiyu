@@ -774,6 +774,15 @@ internal fun ChatMessageList(
         }
     }
     val allowPendingProjection by rememberUpdatedState(scrollRequest?.allowPendingProjection == true)
+    var sidebarLandingPending by remember(listState) { mutableStateOf(allowPendingProjection && initialPositionPending) }
+    fun sidebarLandingOwnsFollow(): Boolean = sidebarLandingPending && allowPendingProjection &&
+        followBottom && touchEpoch == requestTouchEpoch
+    fun sidebarLandingAligned(layout: LazyListLayoutInfo): Boolean {
+        val tail = layout.visibleItemsInfo.lastOrNull { it.index == currentTailIndex && it.key == currentTailKey }
+            ?: return false
+        val bottom = layout.viewportEndOffset - maxOf(layout.afterContentPadding, currentOcclusionPx + currentFollowClearancePx)
+        return tail.offset.toLong() + tail.size <= bottom + 1L || !listState.canScrollForward
+    }
     val workflowTailOwner = remember(tailAssistant) { tailAssistant?.takeIf { it.workflowContent().work != null }?.listKey }
     val currentWorkflowTailOwner by rememberUpdatedState(workflowTailOwner)
     val nestedStates = remember { mutableMapOf<String, StreamingTailViewport>() }
@@ -1530,7 +1539,7 @@ internal fun ChatMessageList(
             Triple(canFollowBottom(), Triple(index, last?.offset ?: Int.MIN_VALUE, last?.size ?: 0),
                 Triple(layout.viewportSize, Triple(layout.beforeContentPadding, layout.afterContentPadding,
                     currentOcclusionPx + currentFollowClearancePx),
-                    Triple(resumeReady, currentNestedTail.contentHeight,
+                    Triple(resumeReady to sidebarLandingOwnsFollow(), currentNestedTail.contentHeight,
                         Triple(currentTailKey, currentNestedTail, currentNestedTail.textClearance.typingPending)))) to
                 (listState.canScrollForward to (tail?.let(::revealSettled) == true))
         }.collect { target ->
@@ -1624,7 +1633,9 @@ internal fun ChatMessageList(
                     return@collect
                 }
                 // Reveal may be waiting for this very movement to clear its next line.
-                val alignment = resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing
+                // Overflow present before the first presented draw is placement, not live growth.
+                val alignment = sidebarLandingOwnsFollow() ||
+                    resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing
                 val documentOverflow = tail?.listKey == currentTailKey && tail?.isStreaming == true &&
                     currentPacedDocumentOwner != currentTailKey &&
                     (tail.hasBodyTextActions() && tail.workProcess?.running != true || tail.hasLiveWorkflowReasoning()) &&
@@ -1909,10 +1920,11 @@ internal fun ChatMessageList(
                 !projectionReady(turn)
             }
             val confirmedEmpty = currentHistoryReady && currentTurns.isEmpty() && currentTailIndex < 0
+            val landingReady = !sidebarLandingOwnsFollow() || sidebarLandingAligned(layout)
             currentHistoryReady && !currentRetainingRows &&
                 layout.viewportSize.width > 0 && layout.viewportSize.height > 0 &&
                 (confirmedEmpty || !initialPositionPending && layout.visibleItemsInfo.isNotEmpty() &&
-                    (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) && formatted)
+                    (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) && formatted && landingReady)
         }.collect { ready -> currentPresentationReady(ready) }
     }
 
@@ -2083,6 +2095,10 @@ internal fun ChatMessageList(
                     }
                     if (!initialPositionPending) {
                         drawContent()
+                        if (presentationActive && sidebarLandingPending &&
+                            (!sidebarLandingOwnsFollow() || sidebarLandingAligned(listState.layoutInfo))) {
+                            chatView.post { sidebarLandingPending = false }
+                        }
                         switchListDraw?.invoke {
                             val layout = listState.layoutInfo
                             var pendingSettled = 0
@@ -2100,12 +2116,14 @@ internal fun ChatMessageList(
                             }
                             val listTop = clearanceLayout.coordinates?.takeIf { it.isAttached }?.positionInWindow()?.y
                             val tail = currentNestedTail
+                            val last = layout.visibleItemsInfo.lastOrNull { it.index == currentTailIndex && it.key == currentTailKey }
+                            val overflow = last?.let { it.offset + it.size + layout.afterContentPadding - layout.viewportEndOffset }
                             "first=${listState.firstVisibleItemIndex}:${listState.firstVisibleItemScrollOffset} " +
                                 "rows=$rows total=${layout.totalItemsCount} top=$listTop viewport=${layout.viewportSize.height} " +
                                 "bottomPad=${layout.afterContentPadding} occlusion=$currentOcclusionPx clearance=$currentFollowClearancePx " +
                                 "pendingSettled=$pendingSettled pendingRunning=$pendingRunning follow=$followBottom " +
                                 "dragging=$currentDragging scrolling=${listState.isScrollInProgress} " +
-                                "tail=${currentTailIndex}:${tail.contentHeight}:${tail.scrollOffset} " +
+                                "tail=${currentTailIndex}:${tail.contentHeight}:${tail.scrollOffset} tailOverflow=$overflow " +
                                 "followStep=${tail.followDiagnostic} userEntrance=${userMessageEntrance?.progress?.value}"
                         }
                         val receipt = replyDraw.value

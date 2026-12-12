@@ -184,7 +184,14 @@ internal fun ReportedReasoningCard(
         (manualExpansion || visibility.isIdle && !visibility.currentState && !visibility.targetState)
     SideEffect {
         onHandoffReady(appearance?.settled != false && handoffReady)
-        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) disclosure.trace("reasoning_disclosure_state",
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        if (trace.active) disclosure.trace("reasoning_disclosure_state",
+            "row" to trace.replayOwnerId(replyKey), "scope" to visualScope?.diagnosticId,
+            "active" to !detached, "arrived" to arrived, "retires_in_background" to backgroundCompletion,
+            "ended_summaries" to summaryDisplays.count { it.reported.activeSinceNanos == null },
+            "background_receipts" to summaryDisplays.count { it.completedOffscreen },
+            "waiting_summaries" to summaryDisplays.count { it.waitingForReveal },
+            "first_presentation_summaries" to summaryDisplays.count { it.firstPresentation },
             "thinking" to isThinking, "expanded" to expanded, "manual_override" to currentOverride,
             "static" to staticExpansion, "parent_expanded" to parentExpanded, "paused" to paused,
             "current" to visibility.currentState, "target" to visibility.targetState, "idle" to visibility.isIdle,

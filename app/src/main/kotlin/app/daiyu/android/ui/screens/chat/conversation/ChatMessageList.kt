@@ -781,10 +781,26 @@ internal fun ChatMessageList(
                 control.workflowScope.restoreWorkflowSnapshot(row, snapshot)
                 restored[0] = true
                 val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
-                if (trace.active) trace.sample("workflow_reopen_snapshot",
-                    "row" to trace.replayOwnerId(row), "reply" to control.diagnosticId,
-                    "scope" to control.workflowScope.diagnosticId, "sections" to snapshot.presentationSections().size,
-                    "steps" to snapshot.steps.size, "current_tail_content_count" to tailAssistant?.content?.size)
+                if (trace.active) {
+                    val sections = snapshot.presentationSections()
+                    trace.sample("workflow_reopen_snapshot",
+                        "row" to trace.replayOwnerId(row), "reply" to control.diagnosticId,
+                        "scope" to control.workflowScope.diagnosticId, "sections" to sections.size,
+                        "steps" to snapshot.steps.size, "current_tail_content_count" to tailAssistant?.content?.size)
+                    sections.forEachIndexed { index, section ->
+                        val steps = section.withResolvedTerminalCards().steps
+                        val key = workflowSectionKey(row, index)
+                        val tools = steps.filterIsInstance<MessageContentUi.Tool>()
+                        val reasoning = steps.filterIsInstance<MessageContentUi.Reasoning>()
+                        trace.sample("workflow_reopen_section", "row" to trace.replayOwnerId(key),
+                            "scope" to control.workflowScope.diagnosticId, "section" to index,
+                            "admitted_entries" to control.workflowScope.admittedWorkflowSteps(key, steps),
+                            "tools" to tools.size, "completed_tools" to tools.count { it.step.state == WorkStepState.OK },
+                            "reasoning" to reasoning.size,
+                            "ended_reasoning" to reasoning.count { it.reported.activeSinceNanos == null },
+                            "received_body_chars" to control.workflowScope.reopenedBody(key).sumOf { it.text.length })
+                    }
+                }
             }
         }
     }

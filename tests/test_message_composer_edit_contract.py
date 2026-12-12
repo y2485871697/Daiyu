@@ -75,10 +75,10 @@ class MessageComposerEditContract(unittest.TestCase):
         source = (UI / 'ComposerMessageEdit.kt').read_text()
         self.assertIn('ComposerHeaderButton("取消编辑", "message-edit-cancel", enabled, onCancel)', source)
         button = source.split('internal fun ComposerHeaderButton', 1)[1].split('/**', 1)[0]
-        for expected in ('widthIn(min = 72.dp)', 'heightIn(min = 40.dp)', 'Alignment.Center', 'colors.secondaryContainer', 'colors.onSecondary'):
+        for expected in ('widthIn(min = 72.dp)', 'height(ComposerHeaderControlHeight)', 'Alignment.Center', 'colors.secondaryContainer', 'colors.onSecondary'):
             self.assertIn(expected, button)
-        self.assertNotIn('.height(', button)
-        self.assertNotIn('max =', button)
+        self.assertIn('internal val ComposerHeaderControlHeight = 26.dp', composer)
+        self.assertIn('heightIn(min = ComposerHeaderControlHeight)', composer)
 
     def test_queue_requires_rows_and_shares_the_centered_header_slot(self):
         composer = (UI / 'ChatComposer.kt').read_text()
@@ -99,22 +99,21 @@ class MessageComposerEditContract(unittest.TestCase):
                       '"queued-messages-open").assertDoesNotExist()'):
             self.assertIn(token, runtime)
 
-    def test_cancel_background_is_compact_without_reducing_the_touch_slot(self):
+    def test_header_action_background_fits_existing_row_without_extra_vertical_padding(self):
         source = (UI / 'ComposerMessageEdit.kt').read_text()
         self.assertIn('ComposerHeaderButton("取消编辑", "message-edit-cancel", enabled, onCancel)', source)
         button = source.split('internal fun ComposerHeaderButton', 1)[1].split('/**', 1)[0]
         touch, background = button.split('        Box(', 1)
-        for expected in ('heightIn(min = 40.dp)', '.testTag(tag)',
-                         '.conversationClickable(enabled = enabled', 'onClick = onClick',
-                         '.padding(vertical = 3.dp)'):
+        for expected in ('height(ComposerHeaderControlHeight)', '.testTag(tag)',
+                         '.conversationClickable(enabled = enabled', 'onClick = onClick'):
             self.assertIn(expected, touch)
         self.assertNotIn('.background(', touch)
         self.assertNotIn('.clip(', touch)
-        for expected in ('heightIn(min = 26.dp)', '.testTag("$tag-background")',
-                         '.background(colors.secondaryContainer)', 'horizontal = 8.dp, vertical = 3.dp'):
+        self.assertNotIn('.padding(', touch)
+        for expected in ('fillMaxHeight()', '.testTag("$tag-background")',
+                         '.background(colors.secondaryContainer)', '.padding(horizontal = 8.dp)'):
             self.assertIn(expected, background)
         self.assertNotIn('.conversationClickable(', background)
-        self.assertNotIn('fillMaxHeight', background)
         self.assertNotIn('.height(', background)
 
     def test_image_only_edit_has_explicit_submit_state(self):

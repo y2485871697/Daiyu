@@ -97,6 +97,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal val ChatComposerVisualTopInset = 10.dp
+internal val ComposerHeaderControlHeight = 26.dp
 
 private enum class ComposerHeaderAction { NONE, QUEUE, CANCEL_EDIT }
 
@@ -507,7 +508,7 @@ internal fun ComposerChip(label: String, enabled: Boolean, onClick: () -> Unit, 
     val chrome = chatChromeColors().copy(accent = conversationColors().accent)
     val contentColor = if (visualEnabled) chrome.toolbar else colors.disabledOnSurface
     val modelColor = chrome.accent
-    Row(modifier.heightIn(min = 26.dp).clip(RoundedCornerShape(12.dp))
+    Row(modifier.heightIn(min = ComposerHeaderControlHeight).clip(RoundedCornerShape(12.dp))
         .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = enabled, role = Role.Button, onClickLabel = "选择模型",
             onClick = onClick, onLongClick = onLongClick),
         horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {

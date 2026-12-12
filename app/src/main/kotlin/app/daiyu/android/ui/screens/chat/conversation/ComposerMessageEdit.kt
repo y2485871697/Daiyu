@@ -7,7 +7,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,17 +47,17 @@ internal fun ComposerCancelEdit(enabled: Boolean, onCancel: () -> Unit) =
 internal fun ComposerHeaderButton(label: String, tag: String, enabled: Boolean, onClick: () -> Unit) {
     val colors = resolveAppearanceActions(LocalAppearanceDark.current)
     Box(
-        Modifier.widthIn(min = 72.dp).heightIn(min = 40.dp)
+        // Use the model chip's height so the action never changes the header's measurement.
+        Modifier.widthIn(min = 72.dp).height(ComposerHeaderControlHeight)
             .testTag(tag)
-            .conversationClickable(enabled = enabled, onClickLabel = label, onClick = onClick)
-            .padding(vertical = 3.dp),
+            .conversationClickable(enabled = enabled, onClickLabel = label, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.widthIn(min = 72.dp).heightIn(min = 26.dp)
+            Modifier.widthIn(min = 72.dp).fillMaxHeight()
                 .testTag("$tag-background")
                 .clip(RoundedCornerShape(12.dp)).background(colors.secondaryContainer)
-                .padding(horizontal = 8.dp, vertical = 3.dp),
+                .padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(label, color = colors.onSecondary,

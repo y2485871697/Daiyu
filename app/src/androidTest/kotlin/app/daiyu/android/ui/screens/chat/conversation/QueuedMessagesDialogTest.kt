@@ -67,9 +67,17 @@ class QueuedMessagesDialogTest : WiredActivityTestCase() {
         val edit = ui.onNodeWithTag("message-edit-cancel")
         fun assertCentered(button: SemanticsNodeInteraction) = assertEquals(
             header.fetchSemanticsNode().boundsInRoot.center.x, button.fetchSemanticsNode().boundsInRoot.center.x, 1f)
-        fun advance(ms: Long) { ui.mainClock.advanceTimeBy(ms); ui.waitForIdle() }
+        fun composerGeometry() = listOf("chat-composer-surface", "chat-composer-header", "chat-composer-divider").map {
+            ui.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot
+        }
         queue.assertDoesNotExist()
         edit.assertDoesNotExist()
+        val originalGeometry = composerGeometry()
+        fun advance(ms: Long) {
+            ui.mainClock.advanceTimeBy(ms)
+            ui.waitForIdle()
+            assertEquals("header actions must not move the input box or divider", originalGeometry, composerGeometry())
+        }
         val clock = ui.mainClock
         val automatic = clock.autoAdvance
         clock.autoAdvance = false

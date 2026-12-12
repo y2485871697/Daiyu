@@ -22,7 +22,7 @@ class ModelNameAlignmentContract(unittest.TestCase):
         self.assertIn('weight(1f, fill = false).modelNameOpticalAlignment()', composer)
         self.assertEqual(1, composer.count('modelNameOpticalAlignment()'))
         self.assertNotIn('offset(', composer)
-        for preserved in ('heightIn(min = 26.dp)', 'Modifier.size(13.dp)', 'fontSize = 13.sp, lineHeight = 18.sp',
+        for preserved in ('heightIn(min = ComposerHeaderControlHeight)', 'Modifier.size(13.dp)', 'fontSize = 13.sp, lineHeight = 18.sp',
                           'PlatformTextStyle(includeFontPadding = false)', 'onClick = onClick, onLongClick = onLongClick'):
             self.assertIn(preserved, composer)
 

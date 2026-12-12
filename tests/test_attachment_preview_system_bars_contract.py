@@ -91,7 +91,14 @@ class AttachmentPreviewSystemBarsContract(unittest.TestCase):
         self.assertNotIn(".hide(", window)
         device = (DEVICE / "ImageChatHostActivityTest.kt").read_text()
         probe = device.split("fun testDraftImagePreviewKeepsKeyboardAndEditorFocus()", 1)[1].split("\n    fun ", 1)[0]
-        self.assertIn("viewportBottom >= windowBottom - ime / 4f", probe)
+        self.assertIn("viewport.positionOnScreen.y - location[1]", probe)
+        self.assertIn("kotlin.math.abs(viewportBottom - windowBottom) <= slack", probe)
+        self.assertIn("setFitInsetsTypes(0)", window)
+        self.assertIn("FLAG_LAYOUT_IN_SCREEN", window)
+        self.assertIn("Theme_Daiyu_DraftMediaPreview", window)
+        self.assertIn('"android:windowIsFloating">false', (ROOT / "app/src/main/res/values/styles.xml").read_text())
+        self.assertNotIn(".then(controlInsets)", host.split("BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)", 1)[1].split("HorizontalPager", 1)[0])
+        self.assertEqual(2, host.count(".then(controlInsets)"))
         self.assertEqual(3, probe.count("awaitImeFrame(editor, visible = true)"))
         self.assertIn('node("chat-media-preview-close").performTouchInput', probe)
 

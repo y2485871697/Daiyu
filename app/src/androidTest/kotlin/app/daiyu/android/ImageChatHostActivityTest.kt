@@ -308,8 +308,11 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
                 val location = IntArray(2)
                 window.getLocationOnScreen(location)
                 val windowBottom = location[1] + window.height
-                assertTrue("Preview must cover the keyboard region without IME padding",
-                    ime > 0 && viewportBottom >= windowBottom - ime / 4f)
+                val slack = activity.resources.displayMetrics.density * 2
+                assertTrue("Preview starts at the host top, not below the status bar: ${viewport.positionOnScreen.y}",
+                    kotlin.math.abs(viewport.positionOnScreen.y - location[1]) <= slack)
+                assertTrue("Preview reaches the host bottom with the IME still visible: $viewportBottom / $windowBottom",
+                    ime > 0 && kotlin.math.abs(viewportBottom - windowBottom) <= slack)
             }
             node("chat-media-preview-close").performTouchInput { click() }
             node("chat-media-preview-viewport").assertDoesNotExist()

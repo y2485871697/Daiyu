@@ -161,8 +161,9 @@ internal fun ChatMediaPreviewDialog(selection: ChatMediaPreviewSelection,
             }
         }
         if (!keepHostIme) ChatMediaPreviewHideStatusBars()
-        val contentInsets = if (keepHostIme) Modifier.statusBarsPadding() else Modifier
-        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).then(contentInsets)
+        // Edge-to-edge media; only overlay controls avoid the visible system bar.
+        val controlInsets = if (keepHostIme) Modifier.statusBarsPadding() else Modifier
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)
             .testTag("chat-media-preview-viewport")) {
             // Rotate only the preview viewport; keep the Activity, player and media owner intact.
             Box(Modifier.align(Alignment.Center)
@@ -213,7 +214,7 @@ internal fun ChatMediaPreviewDialog(selection: ChatMediaPreviewSelection,
                         }
                     }
                 },
-                modifier = Modifier.align(Alignment.TopEnd).padding(24.dp).testTag("chat-media-download"),
+                modifier = Modifier.align(Alignment.TopEnd).then(controlInsets).padding(24.dp).testTag("chat-media-download"),
             ) {
                 Icon(Icons.Rounded.Download, contentDescription = "下载原件",
                     tint = MaterialTheme.colorScheme.primary)
@@ -228,7 +229,7 @@ internal fun ChatMediaPreviewDialog(selection: ChatMediaPreviewSelection,
             }
             if (keepHostIme) {
                 IconButton(onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.TopStart).padding(24.dp).testTag("chat-media-preview-close")) {
+                    modifier = Modifier.align(Alignment.TopStart).then(controlInsets).padding(24.dp).testTag("chat-media-preview-close")) {
                     Icon(Icons.Rounded.Close, contentDescription = "关闭预览", tint = Color.White)
                 }
             }

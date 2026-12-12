@@ -15,6 +15,13 @@ internal object DraftAttachmentImeTrace {
         return "windowFocus=${view.hasWindowFocus()} ime=$ime editor=$editor"
     }
 
+    private fun bounds(view: View): String {
+        if (!view.isLaidOut) return "unlaid"
+        val origin = IntArray(2)
+        view.getLocationOnScreen(origin)
+        return "${origin[0]},${origin[1]},${view.width},${view.height}"
+    }
+
     fun record(event: String, view: View) = Log.d(TAG, "$event ${state(view)}")
 
     fun observePreview(host: View, dialog: View, kind: String): () -> Unit {
@@ -24,7 +31,8 @@ internal object DraftAttachmentImeTrace {
         val tree = host.viewTreeObserver
         val listener = android.view.ViewTreeObserver.OnPreDrawListener {
             if (samples < 12) {
-                val next = "host[${state(host)}] dialog[${state(dialog)}]"
+                val next = "host[${state(host)} frame=${bounds(host.rootView)}] " +
+                    "dialog[${state(dialog)} frame=${bounds(dialog.rootView)} content=${bounds(dialog)}]"
                 if (next != previous) {
                     previous = next
                     samples++

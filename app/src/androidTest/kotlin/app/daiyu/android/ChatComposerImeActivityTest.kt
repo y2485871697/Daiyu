@@ -298,7 +298,9 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                 val frames = when (row.optString("event")) {
                     "chat_draft_ime_focus" -> {
                         if (startedAt != 0L && !row.getBoolean("focused")) {
-                            focusLossInsets += row.getInt("ime_inset_px")
+                            focusLossInsets += maxOf(row.getInt("ime_inset_px"), row.getInt("ime_source_px"),
+                                row.getInt("ime_target_px"))
+                            android.util.Log.i("DaiyuImeDismissal", "$path focus loss $row")
                         }
                         return@observe
                     }
@@ -323,6 +325,14 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
             } finally {
                 mainThread { lease.close() }
             }
+            if (openDrawer) {
+                assertBackgroundDraftDoesNotOwnFocus()
+                assertEquals("Drawer must not detach the served editor until IME has reached rest", listOf(0),
+                    focusLossInsets)
+            } else {
+                assertTrue("A direct IME dismissal must not transfer editor focus", focusLossInsets.isEmpty())
+                node("chat-draft").assertIsFocused()
+            }
             val tolerance = 2f
             fun report(phase: String, frames: List<DismissalSample>) {
                 val imeSettled = frames.firstOrNull { it.imeLift <= tolerance }
@@ -345,14 +355,6 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                     frame.imeLift.toFloat(), before.composerBottom - frame.composerBottom, tolerance)
                 assertEquals("$path send button must follow the IME in the same drawn frame: $frame",
                     frame.imeLift.toFloat(), restingSendBottom - frame.sendBottom, tolerance)
-            }
-            if (openDrawer) {
-                assertBackgroundDraftDoesNotOwnFocus()
-                assertEquals("Drawer must not detach the served editor until IME has reached rest", listOf(0),
-                    focusLossInsets)
-            } else {
-                assertTrue("A direct IME dismissal must not transfer editor focus", focusLossInsets.isEmpty())
-                node("chat-draft").assertIsFocused()
             }
         } finally {
             scales.forEach { (key, value) ->

@@ -45,6 +45,17 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
         self.assertIn('if (!drawerBlocksIme) searchImeClaimed = false', drawer)
         self.assertIn('claimSearchIme()\n                searchActive = true', drawer)
 
+    def test_drawer_releases_served_editor_only_after_all_ime_insets_rest(self):
+        composer = self.read(CHAT / 'ChatComposer.kt')
+        self.assertIn('maxOf(ime.getBottom(density), imeSource.getBottom(density), imeTarget.getBottom(density)) > 0', composer)
+        self.assertIn('val retainInputConnection = inputOwned || holdClosingEditor', composer)
+        self.assertIn('!drawerBlocksInput && pageActive && lifecycle.currentState', composer)
+        self.assertIn('.onPreviewKeyEvent { drawerBlocksInput }', composer)
+        header = self.read(CHAT / 'ChatTopBar.kt')
+        drawer_button = header.split('"打开侧边栏"', 1)[1].split('Column(', 1)[0]
+        self.assertIn('.keepManagedInputOnTap()', drawer_button)
+        self.assertNotIn('dismissImeOnTap', drawer_button)
+
     def test_drawer_ime_trace_records_same_frame_geometry_without_driving_layout(self):
         screen = self.read(CHAT / 'ChatScreen.kt')
         trace = self.read(CHAT / 'DrawerImeGeometryTrace.kt')

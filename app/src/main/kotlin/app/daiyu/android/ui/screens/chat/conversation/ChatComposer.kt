@@ -30,6 +30,8 @@ import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationSource
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -132,8 +134,14 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     val inputOwned = routeInputOwned && !drawerBlocksInput
     var inputFocused by remember { mutableStateOf(false) }
     val ime = WindowInsets.ime
+    val imeSource = WindowInsets.imeAnimationSource
+    val imeTarget = WindowInsets.imeAnimationTarget
     val density = LocalDensity.current
-    val imeStillOnScreen by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    // A final insets dispatch can arrive before the first (or last) animation frame.
+    // Keep the connection until the current inset AND the animation endpoints rest.
+    val imeStillOnScreen by remember(ime, imeSource, imeTarget, density) {
+        derivedStateOf { maxOf(ime.getBottom(density), imeSource.getBottom(density), imeTarget.getBottom(density)) > 0 }
+    }
     // Retain only the already-served editor. Disabling it or making it read-only
     // would switch Gboard to a different layout in the middle of the hide.
     val holdClosingEditor = drawerBlocksInput && routeInputOwned && !drawerSearchOwnsIme &&
@@ -384,7 +392,12 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                     val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
                                     if (trace.active && inputFocused != it.isFocused) {
                                         trace.record("chat_draft_ime_focus", "focused" to it.isFocused,
-                                            "ime_inset_px" to ime.getBottom(density))
+                                            "ime_inset_px" to ime.getBottom(density),
+                                            "ime_source_px" to imeSource.getBottom(density),
+                                            "ime_target_px" to imeTarget.getBottom(density),
+                                            "drawer_blocks_input" to drawerBlocksInput,
+                                            "route_input_owned" to routeInputOwned,
+                                            "retaining_input_connection" to retainInputConnection)
                                     }
                                     inputFocused = it.isFocused
                                     onInputFocusChanged(it.isFocused)

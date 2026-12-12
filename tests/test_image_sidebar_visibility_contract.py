@@ -14,10 +14,10 @@ class ImageSidebarVisibilityContract(unittest.TestCase):
         self.assertIn("imageHost.setVisible(false, selected?.id?.value,", opening)
         self.assertIn("speechHost.setVisible(false)", opening)
 
-    def test_route_visibility_does_not_retain_thumbnails_on_other_pages(self):
+    def test_only_chat_and_its_compression_sheet_retain_thumbnails(self):
         source = (SRC / "MainActivity.kt").read_text()
         self.assertIn('imageHost.setVisible(value == "chat" && !sidebarVisible, selected?.id?.value,\n'
-                      '                keepThumbnails = value == "chat")', source)
+                      '                keepThumbnails = value == "chat" || value == "context-management")', source)
         self.assertNotIn("keepThumbnails = true", source)
 
     def test_interaction_end_does_not_clear_or_renew_the_thumbnail_loader(self):
@@ -62,6 +62,7 @@ class ImageSidebarVisibilityContract(unittest.TestCase):
         self.assertIn('bitmap.recycle(); throw CancellationException("Image page left")', host)
         regression = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ImageChatHostActivityTest.kt").read_text()
         for check in ("testSidebarKeepsHistoryImageAndLoaderAcrossRepeatedOpenAndDismiss",
+                      "testCompressionSheetKeepsHistoryThumbnailWithoutOriginalPreviewLease",
                       "testRealPageExitRevokesThumbnailRetainedWhileSidebarWasOpen",
                       "assertSame(loader, host().historyLoader)", "assertFalse(media.isOpen())",
                       'node("drawer-dock-settings").performClick()', "assertFalse(pickerOpened)",

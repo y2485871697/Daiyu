@@ -700,6 +700,28 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         assertEquals(1, documents.opens.get())
     }
 
+    fun testCompressionSheetKeepsHistoryThumbnailWithoutOriginalPreviewLease() {
+        sendImageToHistory()
+        val loader = checkNotNull(host().historyLoader)
+        val originals = checkNotNull(host().mediaPreviews)
+        dismissIme()
+        ui.onNodeWithContentDescription("更多").assertIsDisplayed().performClick()
+        awaitUniqueTag("chat-menu:COMPRESS_CONTEXT")
+        node("chat-menu:COMPRESS_CONTEXT").scrollToVisible().assertIsEnabled().performClick()
+        awaitUniqueTag("context-management")
+        ui.waitForIdle()
+        assertSame(loader, host().historyLoader)
+        assertFalse(originals.isOpen())
+        assertNull(host().mediaPreviews)
+        ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true).assertExists()
+        ui.onNodeWithTag("message-image-unavailable:1", useUnmergedTree = true).assertDoesNotExist()
+        mainThread { activity.onBackPressedDispatcher.onBackPressed() }
+        node("context-management").assertDoesNotExist()
+        assertSame(loader, host().historyLoader)
+        assertTrue(checkNotNull(host().mediaPreviews).isOpen())
+        assertEquals(1, calls.get())
+    }
+
     fun testRestoredImageAcrossDrawerColdActivityAndSettings() = checkRestoredHistoryImage()
 
     private fun checkRestoredHistoryImage() {

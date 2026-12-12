@@ -1563,8 +1563,10 @@ class MainActivity : ComponentActivity() {
             }
             if (value != "chat") { cancelPaneConversationSelection(); cancelShizukuEditor(); cancelBrowserEditor() }
             speechHost.setVisible(value == "chat" && !sidebarVisible)
+            // The compression sheet covers chat without replacing its rendered history.
+            // Only thumbnails survive; the original-preview and picker leases still end.
             imageHost.setVisible(value == "chat" && !sidebarVisible, selected?.id?.value,
-                keepThumbnails = value == "chat")
+                keepThumbnails = value == "chat" || value == "context-management")
             retainedPageState = value
             refreshFloatingCall()
             syncHaptics()

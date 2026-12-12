@@ -145,6 +145,41 @@ class ContextManagementEntryActivityTest : WiredActivityTestCase() {
         assertNull(result.state.value.snapshot)
         return result
     }
+    fun testIdleConversationCanSubmitCompressionWhileAnotherReplyRuns() {
+        val idle = seedAndSelect()
+        val running = fixture.database.create("default")
+        val prompt = "another conversation keeps running"
+        val model = fixture.session(prompt, holdSeconds = 90)
+        val ticket = ChatController.TextSendTicket()
+        val result = java.util.concurrent.atomic.AtomicReference<ChatController.TextSendResult>()
+        fixture.database.draft(running.id, prompt)
+        mainThread {
+            assertTrue(fixture.controller.sendText(running, 1, 1, prompt, ticket) {
+                fixture.controller.acknowledgeTextSend(ticket)
+                result.set(it)
+            })
+        }
+        try {
+            awaitControl("other conversation entered the model") { result.get() != null && model.entered.count == 0L }
+            assertTrue(result.get() is ChatController.TextSendResult.Accepted)
+            val original = checkNotNull(fixture.controller.activeFor(running.id))
+            val visit = openAndAwait()
+            mainThread {
+                synchronized(fixture.controller) {
+                    assertTrue(visit.submitCompression(ContextManagementSelection(null, ProviderProtocol.RESPONSES)))
+                    val notice = fixture.controller.compressionActivities.single()
+                    assertEquals(idle.id.value, notice.conversationId)
+                    assertNull(notice.runId)
+                    assertFalse(notice.waiting)
+                    assertEquals(original.runId, fixture.controller.activeFor(running.id)?.runId)
+                }
+            }
+            awaitControl("the admitted compression worker exited") { fixture.controller.compressionActivities.isEmpty() }
+            assertEquals(original.runId, fixture.controller.activeFor(running.id)?.runId)
+            assertEquals(1L, model.cancelled.count)
+        } finally { model.release.countDown() }
+    }
+
     fun testCompressionSheetNeverSlidesOrRemountsChatOnRepeatedOpenAndClose() {
         val drawingWasEnabled = androidx.test.platform.graphics.HardwareRendererCompat.isDrawingEnabled()
         if (!drawingWasEnabled) androidx.test.platform.graphics.HardwareRendererCompat.setDrawingEnabled(true)

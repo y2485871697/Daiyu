@@ -27,7 +27,11 @@ internal object ChatHistoryPayload {
             var remaining = budget
             while (cursor.moveToNext()) {
                 remaining -= cursor.getLong(0)
-                require(remaining >= 0) { "当前可用内存不足以安全修改完整历史；原消息未变更" }
+                require(remaining >= 0) {
+                    android.util.Log.w("DaiyuHistoryMutation",
+                        "admission_rejected budget_bytes=$budget scanned_bytes=${budget - remaining}")
+                    "当前可用内存不足以安全修改完整历史；原消息未变更"
+                }
             }
         }
     }

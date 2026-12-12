@@ -682,7 +682,9 @@ class ChatController internal constructor(private val application:Application,
             if (!accepted) postCompressionActivity(waiting.copy(running = false, waiting = false))
             return accepted
         }
-        if (!idleAvailable() || hasLiveChildTasks(owner.conversationId)) return false
+        // The idle path modifies this conversation only. Other installed replies do not
+        // own its history; retain the shared preparation and storage fences.
+        if (!messageMutationsAvailable(owner.conversationId)) return false
         val token = reservePreparation(owner.conversationId)
         var compressionStarted = false
         val lease = object : ContextManagementLease {

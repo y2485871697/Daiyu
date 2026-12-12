@@ -40,7 +40,22 @@ internal fun CompressionProgressNotice(activity: CompressionActivity, modifier: 
     // Balance space the list already supplies before and after the notice.
     val top = (10.dp + externalGapDelta / 2f).coerceAtLeast(externalGapDelta.coerceAtLeast(0.dp))
     val bottom = top - externalGapDelta
-    Row(modifier.fillMaxWidth().testTag("chat-context-compressing")
+    val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+    val diagnostic = if (!trace.active) Modifier else {
+        val owner = remember(activity.id) { trace.newId() }
+        val coordinates = remember(activity.id) { arrayOfNulls<LayoutCoordinates>(1) }
+        Modifier.onGloballyPositioned { coordinates[0] = it }.drawWithContent {
+            drawContent()
+            if (trace.active) {
+                val placed = coordinates[0]?.takeIf { it.isAttached }
+                val visible = placed?.boundsInWindow()
+                trace.record("compression_progress_draw", "owner" to owner, "waiting" to activity.waiting,
+                    "anchored" to (activity.anchor != null), "top_px" to placed?.positionInWindow()?.y,
+                    "height_px" to size.height, "visible_top_px" to visible?.top, "visible_bottom_px" to visible?.bottom)
+            }
+        }
+    }
+    Row(modifier.fillMaxWidth().testTag("chat-context-compressing").then(diagnostic)
         .padding(start = 20.dp, end = 20.dp, top = top, bottom = bottom), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
         CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)

@@ -550,6 +550,16 @@ internal fun ChatMessageList(
     }
     val tailCompressions = compressionAfter[null].orEmpty()
     val compressionVisible = compressionAfter.isNotEmpty()
+    val compressionTrace = app.daiyu.android.diagnostics.ChatGeometryTrace
+    if (compressionTrace.active && allCompressions.isNotEmpty()) {
+        val activeNotices = remember(allCompressions, timeline) {
+            app.daiyu.android.timeline.compressionActivitiesByAnchor(allCompressions, timeline).values.sumOf { it.size }
+        }
+        val placedNotices = compressionAfter.values.sumOf { it.size }
+        SideEffect { compressionTrace.record("compression_progress_projection",
+            "active" to activeNotices, "placed" to placedNotices, "tail" to tailCompressions.size,
+            "turns" to turns.size, "indexed_prefix" to indexedPrefixSize) }
+    }
     // Accepted adds an empty reply item and its spacing. Reserve that same gap before it exists.
     val lastUser = turns.lastOrNull() as? ChatTurnUi.User
     val pendingRegeneration = revisionExit == null && regeneration != null && submissionPreview?.key == regeneration.key

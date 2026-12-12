@@ -64,7 +64,7 @@ class AttachmentPreviewSystemBarsContract(unittest.TestCase):
         text = (SRC / "ui/screens/chat/attachments/ImageAttachments.kt").read_text()
         self.assertIn("if (compact) ComposerImageAttachmentPreview(state, item, actions, loadPreview, numberOffset)", text)
         viewer = text.split("private fun ComposerImageAttachmentPreview(", 1)[1].split("/** Full-screen", 1)[0]
-        for value in ("remember(opened.key)", "state.ready.mapIndexed", "key = item.key.id", "edge.coerceIn(1, 2048)",
+        for value in ("remember(opened.key)", "state.ready.mapIndexed", "key = item.key.id", "loadPreview(item.attachment, edge)",
                       "actions.openOriginal(item.attachment)", 'ChatMediaPreviewDialog(selection, draftPreviewKind = "image")', "actions.onDismissPreview(opened.key)"):
             self.assertIn(value, viewer)
         self.assertNotIn("DialogProperties", viewer)
@@ -73,7 +73,7 @@ class AttachmentPreviewSystemBarsContract(unittest.TestCase):
         self.assertIn('testTag("chat-media-preview-retry:${item.key}")', modern)
         fixture = (DEVICE / "ui/screens/chat/attachments/ImageAttachmentsUiTest.kt").read_text()
         self.assertIn("testCompactPreviewPagesBothWaysAndRetriesWithoutChangingTheDraft", fixture)
-        self.assertIn("assertEquals(2048, fullEdge.get())", fixture)
+        self.assertIn("assertEquals(4096, fullEdge.get())", fixture)
 
     def test_draft_preview_covers_ime_without_taking_editor_focus(self):
         host = (SRC / "ui/media/ChatMediaPreviewHost.kt").read_text()

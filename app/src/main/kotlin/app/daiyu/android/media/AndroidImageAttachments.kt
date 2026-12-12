@@ -95,18 +95,33 @@ class AndroidImageAttachments(
     }
 
     /** A caller owns/recycles this bitmap; original persisted bytes are never recompressed. */
-    fun decodePreview(owner: ImageAttachmentOwner, attachment: ImageAttachment, maxEdge: Int = 1024): Bitmap =
-        decodeImagePreview(attachment, store.read(owner, attachment), maxEdge)
+    fun decodePreview(owner: ImageAttachmentOwner, attachment: ImageAttachment, maxEdge: Int = 1024): Bitmap {
+        require(maxEdge in 1..2048)
+        return decodeDisplay(owner, attachment, maxEdge)
+    }
+
+    internal fun decodeDisplay(owner: ImageAttachmentOwner, attachment: ImageAttachment, maxEdge: Int): Bitmap {
+        require(maxEdge in 1..IMAGE_DISPLAY_MAX_EDGE)
+        return decodeImagePreview(attachment, store.read(owner, attachment), maxEdge)
+    }
 }
 
 /** History has only the read capability; preview never looks up a draft or a provider URI. */
 class AndroidMessageImagePreviews(private val resolver: MessageImageResolver) {
-    fun decodePreview(owner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int = 1024): Bitmap =
-        decodeImagePreview(reference.asAttachment(), resolver.read(owner, reference), maxEdge)
+    fun decodePreview(owner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int = 1024): Bitmap {
+        require(maxEdge in 1..2048)
+        return decodeDisplay(owner, reference, maxEdge)
+    }
+
+    internal fun decodeDisplay(owner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int): Bitmap {
+        require(maxEdge in 1..IMAGE_DISPLAY_MAX_EDGE)
+        return decodeImagePreview(reference.asAttachment(), resolver.read(owner, reference), maxEdge)
+    }
 }
 
+internal const val IMAGE_DISPLAY_MAX_EDGE = 4096
+
 private fun decodeImagePreview(attachment: ImageAttachment, bytes: ByteArray, maxEdge: Int): Bitmap {
-    require(maxEdge in 1..2048)
     val orientation = if (attachment.mime == "image/jpeg") {
         try {
             bytes.inputStream().use {
@@ -137,7 +152,12 @@ private fun decodeImagePreview(attachment: ImageAttachment, bytes: ByteArray, ma
         ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
         else -> return bitmap
     }
-    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true).also {
-        if (it !== bitmap) bitmap.recycle()
+    return try {
+        Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true).also {
+            if (it !== bitmap) bitmap.recycle()
+        }
+    } catch (failure: Throwable) {
+        bitmap.recycle()
+        throw failure
     }
 }

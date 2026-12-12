@@ -100,6 +100,38 @@ class AndroidImageAttachmentsTest : InstrumentationTestCase() {
         assertTrue(original.contentEquals(store.read(owner, ref)))
     }
 
+    fun testDraftAndMessageViewerUseTheSameFullResolutionWithoutChangingThumbnail() {
+        val original = encoded(Bitmap.CompressFormat.PNG, 3072, 256)
+        source.writeBytes(original)
+        val ref = images.import(owner, uri)
+        val messageOwner = MessageImageOwner(owner.conversationId, "user-message")
+        val reference = MessageImageReference(messageOwner, ref.id, ref.mime, ref.bytes, ref.sha256, ref.width, ref.height)
+        val resolver = object : MessageImageResolver {
+            override fun read(expected: MessageImageOwner, ref: MessageImageReference): ByteArray {
+                check(expected == messageOwner && ref == reference)
+                return original
+            }
+            override fun freeze(expected: MessageImageOwner, refs: List<MessageImageReference>,
+                imageInputSupported: Boolean, isCancelled: () -> Boolean): List<FrozenImageAttachment> =
+                error("Viewer must not acquire upload authority")
+        }
+        val thumbnail = images.decodePreview(owner, ref, 256)
+        try {
+            val draft = images.decodeDisplay(owner, ref, IMAGE_DISPLAY_MAX_EDGE)
+            try {
+                val history = AndroidMessageImagePreviews(resolver).decodeDisplay(messageOwner, reference, IMAGE_DISPLAY_MAX_EDGE)
+                try {
+                    assertTrue(thumbnail.width <= 256)
+                    assertEquals(3072, draft.width)
+                    assertEquals(256, draft.height)
+                    assertTrue(draft.sameAs(history))
+                    assertTrue(original.contentEquals(store.read(owner, ref)))
+                    assertEquals(1, sourceOpens)
+                } finally { history.recycle() }
+            } finally { draft.recycle() }
+        } finally { thumbnail.recycle() }
+    }
+
     fun testJpegPreviewHonorsOrientationWithoutReencodingOriginal() {
         val jpeg = encoded(Bitmap.CompressFormat.JPEG, 64, 32)
         // A fixed EXIF orientation fixture does not depend on the device's metadata writer.

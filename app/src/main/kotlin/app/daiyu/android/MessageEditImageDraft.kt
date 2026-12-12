@@ -28,7 +28,10 @@ internal class MessageEditImageDraft(conversation: String, originalCount: Int,
     val blocked get() = attachments.state.value.let { it.selection != null || it.isImporting ||
         it.items.any { item -> item is ImageAttachmentItem.Failed } }
     val loader: ImageAttachmentPreviewLoader = { image, edge ->
-        withContext(Dispatchers.IO) { source.decodePreview(owner, image, edge).asImageBitmap() }
+        withContext(Dispatchers.IO) {
+            (if (edge <= 2048) source.decodePreview(owner, image, edge)
+            else source.decodeDisplay(owner, image, edge)).asImageBitmap()
+        }
     }
     fun select(): ImageAttachmentSelection? {
         if (!live || retainedImageCount + attachments.state.value.items.size >= 8) {

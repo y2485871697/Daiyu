@@ -76,7 +76,7 @@ data class ImageAttachmentsActions(
 
 /**
  * Load app-owned image data, not the original picker URI. Called on Dispatchers.IO, with a bounded
- * edge (256 for thumbnails, 2048 for full preview); may throw. The host/cache owns the ImageBitmap
+ * edge (thumbnail sizes for inline tiles, up to 4096 for the shared viewer); may throw. The host/cache owns the ImageBitmap
  * and must not recycle it while displayed. No destructive bitmap disposal is done by this UI.
  */
 typealias ImageAttachmentPreviewLoader = suspend (ImageAttachment, Int) -> ImageBitmap
@@ -302,7 +302,7 @@ private fun ComposerImageAttachmentPreview(
             ChatMediaPreviewItem(
                 key = item.key.id, mimeType = item.attachment.mime,
                 displayName = "图片 ${numberOffset + index + 1}",
-                loadImage = { edge -> loadPreview(item.attachment, edge.coerceIn(1, 2048)) },
+                loadImage = { edge -> loadPreview(item.attachment, edge) },
                 openOriginal = { actions.openOriginal(item.attachment) },
             )
         }

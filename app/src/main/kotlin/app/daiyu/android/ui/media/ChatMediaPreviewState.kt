@@ -4,7 +4,7 @@ import androidx.compose.ui.geometry.Offset
 
 internal const val CHAT_MEDIA_PREVIEW_MIN_ZOOM = 1f
 internal const val CHAT_MEDIA_PREVIEW_MAX_ZOOM = 5f
-internal const val CHAT_MEDIA_PREVIEW_DISPLAY_EDGE = 4096
+internal const val CHAT_MEDIA_PREVIEW_DISPLAY_EDGE = app.daiyu.android.media.IMAGE_DISPLAY_MAX_EDGE
 
 /** Keys are opaque owner identifiers, not URLs or paths; never rewrite them. */
 internal fun chatMediaPreviewGallery(gallery: List<ChatMediaPreviewItem>): List<ChatMediaPreviewItem> =

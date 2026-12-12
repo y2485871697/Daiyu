@@ -739,7 +739,10 @@ internal class PreviewLease(private val controller: ChatController, val conversa
         // Larger original-preview requests still take the full read path.
         val cached = cachedDraftThumbnail(image)?.takeIf { edge <= 384 && it.width <= edge && it.height <= edge &&
             maxOf(it.width, it.height) >= minOf(edge, maxOf(image.width, image.height)) }
-        cached ?: decode { controller.imageAttachments.decodePreview(image.owner, image, edge) }.also { bitmap ->
+        cached ?: decode {
+            if (edge <= 2048) controller.imageAttachments.decodePreview(image.owner, image, edge)
+            else controller.imageAttachments.decodeDisplay(image.owner, image, edge)
+        }.also { bitmap ->
             if (edge <= 384) synchronized(this) {
                 if (open.get() && (draftThumbnails.get(image)?.let { maxOf(it.width, it.height) } ?: 0) < maxOf(bitmap.width, bitmap.height))
                     draftThumbnails.put(image, bitmap)

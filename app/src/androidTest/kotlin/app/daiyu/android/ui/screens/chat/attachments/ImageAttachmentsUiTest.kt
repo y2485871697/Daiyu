@@ -225,7 +225,7 @@ class ImageAttachmentsUiTest : WiredActivityTestCase() {
         ui.waitUntil(5_000) {
             ui.onAllNodes(hasTestTag("chat-media-preview-retry:${first.id}")).fetchSemanticsNodes().isEmpty()
         }
-        assertEquals(2048, fullEdge.get())
+        assertEquals(4096, fullEdge.get())
         ui.waitUntil(5_000) { colorPixels("chat-media-preview-viewport", androidx.compose.ui.graphics.Color.Magenta) > 0 }
         awaitNodeTouchReady(node("chat-media-preview-viewport"))
         node("chat-media-preview-viewport").performTouchInput { swipeLeft() }

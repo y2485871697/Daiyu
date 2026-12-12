@@ -159,6 +159,16 @@ class LinuxFilesStyleContract(unittest.TestCase):
         self.assertIn('if (busy) SettingsNote("正在读取共享状态")', shared)
         self.assertIn('else if (loaded && request == null && grants.isEmpty())', shared)
 
+    def test_file_operation_banner_does_not_show_success(self):
+        for name in ('LinuxRootfsPanel.kt', 'PrivateWorkspacePanel.kt'):
+            source = read(name)
+            with self.subTest(panel=name):
+                for message in ('条目已删除', '条目已重命名', '文件夹已创建', '文件已导入私有工作区', '文件已导出'):
+                    self.assertNotIn(message, source)
+                self.assertIn('删除未完成；部分内容可能已移除，请刷新检查', source)
+                self.assertIn('重命名失败；名称可能已存在或条目已变更', source)
+                self.assertIn('if (current()) load(clearNotice = false)', source)
+
     def test_empty_errors_confirmations_and_access_fences_remain(self):
         for name, texts in {
             'PrivateWorkspacePanel.kt': ['此私有目录为空', '仅显示前 100 项，请缩小目录范围',

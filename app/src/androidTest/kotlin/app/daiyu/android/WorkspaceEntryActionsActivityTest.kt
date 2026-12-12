@@ -48,6 +48,7 @@ class WorkspaceEntryActionsActivityTest : WiredActivityTestCase() {
             awaitUniqueTag("linux-rootfs-entry:etc")
             reveal("linux-rootfs-entry:etc", "Rootfs文件测试").performTouchInput { longClick() }
             node("workspace-entry-action-sheet").assertDoesNotExist()
+            ui.onNodeWithText("Rootfs 系统目录和符号链接不允许重命名或删除").assertIsDisplayed()
             assertTrue(File(rootfs, "etc").isDirectory)
             val retainedRow = retainedLongClickCallback(reveal("linux-rootfs-entry:project", "Rootfs文件测试"))
             realPauseResume(activity)
@@ -79,6 +80,7 @@ class WorkspaceEntryActionsActivityTest : WiredActivityTestCase() {
             node("prompt-input").performTextReplacement("renamed")
             node("dialog-confirm").performClick()
             awaitUniqueTag("linux-rootfs-entry:renamed")
+            ui.onNodeWithText("条目已重命名").assertDoesNotExist()
             assertEquals("keep", File(rootfs, "renamed/keep").readText())
             reveal("linux-rootfs-entry:renamed", "Rootfs文件测试").performTouchInput { longClick() }
             node("workspace-entry-action:delete").performClick()
@@ -89,7 +91,11 @@ class WorkspaceEntryActionsActivityTest : WiredActivityTestCase() {
             node("workspace-entry-action:delete").performClick()
             assertDeleteConfirmation("删除这个文件夹？")
             node("dialog-confirm").performClick()
-            ui.waitUntil(5_000) { !File(rootfs, "renamed").exists() }
+            ui.waitUntil(5_000) {
+                !File(rootfs, "renamed").exists() &&
+                    ui.onAllNodesWithTag("linux-rootfs-entry:renamed").fetchSemanticsNodes().isEmpty()
+            }
+            ui.onNodeWithText("条目已删除").assertDoesNotExist()
             assertTrue(File(rootfs, "etc").isDirectory)
         } finally { mainThread { activity.setContent {} }; fixtureRoot.deleteRecursively() }
     }

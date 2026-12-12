@@ -82,7 +82,7 @@ internal fun rememberLinuxRootfsPanel(root: File?, parentVisit: AtomicBoolean = 
         creating == null && listing?.entries?.any { it === entry } == true && mutable(entry)
     fun modify(entry: PrivateWorkspaceFiles.Entry, name: String?) {
         if (!actionCurrent(entry)) return
-        actions = null; busy = true; onOccupied(true)
+        actions = null; notice = null; busy = true; onOccupied(true)
         val at = epoch.get()
         val token = AtomicBoolean(false); request = token
         scope.launch {
@@ -92,7 +92,6 @@ internal fun rememberLinuxRootfsPanel(root: File?, parentVisit: AtomicBoolean = 
                     if (name == null) fileAccess().deleteTree(entry, cancelled)
                     else fileAccess().rename(entry, name, cancelled)
                 }
-                if (current() && epoch.get() == at) notice = if (name == null) "条目已删除" else "条目已重命名"
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { if (current()) notice = if (name == null)
                 "删除未完成；部分内容可能已移除，请刷新检查" else "重命名失败；名称可能已存在或条目已变更" }
@@ -110,7 +109,7 @@ internal fun rememberLinuxRootfsPanel(root: File?, parentVisit: AtomicBoolean = 
         onConfirm = { name ->
             if (current() && createDirectory != null && !sharedBusy() && root != null && creating === creation && !busy && request == null &&
                 listing?.directory === creation) {
-                creating = null; busy = true; onOccupied(true)
+                creating = null; notice = null; busy = true; onOccupied(true)
                 val at = epoch.get()
                 val token = AtomicBoolean(false); request = token
                 scope.launch {
@@ -118,7 +117,6 @@ internal fun rememberLinuxRootfsPanel(root: File?, parentVisit: AtomicBoolean = 
                         withContext(Dispatchers.IO) {
                             createDirectory(creation, name) { !visit.get() || !parentVisit.get() || token.get() || !ownerCurrent() || epoch.get() != at }
                         }
-                        if (current() && request === token && !token.get()) notice = "文件夹已创建"
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: Exception) {
                         if (current() && request === token && !token.get()) notice =

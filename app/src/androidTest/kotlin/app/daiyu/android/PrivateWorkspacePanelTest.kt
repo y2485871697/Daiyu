@@ -72,7 +72,8 @@ class PrivateWorkspacePanelTest : WiredActivityTestCase() {
             awaitUniqueTag("dialog-confirm")
             node("dialog-confirm").assertIsDisplayed().assertIsEnabled().performClick()
             ui.waitUntil(5_000) { !File(sub, "keep.txt").exists() }
-            ui.waitUntil(5_000) { ui.onAllNodesWithText("条目已删除").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("此私有目录为空").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("条目已删除").assertDoesNotExist()
             reveal("workspace-private-parent", "私有文件测试").performClick()
             ui.waitUntil(5_000) { ui.onAllNodesWithTag("workspace-private-entry:sub").fetchSemanticsNodes().size == 1 }
             val retained = retainedLongClickCallback(reveal("workspace-private-entry:sub", "私有文件测试"))
@@ -129,6 +130,7 @@ class PrivateWorkspacePanelTest : WiredActivityTestCase() {
                 awaitDialogTouchReady(node("dialog-confirm"))
                 node("dialog-confirm").performClick()
                 awaitUniqueTag("workspace-private-entry:${renamed.name}")
+                ui.onNodeWithText("条目已重命名").assertDoesNotExist()
                 assertFalse(original.exists())
                 assertEquals("keep", renamed.readText())
             } finally { gate.set(false); mainThread { activity.setContent {} }; ui.waitForIdle(); storage.deleteRecursively() }
@@ -187,6 +189,7 @@ class PrivateWorkspacePanelTest : WiredActivityTestCase() {
             node("dialog-confirm").performClick()
             ui.waitUntil(5_000) { File(storage, "new-rootfs-directory").isDirectory }
             awaitUniqueTag("linux-rootfs-entry:new-rootfs-directory")
+            ui.onNodeWithText("文件夹已创建").assertDoesNotExist()
             node("workspace-private-import").assertDoesNotExist()
             assertTrue(gate.get())
         } finally { gate.set(false); mainThread { activity.setContent {} }; ui.waitForIdle(); storage.deleteRecursively() }

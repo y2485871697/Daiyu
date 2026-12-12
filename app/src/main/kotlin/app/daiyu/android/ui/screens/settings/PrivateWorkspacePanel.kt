@@ -63,6 +63,7 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
     var transferBytes by remember(files) { mutableLongStateOf(0L) }
     var transferTotal by remember(files) { mutableStateOf<Long?>(null) }
     var transferCancellation by remember(files) { mutableStateOf<AtomicBoolean?>(null) }
+    var transferCancelling by remember(files) { mutableStateOf(false) }
     LaunchedEffect(transferCancellation) {
         while (transferCancellation != null) {
             transferBytes = transferred.get()
@@ -108,9 +109,9 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
             try {
                 val at = lifecycle.withResumed {
                     check(visit.get() && parentVisit.get() && pending === ticket && !busy && !sharedBusy())
-                    pending = null; busy = true; readCancellation?.set(true); request = null
+                    pending = null; notice = null; busy = true; readCancellation?.set(true); request = null
                     transferred.set(0); transferBytes = 0; transferTotal = ticket.source?.size
-                    transferCancellation = AtomicBoolean(false)
+                    transferCancelling = false; transferCancellation = AtomicBoolean(false)
                     Any().also { operation = it; request = it }
                     epoch.get()
                 }
@@ -136,7 +137,6 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
                         checkNotNull(context.contentResolver.openOutputStream(uri, "wt")) { "workspace_destination_unavailable" }
                     }, ::cancelled, transferred::set)
                 }
-                if (current() && permitted(at) && request === operation) notice = if (importing) "文件已导入私有工作区" else "文件已导出"
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 if (current() && visit.get() && request === operation) notice = when {
@@ -165,7 +165,7 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
         !busy && !sharedBusy() && pending == null && creating == null && request == null && listing?.entries?.any { it === ticket.entry } == true
     fun modify(ticket: WorkspaceAction, name: String?) {
         if (!actionCurrent(ticket)) return
-        actions = null; busy = true; onOccupied(true); readCancellation?.set(true)
+        actions = null; notice = null; busy = true; onOccupied(true); readCancellation?.set(true)
         val token = Any(); request = token
         scope.launch {
             try {
@@ -173,7 +173,6 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
                     if (name == null) files.deleteTree(ticket.entry) { !permitted(ticket.epoch) }
                     else files.rename(ticket.entry, name) { !permitted(ticket.epoch) }
                 }
-                if (current() && permitted(ticket.epoch) && request === token) notice = if (name == null) "条目已删除" else "条目已重命名"
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { if (current() && request === token) notice = if (name == null)
                 "删除未完成；部分内容可能已移除，请刷新检查" else "重命名失败；名称可能已存在或条目已变更" }
@@ -197,12 +196,11 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
         onConfirm = { name ->
             if (creating === creation && current() && permitted(creation.epoch) && !busy && !sharedBusy() &&
                 pending == null && request == null && listing?.directory === creation.directory) {
-                creating = null; busy = true; onOccupied(true)
+                creating = null; notice = null; busy = true; onOccupied(true)
                 val token = Any(); request = token
                 scope.launch {
                     try {
                         withContext(Dispatchers.IO) { files.createDirectory(creation.directory, name) { !permitted(creation.epoch) } }
-                        if (current() && permitted(creation.epoch) && request === token) notice = "文件夹已创建"
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: Exception) {
                         if (current() && permitted(creation.epoch) && request === token) notice =
@@ -262,12 +260,13 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
         if (transferCancellation != null) {
             val copied = Formatter.formatShortFileSize(context, transferBytes)
             val total = transferTotal?.let { Formatter.formatShortFileSize(context, it) }
-            SettingsNote(if (total == null) "正在传输：$copied" else "正在传输：$copied / $total")
+            if (transferCancelling) SettingsNote("正在取消，等待当前读写结束")
+            else SettingsNote(if (total == null) "正在传输：$copied" else "正在传输：$copied / $total")
             val cancellation = transferCancellation
             SettingsRow("取消传输", tag = "workspace-private-cancel-transfer", onClick = {
                 if (current() && transferCancellation === cancellation) {
                     cancellation?.set(true)
-                    notice = "正在取消，等待当前读写结束"
+                    transferCancelling = true
                 }
             })
         } else if (busy) SettingsNote("正在处理私有文件")

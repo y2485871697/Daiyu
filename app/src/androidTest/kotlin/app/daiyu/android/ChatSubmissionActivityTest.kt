@@ -243,9 +243,17 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
             field("messageActionSnapshot") != null && !fixture.controller.dataBusy && state().turns.size == 4
         }
         val question = ui.onNodeWithTag("chat-turn:${retained.id.value}")
-        val oldReply = ui.onNodeWithTag("chat-turn:selected-answer")
+        val oldReplyTag = "chat-turn:selected-answer"
+        val oldReply = ui.onNodeWithTag(oldReplyTag)
         val list = ui.onNodeWithTag("chat-messages")
         val composer = ui.onNodeWithTag("chat-composer-surface")
+        val selected = ui.runOnIdle {
+            state().turns.filterIsInstance<app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi.Assistant>()
+                .single { it.id == "selected-answer" }
+        }
+        val regenerate = ui.onNodeWithTag("message-regenerate:${selected.actionKey}")
+        list.performScrollToIndex(3)
+        regenerate.performScrollTo().assertIsDisplayed().assertIsEnabled()
         val automatic = ui.mainClock.autoAdvance
         ui.mainClock.autoAdvance = false
         try {
@@ -254,10 +262,11 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
                 ui.waitForIdle()
                 awaitNativeWindowDraw(activity.window.decorView)
             }
-            list.performScrollToIndex(3)
             drawNextFrame()
             oldReply.assertIsDisplayed()
             question.assertIsNotDisplayed()
+            val oldReplyTop = oldReply.fetchSemanticsNode().positionInRoot.y
+            val fadeTolerance = 8 * activity.resources.displayMetrics.density
             val composerBefore = composer.fetchSemanticsNode().boundsInRoot
             val tolerance = 140 * activity.resources.displayMetrics.density
             fun assertLanded(phase: String) {
@@ -270,13 +279,19 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
                         composerBounds.top - questionBounds.bottom in 0f..tolerance)
                 assertEquals("$phase: the composer must not move", composerBefore, composerBounds)
             }
-            controlMain { retainedControls(activity).onRegenerate("selected-answer") }
+            regenerate.performClick()
             ui.waitUntil(5_000) {
                 drawNextFrame()
-                var cutPublished = false
-                controlMain { cutPublished = state().submissionPreview?.replaceFromKey != null &&
-                    state().turns.none { it.id == "selected-answer" } }
-                val firstAfterCut = cutPublished && !oldReply.isDisplayed()
+                val fadingReply = ui.onAllNodesWithTag(oldReplyTag).fetchSemanticsNodes().singleOrNull()
+                if (fadingReply != null) {
+                    assertEquals("The fading old reply must not be scrolled into alignment", oldReplyTop,
+                        fadingReply.positionInRoot.y, fadeTolerance)
+                }
+                // The preview projects the cut before MainActivity reloads its raw rows. Verify
+                // the real SQLite cut separately while the model request is still held below.
+                var replacementProjected = false
+                controlMain { replacementProjected = state().submissionPreview?.replaceFromKey == selected.listKey }
+                val firstAfterCut = replacementProjected && fadingReply == null
                 // Do not wait for the question to become visible: that would accept a late correction.
                 if (firstAfterCut) assertLanded("first frame after the old reply exits")
                 firstAfterCut

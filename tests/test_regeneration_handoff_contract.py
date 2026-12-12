@@ -61,9 +61,12 @@ class RegenerationHandoffContract(unittest.TestCase):
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
         fixture = device.split('fun testRegenerationFirstDrawAfterCutLandsOnRetainedQuestionAndDoesNotHop()', 1)[1].split('    fun test', 1)[0]
         first_frame = fixture.split('val firstAfterCut = ', 1)[1].split('assertTrue("Preparation is held', 1)[0]
-        self.assertTrue(first_frame.startswith('cutPublished && !oldReply.isDisplayed()'))
+        self.assertTrue(first_frame.startswith('replacementProjected && fadingReply == null'))
         self.assertIn('if (firstAfterCut) assertLanded(', first_frame)
         self.assertNotIn('question.isDisplayed()', first_frame)
+        self.assertIn('regenerate.performClick()', fixture)
+        self.assertIn('fadingReply.positionInRoot.y, fadeTolerance', fixture)
+        self.assertNotIn('state().turns.none', fixture)
         for token in ('ui.mainClock.autoAdvance = false', 'awaitNativeWindowDraw(activity.window.decorView)',
                       'composerBounds.top - questionBounds.bottom', 'assertEquals(0, fixture.opens.get())',
                       'assertLanded("handoff before any reply text")', 'session.release.countDown()'):

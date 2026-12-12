@@ -17,14 +17,15 @@ class IconAppearanceWiringTest {
     private fun Element.elements(tag: String): List<Element> = getElementsByTagName(tag).let { nodes ->
         (0 until nodes.length).map { nodes.item(it) as Element }
     }
-    private fun application(): Element {
+    private fun readXml(path: String): Element {
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = true
             setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
         }
-        return factory.newDocumentBuilder().parse(File(root, "app/src/main/AndroidManifest.xml"))
-            .documentElement.elements("application").single()
+        return factory.newDocumentBuilder().parse(File(root, path)).documentElement
     }
+
+    private fun application(): Element = readXml("app/src/main/AndroidManifest.xml").elements("application").single()
 
     @Test fun productionManifestHasExactlyCatalogAliasesAndOneDefaultEntrance() {
         val app = application()
@@ -47,8 +48,28 @@ class IconAppearanceWiringTest {
             assertEquals(listOf("android.intent.action.MAIN"), filters.single().elements("action").map { it.attr("name") })
             assertEquals(listOf("android.intent.category.LAUNCHER"), filters.single().elements("category").map { it.attr("name") })
         }
-        assertEquals("@drawable/${Task17IconCatalog.defaultEntry.resourceName}", app.attr("icon"))
-        assertEquals(app.attr("icon"), app.attr("roundIcon"))
+    }
+
+    @Test fun systemSurfacesUseWhiteAdaptiveDaiyuIconsIndependentlyOfLauncherAliases() {
+        val app = application()
+        assertEquals("@mipmap/ic_daiyu", app.attr("icon"))
+        assertEquals("@mipmap/ic_daiyu_round", app.attr("roundIcon"))
+        val res = "app/src/main/res"
+        val variants = listOf("ic_daiyu", "ic_daiyu_round")
+        for (name in variants) {
+            val icon = readXml("$res/mipmap-anydpi-v26/$name.xml")
+            assertEquals("adaptive-icon", icon.tagName)
+            assertEquals("@drawable/ic_daiyu_background", icon.elements("background").single().attr("drawable"))
+            assertEquals("@drawable/ic_daiyu_foreground", icon.elements("foreground").single().attr("drawable"))
+        }
+        val background = readXml("$res/drawable/ic_daiyu_background.xml")
+        assertEquals("#FFFFFF", background.elements("solid").single().attr("color"))
+        for (density in listOf("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi")) {
+            val layers = variants.map { "mipmap-$density/$it.png" } + "drawable-$density/ic_daiyu_foreground.png"
+            for (path in layers) {
+                assertTrue(path, File(root, "$res/$path").isFile)
+            }
+        }
     }
 
     @Test fun targetRemainsEnabledAndDocumentsUseDedicatedReceiverWithoutDuplicateLauncher() {
@@ -67,8 +88,11 @@ class IconAppearanceWiringTest {
         }
         assertNotEquals("false", receiver.attr("enabled"))
         assertEquals("true", receiver.attr("exported"))
+        assertTrue(receiver.attr("icon").isEmpty())
+        assertTrue(receiver.attr("roundIcon").isEmpty())
         val filters = receiver.elements("intent-filter")
         assertEquals(3, filters.size)
+        assertTrue(filters.all { it.attr("icon").isEmpty() })
         assertEquals(
             setOf(
                 Triple(setOf("android.intent.action.VIEW"), "content", "*/*"),

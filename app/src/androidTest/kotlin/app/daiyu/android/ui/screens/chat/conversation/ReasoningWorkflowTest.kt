@@ -535,8 +535,8 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         ui.onNodeWithTag("reported-reasoning:${turn.listKey}").assertDoesNotExist()
         ui.onNodeWithTag("work-process-header").performClick()
         val tags = listOf("work-reasoning:r1", "tool-step:t1", "work-reasoning:r2", "tool-step:t2")
-        val tops = tags.map { ui.onNodeWithTag(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top }
-        assertTrue(tops.zipWithNext().all { (a, b) -> a < b })
+        assertWorkflowRowsDoNotOverlap(tags)
+        ui.onNodeWithTag("work-process-header").assertIsDisplayed()
         val first = "reported-reasoning-header:${turn.listKey}:reasoning:r1"
         val second = "reported-reasoning-header:${turn.listKey}:reasoning:r2"
         ui.onNodeWithTag(first).performClick()
@@ -581,7 +581,14 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             ReportedReasoning("r2", "second summary", blockOffset = 1))) }
         ui.onNodeWithText("first summary").assertIsDisplayed()
         ui.onNodeWithText("second summary").assertDoesNotExist()
-        ui.onNodeWithTag("work-reasoning:r2").assertIsDisplayed()
+        assertWorkflowRowsDoNotOverlap(listOf("work-reasoning:r1", "tool-step:t1", "work-reasoning:r2", "tool-step:t2"))
+    }
+
+    private fun assertWorkflowRowsDoNotOverlap(tags: List<String>) {
+        val bounds = tags.map { ui.onNodeWithTag(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
+        bounds.zipWithNext().forEachIndexed { index, (upper, lower) ->
+            assertTrue("${tags[index]} $upper overlaps ${tags[index + 1]} $lower", upper.bottom <= lower.top + 1f)
+        }
     }
 
     fun testDedicatedInteractionStaysDirectlyAvailableInMixedOrder() {

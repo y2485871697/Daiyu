@@ -145,23 +145,36 @@ class ContextManagementEntryActivityTest : WiredActivityTestCase() {
         assertNull(result.state.value.snapshot)
         return result
     }
-    fun testIdleConversationCanSubmitCompressionWhileAnotherReplyRuns() {
+    fun testIdleConversationCanSubmitCompressionWhileAnotherReplyRuns() =
+        assertIdleConversationCanCompressDuringOtherReply(parallelText = true)
+
+    fun testIdleConversationCanSubmitCompressionWhileAnotherNonParallelReplyRuns() =
+        assertIdleConversationCanCompressDuringOtherReply(parallelText = false)
+
+    private fun assertIdleConversationCanCompressDuringOtherReply(parallelText: Boolean) {
         val idle = seedAndSelect()
         val running = fixture.database.create("default")
         val prompt = "another conversation keeps running"
         val model = fixture.session(prompt, holdSeconds = 90)
-        val ticket = ChatController.TextSendTicket()
-        val result = java.util.concurrent.atomic.AtomicReference<ChatController.TextSendResult>()
-        fixture.database.draft(running.id, prompt)
-        mainThread {
-            assertTrue(fixture.controller.sendText(running, 1, 1, prompt, ticket) {
-                fixture.controller.acknowledgeTextSend(ticket)
-                result.set(it)
-            })
-        }
         try {
-            awaitControl("other conversation entered the model") { result.get() != null && model.entered.count == 0L }
-            assertTrue(result.get() is ChatController.TextSendResult.Accepted)
+            if (parallelText) {
+                val ticket = ChatController.TextSendTicket()
+                val result = java.util.concurrent.atomic.AtomicReference<ChatController.TextSendResult>()
+                fixture.database.draft(running.id, prompt)
+                mainThread {
+                    assertTrue(fixture.controller.sendText(running, 1, 1, prompt, ticket) {
+                        fixture.controller.acknowledgeTextSend(ticket)
+                        result.set(it)
+                    })
+                }
+                awaitControl("other conversation accepted submission") { result.get() != null }
+                assertTrue(result.get() is ChatController.TextSendResult.Accepted)
+            } else {
+                awaitLocalReaders()
+                // The legacy worker entry installs a real run without the parallel-text flag.
+                assertEquals(running.id, fixture.controller.send(running, prompt)?.id)
+            }
+            awaitControl("other conversation entered the model") { model.entered.count == 0L }
             val original = checkNotNull(fixture.controller.activeFor(running.id))
             val visit = openAndAwait()
             mainThread {

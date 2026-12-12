@@ -549,8 +549,9 @@ class ChatController internal constructor(private val application:Application,
     internal fun openContextManagement(owner: ContextManagementOwner): ContextManagementControllerAdapter? {
         check(Looper.myLooper() == Looper.getMainLooper())
         return synchronized(this) {
-            if (contextVisit != null || closed || !ready || dataBusy || preparing ||
-                (mainRuns.values.any { !it.parallelText && it.initial.conversationId != owner.conversationId })) return null
+            // Opening a visit does not write history. Compression admission below checks
+            // the target run and shared write fences, not unrelated installed runs.
+            if (contextVisit != null || closed || !ready || dataBusy || preparing) return null
             val visit = ContextVisit(owner)
             fun current(candidate: ContextManagementOwner): Boolean =
                 !closed && contextVisit === visit && visit.owner == candidate &&

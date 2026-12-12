@@ -5773,6 +5773,15 @@ class ChatController internal constructor(private val application:Application,
             failure.stackTrace.take(12).joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" })
     }
 
+    private fun logBranchActionFailure(outcome: String, stablePrefix: Boolean, failure: Exception) {
+        val source = failure.cause ?: failure
+        // Keep the reject site without exposing exception messages, history, or asset paths.
+        android.util.Log.w("DaiyuBranchAction", "outcome=$outcome stable_prefix=$stablePrefix " +
+            "type=${source.javaClass.name} frames=" + source.stackTrace.take(12).joinToString(" <- ") {
+                "${it.className}.${it.methodName}:${it.lineNumber}"
+            })
+    }
+
     internal data class RegenerationPreview(val target: MessageActionTarget, val assistantId: String? = null,
         val replyIdentity: AssistantReplyIdentity? = null,
         val editedText: String? = null, val userId: String? = null, val pausing: Boolean = false,
@@ -5927,15 +5936,19 @@ class ChatController internal constructor(private val application:Application,
                     }
                 }
             } catch (failure: app.daiyu.android.context.BranchRolledBack) {
+                logBranchActionFailure("confirmed_rollback", stableBranch, failure)
                 MessageActionResult.Rejected("分支尚未创建")
             } catch (failure: app.daiyu.android.context.BranchOutcomeUnknown) {
+                logBranchActionFailure("publication_unknown", stableBranch, failure)
                 changed = true
                 val configurationConfirmed = try { retainBranchConfiguration(failure.locator.conversationId) }
                     catch (_: Exception) { false }
                 branchUnknown(failure.locator, configurationConfirmed)
             } catch (failure: IllegalArgumentException) {
+                if (action == MessageAction.BRANCH) logBranchActionFailure("rejected", stableBranch, failure)
                 MessageActionResult.Rejected(failure.message ?: "消息身份或历史版本不匹配")
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                if (action == MessageAction.BRANCH) logBranchActionFailure("action_unknown", stableBranch, failure)
                 // Includes commit/endTransaction errors: an exception is NOT proof of absence.
                 changed = true
                 MessageActionResult.Unknown("消息操作结果未确认，请刷新历史")

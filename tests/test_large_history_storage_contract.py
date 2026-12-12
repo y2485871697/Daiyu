@@ -67,6 +67,18 @@ class LargeHistoryStorageContractTest(unittest.TestCase):
         self.assertLess(production.rindex("verifySource(); checkCancelled()"),
                         production.index("db.setTransactionSuccessful()"))
 
+    def test_branch_failure_records_site_without_messages_or_retry(self):
+        controller = (DATABASE.parent.parent / "ChatController.kt").read_text()
+        logger = controller.split("private fun logBranchActionFailure(", 1)[1].split("internal data class RegenerationPreview", 1)[0]
+        self.assertIn('"DaiyuBranchAction"', logger)
+        self.assertIn('source.stackTrace.take(12)', logger)
+        self.assertNotIn('.message', logger)
+        catches = controller.split('} catch (failure: app.daiyu.android.context.BranchRolledBack)', 1)[1].split('} finally { revisionPreparation', 1)[0]
+        for outcome in ('confirmed_rollback', 'publication_unknown', 'rejected', 'action_unknown'):
+            self.assertIn(f'logBranchActionFailure("{outcome}", stableBranch, failure)', catches)
+        self.assertIn('branchUnknown(failure.locator, configurationConfirmed)', catches)
+        self.assertNotIn('.branch(target)', catches)
+
     def test_duplicate_receipt_compares_raw_fields_outside_metadata_cursor(self):
         source = DATABASE.read_text()
         fallback = source.split("if (count==0) {", 1)[1].split("check(identical)", 1)[0]

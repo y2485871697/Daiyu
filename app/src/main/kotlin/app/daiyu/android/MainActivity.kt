@@ -7754,6 +7754,8 @@ class MainActivity : ComponentActivity() {
         val conversations = controller.database.conversations().filter { it.id.value in ids }
         check(conversations.size == ids.size) { "所选会话已变化，请重新选择" }
         val (retained, deletable) = conversations.partition { controller.conversationDeletionBlocked(it.id) }
+        if (retained.isNotEmpty()) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CONVERSATION_DELETE,
+            HC.DELETE_OWNER_BUSY, size = ids.size.toLong())
         if (retained.isNotEmpty()) toast(if (batch) "进行中会话保留" else "任务进行中")
         if (deletable.isEmpty()) return
         val owners = deletable.map { it.id }.toSet()
@@ -7775,6 +7777,8 @@ class MainActivity : ComponentActivity() {
     private fun confirmDeleteConversations(ids: List<String>) {
         val owners = ids.toSet()
         if (owners.isEmpty()) return
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CONVERSATION_DELETE, HC.DELETE_REQUESTED,
+            size = owners.size.toLong())
         prompt = ConfirmPrompt("删除选中的 ${owners.size} 个会话？", "", "删除", true,
             action = { guard { deleteRetainedConversations(owners) } }, showCloseButton = false, deletionAppearance = true)
     }

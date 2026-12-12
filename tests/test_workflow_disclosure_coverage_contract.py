@@ -350,7 +350,7 @@ class WorkflowSurfaceLiveClipContractTest(unittest.TestCase):
         for token in ('"expected_items"', '"content_mounted"', '"full_detail_px"',
                       'if (code == Code.WORKFLOW_SURFACE_GEOMETRY) appendRetainedRow(WORKFLOW_GEOMETRY, row)',
                       'private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"',
-                      'retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, IMAGE_SEND_TIMINGS, WORKFLOW_GEOMETRY)'):
+                      'CONVERSATION_DELETE_FAILURES', 'WORKFLOW_GEOMETRY, CONVERSATION_DELETE_FAILURES)'):
             self.assertIn(token, diagnostics)
 
 

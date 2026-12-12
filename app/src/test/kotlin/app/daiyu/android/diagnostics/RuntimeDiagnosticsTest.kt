@@ -30,6 +30,29 @@ class RuntimeDiagnosticsTest {
         } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
     }
 
+    @Test fun conversationDeleteRejectionSurvivesRingRotationWithoutConversationIdentity() {
+        val directory = Files.createTempDirectory("conversation-delete-failures").toFile()
+        RuntimeDiagnostics.install(directory)
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true
+        try {
+            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CONVERSATION_DELETE,
+                RuntimeDiagnostics.Code.DELETE_GLOBAL_BUSY, size = 2, count = 1)
+            repeat(7) { repeat(48) { RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.UI_DISPATCH, RuntimeDiagnostics.Code.END) } }
+            RuntimeDiagnostics.awaitWrites()
+            val exported = RuntimeDiagnostics.export()
+            val row = (0 until exported.length()).map(exported::getJSONObject)
+                .single { it.optString("stage") == "CONVERSATION_DELETE" }
+            assertEquals("DELETE_GLOBAL_BUSY", row.getString("code"))
+            assertEquals(2L, row.getLong("bytes_or_size"))
+            assertEquals(1L, row.getLong("revision_or_count"))
+            assertFalse(row.has("conversation_id"))
+            assertTrue(directory.resolve("conversation-delete-failures.jsonl").isFile)
+            RuntimeDiagnostics.clear()
+            assertEquals(0, RuntimeDiagnostics.export().length())
+            assertFalse(directory.resolve("conversation-delete-failures.jsonl").exists())
+        } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
+    }
+
     @Test fun imagePreparationTimingsSurviveRingRotationAndAreClearedWithDiagnostics() {
         val directory = Files.createTempDirectory("image-send-timings").toFile()
         RuntimeDiagnostics.install(directory)

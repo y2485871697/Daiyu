@@ -6492,20 +6492,33 @@ class ChatController internal constructor(private val application:Application,
 
     // Targeted deletion may overlap other conversations' model slices, not an exclusive entry
     // or another storage operation. Check and seal the exact owners under one admission lock.
-    private fun generationDeletionAvailable(owners: Set<String>?): Boolean =
-        if (owners == null) idleAvailable() && !hasLiveChildTasks()
-        else owners.isNotEmpty() && !closed && ready && !recoveryFailed && !dataBusy && !preparing &&
-            !conversationConfigurations.occupied && catalogDeletionReaders == 0 && generationReaders == 0 &&
-            generationEntry == null && virtualDisplayEntry == null && guiEntry == null &&
-            pendingShizuku == null && pendingPlatformAction == null && unacceptedTools.isEmpty() &&
-            mainRuns.values.all { it.parallelText } &&
-            owners.none { conversationDeletionBlocked(ConversationId(it)) }
+    private fun generationDeletionBlockedReason(owners: Set<String>?): RuntimeDiagnostics.Code? =
+        if (owners == null) {
+            if (idleAvailable() && !hasLiveChildTasks()) null else RuntimeDiagnostics.Code.DELETE_GLOBAL_BUSY
+        } else when {
+            owners.isEmpty() || !ready || recoveryFailed || closed || dataBusy || preparing ||
+                conversationConfigurations.occupied || catalogDeletionReaders != 0 || generationReaders != 0 ||
+                generationEntry != null || virtualDisplayEntry != null || guiEntry != null ||
+                pendingShizuku != null || pendingPlatformAction != null || unacceptedTools.isNotEmpty() ||
+                mainRuns.values.any { !it.parallelText } -> RuntimeDiagnostics.Code.DELETE_GLOBAL_BUSY
+            owners.any { conversationDeletionBlocked(ConversationId(it)) } -> RuntimeDiagnostics.Code.DELETE_OWNER_BUSY
+            else -> null
+        }
+
+    private fun generationDeletionAvailable(owners: Set<String>?): Boolean = generationDeletionBlockedReason(owners) == null
+
+    private fun recordConversationDelete(code: RuntimeDiagnostics.Code, selected: Int) {
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CONVERSATION_DELETE, code, size = selected.toLong())
+    }
 
     @Synchronized internal fun mutateGenerationOwners(owners: Set<String>? = null, completed: (Boolean) -> Unit,
         mutation: () -> Unit) {
         val selected = owners?.toSet()
         require(selected == null || selected.all { it.isNotBlank() })
+        val block = generationDeletionBlockedReason(selected)
+        if (block != null) recordConversationDelete(block, selected?.size ?: -1)
         check(generationDeletionAvailable(selected)) { "请等待后台子任务实际结束" }
+        recordConversationDelete(RuntimeDiagnostics.Code.DELETE_REQUESTED, selected?.size ?: -1)
         val captured = selected?.let(::sealGenerationOwners)
         dataTaskWithProgress(failureNotice = "删除未确认；原生成发布和读取授权已撤销", completed = completed,
             initialStatus = null, deletionOwners = selected) { _ ->
@@ -6516,7 +6529,9 @@ class ChatController internal constructor(private val application:Application,
             val revocations = captured ?: synchronized(this) { sealGenerationOwners(deleted) }
             revocations.forEach { it.revokeOnWorker() }
             closeGenerationOutputReaders(selected)
+            recordConversationDelete(RuntimeDiagnostics.Code.DELETE_WORKER_STARTED, deleted.size)
             mutation()
+            recordConversationDelete(RuntimeDiagnostics.Code.DELETE_COMPLETED, deleted.size)
             check(!database.writableDatabase.inTransaction())
             var screenshotsCleaned = true
             val screenshots = app.daiyu.android.media.BrowserScreenshotStore(application.filesDir, application.cacheDir)
@@ -6559,6 +6574,9 @@ class ChatController internal constructor(private val application:Application,
     @Synchronized private fun dataTaskWithProgress(importing:Boolean=false,failureNotice:String?=null,
         completed:(Boolean)->Unit = {}, initialStatus:String?, deletionOwners: Set<String>? = null,
         work:((String,Boolean)->Unit)->String?) {
+        val deletionBlock = generationDeletionBlockedReason(deletionOwners)
+        if (deletionBlock != null && deletionOwners != null)
+            recordConversationDelete(deletionBlock, deletionOwners.size)
         check(generationDeletionAvailable(deletionOwners)) { "请等待后台子任务实际结束" }
         val operation = DataOperation()
         dataOperation=operation;dataStatus=initialStatus;dataNotice=null;dataBusy=true;notifyChanged()
@@ -6587,6 +6605,8 @@ class ChatController internal constructor(private val application:Application,
                 // an attempted/duplicate import must leave old owners and their gates untouched.
                 value=work(report);success=true
             } catch(failure:Exception) {
+                if (deletionOwners != null) recordConversationDelete(RuntimeDiagnostics.Code.DELETE_WORKER_FAILED,
+                    deletionOwners.size)
                 value=if (failure is AssistantInUseException) "任务占用中" else failureNotice ?: when(failure) {
                     is SecurityException -> "备份文件访问权限不足或已失效，请重新选择"
                     is java.nio.charset.CharacterCodingException -> "备份不是有效 UTF-8 文本"

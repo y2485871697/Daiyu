@@ -24,7 +24,7 @@ internal object RuntimeDiagnostics {
         CHAT_RESTORE, CHAT_PRESENTATION, CHAT_CONTEXT_RECEIPT, TOOL_RECEIPT_PROJECTION, COMPOSER_ATTACHMENT,
         SUMMARY_WAIT, SUMMARY_TOTAL, SUMMARY_SNAPSHOT, SUMMARY_SELECT, SUMMARY_SUMMARIZE, SUMMARY_PREPARE,
         SUMMARY_OPEN, SUMMARY_SESSION, SUMMARY_REQUEST, SUMMARY_REPAIR,
-        SUMMARY_BATCH, SUMMARY_MERGE, SUMMARY_ARCHIVE, SUMMARY_COMMIT, SUMMARY_REDUCTION,
+        SUMMARY_BATCH, SUMMARY_MERGE, SUMMARY_ARCHIVE, SUMMARY_COMMIT, SUMMARY_REDUCTION, CONVERSATION_DELETE,
         SUPPLEMENT_ADMISSION, SUPPLEMENT_DURABLE,
         GUI_OBSERVE, GUI_CAPTURE, GUI_WINDOW_WITNESS, GUI_PLATFORM_CAPTURE, GUI_ENCODE, GUI_PIXEL_EXTRACT, GUI_VALIDATE,
         GUI_ACTION, GUI_GESTURE_SUBMIT, GUI_GESTURE_WAIT, UI_PREPARE, UI_DISPATCH, UI_PUBLISH,
@@ -63,6 +63,7 @@ internal object RuntimeDiagnostics {
         SEARCH_SEND_ATTEMPTED, SEARCH_SEND_COMPLETED, SEARCH_RUNNING, SEARCH_COMPLETED, SEARCH_FAILED,
         SEARCH_INCOMPLETE, SEARCH_NO_RECEIPT, SEARCH_RESPONSE_ENDED, SEARCH_RESPONSE_INTERRUPTED,
         COMMAND_COMPLETION_WAITING, COMMAND_COMPLETION_VERIFIED,
+        DELETE_REQUESTED, DELETE_OWNER_BUSY, DELETE_GLOBAL_BUSY, DELETE_WORKER_STARTED, DELETE_WORKER_FAILED, DELETE_COMPLETED,
         BEGIN,
         CACHE_POLICY_NONE, CACHE_POLICY_5M, CACHE_POLICY_1H,
         CACHE_MARKERS_5M, CACHE_MARKERS_1H, CACHE_MARKERS_INVALID,
@@ -643,6 +644,9 @@ internal object RuntimeDiagnostics {
                     if (stage == Stage.RUN_SLICE_FAILURE) appendRetainedRow(RUN_SLICE_FAILURES, row)
                     if (imageSendTimings != null) appendRetainedRow(IMAGE_SEND_TIMINGS, row)
                     if (code == Code.WORKFLOW_SURFACE_GEOMETRY) appendRetainedRow(WORKFLOW_GEOMETRY, row)
+                    if (stage == Stage.CONVERSATION_DELETE && code in setOf(
+                            Code.DELETE_OWNER_BUSY, Code.DELETE_GLOBAL_BUSY, Code.DELETE_WORKER_FAILED))
+                        appendRetainedRow(CONVERSATION_DELETE_FAILURES, row)
                     val missing = dropped.getAndSet(0)
                     if (missing > 0) append(JSONObject().put("code", Code.DROPPED.name).put("count", missing).toString())
                     append(row)
@@ -860,6 +864,8 @@ internal object RuntimeDiagnostics {
     private const val RUN_SLICE_FAILURES = "run-slice-failures.jsonl"
     private const val IMAGE_SEND_TIMINGS = "image-send-timings.jsonl"
     private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"
-    private val retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, IMAGE_SEND_TIMINGS, WORKFLOW_GEOMETRY)
+    private const val CONVERSATION_DELETE_FAILURES = "conversation-delete-failures.jsonl"
+    private val retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, IMAGE_SEND_TIMINGS,
+        WORKFLOW_GEOMETRY, CONVERSATION_DELETE_FAILURES)
     internal const val FILE_BYTES = 512 * 1024
 }

@@ -59,12 +59,12 @@ class MessageDisplayContract(unittest.TestCase):
             self.assertIn(event, store)
         self.assertIn('check(db.inTransaction())', store)
         self.assertIn('reader.skipValue()', store)
-        miss = store.split('row.seq to (hit ?: run {', 1)[1]
+        miss = store.split('val projection = hit ?: run {', 1)[1]
         self.assertIn('if (hasCandidate(row.role, blocks))', miss)
         self.assertNotIn('retainCoordinates', store)
         self.assertIn('repairHistory(db, row.id, segments, projections)', miss)
         self.assertIn('"messages", "protocol"', miss)
-        self.assertNotIn('"messages", "protocol"', store.split('row.seq to (hit ?: run {', 1)[0])
+        self.assertNotIn('"messages", "protocol"', store.split('val projection = hit ?: run {', 1)[0])
         self.assertIn('val version = value.getInt("version")', store)
         self.assertIn('version in 3..4', store)
         self.assertIn('JSONObject().put("version", 4)', store)
@@ -90,6 +90,20 @@ class MessageDisplayContract(unittest.TestCase):
         self.assertIn('validate(hit.message)', reuse)
         self.assertIn('snapshot(decode()).also(validate)', reuse)
         self.assertNotIn('SQLiteMessageVideoStore', canonical)
+
+    def test_display_reads_frozen_identity_for_the_exact_reply_without_authority(self):
+        store = (APP / 'storage/MessageDisplayStore.kt').read_text()
+        self.assertIn('AssistantReplyIdentities.read(db, conversation, projection.runId, projection.id)', store)
+        self.assertIn('projection.copy(assistantIdentity = identity)', store)
+        mapper = (APP / 'ui/screens/chat/conversation/ChatTurnMapper.kt').read_text()
+        display = mapper.split('internal fun mapDisplay(', 1)[1].split('private data class RenderMessage', 1)[0]
+        self.assertIn('originals[Triple(message.conversationId, message.runId,', display)
+        self.assertIn(']?.assistantIdentity', display)
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ConversationPaneSwitchActivityTest.kt').read_text()
+        case = device.split('fun testPreparedDisplayDoesNotReparseToolsOrHydrateAuthorityBehindDrawer()', 1)[1].split('\n    fun ', 1)[0]
+        self.assertIn('AssistantReplyIdentity("default", "代鱼")', case)
+        self.assertLess(case.index('.single().assistantIdentity'), case.index('getDeclaredMethod("dismissSidebar")'))
+        self.assertIn('assertEquals(0, hydrationReads.get())', case)
 
     def test_cloud_regressions_are_wired(self):
         check = (ROOT / '.github/workflows/chat-workflow-checks.yml').read_text()

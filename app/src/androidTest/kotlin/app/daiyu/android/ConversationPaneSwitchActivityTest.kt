@@ -3,6 +3,7 @@ package app.daiyu.android
 import android.os.Looper
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.test.*
+import app.daiyu.android.assistants.AssistantReplyIdentity
 import app.daiyu.android.domain.*
 import app.daiyu.android.ui.screens.chat.conversation.*
 import app.daiyu.android.ui.model.ConversationPaneUiState
@@ -221,7 +222,8 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
             assertEquals(0, fixture.opens.get())
         } finally { release.countDown() }
     }
-    private fun seedToolHistory(conversation: Conversation): List<Pair<Long, Message>> {
+    private fun seedToolHistory(conversation: Conversation,
+        identity: AssistantReplyIdentity? = null): List<Pair<Long, Message>> {
         val run = RunId("switch-tool-run")
         val user = Message(MessageId("switch-tool-user"),
             conversation.id, run, Message.USER_ROLE,
@@ -232,7 +234,7 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
                 ToolInvocation(ToolCallId("tool-$index"), "unknown_tool", "{}"),
                 "{\"ok\":true,\"data\":\"" + "x".repeat(70_000 + index) + "\"}") } +
                 MessageBlock.Text("a", "prepared history body"))
-        fixture.database.send(user, answer)
+        fixture.database.send(user, answer, replyIdentity = identity)
         fixture.database.save(answer.copy(status = RunStatus.COMPLETED))
         fixture.database.draft(conversation.id, "draft-1")
         return fixture.database.messages(conversation.id)
@@ -240,7 +242,8 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
 
     fun testPreparedDisplayDoesNotReparseToolsOrHydrateAuthorityBehindDrawer() {
         val (first, second) = prepareConversations()
-        val original = seedToolHistory(second)
+        val identity = AssistantReplyIdentity("default", "代鱼")
+        val original = seedToolHistory(second, identity)
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val hydrationEntered = CountDownLatch(1)
@@ -291,6 +294,7 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
             assertSelected(second, "draft-1")
             mainThread {
                 assertNotNull((displayField.get(activity) as MutableState<*>).value)
+                assertEquals(identity, chatState().turns.filterIsInstance<ChatTurnUi.Assistant>().single().assistantIdentity)
                 repeat(3) { MainActivity::class.java.getDeclaredMethod("refresh").apply { isAccessible = true }.invoke(activity) }
                 assertEquals(0, hydrationReads.get())
                 assertEquals(4, builds.get())
@@ -301,6 +305,9 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
             assertFalse(onMain.get())
             hydrationRelease.countDown()
             awaitControl("same-owner authoritative replacement") { (displayField.get(activity) as MutableState<*>).value == null }
+            awaitControl("frozen identity after drawer closes") {
+                chatState().turns.filterIsInstance<ChatTurnUi.Assistant>().singleOrNull()?.assistantIdentity == identity
+            }
             assertEquals(original, fixture.database.messages(second.id))
             assertEquals(0, fixture.opens.get())
         } finally {

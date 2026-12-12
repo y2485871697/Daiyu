@@ -1,5 +1,6 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.assistants.AssistantReplyIdentity
 import app.daiyu.android.domain.*
 
 /** Inert presentation data, never a provider history or an action/asset capability. */
@@ -44,10 +45,12 @@ internal data class MessageDisplayRow(
     val createdAt: Long?,
     val segments: List<MessageDisplaySegment>,
     val coordinateBlocks: List<MessageBlock> = blocks,
+    val assistantIdentity: AssistantReplyIdentity? = null,
 ) {
     init {
         require(listOf(id.value, conversationId.value, runId.value).all { it.isNotBlank() && it.length <= 200 })
         require(role == Message.USER_ROLE || role == Message.ASSISTANT_ROLE)
+        require(assistantIdentity == null || role == Message.ASSISTANT_ROLE)
         blocks.forEach { block -> when (block) {
             is MessageBlock.Text -> require(block.itemId.isNotBlank() && block.itemId.length <= 200)
             is MessageBlock.Tool -> require(role == Message.ASSISTANT_ROLE && block.invocation.id.value.isNotBlank() &&

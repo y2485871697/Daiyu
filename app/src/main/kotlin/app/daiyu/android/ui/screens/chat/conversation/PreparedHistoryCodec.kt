@@ -8,7 +8,8 @@ import com.google.gson.JsonSerializer
 
 /** Versioned private display cache; subtype tags are a closed list, never JVM class names from disk. */
 internal object PreparedHistoryCodec {
-    const val VERSION = 1
+    // Old cached archive headers omitted the frozen reply identity.
+    const val VERSION = 2
 
     private val gson = GsonBuilder()
         .sealedTypes<ChatTurnUi>(ChatTurnUi.User::class.java, ChatTurnUi.Assistant::class.java)

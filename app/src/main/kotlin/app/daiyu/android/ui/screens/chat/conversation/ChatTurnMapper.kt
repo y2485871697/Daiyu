@@ -110,7 +110,9 @@ object ChatTurnMapper {
             WorkStepOwnerUi(message.conversationId.value, message.runId.value, message.id.value), block)
         return mapRows(history, owners, { _, _ -> null }, { message, block -> receipt(message, block)?.state },
             { message, block -> dedicatedTool(WorkStepOwnerUi(message.conversationId.value, message.runId.value, message.id.value), block) },
-            ::receipt, { timestamp(it.createdAt) }, boundariesAfter, { _, _ -> null }, presentations,
+            ::receipt, { timestamp(it.createdAt) }, boundariesAfter, { message, owner ->
+                originals[Triple(message.conversationId, message.runId, app.daiyu.android.domain.MessageId(owner))]?.assistantIdentity
+            }, presentations,
             { message ->
                 val owner = app.daiyu.android.media.video.MessageVideoOwner(message.conversationId.value, message.id.value)
                 window.videosByOwner[message.runId to message.id].orEmpty().filter { it.owner == owner }.map { MessageVideoUi(owner, it) }

@@ -3,7 +3,10 @@ package app.daiyu.android.storage
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.assistants.AssistantReplyIdentity
+import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageId
+import app.daiyu.android.domain.RunId
 
 /** Side metadata leaves protocol history and runtime checkpoint equality untouched. */
 internal object AssistantReplyIdentities {
@@ -24,9 +27,12 @@ internal object AssistantReplyIdentities {
         check(read(db, message) == identity) { "回复助手身份未持久化" }
     }
 
-    fun read(db: SQLiteDatabase, message: Message): AssistantReplyIdentity? = db.rawQuery(
+    fun read(db: SQLiteDatabase, message: Message): AssistantReplyIdentity? =
+        read(db, message.conversationId, message.runId, message.id)
+
+    fun read(db: SQLiteDatabase, conversation: ConversationId, run: RunId, message: MessageId): AssistantReplyIdentity? = db.rawQuery(
         "SELECT assistant_id,name,avatar_png FROM assistant_reply_identities WHERE message_id=? AND conversation_id=? AND run_id=?",
-        arrayOf(message.id.value, message.conversationId.value, message.runId.value),
+        arrayOf(message.value, conversation.value, run.value),
     ).use { cursor ->
         if (!cursor.moveToFirst()) null else AssistantReplyIdentity(cursor.getString(0), cursor.getString(1),
             if (cursor.isNull(2)) null else cursor.getString(2))

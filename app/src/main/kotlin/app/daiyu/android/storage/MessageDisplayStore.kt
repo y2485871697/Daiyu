@@ -104,7 +104,7 @@ internal object MessageDisplayStore {
             } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
               catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
               catch (_: Exception) { db.delete("message_display", "message_id=?", arrayOf(row.id)); null }
-            row.seq to (hit ?: run {
+            val projection = hit ?: run {
                 // Ordinary rows still skip protocols. Only exact legacy candidates need raw evidence.
                 val blockText = requireNotNull(SQLiteText.read(db, "messages", "blocks", "id", row.id))
                 val blocks = JSONArray(blockText)
@@ -124,7 +124,12 @@ internal object MessageDisplayStore {
                     put("message_id", row.id); put("payload", payload)
                 }) != -1L)
                 projection
-            })
+            }
+            // Keep frozen reply metadata outside the disposable body cache. Resolve it only for
+            // the bounded page and in the same read transaction, without hydrating full messages.
+            val identity = if (projection.role == Message.ASSISTANT_ROLE)
+                AssistantReplyIdentities.read(db, conversation, projection.runId, projection.id) else null
+            row.seq to if (identity == null) projection else projection.copy(assistantIdentity = identity)
         }
         return try { MessageDisplayWindow(rows, deferredRows = metadata.size - ids.size) } catch (invalid: IllegalArgumentException) {
             if (!rebuildWindow) throw invalid

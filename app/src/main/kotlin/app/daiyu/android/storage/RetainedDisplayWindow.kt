@@ -34,6 +34,7 @@ internal class RetainedDisplayWindow {
         }
         return window.rows.all { (_, row) ->
             budget -= 128L + (row.error?.length ?: 0)
+            row.assistantIdentity?.let { budget -= 48L + it.assistantId.length + it.name.length + (it.avatarPng?.length ?: 0) }
             row.status != RunStatus.RUNNING && budget >= 0 && row.blocks.all(::spend) && row.coordinateBlocks.all(::spend) &&
                 row.segments.all { segment ->
                     budget -= 128L

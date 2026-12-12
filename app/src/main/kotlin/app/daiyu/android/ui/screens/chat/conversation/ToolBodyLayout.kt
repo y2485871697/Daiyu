@@ -7,6 +7,7 @@ internal data class ToolBodyLayout(
     val documents: List<ToolDisclosureUi>,
     val prose: ToolDisclosureUi?,
     val plainDocuments: Boolean,
+    val browser: BrowserToolReceipt? = null,
 )
 
 internal fun toolBodyLayout(category: String, details: ToolCategoryDetailsUi): ToolBodyLayout {
@@ -65,7 +66,8 @@ internal fun toolBodyLayout(category: String, details: ToolCategoryDetailsUi): T
         }.distinct()
         if (reported.isNotEmpty()) prose = ToolDisclosureUi("", reported.joinToString("\n") { "${it.label}：${it.value}" })
     }
-    return ToolBodyLayout((rich.fields + details.fields).filter { it.label in labels }.distinct(), inputs,
+    val layout = ToolBodyLayout((rich.fields + details.fields).filter { it.label in labels }.distinct(), inputs,
         documents, prose, category in setOf("memory", "skills", "workspace", "browser", "image_read", "gui", "apps",
             "device_read", "system_action", "personal_search", "generation", "speech", "mcp", "context", "user_question", "generic") || category !in ToolCardPresentations.categories)
+    return if (category == "browser") browserToolReceipt(layout, rich) else layout
 }

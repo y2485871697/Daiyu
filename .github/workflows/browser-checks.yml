@@ -71,6 +71,7 @@ jobs:
             --tests 'app.daiyu.android.browser.*' \
             --tests 'app.daiyu.android.ControllerBrowserPreparationTest' \
             --tests 'app.daiyu.android.integration.tools.*Browser*' \
+            --tests 'app.daiyu.android.ui.screens.chat.conversation.BrowserToolReceiptTest' \
             --tests 'com.openminis.app.browser.*' 2>&1 | tee browser-checks/gradle.log
           code=${PIPESTATUS[0]}
           echo "$code" > browser-checks/gradle.exit
@@ -87,7 +88,8 @@ jobs:
                       'app.daiyu.android.browser.BrowserDefaultPermissionTest',
                       'app.daiyu.android.integration.tools.RunBrowserToolsTest',
                       'app.daiyu.android.integration.tools.BrowserConfirmedCatalogTest',
-                      'app.daiyu.android.integration.tools.RunOrdinaryBrowserPreparationTest'}
+                      'app.daiyu.android.integration.tools.RunOrdinaryBrowserPreparationTest',
+                      'app.daiyu.android.ui.screens.chat.conversation.BrowserToolReceiptTest'}
           assert required <= names, required - names
           assert suites and all(int(s.attrib['tests']) > 0 for s in suites)
           assert all(int(s.attrib.get(k, 0)) == 0 for s in suites for k in ('failures', 'errors', 'skipped'))
@@ -115,7 +117,7 @@ jobs:
           stages = {}
           commands = {'contracts': "python3 -B -m unittest discover -s tests -p 'test_browser*.py' -v && PYTHONPATH=tests python3 -B -m unittest test_acceptance_tool_receipt -v",
                       'dependencies': './gradlew --no-daemon -I scripts/cooperation/checks_only.init.gradle :app:prepareOfflineSpeechRuntime',
-                      'gradle': './gradlew --no-daemon --parallel --build-cache --console=plain -I scripts/cooperation/checks_only.init.gradle -PdaiyuCheckGraph=browser-checks/task-graph.json :app:testDebugUnitTest --tests app.daiyu.android.browser.* --tests app.daiyu.android.ControllerBrowserPreparationTest --tests app.daiyu.android.integration.tools.*Browser* --tests com.openminis.app.browser.*'}
+                      'gradle': './gradlew --no-daemon --parallel --build-cache --console=plain -I scripts/cooperation/checks_only.init.gradle -PdaiyuCheckGraph=browser-checks/task-graph.json :app:testDebugUnitTest --tests app.daiyu.android.browser.* --tests app.daiyu.android.ControllerBrowserPreparationTest --tests app.daiyu.android.integration.tools.*Browser* --tests app.daiyu.android.ui.screens.chat.conversation.BrowserToolReceiptTest --tests com.openminis.app.browser.*'}
           for stage, command in commands.items():
               file = root / (stage + '.exit')
               stages[stage] = dict(command=command, exit_code=int(file.read_text()) if file.exists() else None,

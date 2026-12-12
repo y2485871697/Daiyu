@@ -52,13 +52,17 @@ internal fun ToolCategoryContent(category: String, details: ToolCategoryDetailsU
         }
         if (category !in setOf("terminal", "background_job", "device_read", "system_action", "generation")) Fields(body.fields)
         body.inputs.forEach { InputDocument(it) }
+        body.browser?.let { BrowserToolReceiptContent(it) }
         if (category == "generation") Fields(body.fields)
         if (category == "device_read") body.prose?.let { Document(it) }
         if (rich.entries.isEmpty()) details.items.forEachIndexed { index, item ->
             ToolCategoryDisclosure(item.title, "tool-task:$index") { Fields(item.fields) }
         }
         EntryList(rich.entries, "返回条目", private = category in setOf("memory", "personal_search", "gui"))
-        body.documents.forEach { Document(it, showTitle = !body.plainDocuments || category == "workspace" && it.code) }
+        body.documents.forEach {
+            if (category == "browser" && !it.code) BrowserToolText(it)
+            else Document(it, showTitle = !body.plainDocuments || category == "workspace" && it.code)
+        }
         if (category != "device_read") body.prose?.let { Document(it) }
         if (category in setOf("terminal", "background_job")) Fields(body.fields)
     }
@@ -66,9 +70,12 @@ internal fun ToolCategoryContent(category: String, details: ToolCategoryDetailsU
 
 @Composable
 private fun InputDocument(document: ToolDisclosureUi) {
-    if (document.title in setOf("路径", "范围", "来源", "目标", "读取来源", "页面 · 已去除认证和查询参数", "外部链接 · 不自动打开", "应用查询", "检索条件", "搜索条件", "技能查询", "历史查询", "资源", "授权文件URI", "授权目录URI")) {
+    if (document.title == "页面 · 已去除认证和查询参数") {
+        BrowserToolText(document.copy(title = "请求地址"))
+        return
+    }
+    if (document.title in setOf("路径", "范围", "来源", "目标", "读取来源", "外部链接 · 不自动打开", "应用查询", "检索条件", "搜索条件", "技能查询", "历史查询", "资源", "授权文件URI", "授权目录URI")) {
         val label = when (document.title) {
-            "页面 · 已去除认证和查询参数" -> "页面"
             "授权文件URI", "授权目录URI" -> "路径"
             "外部链接 · 不自动打开" -> "链接"
             "技能查询" -> "技能"

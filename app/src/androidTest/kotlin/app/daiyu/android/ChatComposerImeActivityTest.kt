@@ -282,59 +282,53 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
             val before = settledFrame(visible = false)
             val surface = node("chat-composer-surface").fetchSemanticsNode()
             val send = node("chat-send").fetchSemanticsNode()
-            val view = (surface.root as ViewRootForTest).view
             var restingSendBottom = 0f
             mainThread { restingSendBottom = send.positionOnScreen.y + send.size.height }
             node("chat-draft").performTouchInput { click() }
             val shown = settledFrame(visible = true, before = before)
+            val preDrawFrames = mutableListOf<DismissalSample>()
             val insetFrames = mutableListOf<DismissalSample>()
-            val layoutFrames = mutableListOf<Pair<Long, Float>>()
             var startedAt = 0L
-            fun elapsedMs() = (System.nanoTime() - startedAt) / 1_000_000L
             val lease = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
-                if (row.optString("event") == "drawer_ime_geometry" && startedAt != 0L &&
-                    surface.layoutInfo.isPlaced && send.layoutInfo.isPlaced && insetFrames.size < 240) {
+                val frames = when (row.optString("event")) {
+                    "drawer_ime_geometry" -> preDrawFrames
+                    "drawer_ime_draw" -> insetFrames
+                    else -> return@observe
+                }
+                if (startedAt != 0L && surface.layoutInfo.isPlaced && send.layoutInfo.isPlaced && frames.size < 240) {
                     val lift = (row.getInt("ime_inset_px") - row.getInt("navigation_inset_px")).coerceAtLeast(0)
-                    // Sample the already-laid-out nodes in the same pre-draw as Compose's inset.
-                    insetFrames += DismissalSample(elapsedMs(), lift,
+                    frames += DismissalSample((row.getLong("at_ns") - startedAt) / 1_000_000L, lift,
                         surface.positionOnScreen.y + surface.size.height,
                         send.positionOnScreen.y + send.size.height)
                 }
             }
-            val listener = android.view.ViewTreeObserver.OnPreDrawListener {
-                if (surface.layoutInfo.isPlaced && layoutFrames.size < 240) {
-                    layoutFrames += elapsedMs() to (surface.positionOnScreen.y + surface.size.height)
-                }
-                true
-            }
             try {
-                mainThread {
-                    startedAt = System.nanoTime()
-                    view.viewTreeObserver.addOnPreDrawListener(listener)
-                }
+                mainThread { startedAt = System.nanoTime() }
                 if (openDrawer) {
                     ui.onNodeWithContentDescription("打开侧边栏").performTouchInput { click() }
                     node("conversation-drawer").assertIsDisplayed()
                 } else dismissIme()
                 settledFrame(visible = false, before = before)
             } finally {
-                mainThread {
-                    view.viewTreeObserver.removeOnPreDrawListener(listener)
-                    lease.close()
-                }
+                mainThread { lease.close() }
             }
             val tolerance = 2f
-            val imeSettled = insetFrames.firstOrNull { it.imeLift <= tolerance }
-            val composerSettled = layoutFrames.firstOrNull { abs(it.second - before.composerBottom) <= tolerance }
-            val maxComposerError = insetFrames.maxOfOrNull { abs(before.composerBottom - it.composerBottom - it.imeLift) }
-            val maxSendError = insetFrames.maxOfOrNull { abs(restingSendBottom - it.sendBottom - it.imeLift) }
-            android.util.Log.i("DaiyuImeDismissal", "$path frames=${insetFrames.size} imeRestMs=${imeSettled?.elapsedMs} " +
-                "composerRestMs=${composerSettled?.first} composerMaxErrorPx=$maxComposerError sendMaxErrorPx=$maxSendError")
+            fun report(phase: String, frames: List<DismissalSample>) {
+                val imeSettled = frames.firstOrNull { it.imeLift <= tolerance }
+                val composerSettled = frames.firstOrNull { abs(it.composerBottom - before.composerBottom) <= tolerance }
+                val maxComposerError = frames.maxOfOrNull { abs(before.composerBottom - it.composerBottom - it.imeLift) }
+                val maxSendError = frames.maxOfOrNull { abs(restingSendBottom - it.sendBottom - it.imeLift) }
+                android.util.Log.i("DaiyuImeDismissal", "$path $phase frames=${frames.size} imeRestMs=${imeSettled?.elapsedMs} " +
+                    "composerRestMs=${composerSettled?.elapsedMs} composerMaxErrorPx=$maxComposerError sendMaxErrorPx=$maxSendError framesByTime=$frames")
+            }
+            report("pre-draw", preDrawFrames)
+            report("draw", insetFrames)
             assertTrue("$path must record intermediate keyboard insets: $insetFrames", insetFrames.any {
                 it.imeLift > tolerance && it.imeLift < before.composerBottom - shown.composerBottom - tolerance
             })
-            assertNotNull("$path IME did not reach its resting inset", imeSettled)
-            assertNotNull("$path composer did not reach its resting bottom", composerSettled)
+            assertTrue("$path IME did not draw its resting inset", insetFrames.any { it.imeLift <= tolerance })
+            assertTrue("$path composer did not draw its resting bottom",
+                insetFrames.any { abs(it.composerBottom - before.composerBottom) <= tolerance })
             insetFrames.forEach { frame ->
                 assertEquals("$path composer must follow the IME in the same drawn frame: $frame",
                     frame.imeLift.toFloat(), before.composerBottom - frame.composerBottom, tolerance)

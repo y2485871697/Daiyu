@@ -50,7 +50,8 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
         trace = self.read(CHAT / 'DrawerImeGeometryTrace.kt')
         composer = self.read(CHAT / 'ChatComposer.kt')
         self.assertIn('if (ChatGeometryTrace.active && presentationActive && !drawerSearchOwnsIme)', screen)
-        self.assertIn('traceDrawerIme()', screen.split('OnPreDrawListener {', 1)[1])
+        self.assertIn('traceDrawerIme(drawerImeTrace)', screen.split('OnPreDrawListener {', 1)[1])
+        self.assertIn('traceDrawerIme(drawnDrawerImeTrace)', screen.split('.windowInsetsPadding(conversationInsets)', 1)[1])
         self.assertIn('bottom = ChatComposerBottomPadding', composer)
         for token in ('if (!keyboardPresent && !armed) return', 'getRootWindowInsets(view)',
                       'composer.positionOnScreen().y + composer.size.height - composerBottomPadding',

@@ -429,12 +429,13 @@ internal fun DaiyuChatScreen(
     }
     val drawerBlocksInputForTrace = LocalConversationDrawerBlocksIme.current
     val drawerImeTrace = remember(view) { DrawerImeGeometryTrace() }
-    val traceDrawerIme by rememberUpdatedState {
+    val drawnDrawerImeTrace = remember(view) { DrawerImeGeometryTrace("drawer_ime_draw") }
+    val traceDrawerIme by rememberUpdatedState { trace: DrawerImeGeometryTrace ->
         if (ChatGeometryTrace.active && presentationActive && !drawerSearchOwnsIme) {
-            drawerImeTrace.record(view, callCoordinates.composer, drawerBlocksInputForTrace,
+            trace.record(view, callCoordinates.composer, drawerBlocksInputForTrace,
                 ime.getBottom(density), imeSource.getBottom(density), imeTarget.getBottom(density),
                 navigationBars.getBottom(density), with(density) { ChatComposerBottomPadding.roundToPx() })
-        } else drawerImeTrace.reset()
+        } else trace.reset()
     }
     DisposableEffect(view, presentationActive, callCoordinates) {
         var reported: DoubaoCallAnchor? = null
@@ -446,7 +447,7 @@ internal fun DaiyuChatScreen(
                     latestCallAnchorChanged(anchor)
                 }
             }
-            traceDrawerIme()
+            traceDrawerIme(drawerImeTrace)
             true
         }
         observer.addOnPreDrawListener(listener)
@@ -494,7 +495,11 @@ internal fun DaiyuChatScreen(
                 style = MiuixTheme.textStyles.footnote1)
         }
         ChatConversationLayers(Modifier.weight(1f)
-            .windowInsetsPadding(conversationInsets), messages = { bottomInset ->
+            .windowInsetsPadding(conversationInsets)
+            .drawWithContent {
+                traceDrawerIme(drawnDrawerImeTrace)
+                drawContent()
+            }, messages = { bottomInset ->
             androidx.compose.runtime.key(state.conversationKey) {
                 ChatMessageList(displayedTurns, actions, Modifier.fillMaxSize().then(dismissInputOnTap)
                     .onGloballyPositioned { headerGeometry.messages = it }

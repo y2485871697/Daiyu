@@ -7,8 +7,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 
-/** Pre-draw layout and inset samples; neither inset is a measurement of the keyboard surface. */
-internal class DrawerImeGeometryTrace {
+/** Layout and inset samples; neither inset is a measurement of the keyboard surface. */
+internal class DrawerImeGeometryTrace(private val event: String = "drawer_ime_geometry") {
     private val decorLocation = IntArray(2)
     private var armed = false
 
@@ -28,7 +28,7 @@ internal class DrawerImeGeometryTrace {
         if (!composerBottom.isFinite()) return
         val rootInsets = ViewCompat.getRootWindowInsets(view)
         val imeType = WindowInsetsCompat.Type.ime()
-        ChatGeometryTrace.record("drawer_ime_geometry", "drawer_blocks_input" to drawerBlocksInput,
+        ChatGeometryTrace.record(event, "drawer_blocks_input" to drawerBlocksInput,
             "ime_inset_px" to ime, "ime_source_px" to source, "ime_target_px" to target,
             "navigation_inset_px" to nav, "root_ime_inset_px" to rootInsets?.getInsets(imeType)?.bottom,
             "root_ime_visible" to rootInsets?.isVisible(imeType), "window_bottom_px" to windowBottom,

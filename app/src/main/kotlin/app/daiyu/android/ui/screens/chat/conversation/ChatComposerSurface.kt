@@ -39,7 +39,8 @@ import kotlin.math.abs
 import kotlin.math.max
 
 @Composable
-internal fun ChatComposerSurface(backdrop: LayerBackdrop? = null, content: @Composable ColumnScope.() -> Unit) {
+internal fun ChatComposerSurface(backdrop: LayerBackdrop? = null, modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit) {
     val dark = MiuixTheme.colorScheme.background.luminance() < 0.3f
     val shape = RoundedCornerShape(22.dp)
     val tint = if (dark) Color(0xFF1F1C29) else Color(0xFFF1EFF5)
@@ -47,7 +48,7 @@ internal fun ChatComposerSurface(backdrop: LayerBackdrop? = null, content: @Comp
         backdrop = backdrop, shape = shape, blurRadius = 24f,
         colors = BlurColors(blendColors = emptyList(), saturation = 1.35f),
     )
-    Box(Modifier.fillMaxWidth()) {
+    Box(modifier.fillMaxWidth()) {
         Box(Modifier.matchParentSize().clip(shape).pointerInput(Unit) {
             awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
         }.then(blur).background(tint.copy(alpha = if (dark) .36f else .32f)))
@@ -55,18 +56,14 @@ internal fun ChatComposerSurface(backdrop: LayerBackdrop? = null, content: @Comp
     }
 }
 
-/** Shares the editor gesture without making voice or attachment controls descendants. */
+/** Accessibility action and spacing; the surface owns the touch gesture. */
 @Composable
-internal fun ComposerWorkspacePullUpArea(
-    pointers: WorkspacePullUpPointers,
-    gestureEnabled: Boolean = true,
-    onOpenWorkspace: () -> Unit,
-) {
+internal fun ComposerWorkspaceAccessibilityStrip(onOpenWorkspace: () -> Unit) {
     Box(Modifier.fillMaxWidth().height(12.dp).testTag("chat-workspace-gesture-area")
         .semantics {
             contentDescription = "会话工作区"
             onClick(label = "打开会话工作区") { onOpenWorkspace(); true }
-        }.workspacePullUpGesture(pointers, gestureEnabled, onOpenWorkspace))
+        })
 }
 
 /** A passive ancestor sees pointers split across the strip, editor and controls. */
@@ -99,7 +96,7 @@ internal fun Modifier.workspacePullUpGesture(
         if (!enabled) return@pointerInput
         val threshold = max(48.dp.toPx(), viewConfiguration.touchSlop * 3f)
         awaitEachGesture {
-            // TextField consumes taps in Main; observe Initial without stealing its down.
+            // Observe Initial across the surface; leave taps and long presses to child controls.
             val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Initial)
             val origin = down.position
             var upward = false

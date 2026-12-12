@@ -5,6 +5,9 @@ import app.daiyu.android.delegation.ReasoningEffort
 import app.daiyu.android.domain.Conversation
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.ui.model.ConversationReasoningPreference
+import app.daiyu.android.workspace.ConversationWorkspaceBinding
+import app.daiyu.android.workspace.ConversationWorkspaceCodec
+import app.daiyu.android.workspace.ConversationWorkspaces
 
 /** Explicit New chat persists an empty owner without opening a model session. */
 class ImmediateConversationActivityTest : WiredActivityTestCase() {
@@ -58,6 +61,33 @@ class ImmediateConversationActivityTest : WiredActivityTestCase() {
         assertEquals(ReasoningEffort.HIGH, reasoning.snapshot(created.id.value))
         reasoning.set(created.id.value, ReasoningEffort.LOW)
         assertEquals(ReasoningEffort.HIGH, reasoning.snapshot(source.id.value))
+    }
+
+    fun testNewConversationCopiesSavedWorkspaceListAndActiveChoiceWithoutSharingEdits() {
+        val database = fixture.database
+        val root = java.io.File(fixture.application.filesDir, "workspace")
+        val choices = listOf("first", "second").map { name ->
+            val directory = root.resolve(name).apply { check(mkdirs()) }
+            ConversationWorkspaceBinding.Private(directory.canonicalPath)
+        }
+        val original = ConversationWorkspaceCodec.encode(ConversationWorkspaces(choices, 1))
+        assertTrue(database.bindWorkspace(null, null, original))
+
+        ui.onNodeWithContentDescription("更多").performClick()
+        node("chat-menu:NEW_CHAT").performClick()
+        val first = assertEmptySelected()
+        assertEquals(original, database.workspaceBinding(first.id))
+        assertEquals(original, database.workspaceBinding(null))
+
+        val updated = ConversationWorkspaceCodec.encode(ConversationWorkspaces(choices, 0))
+        assertTrue(database.bindWorkspace(first.id, original, updated))
+        ui.onNodeWithContentDescription("打开侧边栏").performClick()
+        node("drawer-new").performClick()
+        val second = assertEmptySelected()
+        assertEquals(updated, database.workspaceBinding(second.id))
+        assertTrue(database.bindWorkspace(second.id, updated, null))
+        assertEquals(updated, database.workspaceBinding(first.id))
+        assertEquals(original, database.workspaceBinding(null))
     }
 
     fun testIndependentComposerIsNotMovedIntoExplicitNewConversation() {

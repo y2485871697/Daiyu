@@ -23,7 +23,8 @@ class ImmediateConversationContractTest(unittest.TestCase):
         self.assertLess(create.index('controller.ready && !controller.dataBusy'), create.index('controller.database.create('))
         self.assertLess(create.index('reasoningPreference.snapshot(source?.value)'), create.index('controller.database.create('))
         self.assertIn('DatabaseTransactions { controller.database.writableDatabase }.run', create)
-        self.assertIn('controller.database.create(assistant, modelSource = source)', create)
+        self.assertIn('val workspaces = controller.database.workspaceBinding(source)', create)
+        self.assertIn('controller.database.create(assistant, workspaceBinding = workspaces, modelSource = source)', create)
         self.assertLess(create.index('reasoningPreference.retainAccepted(it.id.value, reasoning)'), create.index('select(created)'))
         self.assertLess(create.index('select(created)'), create.index('updatePane()'))
         self.assertNotIn('database.draft(', create)
@@ -39,6 +40,14 @@ class ImmediateConversationContractTest(unittest.TestCase):
         controller = (SRC / 'ChatController.kt').read_text()
         self.assertIn('database.send(user,assistant,conversation==null,assistantContext.assistantId', controller)
         self.assertIn('check(ownerExists == (conversation != null))', controller)
+
+    def test_first_send_copies_workspace_without_consuming_composer_configuration(self):
+        database = (SRC / 'storage/ConversationDatabase.kt').read_text()
+        send = database.split('internal fun send(', 1)[1].split('fun replyIdentity(', 1)[0]
+        self.assertIn('val expectedComposerWorkspace = if (newConversation) currentWorkspace else workspaceBinding(db, null)', send)
+        self.assertIn('put("workspace_binding",currentWorkspace)', send)
+        self.assertIn('check(workspaceBinding(db, null)==expectedComposerWorkspace)', send)
+        self.assertNotIn('putNull("workspace_binding")', send)
 
     def test_title_uses_first_physical_turn_after_acceptance_not_null_owner(self):
         controller = (SRC / 'ChatController.kt').read_text()

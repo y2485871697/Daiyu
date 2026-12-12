@@ -220,18 +220,18 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     // Keep both side slots balanced while the outgoing button is still visible.
     val headerActionVisible = headerAction != ComposerHeaderAction.NONE ||
         headerTransition.currentState != ComposerHeaderAction.NONE
-    val workspaceGestureEnabled = state.text.isEmpty()
+    val workspaceGestureEnabled = pageActive && inputOwned && state.text.isEmpty()
     val workspacePointers = remember(state.editorGeneration) { WorkspacePullUpPointers() }
+    val openWorkspace = {
+        lifecycleDismissInProgress = true
+        try { hideChatInputIme(focus, keyboard, view) }
+        finally { lifecycleDismissInProgress = false }
+        onOpenWorkspace()
+    }
     Column(modifier.observeWorkspacePointers(workspacePointers).managedInput().fillMaxWidth().padding(start = 9.dp, end = 9.dp, top = ChatComposerVisualTopInset, bottom = 16.dp)) {
-        ChatComposerSurface(backdrop) {
-        val openWorkspace = {
-            lifecycleDismissInProgress = true
-            try { hideChatInputIme(focus, keyboard, view) }
-            finally { lifecycleDismissInProgress = false }
-            onOpenWorkspace()
-        }
-        key(state.editorGeneration) { ComposerWorkspacePullUpArea(workspacePointers, workspaceGestureEnabled, openWorkspace) }
-        // The original top padding is now a content-side blank drag strip.
+        ChatComposerSurface(backdrop, modifier = Modifier.workspacePullUpGesture(workspacePointers, workspaceGestureEnabled, openWorkspace)) {
+        ComposerWorkspaceAccessibilityStrip(openWorkspace)
+        // Keep the original top inset and the explicit accessibility entry.
         // Include the transparent 1dp CSS border in the composer box model.
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 4.dp).testTag("chat-composer-header"),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -359,7 +359,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                             },
                             enabled = state.enabled,
                             readOnly = !inputOwned,
-                            modifier = Modifier.testTag("chat-draft").focusProperties { canFocus = inputOwned }.workspacePullUpGesture(workspacePointers, workspaceGestureEnabled, openWorkspace).onFocusChanged { inputFocused = it.isFocused; onInputFocusChanged(it.isFocused) }.fillMaxWidth().heightIn(min = 53.dp, max = 176.dp)
+                            modifier = Modifier.testTag("chat-draft").focusProperties { canFocus = inputOwned }.onFocusChanged { inputFocused = it.isFocused; onInputFocusChanged(it.isFocused) }.fillMaxWidth().heightIn(min = 53.dp, max = 176.dp)
                                 .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 7.dp),
                             maxLines = 6, textStyle = MiuixTheme.textStyles.body1.copy(color = chrome.text, fontSize = 16.sp, lineHeight = 24.sp),
                             cursorBrush = SolidColor(if (WindowInsets.isImeVisible) chrome.accent else Color.Unspecified),

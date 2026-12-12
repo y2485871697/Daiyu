@@ -99,6 +99,7 @@ class ConversationWorkspacesActivityTest : WiredActivityTestCase() {
             awaitUniqueTag("workspace-folder:new-path")
             node("workspace-folder:new-path").performClick()
             awaitLoadedDirectory(edited.canonicalPath)
+            node("workspace-save").assertTextEquals("使用")
             ui.onNodeWithText("更改工作目录").assertExists()
             node("workspace-save").performClick()
             awaitControl("edited workspace persisted") { fixture.database.workspaceBinding(owner.id) != original }
@@ -135,6 +136,7 @@ class ConversationWorkspacesActivityTest : WiredActivityTestCase() {
             awaitUniqueTag("workspace-folder:list-ui-added")
             node("workspace-folder:list-ui-added").performClick()
             awaitLoadedDirectory(added.canonicalPath)
+            node("workspace-save").assertTextEquals("添加")
             assertNull(fixture.database.workspaceBinding(owner.id))
             node("workspace-save").performClick()
             awaitControl("added workspace persisted") { fixture.database.workspaceBinding(owner.id) != null }

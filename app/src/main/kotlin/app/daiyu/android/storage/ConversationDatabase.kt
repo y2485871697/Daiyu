@@ -644,7 +644,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val currentWorkspace = workspaceBinding(db, if (newConversation) null else savedUser.conversationId)
             validateWorkspaceBinding(currentWorkspace)
             check(currentWorkspace == expectedWorkspaceBinding) { "工作区绑定已变化；草稿保留" }
-            val expectedComposerWorkspace = if (newConversation) null else workspaceBinding(db, null)
+            val expectedComposerWorkspace = if (newConversation) currentWorkspace else workspaceBinding(db, null)
             val expectedComposer=if(newConversation && !preserveComposerDraft) "" else composerDraft(db)
             val retainedDraft = if (preserveDraft) db.rawQuery("SELECT draft FROM conversations WHERE id=?", arrayOf(savedUser.conversationId.value)).use {
                 check(it.moveToFirst()); it.getString(0)
@@ -656,10 +656,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 check(newConversationRowId != -1L) {"新会话未持久化"}
                 UsageStatisticsStore.created(db, value.id.value, value.updatedAt)
                 ConversationModelSelections.inherit(db, null, value.id)
-                val composerPredicate = if (currentWorkspace == null) "workspace_binding IS NULL" else "workspace_binding=?"
-                val composerArgs = currentWorkspace?.let { arrayOf(it) }
-                check(db.update("composer",ContentValues().apply {if (!preserveComposerDraft) put("draft","");putNull("workspace_binding")},
-                    "id=1 AND $composerPredicate",composerArgs)==1) { "新聊天工作区绑定已变化；草稿保留" }
+                // Sending copies the workspace template; only the submitted text draft is consumed.
+                if (!preserveComposerDraft) {
+                    val composerPredicate = if (currentWorkspace == null) "workspace_binding IS NULL" else "workspace_binding=?"
+                    val composerArgs = currentWorkspace?.let { arrayOf(it) }
+                    check(db.update("composer", ContentValues().apply { put("draft", "") },
+                        "id=1 AND $composerPredicate", composerArgs) == 1) { "新聊天工作区绑定已变化；草稿保留" }
+                }
             }
             check(db.update("conversations",ContentValues().apply {if (!preserveDraft) put("draft","");put("updated",System.currentTimeMillis())},"id=?",arrayOf(savedUser.conversationId.value))==1) {"会话不存在"}
             // RAISE(IGNORE) can return -1 without throwing, even from insertOrThrow.

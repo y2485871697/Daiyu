@@ -7924,7 +7924,8 @@ class MainActivity : ComponentActivity() {
         val created = app.daiyu.android.context.DatabaseTransactions { controller.database.writableDatabase }.run {
             val assistant = if (source == null) controller.database.selectedAssistantId()
                 else checkNotNull(controller.database.assistantId(source)) { "请先为当前会话绑定助手" }
-            controller.database.create(assistant, modelSource = source).also {
+            val workspaces = controller.database.workspaceBinding(source)
+            controller.database.create(assistant, workspaceBinding = workspaces, modelSource = source).also {
                 reasoningPreference.retainAccepted(it.id.value, reasoning)
                 subAgentRepository.createConversation(app.daiyu.android.delegation.SubAgentConfigKey.Conversation(it.id.value),
                     source?.let { id -> app.daiyu.android.delegation.SubAgentConfigKey.Conversation(id.value) })

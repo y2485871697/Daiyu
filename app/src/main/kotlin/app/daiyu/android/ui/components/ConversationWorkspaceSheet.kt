@@ -215,7 +215,7 @@ fun ConversationWorkspaceSheet(
                             ConversationAgentButton("取消", enabled = !busy, primary = true,
                                 primaryColor = actions.secondaryContainer, onPrimaryColor = actions.onSecondary,
                                 modifier = Modifier.weight(1f).testTag("workspace-cancel"), onClick = onCancel)
-                            ConversationAgentButton("使用", enabled = !busy && !listing && directory?.selectable == true,
+                            ConversationAgentButton(if (editingWorkspace) "使用" else "添加", enabled = !busy && !listing && directory?.selectable == true,
                                 primary = true, primaryColor = actions.primary, onPrimaryColor = actions.onPrimary,
                                 modifier = Modifier.weight(1f).testTag("workspace-save")
                                         .semantics { this[RetainedWorkspaceAction] = onSave }, onClick = onSave)

@@ -50,16 +50,17 @@ class ConversationWorkspaceSourceTest {
         assertTrue(source.contains("onNavigate(directory.path.trimEnd('/'"))
     }
 
-    @Test fun editorAndStripShareInitialPassWithoutClaimingControls() {
+    @Test fun surfaceUsesOneInitialPassGestureWithoutClaimingTaps() {
         val composer = source("screens/chat/conversation/ChatComposer.kt")
         val surface = source("screens/chat/conversation/ChatComposerSurface.kt")
         val actions = source("screens/chat/conversation/ChatScreen.kt")
         assertTrue(actions.contains("val onOpenWorkspace: () -> Unit = {}"))
         assertTrue(composer.contains("onOpenWorkspace: () -> Unit = actions.onOpenWorkspace"))
-        assertTrue(composer.contains("val workspaceGestureEnabled = state.text.isEmpty()"))
-        assertTrue(composer.contains("key(state.editorGeneration) { ComposerWorkspacePullUpArea(workspacePointers, workspaceGestureEnabled, openWorkspace) }"))
-        assertTrue(composer.contains("try { hideChatInputIme(focus, keyboard, view) }\n            finally { lifecycleDismissInProgress = false }\n            onOpenWorkspace()"))
-        assertTrue(composer.contains("testTag(\"chat-draft\").focusProperties { canFocus = inputOwned }.workspacePullUpGesture(workspacePointers, workspaceGestureEnabled, openWorkspace)"))
+        assertTrue(composer.contains("val workspaceGestureEnabled = pageActive && inputOwned && state.text.isEmpty()"))
+        assertTrue(composer.contains("ChatComposerSurface(backdrop, modifier = Modifier.workspacePullUpGesture(workspacePointers, workspaceGestureEnabled, openWorkspace))"))
+        assertTrue(composer.contains("ComposerWorkspaceAccessibilityStrip(openWorkspace)"))
+        assertEquals(1, composer.split(".workspacePullUpGesture(").size - 1)
+        assertTrue(surface.contains("Box(modifier.fillMaxWidth())"))
         assertTrue(surface.contains("requireUnconsumed = true, pass = PointerEventPass.Initial"))
         assertTrue(surface.contains("awaitPointerEvent(PointerEventPass.Initial)"))
         assertFalse(surface.contains("down.consume()"))

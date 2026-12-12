@@ -71,7 +71,7 @@ class WorkspaceBindingDatabaseTest : InstrumentationTestCase() {
         reject { db.bindWorkspace(owner, null, a) }
         assertNull(db.workspaceBinding(owner))
     }
-    fun testNewSendTransfersComposerAndExistingSendPreservesIndependentComposer() {
+    fun testNewSendCopiesComposerWorkspaceAndExistingSendPreservesIndependentComposer() {
         val (_, db) = fresh()
         db.draft("new draft"); assertTrue(db.bindWorkspace(null, null, a))
         val (u, r) = pair(ConversationId(UUID.randomUUID().toString()))
@@ -80,9 +80,9 @@ class WorkspaceBindingDatabaseTest : InstrumentationTestCase() {
         assertTrue(db.conversations().isEmpty())
         val receipt = db.send(u, r, newConversation = true, expectedWorkspaceBinding = a)
         assertEquals(a, receipt.workspaceBinding); assertEquals(a, db.workspaceBinding(u.conversationId))
-        assertNull(db.workspaceBinding(null)); assertEquals("", db.draft())
+        assertEquals(a, db.workspaceBinding(null)); assertEquals("", db.draft())
         db.save(r.copy(status = RunStatus.COMPLETED))
-        db.draft("other draft"); assertTrue(db.bindWorkspace(null, null, b))
+        db.draft("other draft"); assertTrue(db.bindWorkspace(null, a, b))
         val (u2, r2) = pair(u.conversationId)
         reject { db.send(u2, r2) }
         assertEquals(a, db.send(u2, r2, expectedWorkspaceBinding = a).workspaceBinding)

@@ -9,22 +9,24 @@ class WorkspacePickerContract(unittest.TestCase):
     def text(self, path):
         return (BASE / path).read_text()
 
-    def test_body_and_strip_share_initial_pass_gesture(self):
+    def test_full_surface_owns_single_initial_pass_gesture(self):
         composer = self.text('ui/screens/chat/conversation/ChatComposer.kt')
         surface = self.text('ui/screens/chat/conversation/ChatComposerSurface.kt')
-        self.assertRegex(composer, r'testTag\("chat-draft"\)\.focusProperties \{ canFocus = inputOwned \}\.workspacePullUpGesture\(workspacePointers, workspaceGestureEnabled, openWorkspace\)')
-        self.assertIn('key(state.editorGeneration) { ComposerWorkspacePullUpArea(workspacePointers, workspaceGestureEnabled, openWorkspace) }', composer)
+        gesture = 'workspacePullUpGesture(workspacePointers, workspaceGestureEnabled, openWorkspace)'
+        self.assertEqual(1, composer.count(gesture))
+        self.assertIn(f'ChatComposerSurface(backdrop, modifier = Modifier.{gesture})', composer)
+        self.assertIn('Box(modifier.fillMaxWidth())', surface)
+        self.assertIn('ComposerWorkspaceAccessibilityStrip(openWorkspace)', composer)
         self.assertIn('requireUnconsumed = true, pass = PointerEventPass.Initial', surface)
         self.assertIn('awaitPointerEvent(PointerEventPass.Initial)', surface)
         self.assertNotIn('down.consume()', surface)
         self.assertIn('event.changes.any { it.isConsumed }', surface)
         self.assertIn('PointerEventType.Release && !change.pressed && change.previousPressed', surface)
         self.assertIn('longPressTimeoutMillis', surface)
-        self.assertIn('val workspaceGestureEnabled = state.text.isEmpty()', composer)
+        self.assertIn('val workspaceGestureEnabled = pageActive && inputOwned && state.text.isEmpty()', composer)
         self.assertIn('pointerInput(pointers, enabled)', surface)
         self.assertIn('if (!enabled) return@pointerInput', surface)
         self.assertLess(surface.index('if (!enabled) return@pointerInput'), surface.index('awaitEachGesture {'))
-        self.assertIn('workspacePullUpGesture(pointers, gestureEnabled, onOpenWorkspace)', surface)
         self.assertIn('onClick(label = "打开会话工作区") { onOpenWorkspace(); true }', surface)
 
     def test_first_page_is_card_not_inline_editor(self):
@@ -51,6 +53,7 @@ class WorkspacePickerContract(unittest.TestCase):
         self.assertIn('primaryColor = actions.primary, onPrimaryColor = actions.onPrimary', sheet)
         self.assertNotIn('Color(0x', sheet)
         self.assertIn('directory?.selectable == true', sheet)
+        self.assertIn('ConversationAgentButton(if (editingWorkspace) "使用" else "添加"', sheet)
 
     def test_both_pages_hide_close_and_preserve_saved_accent_roles(self):
         sheet = self.text('ui/components/ConversationWorkspaceSheet.kt')

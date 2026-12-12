@@ -191,6 +191,17 @@ class ConversationWorkspaceActivityTest : WiredActivityTestCase() {
         ui.runOnIdle { assertEquals(0, opens) }
     }
 
+    fun testSwipeFromHeaderEditorAndBottomControlsOpensExactlyOnceEach() {
+        showComposer()
+        val origins = listOf("chat-workspace-gesture-area", "chat-model", "chat-draft", "chat-composer-bottom", "chat-attach", "chat-voice")
+        origins.forEachIndexed { index, tag ->
+            node(tag).performTouchInput { swipe(center, center + Offset(0f, -px(80))) }
+            ui.runOnIdle { assertEquals(tag, index + 1, opens) }
+        }
+        node("chat-draft").assertIsNotFocused()
+        ui.runOnIdle { assertEquals(0, voiceLongPresses) }
+    }
+
     fun testEmptyEditorUpwardDragAndGenerationCancellation() {
         showComposer()
         node("chat-draft").performTouchInput { swipe(center, center + Offset(0f, -px(80))) }

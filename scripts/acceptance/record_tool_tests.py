@@ -673,6 +673,19 @@ SUBAGENT_PRESET_MODULES = (
 )
 
 
+CONVERSATION_TITLE_PLATFORM_CLASSES = (
+    "app.daiyu.android.ControllerTitleProductionTest",
+    "app.daiyu.android.title.TitleModelCoordinatorTest",
+    "app.daiyu.android.title.SqliteTitleCommitAdapterTest",
+)
+CONVERSATION_TITLE_MODULES = (
+    "test_immediate_conversation_contract", "test_auxiliary_model_defaults_contract",
+    "test_toast_concise_copy_contract", "test_daiyu_prompt_cache_contract",
+    "test_context_usage_wiring_contract", "test_record_tool_tests_scope.ConversationTitleScopeTest",
+    "test_smoke_boot.SourceTests.test_compile_source_requires_same_sha_and_explicit_targeted_scope",
+)
+
+
 PROVIDER_SAVE_PLATFORM_CLASSES = (
     "app.daiyu.android.ProviderSavePositionActivityTest",
     "app.daiyu.android.ControllerProviderSaveNoticeTest",
@@ -1013,6 +1026,9 @@ CHAT_REGRESSION_MODULES = (
 
 
 def command_for(python, env):
+    if (env.get("SMOKE_MODE") == "smoke"
+            and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(CONVERSATION_TITLE_PLATFORM_CLASSES)):
+        return [python, "-B", "-m", "unittest", *CONVERSATION_TITLE_MODULES, "-v"], "conversation-title-targeted"
     if (env.get('SMOKE_MODE') == 'smoke'
             and sorted(env.get('SMOKE_TEST_CLASSES', '').split(',')) == sorted(CHAT_REGRESSION_PLATFORM_CLASSES)):
         return [python, '-B', '-m', 'unittest', *CHAT_REGRESSION_MODULES, '-v'], 'chat-regression-targeted'

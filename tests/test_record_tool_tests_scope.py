@@ -16,6 +16,28 @@ recorder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(recorder)
 
 
+class ConversationTitleScopeTest(unittest.TestCase):
+    CLASSES = ("app.daiyu.android.ControllerTitleProductionTest",
+               "app.daiyu.android.title.TitleModelCoordinatorTest",
+               "app.daiyu.android.title.SqliteTitleCommitAdapterTest")
+
+    def test_exact_classes_select_title_contracts_without_discovery(self):
+        for selected in itertools.permutations(self.CLASSES):
+            command, scope = recorder.command_for("python3", dict(
+                SMOKE_MODE="smoke", SMOKE_TEST_CLASSES=",".join(selected)))
+            self.assertEqual("conversation-title-targeted", scope)
+            self.assertIn("test_immediate_conversation_contract", command)
+            self.assertIn("test_auxiliary_model_defaults_contract", command)
+            self.assertNotIn("discover", command)
+
+    def test_other_modes_and_inexact_classes_still_use_default_scope(self):
+        for mode, selected in (("release", self.CLASSES), ("smoke", self.CLASSES[1:]),
+                               ("smoke", (*self.CLASSES, self.CLASSES[0]))):
+            _, scope = recorder.command_for("python3", dict(
+                SMOKE_MODE=mode, SMOKE_TEST_CLASSES=",".join(selected)))
+            self.assertEqual("full", scope)
+
+
 class HarnessToolTestsScopeTest(unittest.TestCase):
     CLASSES = ('app.daiyu.android.storage.CloudContextUsageStoreTest', 'app.daiyu.android.ControllerVideoFilesEntryTest', 'app.daiyu.android.ControllerLongHistoryRequestTest', 'app.daiyu.android.ChatContextUsageRestoreTest')
     MODULES = ('test_child_auto_compression_contract', 'test_cloud_context_scope', 'test_context_usage_wiring_contract', 'test_summary_compression_chain_contract', 'test_summary_reasoning_contract', 'test_record_tool_tests_scope', 'test_acceptance_tool_receipt', 'test_smoke_boot.SourceTests.test_compile_source_requires_same_sha_and_explicit_targeted_scope')

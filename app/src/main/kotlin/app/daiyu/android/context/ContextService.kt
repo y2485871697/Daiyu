@@ -63,6 +63,19 @@ class ContextService internal constructor(private val store: ConversationDatabas
         val anchors = displayAnchors ?: app.daiyu.android.timeline.TimelineAnchor.keys(originals)
         val events = app.daiyu.android.timeline.ChatTimelineStore.read(db, id.value)
         val saved = events.filter { it.anchor.listKey in anchors }
+        if (RuntimeDiagnostics.enabled && includeLegacy && displayAnchors != null) {
+            val receipts = events.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Compression>()
+                .filter { it.failure == null }
+            receipts.lastOrNull()?.let { latest ->
+                val exact = latest.anchor.listKey in displayAnchors
+                // Same length-framed owner prefix, omitting only the logical segment suffix.
+                val segment = latest.anchor.segment.toString()
+                val ownerPrefix = latest.anchor.listKey.removeSuffix("${segment.length}:$segment")
+                RuntimeDiagnostics.compressionTimelineRead(receipts.size,
+                    receipts.count { it.anchor.listKey in displayAnchors }, displayAnchors.size,
+                    latest.created, exact, exact || displayAnchors.any { it.startsWith(ownerPrefix) })
+            }
+        }
         val known = events.map { it.id }.toSet()
         val legacy = if (!includeLegacy) emptyList() else db.rawQuery("SELECT id,summary,blob_hash,created,prefix_count,revision FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%' ORDER BY created,id", arrayOf(id.value)).use { c ->
             buildList { while (c.moveToNext()) {

@@ -36,7 +36,7 @@ internal object RuntimeDiagnostics {
         INPUT_TEXT_DELTA, INPUT_TEXT_FINAL, INPUT_REASON_DELTA, INPUT_REASON_FINAL, INPUT_OTHER,
         BODY_NO_SOURCE, BODY_WAIT_WORK, BODY_WAIT_REASON, BODY_WAIT_PARSE, BODY_NO_CURSOR, BODY_NO_PAINT,
         BODY_SOURCE_CHANGED, BODY_TAKEOVER, BODY_CAUGHT_UP, DETACHED_REASON, DETACHED_BODY,
-        REPLY_CONTROL_PROJECTION, COMPRESSION_PROJECTION, WORKFLOW_SURFACE_GEOMETRY, BACKGROUND_CURSOR, BACKGROUND_MOTOR_SUBMITTED,
+        REPLY_CONTROL_PROJECTION, COMPRESSION_PROJECTION, COMPRESSION_TIMELINE_READ, WORKFLOW_SURFACE_GEOMETRY, BACKGROUND_CURSOR, BACKGROUND_MOTOR_SUBMITTED,
         BACKGROUND_NOT_PACED, BACKGROUND_FOREGROUND, BACKGROUND_READ_REJECTED, BACKGROUND_WAIT, BACKGROUND_NO_PENDING,
         VIEWPORT_REPLY_INACTIVE, VIEWPORT_REPLY_PAUSED, VIEWPORT_REPLY_NO_PENDING, VIEWPORT_REPLY_WAITING_WORKFLOW,
         VIEWPORT_REPLY_WAITING_SOURCE, VIEWPORT_REPLY_ADVANCING, VIEWPORT_REPLY_CAUGHT_UP,
@@ -504,6 +504,18 @@ internal object RuntimeDiagnostics {
                 .put("rows_before", beforeRows).put("rows_after", afterRows).put("same_row_keys", sameRowKeys)
                 .put("same_tail_key", sameTail).put("same_tail_source", sameTailSource).put("remapped", remapped)
             emit(Stage.CHAT_PRESENTATION, Code.COMPRESSION_PROJECTION, 0, 0, -1, -1, presentation = detail)
+        } catch (_: Throwable) { dropped.incrementAndGet() }
+    }
+
+    /** Distinguish a missing stored receipt from a receipt omitted by the current display anchors. */
+    internal fun compressionTimelineRead(stored: Int, matched: Int, anchors: Int, latestCreatedMs: Long,
+        latestExactAnchor: Boolean, latestOwnerPresent: Boolean) {
+        if (!enabled) return
+        try {
+            val detail = JSONObject().put("stored", stored).put("matched", matched).put("anchors", anchors)
+                .put("latest_created_ms", latestCreatedMs).put("latest_exact_anchor", latestExactAnchor)
+                .put("latest_owner_present", latestOwnerPresent)
+            emit(Stage.CHAT_PRESENTATION, Code.COMPRESSION_TIMELINE_READ, 0, 0, -1, -1, presentation = detail)
         } catch (_: Throwable) { dropped.incrementAndGet() }
     }
 

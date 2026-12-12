@@ -96,6 +96,18 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertIn('summaryIdentity', source('context/ContextPreparationCoordinator.kt'))
         self.assertIn('configuration.apiModel', source('context/ProviderSummaryModel.kt'))
 
+    def test_compression_timeline_diagnostic_separates_stored_and_anchor_matched_receipts(self):
+        timeline = source('context/ContextService.kt').split('internal fun timeline(', 1)[1].split('fun displayHistory(', 1)[0]
+        self.assertIn('RuntimeDiagnostics.enabled && includeLegacy && displayAnchors != null', timeline)
+        self.assertIn('val exact = latest.anchor.listKey in displayAnchors', timeline)
+        self.assertIn('exact || displayAnchors.any { it.startsWith(ownerPrefix) }', timeline)
+        self.assertIn('compressionTimelineRead(receipts.size,', timeline)
+        self.assertIn('receipts.count { it.anchor.listKey in displayAnchors }', timeline)
+        diagnostic = source('diagnostics/RuntimeDiagnostics.kt').split('internal fun compressionTimelineRead(', 1)[1].split('/**', 1)[0]
+        self.assertEqual(set(re.findall(r'\.put\("([a-z_]+)"', diagnostic)), {
+            'stored', 'matched', 'anchors', 'latest_created_ms', 'latest_exact_anchor', 'latest_owner_present',
+        })
+
     def test_compression_uses_frozen_anchor_and_only_unanchored_items_extend_tail(self):
         listing = source('ui/screens/chat/conversation/ChatMessageList.kt')
         self.assertIn('item(key = "chat-context-compressing:${activity.id}"', listing)

@@ -91,6 +91,7 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
     fun bodyPresented(key: String, sources: List<MarkdownTypingSource>) { presentedBodies[key] = sources }
     private val owners = mutableMapOf<String, WorkflowVisualAdmission>()
     private val motions = mutableMapOf<String, WorkflowNodeMotions>()
+    fun admittedWorkflowSteps(key: String, steps: List<MessageContentUi>): Int? = owners[key]?.admittedCount(steps)
     fun motions(key: String, steps: List<MessageContentUi>, running: Boolean) = motions.getOrPut(key) {
         WorkflowNodeMotions(if (baseline || !running) steps else emptyList())
     }

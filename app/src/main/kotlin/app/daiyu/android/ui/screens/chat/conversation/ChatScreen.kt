@@ -332,13 +332,14 @@ internal fun DaiyuChatScreen(
     if (ChatGeometryTrace.active) {
         // The same control can survive the candidate becoming the owning page. Mount-only
         // flags cannot tell when its already-mounted workflow was allowed to play.
-        DisposableEffect(presentation, presentationActive, state.historyReady, reply?.status) {
+        DisposableEffect(presentation, presentationActive, state.historyReady, reply?.status, runtimePhase) {
             if (ChatGeometryTrace.active) ChatGeometryTrace.sample("reply_presentation_state",
                 "screen" to replayScreenId,
                 "conversation" to ChatGeometryTrace.replayOwnerId(conversationKey),
                 "row" to ChatGeometryTrace.replayOwnerId(previousKey), "reply" to presentation.diagnosticId,
                 "scope" to presentation.workflowScope.diagnosticId, "status" to reply?.status?.name,
-                "active" to presentationActive, "history_ready" to state.historyReady)
+                "active" to presentationActive, "history_ready" to state.historyReady,
+                "runtime_phase" to runtimePhase.name, "reopen_snapshot_captured" to (reopenedRunningReply != null))
             onDispose { }
         }
     }

@@ -747,8 +747,14 @@ internal fun ChatMessageList(
                 // that shares the live reply's scope, using the snapshot captured on entry.
                 val part = if (reconnects.isEmpty()) null else reconnectParts(reopenedSnapshot, reconnects).parts.lastOrNull()
                 val row = part?.turn?.listKey ?: reopenedSnapshot.listKey
-                control.workflowScope.restoreWorkflowSnapshot(row, part?.workflow ?: reopenedSnapshot.workflowContent())
+                val snapshot = part?.workflow ?: reopenedSnapshot.workflowContent()
+                control.workflowScope.restoreWorkflowSnapshot(row, snapshot)
                 restored[0] = true
+                val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+                if (trace.active) trace.sample("workflow_reopen_snapshot",
+                    "row" to trace.replayOwnerId(row), "reply" to control.diagnosticId,
+                    "scope" to control.workflowScope.diagnosticId, "sections" to snapshot.presentationSections().size,
+                    "steps" to snapshot.steps.size, "current_tail_content_count" to tailAssistant?.content?.size)
             }
         }
     }

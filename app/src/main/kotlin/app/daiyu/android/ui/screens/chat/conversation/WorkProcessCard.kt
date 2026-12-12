@@ -135,6 +135,23 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     val timelineGeometry = remember(ownerKey) { WorkflowTimelineGeometry() }
     val title = work.title
     val progressSummary = displayedWork.progressSummary
+    val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+    if (trace.active) {
+        val completedSteps = displayedWork.completedStepCount
+        val totalSteps = segments.sumOf { it.steps.size }
+        val admitted = motionItems?.let { visualScope?.admittedWorkflowSteps(ownerKey, it) }
+        val presentationActive = LocalChatPresentationActive.current
+        // Counts change with source updates and visual gates independently. No trace per draw.
+        DisposableEffect(ownerKey, visualScope, presentationActive, completedSteps, totalSteps, admitted,
+            reasoningReady, workflowTextSettled, expanded, work.running) {
+            trace.sample("workflow_progress_frontier", "row" to trace.replayOwnerId(ownerKey),
+                "scope" to visualScope?.diagnosticId, "active" to presentationActive,
+                "header_completed" to completedSteps, "header_total" to totalSteps, "admitted_entries" to admitted,
+                "reasoning_ready" to reasoningReady, "text_settled" to workflowTextSettled,
+                "expanded" to expanded, "running" to work.running)
+            onDispose { }
+        }
+    }
     CompositionLocalProvider(LocalWorkflowDisclosureParent provides disclosure,
         LocalWorkflowNodeMotions provides motions,
         LocalWorkflowMotionOwner provides ownerKey,

@@ -429,20 +429,31 @@ class RuntimeDiagnosticsTest {
         try {
             var now = 1_000_000_000L
             val capture = ChatRecoveryRecorder({ now })
-            capture.active(true); capture.active(false); capture.active(true)
-            repeat(ChatRecoveryRecorder.MAX_FRAMES) { now++; capture.draw(recoveryGeometry()) }
+            val completed = ChatRecoveryGeometry.Reply(4L, true, true, true, true,
+                ChatRecoveryGeometry.Item(79, 900, 100), 100, 2, 84L)
+            capture.active(true)
+            capture.active(false, recoveryGeometry().copy(reply = completed))
+            capture.active(true)
+            val clipped = completed.copy(item = completed.item?.copy(offset = -100), visiblePixels = 0)
+            repeat(ChatRecoveryRecorder.MAX_FRAMES) { now++; capture.draw(recoveryGeometry().copy(reply = clipped)) }
             RuntimeDiagnostics.enabled = true; RuntimeDiagnostics.enabled = false
             val rows = RuntimeDiagnostics.export()
             assertEquals(1, rows.length())
             val row = rows.getJSONObject(0)
             assertEquals("CHAT_RECOVERY", row.getString("stage"))
             assertEquals("NATIVE_DRAW_LAYOUT_NOT_PRESENTATION", row.getString("semantics"))
-            assertEquals(setOf("stage", "code", "time_ms", "serial", "elapsed_ns", "end", "semantics", "frames"),
+            assertEquals(setOf("stage", "code", "time_ms", "serial", "elapsed_ns", "end", "semantics", "before", "frames"),
                 row.keys().asSequence().toSet())
             val frame = row.getJSONArray("frames").getJSONObject(0)
             assertEquals(setOf("viewport", "attached", "first", "total_items", "reveal_epoch", "initial_pending",
-                "resume_pending", "following", "scrolling", "nested", "items", "offset_ns"), frame.keys().asSequence().toSet())
+                "resume_pending", "following", "scrolling", "nested", "items", "reply", "offset_ns"), frame.keys().asSequence().toSet())
             assertEquals(6, frame.getJSONArray("items").length())
+            val prior = row.getJSONObject("before")
+            assertEquals(6, prior.getJSONArray("items").length())
+            assertTrue(prior.getJSONObject("reply").getBoolean("terminal_drawn"))
+            assertEquals(100, prior.getJSONObject("reply").getInt("visible_px"))
+            assertEquals(0, frame.getJSONObject("reply").getInt("visible_px"))
+            assertEquals(84L, frame.getJSONObject("reply").getLong("body_cursor_chars"))
             assertTrue(row.toString().toByteArray().size + 1 < 16 * 1024)
             capture.active(false); capture.active(true); capture.draw(recoveryGeometry())
             RuntimeDiagnostics.clear()

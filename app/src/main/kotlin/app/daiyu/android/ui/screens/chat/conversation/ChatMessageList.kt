@@ -1641,6 +1641,22 @@ internal fun ChatMessageList(
         val layout = listState.layoutInfo
         val coordinates = clearanceLayout.coordinates?.takeIf { it.isAttached }
         val origin = coordinates?.let { it.positionInWindow() }
+        val reply = (currentTurns.lastOrNull() as? ChatTurnUi.Assistant)?.let { turn ->
+            val control = replyPlayback?.control?.takeIf { it.matches(turn) }
+            val body = control?.diagnosticBodyProgress()
+            val replyIndex = indexedPrefixSize + currentTurns.lastIndex
+            val item = layout.visibleItemsInfo.firstOrNull { it.index == replyIndex }
+            val visiblePixels = item?.let {
+                (minOf(it.offset + it.size, layout.viewportEndOffset - currentOcclusionPx) -
+                    maxOf(it.offset, layout.viewportStartOffset)).coerceAtLeast(0)
+            } ?: 0
+            app.daiyu.android.diagnostics.ChatRecoveryGeometry.Reply(
+                app.daiyu.android.diagnostics.ChatGeometryTrace.replayOwnerId(turn.listKey),
+                turn.status == RunStatus.COMPLETED, control?.hasTerminalDrawReceipt(turn) == true,
+                projectionReady(turn), revealSettled(turn),
+                item?.let { app.daiyu.android.diagnostics.ChatRecoveryGeometry.Item(it.index, it.offset, it.size) },
+                visiblePixels, body?.first, body?.second)
+        }
         app.daiyu.android.diagnostics.ChatRecoveryGeometry(
             layout.viewportSize.width, layout.viewportSize.height,
             origin?.x?.roundToInt() ?: Int.MIN_VALUE, origin?.y?.roundToInt() ?: Int.MIN_VALUE,
@@ -1650,7 +1666,7 @@ internal fun ChatMessageList(
             currentNestedTail.viewportOffset, currentNestedTail.scrollOffset.roundToInt(), currentNestedTail.contentHeight,
             layout.visibleItemsInfo.take(app.daiyu.android.diagnostics.ChatRecoveryRecorder.MAX_ITEMS).map {
                 app.daiyu.android.diagnostics.ChatRecoveryGeometry.Item(it.index, it.offset, it.size)
-            })
+            }, reply = reply)
     }
     LaunchedEffect(listState, imageLoader, pageActive, scrollResumed) {
         if (!pageActive || !scrollResumed) return@LaunchedEffect

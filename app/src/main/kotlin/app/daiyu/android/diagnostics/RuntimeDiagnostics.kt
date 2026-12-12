@@ -358,11 +358,13 @@ internal object RuntimeDiagnostics {
                         .put("time_ms", System.currentTimeMillis()).put("serial", incident.serial)
                         .put("elapsed_ns", incident.elapsed).put("end", incident.end.name)
                         .put("semantics", "NATIVE_DRAW_LAYOUT_NOT_PRESENTATION")
+                        .put("before", incident.before?.json() ?: JSONObject.NULL)
                         .put("frames", JSONArray().apply { incident.frames.forEach { frame ->
                             put(frame.geometry.json().put("offset_ns", frame.offset))
                         } }).toString()
                     lock.withLock {
                         if (incident.epoch != backGeneration.get()) return@withLock
+                        appendRetainedRow(CHAT_RECOVERY, row)
                         val missing = dropped.getAndSet(0)
                         if (missing > 0) append(JSONObject().put("code", Code.DROPPED.name).put("count", missing).toString())
                         append(row)
@@ -864,8 +866,9 @@ internal object RuntimeDiagnostics {
     private const val RUN_SLICE_FAILURES = "run-slice-failures.jsonl"
     private const val IMAGE_SEND_TIMINGS = "image-send-timings.jsonl"
     private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"
+    private const val CHAT_RECOVERY = "chat-recovery.jsonl"
     private const val CONVERSATION_DELETE_FAILURES = "conversation-delete-failures.jsonl"
     private val retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, IMAGE_SEND_TIMINGS,
-        WORKFLOW_GEOMETRY, CONVERSATION_DELETE_FAILURES)
+        WORKFLOW_GEOMETRY, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES)
     internal const val FILE_BYTES = 512 * 1024
 }

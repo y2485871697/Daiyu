@@ -285,6 +285,12 @@ class ContentRecoveryWitnessContract(unittest.TestCase):
         method = runtime.split("internal fun chatRecovery(", 1)[1].split("private val active", 1)[0]
         self.assertNotIn("!enabled", method)
         self.assertIn("incident.epoch != backGeneration.get()", method)
+        self.assertIn('appendRetainedRow(CHAT_RECOVERY, row)', method)
+        self.assertIn('"before", incident.before?.json()', method)
+        self.assertIn('control?.diagnosticBodyProgress()', witness)
+        self.assertIn('control?.hasTerminalDrawReceipt(turn)', witness)
+        self.assertIn('body?.first, body?.second', witness)
+        self.assertIn('recorder.active(activeNow, before)', code)
 
 
     def test_chat_status_bar_space_ignores_visibility_but_keeps_live_bottom_insets(self):

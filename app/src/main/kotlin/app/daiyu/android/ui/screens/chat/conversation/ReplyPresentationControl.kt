@@ -105,6 +105,13 @@ internal class ReplyPresentationControl(
         if (!terminalInkPending(turn)) terminalFeedbackArmed = false
     }
 
+    /** Read-only snapshot for sparse background/foreground diagnostics. */
+    fun diagnosticBodyProgress(): Pair<Int, Long> {
+        val inks = lanes.filterKeys { (it.slot as? String)?.startsWith("body:") == true }.values
+            .flatMap { it.inks.values }
+        return inks.size to inks.sumOf { it.position.toLong() }
+    }
+
     fun lane(slot: Any, parser: MarkdownParserIdentity, epoch: Long, baseline: () -> List<MarkdownTypingSource>): ReplyTypingLane =
         lanes.getOrPut(LaneKey(slot, parser, epoch)) { ReplyTypingLane(baseline().toList()) }
     fun skipLane(slot: Any, reason: ReplyLaneSkip) {

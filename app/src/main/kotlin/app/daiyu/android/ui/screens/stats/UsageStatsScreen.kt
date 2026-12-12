@@ -49,7 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
@@ -83,7 +82,7 @@ import kotlinx.coroutines.withContext
 import app.daiyu.android.ui.components.UsageSurface as Card
 import app.daiyu.android.ui.components.UsageAction
 import app.daiyu.android.ui.components.UsageMetric
-import app.daiyu.android.ui.components.settingsOptionCardBrush
+import app.daiyu.android.ui.components.settingsOptionCardSurface
 import app.daiyu.android.ui.components.usagePalette
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -342,27 +341,9 @@ private fun modelUsageContent(stats: UsageStatsSnapshot): LazyListScope.() -> Un
 
 @Composable
 private fun ModelUsageGroupPart(first: Boolean, last: Boolean, content: @Composable () -> Unit) {
-    val colors = usagePalette()
-    val shape = RoundedCornerShape(topStart = if (first) 15.dp else 0.dp, topEnd = if (first) 15.dp else 0.dp,
-        bottomStart = if (last) 15.dp else 0.dp, bottomEnd = if (last) 15.dp else 0.dp)
     Column(Modifier.padding(horizontal = 12.dp).padding(bottom = if (last) 12.dp else 0.dp)
-        .fillMaxWidth().clip(shape).background(settingsOptionCardBrush(joinedRows = true))
-        .drawBehind {
-            val r = 15.dp.toPx().coerceAtMost(size.width / 2)
-            val stroke = 1.dp.toPx()
-            val path = androidx.compose.ui.graphics.Path().apply {
-                moveTo(0f, if (first) r else 0f)
-                if (first) { quadraticBezierTo(0f, 0f, r, 0f); lineTo(size.width - r, 0f)
-                    quadraticBezierTo(size.width, 0f, size.width, r) }
-                else moveTo(size.width, 0f)
-                lineTo(size.width, size.height - if (last) r else 0f)
-                if (last) { quadraticBezierTo(size.width, size.height, size.width - r, size.height)
-                    lineTo(r, size.height); quadraticBezierTo(0f, size.height, 0f, size.height - r) }
-                else moveTo(0f, size.height)
-                lineTo(0f, if (first) r else 0f)
-            }
-            drawPath(path, colors.line, style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
-        }.padding(horizontal = 9.dp).padding(top = if (first) 17.dp else 0.dp, bottom = if (last) 17.dp else 0.dp)) {
+        .fillMaxWidth().settingsOptionCardSurface(first = first, last = last)
+        .padding(horizontal = 9.dp).padding(top = if (first) 17.dp else 0.dp, bottom = if (last) 17.dp else 0.dp)) {
         content()
     }
 }

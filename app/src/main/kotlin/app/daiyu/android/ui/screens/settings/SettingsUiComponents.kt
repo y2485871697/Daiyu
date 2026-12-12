@@ -62,7 +62,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import app.daiyu.android.ui.components.settingsOptionCardBrush
+import app.daiyu.android.ui.components.settingsOptionCardSurface
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
 import top.yukonga.miuix.kmp.basic.Text
@@ -88,7 +88,7 @@ internal fun SettingsCard(modifier: Modifier = Modifier, content: @Composable Co
     val grouped = LocalSettingsPageStyle.current
     val container = if (grouped) {
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp)).background(settingsOptionCardBrush())
+            .settingsOptionCardSurface()
     } else {
         Modifier.padding(horizontal = 20.dp).fillMaxWidth()
             .clip(RoundedCornerShape(16.dp)).background(MiuixTheme.colorScheme.surface)

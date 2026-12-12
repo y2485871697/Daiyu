@@ -55,10 +55,15 @@ internal data class UsagePalette(val dark: Boolean) {
 internal fun usagePalette() = UsagePalette(LocalAppearanceDark.current)
 
 @Composable
-internal fun settingsOptionCardBrush(joinedRows: Boolean = false): Brush {
+internal fun Modifier.settingsOptionCardSurface(first: Boolean = true, last: Boolean = true): Modifier {
+    val radius = 22.dp
+    val top = if (first) radius else 0.dp
+    val bottom = if (last) radius else 0.dp
+    val shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
     val colors = usagePalette().sheet
-    // Lazy groups paint each row independently; a horizontal gradient joins without seams.
-    return if (joinedRows) Brush.horizontalGradient(colors) else Brush.linearGradient(colors)
+    // Each lazy row draws its own slice. Keep the same left-to-right fill at the joins.
+    val brush = if (first && last) Brush.linearGradient(colors) else Brush.horizontalGradient(colors)
+    return clip(shape).background(brush)
 }
 
 @Composable
@@ -104,10 +109,8 @@ internal fun UsageGlassDialog(
 
 @Composable
 internal fun UsageSurface(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    val colors = usagePalette()
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
-        .background(settingsOptionCardBrush()).border(1.dp, colors.line, RoundedCornerShape(15.dp))
-        .padding(9.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    Column(modifier.fillMaxWidth().settingsOptionCardSurface().padding(9.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 
 @Composable

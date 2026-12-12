@@ -12,7 +12,7 @@ class UsageHeatmapContractTest(unittest.TestCase):
     def setUpClass(cls):
         source = (ROOT / SCREEN).read_text()
         cls.chart = source.split('private fun ChatHeatmap(', 1)[1].split('@Composable\nprivate fun HeatmapCell', 1)[0]
-        cls.cell = source.split('private fun HeatmapCell(', 1)[1].split('@Composable', 1)[0]
+        cls.cell = source.split('private fun HeatmapCell(', 1)[1].split('\n@Composable', 1)[0]
         cls.device_tests = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/UsagePresentationActivityTest.kt').read_text()
 
     def test_unknown_is_a_real_square_not_a_transparent_dash(self):
@@ -51,7 +51,7 @@ class UsageHeatmapContractTest(unittest.TestCase):
         palette = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/components/UsagePresentation.kt').read_text()
         self.assertIn('val heatmapEmpty = Color(if (dark) 0xff45414c else 0xffe0dde5)', palette)
         self.assertIn('val bubble = Color(if (dark) 0xff28262f else 0xfff1eff3)', palette)
-        self.assertIn('.background(settingsOptionCardBrush())', palette)
+        self.assertIn('.settingsOptionCardSurface()', palette.split('internal fun UsageSurface(', 1)[1].split('\n@Composable', 1)[0])
         self.assertIn('alpha < 0f -> colors.bubble.copy(alpha = 0.3f)', self.cell)
         self.assertEqual(2, self.cell.count('colors.heatmapEmpty'))
 

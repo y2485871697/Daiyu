@@ -4,6 +4,9 @@ import android.test.InstrumentationTestCase
 import app.daiyu.android.assistants.AssistantProfile
 import app.daiyu.android.delegation.ReasoningEffort
 import app.daiyu.android.model.catalog.selectionFor
+import app.daiyu.android.workspace.ConversationWorkspaceBinding
+import app.daiyu.android.workspace.ConversationWorkspaceCodec
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -148,6 +151,51 @@ class TaskConfigurationAdmissionTest : InstrumentationTestCase() {
             assertEquals(running.id, accepted.get()?.id)
         } finally { release.countDown(); sender?.join(15_000); fixture.close() }
     }
+    fun testActiveConversationDoesNotBlockOtherWorkspaceChanges() {
+        val fixture = RunControlFixture(instrumentation.targetContext)
+        try {
+            val controller = fixture.controller
+            val database = fixture.database
+            awaitControl("ready") { controller.ready }
+            val root = File(fixture.application.filesDir, "workspace")
+            val first = File(root, "first").apply { check(mkdirs()) }.canonicalFile
+            val second = File(root, "second").apply { check(mkdirs()) }.canonicalFile
+            val running = database.create("default")
+            val viewing = database.create("default")
+            assertTrue(controller.saveWorkspaceOnWorker(running.id, null, "private", first.path))
+            val runningBefore = database.workspaceBinding(running.id)
+            val original = ConversationWorkspaceCodec.decodeWorkspaces(runningBefore)
+            val session = fixture.session(held = true, holdSeconds = 30, releaseOnCancel = false)
+            assertEquals(running.id, controller.send(running, "keep running")?.id)
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS))
+            val active = checkNotNull(controller.activeFor(running.id))
+
+            assertFalse(controller.saveWorkspaceOnWorker(running.id, runningBefore, "private", second.path))
+            assertFalse(controller.selectWorkspaceOnWorker(running.id, runningBefore, 0))
+            assertFalse(controller.removeWorkspacesOnWorker(running.id, runningBefore, setOf(original.activeIndex)))
+            assertTrue(controller.saveWorkspaceOnWorker(viewing.id, null, "private", second.path))
+            val added = database.workspaceBinding(viewing.id)
+            assertEquals(ConversationWorkspaceBinding.Private(second.path), ConversationWorkspaceCodec.decode(added))
+            assertTrue(controller.selectWorkspaceOnWorker(viewing.id, added, 0))
+            val selected = database.workspaceBinding(viewing.id)
+            assertEquals(ConversationWorkspaceBinding.Private(), ConversationWorkspaceCodec.decode(selected))
+            assertFalse(controller.removeWorkspacesOnWorker(viewing.id, added, setOf(1)))
+            assertTrue(controller.removeWorkspacesOnWorker(viewing.id, selected, setOf(1)))
+            assertEquals(listOf(ConversationWorkspaceBinding.Private()), ConversationWorkspaceCodec.decodeWorkspaces(database.workspaceBinding(viewing.id)).bindings)
+            assertTrue(controller.saveWorkspaceOnWorker(null, null, "private", second.path))
+            assertEquals(ConversationWorkspaceBinding.Private(second.path), ConversationWorkspaceCodec.decode(database.workspaceBinding(null)))
+
+            assertEquals(runningBefore, database.workspaceBinding(running.id))
+            assertEquals(active.id, controller.activeFor(running.id)?.id)
+            assertEquals(1L, session.cancelled.count)
+            assertEquals(1L, session.release.count)
+            assertEquals(1, fixture.opens.get())
+            session.release.countDown()
+            awaitControl("fully drained") { !controller.taskConfigurationBusy(running.id) }
+            assertTrue(controller.saveWorkspaceOnWorker(running.id, runningBefore, "private", second.path))
+        } finally { fixture.close() }
+    }
+
     fun testPersistedOtherConversationUseKeepsExactBusyNoticeAndProfile() {
         val fixture = RunControlFixture(instrumentation.targetContext)
         try {

@@ -850,19 +850,22 @@ class ChatController internal constructor(private val application:Application,
         validationIndex: Int? = null,
         change: (app.daiyu.android.workspace.ConversationWorkspaces) -> app.daiyu.android.workspace.ConversationWorkspaces,
     ): Boolean {
-        val token = synchronized(this) {
-            if (!idleAvailable() || hasLiveChildTasks()) return false
-            reservePreparation(owner)
-        }
+        // This only changes the owner's binding for future runs, not any frozen run workspace.
+        val operation = synchronized(this) { reserveConversationConfiguration(owner) } ?: return false
         return try {
             val workspaces = change(app.daiyu.android.workspace.ConversationWorkspaceCodec.decodeWorkspaces(expected))
             val encoded = app.daiyu.android.workspace.ConversationWorkspaceCodec.encode(workspaces)
-            fun commit() = database.bindWorkspace(owner, expected, encoded).also { if (it) notifyChanged() }
+            fun commit() = database.bindWorkspace(owner, expected, encoded)
             if (validateActive) {
                 val target = validationIndex?.let { workspaces.bindings[it] } ?: workspaces.active
                 conversationWorkspaces.freeze(app.daiyu.android.workspace.ConversationWorkspaceCodec.encode(target)).use { commit() }
             } else commit()
-        } finally { finishPreparation(token) }
+        } finally {
+            synchronized(this) {
+                conversationConfigurations.release(operation)
+                if (closed) closeStorageWhenIdle() else notifyChanged()
+            }
+        }
     }
     internal fun freezeConversationWorkspaceOnWorker(owner: ConversationId?) =
         conversationWorkspaces.freeze(database.workspaceBinding(owner))

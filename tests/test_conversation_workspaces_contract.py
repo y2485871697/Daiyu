@@ -28,13 +28,22 @@ class ConversationWorkspacesContract(unittest.TestCase):
         self.assertIn('validateActive = false', remove)
         self.assertIn('it.remove(indices)', remove)
         operation = controller.split('private fun updateWorkspacesOnWorker', 1)[1].split('internal fun freezeConversationWorkspaceOnWorker', 1)[0]
-        self.assertIn('if (!idleAvailable() || hasLiveChildTasks()) return false', operation)
         self.assertIn('database.bindWorkspace(owner, expected, encoded)', operation)
         self.assertIn('if (validateActive)', operation)
         self.assertIn('validationIndex?.let { workspaces.bindings[it] } ?: workspaces.active', operation)
         self.assertIn('} else commit()', operation)
         self.assertNotIn('deleteRecursively', operation)
         self.assertNotIn('directory(', operation)
+
+    def test_binding_changes_reserve_only_the_edited_owner_not_run_preparation(self):
+        controller = self.source('ChatController.kt')
+        operation = controller.split('private fun updateWorkspacesOnWorker', 1)[1].split('internal fun freezeConversationWorkspaceOnWorker', 1)[0]
+        self.assertIn('synchronized(this) { reserveConversationConfiguration(owner) } ?: return false', operation)
+        self.assertLess(operation.index('reserveConversationConfiguration(owner)'), operation.index('val workspaces = change('))
+        self.assertIn('conversationConfigurations.release(operation)', operation.split('finally', 1)[1])
+        self.assertIn('if (closed) closeStorageWhenIdle() else notifyChanged()', operation.split('finally', 1)[1])
+        for global_gate in ('idleAvailable(', 'hasLiveChildTasks(', 'reservePreparation('):
+            self.assertNotIn(global_gate, operation)
 
     def test_runtime_decodes_only_active_but_snapshot_remains_whole(self):
         codec = self.source('workspace/ConversationWorkspaceCodec.kt')

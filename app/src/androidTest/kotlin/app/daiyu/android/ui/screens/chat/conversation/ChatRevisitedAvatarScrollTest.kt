@@ -1,0 +1,101 @@
+package app.daiyu.android.ui.screens.chat.conversation
+
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.dp
+import app.daiyu.android.WiredActivityTestCase
+import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.domain.RunStatus
+import app.daiyu.android.ui.app.AgentAppTheme
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.abs
+
+class ChatRevisitedAvatarScrollTest : WiredActivityTestCase() {
+    override val requiresWindowDraw = true
+
+    fun testFastSwipePastOffscreenAssistantAvatarAfterReturningToConversation() {
+        val tail = ChatTurnUi.Assistant("avatar-scroll-tail", status = RunStatus.RUNNING,
+            finalText = "Reply in progress", isStreaming = true)
+        val tailTag = "reply-identity:${tail.listKey}"
+        val turns = List(12) { ChatTurnUi.User("history-$it", "Previous question $it") } + tail
+        var visit by mutableStateOf(1L)
+        data class Paint(val owner: Long, val bounded: Boolean, val originPx: Double)
+        data class Handoff(val owner: Long, val beforePx: Int, val afterPx: Int, val remainderPx: Int)
+        val paints = CopyOnWriteArrayList<Paint>()
+        val handoffs = CopyOnWriteArrayList<Handoff>()
+        val presented = CopyOnWriteArrayList<Long>()
+        val trace = ChatGeometryTrace.observe { row ->
+            when (row.optString("event")) {
+                "tail_clip_draw" -> {
+                    val origin = row.optDouble("viewport_top_px") - row.optDouble("inner_scroll_px")
+                    if (origin.isFinite()) paints += Paint(row.optLong("owner"), row.optBoolean("bounded"), origin)
+                }
+                "chat_tail_edge_handoff" -> if (!row.isNull("row_origin_before_px") && !row.isNull("row_origin_after_px")) {
+                    handoffs += Handoff(row.optLong("owner"), row.optInt("row_origin_before_px"),
+                        row.optInt("row_origin_after_px"), row.optInt("remaining_y_px"))
+                }
+            }
+        }
+        try {
+            mainThread {
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        val currentVisit = visit
+                        val other = currentVisit == 2L
+                        Box(Modifier.size(320.dp, 280.dp)) {
+                            ChatPageHost(if (other) "other" else "avatar-conversation",
+                                onSidebarSwitchListDraw = { if (currentVisit !in presented) presented += currentVisit }) { _, ready ->
+                                ChatMessageList(if (other) listOf(ChatTurnUi.User("other", "Other conversation")) else turns,
+                                    ChatScreenActions(), scrollRequest = ChatScrollRequest(currentVisit, allowPendingProjection = true),
+                                    turnExtras = { Box(Modifier.fillMaxWidth().height(460.dp)) }, onPresentationReady = ready)
+                            }
+                        }
+                    }
+                }
+            }
+            ui.waitUntil(10_000) { 1L in presented }
+            mainThread { visit = 2L }
+            ui.waitUntil(10_000) { 2L in presented }
+            ui.onNodeWithText("Other conversation").assertIsDisplayed()
+            mainThread { visit = 3L }
+            ui.waitUntil(10_000) { 3L in presented }
+            val avatar = ui.onNodeWithTag(tailTag, useUnmergedTree = true)
+            val list = ui.onNodeWithTag("chat-messages")
+            avatar.assertIsNotDisplayed()
+            assertTrue("The assistant identity must start above the actual list viewport",
+                avatar.getUnclippedBoundsInRoot().bottom <= list.getUnclippedBoundsInRoot().top)
+            val before = paints.size
+            val beforeHandoff = handoffs.size
+            val listHeightPx = list.fetchSemanticsNode().boundsInRoot.height
+            list.performTouchInput {
+                swipeWithVelocity(Offset(center.x, height * .06f), Offset(center.x, height * .94f),
+                    endVelocity = listHeightPx * 7f, durationMillis = 100)
+            }
+            ui.waitForIdle()
+            val crossing = handoffs.drop(beforeHandoff).firstOrNull { it.remainderPx > 0 }
+                ?: throw AssertionError("The downward swipe did not cross the upper boundary of the inner reply")
+            assertEquals("The boundary handoff must apply only the unconsumed gesture distance",
+                crossing.beforePx + crossing.remainderPx, crossing.afterPx)
+            val frames = paints.drop(before).filter { it.owner == crossing.owner }
+            val unwrap = frames.indexOfFirst { !it.bounded }
+            assertTrue("Need painted frames before and after the inner scroll unwrap: $frames", unwrap > 0)
+            val aroundHandoff = frames.drop((unwrap - 1).coerceAtLeast(0)).take(5)
+            val worstStep = aroundHandoff.zipWithNext().maxOf { (a, b) -> abs(b.originPx - a.originPx) }
+            // A fling may consume several input samples between draws. A near-screen jump is not scrolling continuity.
+            assertTrue("Reply jumped $worstStep px while crossing the avatar after switching back: $aroundHandoff",
+                worstStep < listHeightPx * .27)
+        } finally {
+            trace.close()
+        }
+    }
+}

@@ -29,6 +29,29 @@ class UsageTabRetentionContractTest(unittest.TestCase):
         self.assertNotIn('selectedTab', load)
         self.assertIn('onSelect = { selectedTab = it }', screen)
 
+    def test_top_tabs_share_provider_palette_without_recoloring_filter_presets(self):
+        screen = SCREEN.read_text()
+        tab = screen.split('private fun RowScope.UsageTabButton(', 1)[1].split('@Composable', 1)[0]
+        for fragment in ('val buttonColors = providerTabColors(selected)', '.background(buttonColors.color)',
+                         'color = buttonColors.textColor', 'role = Role.Tab'):
+            self.assertIn(fragment, tab)
+        filter_chip = screen.split('private fun UsageBoundChip(', 1)[1].split('private fun formatUsageDate', 1)[0]
+        self.assertNotIn('providerTabColors', filter_chip)
+
+    def test_overview_and_model_cards_share_the_settings_option_background(self):
+        ui = SCREEN.parents[2]
+        presentation = (ui / 'components/UsagePresentation.kt').read_text()
+        brush = presentation.split('internal fun settingsOptionCardBrush(', 1)[1].split('@Composable', 1)[0]
+        self.assertIn('val colors = usagePalette().sheet', brush)
+        self.assertIn('if (joinedRows) Brush.horizontalGradient(colors) else Brush.linearGradient(colors)', brush)
+        self.assertIn('.background(settingsOptionCardBrush())', presentation.split('internal fun UsageSurface(', 1)[1])
+        for name in ('SettingsHomeScreen.kt', 'SettingsUiComponents.kt'):
+            self.assertIn('.background(settingsOptionCardBrush())', (ui / 'screens/settings' / name).read_text())
+        screen = SCREEN.read_text()
+        self.assertIn('UsageSurface as Card', screen)
+        group = screen.split('private fun ModelUsageGroupPart(', 1)[1].split('private enum class UsageBoundSide', 1)[0]
+        self.assertIn('.background(settingsOptionCardBrush(joinedRows = true))', group)
+
 
 if __name__ == '__main__':
     unittest.main()

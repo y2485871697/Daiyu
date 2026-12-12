@@ -37,14 +37,19 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
-internal fun ProviderSettingsTabs(modelTab: Boolean, enabled: Boolean, onSelect: (Boolean) -> Unit) {
+internal fun providerTabColors(selected: Boolean): TextButtonColors {
+    if (selected) return ButtonDefaults.textButtonColorsPrimary()
     val secondary = conversationAgentColors()
+    return ButtonDefaults.textButtonColors(color = secondary.soft, textColor = secondary.onSoft)
+}
+
+@Composable
+internal fun ProviderSettingsTabs(modelTab: Boolean, enabled: Boolean, onSelect: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         listOf("配置", "模型").forEachIndexed { index, title ->
             val selected = modelTab == (index == 1)
-            val buttonColors = if (selected) ButtonDefaults.textButtonColorsPrimary()
-                else ButtonDefaults.textButtonColors(color = secondary.soft, textColor = secondary.onSoft)
+            val buttonColors = providerTabColors(selected)
             val shape = RoundedCornerShape(14.dp)
             Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(shape)
                 .background(if (enabled) buttonColors.color else buttonColors.disabledColor)

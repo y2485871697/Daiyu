@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.stats
 
+import app.daiyu.android.ui.screens.settings.providerTabColors
 import app.daiyu.android.ui.screens.settings.settingsDisclosureRotation
 import app.daiyu.android.ui.navigation.PageBackHandler as BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -82,6 +83,7 @@ import kotlinx.coroutines.withContext
 import app.daiyu.android.ui.components.UsageSurface as Card
 import app.daiyu.android.ui.components.UsageAction
 import app.daiyu.android.ui.components.UsageMetric
+import app.daiyu.android.ui.components.settingsOptionCardBrush
 import app.daiyu.android.ui.components.usagePalette
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -224,14 +226,14 @@ private fun RowScope.UsageTabButton(
     onClick: () -> Unit,
 ) {
     val view = LocalView.current
-    val colors = usagePalette()
+    val buttonColors = providerTabColors(selected)
     Box(
         modifier = Modifier
             .weight(1f)
             .heightIn(min = 44.dp)
             .testTag("usage-tab:$label")
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) colors.accent else colors.bubble)
+            .background(buttonColors.color)
             .selectable(
                 selected = selected,
                 role = Role.Tab,
@@ -247,7 +249,7 @@ private fun RowScope.UsageTabButton(
         Text(
             text = label,
             style = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
-            color = if (selected) androidx.compose.ui.graphics.Color(if (colors.dark) 0xff211735 else 0xffffffff) else colors.muted,
+            color = buttonColors.textColor,
         )
     }
 }
@@ -344,7 +346,7 @@ private fun ModelUsageGroupPart(first: Boolean, last: Boolean, content: @Composa
     val shape = RoundedCornerShape(topStart = if (first) 15.dp else 0.dp, topEnd = if (first) 15.dp else 0.dp,
         bottomStart = if (last) 15.dp else 0.dp, bottomEnd = if (last) 15.dp else 0.dp)
     Column(Modifier.padding(horizontal = 12.dp).padding(bottom = if (last) 12.dp else 0.dp)
-        .fillMaxWidth().clip(shape).background(colors.bubble.copy(alpha = .62f))
+        .fillMaxWidth().clip(shape).background(settingsOptionCardBrush(joinedRows = true))
         .drawBehind {
             val r = 15.dp.toPx().coerceAtMost(size.width / 2)
             val stroke = 1.dp.toPx()

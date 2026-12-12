@@ -29,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -47,7 +46,7 @@ import app.daiyu.android.update.GithubReleaseChecker
 import app.daiyu.android.update.ReleaseCheck
 import app.daiyu.android.ui.FeatureRoute
 import app.daiyu.android.ui.components.MiuixScaffoldPage
-import app.daiyu.android.ui.components.usagePalette
+import app.daiyu.android.ui.components.settingsOptionCardBrush
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.daiyuIconColor
 import app.daiyu.android.ui.icons.communityBrandIconColor
@@ -107,9 +106,8 @@ private fun SettingsHomeSection(title: String, tag: String) {
 
 @Composable
 private fun SettingsHomeCard(id: String, content: @Composable ColumnScope.() -> Unit) {
-    val colors = usagePalette()
     Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().testTag("settings-card:$id")
-        .clip(RoundedCornerShape(22.dp)).background(Brush.linearGradient(colors.sheet)), content = content)
+        .clip(RoundedCornerShape(22.dp)).background(settingsOptionCardBrush()), content = content)
 }
 
 @Composable

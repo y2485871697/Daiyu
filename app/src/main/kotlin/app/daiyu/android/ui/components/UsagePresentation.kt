@@ -55,6 +55,13 @@ internal data class UsagePalette(val dark: Boolean) {
 internal fun usagePalette() = UsagePalette(LocalAppearanceDark.current)
 
 @Composable
+internal fun settingsOptionCardBrush(joinedRows: Boolean = false): Brush {
+    val colors = usagePalette().sheet
+    // Lazy groups paint each row independently; a horizontal gradient joins without seams.
+    return if (joinedRows) Brush.horizontalGradient(colors) else Brush.linearGradient(colors)
+}
+
+@Composable
 internal fun UsageGlassDialog(
     title: String,
     onDismiss: () -> Unit,
@@ -99,7 +106,7 @@ internal fun UsageGlassDialog(
 internal fun UsageSurface(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val colors = usagePalette()
     Column(modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
-        .background(colors.bubble.copy(alpha = .62f)).border(1.dp, colors.line, RoundedCornerShape(15.dp))
+        .background(settingsOptionCardBrush()).border(1.dp, colors.line, RoundedCornerShape(15.dp))
         .padding(9.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 

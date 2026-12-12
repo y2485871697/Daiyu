@@ -27,9 +27,12 @@ class ProviderVisualContractTest(unittest.TestCase):
     def test_tabs_use_collaboration_secondary_colors_and_keep_selection_semantics(self):
         source = (SRC / 'ProviderSettingsComponents.kt').read_text()
         tabs = source.split('internal fun ProviderSettingsTabs(', 1)[1].split('internal fun ProviderProtocolFields(', 1)[0]
-        for fragment in ('if (selected) ButtonDefaults.textButtonColorsPrimary()',
+        palette = source.split('internal fun providerTabColors(', 1)[1].split('@Composable', 1)[0]
+        for fragment in ('if (selected) return ButtonDefaults.textButtonColorsPrimary()',
                          'val secondary = conversationAgentColors()',
-                         'else ButtonDefaults.textButtonColors(color = secondary.soft, textColor = secondary.onSoft)',
+                         'return ButtonDefaults.textButtonColors(color = secondary.soft, textColor = secondary.onSoft)'):
+            self.assertIn(fragment, palette)
+        for fragment in ('val buttonColors = providerTabColors(selected)',
                          '.background(if (enabled) buttonColors.color else buttonColors.disabledColor)',
                          'color = if (enabled) buttonColors.textColor else buttonColors.disabledTextColor',
                          'listOf("配置", "模型")', 'val selected = modelTab == (index == 1)',

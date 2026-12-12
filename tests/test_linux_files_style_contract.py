@@ -159,6 +159,20 @@ class LinuxFilesStyleContract(unittest.TestCase):
         self.assertIn('if (busy) SettingsNote("正在读取共享状态")', shared)
         self.assertIn('else if (loaded && request == null && grants.isEmpty())', shared)
 
+    def test_workspace_panels_publish_full_sorted_snapshots_as_lazy_rows(self):
+        for name in ('LinuxRootfsPanel.kt', 'PrivateWorkspacePanel.kt'):
+            source = read(name)
+            with self.subTest(panel=name):
+                self.assertIn('files.listAll(directory', source)
+                self.assertIn('files.parentAll(directory', source)
+                self.assertIn('items(shown.entries, key =', source)
+                self.assertNotIn('shown.entries.forEach', source)
+                self.assertNotIn('仅显示前 100 项', source)
+        screen = read('WorkspaceSettingsScreen.kt')
+        self.assertIn('privatePanel?.content?.invoke(this)', screen)
+        self.assertIn('rootfsPanel?.content?.invoke(this)', screen)
+        self.assertIn('onDirectoryChanged = { listState.requestScrollToItem(0) }', screen)
+
     def test_file_operation_banner_does_not_show_success(self):
         for name in ('LinuxRootfsPanel.kt', 'PrivateWorkspacePanel.kt'):
             source = read(name)
@@ -171,7 +185,7 @@ class LinuxFilesStyleContract(unittest.TestCase):
 
     def test_empty_errors_confirmations_and_access_fences_remain(self):
         for name, texts in {
-            'PrivateWorkspacePanel.kt': ['此私有目录为空', '仅显示前 100 项，请缩小目录范围',
+            'PrivateWorkspacePanel.kt': ['此私有目录为空',
                 '私有目录未读取，请重试',
                 'else -> "文件传输失败；请刷新检查结果，不会自动重试"',
                 '已取消导入；未发布不完整文件',

@@ -43,7 +43,7 @@ class WorkspaceEntryActionsActivityTest : WiredActivityTestCase() {
         try {
             mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                 val panel = rememberLinuxRootfsPanel(rootfs)
-                MiuixScaffoldPage("Rootfs文件测试", onBack = {}, actions = { panel.actions() }) { item { panel() } }
+                MiuixScaffoldPage("Rootfs文件测试", onBack = {}, actions = { panel.actions() }, content = panel.content)
             } } }
             awaitUniqueTag("linux-rootfs-entry:etc")
             reveal("linux-rootfs-entry:etc", "Rootfs文件测试").performTouchInput { longClick() }
@@ -97,6 +97,37 @@ class WorkspaceEntryActionsActivityTest : WiredActivityTestCase() {
             }
             ui.onNodeWithText("条目已删除").assertDoesNotExist()
             assertTrue(File(rootfs, "etc").isDirectory)
+        } finally { mainThread { activity.setContent {} }; fixtureRoot.deleteRecursively() }
+    }
+
+    fun testRootfsScrollsBeyondHundredEntriesAndParentStillShowsThem() {
+        val fixtureRoot = File(activity.filesDir, "workspace-lazy-${UUID.randomUUID()}").apply { mkdir() }
+        val rootfs = File(fixtureRoot, "rootfs").apply { mkdir() }
+        val sub = File(rootfs, "sub").apply { mkdir() }
+        repeat(110) { File(rootfs, "entry-${it.toString().padStart(3, '0')}").createNewFile() }
+        try {
+            mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+                val panel = rememberLinuxRootfsPanel(rootfs, onDirectoryChanged = { listState.requestScrollToItem(0) })
+                MiuixScaffoldPage("Rootfs长目录测试", onBack = {}, listState = listState, content = panel.content)
+            } } }
+            awaitUniqueTag("linux-rootfs-entry:sub")
+            ui.onNodeWithText("仅显示前 100 项", substring = true).assertDoesNotExist()
+            node("linux-rootfs-entry:entry-109").assertDoesNotExist()
+            val list = node("page:Rootfs长目录测试")
+            for (index in listOf(99, 100, 109)) {
+                val tag = "linux-rootfs-entry:entry-${index.toString().padStart(3, '0')}"
+                list.performScrollToKey(tag)
+                node(tag).assertIsDisplayed()
+            }
+            list.performScrollToKey("linux-rootfs-entry:sub")
+            node("linux-rootfs-entry:sub").performClick()
+            awaitUniqueTag("linux-file-empty-state")
+            node("linux-rootfs-parent").performClick()
+            awaitUniqueTag("linux-rootfs-entry:sub")
+            list.performScrollToKey("linux-rootfs-entry:entry-109")
+            node("linux-rootfs-entry:entry-109").assertIsDisplayed()
+            assertTrue(sub.isDirectory)
         } finally { mainThread { activity.setContent {} }; fixtureRoot.deleteRecursively() }
     }
 

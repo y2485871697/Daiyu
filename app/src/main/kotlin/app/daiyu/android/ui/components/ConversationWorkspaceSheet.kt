@@ -200,7 +200,6 @@ fun ConversationWorkspaceSheet(
                                 }
                             }
                         }
-                        if (directory?.truncated == true) WorkspaceError("仅显示前 100 项，请缩小目录范围")
                         if (error != null) {
                             Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(vertical = 8.dp).testTag("workspace-error")

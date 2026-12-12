@@ -198,14 +198,14 @@ internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Mo
     val back: () -> Unit = { if (current()) { visit.set(false); revoking = null; invalidateRead(); onBack() } }
     BackHandler { back() }
     val privatePanel = if (showPrivate) rememberPrivateWorkspacePanel(parentVisit = visit, compact = integratedLinux,
-        ownerCurrent = { ownerCurrent() && fileScope === renderedScope },
+        onDirectoryChanged = { listState.requestScrollToItem(0) }, ownerCurrent = { ownerCurrent() && fileScope === renderedScope },
         sharedBusy = { busy || pendingTree != null }, onOccupied = {
             privateOccupied = it; onFileOccupied(it)
             if (!it && current() && !loaded) refresh(clearNotice = false)
         }) else null
     val rootfsPanel = if (integratedLinux && location == LinuxFileLocation.ROOTFS) key(rootfs) {
         rememberLinuxRootfsPanel(rootfs?.rootfs, parentVisit = visit,
-            ownerCurrent = { ownerCurrent() && fileScope === renderedScope },
+            onDirectoryChanged = { listState.requestScrollToItem(0) }, ownerCurrent = { ownerCurrent() && fileScope === renderedScope },
             sharedBusy = { busy || pendingTree != null }, onOccupied = { privateOccupied = it; onFileOccupied(it) },
             createDirectory = if (rootfs != null && createRootfsDirectory != null) ({ directory, name, cancelled ->
                 createRootfsDirectory(rootfs, directory, name, cancelled)
@@ -233,12 +233,13 @@ internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Mo
             LinuxFileLocationTabs(location, !busy && !privateOccupied && pendingTree == null) {
                 if (current() && fileScope === renderedScope && !busy && !privateOccupied && pendingTree == null && location != it) {
                     invalidateRead(); lastTree = null; retainedPosition = null; revoking = null; notice = null; fileScope = Any(); location = it
+                    listState.requestScrollToItem(0)
                     if (it == LinuxFileLocation.SHARED && !loaded) refresh(clearNotice = false)
                 }
             }
         }
-        if (privatePanel != null) item(key = "private-workspace") { privatePanel() }
-        if (rootfsPanel != null) item(key = "linux-rootfs") { rootfsPanel() }
+        privatePanel?.content?.invoke(this)
+        rootfsPanel?.content?.invoke(this)
         if (showShared) {
         item(key = "sharing") {
             if (!integratedLinux) SettingsNote("选择要共享的目录或文件，访问只读。Linux 目录挂载在 Linux 工具环境中单独配置。")

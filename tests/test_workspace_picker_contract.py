@@ -68,7 +68,7 @@ class WorkspacePickerContract(unittest.TestCase):
 
     def test_directory_read_keeps_list_mounted_without_loading_animation(self):
         sheet = self.text('ui/components/ConversationWorkspaceSheet.kt')
-        body = sheet.split('testTag("workspace-directory-body")', 1)[1].split('if (directory?.truncated', 1)[0]
+        body = sheet.split('testTag("workspace-directory-body")', 1)[1].split('if (error != null)', 1)[0]
         self.assertIn('LazyColumn(Modifier.fillMaxSize().testTag("workspace-directories"))', body)
         self.assertNotIn('if (listing)', body)
         self.assertNotIn('ProgressIndicator', body)

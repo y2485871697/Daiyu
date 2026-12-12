@@ -52,7 +52,7 @@ class PrivateWorkspacePanelTest : WiredActivityTestCase() {
         try {
             mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = true) {
                 val panel = rememberPrivateWorkspacePanel(access, gate, compact = compact)
-                MiuixScaffoldPage("私有文件测试", onBack = { gate.set(false) }, actions = { panel.actions() }) { item { panel() } }
+                MiuixScaffoldPage("私有文件测试", onBack = { gate.set(false) }, actions = { panel.actions() }, content = panel.content)
             } } }
             ui.waitUntil(5_000) { ui.onAllNodesWithTag("workspace-private-entry:sub").fetchSemanticsNodes().size == 1 }
             reveal("workspace-private-entry:sub", "私有文件测试").performClick()
@@ -100,7 +100,7 @@ class PrivateWorkspacePanelTest : WiredActivityTestCase() {
             try {
                 mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = true) {
                     val panel = rememberPrivateWorkspacePanel(access, gate, compact = compact)
-                    MiuixScaffoldPage("私有文件改名测试", onBack = { gate.set(false) }) { item { panel() } }
+                    MiuixScaffoldPage("私有文件改名测试", onBack = { gate.set(false) }, content = panel.content)
                 } } }
                 awaitUniqueTag("workspace-private-entry:keep.txt")
                 reveal("workspace-private-entry:keep.txt", "私有文件改名测试").performTouchInput { longClick() }
@@ -147,7 +147,7 @@ class PrivateWorkspacePanelTest : WiredActivityTestCase() {
         try {
             mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = true) {
                 val panel = rememberPrivateWorkspacePanel(access, gate, compact = true, ownerCurrent = ownerActive::get)
-                MiuixScaffoldPage("创建目录测试", onBack = { gate.set(false) }) { item { panel() } }
+                MiuixScaffoldPage("创建目录测试", onBack = { gate.set(false) }, content = panel.content)
             } } }
             awaitUniqueTag("workspace-private-create-folder")
             node("workspace-private-create-folder").assertIsEnabled().performClick()
@@ -171,6 +171,25 @@ class PrivateWorkspacePanelTest : WiredActivityTestCase() {
         } finally { gate.set(false); mainThread { activity.setContent {} }; ui.waitForIdle(); storage.deleteRecursively() }
     }
 
+    fun testPrivateWorkspaceScrollsBeyondHundredEntries() {
+        val storage = File(instrumentation.targetContext.cacheDir, "private-lazy-${UUID.randomUUID()}").apply { mkdir() }
+        val paths = PrivateWorkspacePaths(storage)
+        val root = paths.ensureRoot()
+        repeat(110) { File(root, "entry-${it.toString().padStart(3, '0')}").createNewFile() }
+        try {
+            val access = PrivateWorkspaceFiles(paths)
+            mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = true) {
+                val panel = rememberPrivateWorkspacePanel(access, compact = true)
+                MiuixScaffoldPage("私有长目录测试", onBack = {}, content = panel.content)
+            } } }
+            awaitUniqueTag("workspace-private-entry:entry-000")
+            ui.onNodeWithText("仅显示前 100 项", substring = true).assertDoesNotExist()
+            node("workspace-private-entry:entry-109").assertDoesNotExist()
+            node("page:私有长目录测试").performScrollToKey("workspace-private-entry:entry-109")
+            node("workspace-private-entry:entry-109").assertIsDisplayed()
+        } finally { mainThread { activity.setContent {} }; ui.waitForIdle(); storage.deleteRecursively() }
+    }
+
     fun testRootfsPathPlusUsesSameDialogAndRefreshesWithoutImportOrDelete() {
         val storage = File(instrumentation.targetContext.filesDir, "rootfs-create-${UUID.randomUUID()}").apply { mkdir() }
         val gate = AtomicBoolean(true)
@@ -180,7 +199,7 @@ class PrivateWorkspacePanelTest : WiredActivityTestCase() {
             mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = true) {
                 val panel = app.daiyu.android.ui.screens.settings.rememberLinuxRootfsPanel(storage, parentVisit = gate,
                     createDirectory = { directory, name, cancelled -> access.createDirectory(directory, name, cancelled) })
-                MiuixScaffoldPage("Rootfs创建测试", onBack = { gate.set(false) }) { item { panel() } }
+                MiuixScaffoldPage("Rootfs创建测试", onBack = { gate.set(false) }, content = panel.content)
             } } }
             awaitUniqueTag("linux-rootfs-create-folder")
             node("linux-rootfs-create-folder").assertIsEnabled().performClick()

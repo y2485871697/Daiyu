@@ -6,6 +6,7 @@ import app.daiyu.android.ui.components.WorkspaceEntryDialogs
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -35,7 +36,7 @@ internal typealias RootfsDirectoryCreator = (app.daiyu.android.terminal.LinuxIns
 internal fun rememberLinuxRootfsPanel(root: File?, parentVisit: AtomicBoolean = remember { AtomicBoolean(true) },
     sharedBusy: () -> Boolean = { false }, onOccupied: (Boolean) -> Unit = {},
     createDirectory: ((PrivateWorkspaceFiles.Entry, String, () -> Boolean) -> Unit)? = null,
-    ownerCurrent: () -> Boolean = { true }): LinuxFilePanel {
+    ownerCurrent: () -> Boolean = { true }, onDirectoryChanged: () -> Unit = {}): LinuxFilePanel {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
@@ -60,9 +61,14 @@ internal fun rememberLinuxRootfsPanel(root: File?, parentVisit: AtomicBoolean = 
                 val result = withContext(Dispatchers.IO) {
                     val files = fileAccess()
                     val cancelled = { !visit.get() || !parentVisit.get() || token.get() || !ownerCurrent() }
-                    if (parent && directory != null) files.parent(directory, cancelled) else files.list(directory, cancelled)
+                    if (parent && directory != null) files.parentAll(directory, cancelled) else files.listAll(directory, cancelled)
                 }
-                if (current() && request === token && !token.get()) { listing = result; if (clearNotice) notice = null }
+                if (current() && request === token && !token.get()) {
+                    val changedDirectory = listing?.directory?.relative?.let { it != result.directory.relative } == true
+                    listing = result
+                    if (changedDirectory) onDirectoryChanged()
+                    if (clearNotice) notice = null
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { if (current() && request === token && !token.get()) { listing = null; notice = "Rootfs 未读取，请刷新或检查环境状态" } }
             finally { if (request === token) request = null }
@@ -138,36 +144,42 @@ internal fun rememberLinuxRootfsPanel(root: File?, parentVisit: AtomicBoolean = 
             modifier = Modifier.size(48.dp).testTag("linux-rootfs-refresh")) {
             DaiyuIcon(DaiyuIcons.Refresh, "刷新", size = 22.dp)
         }
-    }, content = { Column {
-        if (root == null) LinuxFileEmptyState("当前环境暂无可浏览的 Rootfs")
-        else {
-            notice?.let { SettingsNote(it) }
-            if (busy) SettingsNote("正在处理 Rootfs 文件")
-            listing?.let { shown ->
-                LinuxFileDirectoryHeader(shown.directory.relative, "linux-rootfs-parent",
-                    onParent = if (shown.directory.relative.isNotEmpty()) ({ load(parent = true) }) else null,
-                    createTag = "linux-rootfs-create-folder", onCreate = createFolder)
-                if (shown.entries.isEmpty()) LinuxFileEmptyState("此目录为空")
-                if (shown.truncated) SettingsNote("仅显示前 100 项，请缩小目录范围")
-                shown.entries.forEach { entry ->
-                    val renderedEpoch = epoch.get()
-                    fun entryCurrent() = current() && epoch.get() == renderedEpoch && listing === shown && !busy && creating == null && !sharedBusy() && request == null
-                    LinuxFileEntryCard {
-                        SettingsRow(entry.name, summary = entry.relative,
-                            modifier = Modifier.heightIn(min = 80.dp).combinedClickable(
-                                enabled = current() && !busy && !sharedBusy() && request == null,
-                                onClick = { if (entryCurrent() && entry.directory) load(entry) },
-                                onLongClickLabel = "文件操作", onLongClick = {
-                                    if (entryCurrent()) {
-                                        if (mutable(entry)) actions = entry
-                                        else notice = "Rootfs 系统目录和符号链接不允许重命名或删除"
-                                    }
-                                }),
-                            leading = { SettingsIcon(if (entry.directory) DaiyuIcons.Folder else DaiyuIcons.File) },
-                            tag = "linux-rootfs-entry:${entry.relative}")
+    }, content = {
+        val shown = listing
+        item(key = "linux-rootfs") {
+            Column {
+                if (root == null) LinuxFileEmptyState("当前环境暂无可浏览的 Rootfs")
+                else {
+                    notice?.let { SettingsNote(it) }
+                    if (busy) SettingsNote("正在处理 Rootfs 文件")
+                    if (shown != null) {
+                        LinuxFileDirectoryHeader(shown.directory.relative, "linux-rootfs-parent",
+                            onParent = if (shown.directory.relative.isNotEmpty()) ({ load(parent = true) }) else null,
+                            createTag = "linux-rootfs-create-folder", onCreate = createFolder)
+                        if (shown.entries.isEmpty()) LinuxFileEmptyState("此目录为空")
                     }
                 }
             }
         }
-    } })
+        if (shown != null) {
+            items(shown.entries, key = { "linux-rootfs-entry:${it.relative}" }) { entry ->
+                val renderedEpoch = epoch.get()
+                fun entryCurrent() = current() && epoch.get() == renderedEpoch && listing === shown && !busy && creating == null && !sharedBusy() && request == null
+                LinuxFileEntryCard {
+                    SettingsRow(entry.name, summary = entry.relative,
+                        modifier = Modifier.heightIn(min = 80.dp).combinedClickable(
+                            enabled = current() && !busy && !sharedBusy() && request == null,
+                            onClick = { if (entryCurrent() && entry.directory) load(entry) },
+                            onLongClickLabel = "文件操作", onLongClick = {
+                                if (entryCurrent()) {
+                                    if (mutable(entry)) actions = entry
+                                    else notice = "Rootfs 系统目录和符号链接不允许重命名或删除"
+                                }
+                            }),
+                        leading = { SettingsIcon(if (entry.directory) DaiyuIcons.Folder else DaiyuIcons.File) },
+                        tag = "linux-rootfs-entry:${entry.relative}")
+                }
+            }
+        }
+    })
 }

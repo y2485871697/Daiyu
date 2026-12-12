@@ -16,6 +16,7 @@ import app.daiyu.android.ui.components.WorkspaceEntryDialogs
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.ui.haptics.miuix.IconButton
 import app.daiyu.android.ui.icons.DaiyuIcon
@@ -43,7 +44,7 @@ private class WorkspaceNewFolder(val directory: PrivateWorkspaceFiles.Entry, val
 internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles? = null,
     parentVisit: AtomicBoolean = remember { AtomicBoolean(true) },
     sharedBusy: () -> Boolean = { false }, onOccupied: (Boolean) -> Unit = {}, compact: Boolean = false,
-    ownerCurrent: () -> Boolean = { true }): LinuxFilePanel {
+    ownerCurrent: () -> Boolean = { true }, onDirectoryChanged: () -> Unit = {}): LinuxFilePanel {
     val context = LocalContext.current
     val files = suppliedFiles ?: remember(context) { PrivateWorkspaceFiles(context.applicationContext) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -82,10 +83,15 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    if (parent && directory != null) files.parent(directory) { !permitted(at) || cancellation.get() }
-                    else files.list(directory) { !permitted(at) || cancellation.get() }
+                    if (parent && directory != null) files.parentAll(directory) { !permitted(at) || cancellation.get() }
+                    else files.listAll(directory) { !permitted(at) || cancellation.get() }
                 }
-                if (current() && permitted(at) && request === token) { listing = result; if (clearNotice) notice = null }
+                if (current() && permitted(at) && request === token) {
+                    val changedDirectory = listing?.directory?.relative?.let { it != result.directory.relative } == true
+                    listing = result
+                    if (changedDirectory) onDirectoryChanged()
+                    if (clearNotice) notice = null
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { if (current() && permitted(at) && request === token) { listing = null; notice = "私有目录未读取，请重试" } }
             finally { if (request === token) request = null }
@@ -250,61 +256,64 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
                 DaiyuIcon(DaiyuIcons.Refresh, "刷新", size = 22.dp)
             }
         }
-    }, content = { Column {
-        if (!compact) {
-            SettingsSectionTitle("私有工作区")
-            SettingsNote("应用专属目录，与只读共享和 Linux 挂载分开。导入按可用存储空间处理，无固定单文件大小门槛；删除文件夹会同时删除其中的内容。")
-            SettingsCard { SettingsRow("导入文件", tag = "workspace-private-import", onClick = importFile) }
-        }
-        notice?.let { SettingsNote(it) }
-        if (transferCancellation != null) {
-            val copied = Formatter.formatShortFileSize(context, transferBytes)
-            val total = transferTotal?.let { Formatter.formatShortFileSize(context, it) }
-            if (transferCancelling) SettingsNote("正在取消，等待当前读写结束")
-            else SettingsNote(if (total == null) "正在传输：$copied" else "正在传输：$copied / $total")
-            val cancellation = transferCancellation
-            SettingsRow("取消传输", tag = "workspace-private-cancel-transfer", onClick = {
-                if (current() && transferCancellation === cancellation) {
-                    cancellation?.set(true)
-                    transferCancelling = true
+    }, content = {
+        val shown = listing
+        item(key = "private-workspace") {
+            Column {
+                if (!compact) {
+                    SettingsSectionTitle("私有工作区")
+                    SettingsNote("应用专属目录，与只读共享和 Linux 挂载分开。导入按可用存储空间处理，无固定单文件大小门槛；删除文件夹会同时删除其中的内容。")
+                    SettingsCard { SettingsRow("导入文件", tag = "workspace-private-import", onClick = importFile) }
                 }
-            })
-        } else if (busy) SettingsNote("正在处理私有文件")
-        if (listing == null && notice != null && !busy && request == null) SettingsCard {
-            SettingsRow("重试读取目录", onClick = { load(null) }, tag = "workspace-private-retry")
-        }
-        listing?.let { shown ->
-            val directoryContent: @Composable () -> Unit = {
-                if (compact) LinuxFileDirectoryHeader(shown.directory.relative, "workspace-private-parent",
-                    onParent = if (shown.directory.relative.isNotEmpty()) ({ load(parent = true) }) else null,
-                    createTag = "workspace-private-create-folder", onCreate = createFolder)
-                else SettingsSectionTitle(shown.directory.relative.ifEmpty { "/" })
-                if (!compact && shown.directory.relative.isNotEmpty()) {
-                    SettingsCard { SettingsRow("上级目录", onClick = { load(parent = true) }, tag = "workspace-private-parent") }
+                notice?.let { SettingsNote(it) }
+                if (transferCancellation != null) {
+                    val copied = Formatter.formatShortFileSize(context, transferBytes)
+                    val total = transferTotal?.let { Formatter.formatShortFileSize(context, it) }
+                    if (transferCancelling) SettingsNote("正在取消，等待当前读写结束")
+                    else SettingsNote(if (total == null) "正在传输：$copied" else "正在传输：$copied / $total")
+                    val cancellation = transferCancellation
+                    SettingsRow("取消传输", tag = "workspace-private-cancel-transfer", onClick = {
+                        if (current() && transferCancellation === cancellation) {
+                            cancellation?.set(true)
+                            transferCancelling = true
+                        }
+                    })
+                } else if (busy) SettingsNote("正在处理私有文件")
+                if (shown == null && notice != null && !busy && request == null) SettingsCard {
+                    SettingsRow("重试读取目录", onClick = { load(null) }, tag = "workspace-private-retry")
                 }
-                if (shown.entries.isEmpty()) {
-                    if (compact) LinuxFileEmptyState("此私有目录为空") else SettingsNote("此私有目录为空")
-                }
-                if (shown.truncated) SettingsNote("仅显示前 100 项，请缩小目录范围")
-                shown.entries.forEach { entry ->
-                    val renderedEpoch = epoch.get()
-                    fun entryCurrent() = current() && permitted(renderedEpoch) && listing === shown && !busy && !sharedBusy() && pending == null && creating == null && request == null
-                    val entryContent: @Composable () -> Unit = {
-                        SettingsRow(entry.name, summary = if (compact) entry.relative else if (entry.directory) "目录" else Formatter.formatShortFileSize(context, entry.size),
-                            leading = { SettingsIcon(if (entry.directory) DaiyuIcons.Folder else DaiyuIcons.File) },
-                            modifier = (if (compact) Modifier.heightIn(min = 80.dp) else Modifier).combinedClickable(
-                                enabled = current() && !busy && !sharedBusy() && pending == null && request == null,
-                                onClick = { if (entryCurrent() && entry.directory) load(entry) },
-                                onLongClickLabel = "文件操作", onLongClick = {
-                                    if (entryCurrent()) {
-                                        actions = WorkspaceAction(entry, renderedEpoch)
-                                    }
-                                }), tag = "workspace-private-entry:${entry.relative}")
+                if (shown != null) {
+                    if (compact) LinuxFileDirectoryHeader(shown.directory.relative, "workspace-private-parent",
+                        onParent = if (shown.directory.relative.isNotEmpty()) ({ load(parent = true) }) else null,
+                        createTag = "workspace-private-create-folder", onCreate = createFolder)
+                    else SettingsSectionTitle(shown.directory.relative.ifEmpty { "/" })
+                    if (!compact && shown.directory.relative.isNotEmpty()) {
+                        SettingsCard { SettingsRow("上级目录", onClick = { load(parent = true) }, tag = "workspace-private-parent") }
                     }
-                    if (compact) LinuxFileEntryCard { entryContent() } else SettingsCard { entryContent() }
+                    if (shown.entries.isEmpty()) {
+                        if (compact) LinuxFileEmptyState("此私有目录为空") else SettingsNote("此私有目录为空")
+                    }
                 }
             }
-            directoryContent()
         }
-    } })
+        if (shown != null) {
+            items(shown.entries, key = { "workspace-private-entry:${it.relative}" }) { entry ->
+                val renderedEpoch = epoch.get()
+                fun entryCurrent() = current() && permitted(renderedEpoch) && listing === shown && !busy && !sharedBusy() && pending == null && creating == null && request == null
+                val entryContent: @Composable () -> Unit = {
+                    SettingsRow(entry.name, summary = if (compact) entry.relative else if (entry.directory) "目录" else Formatter.formatShortFileSize(context, entry.size),
+                        leading = { SettingsIcon(if (entry.directory) DaiyuIcons.Folder else DaiyuIcons.File) },
+                        modifier = (if (compact) Modifier.heightIn(min = 80.dp) else Modifier).combinedClickable(
+                            enabled = current() && !busy && !sharedBusy() && pending == null && request == null,
+                            onClick = { if (entryCurrent() && entry.directory) load(entry) },
+                            onLongClickLabel = "文件操作", onLongClick = {
+                                if (entryCurrent()) {
+                                    actions = WorkspaceAction(entry, renderedEpoch)
+                                }
+                            }), tag = "workspace-private-entry:${entry.relative}")
+                }
+                if (compact) LinuxFileEntryCard { entryContent() } else SettingsCard { entryContent() }
+            }
+        }
+    })
 }

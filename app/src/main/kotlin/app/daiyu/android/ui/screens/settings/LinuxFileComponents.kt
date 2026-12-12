@@ -2,6 +2,7 @@ package app.daiyu.android.ui.screens.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -17,9 +18,7 @@ import app.daiyu.android.ui.icons.DaiyuIcons
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-internal class LinuxFilePanel(val content: @Composable () -> Unit, val actions: @Composable () -> Unit) {
-    @Composable operator fun invoke() = content()
-}
+internal class LinuxFilePanel(val content: LazyListScope.() -> Unit, val actions: @Composable () -> Unit)
 
 @Composable
 internal fun LinuxFileEntryCard(content: @Composable ColumnScope.() -> Unit) {

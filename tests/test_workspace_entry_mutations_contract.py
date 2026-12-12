@@ -23,7 +23,7 @@ class WorkspaceEntryMutationsContract(unittest.TestCase):
         self.assertNotIn('workspace-private-actions:', ui)
         self.assertNotIn('DaiyuIcons.More', ui)
         self.assertNotIn('Modifier.rotate', ui)
-        rows = ui.split('shown.entries.forEach { entry ->', 1)[1]
+        rows = ui.split('items(shown.entries, key =', 1)[1]
         for token in ['.combinedClickable(', 'onLongClickLabel = "文件操作"', 'entryCurrent()', 'WorkspaceAction(entry, renderedEpoch)']:
             self.assertIn(token, rows)
     def test_all_entry_menus_hide_cancel_but_keep_confirm_cancellation(self):

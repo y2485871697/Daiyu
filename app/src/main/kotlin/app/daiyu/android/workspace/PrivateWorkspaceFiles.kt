@@ -25,7 +25,7 @@ internal class PrivateWorkspaceFiles(private val paths: PrivateWorkspacePaths,
 
     fun list(directory: Entry? = null, cancelled: () -> Boolean = { false }): Listing = listEntries(directory, MAX_ENTRIES, cancelled)
 
-    fun listAll(directory: Entry, cancelled: () -> Boolean = { false }): Listing = listEntries(directory, Int.MAX_VALUE, cancelled)
+    fun listAll(directory: Entry? = null, cancelled: () -> Boolean = { false }): Listing = listEntries(directory, Int.MAX_VALUE, cancelled)
 
     private fun listEntries(directory: Entry?, maximumEntries: Int, cancelled: () -> Boolean): Listing = synchronized(publicationLock) {
         check(directory == null || directory.directory) { "workspace_not_directory" }
@@ -41,7 +41,9 @@ internal class PrivateWorkspaceFiles(private val paths: PrivateWorkspacePaths,
                     active(cancelled)
                     if (scanned++ == maximumEntries) { truncated = true; break }
                     if (child.name.startsWith(STAGING)) continue
-                    val stat = Os.lstat(child.path)
+                    val stat = try { Os.lstat(child.path) } catch (failure: android.system.ErrnoException) {
+                        if (failure.errno == OsConstants.ENOENT) continue else throw failure
+                    }
                     val symbolicLink = OsConstants.S_ISLNK(stat.st_mode)
                     if (!OsConstants.S_ISDIR(stat.st_mode) && !OsConstants.S_ISREG(stat.st_mode) && !(readOnly && symbolicLink)) continue
                     val id = identity(stat)
@@ -50,7 +52,7 @@ internal class PrivateWorkspaceFiles(private val paths: PrivateWorkspacePaths,
                 }
             }
             active(cancelled)
-            Listing(current, entries.sortedWith(compareByDescending<Entry> { it.directory }.thenBy { it.name.lowercase() }), truncated)
+            Listing(current, entries.sortedWith(compareByDescending<Entry> { it.directory }.thenBy { it.name.lowercase() }.thenBy { it.name }), truncated)
         }
     }
 
@@ -87,9 +89,16 @@ internal class PrivateWorkspaceFiles(private val paths: PrivateWorkspacePaths,
     }
 
     fun parent(directory: Entry, cancelled: () -> Boolean = { false }): Listing {
+        return list(parentEntry(directory), cancelled)
+    }
+
+    fun parentAll(directory: Entry, cancelled: () -> Boolean = { false }): Listing =
+        listAll(parentEntry(directory), cancelled)
+
+    private fun parentEntry(directory: Entry): Entry {
         check(directory.directory && directory.relative.isNotEmpty()) { "workspace_no_parent" }
         val relative = directory.relative.substringBeforeLast('/', "")
-        return list(Entry(relative, relative.substringAfterLast('/'), true, 0, directory.identities.dropLast(1)), cancelled)
+        return Entry(relative, relative.substringAfterLast('/'), true, 0, directory.identities.dropLast(1))
     }
 
     fun importFile(directory: Entry, name: String, openInput: () -> InputStream,

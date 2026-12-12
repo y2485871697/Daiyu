@@ -29,6 +29,20 @@ class ScrollTextTimingTest {
         assertNull(t.sample(29 * ms, 34 * ms).longestMeasure)
     }
 
+    @Test fun longestMeasureAssociatesTextShapeWithTheSelectedCall() {
+        val timing = ScrollTextTiming()
+        val ms = 1_000_000L
+        val path = ScrollTextTiming.MeasurePath.CLEARANCE
+        val first = ScrollTextTiming.InputChange.FIRST_LAYOUT
+        val same = ScrollTextTiming.InputChange.SAME_TEXT
+        timing.add(ScrollTextTiming.Part.MEASURE, 0, 12 * ms, path, 9 * ms, first, 1024, 982)
+        timing.add(ScrollTextTiming.Part.MEASURE, 12 * ms, 18 * ms, path, 3 * ms, same, 240, 980)
+        assertEquals(ScrollTextTiming.Measure(path, 0, 12 * ms, 9 * ms, first, 1024, 982),
+            timing.sample(0, 18 * ms).longestMeasure)
+        assertEquals(ScrollTextTiming.Measure(path, 0, 6 * ms, 3 * ms, same, 240, 980),
+            timing.sample(12 * ms, 18 * ms).longestMeasure)
+    }
+
     @Test fun overwrittenMeasureIsNotResurrectedByUnrelatedWork() {
         val t = ScrollTextTiming()
         val ms = 1_000_000L

@@ -104,12 +104,17 @@ internal class PerformanceFrameBatch(
         if (frames.any { it.scrollText != null }) {
             val costs = JSONArray()
             val longest = JSONArray()
+            val inputs = JSONArray()
             frames.forEachIndexed { index, f -> f.scrollText?.let { sample ->
                 costs.put(JSONArray().put(index).also { row -> sample.totals.forEach { row.put(it) } })
                 sample.longestMeasure?.let { m ->
                     longest.put(JSONArray().put(index).put(m.path.label).put(m.startOffsetNs).put(m.wallNs).put(m.cpuNs))
+                    m.inputChange?.let { change ->
+                        inputs.put(JSONArray().put(index).put(change.label).put(m.textLength).put(m.maxWidthPx))
+                    }
                 }
             } }
+            if (inputs.length() > 0) summary.put("scroll_text_longest_measure_frame_input_change_chars_max_width_px", inputs)
             if (longest.length() > 0) summary.put("scroll_text_longest_measure_frame_path_start_offset_ns_wall_ns_cpu_ns", longest)
             summary.put("scroll_text_ns_frame_prepare_candidate_nextline_measure_wordwrap_partial", costs)
         }
@@ -169,6 +174,9 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                 catch (_: Exception) { writeFailures.incrementAndGet() }
                                 if (row.optString("kind") == "chat_geometry" && row.optString("event") in workflowMotionEvents)
                                     writeRow(bytes, "workflow-motion", motionFileBytes)
+                                if (row.optLong("max_us") >= CHAT_SCROLL_STALL_US &&
+                                    row.optString("page").contains("/chat-scroll=") && row.has("frames"))
+                                    writeRow(bytes, "chat-scroll-stalls", motionFileBytes)
                             } catch (_: Exception) { writeFailures.incrementAndGet() }
                         }
                     }
@@ -201,7 +209,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     }
     fun clear() = synchronized(fileLock) {
         synchronized(lock) { epoch++ } // Queued writes and in-progress callback windows belong to the old capture epoch.
-        for (prefix in listOf("frames", "workflow-motion")) for (index in 0..2)
+        for (prefix in listOf("frames", "workflow-motion", "chat-scroll-stalls")) for (index in 0..2)
             File(directory, "$prefix-$index.jsonl").let { check(!it.exists() || it.delete()) }
         queueDrops.set(0); writeFailures.set(0); captureFailures.set(0)
     }
@@ -238,6 +246,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
             }
             val windows = exportRows("frames", maxFileBytes)
             val workflowMotion = exportRows("workflow-motion", motionFileBytes)
+            val scrollStalls = exportRows("chat-scroll-stalls", motionFileBytes)
             JSONObject().put("format", "daiyu-page-frames").put("version", 1)
                 .put("units", "microseconds unless named otherwise").put("max_retained_bytes", maxFileBytes * 3)
                 .put("queue_dropped_windows", queueDrops.get()).put("write_failures", writeFailures.get())
@@ -251,6 +260,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                     "Oldest windows rotate out; recording itself adds overhead.")
                 .put("windows", windows).put("workflow_motion", workflowMotion)
                 .put("workflow_motion_max_retained_bytes", motionFileBytes * 3)
+                .put("chat_scroll_stalls", scrollStalls).put("chat_scroll_stalls_max_retained_bytes", motionFileBytes * 3)
         }
     }
 

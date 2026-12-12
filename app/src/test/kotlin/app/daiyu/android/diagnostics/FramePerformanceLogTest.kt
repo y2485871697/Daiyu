@@ -185,6 +185,43 @@ class FramePerformanceLogTest {
         assertEquals(1L, rows[1].first); assertEquals(2L, rows[2].first)
         assertTrue(rows[2].second.isNull("callback_fps"))
     }
+    @Test fun stallsRetainFrameAndNativeMeasureContextAfterOrdinaryRotation() = fixture { dir, log ->
+        log.setEnabled(true)
+        val epoch = log.captureEpoch()!!
+        val batch = PerformanceFrameBatch({ _, row -> log.append(epoch, row) }, { 123L })
+        val path = ScrollTextTiming.MeasurePath.CLEARANCE
+        val change = ScrollTextTiming.InputChange.CHANGED_TEXT
+        val timing = ScrollTextTiming()
+        timing.add(ScrollTextTiming.Part.MEASURE, 2_000_000, 10_000_000, path, 6_000_000, change, 512, 980)
+        val scroll = "chat/chat-session=selected/chat-scroll=scroll"
+        batch.add(epoch, scroll, frame(1, duration = CHAT_SCROLL_STALL_US * 1_000).apply {
+            scrollText = timing.sample(vsyncNs, vsyncNs + totalNs)
+        })
+        batch.flush("test")
+        batch.add(epoch, scroll, frame(20_000_001, duration = 25_000_000))
+        batch.flush("test")
+        batch.add(epoch, "chat/chat-session=selected", frame(40_000_001, duration = 40_000_000))
+        batch.flush("test")
+        log.append(epoch, JSONObject().put("page", scroll).put("max_us", 50_000)) // Not a frame window.
+        log.export()
+        repeat(24) {
+            log.append(epoch, row(it).put("fixed", "x".repeat(500))); log.export()
+        }
+        val snapshot = log.export()
+        val saved = snapshot.getJSONArray("chat_scroll_stalls")
+        assertEquals(1, saved.length())
+        val slow = saved.getJSONObject(0)
+        assertEquals(scroll, slow.getString("page"))
+        assertEquals("[0,\"changed_text\",512,980]", slow.getJSONArray(
+            "scroll_text_longest_measure_frame_input_change_chars_max_width_px").getJSONArray(0).toString())
+        assertEquals(5, slow.getJSONArray("scroll_text_longest_measure_frame_path_start_offset_ns_wall_ns_cpu_ns")
+            .getJSONArray(0).length())
+        assertFalse(snapshot.getJSONArray("windows").toString().contains(scroll))
+        log.clear()
+        assertEquals(0, log.export().getJSONArray("chat_scroll_stalls").length())
+        assertFalse(File(dir, "chat-scroll-stalls-0.jsonl").exists())
+    }
+
     @Test fun unavailableBudgetIsNotReportedAsSmooth() {
         var result: JSONObject? = null
         val batch = PerformanceFrameBatch({ _, row -> result = row })

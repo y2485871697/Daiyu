@@ -65,7 +65,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('if (prepared != null && inkHeight(prepared) <= available + .01f) latestCandidateText', native)
         self.assertIn('else frame.committed?.layoutInput?.text ?: latestCandidateText', native)
         self.assertIn('frame.drawn?.layoutInput?.text ?: AnnotatedString("")', native)
-        measure = leaf.split('BasicText(displayedText, modifier.layout { measurable, constraints ->', 1)[1].split('.onPlaced(::placed)', 1)[0]
+        measure = leaf.split('BasicText(nativeInput, modifier.layout { measurable, constraints ->', 1)[1].split('.onPlaced(::placed)', 1)[0]
         self.assertIn(
             'val previous = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.layout } '
             'if (previous == null || previous.multiParagraph !== candidate.multiParagraph || '
@@ -177,7 +177,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         leaf = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun TextLayoutResult.markdownPrefixHeight()', 1)[0]
         self.assertIn('val followIntent = LocalChatBottomFollowIntent.current', leaf)
         self.assertEqual(1, leaf.count('followIntent.value'))
-        measure = leaf.split('BasicText(displayedText, modifier.layout', 1)[1].split('}.onPlaced { coordinates ->', 1)[0]
+        measure = leaf.split('BasicText(nativeInput, modifier.layout', 1)[1].split('}.onPlaced { coordinates ->', 1)[0]
         self.assertLess(measure.index('frame.layout = candidate'), measure.index('followIntent.value'))
         self.assertLess(measure.index('followIntent.value'), measure.index('lineMeasurer.measureMarkdownNextLine'))
         self.assertIn('nextLineText?.takeIf { followIntent.value && playback?.paused != true }?.let', measure)
@@ -189,10 +189,11 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
         clearance = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun TextLayoutResult.canPaintPrefixOf', 1)[0]
         for token in ('val candidateText = if (playback?.paused == true) displayedText else text',
+                      'val nativeInput = displayedText',
                       'frame.layout = candidate', 'ScrollTextTiming.timed(Part.NEXT_LINE) { lineMeasurer.measureMarkdownNextLine(candidate, it) }',
                       '(inkHeight(it) - inkHeight(candidate)).coerceAtLeast(0)',
                       'if (playback?.paused != true &&', 'clearance.prepareLine(owner, 0)',
-                      'BasicText(displayedText, modifier.layout',
+                      'BasicText(nativeInput, modifier.layout',
                       'inkHeight(actual) <= available + .01f',
                       'actual.layoutInput.text == latestCandidateText'):
             self.assertIn(token, clearance)
@@ -243,7 +244,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
             'else { val prepared = if (coordinates != null) frame.measureConstraints?.let { constraints ->',
             ' '.join(display.split()))
         self.assertIn('if (prepared != null && inkHeight(prepared) <= available + .01f) latestCandidateText', display)
-        measure = clearance.split('BasicText(displayedText, modifier.layout', 1)[1].split('frame.measureConstraints =', 1)[0]
+        measure = clearance.split('BasicText(nativeInput, modifier.layout', 1)[1].split('frame.measureConstraints =', 1)[0]
         self.assertIn('Snapshot.withoutReadObservation { frame.layout }', measure)
         self.assertIn('previous.multiParagraph !== candidate.multiParagraph', measure)
         self.assertIn('previous.layoutInput != candidate.layoutInput || previous.size != candidate.size', measure)
@@ -291,7 +292,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         for forbidden in ('frame.committed =', 'frame.drawn =', 'frame.rendered =',
                           'publication?.setPending', 'painted[paintOffset] ='):
             self.assertNotIn(forbidden, native_input)
-        self.assertIn('BasicText(displayedText', clearance)
+        self.assertIn('BasicText(nativeInput', clearance)
         placed = clearance.split('fun placed(coordinates: LayoutCoordinates) {', 1)[1].split('val refreshAdmission', 1)[0]
         self.assertIn('frame.availableHeight = clearance.availableHeight(coordinates)', placed)
         self.assertIn('inkHeight(candidate) <= frame.availableHeight + .01f -> candidate', placed)

@@ -169,7 +169,7 @@ internal class WindowFramePerformance private constructor(
             if (epoch != null || diagnostic) {
                 val page = timeline.pageAt(vsync)
                 if (epoch != null && kind == "main" && "chat-scroll=" in page &&
-                    (frame.totalNs > 50_000_000L || (budget > 0 && frame.totalNs > budget)))
+                    (frame.totalNs >= CHAT_SCROLL_STALL_US * 1_000 || (budget > 0 && frame.totalNs > budget)))
                     frame.scrollText = textTiming.sample(vsync, vsync + frame.totalNs)
                 if (epoch != null) batch.add(epoch, page, frame)
                 if (diagnostic) incident.add(page, frame)

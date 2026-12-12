@@ -79,7 +79,7 @@ class StreamingOcclusionContract(unittest.TestCase):
                       "frame.availableHeight = clearance.availableHeight(coordinates)",
                       "inkHeight(candidate) <= frame.availableHeight + .01f -> candidate", "painted[paintOffset] = actual",
                       "inkHeight(actual) <= available + .01f", "frame.committed",
-                      'BasicText(displayedText',
+                      'BasicText(nativeInput',
                       "paintOffset + offset", "paintOffset + offsets[column]",
                       "previous?.canPaintPrefixOf(candidate) == true", "current.text.text.startsWith(previous.text.text)",
                       "previous.constraints.maxWidth != current.constraints.maxWidth",
@@ -125,7 +125,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn("playback?.paused == true -> frame.drawn", leaf)
         self.assertIn('val candidateText = if (playback?.paused == true) displayedText else text', leaf)
         self.assertIn("measurer.measure(candidateText, style", leaf)
-        measure = leaf.split('BasicText(displayedText, modifier.layout { measurable, constraints ->', 1)[1].split('frame.layout = candidate', 1)[0]
+        measure = leaf.split('BasicText(nativeInput, modifier.layout { measurable, constraints ->', 1)[1].split('frame.layout = candidate', 1)[0]
         # The native BasicText result is measured first and reused; the measurer is only the held-back fallback.
         self.assertLess(measure.index('measurable.measure(textConstraints)'), measure.index('val candidate = native ?:'))
         self.assertIn('Snapshot.withoutReadObservation { frame.rendered }', measure)

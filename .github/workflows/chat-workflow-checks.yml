@@ -253,7 +253,8 @@ jobs:
             classes=(MarkdownRevealTest MarkdownRevealInvalidationTest MarkdownRevealHapticsTest
                      AssistantWorkflowCompositionTest WorkflowNarrationCompositionTest ReasoningStreamCompositionTest
                      MarkdownAdmissionCompositionTest PreparedHistoryTest)
-            filters+=(--tests app.daiyu.android.diagnostics.ScrollTextTimingTest)
+            filters+=(--tests app.daiyu.android.diagnostics.ScrollTextTimingTest
+                      --tests app.daiyu.android.diagnostics.FramePerformanceLogTest)
           fi
           if [[ "$WORKFLOW_CHECK_SCOPE" == page-performance ]]; then
             classes=(MarkdownRevealTest MarkdownRevealInvalidationTest MarkdownRevealHapticsTest
@@ -378,7 +379,7 @@ jobs:
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'task-scroll':
               expected = {'MarkdownRevealTest', 'MarkdownRevealInvalidationTest', 'MarkdownRevealHapticsTest',
                           'AssistantWorkflowCompositionTest', 'WorkflowNarrationCompositionTest', 'ReasoningStreamCompositionTest',
-                          'MarkdownAdmissionCompositionTest', 'PreparedHistoryTest', 'ScrollTextTimingTest'}
+                          'MarkdownAdmissionCompositionTest', 'PreparedHistoryTest', 'ScrollTextTimingTest', 'FramePerformanceLogTest'}
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'page-performance':
               expected = {'MarkdownRevealTest', 'MarkdownRevealInvalidationTest', 'MarkdownRevealHapticsTest',
                           'AssistantWorkflowCompositionTest', 'WorkflowNarrationCompositionTest', 'ReasoningStreamCompositionTest',

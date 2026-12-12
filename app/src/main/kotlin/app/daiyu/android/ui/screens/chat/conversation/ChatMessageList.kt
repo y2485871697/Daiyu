@@ -320,7 +320,15 @@ internal fun StreamingTailContainer(
         state.scrollOffset = (old - delta).coerceIn(0f, state.maxOffset.toFloat())
         val consumed = old - state.scrollOffset
         val remaining = delta - consumed
-        if (state.bounded && !follows() && abs(remaining) > 0.5f) {
+        val handoff = state.bounded && abs(remaining) > 0.5f && !follows()
+        if (state.bounded && abs(remaining) > 0.5f && app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
+            app.daiyu.android.diagnostics.ChatGeometryTrace.record("chat_tail_inner_edge",
+                "owner" to state.diagnosticOwner, "edge" to if (remaining < 0f) "bottom" else "top",
+                "remaining_y_px" to remaining.roundToInt(), "inner_offset_px" to state.scrollOffset.roundToInt(),
+                "inner_max_px" to state.maxOffset, "outer_can_receive" to !handoff,
+                "viewport_offset_px" to state.viewportOffset)
+        }
+        if (handoff) {
             state.boundaryDelta += remaining
             delta // Keep the outer list out of the empty extent until the same-anchor unwrap.
         } else consumed
@@ -1247,12 +1255,30 @@ internal fun ChatMessageList(
                 viewport.scroller?.stopScroll(MutatePriority.PreventUserInput)
                 listState.stopScroll(MutatePriority.PreventUserInput)
                 if (!current()) return@LaunchedEffect
-                val delta = viewport.scrollOffset.roundToInt() - viewport.viewportOffset - viewport.boundaryDelta.roundToInt()
+                val remainder = viewport.boundaryDelta.roundToInt()
+                val innerOffset = viewport.scrollOffset.roundToInt()
+                val viewportOffset = viewport.viewportOffset
+                val delta = innerOffset - viewportOffset - remainder
                 val index = listState.firstVisibleItemIndex
                 val offset = listState.firstVisibleItemScrollOffset
+                val trace = app.daiyu.android.diagnostics.ChatGeometryTrace.active
+                val originBefore = if (trace) listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }
+                    ?.let { it.offset + viewportOffset - innerOffset } else null
                 viewport.bounded = false
                 unwrapped = true
                 listState.scrollToItem(index, offset + delta)
+                if (trace) {
+                    val layout = listState.layoutInfo
+                    app.daiyu.android.diagnostics.ChatGeometryTrace.record("chat_tail_edge_handoff",
+                        "owner" to viewport.diagnosticOwner, "touch_epoch" to epoch,
+                        "remaining_y_px" to remainder, "requested_anchor_delta_px" to delta,
+                        "row_origin_before_px" to originBefore,
+                        "row_origin_after_px" to layout.visibleItemsInfo.firstOrNull { it.key == key }?.offset,
+                        "first_index_before" to index, "first_offset_before_px" to offset,
+                        "first_index_after" to listState.firstVisibleItemIndex,
+                        "first_offset_after_px" to listState.firstVisibleItemScrollOffset,
+                        "can_scroll_forward_after" to listState.canScrollForward)
+                }
                 viewport.boundaryDelta = 0f
                 committed = true
             } finally {

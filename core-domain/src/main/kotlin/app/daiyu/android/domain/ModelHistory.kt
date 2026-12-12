@@ -8,24 +8,27 @@ object ModelHistory {
     private const val LEGACY_UNKNOWN_TOOL_RESULT = "{\"ok\":false,\"outcome\":\"UNKNOWN\",\"replay_allowed\":false,\"message\":\"工具结果未知；禁止重放，请仅使用只读方式核实\"}"
     const val UNKNOWN_TOOL_RESULT = "{\"ok\":false,\"outcome\":\"UNKNOWN\",\"replay_allowed\":false,\"message\":\"仅这项操作的结果未知。不要重放或用其它工具执行等价操作；可只读核实这项结果，并继续不依赖它的其余任务。\"}"
 
-    private val terminalJob = Regex("terminal_outcome_unknown_no_resend:job_id=([a-f0-9-]{36})")
     private val reasonPrefix = UNKNOWN_TOOL_RESULT.dropLast(1) + ",\"reason\":\""
     private val jobPrefix = UNKNOWN_TOOL_RESULT.dropLast(1) + ",\"job_id\":\""
 
-    fun unknownToolResult(code: String): String = when {
-        toolFailureDiagnostic(code) != null -> reasonPrefix + code + "\"}"
-        else -> terminalJob.matchEntire(code)?.let { jobPrefix + it.groupValues[1] + "\"}" } ?: UNKNOWN_TOOL_RESULT
+    fun unknownToolResult(code: String): String {
+        if (toolFailureDiagnostic(code) != null || code == "receipt_persistence_failed") return reasonPrefix + code + "\"}"
+        val terminal = TerminalUnknownDiagnostic.parse(code) ?: return UNKNOWN_TOOL_RESULT
+        return UNKNOWN_TOOL_RESULT.dropLast(1) + (terminal.jobId?.let { ",\"job_id\":\"$it\"" } ?: "") +
+            (terminal.reason?.let { ",\"reason\":\"$it\"" } ?: "") + "}"
     }
 
     fun isUnknownToolResult(result: String?): Boolean {
         if (result == UNKNOWN_TOOL_RESULT || result == LEGACY_UNKNOWN_TOOL_RESULT) return true
         if (result == null || !result.endsWith("\"}")) return false
-        return when {
-            result.startsWith(reasonPrefix) -> toolFailureDiagnostic(result.substring(reasonPrefix.length, result.length - 2)) != null
-            result.startsWith(jobPrefix) -> terminalJob.matches("terminal_outcome_unknown_no_resend:job_id=" +
-                result.substring(jobPrefix.length, result.length - 2))
-            else -> false
+        if (result.startsWith(reasonPrefix)) {
+            val reason = result.substring(reasonPrefix.length, result.length - 2)
+            return toolFailureDiagnostic(reason) != null || TerminalUnknownDiagnostic.validatedReason(reason) != null
         }
+        if (!result.startsWith(jobPrefix)) return false
+        val parts = result.substring(jobPrefix.length, result.length - 2).split("\",\"reason\":\"", limit = 2)
+        return TerminalUnknownDiagnostic.parse("terminal_outcome_unknown_no_resend:job_id=${parts[0]}" +
+            if (parts.size == 2) ":reason=${parts[1]}" else "") != null
     }
 
     /** 旧终态的 null 结果按未知处理，活动调用保持待定。

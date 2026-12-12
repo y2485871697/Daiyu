@@ -42,7 +42,7 @@ internal class TerminalJobHistoryReader(
 
     data class Record(val jobId: String, val owner: String, val scope: String,
         val sessionId: String, val mode: String, val backend: String, val command: String? = null,
-        val exitCode: Int? = null, val scopeDrainRequired: Boolean = false) {
+        val exitCode: Int? = null, val scopeDrainRequired: Boolean = false, val unknownReason: String? = null) {
         val state: String get() = if (exitCode != null) "exited" else "unknown_after_process_restart"
     }
     data class Scan(val records: List<Record>, val skipped: Int = 0, val error: String? = null)
@@ -98,7 +98,7 @@ internal class TerminalJobHistoryReader(
             val directory = checkNotNull(openDirectory())
             directory.use {
                 val current = checkNotNull(readRecord(directory, original.jobId, owner, mutableMapOf()))
-                check(current.copy(exitCode = null) == original.copy(exitCode = null))
+                check(current.copy(exitCode = null, unknownReason = null) == original.copy(exitCode = null, unknownReason = null))
                 check(original.exitCode == null || current.exitCode == original.exitCode)
                 val log = directory.read("${original.jobId}.log", offset, limit, MAX_LOG_BYTES)
                 if (log == null) require(offset == 0L)
@@ -108,6 +108,8 @@ internal class TerminalJobHistoryReader(
                     .put("scope", original.scope).put("mode", original.mode).put("history_read_only", true)
                     .put("state", current.state).put("execution", if (current.exitCode != null) "executed" else "unknown")
                     .put("exit_code", current.exitCode ?: JSONObject.NULL)
+                    .put("unknown_reason", current.unknownReason ?: if (current.exitCode == null) "historical_exit_receipt_missing" else null)
+                    .put("live_handle_available", false)
                     .put("stdout", String(bytes, Charsets.UTF_8))
                     .put("stdout_base64", java.util.Base64.getEncoder().encodeToString(bytes))
                     .put("offset", offset).put("next_offset", offset + bytes.size).put("has_more", offset + bytes.size < size)
@@ -238,7 +240,8 @@ internal class TerminalJobHistoryReader(
             require(it.isNotBlank() && it.length <= 2048 && '\u0000' !in it)
         } else null
         val record = Record(id, recordedOwner, scope, session, mode, backend, command,
-            scopeDrainRequired = json.opt("root") == true)
+            scopeDrainRequired = TerminalJobCompletionEvidence.scopeDrainRequired(json, backend),
+            unknownReason = app.daiyu.android.domain.TerminalUnknownDiagnostic.validatedReason(json.optString("unknown_reason")))
         val completed = TerminalJobCompletionEvidence.persisted(json.optJSONObject("completion"), record)
         if (completed != null) return record.copy(exitCode = completed)
         if (!journals.containsKey(scope)) {

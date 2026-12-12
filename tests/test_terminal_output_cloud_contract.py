@@ -78,9 +78,9 @@ class TerminalOutputCloudContract(unittest.TestCase):
         expected_app = {'app.daiyu.android.terminal.RootScopeCommandProcessTest', 'app.daiyu.android.terminal.TerminalGridBufferTest', 'app.daiyu.android.terminal.LinuxRootfsBackupAccessTest', 'app.daiyu.android.ui.screens.chat.conversation.TerminalToolTargetTest', 'app.daiyu.android.ui.screens.terminal.TerminalTaskOutputTest', 'app.daiyu.android.integration.tools.RunCommandToolsTest', 'app.daiyu.android.integration.tools.RunCatalogToolsTest', 'app.daiyu.android.terminal.LinuxRunnerGenerationPinsTest', 'app.daiyu.android.terminal.PtyRootScopeProtocolTest', 'app.daiyu.android.terminal.LinuxWorkspaceDirectoryTest', 'app.daiyu.android.terminal.LinuxEnvironmentStoreTest', 'app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapperTest', 'app.daiyu.android.integration.tools.ShizukuCommandTransportTest', 'app.daiyu.android.terminal.LinuxSettingsApplicationFreezeTest', 'app.daiyu.android.integration.tools.TerminalJobSessionTest', 'app.daiyu.android.terminal.TerminalRegistryRetentionTest', 'app.daiyu.android.terminal.TerminalJobHistoryReaderTest'}
         self.assertEqual(set(app_filters), expected_app)
         self.assertEqual(len(app_filters), len(expected_app))
-        self.assertEqual(core_filters, ['app.daiyu.android.domain.runtime.TerminalExecutionTargetTest'])
+        self.assertEqual(core_filters, ['app.daiyu.android.domain.runtime.TerminalExecutionTargetTest', 'app.daiyu.android.domain.ModelHistoryTest'])
         self.assertIn("shutil.rmtree('core-domain/build/test-results/test', ignore_errors=True)", workflow)
-        self.assertIn("validate_suites(core_suites, {'app.daiyu.android.domain.runtime.TerminalExecutionTargetTest'})", workflow)
+        self.assertIn("validate_suites(core_suites, {'app.daiyu.android.domain.runtime.TerminalExecutionTargetTest', 'app.daiyu.android.domain.ModelHistoryTest'})", workflow)
         self.assertIn("core_classes=sorted(s.attrib['name'] for s in core_suites)", workflow)
         self.assertIn("core_tests=sum(int(s.attrib['tests']) for s in core_suites)", workflow)
         upload = workflow[workflow.index('- name: 上传检查证据'):]

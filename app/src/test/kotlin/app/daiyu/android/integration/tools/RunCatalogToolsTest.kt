@@ -356,7 +356,9 @@ class RunCatalogToolsTest {
                                 if (name == "terminal_open") JSONObject().put("ok", true).put("session_id", "fixed")
                                     .put("backend", "android").put("uid", 10444).put("root", false)
                                 else { commands++; JSONObject().put("ok", true).put("job_id", job)
-                                    .put("execution", execution).put("exit_code", 0) }
+                                    .put("execution", execution).put("exit_code", 0).put("owner", token.conversationId.value)
+                                    .put("scope", "${token.runId.value}-android").put("session_id", "fixed")
+                                    .put("backend", "android").put("mode", "sync").put("state", "exited").put("output_complete", true) }
                             override fun read(id: String, offset: Long, limit: Int): JSONObject {
                                 assertEquals(job, id); assertEquals(0L, offset); assertEquals(1, limit)
                                 reads++

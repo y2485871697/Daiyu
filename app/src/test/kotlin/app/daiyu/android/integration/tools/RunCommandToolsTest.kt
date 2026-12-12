@@ -24,7 +24,7 @@ class RunCommandToolsTest {
 
     private inner class Fixture(private val automaticConsent: Boolean = false, linuxState: app.daiyu.android.terminal.TerminalLinuxState? = null,
         androidConfiguration: TerminalConfiguration = TerminalConfiguration(workingDirectory = File("/fixed")),
-        linuxLaunch: TerminalPtyLaunch.Linux? = null, fileImages: Boolean = false,
+        linuxLaunch: TerminalPtyLaunch.Linux? = null, fileImages: Boolean = false, workspaceFiles: Boolean = false,
         val owner: RunExecutionOwner = isolatedCommandOwner()) {
         val task = TaskAuthorization("s", "r")
         var approved = true
@@ -32,6 +32,7 @@ class RunCommandToolsTest {
         var created = 0
         var executions = 0
         var imageReads = 0
+        var workspaceReads = 0
         var imageReceipts = 0
         var imagePath: String? = null
         var afterImageRead: () -> Unit = {}
@@ -73,7 +74,10 @@ class RunCommandToolsTest {
                 if (automaticConsent) gate.await(CommandApprovalRequest(owner, context.invocation.id.value,
                     effect, disclosure), context.cancelled)
                 else { prompts++; approved }
-            }, linuxState = linuxState, readPrevious = { id, offset, limit -> previous(id, offset, limit) }, imageReceipt = if (!fileImages) null else { context, bytes ->
+            }, linuxState = linuxState, workspaceRead = if (!workspaceFiles) null else { path, offset, limit, stopped ->
+                assertFalse(stopped()); workspaceReads++
+                JSONObject().put("ok", true).put("path", path).put("offset", offset).put("limit", limit)
+            }, readPrevious = { id, offset, limit -> previous(id, offset, limit) }, imageReceipt = if (!fileImages) null else { context, bytes ->
                 assertSame(owner, context.owner)
                 assertSame(task, context.authorization)
                 assertArrayEquals(byteArrayOf(1, 2, 3), bytes)
@@ -99,8 +103,10 @@ class RunCommandToolsTest {
                             .put("wait_pending", pendingReads > 0).put("exit_code", if (pendingReads > 0) JSONObject.NULL else exitCode ?: JSONObject.NULL)
                             .put("job_id", "00000000-0000-0000-0000-000000000001").put("stdout", "exact\n")
                             .put("owner", owner.conversationId.value).put("scope", "${owner.runId.value}-android")
-                            .put("session_id", "session").put("backend", "android").put("mode", "sync")
-                            .put("state", if (pendingReads > 0) "running" else "exited").put("output_complete", pendingReads == 0).apply {
+                            .put("session_id", "session").put("backend", openIdentity.getString("backend")).put("mode", "sync")
+                            .put("state", if (pendingReads > 0) "running" else "exited").put("output_complete", pendingReads == 0)
+                            .put("scope_drain_confirmed", openIdentity.optBoolean("scope_drain_required") ||
+                                openIdentity.optBoolean("root") && openIdentity.optString("backend").startsWith("linux:")).apply {
                                 if (journalCommitUnknown) put("ok", false).put("execution", "unknown")
                                     .put("error", "journal_commit_unknown_not_replayed")
                             }
@@ -113,7 +119,7 @@ class RunCommandToolsTest {
                             .put("wait_pending", pendingReads > 0).put("exit_code", if (pendingReads > 0) JSONObject.NULL else exitCode ?: JSONObject.NULL)
                             .put("job_id", id).put("stdout", "exact\n")
                             .put("owner", owner.conversationId.value).put("scope", "${owner.runId.value}-android")
-                            .put("session_id", "session").put("backend", "android").put("mode", "sync")
+                            .put("session_id", "session").put("backend", openIdentity.getString("backend")).put("mode", "sync")
                             .put("state", if (pendingReads > 0) "running" else "exited")
                             .put("output_complete", pendingReads == 0).put("scope_drain_confirmed", true)
                             .also(readEvidence)
@@ -138,6 +144,9 @@ class RunCommandToolsTest {
         fun readJob(callId: String = "read-job", dispatchOwner: RunExecutionOwner = owner) = dispatcher.dispatchOwned(task,
             listOf(ToolInvocation(ToolCallId(callId), "terminal_read",
                 """{"job_id":"00000000-0000-0000-0000-000000000001"}""")), dispatchOwner) { cancelled }.single().outcome
+        fun readWorkspace(id: String = "workspace", path: String = "src/main.kt", dispatchOwner: RunExecutionOwner = owner) =
+            dispatcher.dispatchOwned(task, listOf(ToolInvocation(ToolCallId(id), RunCommandTools.WORKSPACE_READ,
+                JSONObject().put("path", path).toString())), dispatchOwner) { cancelled }.single().outcome
         fun hasImageTool() = leaf.tools().any { it.definition.name == "read_image" }
         fun dispatch(id: String = "call", environment: String = "android", timeout: Long = 30000,
             command: String = "echo exact", dispatchOwner: RunExecutionOwner = owner) = dispatcher.dispatchOwned(task,
@@ -311,7 +320,7 @@ class RunCommandToolsTest {
     }
 
     @Test fun rootCompletionRequiresScopeDrainAndKnownCentralOutcomeDoesNotBecomeAHardFence() {
-        val fixture = Fixture().apply { execution = "unknown"; openIdentity.put("root", true).put("uid", 0) }
+        val fixture = Fixture().apply { execution = "unknown"; openIdentity.put("root", true).put("uid", 0).put("scope_drain_required", true) }
         try {
             val outcome = fixture.dispatch("unknown") as DispatchOutcome.Unknown
             fixture.leaf.observeOutcomes(listOf(ToolDispatchResult(ToolCallId("unknown"), outcome)))
@@ -366,7 +375,10 @@ class RunCommandToolsTest {
         }
         try {
             val unknown = fixture.dispatch() as DispatchOutcome.Unknown
-            assertEquals("terminal_outcome_unknown_no_resend:job_id=00000000-0000-0000-0000-000000000001", unknown.code)
+            val diagnostic = TerminalUnknownDiagnostic.parse(unknown.code)!!
+            assertEquals("00000000-0000-0000-0000-000000000001", diagnostic.jobId)
+            assertEquals("status_read_failed", diagnostic.reason)
+            assertTrue(ModelHistory.isUnknownToolResult(ModelHistory.unknownToolResult(unknown.code)))
             assertEquals(1, fixture.reads)
             assertEquals(1, fixture.executions)
         } finally { fixture.leaf.close() }
@@ -380,6 +392,34 @@ class RunCommandToolsTest {
             fixture.dispatch(id = "later-command", command = "echo never")
             assertEquals(1, fixture.executions)
             assertEquals(0, fixture.reads)
+        } finally { fixture.leaf.close() }
+    }
+
+    @Test fun boundedWorkspaceReadSurvivesHardFenceButCannotReopenCommandAdmission() {
+        val fixture = Fixture(workspaceFiles = true).apply { failExecute = true }
+        try {
+            val unknown = fixture.dispatch() as DispatchOutcome.Unknown
+            assertEquals("transport_receipt_lost", TerminalUnknownDiagnostic.parse(unknown.code)?.reason)
+            assertTrue(fixture.readWorkspace(dispatchOwner = isolatedCommandOwner()) is DispatchOutcome.NotExecuted)
+            assertTrue(fixture.readWorkspace(id = "escape", path = "../outside") is DispatchOutcome.NotExecuted)
+            assertTrue(fixture.readWorkspace(id = "safe-read") is DispatchOutcome.Confirmed)
+            assertEquals(1, fixture.workspaceReads)
+            assertTrue(fixture.dispatch("same-effect") is DispatchOutcome.Unknown)
+            assertTrue(fixture.dispatch("different", command = "other") is DispatchOutcome.NotExecuted)
+            assertEquals(1, fixture.executions)
+        } finally { fixture.leaf.close() }
+    }
+
+    @Test fun plainAndroidRootExitDoesNotRequireLinuxScopeDrain() {
+        val fixture = Fixture().apply { openIdentity.put("root", true).put("uid", 0); pendingReads = 2 }
+        fixture.readEvidence = {
+            it.put("scope_drain_confirmed", false).put("process_identity_failure", "shell_pid_exited")
+            if (fixture.pendingReads > 0) it.put("state", "exited").put("exit_code", 0)
+        }
+        try {
+            assertTrue(fixture.dispatch() is DispatchOutcome.Confirmed)
+            assertEquals(2, fixture.reads)
+            assertEquals(1, fixture.executions)
         } finally { fixture.leaf.close() }
     }
 

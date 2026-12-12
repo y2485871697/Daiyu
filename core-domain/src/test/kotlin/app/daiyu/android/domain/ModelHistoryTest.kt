@@ -13,6 +13,18 @@ class ModelHistoryTest {
         Message.ASSISTANT_ROLE, listOf(tool), RunStatus.FAILED, "工具结果未知；禁止重放",
         protocolItems = listOf("opaque-provider-snapshot"))
 
+    @Test fun unknownTerminalDiagnosticSurvivesProjectionWithoutAcceptingArbitraryText() {
+        val job = "00000000-0000-0000-0000-000000000001"
+        val result = ModelHistory.unknownToolResult(TerminalUnknownDiagnostic.encode(job, "status_read_failed"))
+        assertTrue(result.contains("\"job_id\":\"$job\""))
+        assertTrue(result.contains("\"reason\":\"status_read_failed\""))
+        assertTrue(ModelHistory.isUnknownToolResult(result))
+        assertTrue(ModelHistory.isUnknownToolResult(ModelHistory.unknownToolResult("terminal_outcome_unknown_no_resend:job_id=$job")))
+        assertTrue(ModelHistory.isUnknownToolResult(ModelHistory.unknownToolResult("receipt_persistence_failed")))
+        assertTrue(ModelHistory.isUnknownToolResult(ModelHistory.unknownToolResult(TerminalUnknownDiagnostic.encode(null, "wait_interrupted"))))
+        assertFalse(ModelHistory.isUnknownToolResult(result.replace("status_read_failed", "private text")))
+    }
+
     @Test fun terminalLegacyNullAndExplicitUnknownShareIdempotentReadOnlyProjection() {
         for (status in RunStatus.values().filter { it != RunStatus.RUNNING }) {
             val original = listOf(old.copy(status = status))

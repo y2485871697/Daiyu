@@ -79,6 +79,16 @@ class TerminalJobHistoryReaderTest {
         assertEquals(setOf("terminal-jobs"), files.list()!!.toSet())
     }
 
+    @Test fun retainedUnknownReasonIsWhitelistedAndLegacyHistoryStatesWhatIsMissing() = fixture { files, directory ->
+        val known = record(directory) { it.put("unknown_reason", "output_read_failed") }
+        val unsafe = record(directory) { it.put("unknown_reason", "arbitrary private payload") }
+        val reader = reader(files)
+        val knownPage = reader.pageById(owner, known)!!
+        assertEquals("output_read_failed", knownPage.getString("unknown_reason"))
+        assertFalse(knownPage.getBoolean("live_handle_available"))
+        assertEquals("historical_exit_receipt_missing", reader.pageById(owner, unsafe)!!.getString("unknown_reason"))
+    }
+
     @Test fun commandPreviewIsOptionalDisplayDataAndNeverRestoresAuthority() = fixture { files, directory ->
         val old = record(directory)
         val withCommand = record(directory) { it.put("command", "printf saved-command") }
@@ -347,10 +357,10 @@ class TerminalJobHistoryReaderTest {
             metadata.writeText(JSONObject(base.toString()).put("completion", JSONObject(good.toString()).put(field, JSONObject.NULL)).toString())
             assertNull(field, reader(files).list(owner).records.single().exitCode)
         }
-        metadata.writeText(JSONObject(base.toString()).put("root", true).put("completion", good).toString())
+        metadata.writeText(JSONObject(base.toString()).put("root", true).put("scope_drain_required", true).put("completion", good).toString())
         assertNull(reader(files).list(owner).records.single().exitCode)
         good.put("scope_drain_confirmed", true)
-        metadata.writeText(JSONObject(base.toString()).put("root", true).put("completion", good).toString())
+        metadata.writeText(JSONObject(base.toString()).put("root", true).put("scope_drain_required", true).put("completion", good).toString())
         assertEquals(0, reader(files).list(owner).records.single().exitCode)
     }
 

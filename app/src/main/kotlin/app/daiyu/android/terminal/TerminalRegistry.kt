@@ -351,7 +351,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                 else startProcess(b.builder(argv).redirectErrorStream(true).redirectInput(job.script))
             } catch (failure: PtyStartupFailure) {
                 job.startupCleanup = failure.cleanup
-                job.unknown = true; job.state = "startup_unknown"
+                job.markUnknown("pty_startup_unknown_not_replayed"); job.state = "startup_unknown"
                 saveJob(job)
                 return dispatchedError(job, "pty_startup_unknown_not_replayed")
             }
@@ -371,13 +371,14 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             val remaining=timeout-TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-startedAt)
             val completed=try { remaining>0 && process.waitFor(remaining,TimeUnit.MILLISECONDS) }
                 catch(_:InterruptedException) { Thread.currentThread().interrupt(); false }
-            if(!completed && Thread.currentThread().isInterrupted) job.unknown=true
+            if(!completed && Thread.currentThread().isInterrupted) job.markUnknown("wait_interrupted")
             if(completed) job.reader?.join(200)
             try { saveJob(job) } catch(_:Exception) { job.unknown=true; return dispatchedError(job,"job_metadata_commit_unknown_not_replayed") }
             val result = page(job,0,16384)
             return result.put("ok", completed || result.optBoolean("wait_pending") || result.optString("execution") == "executed").apply {
                 if(!completed && optString("execution") == "unknown" && !optBoolean("wait_pending"))
-                    put("error","timeout_outcome_unknown_not_replayed")
+                    put("error","timeout_outcome_unknown_not_replayed").put("unknown_reason",
+                        optString("unknown_reason").ifBlank { "timeout_outcome_unknown_not_replayed" })
             }
         } catch(_:Exception) {
             if(job.handle!=null || job.startupCleanup!=null) { job.unknown=true; return dispatchedError(job,"command_delivery_unknown_not_replayed") }
@@ -393,7 +394,13 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             }
         }
     }
-    private fun dispatchedError(job:Job,code:String)=identity(job.backend).put("ok",false).put("error",code).put("execution","unknown").put("job_id",job.id).put("state","dispatched")
+    private fun dispatchedError(job: Job, code: String): JSONObject {
+        job.markUnknown(code)
+        // Preserve the reason even when the initial metadata commit failed. Never redispatch.
+        runCatching { saveJob(job) }
+        return identity(job.backend).put("ok", false).put("error", code).put("unknown_reason", job.unknownReason)
+            .put("execution", "unknown").put("job_id", job.id).put("state", job.state)
+    }
     private fun startLogPump(job:Job,process:Process) {
         val memory = job.memoryOutput
         check(!job.memoryOnly || memory != null)
@@ -409,7 +416,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                         n=input.read(bytes) // drain/discard beyond quota, never accumulate unbounded output
                     }
                 } }
-            } catch(_:Exception) { job.unknown=true }
+            } catch(_:Exception) { job.markUnknown("output_read_failed") }
             finally {
                 if (process is RootScopeCommandProcess && process.outputTruncated) job.truncated = true
                 job.script.delete(); job.pidReport?.delete(); job.outputComplete=true
@@ -417,8 +424,8 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             try {
                 // Drain ownership without demanding an exit code: a root scope may close without X.
                 while (!process.waitFor(30_000, TimeUnit.MILLISECONDS)) { }
-            } catch (_: InterruptedException) { job.unknown = true; Thread.currentThread().interrupt() }
-            catch (_: Exception) { job.unknown = true }
+            } catch (_: InterruptedException) { job.markUnknown("wait_interrupted"); Thread.currentThread().interrupt() }
+            catch (_: Exception) { job.markUnknown("process_wait_failed") }
             finally {
                 job.pumpFinished = true
                 try { synchronized(jobs) { releaseFinishedResources(job); forgetDrainedImageRead(job) } }
@@ -441,6 +448,8 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         val record=readRecord(meta); if(!owns(record)) return error("job_not_owned_by_conversation_or_run")
         return readLog(File(directory,"$id.log"),offset,limit).put("job_id",id).put("backend",record.getString("backend"))
             .put("state","unknown_after_process_restart").put("exit_code",JSONObject.NULL).put("execution","unknown")
+            .put("unknown_reason", app.daiyu.android.domain.TerminalUnknownDiagnostic.validatedReason(record.optString("unknown_reason"))
+                ?: "historical_exit_receipt_missing").put("live_handle_available", false)
     }
     private fun page(job:Job,offset:Long,limit:Int):JSONObject = synchronized(job) {
         if (job.memoryOnly) return@synchronized error("job_output_not_terminal_log").put("job_id", job.id)
@@ -458,6 +467,12 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             .put("state",completion?.state ?: if(process==null) job.state else if(running) "running" else "exited")
             .put("process_identity_failure", job.processIdentityFailure ?: job.handle?.identityFailure ?: JSONObject.NULL)
             .put("exit_code",exitCode ?: JSONObject.NULL)
+            .put("scope_drain_required", job.backend.rootScope != null)
+            .put("unknown_reason", job.unknownReason ?: when {
+                job.cancelRequested -> "session_closed_during_dispatch_unknown"
+                !running && outputComplete && exitCode == null && job.state == "dispatched" -> "exit_receipt_missing"
+                else -> null
+            })
             .put("scope_drain_confirmed", completion?.scopeDrained ?: (process is RootScopeCommandProcess && !running))
             .put("execution",completion?.execution ?: if(process==null) (if(job.state in setOf("start_failed", "cancelled_before_dispatch")) "not_executed" else "unknown") else if(running || exitCode == null || job.unknown || !outputComplete) "unknown" else "executed")
             .put("wait_pending", job.mode == "sync" && process != null && !job.unknown && !job.cancelRequested &&
@@ -639,7 +654,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
     private fun applyCancellation(job: Job) {
         if (job.cancelRequested) job.startupCleanup?.let { runCatching { it.requestClose() } }
         val handle=synchronized(job) { if (job.cancelRequested) job.handle else null } ?: return
-        job.unknown=true
+        job.markUnknown("session_closed_during_dispatch_unknown")
         if (!signalOwned(job, handle)) runCatching { saveJob(job) }
     }
 
@@ -794,7 +809,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         job.handle = null
         job.reader = null
         // Completion is a read-only historical fact, not a restorable process handle.
-        try { saveJob(job) } catch (_: Exception) { /* A failed durable receipt remains unknown on disk. */ }
+        try { saveJob(job) } catch (_: Exception) { job.noteUnknownReason("job_metadata_commit_unknown_not_replayed") }
     }
     // Image reads have neither a public job identity nor a historical receipt.
     // Called with the registry map locked; never discard a late process or cleanup handle.
@@ -822,7 +837,8 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         val value=identity(job.backend).put("scope",job.scope).put("owner",job.owner).put("session_id",job.session).put("mode",job.mode)
             .put("pid",handle?.pid ?: -1L).put("process_start",handle?.start)
             .put("process_identity_failure", job.processIdentityFailure ?: handle?.identityFailure ?: JSONObject.NULL)
-            .put("state",job.state).put("job_id",job.id)
+            .put("state",job.state).put("job_id",job.id).put("unknown_reason", job.unknownReason ?:
+                if (job.completion?.execution == "unknown" && job.completion?.exitCode == null) "exit_receipt_missing" else null)
             .put("execution",if(job.state in setOf("start_failed", "cancelled_before_dispatch")) "not_executed" else "unknown")
         job.completion?.takeIf { it.execution == "executed" && it.exitCode != null }?.let { completion ->
             value.put("completion", JSONObject().put("format", 1).put("ok", true)
@@ -840,7 +856,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
     }
     private fun identity(b:SelectedBackend)=JSONObject().put("ok",true).put("backend",b.name).put("uid",b.uid).put("root",b.root).put("working_directory",b.guestCwd ?: b.cwd.absolutePath)
         .put("guest_uid", if(b.name.startsWith("linux:")) b.uid else JSONObject.NULL).put("host_root",b.root).put("host_uid",android.os.Process.myUid())
-        .put("environment_id",b.environmentId).put("shared_mounts",JSONObject(b.sharedMounts)).put("execution","not_executed")
+        .put("environment_id",b.environmentId).put("scope_drain_required", b.rootScope != null).put("shared_mounts",JSONObject(b.sharedMounts)).put("execution","not_executed")
     companion object {
         val names=setOf("terminal_open","terminal_exec","terminal_poll","terminal_stop","terminal_close","terminal_list")
         private const val MAX_SCRIPT_BYTES=131072
@@ -920,6 +936,10 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         @Volatile var startupCleanup:PtyStartupCleanup?=null
         @Volatile var state="pending"
         @Volatile var unknown=false
+        @Volatile var unknownReason: String? = null
+            private set
+        @Synchronized fun noteUnknownReason(reason: String) { if (unknownReason == null) unknownReason = reason }
+        fun markUnknown(reason: String) { noteUnknownReason(reason); unknown = true }
         @Volatile var truncated=false
         @Volatile var outputComplete=false
         @Volatile var reader:Thread?=null

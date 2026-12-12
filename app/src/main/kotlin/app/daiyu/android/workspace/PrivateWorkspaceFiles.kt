@@ -279,7 +279,42 @@ internal class PrivateWorkspaceFiles(private val paths: PrivateWorkspacePaths,
     fun directoryAt(relative: String, cancelled: () -> Boolean = { false }): Entry =
         pinned(null, cancelled, relative) { _, chain -> Entry(relative, relative.substringAfterLast('/'), true, 0, chain) }
 
+    /** Bounded text-only sample from an existing, read-only workspace, using the pinned walk. */
+    fun readPage(relative: String, offset: Long, limit: Int, cancelled: () -> Boolean): org.json.JSONObject {
+        require(readOnly && relative.isNotEmpty() && offset in 0..16777216 && limit in 1..8192)
+        return pinned(null, cancelled, relative, leafDirectory = false) { descriptor, chain ->
+            val before = chain.last()
+            require(offset <= before.size)
+            val bytes = ByteArray(minOf(limit.toLong() + 3, before.size - offset).toInt())
+            var count = 0
+            while (count < bytes.size) {
+                active(cancelled)
+                val read = Os.pread(descriptor.fileDescriptor, bytes, count, bytes.size - count, offset + count)
+                if (read <= 0) break
+                count += read
+            }
+            check(count == bytes.size && identity(Os.fstat(descriptor.fileDescriptor)) == before) { "workspace_entry_changed" }
+            var end = minOf(limit, count)
+            // Do not split a UTF-8 code point at a page boundary. A caller-supplied offset
+            // must itself fall on a character boundary (use next_offset_bytes).
+            if (end < count) {
+                while (end > 0 && bytes[end].toInt() and 0xc0 == 0x80) end--
+                if (end == 0) {
+                    end = minOf(1, count)
+                    while (end < count && bytes[end].toInt() and 0xc0 == 0x80) end++
+                }
+            }
+            val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes, 0, end)).toString()
+            require('\u0000' !in text) { "workspace_not_text" }
+            active(cancelled)
+            org.json.JSONObject().put("ok", true).put("text", text).put("path", relative)
+                .put("next_offset_bytes", offset + end).put("has_more", offset + end < before.size)
+                .put("snapshot_only", true)
+        }
+    }
+
     private fun <T> pinned(entry: Entry?, cancelled: () -> Boolean, relative: String = entry?.relative.orEmpty(),
+        leafDirectory: Boolean = entry?.directory != false,
         block: (ParcelFileDescriptor, List<Identity>) -> T): T {
         active(cancelled)
         if (paths.recoveryAllowed) recovery?.prepare(relative, false, entry?.identities?.last(), cancelled)
@@ -298,7 +333,7 @@ internal class PrivateWorkspaceFiles(private val paths: PrivateWorkspacePaths,
             if (entry != null) check(entry.identities.size == parts.size + 1 && sameNode(chain[0], entry.identities[0])) { "workspace_entry_changed" }
             for ((index, part) in parts.withIndex()) {
                 active(cancelled)
-                val isDirectory = index < parts.lastIndex || entry?.directory != false
+                val isDirectory = index < parts.lastIndex || leafDirectory
                 held = open("${fdPath(held)}/$part", isDirectory).also { descriptors += it }
                 val id = identity(Os.fstat(held.fileDescriptor)); chain += id
                 if (entry != null) {

@@ -54,9 +54,11 @@ internal class RunCommandTools(
     private val shizukuUid: Int? = null,
     private val imageReceipt: ((ToolExecutionContext, ByteArray) -> String)? = null,
     private val readPrevious: (String, Long, Int) -> JSONObject? = { _, _, _ -> null },
+    private val workspaceRead: ((String, Long, Int, () -> Boolean) -> JSONObject)? = null,
 ) : AutoCloseable {
     companion object {
         const val CAPABILITY = "terminal.command.consent"
+        const val WORKSPACE_READ = "terminal_workspace_read"
         private const val POLL_MILLIS = 250L
         private const val RECEIPT_GRACE_MILLIS = 1000L
         private const val MAX_VERIFIED_COMPLETIONS = 128
@@ -110,6 +112,9 @@ internal class RunCommandTools(
             }, linuxState = linuxState, shizukuUid = shizukuUid, imageReceipt = imageReceipt,
                 readPrevious = { id, offset, limit ->
                     TerminalJobHistoryReader(context).pageById(owner.conversationId.value, id, offset, limit)
+                }, workspaceRead = { path, offset, limit, cancelled ->
+                    val paths = app.daiyu.android.workspace.PrivateWorkspacePaths.existingRoot(context.filesDir, workingDirectory)
+                    app.daiyu.android.workspace.PrivateWorkspaceFiles(paths).readPage(path, offset, limit, cancelled)
                 })
         }
     }
@@ -211,7 +216,7 @@ internal class RunCommandTools(
 
     fun tools(): List<RegisteredTool> = listOf(object : RegisteredTool {
         override val definition = app.daiyu.android.domain.tools.ToolDefinition("terminal_exec", 1,
-            "在已选择的 Android ${if (android.backend == "shizuku") "Shizuku（仅真实授权服务，不回退应用 UID）" else if (android.root) "Root" else "应用 UID"} 身份或绑定 Linux 中执行命令。当前会话 Android 工作目录：${android.workingDirectory?.path}；$linuxDescription。已绑定时两者直通同一会话目录；Android 系统命令请选择 android，不在 Linux 内猜测执行。应用内默认许可按本次精确命令和环境放行，无需逐次确认；仍核验真实身份与系统权限，不自动提权、不自动安装、不切换环境。同步等待真实退出和完整输出；timeout_ms 是等待预算，另有最多约 1 秒的收尾查询。超出预算时，已核实在运行或输出收尾的命令返回 PENDING 和 job_id；无法核实才返回 UNKNOWN。两种情况都不得重发。凭 job_id 用 terminal_read 只读取进度和最终退出回执；后续新命令准入前也会对可核实的原任务只读确认一次，凭有效退出凭证才解除该任务的门禁。",
+            "在已选择的 Android ${if (android.backend == "shizuku") "Shizuku（仅真实授权服务，不回退应用 UID）" else if (android.root) "Root" else "应用 UID"} 身份或绑定 Linux 中执行命令。当前会话 Android 工作目录：${android.workingDirectory?.path}；$linuxDescription。已绑定时两者直通同一会话目录；Android 系统命令请选择 android，不在 Linux 内猜测执行。应用内默认许可按本次精确命令和环境放行，无需逐次确认；仍核验真实身份与系统权限，不自动提权、不自动安装、不切换环境。同步等待真实退出和完整输出；timeout_ms 是等待预算，另有最多约 1 秒的收尾查询。超出预算时，已核实在运行或输出收尾的命令返回 PENDING 和 job_id；无法核实才返回 UNKNOWN。两种情况都不得重发。凭 job_id 用 terminal_read 只读取进度和最终退出回执；后续新命令准入前也会对可核实的原任务只读确认一次，凭有效退出凭证才解除该任务的门禁。UNKNOWN 附有原因（reason）；未核实前不要用另一环境执行等价命令。无关的工作区文本读取请另行使用 terminal_workspace_read，不启动 shell。",
             CAPABILITY, ToolEffect.WRITE, ToolSchema(listOf(
                 ArgumentField("command", ArgumentType.Text(maxLength = 32768, minimumLength = 1)),
                 ArgumentField("environment", ArgumentType.Text(choices = setOf("android", "linux"))),
@@ -288,7 +293,7 @@ internal class RunCommandTools(
                 }
             })
         }
-    }) + if (imageReceipt == null) emptyList() else listOf(object : RegisteredTool {
+    }) + workspaceReadTools() + if (imageReceipt == null) emptyList() else listOf(object : RegisteredTool {
         override val definition = app.daiyu.android.domain.tools.ToolDefinition("read_image", 1,
             "实际查看当前已绑定 Linux 的 /tmp 下 PNG 抽帧图片，并把画面交给视觉模型；不操作或观察手机屏幕。" +
                 "请先用 terminal_exec 在当前 Linux 抽帧，单张 PNG 不超过 128 KiB；超限时缩小尺寸重新抽帧。" +
@@ -312,6 +317,39 @@ internal class RunCommandTools(
             })
         }
     })
+
+    private fun workspaceReadTools(): List<RegisteredTool> {
+        val read = workspaceRead ?: return emptyList()
+        return listOf(object : RegisteredTool {
+            override val definition = ToolDefinition(WORKSPACE_READ, 1,
+                "只读当前绑定的会话工作区（Linux 已绑定时和 /workspace 共享）。相对路径读取指定 UTF-8 文件的字节页；不启动 shell、不跟随符号链接、不提权。可在上次终端结果未知后单独用于无关源码等读取，不是原任务完成凭证；遇到并发写入不要把快照当作最终结果。",
+                CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(listOf(
+                    ArgumentField("path", ArgumentType.Text(maxLength = 1024, minimumLength = 1)),
+                    ArgumentField("offset", ArgumentType.Integer(0, 16777216), required = false),
+                    ArgumentField("limit", ArgumentType.Integer(1, 8192), required = false))))
+            override fun prepare(arguments: ToolArguments): PreparedTool {
+                val path = arguments.text("path")
+                require(path.split('/').let { parts -> parts.size <= 32 && parts.none {
+                    it.isEmpty() || it == "." || it == ".." || '\\' in it || it.any(Char::isISOControl)
+                } })
+                val offset = if (arguments.contains("offset")) arguments.integer("offset") else 0L
+                val limit = if (arguments.contains("limit")) arguments.integer("limit").toInt() else 8192
+                return PreparedTool.contextual(admit = ::denied, execute = { call ->
+                    if (call.cancelled()) ExecutionReceipt.NotExecuted("terminal_cancelled")
+                    else {
+                        val result = try { read(path, offset, limit) { call.cancelled() || denied(call) != null } }
+                        catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            null
+                        } catch (_: Exception) { JSONObject().put("ok", false).put("error", "workspace_text_unavailable") }
+                        if (result == null || call.cancelled() || denied(call) != null)
+                            ExecutionReceipt.NotExecuted("terminal_cancelled")
+                        else ExecutionReceipt.Confirmed(result.toString(), isError = !result.optBoolean("ok"))
+                    }
+                })
+            }
+        })
+    }
 
     internal fun readLinuxTmpPng(call: ToolExecutionContext, path: String): ByteArray =
         synchronized(executionLock) {
@@ -383,9 +421,15 @@ internal class RunCommandTools(
             return ExecutionReceipt.NotExecuted("terminal_cancelled_before_command")
         TerminalTargetMetadata.publish(call, opened)
         val waitStarted = System.nanoTime()
-        var raw = registry.execute("terminal_exec", JSONObject().put("request_id", "exec-$request")
+        val requestJson = JSONObject().put("request_id", "exec-$request")
             .put("session_id", opened.getString("session_id")).put("command", command)
-            .put("mode", "sync").put("timeout_ms", timeout))
+            .put("mode", "sync").put("timeout_ms", timeout)
+        var raw = try { registry.execute("terminal_exec", requestJson) }
+        catch (failure: Exception) {
+            if (failure is InterruptedException) Thread.currentThread().interrupt()
+            synchronized(lock) { unknown = true }
+            return ExecutionReceipt.Unknown(TerminalUnknownDiagnostic.encode(null, "transport_receipt_lost"))
+        }
         val waitNanos = TimeUnit.MILLISECONDS.toNanos(timeout + RECEIPT_GRACE_MILLIS)
         val jobId = raw.optString("job_id").takeIf { it.matches(Regex("[a-f0-9-]{36}")) }
         val backend = opened.opt("backend") as? String
@@ -393,40 +437,48 @@ internal class RunCommandTools(
         val record = if (jobId != null && backend in setOf("android", "linux:debian", "linux:alpine") &&
             !session.isNullOrBlank()) TerminalJobHistoryReader.Record(jobId, owner.conversationId.value,
             "${owner.runId.value}-$environment", session, "sync", checkNotNull(backend),
-            scopeDrainRequired = opened.opt("root") == true) else null
+            scopeDrainRequired = TerminalJobCompletionEvidence.scopeDrainRequired(opened, checkNotNull(backend))) else null
         fun retainWait() = synchronized(lock) {
             if (record != null && !raw.has("error")) {
                 awaitingCompletion[record.jobId] = AwaitingCompletion(registry, record, call.invocation.id)
             } else unknown = true
         }
-        fun unconfirmed(): ExecutionReceipt.Unknown {
+        fun reason(value: JSONObject): String =
+            TerminalUnknownDiagnostic.validatedReason(value.optString("unknown_reason"))
+                ?: TerminalUnknownDiagnostic.validatedReason(value.optString("error"))
+                ?: when {
+                    value.optString("state") == "running" && !value.isNull("process_identity_failure") -> "running_identity_unconfirmed"
+                    value.optString("state") == "exited" && value.opt("output_complete") == false -> "output_finalization_unconfirmed"
+                    value.optString("state") == "exited" && value.isNull("exit_code") -> "exit_receipt_missing"
+                    record?.scopeDrainRequired == true && value.opt("scope_drain_confirmed") != true -> "scope_drain_unconfirmed"
+                    else -> "completion_unconfirmed"
+                }
+        fun unconfirmed(why: String = reason(raw)): ExecutionReceipt.Unknown {
             retainWait()
             app.daiyu.android.diagnostics.RuntimeDiagnostics.event(
                 app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.TOOL_EXECUTION,
                 app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.COMMAND_COMPLETION_WAITING,
                 count = timeout)
-            val code = "terminal_outcome_unknown_no_resend"
-            return ExecutionReceipt.Unknown(if (jobId == null) code else "$code:job_id=$jobId")
+            return ExecutionReceipt.Unknown(TerminalUnknownDiagnostic.encode(jobId, why))
         }
         while (record != null && TerminalJobCompletionEvidence.pending(raw, record) != null) {
-            if (call.cancelled() || synchronized(lock) { closed }) return unconfirmed()
+            if (call.cancelled() || synchronized(lock) { closed }) return unconfirmed("cancelled_while_waiting")
             val remaining = waitNanos - (System.nanoTime() - waitStarted)
             if (remaining <= 0) break
             val next = try {
                 TimeUnit.NANOSECONDS.sleep(minOf(remaining, TimeUnit.MILLISECONDS.toNanos(POLL_MILLIS)))
-                if (call.cancelled() || synchronized(lock) { closed }) return unconfirmed()
+                if (call.cancelled() || synchronized(lock) { closed }) return unconfirmed("cancelled_while_waiting")
                 registry.read(record.jobId, 0, 16384)
             } catch (interrupted: InterruptedException) {
                 Thread.currentThread().interrupt()
-                return unconfirmed()
+                return unconfirmed("wait_interrupted")
             } catch (_: Exception) {
-                return unconfirmed()
+                return unconfirmed("status_read_failed")
             }
             // A failed or mismatched lookup cannot establish that the already dispatched job did not execute.
             if (!next.optBoolean("ok") || !TerminalJobCompletionEvidence.matchesLive(next, record) ||
-                next.optString("execution") !in setOf("executed", "unknown") ||
-                (next.optString("execution") == "executed" && TerminalJobCompletionEvidence.observed(next, record) == null))
-                return unconfirmed()
+                next.optString("execution") !in setOf("executed", "unknown"))
+                return unconfirmed("status_receipt_invalid")
             raw = next
         }
         val waiting = record?.let { TerminalJobCompletionEvidence.pending(raw, it) }
@@ -442,7 +494,8 @@ internal class RunCommandTools(
         return when (raw.optString("execution")) {
             "executed" -> {
                 val exit = raw.opt("exit_code") as? Number
-                if (exit == null || exit.toDouble() != exit.toInt().toDouble()) {
+                if (exit == null || exit.toDouble() != exit.toInt().toDouble() ||
+                    record != null && TerminalJobCompletionEvidence.observed(raw, record) == null) {
                     unconfirmed()
                 } else ExecutionReceipt.Confirmed(raw.toString(), isError = !raw.optBoolean("ok") || exit.toInt() != 0)
             }
@@ -459,8 +512,8 @@ internal class RunCommandTools(
                 // turn that refusal into a new hard fence for a locally tracked original call.
                 if (outcome.code == "unknown_effect_protected" &&
                     (awaitingCompletion.values.any { it.callId == result.callId } || result.callId in verifiedCompletions.values)) continue
-                val id = outcome.code.removePrefix("terminal_outcome_unknown_no_resend:job_id=")
-                if (awaitingCompletion[id]?.callId != result.callId && verifiedCompletions[id] != result.callId) unknown = true
+                val id = TerminalUnknownDiagnostic.parse(outcome.code)?.jobId
+                if (id == null || awaitingCompletion[id]?.callId != result.callId && verifiedCompletions[id] != result.callId) unknown = true
             }
         }
     }

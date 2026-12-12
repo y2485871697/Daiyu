@@ -24,7 +24,7 @@ class TerminalJobStatusContractTest(unittest.TestCase):
         self.assertIn('OsConstants.O_NONBLOCK', reader)
         self.assertIn('/proc/self/fd/${anchor.fd}/terminal-journal', reader)
         self.assertIn('MAX_JOURNAL_BYTES = 4 * 1024 * 1024', reader)
-        self.assertIn('current.copy(exitCode = null) == original.copy(exitCode = null)', reader)
+        self.assertIn('current.copy(exitCode = null, unknownReason = null) == original.copy(exitCode = null, unknownReason = null)', reader)
 
     def test_completion_is_observed_without_a_later_poll_and_preserves_uncertainty(self):
         registry = (TERMINAL / 'TerminalRegistry.kt').read_text()

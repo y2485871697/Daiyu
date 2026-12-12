@@ -4,6 +4,10 @@ import org.json.JSONObject
 
 /** Validated exit facts only. Never restores a Process, a session or permission to control it. */
 internal object TerminalJobCompletionEvidence {
+    // Older receipts had only `root`, which identifies privilege, not the drain protocol.
+    fun scopeDrainRequired(value: JSONObject, backend: String): Boolean =
+        value.opt("scope_drain_required") == true || (backend.startsWith("linux:") && value.opt("root") == true)
+
     enum class WaitState(val wire: String) { RUNNING("running"), FINALIZING_OUTPUT("finalizing_output") }
 
     fun matchesLive(value: JSONObject, record: TerminalJobHistoryReader.Record): Boolean =
@@ -13,11 +17,13 @@ internal object TerminalJobCompletionEvidence {
 
     fun pending(value: JSONObject, record: TerminalJobHistoryReader.Record): WaitState? {
         if (!matchesLive(value, record) || record.mode != "sync" || value.opt("ok") != true ||
-            value.opt("execution") != "unknown" || value.opt("wait_pending") != true ||
-            !value.isNull("process_identity_failure")) return null
+            value.opt("execution") != "unknown" || value.opt("wait_pending") != true) return null
         return when (value.opt("state")) {
-            "running" -> WaitState.RUNNING.takeIf { value.opt("exit_code") == JSONObject.NULL }
-            "exited" -> WaitState.FINALIZING_OUTPUT.takeIf { value.opt("output_complete") == false }
+            "running" -> WaitState.RUNNING.takeIf { value.opt("exit_code") == JSONObject.NULL && value.isNull("process_identity_failure") }
+            // A short-lived shell can be gone before PID probing. Its exit value is still
+            // available from the existing Process; no PID-based control is inferred here.
+            "exited" -> WaitState.FINALIZING_OUTPUT.takeIf { value.opt("output_complete") == false &&
+                (value.isNull("process_identity_failure") || value.opt("process_identity_failure") == "shell_pid_exited") }
             else -> null
         }
     }

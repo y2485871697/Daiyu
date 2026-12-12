@@ -36,6 +36,7 @@ internal class CatalogExecutionChildFactory(
         put("skills_list", SkillRunSession.READ); put("skills_read", SkillRunSession.READ)
         put("skills_read_resource", SkillRunSession.RESOURCE)
         put("terminal_exec", RunCommandTools.CAPABILITY); put("terminal_read", RunCommandTools.CAPABILITY)
+        put(RunCommandTools.WORKSPACE_READ, RunCommandTools.CAPABILITY)
         put(RunBrowserTools.READ_TOOL_NAME, RunBrowserTools.READ_CAPABILITY)
         put(RunBrowserTools.WRITE_TOOL_NAME, RunBrowserTools.WRITE_CAPABILITY)
     }

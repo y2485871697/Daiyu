@@ -17,7 +17,7 @@ internal object ToolCardPresentations {
         group("delegation", "run_child_models" to "批量委派", "start_child_tasks" to "后台委派")
         group("child_control", "direct_child_task" to "指导子任务", "list_subagents" to "查看可用子代理", "inspect_child_tasks" to "查看子任务状态",
             "get_child_task" to "读取子任务结果", "control_child_task" to "控制子任务")
-        group("terminal", "terminal_exec" to "执行命令", "terminal_read" to "读取命令输出", "terminal_pty_step" to "执行终端步骤", "terminal_pty_read" to "读取输出", "shizuku_execute" to "执行命令")
+        group("terminal", "terminal_exec" to "执行命令", "terminal_read" to "读取命令输出", "terminal_workspace_read" to "读取工作区文本", "terminal_pty_step" to "执行终端步骤", "terminal_pty_read" to "读取输出", "shizuku_execute" to "执行命令")
         group("background_job", "terminal_job_start" to "启动后台任务", "terminal_job_read" to "读取后台结果")
         group("files", "list_files" to "列目录", "file_metadata" to "读取文件信息", "read_text_file" to "读取文件")
         group("image_read", "read_image" to "读取图片")
@@ -105,7 +105,8 @@ internal object ToolCardPresentations {
                 listOf("仅本应用普通权限 · 不含无障碍诊断") else emptyList()
             "terminal_exec", "terminal_read" -> listOf(numbers(output, listOf("exit_code", "offset", "next_offset", "total_bytes")),
                 flags(output, listOf("has_more", "log_truncated", "output_complete", "log_available")),
-                choice(output, "state", terminalStates))
+                choice(output, "state", terminalStates), choice(output, "reason", terminalUnknownReasons),
+                choice(output, "unknown_reason", terminalUnknownReasons)).distinct()
             "terminal_pty_step" -> listOf(flags(output, listOf("pty", "persistent_shell", "opened")),
                 choice(output, "command_completion", mapOf("unknown" to "命令完成未确认")))
             "terminal_pty_read" -> listOf(numbers(output, listOf("offset", "next_offset", "total_bytes", "wait_status")),
@@ -190,8 +191,9 @@ internal object ToolCardPresentations {
         val session = (value.opt("session_id") as? String)?.takeIf(String::isNotBlank) ?: return null
         val backend = (value.opt("backend") as? String)?.takeIf { it in setOf("android", "linux:debian", "linux:alpine") } ?: return null
         if (value.opt("mode") != "sync") return null
-        val root = value.opt("root") as? Boolean ?: return null
-        return TerminalJobHistoryReader.Record(job, owner, scope, session, "sync", backend, scopeDrainRequired = root)
+        if (value.opt("root") !is Boolean) return null
+        return TerminalJobHistoryReader.Record(job, owner, scope, session, "sync", backend,
+            scopeDrainRequired = TerminalJobCompletionEvidence.scopeDrainRequired(value, backend))
     }
 
     private val terminalJobId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -205,6 +207,21 @@ internal object ToolCardPresentations {
 
     private fun choice(value: JSONObject?, key: String, options: Map<String, String>): String =
         options[value?.opt(key) as? String].orEmpty()
+
+    private val terminalUnknownReasons = mapOf(
+        "pty_startup_unknown_not_replayed" to "启动未确认", "transport_receipt_lost" to "命令回执未收到",
+        "command_delivery_unknown_not_replayed" to "命令派发未确认", "status_read_failed" to "读取任务状态失败",
+        "status_receipt_invalid" to "状态回执校验失败", "operation_journal_unavailable" to "终端日志不可用",
+        "journal_commit_unknown_not_replayed" to "终端日志提交未确认", "job_metadata_commit_unknown_not_replayed" to "任务记录提交未确认",
+        "receipt_persistence_failed" to "操作回执未能保存", "wait_interrupted" to "等待被中断",
+        "output_read_failed" to "输出读取失败", "process_wait_failed" to "等待进程失败",
+        "scope_drain_unconfirmed" to "进程组收尾未确认", "running_identity_unconfirmed" to "运行中进程身份未确认",
+        "output_finalization_unconfirmed" to "输出收尾未确认", "exit_receipt_missing" to "缺少有效退出回执",
+        "historical_exit_receipt_missing" to "历史记录缺少有效退出回执", "cancelled_while_waiting" to "等待时任务被取消",
+        "session_closed_during_dispatch_unknown" to "派发时会话已关闭", "timeout_outcome_unknown_not_replayed" to "超时后仍无法核实",
+        "completion_unconfirmed" to "缺少可验证的完成证据", "outcome_unknown_not_replayed" to "终端日志中的执行结果未确认",
+        "legacy_equivalence_unknown_not_replayed" to "旧日志中的等价操作结果未确认",
+        "equivalent_outcome_unknown_not_replayed" to "等价操作的结果未确认")
 
     private val terminalStates = mapOf("starting" to "启动中", "running" to "进程运行中", "closed" to "会话已关闭",
         "exited" to "进程已退出", "unknown" to "进程状态未确认", "pending" to "排队中", "dispatching" to "派发中",

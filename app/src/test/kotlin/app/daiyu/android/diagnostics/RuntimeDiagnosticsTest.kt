@@ -6,6 +6,11 @@ import org.junit.Test
 import java.nio.file.Files
 
 class RuntimeDiagnosticsTest {
+    // install() keeps the first directory for the process, including when another test installed it.
+    private fun installedTraceRoot(): java.io.File =
+        RuntimeDiagnostics::class.java.getDeclaredField("directory").apply { isAccessible = true }
+            .get(RuntimeDiagnostics) as java.io.File
+
     @Test fun caughtRunSliceFailureSurvivesTraceChurnWithoutExceptionMessages() {
         RuntimeDiagnostics.install(Files.createTempDirectory("run-slice-failures").toFile())
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true
@@ -31,11 +36,10 @@ class RuntimeDiagnosticsTest {
     }
 
     @Test fun conversationDeleteRejectionSurvivesRingRotationWithoutConversationIdentity() {
-        val directory = Files.createTempDirectory("conversation-delete-failures").toFile()
-        RuntimeDiagnostics.install(directory)
-        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true
+        RuntimeDiagnostics.install(Files.createTempDirectory("conversation-delete-failures").toFile())
+        val directory = installedTraceRoot()
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false
         try {
-            RuntimeDiagnostics.enabled = false
             RuntimeDiagnostics.conversationDeleteBlocked(RuntimeDiagnostics.ConversationDeleteBlock.GUI_ENTRY, 3)
             RuntimeDiagnostics.enabled = true
             RuntimeDiagnostics.conversationDeleteBlocked(RuntimeDiagnostics.ConversationDeleteBlock.PREPARATION, 2)
@@ -57,8 +61,8 @@ class RuntimeDiagnosticsTest {
     }
 
     @Test fun imagePreparationTimingsSurviveRingRotationAndAreClearedWithDiagnostics() {
-        val directory = Files.createTempDirectory("image-send-timings").toFile()
-        RuntimeDiagnostics.install(directory)
+        RuntimeDiagnostics.install(Files.createTempDirectory("image-send-timings").toFile())
+        val directory = installedTraceRoot()
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false
         try {
             assertEquals("unchanged", RuntimeDiagnostics.measureImageSendPreparation(1L, 1L) { timings ->
@@ -467,9 +471,7 @@ class RuntimeDiagnosticsTest {
 
     @Test fun toolConfirmationDiagnosticsExportOnlyNumericCardinality() {
         RuntimeDiagnostics.install(Files.createTempDirectory("runtime-tool-cardinality").toFile())
-        // install() keeps the first directory for the process, including when another test installed it.
-        val root = RuntimeDiagnostics::class.java.getDeclaredField("directory").apply { isAccessible = true }
-            .get(RuntimeDiagnostics) as java.io.File
+        val root = installedTraceRoot()
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true
         try {
             val transport = ModelTransportDiagnostic(ModelTransportPhase.DECODING, ModelTransportCause.PROTOCOL,

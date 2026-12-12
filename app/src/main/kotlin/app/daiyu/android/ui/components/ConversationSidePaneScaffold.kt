@@ -220,6 +220,11 @@ internal fun ConversationSidePaneScaffold(
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val drawerBlocksIme = visible || drawerState.targetValue == DrawerValue.Open ||
         drawerState.currentValue == DrawerValue.Open || drawerState.isAnimationRunning
+    var searchImeClaimed by remember { mutableStateOf(false) }
+    val claimSearchIme: () -> Unit = remember { { searchImeClaimed = true } }
+    LaunchedEffect(drawerBlocksIme) {
+        if (!drawerBlocksIme) searchImeClaimed = false
+    }
     var managing by remember { mutableStateOf(false) }
 
     fun launchAfterDrawerClosed(action: () -> Unit) {
@@ -294,7 +299,10 @@ internal fun ConversationSidePaneScaffold(
             bottomRight = DrawerMetrics.DrawerCornerRadius,
             bottomLeft = 0.dp,
         )
-        CompositionLocalProvider(LocalConversationDrawerBlocksIme provides drawerBlocksIme) {
+        CompositionLocalProvider(
+            LocalConversationDrawerBlocksIme provides drawerBlocksIme,
+            LocalConversationDrawerSearchOwnsIme provides (drawerBlocksIme && searchImeClaimed),
+        ) {
         ModalNavigationDrawer(
             drawerState = drawerState,
             gesturesEnabled = backHandlerEnabled,
@@ -315,6 +323,7 @@ internal fun ConversationSidePaneScaffold(
                         currentVisible && drawerState.currentValue == DrawerValue.Open &&
                             !drawerState.isAnimationRunning
                     },
+                    claimSearchIme = claimSearchIme,
                     onSearchChange = onSearchChange,
                     onConversationSelected = onConversationSelected,
                     onConversationRename = onConversationRename,
@@ -366,6 +375,7 @@ private fun ConversationPanePanel(
     drawerShape: AbsoluteRoundedCornerShape,
     backdrop: LayerBackdrop?,
     enableSearchFocus: () -> Boolean,
+    claimSearchIme: () -> Unit,
     onSearchChange: (String) -> Unit,
     onConversationSelected: (String) -> Unit,
     onConversationRename: (ConversationSummaryUi) -> Unit,
@@ -470,6 +480,7 @@ private fun ConversationPanePanel(
                     query = state.searchQuery,
                     onSearchChange = onSearchChange,
                     enableSearchFocus = enableSearchFocus,
+                    claimSearchIme = claimSearchIme,
                 )
                 Spacer(modifier = Modifier.height(DrawerMetrics.AfterSearch))
                 PaneDrawerActions(
@@ -596,6 +607,7 @@ private fun PaneSearchRow(
     query: String,
     onSearchChange: (String) -> Unit,
     enableSearchFocus: () -> Boolean,
+    claimSearchIme: () -> Unit,
 ) {
     val s = conversationPanePreviewScale()
     val colors = conversationPanePreviewPalette()
@@ -634,6 +646,7 @@ private fun PaneSearchRow(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
+                claimSearchIme()
                 searchActive = true
             }
             .padding(1.dp)

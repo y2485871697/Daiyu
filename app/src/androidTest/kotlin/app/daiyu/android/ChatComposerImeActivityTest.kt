@@ -222,6 +222,36 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                     assertEquals("dismissal uses the composer's actual per-frame displacement",
                         current.first - previous.first, current.second - previous.second, 2f)
                 }
+
+                node("chat-draft").performTouchInput {
+                    advanceEventTime(android.view.ViewConfiguration.getDoubleTapTimeout().toLong() + 1)
+                    click()
+                }
+                val raised = settledFrame(visible = true, before = before)
+                mainThread {
+                    samples.clear()
+                    anchorSamples.clear()
+                    imeSamples.clear()
+                    view.viewTreeObserver.addOnPreDrawListener(listener)
+                }
+                try {
+                    ui.onNodeWithContentDescription("打开侧边栏").performClick()
+                    node("conversation-drawer").assertIsDisplayed()
+                    settledFrame(visible = false, before = before)
+                    assertBackgroundDraftDoesNotOwnFocus()
+                } finally {
+                    mainThread { view.viewTreeObserver.removeOnPreDrawListener(listener) }
+                }
+                assertTrue("Opening the drawer must draw intermediate composer dismissal frames: $samples",
+                    samples.any { (composerBottom, _) ->
+                        composerBottom > raised.composerBottom + 2f && composerBottom < before.composerBottom - 2f
+                    })
+                samples.forEach { assertEquals(before.headerBottom, it.second, 2f) }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                awaitControl("drawer closed after IME animation") {
+                    MainActivity::class.java.getDeclaredMethod("getSidebarVisible").apply { isAccessible = true }
+                        .invoke(activity) == false
+                }
             }
         } finally {
             scales.forEach { (key, value) ->

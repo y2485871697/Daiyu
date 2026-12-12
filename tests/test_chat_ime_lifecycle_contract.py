@@ -23,7 +23,7 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
         self.assertEqual(2, screen.count('.windowInsetsPadding('))
         self.assertEqual(1, screen.count('.windowInsetsPadding(stableStatusBars)'))
         self.assertEqual(1, screen.count('.windowInsetsPadding(conversationInsets)'))
-        self.assertIn('if (drawerBlocksIme) WindowInsets.navigationBars', screen)
+        self.assertIn('if (drawerSearchOwnsIme) WindowInsets.navigationBars', screen)
         self.assertIn('WindowInsets.navigationBars.union(WindowInsets.ime)', screen)
         self.assertNotIn('.navigationBarsPadding()', screen)
         self.assertNotIn('.imePadding()', screen)
@@ -31,6 +31,17 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
         self.assertNotIn('imePadding()', header)
         for forbidden in ('animateDpAsState', 'translationY', 'WindowInsets.ime.getBottom'):
             self.assertNotIn(forbidden, screen)
+
+    def test_drawer_coverage_does_not_cut_chat_ime_animation_and_search_claims_its_own_insets(self):
+        screen = self.read(CHAT / 'ChatScreen.kt')
+        self.assertNotIn('LocalConversationDrawerBlocksIme', screen)
+        self.assertIn('LocalConversationDrawerSearchOwnsIme.current', screen)
+        self.assertIn('if (drawerSearchOwnsIme) 0 else', screen)
+        drawer = self.read(MAIN / 'ui/components/ConversationSidePaneScaffold.kt')
+        self.assertIn('LocalConversationDrawerBlocksIme provides drawerBlocksIme', drawer)
+        self.assertIn('LocalConversationDrawerSearchOwnsIme provides (drawerBlocksIme && searchImeClaimed)', drawer)
+        self.assertIn('if (!drawerBlocksIme) searchImeClaimed = false', drawer)
+        self.assertIn('claimSearchIme()\n                searchActive = true', drawer)
 
     def test_composer_reservation_uses_same_measure_not_snapshot_feedback(self):
         layers = self.read(CHAT / 'ChatComposerSurface.kt').split('internal fun ChatConversationLayers', 1)[1]

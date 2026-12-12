@@ -21,8 +21,10 @@ import androidx.core.view.WindowInsetsCompat
 
 internal val LocalChatInputFocusRequester = staticCompositionLocalOf<FocusRequester?> { null }
 
-// Dynamic: only IME readers recompose when the drawer opens or closes, not the whole page.
+// Drawer coverage revokes chat editor input immediately, not its insets animation.
 internal val LocalConversationDrawerBlocksIme = compositionLocalOf { false }
+// The sidebar search editor, unlike a closing chat editor, must not lift the chat beneath it.
+internal val LocalConversationDrawerSearchOwnsIme = compositionLocalOf { false }
 
 internal fun hideChatInputIme(
     focusManager: FocusManager,

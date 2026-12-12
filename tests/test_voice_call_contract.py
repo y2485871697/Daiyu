@@ -437,7 +437,7 @@ class FloatingVoiceCallContract(unittest.TestCase):
         self.assertIn('WindowInsets.imeAnimationTarget', screen)
         self.assertIn('insets.getBottom(density) - navigationBars.getBottom(density)', screen)
         self.assertIn('copy(imeInsets = latestCallIme())', screen)
-        self.assertIn('if (drawerBlocksIme) 0', screen)
+        self.assertIn('if (drawerSearchOwnsIme) 0', screen)
         self.assertIn('previousAnchor.composerTop', placement)
         self.assertIn('current.imeComposerBaseline ?: (start + (previousAnchor.imeInsets?.bottom ?: ime.source))', placement)
         self.assertIn('val end = baseline - ime.target', placement)

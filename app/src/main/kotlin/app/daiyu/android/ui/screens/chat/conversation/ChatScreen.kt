@@ -274,8 +274,9 @@ internal fun DaiyuChatScreen(
     )
     val suppliedCallActions = callActions
     val callActions = if (presentationActive) suppliedCallActions else DoubaoCallActions()
-    val drawerBlocksIme = app.daiyu.android.ui.components.LocalConversationDrawerBlocksIme.current
-    val conversationInsets = if (drawerBlocksIme) WindowInsets.navigationBars
+    val drawerSearchOwnsIme = app.daiyu.android.ui.components.LocalConversationDrawerSearchOwnsIme.current
+    // Opening the drawer clears chat focus, but the composer keeps following the platform IME to rest.
+    val conversationInsets = if (drawerSearchOwnsIme) WindowInsets.navigationBars
         else WindowInsets.navigationBars.union(WindowInsets.ime)
     val motionState = remember(callUi?.sessionKey) { DoubaoCallMotionState() }
     var voiceAnchor by remember(state.conversationKey) { mutableStateOf(Rect.Zero) }
@@ -421,7 +422,7 @@ internal fun DaiyuChatScreen(
     val imeTarget = WindowInsets.imeAnimationTarget
     val navigationBars = WindowInsets.navigationBars
     val latestCallIme by rememberUpdatedState {
-        fun effective(insets: WindowInsets): Int = if (drawerBlocksIme) 0 else
+        fun effective(insets: WindowInsets): Int = if (drawerSearchOwnsIme) 0 else
             (insets.getBottom(density) - navigationBars.getBottom(density)).coerceAtLeast(0)
         DoubaoCallImeInsets(effective(ime), effective(imeSource), effective(imeTarget))
     }

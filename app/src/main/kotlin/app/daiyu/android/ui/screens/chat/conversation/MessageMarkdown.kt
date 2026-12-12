@@ -340,6 +340,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         }
     }
     val playback = LocalReplyPlayback.current
+    val followIntent = LocalChatBottomFollowIntent.current
     val measurer = rememberTextMeasurer(cacheSize = 1)
     val lineMeasurer = rememberTextMeasurer(cacheSize = 2)
     val publication = LocalMarkdownPaintPublication.current
@@ -441,7 +442,11 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                 previous.layoutInput != candidate.layoutInput || previous.size != candidate.size)
                 frame.layout = candidate
             frame.measureConstraints = textConstraints
-            val future = nextLineText?.let { ScrollTextTiming.timed(Part.NEXT_LINE) { lineMeasurer.measureMarkdownNextLine(candidate, it) } }
+            // The viewport only consumes this reservation while following the tail. Observe the intent
+            // in measure so a return to the bottom re-arms it without recomposing the text leaf.
+            val future = nextLineText?.takeIf { followIntent.value && playback?.paused != true }?.let {
+                ScrollTextTiming.timed(Part.NEXT_LINE) { lineMeasurer.measureMarkdownNextLine(candidate, it) }
+            }
             frame.nextAdvance = future?.let { (inkHeight(it) - inkHeight(candidate)).coerceAtLeast(0) } ?: 0
             val drawn = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.drawn }
                 ?.takeIf { it.canPaintPrefixOf(candidate) && it.layoutInput.text.isNotEmpty() }

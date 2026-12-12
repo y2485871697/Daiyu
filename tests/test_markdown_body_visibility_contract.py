@@ -172,11 +172,24 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('MarkdownBlocks(block.blocks, openLink, visibility, generationComplete, paintOffset)', leaf)
         self.assertIn('MarkdownInlineText(block.content, openLink, visibility = visibility, paintOffset = paintOffset)', leaf)
 
+    def test_browsing_history_skips_speculative_tail_measurement_not_the_visible_text(self):
+        ui = (BASE / 'MessageMarkdown.kt').read_text()
+        leaf = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun TextLayoutResult.markdownPrefixHeight()', 1)[0]
+        self.assertIn('val followIntent = LocalChatBottomFollowIntent.current', leaf)
+        self.assertEqual(1, leaf.count('followIntent.value'))
+        measure = leaf.split('BasicText(displayedText, modifier.layout', 1)[1].split('}.onPlaced { coordinates ->', 1)[0]
+        self.assertLess(measure.index('frame.layout = candidate'), measure.index('followIntent.value'))
+        self.assertLess(measure.index('followIntent.value'), measure.index('lineMeasurer.measureMarkdownNextLine'))
+        self.assertIn('nextLineText?.takeIf { followIntent.value && playback?.paused != true }?.let', measure)
+        self.assertIn('} ?: 0', measure.split('frame.nextAdvance = future?.let', 1)[1])
+        self.assertIn('frame.nextAdvance == 0', measure)
+        self.assertIn('clearance.prepareLine(owner, 0)', measure)
+
     def test_next_received_line_is_only_a_space_hint_not_native_or_paint_input(self):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
         clearance = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun TextLayoutResult.canPaintPrefixOf', 1)[0]
         for token in ('val candidateText = if (playback?.paused == true) displayedText else text',
-                      'frame.layout = candidate', 'val future = nextLineText?.let { ScrollTextTiming.timed(Part.NEXT_LINE) { lineMeasurer.measureMarkdownNextLine(candidate, it) } }',
+                      'frame.layout = candidate', 'ScrollTextTiming.timed(Part.NEXT_LINE) { lineMeasurer.measureMarkdownNextLine(candidate, it) }',
                       '(inkHeight(it) - inkHeight(candidate)).coerceAtLeast(0)',
                       'if (playback?.paused != true &&', 'clearance.prepareLine(owner, 0)',
                       'BasicText(displayedText, modifier.layout',
@@ -191,7 +204,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertNotIn('BasicText(nextLineText', clearance)
         self.assertNotIn('getLineBottom(', clearance.split('internal fun TextLayoutResult.markdownPrefixHeight', 1)[0])
         self.assertIn('hasMoreText -> layout.markdownPrefixHeight()', clearance)
-        future = clearance.split('val future = nextLineText?.let {', 1)[1].split('val drawn = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.drawn }', 1)[0]
+        future = clearance.split('val future = nextLineText?', 1)[1].split('val drawn = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.drawn }', 1)[0]
         self.assertIn('lineMeasurer.measureMarkdownNextLine(candidate, it)', future)
         self.assertIn('(inkHeight(it) - inkHeight(candidate)).coerceAtLeast(0)', future)
         helper = ui.split('internal fun TextMeasurer.measureMarkdownNextLine(', 1)[1].split('internal fun markdownLineSpace(', 1)[0]

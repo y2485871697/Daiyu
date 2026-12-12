@@ -5349,9 +5349,22 @@ class ChatController internal constructor(private val application:Application,
                 stopOriginal = { stop(assistant) })
         }
         val installed=synchronized(this) {
-            if(closed || token.revoked || !auxiliaryCurrent() ||
-                token.cancellation.isCancelled || shizukuPreparation?.isCancelled()==true ||
-                mcpPreparation?.confirmed==false || browserPreparation?.isCancelled==true) false else {
+            val interruption = when {
+                closed -> "controller_closed"
+                token.revoked -> "preparation_revoked"
+                !auxiliaryCurrent() -> "auxiliary_configuration_changed"
+                token.cancellation.isCancelled -> "preparation_cancelled"
+                shizukuPreparation?.isCancelled() == true -> "shizuku_cancelled"
+                mcpPreparation?.confirmed == false -> "mcp_not_confirmed"
+                browserPreparation?.isCancelled == true -> "browser_cancelled"
+                else -> null
+            }
+            if (interruption != null) {
+                // This branch already has a durable user message. Keep the gate observable even
+                // when verbose diagnostics are off; the log contains fixed categories only.
+                android.util.Log.w("DaiyuChatSend", "accepted_run_interrupted phase=install cause=$interruption")
+                false
+            } else {
                 if(imageAttempt!=null) { imageProvider=provider; imageProviderConfiguration=frozenProvider }
                 if (cleanupProblemRevisions.values.none { it == problemRevision }) problem=null
                 check(mainRuns.putIfAbsent(conversationId, lifetime) == null)
@@ -5372,7 +5385,16 @@ class ChatController internal constructor(private val application:Application,
                 reconnectResources=lifetime
                 generation?.let { it.runner=owned; it.catalog=tools }
                 enqueueSlice(lifetime,allowStopped=true) {
-                    if(synchronized(this) {closed || token.revoked || lifetime.fenced}) {
+                    val interruption = synchronized(this) {
+                        when {
+                            closed -> "controller_closed"
+                            token.revoked -> "preparation_revoked"
+                            lifetime.fenced -> "run_fenced"
+                            else -> null
+                        }
+                    }
+                    if (interruption != null) {
+                        android.util.Log.w("DaiyuChatSend", "accepted_run_interrupted phase=first_slice cause=$interruption")
                         val interrupted=assistant.copy(status=RunStatus.INTERRUPTED)
                         database.save(interrupted)
                         RunSlice.Completed(interrupted)

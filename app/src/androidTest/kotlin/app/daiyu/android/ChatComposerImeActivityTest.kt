@@ -33,6 +33,31 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
     private data class Frame(val decorBottom: Int, val imeBottom: Int,
         val composerBottom: Float, val headerBottom: Float)
 
+    private data class DismissalSample(val elapsedMs: Long, val imeLift: Int,
+        val composerBottom: Float, val sendBottom: Float)
+
+    private fun assertImeDismissalTracksComposer(path: String, before: Frame, shown: Frame,
+        restingSendBottom: Float, frames: List<DismissalSample>) {
+        val tolerance = 2f
+        val imeSettled = frames.firstOrNull { it.imeLift <= tolerance }
+        val composerSettled = frames.firstOrNull { abs(it.composerBottom - before.composerBottom) <= tolerance }
+        val maxComposerError = frames.maxOfOrNull { abs(before.composerBottom - it.composerBottom - it.imeLift) }
+        val maxSendError = frames.maxOfOrNull { abs(restingSendBottom - it.sendBottom - it.imeLift) }
+        android.util.Log.i("DaiyuImeDismissal", "$path frames=${frames.size} imeRestMs=${imeSettled?.elapsedMs} " +
+            "composerRestMs=${composerSettled?.elapsedMs} composerMaxErrorPx=$maxComposerError sendMaxErrorPx=$maxSendError")
+        assertTrue("$path must capture intermediate keyboard insets: $frames", frames.any {
+            it.imeLift > tolerance && it.imeLift < before.composerBottom - shown.composerBottom - tolerance
+        })
+        assertNotNull("$path IME did not reach its resting inset", imeSettled)
+        assertNotNull("$path composer did not reach its resting bottom", composerSettled)
+        frames.forEach { frame ->
+            assertEquals("$path composer must follow the IME in the same drawn frame: $frame",
+                frame.imeLift.toFloat(), before.composerBottom - frame.composerBottom, tolerance)
+            assertEquals("$path send button must not jump below its resting bottom: $frame",
+                frame.imeLift.toFloat(), restingSendBottom - frame.sendBottom, tolerance)
+        }
+    }
+
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     private fun settledFrame(visible: Boolean, before: Frame? = null): Frame {
         val surface = node("chat-composer-surface").fetchSemanticsNode()
@@ -152,12 +177,17 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                 val before = settledFrame(visible = false)
                 val surface = node("chat-composer-surface").fetchSemanticsNode()
                 val header = node("chat-top-bar").fetchSemanticsNode()
+                val send = node("chat-send").fetchSemanticsNode()
                 val view = (surface.root as ViewRootForTest).view
+                var restingSendBottom = 0f
+                var dismissalStartedAt: Long? = null
+                val dismissal = mutableListOf<DismissalSample>()
                 var surfaceTopOffset = 0f
                 mainThread {
                     val anchor = checkNotNull(anchorField.get(activity) as?
                         app.daiyu.android.ui.screens.chat.conversation.DoubaoCallAnchor)
                     surfaceTopOffset = surface.positionOnScreen.y - anchor.composerTop
+                    restingSendBottom = send.positionOnScreen.y + send.size.height
                 }
                 val samples = mutableListOf<Pair<Float, Float>>()
                 val anchorSamples = mutableListOf<Pair<Float, Float>>()
@@ -168,7 +198,15 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                             (header.positionOnScreen.y + header.size.height)
                         val anchor = anchorField.get(activity) as? app.daiyu.android.ui.screens.chat.conversation.DoubaoCallAnchor
                         anchorSamples += (surface.positionOnScreen.y - surfaceTopOffset) to (anchor?.composerTop ?: Float.NaN)
-                        anchor?.imeInsets?.let { imeSamples += it }
+                        anchor?.imeInsets?.let { ime ->
+                            imeSamples += ime
+                            val startedAt = dismissalStartedAt
+                            if (startedAt != null && send.layoutInfo.isPlaced) {
+                                dismissal += DismissalSample(android.os.SystemClock.uptimeMillis() - startedAt,
+                                    ime.bottom, surface.positionOnScreen.y + surface.size.height,
+                                    send.positionOnScreen.y + send.size.height)
+                            }
+                        }
                     }
                     true
                 }
@@ -198,6 +236,8 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                     samples.clear()
                     anchorSamples.clear()
                     imeSamples.clear()
+                    dismissal.clear()
+                    dismissalStartedAt = android.os.SystemClock.uptimeMillis()
                     view.viewTreeObserver.addOnPreDrawListener(listener)
                 }
                 try {
@@ -206,6 +246,7 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                 } finally {
                     mainThread { view.viewTreeObserver.removeOnPreDrawListener(listener) }
                 }
+                assertImeDismissalTracksComposer("keyboard-dismiss", before, shown, restingSendBottom, dismissal)
                 val closingFrames = samples.toList()
                 assertTrue("Actual intermediate dismissal motion missing: $closingFrames", closingFrames.any {
                     it.first > shown.composerBottom + 2f && it.first < before.composerBottom - 2f
@@ -232,16 +273,19 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                     samples.clear()
                     anchorSamples.clear()
                     imeSamples.clear()
+                    dismissal.clear()
+                    dismissalStartedAt = android.os.SystemClock.uptimeMillis()
                     view.viewTreeObserver.addOnPreDrawListener(listener)
                 }
                 try {
-                    ui.onNodeWithContentDescription("打开侧边栏").performClick()
+                    ui.onNodeWithContentDescription("打开侧边栏").performTouchInput { click() }
                     node("conversation-drawer").assertIsDisplayed()
                     settledFrame(visible = false, before = before)
                     assertBackgroundDraftDoesNotOwnFocus()
                 } finally {
                     mainThread { view.viewTreeObserver.removeOnPreDrawListener(listener) }
                 }
+                assertImeDismissalTracksComposer("drawer-open", before, raised, restingSendBottom, dismissal)
                 assertTrue("Opening the drawer must draw intermediate composer dismissal frames: $samples",
                     samples.any { (composerBottom, _) ->
                         composerBottom > raised.composerBottom + 2f && composerBottom < before.composerBottom - 2f

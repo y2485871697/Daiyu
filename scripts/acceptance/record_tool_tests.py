@@ -1016,6 +1016,10 @@ def command_for(python, env):
     if (env.get('SMOKE_MODE') == 'smoke'
             and sorted(env.get('SMOKE_TEST_CLASSES', '').split(',')) == sorted(CHAT_REGRESSION_PLATFORM_CLASSES)):
         return [python, '-B', '-m', 'unittest', *CHAT_REGRESSION_MODULES, '-v'], 'chat-regression-targeted'
+    if (env.get('SMOKE_MODE') == 'smoke'
+            and env.get('SMOKE_TEST_CLASSES') == 'app.daiyu.android.ChatComposerImeActivityTest'):
+        return [python, '-B', '-m', 'unittest', 'test_chat_ime_lifecycle_contract',
+                'test_chat_ime_motion_contract', 'test_ime_frame_contract', '-v'], 'chat-ime-timing-targeted'
     if (env.get("SMOKE_MODE") == "smoke"
             and tuple(env.get("SMOKE_TEST_CLASSES", "").split(",")) == REPLY_PRESENTATION_PLATFORM_CLASSES):
         return [python, "-B", "-m", "unittest", *REPLY_PRESENTATION_MODULES, "-v"], "reply-presentation-targeted"

@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import android.util.Log
 import android.view.View
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +51,7 @@ import app.daiyu.android.diagnostics.ChatGeometryTrace
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private class NativeChatStatusBarInsets(
@@ -360,6 +363,24 @@ internal fun DaiyuChatScreen(
     val playback = remember(presentation, runtimePhase) { ReplyPlayback(presentation, runtimePhase == ComposerPhase.PAUSED) }
     val presentationOnly = presentationActive && runtimePhase == ComposerPhase.IDLE && reply?.let(presentation::needsComposerControls) == true
     val composerPhase = if (!presentationOnly) runtimePhase else if (playback.paused) ComposerPhase.PAUSED else ComposerPhase.RUNNING
+    val terminalReplyHoldingPause = presentationActive && composerPhase == ComposerPhase.RUNNING &&
+        reply?.status == app.daiyu.android.domain.RunStatus.COMPLETED
+    val latestReply by rememberUpdatedState(reply)
+    val latestRuntimePhase by rememberUpdatedState(runtimePhase)
+    LaunchedEffect(presentation, terminalReplyHoldingPause) {
+        if (!terminalReplyHoldingPause) return@LaunchedEffect
+        // A short handoff is normal. Record only a sustained mismatch, with no chat identifiers or text.
+        delay(2_000)
+        val terminal = latestReply ?: return@LaunchedEffect
+        val runtime = latestRuntimePhase
+        if (terminal.status != app.daiyu.android.domain.RunStatus.COMPLETED ||
+            runtime != ComposerPhase.RUNNING && !(runtime == ComposerPhase.IDLE && presentation.needsComposerControls(terminal))) {
+            return@LaunchedEffect
+        }
+        Log.w("DaiyuReplyControl", "completed_reply_holds_pause runtime=${runtime.name} " +
+            "presentationPending=${presentation.pending(terminal)} " +
+            "terminalDrawReceipt=${presentation.hasTerminalDrawReceipt(terminal)}")
+    }
     SideEffect {
         reply?.let(presentation::updateFeedback)
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active && reply != null)

@@ -8933,7 +8933,7 @@ class MainActivity : ComponentActivity() {
             regeneration?.takeIf { it.editedText != null }?.let { preview ->
                 val key = "pending-regeneration:${preview.key}"
                 if (submittedEditMedia?.first != preview.key) {
-                    if (userMessageEntrance?.key != key) userMessageEntrance = UserMessageEntrance(key, waitForIme = true).also {
+                    if (userMessageEntrance?.key != key) userMessageEntrance = UserMessageEntrance(key, waitForIme = true, editReplacement = true).also {
                         it.revisionReady = false
                     }
                     preview.userId?.let { userMessageEntrance?.messageId = it }

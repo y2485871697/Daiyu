@@ -1987,6 +1987,25 @@ internal fun ChatMessageList(
                         val layout = listState.layoutInfo
                         val first = layout.visibleItemsInfo.firstOrNull { it.size > 0 && it.offset + it.size > layout.viewportStartOffset }
                         val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
+                        userMessageEntrance?.takeIf { it.request.editReplacement }?.let { motion ->
+                            val request = motion.request
+                            val row = currentTurns.lastOrNull {
+                                it is ChatTurnUi.User && (it.matchesKey(request.key) || it.matchesKey(request.messageId))
+                            } as? ChatTurnUi.User
+                            val measured = layout.visibleItemsInfo.firstOrNull { row != null && it.key == row.listKey }
+                            val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
+                            val revision = currentRevisionExit
+                            request.traceEditDraw("row_projected" to (row != null), "preview" to row?.pending,
+                                "row_measured" to (measured != null), "row_size_px" to measured?.size,
+                                "visible" to (measured != null && measured.size > 0 && measured.offset < visibleBottom &&
+                                    measured.offset + measured.size > layout.viewportStartOffset),
+                                "old_suffix_fading" to (revision != null), "old_suffix_hidden" to (revision?.alpha?.value == 0f),
+                                "list_draw_enabled" to !initialPositionPending, "replacement_space" to holdingReplacement,
+                                "entrance_placed" to motion.positioned, "revision_ready" to request.revisionReady,
+                                "entrance_progress_bucket" to (motion.progress.value * 10).toInt(),
+                                "follow_bottom" to followBottom, "pending_scroll" to
+                                    (currentScrollSerial != null && currentScrollSerial != consumedScrollSerial))
+                        }
                         regenerationTrace?.let { trace ->
                             val measuredTail = layout.visibleItemsInfo.lastOrNull { it.key == currentTailKey }
                             val tailOverflow = measuredTail?.let {

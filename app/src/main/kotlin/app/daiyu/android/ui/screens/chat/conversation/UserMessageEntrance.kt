@@ -25,7 +25,14 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** One UI-owned send, shared by its preparation preview and durable user row. */
-class UserMessageEntrance(val key: String, internal val waitForIme: Boolean = false) {
+class UserMessageEntrance(val key: String, internal val waitForIme: Boolean = false,
+    internal val editReplacement: Boolean = false) {
+    private var lastEditDraw: List<Pair<String, Any?>>? = null
+    internal fun traceEditDraw(vararg fields: Pair<String, Any?>) {
+        if (!editReplacement || !ChatGeometryTrace.active || lastEditDraw == fields.asList()) return
+        lastEditDraw = fields.toList()
+        ChatGeometryTrace.sample("edited_bubble_list_draw", "entrance" to diagnosticId, *fields)
+    }
     internal val diagnosticId by lazy(LazyThreadSafetyMode.NONE) { ChatGeometryTrace.newId() }
     internal fun trace(phase: String, vararg fields: Pair<String, Any?>) {
         if (ChatGeometryTrace.active) ChatGeometryTrace.record("user_message_entrance",

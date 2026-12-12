@@ -1,7 +1,5 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
@@ -10,9 +8,12 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.domain.RunStatus
 
@@ -63,7 +64,7 @@ internal fun ReconnectedAssistantTurn(
     val liveScope = LocalWorkflowVisualScope.current
     val traceOwner = remember(turn.listKey) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
     val coordinates = remember(turn.listKey) { arrayOfNulls<LayoutCoordinates>(1) }
-    Column(Modifier.onGloballyPositioned { coordinates[0] = it }.drawWithContent {
+    ReconnectColumn(Modifier.onGloballyPositioned { coordinates[0] = it }.drawWithContent {
         drawContent()
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
             app.daiyu.android.diagnostics.ChatGeometryTrace.record("reconnect_parts_draw",
@@ -75,7 +76,7 @@ internal fun ReconnectedAssistantTurn(
                     else -> 1L
                 } }, "top_px" to coordinates[0]?.takeIf { it.isAttached }?.positionInWindow()?.y,
                 "height_px" to size.height)
-    }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    }) {
         parts.parts.forEachIndexed { index, part -> key(part.turn.listKey) {
             // A reconnect changes the display key, not the presentation age of accepted content.
             val partScope = if (part.after.isNotEmpty()) remember { WorkflowVisualScope(baseline = true) } else liveScope
@@ -95,5 +96,30 @@ internal fun ReconnectedAssistantTurn(
             }
             part.after.forEach { entry -> key(entry.id) { ChatTimelineDivider(entry) } }
         } }
+    }
+}
+
+/** Keep invisible parts composed for reply receipts without reserving a gap for them. */
+@Composable
+private fun ReconnectColumn(modifier: Modifier, content: @Composable () -> Unit) {
+    Layout(content = content, modifier = modifier) { children, constraints ->
+        val spacing = 10.dp.roundToPx()
+        val positions = IntArray(children.size)
+        var width = 0
+        var height = 0
+        val placeables = children.mapIndexed { index, child ->
+            val remaining = (constraints.maxHeight - height).coerceAtLeast(0)
+            val gap = if (height == 0) 0 else spacing.coerceAtMost(remaining)
+            val placeable = child.measure(constraints.copy(minWidth = 0, minHeight = 0,
+                maxHeight = if (constraints.hasBoundedHeight) remaining - gap else constraints.maxHeight))
+            if (placeable.height > 0) height += gap
+            positions[index] = height
+            height += placeable.height
+            width = maxOf(width, placeable.width)
+            placeable
+        }
+        layout(constraints.constrainWidth(width), constraints.constrainHeight(height)) {
+            placeables.forEachIndexed { index, placeable -> placeable.placeRelative(0, positions[index]) }
+        }
     }
 }

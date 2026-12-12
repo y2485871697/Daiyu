@@ -1457,9 +1457,27 @@ internal fun ChatMessageList(
     fun noteNavigationScroll() {
         if (navigationAvailable) navigationInteraction = android.os.SystemClock.uptimeMillis()
     }
-    val historyGestures = remember {
+    val historyGestures = remember(listState) {
         object : NestedScrollConnection {
+            private fun traceBottomEdge(stage: String, available: Offset, source: NestedScrollSource, consumedY: Float?) {
+                if (!app.daiyu.android.diagnostics.ChatGeometryTrace.active || available.y >= -0.5f ||
+                    abs(available.y) <= abs(available.x) || listState.canScrollForward) return
+                // A nested-scroll remainder is evidence of reaching the list edge, not of a rendered stretch.
+                val layout = listState.layoutInfo
+                val tail = currentNestedTail
+                app.daiyu.android.diagnostics.ChatGeometryTrace.record("chat_bottom_edge_scroll",
+                    "stage" to stage, "user_input" to (source == NestedScrollSource.UserInput),
+                    "available_y_px" to available.y.roundToInt(), "consumed_y_px" to consumedY?.roundToInt(),
+                    "first_index" to listState.firstVisibleItemIndex,
+                    "first_offset_px" to listState.firstVisibleItemScrollOffset,
+                    "bottom_padding_px" to layout.afterContentPadding, "follow_bottom" to followBottom,
+                    "touch_epoch" to touchEpoch, "dragging" to currentDragging,
+                    "tail_bounded" to tail.bounded, "tail_inner_scroll_px" to tail.scrollOffset,
+                    "tail_max_offset_px" to tail.maxOffset)
+            }
+
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                traceBottomEdge("pre", available, source, consumedY = null)
                 // Even a swipe that the list cannot consume at its edge has a direction.
                 if (source == NestedScrollSource.UserInput && abs(available.y) > abs(available.x)) {
                     historyScrollForward = available.y < 0f
@@ -1467,6 +1485,11 @@ internal fun ChatMessageList(
                     navigationAnchor = null
                     noteNavigationScroll()
                 }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                traceBottomEdge("post", available, source, consumedY = consumed.y)
                 return Offset.Zero
             }
         }

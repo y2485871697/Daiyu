@@ -7940,6 +7940,12 @@ class MainActivity : ComponentActivity() {
             requireActivityUsable()
             check(!controller.dataBusy) { onDataBusy?.invoke(); "数据操作进行中" }
             action()
+        } catch (blocked: ChatController.ConversationDeleteBlocked) {
+            toast(when (blocked.blocker) {
+                RuntimeDiagnostics.ConversationDeleteBlock.NON_PARALLEL_MAIN_RUN -> "有独占任务正在运行，请等任务结束后重试删除"
+                RuntimeDiagnostics.ConversationDeleteBlock.SELECTED_OWNER_BUSY -> "所选会话还有任务，暂未删除"
+                else -> "当前暂不能删除，请等相关操作结束后重试"
+            })
         } catch (_: Exception) { toast("操作或保存失败") }
     }
     private fun editComposerSuccessor(successor: ComposerSuccessorDraft, value: String, start: Int, end: Int): Boolean {

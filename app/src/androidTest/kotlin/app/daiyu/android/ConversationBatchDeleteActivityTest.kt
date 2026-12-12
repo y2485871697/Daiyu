@@ -1,12 +1,17 @@
 package app.daiyu.android
 
+import android.graphics.Bitmap
 import androidx.compose.ui.test.*
+import app.daiyu.android.media.ImageAttachmentOwner
+import app.daiyu.android.model.ProviderSnapshot
+import java.io.ByteArrayOutputStream
 import app.daiyu.android.domain.*
 
 class ConversationBatchDeleteActivityTest : WiredActivityTestCase() {
     private val deleteNotice = java.util.concurrent.atomic.AtomicReference<String?>()
 
-    internal override fun createFixture() = super.createFixture().also { created ->
+    internal override fun createFixture() = RunControlFixture(instrumentation.targetContext,
+        acceptFixtureImages = true).also { created ->
         created.controller.observe {
             created.controller.dataNotice?.let { deleteNotice.set(it) }
         }
@@ -127,6 +132,33 @@ class ConversationBatchDeleteActivityTest : WiredActivityTestCase() {
     fun testMixedSelectionDeletesIdleConversationWhileModelKeepsRunning() {
         val (running, idle, survivor) = seed()
         val model = holdText(running, "keep running during targeted deletion")
+        assertMixedSelectionKeepsRun(running, idle, survivor, model)
+    }
+
+    fun testMixedSelectionDeletesIdleConversationWhileParallelImageRunContinues() {
+        val (running, idle, survivor) = seed()
+        val imageOwner = ImageAttachmentOwner(running.id.value, "batch-delete-image")
+        val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        val png = try {
+            ByteArrayOutputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)); it.toByteArray() }
+        } finally { bitmap.recycle() }
+        val image = fixture.controller.imageAttachments.store.import(imageOwner, png.inputStream())
+        val settings = fixture.controller.providers.freezeActive().settings
+        val provider = ProviderSnapshot.capture(settings, settings.protocol, imageInputSupported = true)
+        val model = fixture.session("image reply stays active", holdSeconds = 90)
+        val receipt = java.util.concurrent.atomic.AtomicReference<ImageSendResult>()
+        mainThread {
+            assertNotNull(fixture.controller.sendImages(running, imageOwner, 1,
+                listOf(ImageSendPart.Image(image)), provider, "") { receipt.set(it) })
+        }
+        awaitControl("image receipt and model open") { receipt.get() != null && model.entered.count == 0L }
+        assertTrue(receipt.get() is ImageSendResult.Accepted)
+        assertMixedSelectionKeepsRun(running, idle, survivor, model)
+    }
+
+    private fun assertMixedSelectionKeepsRun(running: Conversation, idle: Conversation, survivor: Conversation,
+        model: RunControlFixture.Session) {
+        val runId = checkNotNull(fixture.controller.activeFor(running.id)).runId
         select(running)
         select(idle)
         openConfirmation(survivor)
@@ -139,8 +171,11 @@ class ConversationBatchDeleteActivityTest : WiredActivityTestCase() {
         assertTrue(survivor.id in remaining)
         assertFalse(idle.id in remaining)
         assertEquals(1L, model.cancelled.count)
-        assertNotNull(fixture.controller.activeFor(running.id))
+        assertEquals(runId, fixture.controller.activeFor(running.id)?.runId)
         model.release.countDown()
+        awaitControl("retained run saves its reply") {
+            fixture.database.messages(running.id).lastOrNull()?.second?.status == RunStatus.COMPLETED
+        }
     }
 
     fun testManagementBatchDeleteIsDisabledWithNoSelectedConversations() {

@@ -76,7 +76,8 @@ class ConversationBatchDeleteContractTest(unittest.TestCase):
         for method in ("testManagementDeletesSelectedConversationsAndMessagesNotLongPressedUnselectedRow",
                        "testManagementBatchDeleteIsDisabledWithNoSelectedConversations",
                        "testManagementFailureRollsBackEverySelectedConversationAndDoesNotReportSuccess",
-                       "testBatchTransactionRollsBackWhenSelectedMessageDeleteIsIgnored"):
+                       "testBatchTransactionRollsBackWhenSelectedMessageDeleteIsIgnored",
+                       "testMixedSelectionDeletesIdleConversationWhileParallelImageRunContinues"):
             self.assertIn("fun " + method + "()", tests)
         for assertion in ("SELECT 1 FROM messages WHERE conversation_id=?", "RAISE(IGNORE)",
                           "assertEquals(before, fixture.database.exportBackup())", "assertIsNotEnabled()",

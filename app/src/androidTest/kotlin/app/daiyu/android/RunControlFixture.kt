@@ -27,6 +27,7 @@ internal class RunControlFixture(base:Context,
     modelFactory: ((ModelSettings) -> ModelPort)? = null,
     beforeModel: () -> Unit = {},
     initialSettings: ModelSettings = ModelSettings("https://example.invalid","run-control","synthetic-key",false),
+    acceptFixtureImages: Boolean = false,
     afterSendRowsWritten: () -> Unit = {},
 ) : AutoCloseable {
     private class FixtureApplication(base:Context):Application() {
@@ -65,10 +66,16 @@ internal class RunControlFixture(base:Context,
         val factory: (ModelSettings) -> ModelPort = {
             // Test-only gate in real preparation, before the SQLite receipt or model open.
             beforeModel()
-            modelFactory?.invoke(it) ?: CatalogFixturePort {history ->
-                beforeOpen(history)
-                opens.incrementAndGet()
-                synchronized(queued) {histories.add(history);checkNotNull(queued.pollFirst())}
+            modelFactory?.invoke(it) ?: object : CatalogFixturePort {
+                override fun open(history: List<Message>): ModelSession {
+                    beforeOpen(history)
+                    opens.incrementAndGet()
+                    return synchronized(queued) { histories.add(history); checkNotNull(queued.pollFirst()) }
+                }
+                override fun open(history: List<Message>, definitions: List<ToolDefinition>, images: ModelImagePlan): ModelSession {
+                    check(acceptFixtureImages && images is app.daiyu.android.model.images.FrozenMessageImagePlan && images.hasImages)
+                    return open(history)
+                }
             }
         }
         beforeController(database, application.getSharedPreferences("conversation-ui", 0))

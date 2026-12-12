@@ -1864,6 +1864,7 @@ class ChatController internal constructor(private val application:Application,
         val provider: ProviderSnapshot, val modelBinding: Pair<String, String>? = null,
         val supplementImageProvider: ProviderSnapshot = provider, val parallelText: Boolean = false,
         val parallelToolRun: Boolean = false) {
+        val allowsParallelConversations get() = parallelText || parallelToolRun
         var presented = initial
         var balanceRefreshRequested = false
         var browserVisual: ControllerBrowserVisual? = null
@@ -2443,7 +2444,7 @@ class ChatController internal constructor(private val application:Application,
             catalogDeletionReaders == 0 && activeFor(conversation) == null &&
             pendingVideoState?.let { it.editor.conversation == conversation?.value ||
                 (it.conversation != null && it.conversation.id == conversation) } != true &&
-            mainRuns.values.all { it.parallelText || it.parallelToolRun } &&
+            mainRuns.values.all { it.allowsParallelConversations } &&
             generationEntry == null && virtualDisplayEntry == null && !guiBlocksConversation(conversation) && generationReaders == 0 &&
             pendingShizuku == null && pendingPlatformAction == null && unacceptedTools.isEmpty() &&
             problem?.startsWith("会话恢复失败") != true
@@ -6684,7 +6685,7 @@ class ChatController internal constructor(private val application:Application,
             pendingShizuku != null -> DeleteBlock.PENDING_SHIZUKU
             pendingPlatformAction != null -> DeleteBlock.PENDING_PLATFORM_ACTION
             unacceptedTools.isNotEmpty() -> DeleteBlock.UNACCEPTED_TOOLS
-            mainRuns.values.any { !it.parallelText } -> DeleteBlock.NON_PARALLEL_MAIN_RUN
+            mainRuns.values.any { !it.allowsParallelConversations } -> DeleteBlock.NON_PARALLEL_MAIN_RUN
             owners.any { conversationDeletionBlocked(ConversationId(it)) } -> DeleteBlock.SELECTED_OWNER_BUSY
             else -> null
         }
@@ -6694,13 +6695,17 @@ class ChatController internal constructor(private val application:Application,
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CONVERSATION_DELETE, code, size = selected.toLong())
     }
 
+    internal class ConversationDeleteBlocked(val blocker: DeleteBlock) : IllegalStateException()
+
     @Synchronized internal fun mutateGenerationOwners(owners: Set<String>? = null, completed: (Boolean) -> Unit,
         mutation: () -> Unit) {
         val selected = owners?.toSet()
         require(selected == null || selected.all { it.isNotBlank() })
         val block = generationDeletionBlockedReason(selected)
-        if (block != null) RuntimeDiagnostics.conversationDeleteBlocked(block, selected?.size ?: -1)
-        check(block == null) { "请等待后台子任务实际结束" }
+        if (block != null) {
+            RuntimeDiagnostics.conversationDeleteBlocked(block, selected?.size ?: -1)
+            throw ConversationDeleteBlocked(block)
+        }
         recordConversationDelete(RuntimeDiagnostics.Code.DELETE_REQUESTED, selected?.size ?: -1)
         val captured = selected?.let(::sealGenerationOwners)
         dataTaskWithProgress(failureNotice = "删除未确认；原生成发布和读取授权已撤销", completed = completed,

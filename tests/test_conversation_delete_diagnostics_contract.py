@@ -21,14 +21,16 @@ class ConversationDeleteDiagnosticsContractTest(unittest.TestCase):
             ("guiEntry != null", "GUI_ENTRY"), ("pendingShizuku != null", "PENDING_SHIZUKU"),
             ("pendingPlatformAction != null", "PENDING_PLATFORM_ACTION"),
             ("unacceptedTools.isNotEmpty()", "UNACCEPTED_TOOLS"),
-            ("mainRuns.values.any { !it.parallelText }", "NON_PARALLEL_MAIN_RUN"),
+            ("mainRuns.values.any { !it.allowsParallelConversations }", "NON_PARALLEL_MAIN_RUN"),
             ("owners.any { conversationDeletionBlocked(ConversationId(it)) }", "SELECTED_OWNER_BUSY"),
             ("!idleAvailable()", "IDLE_UNAVAILABLE"), ("hasLiveChildTasks()", "LIVE_CHILD_TASKS"),
             ("managedTerminalJobs.isNotEmpty()", "MANAGED_TERMINAL_JOBS"),
         ):
             self.assertIn(f"{guard} -> DeleteBlock.{reason}", gate)
         self.assertIn("conversationDeleteBlocked(block, selected?.size ?: -1)", controller)
-        self.assertIn("check(block == null)", controller)
+        self.assertIn("throw ConversationDeleteBlocked(block)", controller)
+        self.assertIn("val allowsParallelConversations get() = parallelText || parallelToolRun", controller)
+        self.assertIn("mainRuns.values.all { it.allowsParallelConversations }", controller)
         self.assertIn("conversationDeleteBlocked(deletionBlock, deletionOwners.size)", controller)
         self.assertIn("check(deletionBlock == null)", controller)
         self.assertIn("DELETE_WORKER_FAILED", controller)

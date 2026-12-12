@@ -17,6 +17,8 @@ import java.util.concurrent.TimeUnit
 
 /** 检查 MainActivity 的搜索路由和 SQLite 适配器。 */
 class SearchHostActivityTest : WiredActivityTestCase() {
+    override val requiresWindowDraw: Boolean = true
+
     private fun replaceSearchQuery(query: String) {
         node("search:query")
             .performSemanticsAction(SemanticsActions.SetText) { setText ->

@@ -254,6 +254,10 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementM
     var viewportOffset by mutableIntStateOf(0)
     var itemOrigin by mutableStateOf<Float?>(null)
     val diagnosticOwner = app.daiyu.android.diagnostics.ChatGeometryTrace.newId()
+    // Diagnostic only: inspect a bounded number of actual draws on the same list after handoff.
+    var edgeHandoffDrawUntilNs = 0L
+    var edgeHandoffDrawCount = 0
+    var edgeHandoffExpectedOrigin: Int? = null
     // Coordinates are reused in place; publish only changes to the draw clip's geometry.
     var viewportCoordinates by mutableStateOf<LayoutCoordinates?>(null, neverEqualPolicy())
     private data class Placement(val viewportSize: androidx.compose.ui.unit.IntSize,
@@ -1272,6 +1276,9 @@ internal fun ChatMessageList(
                 listState.scrollToItem(index, offset + delta)
                 if (trace) {
                     val layout = listState.layoutInfo
+                    viewport.edgeHandoffExpectedOrigin = originBefore?.plus(remainder)
+                    viewport.edgeHandoffDrawCount = 0
+                    viewport.edgeHandoffDrawUntilNs = System.nanoTime() + 200_000_000L
                     app.daiyu.android.diagnostics.ChatGeometryTrace.record("chat_tail_edge_handoff",
                         "owner" to viewport.diagnosticOwner, "touch_epoch" to epoch,
                         "remaining_y_px" to remainder, "requested_anchor_delta_px" to delta,
@@ -2117,6 +2124,26 @@ internal fun ChatMessageList(
                         val layout = listState.layoutInfo
                         val first = layout.visibleItemsInfo.firstOrNull { it.size > 0 && it.offset + it.size > layout.viewportStartOffset }
                         val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
+                        val handoff = currentNestedTail
+                        if (!initialPositionPending && handoff.edgeHandoffDrawCount < 6 &&
+                            System.nanoTime() <= handoff.edgeHandoffDrawUntilNs) {
+                            val row = layout.visibleItemsInfo.firstOrNull { it.key == assistantOwnerKey }
+                            val viewport = handoff.viewportCoordinates?.takeIf { it.isAttached }
+                            val paintedOrigin = if (coords != null && viewport != null)
+                                coords.localPositionOf(viewport, Offset.Zero).y - handoff.scrollOffset else null
+                            handoff.edgeHandoffDrawCount++
+                            app.daiyu.android.diagnostics.ChatGeometryTrace.sample("chat_tail_edge_handoff_draw",
+                                "owner" to handoff.diagnosticOwner, "draw" to handoff.edgeHandoffDrawCount,
+                                "touch_epoch" to touchEpoch, "dragging" to currentDragging,
+                                "scrolling" to listState.isScrollInProgress, "follow" to followBottom,
+                                "expected_origin_px" to handoff.edgeHandoffExpectedOrigin,
+                                "row_offset_px" to row?.offset, "row_height_px" to row?.size,
+                                "placed_row_origin_px" to handoff.itemOrigin, "painted_origin_px" to paintedOrigin,
+                                "list_top_px" to coords?.positionInWindow()?.y,
+                                "viewport_start_px" to layout.viewportStartOffset,
+                                "bottom_padding_px" to layout.afterContentPadding,
+                                "inner_offset_px" to handoff.scrollOffset, "viewport_offset_px" to handoff.viewportOffset)
+                        }
                         userMessageEntrance?.takeIf { it.request.editReplacement }?.let { motion ->
                             val request = motion.request
                             val row = currentTurns.lastOrNull {

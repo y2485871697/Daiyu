@@ -186,9 +186,13 @@ private fun AttachmentTile(
     val colors = MiuixTheme.colorScheme
     val previewLabel = stringResource(R.string.image_attachments_preview_number, number)
     if (compact) {
+        val view = androidx.compose.ui.platform.LocalView.current
         val previewModifier = if (item is ImageAttachmentItem.Ready) Modifier.clickable(
             interactionSource = remember { MutableInteractionSource() }, indication = null,
-            role = Role.Button, onClickLabel = previewLabel, onClick = { actions.onPreview(item.key) },
+            role = Role.Button, onClickLabel = previewLabel, onClick = {
+                app.daiyu.android.diagnostics.DraftAttachmentImeTrace.record("preview_tap kind=image", view)
+                actions.onPreview(item.key)
+            },
         ) else Modifier
         ComposerImageAttachmentChip(
             number = number,
@@ -304,7 +308,7 @@ private fun ComposerImageAttachmentPreview(
         }
         checkNotNull(chatMediaPreviewSelection(gallery, opened.key.id))
     }
-    ChatMediaPreviewDialog(selection) { actions.onDismissPreview(opened.key) }
+    ChatMediaPreviewDialog(selection, draftPreviewKind = "image") { actions.onDismissPreview(opened.key) }
 }
 
 /** Full-screen fitted preview with bounded zoom/pan. Original persisted image is never altered. */

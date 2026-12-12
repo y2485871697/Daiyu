@@ -441,7 +441,10 @@ private class InputWindow(private val window: Window) {
         if (!entry.focused() || entry !in entries) return
         dismiss(entry.view, entry.clear)
     }
-    fun dismiss(view: View, clear: () -> Unit, hideIme: () -> Unit = { hideManagedInputIme(view) }): Boolean {
+    fun dismiss(view: View, clear: () -> Unit, hideIme: () -> Unit = {
+        app.daiyu.android.diagnostics.DraftAttachmentImeTrace.record("hide_requested source=managed_outside_tap", view)
+        hideManagedInputIme(view)
+    }): Boolean {
         val nativeBefore = window.currentFocus
         clearing++
         try {

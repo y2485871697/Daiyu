@@ -199,10 +199,16 @@ private fun VideoAttachmentsContent(
     if (hideDraft) return
     val colors = MiuixTheme.colorScheme
     val chips: @Composable () -> Unit = {
+        val view = androidx.compose.ui.platform.LocalView.current
         state.items.forEachIndexed { index, item ->
             key(state.owner, state.visit, state.revision, item.key) {
                 if (compact) CompactVideoAttachment(host, state, item, index, canEdit && !picker.selecting,
-                    onPreview = { if (sameVideoVisit(state, host.state)) cover = item as? VideoChatHost.Item.Ready },
+                    onPreview = {
+                        if (sameVideoVisit(state, host.state)) {
+                            app.daiyu.android.diagnostics.DraftAttachmentImeTrace.record("preview_tap kind=video", view)
+                            cover = item as? VideoChatHost.Item.Ready
+                        }
+                    },
                     onCover = { ready, image -> coverImages[ready.video] = image })
                 else Column(Modifier.width(168.dp).clip(RoundedCornerShape(12.dp))
                     .background(colors.surfaceContainerHigh).testTag("video_attachments_item:${item.key}")) {
@@ -276,7 +282,8 @@ private fun VideoAttachmentsContent(
             ChatMediaPreviewSelection(listOf(preview), 0)
         }
         val context = androidx.compose.ui.platform.LocalContext.current
-        ChatMediaPreviewDialog(selection, onSaveDocument = { picker.savePreviewOriginal(context, it) }) { cover = null }
+        ChatMediaPreviewDialog(selection, onSaveDocument = { picker.savePreviewOriginal(context, it) },
+            draftPreviewKind = if (compact) "video" else null) { cover = null }
     }
 
 }

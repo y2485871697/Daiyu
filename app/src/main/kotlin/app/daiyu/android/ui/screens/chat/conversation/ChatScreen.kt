@@ -451,7 +451,7 @@ internal fun DaiyuChatScreen(
         if (presentationActive && draftFocused && !app.daiyu.android.ui.components.InputDismissal.insideInput) {
             inputDismissInProgress = true
             try {
-                hideChatInputIme(focus, keyboard, view)
+                hideChatInputIme(focus, keyboard, view, source = "chat_outside_tap")
             } finally {
                 inputDismissInProgress = false
             }

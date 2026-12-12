@@ -38,9 +38,9 @@ class ChatOutsideTapContractTest(unittest.TestCase):
         text = (CHAT / 'ChatScreen.kt').read_text()
         self.assertIn('if (presentationActive && draftFocused && !app.daiyu.android.ui.components.InputDismissal.insideInput) {', text)
         dismiss = text.split('val dismissInputOnTap = chatInputDismissTapModifier {', 1)[1].split('ChatMenuLayer(', 1)[0]
-        self.assertLess(dismiss.index('inputDismissInProgress = true'), dismiss.index('hideChatInputIme(focus, keyboard, view)'))
+        self.assertLess(dismiss.index('inputDismissInProgress = true'), dismiss.index('hideChatInputIme(focus, keyboard, view, source = "chat_outside_tap")'))
         self.assertIn('finally {', dismiss)
-        self.assertLess(dismiss.index('hideChatInputIme(focus, keyboard, view)'), dismiss.index('inputDismissInProgress = false'))
+        self.assertLess(dismiss.index('hideChatInputIme(focus, keyboard, view, source = "chat_outside_tap")'), dismiss.index('inputDismissInProgress = false'))
         self.assertIn('ChatTopBar(state.title, actions, modifier = dismissInputOnTap', text)
         self.assertIn('modifier = dismissInputOnTap.testTag("chat-status")', text)
         self.assertIn('rememberMessageRevisionExit(state.turns, state.submissionPreview?.takeUnless { it.editMedia != null }, presentationActive)', text)

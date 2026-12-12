@@ -28,8 +28,10 @@ internal fun hideChatInputIme(
     focusManager: FocusManager,
     keyboard: SoftwareKeyboardController?,
     view: View,
+    source: String = "chat_action",
 ) {
     clearManagedInputFocus(view, hideIme = {
+        app.daiyu.android.diagnostics.DraftAttachmentImeTrace.record("hide_requested source=$source", view)
         if (keyboard != null) keyboard.hide() else hideManagedInputIme(view)
     }) { focusManager.clearFocus(force = true) }
 }

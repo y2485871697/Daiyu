@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -47,6 +48,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -103,7 +105,9 @@ internal fun ChatMediaPreviewHost(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ChatMediaPreviewDialog(selection: ChatMediaPreviewSelection,
-    onSaveDocument: ((ChatMediaPreviewItem) -> Boolean)? = null, onDismiss: () -> Unit) {
+    onSaveDocument: ((ChatMediaPreviewItem) -> Boolean)? = null,
+    draftPreviewKind: String? = null, onDismiss: () -> Unit) {
+    val hostView = LocalView.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sources = selection.gallery
@@ -144,6 +148,13 @@ internal fun ChatMediaPreviewDialog(selection: ChatMediaPreviewSelection,
         onDismissRequest = dismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        if (draftPreviewKind != null) {
+            val dialogView = LocalView.current
+            DisposableEffect(hostView, dialogView, draftPreviewKind) {
+                val stop = app.daiyu.android.diagnostics.DraftAttachmentImeTrace.observePreview(hostView, dialogView, draftPreviewKind)
+                onDispose { stop() }
+            }
+        }
         ChatMediaPreviewHideStatusBars()
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).testTag("chat-media-preview-viewport")) {
             // Rotate only the preview viewport; keep the Activity, player and media owner intact.

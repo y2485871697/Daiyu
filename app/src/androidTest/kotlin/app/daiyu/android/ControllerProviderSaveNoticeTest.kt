@@ -132,7 +132,7 @@ class ControllerProviderSaveNoticeTest : InstrumentationTestCase() {
             val selected = AtomicReference<Boolean>()
             controlMain {
                 controller.selectActiveProviderCatalogModel(null, null, replacement, updated, selection,
-                    completed = { selected.set(it) }, conversation = conversation.id)
+                    cancelled = { false }, completed = { selected.set(it) }, conversation = conversation.id)
             }
             awaitControl("replacement model selected") { selected.get() != null }
             assertEquals(true, selected.get())

@@ -30,6 +30,9 @@ import androidx.core.view.WindowInsetsCompat
 import kotlin.math.abs
 
 class ChatComposerImeActivityTest : WiredActivityTestCase() {
+    override val requiresWindowDraw get() = name == "testKeyboardDismissalKeepsComposerAndSendInStep" ||
+        name == "testOpeningDrawerKeepsComposerAndSendInStepWithKeyboardDismissal"
+
     private data class Frame(val decorBottom: Int, val imeBottom: Int,
         val composerBottom: Float, val headerBottom: Float)
 

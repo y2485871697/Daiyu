@@ -473,8 +473,18 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             assertTrue("Appended received text must also type", suffixTyped)
             ui.onNodeWithText(answer, useUnmergedTree = true).assertIsDisplayed()
             if (workflow) {
-                ui.onNodeWithTag("work-process-header").performClick()
-                ui.mainClock.advanceTimeBy(400)
+                val headers = ui.onAllNodesWithTag("work-process-header")
+                headers.assertCountEquals(if (mixed && interleaved) 2 else 1)
+                if (mixed && interleaved) {
+                    val body = ui.onNodeWithText(answer, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+                    val beforeBody = headers.fetchSemanticsNodes().withIndex().single { it.value.boundsInRoot.bottom <= body.top }
+                    headers[beforeBody.index].performClick()
+                    ui.mainClock.advanceTimeBy(400)
+                    headers[beforeBody.index].assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已展开"))
+                } else {
+                    headers[0].performClick()
+                    ui.mainClock.advanceTimeBy(400)
+                }
                 ui.onNodeWithText(answer, useUnmergedTree = true).assertIsDisplayed()
             }
         } finally { ui.mainClock.autoAdvance = true }
@@ -1098,11 +1108,10 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         prepare()
         val narration = "工具之间的文字在卡片外显示"
         var source by mutableStateOf(message(listOf(tool("before")), emptyList()).copy(status = RunStatus.RUNNING))
-        var confirmed by mutableStateOf(false)
         mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                 val turn = mapped(source).copy(isStreaming = true)
-                AssistantTurn(turn, ChatScreenActions(replyAdmissionKeys = if (confirmed) setOf(turn.listKey) else emptySet()))
+                AssistantTurn(turn, ChatScreenActions())
             }
         } }
         awaitHeader()
@@ -1115,27 +1124,20 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                 ui.onNodeWithText(narration, useUnmergedTree = true).assertDoesNotExist()
             }
             mainThread { source = source.copy(blocks = source.blocks + tool("after")) }
-            ui.waitUntil(5_000) {
-                ui.mainClock.advanceTimeByFrame()
-                assertDisclosure("work-process-header", expanded = true)
-                ui.onNodeWithText(narration, substring = true, useUnmergedTree = true).assertDoesNotExist()
-                ui.onNodeWithTag("tool-step:after").isDisplayed()
-            }
-            mainThread { confirmed = true }
-            val body = (hasTestTag("message-content-text:0") or hasAnyAncestor(hasTestTag("message-content-text:0"))) and
-                SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
+            // A later tool proves this is inter-card narration, not the request's final answer.
+            val headers = ui.onAllNodesWithTag("work-process-header")
+            val body = ui.onNodeWithText(narration, useUnmergedTree = true)
             ui.waitUntil(5_000) {
                 ui.mainClock.advanceTimeByFrame()
                 awaitNativeWindowDraw(activity.window.decorView)
-                val textVisible = ui.onAllNodes(body, useUnmergedTree = true).fetchSemanticsNodes().any { node ->
-                    node.config[SemanticsProperties.Text].any { it.text.isNotEmpty() }
-                }
-                if (textVisible) {
-                    assertDisclosure("work-process-header", expanded = false)
-                    ui.onNodeWithTag("tool-step:after").assertDoesNotExist()
-                }
-                textVisible
+                if (!body.isDisplayed()) headers.assertCountEquals(1)
+                body.isDisplayed() && headers.fetchSemanticsNodes().size == 2
             }
+            val cards = headers.fetchSemanticsNodes().sortedBy { it.boundsInRoot.top }
+            val textBounds = body.fetchSemanticsNode().boundsInRoot
+            assertEquals("已折叠", cards.first().config[SemanticsProperties.StateDescription])
+            assertTrue(cards.first().boundsInRoot.bottom <= textBounds.top)
+            assertTrue(textBounds.bottom <= cards.last().boundsInRoot.top)
         } finally { ui.mainClock.autoAdvance = true }
     }
 

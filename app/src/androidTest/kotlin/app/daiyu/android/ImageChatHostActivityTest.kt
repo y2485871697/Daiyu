@@ -385,7 +385,9 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
             assertTrue(controller.database.conversations().isEmpty())
             node("chat-turn:${frozen.identity.userId.value}").assertDoesNotExist()
             node("chat-send-preview").assertIsDisplayed()
-            node("chat-send").assertIsNotEnabled()
+            // Preparation replaces Send with the pause control; a second Send is not exposed.
+            node("chat-send").assertDoesNotExist()
+            node("chat-control").assertContentDescriptionEquals("暂停").assertIsEnabled()
             assertDraft("")
             node("image-host-cancel").assertDoesNotExist()
             node("image_attachments_submitting").assertDoesNotExist()

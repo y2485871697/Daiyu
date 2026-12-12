@@ -528,6 +528,25 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
         ui.onNodeWithTag("chat-context-compressing").assertIsDisplayed()
         ui.onNodeWithText("主代理 • 正在压缩上下文").assertIsDisplayed()
     }
+    fun testCompressionProgressStaysVisibleWhileItsBoundaryIsOutsideTheWindow() {
+        ui.mainClock.autoAdvance = false
+        val missing = TimelineAnchor("conversation", "run", "outside-window", 1)
+        var progress by androidx.compose.runtime.mutableStateOf(CompressionActivity(
+            "compression", "conversation", 0, null, waiting = true, anchor = missing))
+        mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+            ChatMessageList(emptyList(), ChatScreenActions(), compressionActivity = progress)
+        } } }
+        ui.mainClock.advanceTimeBy(400)
+        ui.onNodeWithText("主代理 • 等待压缩").assertIsDisplayed()
+        mainThread { progress = progress.copy(waiting = false, messages = 8) }
+        ui.mainClock.advanceTimeBy(400)
+        ui.onNodeWithText("主代理 • 正在压缩上下文").assertIsDisplayed()
+        ui.onNodeWithText("主代理 • 等待压缩").assertDoesNotExist()
+        mainThread { progress = progress.copy(running = false, succeeded = true) }
+        ui.mainClock.advanceTimeBy(400)
+        ui.onNodeWithTag("chat-context-compressing").assertDoesNotExist()
+    }
+
     fun testUnretriedFailureUsesSameCompactDetailsSheetAndCopyWithoutModelCalls() {
         val detail = "PROTOCOL\n\n模型服务未返回兼容的事件流，请检查接口协议。"
         mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {

@@ -138,8 +138,10 @@ internal fun compressionNoticesForTurns(turns: List<ChatTurnUi>,
     val byAnchor = app.daiyu.android.timeline.compressionActivitiesByAnchor(activities, timeline)
     return buildMap<String?, MutableList<app.daiyu.android.timeline.CompressionActivity>> {
         for ((sourceKey, notices) in byAnchor) {
-            val rowKey = if (sourceKey == null) null
-                else turns.lastOrNull { it.matchesKey(sourceKey) }?.listKey ?: continue
+            // The live boundary can be outside the materialized window (or not loaded yet).
+            // Keep the transient notice at the tail until there is an exact display row;
+            // this does not move or synthesize the durable receipt's boundary.
+            val rowKey = sourceKey?.let { key -> turns.lastOrNull { it.matchesKey(key) }?.listKey }
             getOrPut(rowKey) { ArrayList() }.addAll(notices)
         }
     }

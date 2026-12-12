@@ -97,6 +97,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal val ChatComposerVisualTopInset = 10.dp
+internal val ChatComposerBottomPadding = 16.dp
 internal val ComposerHeaderControlHeight = 26.dp
 
 private enum class ComposerHeaderAction { NONE, QUEUE, CANCEL_EDIT }
@@ -229,7 +230,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
         finally { lifecycleDismissInProgress = false }
         onOpenWorkspace()
     }
-    Column(modifier.observeWorkspacePointers(workspacePointers).managedInput().fillMaxWidth().padding(start = 9.dp, end = 9.dp, top = ChatComposerVisualTopInset, bottom = 16.dp)) {
+    Column(modifier.observeWorkspacePointers(workspacePointers).managedInput().fillMaxWidth().padding(start = 9.dp, end = 9.dp, top = ChatComposerVisualTopInset, bottom = ChatComposerBottomPadding)) {
         ChatComposerSurface(backdrop, modifier = Modifier.workspacePullUpGesture(workspacePointers, workspaceGestureEnabled, openWorkspace)) {
         ComposerWorkspaceAccessibilityStrip(openWorkspace)
         // Keep the original top inset and the explicit accessibility entry.

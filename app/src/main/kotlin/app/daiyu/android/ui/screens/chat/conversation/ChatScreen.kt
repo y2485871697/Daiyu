@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import app.daiyu.android.ui.components.LocalConversationDrawerBlocksIme
 import app.daiyu.android.ui.components.chatInputDismissTapModifier
 import app.daiyu.android.ui.components.hideChatInputIme
 import androidx.compose.ui.draw.drawWithContent
@@ -426,6 +427,15 @@ internal fun DaiyuChatScreen(
             (insets.getBottom(density) - navigationBars.getBottom(density)).coerceAtLeast(0)
         DoubaoCallImeInsets(effective(ime), effective(imeSource), effective(imeTarget))
     }
+    val drawerBlocksInputForTrace = LocalConversationDrawerBlocksIme.current
+    val drawerImeTrace = remember(view) { DrawerImeGeometryTrace() }
+    val traceDrawerIme by rememberUpdatedState {
+        if (ChatGeometryTrace.active && presentationActive && !drawerSearchOwnsIme) {
+            drawerImeTrace.record(view, callCoordinates.composer, drawerBlocksInputForTrace,
+                ime.getBottom(density), imeSource.getBottom(density), imeTarget.getBottom(density),
+                navigationBars.getBottom(density), with(density) { ChatComposerBottomPadding.roundToPx() })
+        } else drawerImeTrace.reset()
+    }
     DisposableEffect(view, presentationActive, callCoordinates) {
         var reported: DoubaoCallAnchor? = null
         val observer = view.viewTreeObserver
@@ -436,6 +446,7 @@ internal fun DaiyuChatScreen(
                     latestCallAnchorChanged(anchor)
                 }
             }
+            traceDrawerIme()
             true
         }
         observer.addOnPreDrawListener(listener)

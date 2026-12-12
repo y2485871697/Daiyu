@@ -34,7 +34,9 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
 
     def test_drawer_coverage_does_not_cut_chat_ime_animation_and_search_claims_its_own_insets(self):
         screen = self.read(CHAT / 'ChatScreen.kt')
-        self.assertNotIn('LocalConversationDrawerBlocksIme', screen)
+        layout_insets = screen.split('val conversationInsets', 1)[1].split('val motionState', 1)[0]
+        self.assertNotIn('LocalConversationDrawerBlocksIme', layout_insets)
+        self.assertNotIn('drawerBlocksInputForTrace', layout_insets)
         self.assertIn('LocalConversationDrawerSearchOwnsIme.current', screen)
         self.assertIn('if (drawerSearchOwnsIme) 0 else', screen)
         drawer = self.read(MAIN / 'ui/components/ConversationSidePaneScaffold.kt')
@@ -42,6 +44,18 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
         self.assertIn('LocalConversationDrawerSearchOwnsIme provides (drawerBlocksIme && searchImeClaimed)', drawer)
         self.assertIn('if (!drawerBlocksIme) searchImeClaimed = false', drawer)
         self.assertIn('claimSearchIme()\n                searchActive = true', drawer)
+
+    def test_drawer_ime_trace_records_same_frame_geometry_without_driving_layout(self):
+        screen = self.read(CHAT / 'ChatScreen.kt')
+        trace = self.read(CHAT / 'DrawerImeGeometryTrace.kt')
+        composer = self.read(CHAT / 'ChatComposer.kt')
+        self.assertIn('if (ChatGeometryTrace.active && presentationActive && !drawerSearchOwnsIme)', screen)
+        self.assertIn('traceDrawerIme()', screen.split('OnPreDrawListener {', 1)[1])
+        self.assertIn('bottom = ChatComposerBottomPadding', composer)
+        for token in ('if (!keyboardPresent && !armed) return', 'getRootWindowInsets(view)',
+                      'composer.positionOnScreen().y + composer.size.height - composerBottomPadding',
+                      'windowBottom - maxOf(ime, nav) - composerBottom'):
+            self.assertIn(token, trace)
 
     def test_composer_reservation_uses_same_measure_not_snapshot_feedback(self):
         layers = self.read(CHAT / 'ChatComposerSurface.kt').split('internal fun ChatConversationLayers', 1)[1]

@@ -328,7 +328,7 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                         row.optInt("root_ime_inset_px", -1))
                 }
             }
-            try {
+            val settled = try {
                 mainThread { startedAt = System.nanoTime() }
                 when (dismissal) {
                     DismissalPath.DIRECT -> dismissIme()
@@ -367,7 +367,8 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                     awaitTextSendResult(activity)
                     assertTrue("The send must reach its wired model session",
                         checkNotNull(session).entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
-                    node("chat-draft").assertIsNotFocused().assertTextEquals("")
+                    node("chat-draft").assertIsNotFocused()
+                    assertDraft("")
                     val conversation = checkNotNull(fixture.controller.active).conversationId
                     assertEquals(sendText, fixture.database.messages(conversation).map { it.second }
                         .single { it.role == "user" }.blocks.filterIsInstance<app.daiyu.android.domain.MessageBlock.Text>()
@@ -377,9 +378,16 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
             assertTrue("$path must record intermediate keyboard insets: $insetFrames", insetFrames.any {
                 it.imeLift > tolerance && it.imeLift < before.composerBottom - shown.composerBottom - tolerance
             })
-            assertTrue("$path IME did not draw its resting inset", insetFrames.any { it.imeLift <= tolerance })
-            assertTrue("$path composer did not draw its resting bottom",
-                insetFrames.any { abs(it.composerBottom - before.composerBottom) <= tolerance })
+            if (dismissal == DismissalPath.SEND) {
+                // Submission can replace the conversation draw observer. Verify rest separately
+                // on the current window; never count it as one of the paired animation samples.
+                assertEquals("$path settled keyboard inset", 0, settled.imeBottom)
+                assertEquals("$path settled composer bottom", before.composerBottom, settled.composerBottom, tolerance)
+            } else {
+                assertTrue("$path IME did not draw its resting inset", insetFrames.any { it.imeLift <= tolerance })
+                assertTrue("$path composer did not draw its resting bottom",
+                    insetFrames.any { abs(it.composerBottom - before.composerBottom) <= tolerance })
+            }
             insetFrames.forEach { frame ->
                 assertEquals("$path composer must follow the IME in the same drawn frame: $frame",
                     frame.imeLift.toFloat(), before.composerBottom - frame.composerBottom, tolerance)

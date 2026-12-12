@@ -2092,9 +2092,17 @@ internal fun ChatMessageList(
                                     viewportState?.receipt?.ready = turn.takeIf { ready }
                                 },
                                 onTerminalDrawn = { drawn ->
+                                    val currentTurn = currentAssistants[turn.listKey] == turn
+                                    val detached = turn.listKey == tailAssistant?.listKey && detachedBody.value
+                                    if (presentationActive && currentTurn && turn.status == RunStatus.COMPLETED) {
+                                        replyPlayback?.control?.takeIf { it.needsComposerControls(turn) }?.observeTerminalGates(turn,
+                                            TerminalReplyGates(viewportState?.receipt?.ready == turn,
+                                                viewportState?.receipt?.revealed == turn, drawn, pageActive, scrollResumed,
+                                                initialPositionPending, currentRetainingRows, currentTurn, detached,
+                                                playback != null && playback.control === replyPlayback?.control))
+                                    }
                                     if (drawn && presentationActive && pageActive && scrollResumed && !initialPositionPending &&
-                                        !currentRetainingRows && currentAssistants[turn.listKey] == turn &&
-                                        !(turn.listKey == tailAssistant?.listKey && detachedBody.value)) {
+                                        !currentRetainingRows && currentTurn && !detached) {
                                         playback?.control?.confirmTerminalDraw(turn)
                                     }
                                 })

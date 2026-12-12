@@ -81,6 +81,28 @@ internal fun workflowMotionEdges(items: List<MessageContentUi>): List<WorkflowEd
 
 internal val LocalWorkflowNodeMotions = staticCompositionLocalOf<WorkflowNodeMotions?> { null }
 internal val LocalWorkflowNodeMotionEnabled = staticCompositionLocalOf { true }
+internal val LocalWorkflowMotionOwner = staticCompositionLocalOf<String?> { null }
+
+/** Count actual animation starts, not composition or a card merely entering the viewport. */
+private object WorkflowMotionReplayTrace {
+    private data class Key(val owner: String, val item: Any, val phase: String)
+    private data class Seen(val motionId: Int, val reported: Boolean)
+    private val recent = object : LinkedHashMap<Key, Seen>(64, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, Seen>?) = size > 256
+    }
+
+    fun started(owner: String?, item: Any, phase: String, motions: WorkflowNodeMotions) {
+        if (owner == null) return
+        val key = Key(owner, item, phase)
+        val id = System.identityHashCode(motions)
+        val previous = recent[key]
+        if (previous?.reported == true) return
+        recent[key] = Seen(id, reported = previous != null)
+        if (previous != null) android.util.Log.w("DaiyuWorkflowMotion",
+            "repeated_animation phase=$phase motionOwnerChanged=${previous.motionId != id}")
+    }
+}
+
 
 internal data class WorkflowLinePart(val progress: State<Float>, val index: Int, val count: Int) {
     fun fraction() = (progress.value * count - index).coerceIn(0f, 1f)
@@ -99,6 +121,7 @@ internal val LocalWorkflowLineMotion = staticCompositionLocalOf { WorkflowLineMo
 internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible: List<Int>, continuous: Boolean): Map<Int, WorkflowLineMotion> {
     val owner = LocalWorkflowNodeMotions.current ?: return emptyMap()
     val enabled = LocalWorkflowNodeMotionEnabled.current
+    val diagnosticOwner = LocalWorkflowMotionOwner.current
     val nodes = visible.filter { items[it] is MessageContentUi.Tool || items[it] is MessageContentUi.Reasoning }
     val result = mutableMapOf<Int, WorkflowLineMotion>()
     nodes.zipWithNext().forEach { (from, to) ->
@@ -113,6 +136,7 @@ internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible:
                 if (!enabled || alreadyReached) progress.snapTo(1f)
                 else if (animate && progress.value < 1f) {
                     snapshotFlow { upstream.value?.fraction() ?: 1f }.first { it >= 1f }
+                    WorkflowMotionReplayTrace.started(diagnosticOwner, edge, "connector", owner)
                     progress.animateTo(1f, tween(300, easing = LinearEasing))
                 }
             }
@@ -144,6 +168,7 @@ internal class WorkflowToolAppearance(animate: Boolean) {
 internal fun rememberWorkflowToolAppearance(key: String): WorkflowToolAppearance? {
     val owner = LocalWorkflowNodeMotions.current ?: return null
     val enabled = LocalWorkflowNodeMotionEnabled.current
+    val diagnosticOwner = LocalWorkflowMotionOwner.current
     val incoming = rememberUpdatedState(LocalWorkflowLineMotion.current.incoming)
     val alreadyReached = owner.reachedInBackground(key)
     val appearance = remember(owner, key, alreadyReached) { WorkflowToolAppearance(owner.appear(key) && enabled && !alreadyReached) }
@@ -155,6 +180,7 @@ internal fun rememberWorkflowToolAppearance(key: String): WorkflowToolAppearance
                 appearance.arrived = true
                 // A connected row is ready to paint now, not after another zero-alpha spring frame.
                 if (incoming.value != null) appearance.progress.snapTo(.12f)
+                WorkflowMotionReplayTrace.started(diagnosticOwner, key, "appearance", owner)
                 appearance.progress.animateTo(1f, spring(dampingRatio = .7f, stiffness = 600f))
             } else appearance.progress.snapTo(1f)
             appearance.arrived = true
@@ -182,6 +208,7 @@ internal fun Modifier.workflowCompletion(key: String, complete: Boolean, failed:
     appearance: WorkflowToolAppearance? = null): Modifier {
     val owner = LocalWorkflowNodeMotions.current ?: return this
     val enabled = LocalWorkflowNodeMotionEnabled.current
+    val diagnosticOwner = LocalWorkflowMotionOwner.current
     val incoming = rememberUpdatedState(LocalWorkflowLineMotion.current.incoming)
     val alreadyReached = owner.reachedInBackground(key)
     val animate = remember(owner, key, complete, failed, enabled, alreadyReached) {
@@ -193,6 +220,7 @@ internal fun Modifier.workflowCompletion(key: String, complete: Boolean, failed:
     LaunchedEffect(progress) {
         if (animate && sharedAppearance == null) {
             snapshotFlow { incoming.value?.fraction() ?: 1f }.first { it >= 1f }
+            WorkflowMotionReplayTrace.started(diagnosticOwner, key, if (failed) "failure" else "completion", owner)
             progress.animateTo(1f, spring(dampingRatio = .7f, stiffness = 600f))
         }
     }

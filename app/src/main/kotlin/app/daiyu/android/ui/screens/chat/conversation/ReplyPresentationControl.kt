@@ -16,6 +16,17 @@ internal class ReplyPresentationControl(
     private var settledTurn by mutableStateOf<ChatTurnUi.Assistant?>(null)
     private var terminalDrawReceipt by mutableStateOf<ChatTurnUi.Assistant?>(null)
     private var runtimeObserved by mutableStateOf(initiallyLive)
+    // Diagnostic observation only. Updating it during SideEffect must not recompose the reply.
+    private var terminalGateObservation: Pair<ChatTurnUi.Assistant, TerminalReplyGates>? = null
+
+    fun observeTerminalGates(turn: ChatTurnUi.Assistant, gates: TerminalReplyGates) {
+        if (matches(turn) && turn.status == RunStatus.COMPLETED && terminalDrawReceipt == null)
+            terminalGateObservation = turn to gates
+    }
+
+    fun terminalGates(turn: ChatTurnUi.Assistant): TerminalReplyGates? =
+        terminalGateObservation?.takeIf { it.first == turn }?.second
+
     private var backgroundControlReceipt by mutableStateOf<ChatTurnUi.Assistant?>(null)
     var pauseRequested by mutableStateOf(false)
         private set
@@ -52,6 +63,7 @@ internal class ReplyPresentationControl(
         if (runtimeOwnsRun) {
             terminalDrawReceipt = null
             backgroundControlReceipt = null
+            terminalGateObservation = null
         }
     }
     fun hasObservedLive() = observedLive
@@ -82,6 +94,7 @@ internal class ReplyPresentationControl(
     fun confirmTerminalDraw(turn: ChatTurnUi.Assistant) {
         if (!matches(turn) || finished || turn.status != RunStatus.COMPLETED || turn.stopRequested) return
         terminalDrawReceipt = turn
+        terminalGateObservation = null
         terminalFeedbackArmed = false
     }
     fun settleBackgroundBody(turn: ChatTurnUi.Assistant, lane: ReplyTypingLane) {
@@ -119,6 +132,20 @@ internal class ReplyPresentationControl(
     fun stopAtVisible() { if (observedLive) stopped = true; finish() }
     fun finish() { finished = true; pauseRequested = false }
 }
+
+/** No text, conversation identifiers or tool details. */
+internal data class TerminalReplyGates(
+    val rowReady: Boolean,
+    val revealSettled: Boolean,
+    val terminalDrawn: Boolean,
+    val pageActive: Boolean,
+    val scrollResumed: Boolean,
+    val positionPending: Boolean,
+    val retainingRows: Boolean,
+    val currentTurn: Boolean,
+    val detached: Boolean,
+    val playbackBound: Boolean,
+)
 
 /** Controller-scoped, main-thread cache. Mounting a different running chat cannot replace this chat's cursor. */
 internal class ChatReplyPresentationRetention(private val capacity: Int = 8) {

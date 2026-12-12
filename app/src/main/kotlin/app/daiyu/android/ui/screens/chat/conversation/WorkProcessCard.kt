@@ -131,6 +131,7 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     val progressSummary = displayedWork.progressSummary
     CompositionLocalProvider(LocalWorkflowDisclosureParent provides disclosure,
         LocalWorkflowNodeMotions provides motions,
+        LocalWorkflowMotionOwner provides ownerKey,
         LocalWorkflowNodeMotionEnabled provides (expanded && !stopped && work.controlActivity != ToolActivityUi.PAUSED && work.controlActivity != ToolActivityUi.PAUSING),
         LocalReasoningPaused provides (work.controlActivity == ToolActivityUi.PAUSED || work.controlActivity == ToolActivityUi.PAUSING)) {
     Column(modifier.fillMaxWidth().then(disclosure.containerModifier)

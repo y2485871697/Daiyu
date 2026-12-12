@@ -19,3 +19,30 @@ class CompletedReplyControlDiagnosticsContractTest(unittest.TestCase):
         self.assertNotIn('terminal.text', probe)
         self.assertNotIn('terminal.id', probe)
         self.assertNotIn('presentation.finish()', probe)
+
+    def test_reports_current_terminal_row_gates_without_changing_control_admission(self):
+        root = Path(__file__).resolve().parents[1]
+        chat = root / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
+        listing = (chat / 'ChatMessageList.kt').read_text()
+        gate = listing.split('val currentTurn = currentAssistants[turn.listKey] == turn', 1)[1].split('turnExtras(turn)', 1)[0]
+        self.assertIn('presentationActive && currentTurn && turn.status == RunStatus.COMPLETED', gate)
+        self.assertIn('it.needsComposerControls(turn)', gate)
+        self.assertIn('playback?.control?.confirmTerminalDraw(turn)', gate)
+        control = (chat / 'ReplyPresentationControl.kt').read_text()
+        observation = control.split('private var terminalGateObservation', 1)[1].split('private var backgroundControlReceipt', 1)[0]
+        self.assertNotIn('mutableStateOf', observation)
+        self.assertIn('terminalGateObservation?.takeIf { it.first == turn }', observation)
+
+    def test_workflow_repeat_trace_counts_started_animations_not_composition(self):
+        root = Path(__file__).resolve().parents[1]
+        chat = root / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
+        motion = (chat / 'WorkflowNodeMotion.kt').read_text()
+        for token in ('size > 256', 'if (previous?.reported == true) return', 'motionOwnerChanged=',
+                      'WorkflowMotionReplayTrace.started(diagnosticOwner, edge, "connector", owner)',
+                      'WorkflowMotionReplayTrace.started(diagnosticOwner, key, "appearance", owner)',
+                      'WorkflowMotionReplayTrace.started(diagnosticOwner, key, if (failed) "failure" else "completion", owner)'):
+            self.assertIn(token, motion)
+        logline = motion.split('android.util.Log.w("DaiyuWorkflowMotion",', 1)[1].split('\n    }', 1)[0]
+        self.assertNotIn('$owner', logline)
+        self.assertNotIn('$item', logline)
+        self.assertIn('LocalWorkflowMotionOwner provides ownerKey', (chat / 'WorkProcessCard.kt').read_text())

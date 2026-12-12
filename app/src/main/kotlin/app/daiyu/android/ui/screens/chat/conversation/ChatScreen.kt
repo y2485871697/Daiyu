@@ -379,7 +379,8 @@ internal fun DaiyuChatScreen(
         }
         Log.w("DaiyuReplyControl", "completed_reply_holds_pause runtime=${runtime.name} " +
             "presentationPending=${presentation.pending(terminal)} " +
-            "terminalDrawReceipt=${presentation.hasTerminalDrawReceipt(terminal)}")
+            "terminalDrawReceipt=${presentation.hasTerminalDrawReceipt(terminal)} " +
+            "gates=${presentation.terminalGates(terminal) ?: "not_observed"}")
     }
     SideEffect {
         reply?.let(presentation::updateFeedback)

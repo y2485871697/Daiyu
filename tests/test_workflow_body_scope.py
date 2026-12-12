@@ -39,15 +39,15 @@ class WorkflowBodySmokeScopeTests(unittest.TestCase):
         self.assertIn('if (!advanceSection(index, section)) break', background)
         self.assertIn('showActions = showActions && last, actionTurn = actionTurn', chat)
 
-    def test_supplement_layout_fragments_do_not_each_get_reply_actions(self):
+    def test_each_assistant_row_can_render_its_own_actions(self):
         chat_dir = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
-        mapper = (chat_dir / 'ChatTurnMapper.kt').read_text()
-        self.assertIn('databaseOwners[source.owner] ?: source.owner.messageId', mapper)
-        self.assertIn('ownsReplyActions = lastAssistantRow[replyOwner(source)] == index', mapper)
+        chat = (chat_dir / 'ChatMessageList.kt').read_text()
+        self.assertIn('ReconnectedAssistantTurn(turn, reconnectPartsByKey[turn.listKey]', chat)
         reconnected = (chat_dir / 'ReconnectedAssistantTurn.kt').read_text()
-        self.assertIn('showActions = turn.ownsReplyActions,', reconnected)
-        self.assertIn('showActions = turn.ownsReplyActions && index == parts.parts.lastIndex && actionsReady', reconnected)
-        self.assertIn('actionSlotOwner = turn.ownsReplyActions && index == parts.parts.lastIndex', reconnected)
+        ordinary_row = reconnected.split('if (parts.parts.isEmpty()) {', 1)[1].split('return', 1)[0]
+        self.assertIn('AssistantTurn(turn, actions', ordinary_row)
+        self.assertNotIn('showActions =', ordinary_row)
+        self.assertIn('showActions = index == parts.parts.lastIndex && actionsReady', reconnected)
 
     def test_recorder_requires_exact_scope_and_accepts_reverse_order(self):
         self.assertEqual(CLASSES, recorder.WORKFLOW_BODY_PLATFORM_CLASSES)

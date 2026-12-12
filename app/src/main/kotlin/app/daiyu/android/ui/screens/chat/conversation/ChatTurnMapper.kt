@@ -222,14 +222,6 @@ object ChatTurnMapper {
                     segments = prior.segments + segment, keys = prior.keys + owner.listKey(segment))
             } else display += DisplayMessage(message, owner, listOf(segment), listOf(owner.listKey(segment)), start)
         }
-        // A persisted assistant reply can be interrupted by an appended user bubble or a timeline
-        // divider. Keep the chronological rows but do not give each fragment a reply toolbar.
-        fun replyOwner(source: DisplayMessage) = source.owner.copy(
-            messageId = databaseOwners[source.owner] ?: source.owner.messageId)
-        val lastAssistantRow = mutableMapOf<TurnOwner, Int>()
-        display.forEachIndexed { index, source ->
-            if (source.message.role == Message.ASSISTANT_ROLE) lastAssistantRow[replyOwner(source)] = index
-        }
         return display.mapIndexedNotNull { index, source ->
             val message = source.message
             val successor = display.getOrNull(index + 1)
@@ -270,7 +262,6 @@ object ChatTurnMapper {
                     .let { mapped ->
                         mapped.copy(
                             workflowPrefixSealed = closedWorkflow,
-                            ownsReplyActions = lastAssistantRow[replyOwner(source)] == index,
                             workProcess = if (!closedWorkflow) mapped.workProcess else mapped.workProcess?.let { if (it.running) it.copy(running = false, summary = "已完成") else it },
                             listKey = listKey,
                             ownerMessageId = databaseOwners[owner] ?: message.id.value,

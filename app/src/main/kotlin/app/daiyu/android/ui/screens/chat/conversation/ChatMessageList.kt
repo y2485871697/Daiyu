@@ -2320,11 +2320,11 @@ internal fun AssistantTurn(
     val historicalSections = !observedLive && !turn.reasoningStopped &&
         (turn.workflowPrefixSealed || turn.status != RunStatus.RUNNING && scope?.historicalBaseline == true) &&
         (playbackControl == null || playbackControl.finished && !playbackControl.stopped)
-    LaunchedEffect(turn.listKey, sections.size, turn.ownsReplyActions) {
-        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active && (sections.size > 1 || !turn.ownsReplyActions)) {
+    LaunchedEffect(turn.listKey, sections.size) {
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active && sections.size > 1) {
             app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_workflow_grouping",
                 "scope" to scope?.diagnosticId, "sections" to sections.size,
-                "source_segments" to turn.sourceListKeys.size, "owns_actions" to turn.ownsReplyActions,
+                "source_segments" to turn.sourceListKeys.size,
                 "historical" to historicalSections, "passed_through" to passedThrough,
                 "source_body_boundaries" to sections.dropLast(1).count { section ->
                     section.body.any { it !is MessageContentUi.Text || it.text.isNotBlank() }

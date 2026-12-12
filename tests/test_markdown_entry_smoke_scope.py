@@ -48,7 +48,7 @@ class MarkdownEntrySmokeScopeTests(unittest.TestCase):
     def test_session_entry_scope_adds_initial_position_and_static_timeline_without_full_discovery(self):
         classes = CLASSES + (
             'app.daiyu.android.ui.screens.chat.conversation.ChatInitialPositionTest',
-    'app.daiyu.android.ui.screens.chat.conversation.ChatViewportFrameTest',
+            'app.daiyu.android.ui.screens.chat.conversation.ChatViewportFrameTest',
             'app.daiyu.android.ui.screens.chat.conversation.ChatTimelineDividerTest',
         )
         self.assertEqual(classes, recorder.SESSION_ENTRY_PLATFORM_CLASSES)
@@ -67,13 +67,17 @@ class MarkdownEntrySmokeScopeTests(unittest.TestCase):
                 package, _, short = name.rpartition('.')
                 path.write_text('package ' + package + '\nclass ' + short + ' : TestCase() {\n fun testFirstFrame() {}\n}\n')
             selected = []
-            for shard in range(4):
-                result = helper.select(root, shard, classes=','.join(classes))
+            empty = 0
+            for shard in range(10):
+                result = helper.select(root, shard, classes=','.join(classes), count=10)
                 self.assertEqual(0, result.returncode, result.stderr)
                 inventory = json.loads((root / 'smoke/instrumentation-shards.json').read_text())
                 self.assertEqual('targeted', inventory['discovery_scope'])
-                selected.extend(json.loads((root / 'smoke/selection.json').read_text())['selected_classes'])
+                selection = json.loads((root / 'smoke/selection.json').read_text())
+                empty += selection['status'] == 'filtered-empty-shard'
+                selected.extend(selection['selected_classes'])
             self.assertCountEqual(classes, selected)
+            self.assertEqual(10 - len(classes), empty)
 
     def test_partial_extended_duplicate_and_other_modes_keep_full_selection(self):
         classes = ','.join(CLASSES)

@@ -185,8 +185,8 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         rows = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertIn('val text = preview.text.orEmpty()', preview)
         self.assertNotIn('preview.text ?: return turns', preview)
-        readiness = rows.split('val entrance = userMessageEntrance ?: return@LaunchedEffect', 1)[1].split(
-            '}.collect { placement ->', 1)[0]
+        readiness = rows.split('fun entrancePlacement(entrance: UserMessageEntranceMotion): String {', 1)[1].split(
+            'LaunchedEffect(userMessageEntrance, listState)', 1)[0]
         for token in ('currentTurns.getOrNull(item.index - currentHistoryPrefix) as? ChatTurnUi.User',
                       'row.matchesKey(entrance.request.key) || row.matchesKey(entrance.request.messageId)',
                       'item.key == row.listKey'):

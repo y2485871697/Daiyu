@@ -6650,6 +6650,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun readConversationTitle(id: ConversationId): String? =
+        controller.database.readableDatabase.rawQuery("SELECT title FROM conversations WHERE id=?",
+            arrayOf(id.value)).use { if (it.moveToFirst()) it.getString(0) else null }
+
     private fun loadAcceptedHistory(conversation: Conversation, animateUserMessage: Boolean = false,
         mediaRevision: Long? = null) {
         val generation = editorGeneration
@@ -6659,6 +6663,7 @@ class MainActivity : ComponentActivity() {
         val capturedDisplay = displayWindow
         val first = shown.firstOrNull()?.first
         val data = controller.dataRevision
+        val acceptedTitleRevision = controller.titleRevision
         val owner = loadedHistoryOwner(conversation.id)
         // Copy only presentation entries for the captured rows; the worker must never mutate
         // the activity cache while the current chat is still rendering or streaming.
@@ -6682,7 +6687,11 @@ class MainActivity : ComponentActivity() {
                             presentations = presentationSeed, checkActive = { context.ensureActive() })
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (_: Exception) { null }
-                    rows to presentations
+                    // A fast title job may save and publish before the accepted-send UI adopts its
+                    // older conversation snapshot, so reconcile the title in this existing IO read.
+                    val storedTitle = if (conversation.title == "新会话" && acceptedTitleRevision > 0L)
+                        runCatching { readConversationTitle(conversation.id) }.getOrNull() else null
+                    Triple(rows, presentations, storedTitle)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -6703,6 +6712,12 @@ class MainActivity : ComponentActivity() {
                     RuntimeDiagnostics.Code.CHAT_HISTORY_STALE, count = mediaRevision, size = 2L)
                 loadAcceptedHistory(conversation, animateUserMessage, mediaRevision)
                 return@launch
+            }
+            if (acceptedTitleRevision == controller.titleRevision) {
+                val current = selected
+                val storedTitle = prepared?.third
+                if (current != null && current.title == conversation.title && storedTitle != null && storedTitle != current.title)
+                    selected = current.copy(title = storedTitle)
             }
             val rows = prepared?.first
             if (animateUserMessage) rows?.lastOrNull { it.second.role == Message.USER_ROLE }?.second?.let { user ->
@@ -8569,10 +8584,7 @@ class MainActivity : ComponentActivity() {
                 titleRevision = controller.titleRevision
                 // Title-only refresh must not replace a live draft or revoke its editor owner.
                 selected?.let { current ->
-                    controller.database.readableDatabase.rawQuery("SELECT title FROM conversations WHERE id=?",
-                        arrayOf(current.id.value)).use { row ->
-                        if (row.moveToFirst()) selected = current.copy(title = row.getString(0))
-                    }
+                    readConversationTitle(current.id)?.let { selected = current.copy(title = it) }
                 }
             }
             settleSupplementReceipt()

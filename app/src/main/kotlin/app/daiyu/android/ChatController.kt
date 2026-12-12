@@ -220,19 +220,15 @@ class ChatController internal constructor(private val application:Application,
         private set
     @Synchronized internal fun consumeTitleNotice(): String? = titleNotice.also { titleNotice = null }
 
-    /** Called from the Runner's post-persist publisher, not from a UI/cleanup replay. */
-    private fun afterTitleParentPersisted(message: Message, user: Message, expectedAssistant: Message,
-        pending: java.util.concurrent.atomic.AtomicReference<app.daiyu.android.title.TitleJob?>) {
-        if (message.id != expectedAssistant.id || message.role != Message.ASSISTANT_ROLE || message.runId != user.runId ||
-            message.conversationId != user.conversationId || message.status == RunStatus.RUNNING) return
-        val job = pending.getAndSet(null) ?: return
+    /** Independent worker admitted only after the first send transaction commits. */
+    private fun enqueueAcceptedTitle(job: app.daiyu.android.title.TitleJob, user: Message) {
         val admitted = synchronized(this) {
-            if (closed || message.status != RunStatus.COMPLETED) false else { titleReaders++; true }
+            if (closed) false else { titleReaders++; true }
         }
         if (!admitted) { titleCoordinator.revoke(job); return }
         try { titleExecutor.execute {
             val result = try {
-                titleCoordinator.generate(job, listOf(user, message))
+                titleCoordinator.generate(job, user)
             } catch (_: Exception) {
                 // A failed usage/storage receipt is visible independently of the accepted chat.
                 null
@@ -4702,7 +4698,6 @@ class ChatController internal constructor(private val application:Application,
         }
         var auxiliaryPort: ControllerAuxiliaryVision? = null
         val acceptedTitle = java.util.concurrent.atomic.AtomicReference<String?>()
-        val pendingTitle = java.util.concurrent.atomic.AtomicReference<app.daiyu.android.title.TitleJob?>()
         fun fileVideoModel(plan: ControllerVideoModelPlan): ModelPort {
             val assembled = sessionModel?.invoke(requestProvider, assistantContext, screenSessionContext(conversationId, run.value))
                 ?: assistantModel?.invoke(requestProvider, assistantContext)
@@ -5216,7 +5211,6 @@ class ChatController internal constructor(private val application:Application,
                     } },
                     onNativeSearch = { event -> publishNativeSearch(assistant, event) },
                     onReasoning={ event -> publishReasoning(assistant,event) })) {
-                afterTitleParentPersisted(it, user, assistant, pendingTitle)
                 synchronized(this) {
                     val lifetime = runFor(assistant)
                     if(!closed && lifetime != null && it.id==assistant.id && it.runId==run && it.conversationId==conversationId) {
@@ -5378,10 +5372,9 @@ class ChatController internal constructor(private val application:Application,
                 if (synchronized(this) { closed }) coordinator.close()
                 else {
                     val preparedTitle = coordinator.prepare(saved.id, run, requestProvider)
-                    pendingTitle.set(preparedTitle.job)
+                    preparedTitle.job?.let { enqueueAcceptedTitle(it, user) }
                     if (preparedTitle.outcome == app.daiyu.android.title.TitleOutcome.BINDING_UNAVAILABLE)
                         synchronized(this) { titleNotice = "独立标题模型绑定或配置无效" }
-                    if (synchronized(this) { closed }) pendingTitle.getAndSet(null)?.let(coordinator::revoke)
                 }
             } catch (_: Exception) { titleNotice = "独立标题配置不可用" }
         }
@@ -5460,8 +5453,7 @@ class ChatController internal constructor(private val application:Application,
             }
         }
         if(!installed) {
-            pendingTitle.getAndSet(null)?.let(titleCoordinator::revoke)
-            // close won AFTER acceptance: receipt still wins, but no provider request is opened.
+            // Main-run installation lost AFTER acceptance: do not open its provider request.
             auxiliaryPort?.close()
             closeUnacceptedTools(token, tools, conversation?.id, conversationId)
             try {database.save(assistant.copy(status=RunStatus.INTERRUPTED))} catch (_:Exception) { }

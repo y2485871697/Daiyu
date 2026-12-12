@@ -76,10 +76,8 @@ class SqliteTitleCommitAdapter(
         return transaction { db ->
             if (!mayApply(read(db, expected.conversationId), expected) || expected.firstRunId != receipt.parentRunId.value)
                 return@transaction false
-            // Prove the receipt belongs to a successfully saved parent run, not global 'active'.
-            val completed = db.rawQuery("SELECT 1 FROM messages WHERE conversation_id=? AND run_id=? AND role='assistant' AND status='COMPLETED' LIMIT 1",
-                arrayOf(expected.conversationId.value, receipt.parentRunId.value)).use { it.moveToFirst() }
-            if (!completed) return@transaction false
+            // The revision check proves the first committed user message still owns the title.
+            // Usage is attributed to its paired assistant row, even while that reply is running.
             val count = db.update("conversations", ContentValues().apply { put("title", title) },
                 "id=? AND title=? COLLATE BINARY AND EXISTS (SELECT 1 FROM conversation_title_revisions r WHERE r.conversation_id=conversations.id AND r.revision=? AND r.title_touched=0)",
                 arrayOf(expected.conversationId.value, expected.originalTitle, expected.revision))
@@ -118,10 +116,10 @@ class SqliteTitleCommitAdapter(
             "SELECT c.title,r.revision,r.title_touched FROM conversations c JOIN conversation_title_revisions r ON r.conversation_id=c.id WHERE c.id=?",
             arrayOf(owner.value)).use { c -> if (!c.moveToFirst()) null else Triple(c.getString(0), c.getString(1), c.getInt(2) != 0) }
             ?: return null
-        val first = db.rawQuery("SELECT id,run_id,role FROM messages WHERE conversation_id=? ORDER BY seq LIMIT 1",
-            arrayOf(owner.value)).use { c -> if (!c.moveToFirst()) null else listOf(c.getString(0), c.getString(1), c.getString(2)) }
+        val first = db.rawQuery("SELECT id,run_id,role,status FROM messages WHERE conversation_id=? ORDER BY seq LIMIT 1",
+            arrayOf(owner.value)).use { c -> if (!c.moveToFirst()) null else listOf(c.getString(0), c.getString(1), c.getString(2), c.getString(3)) }
             ?: return null
-        if (first[2] != "user") return null
+        if (first[2] != "user" || first[3] != "COMPLETED") return null
         // Preserve the old first-message equality guard, strengthened to identity + exact body
         // revision. Chunked SQLiteText avoids CursorWindow truncation of the saved raw body.
         val fields = first + listOf("blocks", "history_segments").map { column ->

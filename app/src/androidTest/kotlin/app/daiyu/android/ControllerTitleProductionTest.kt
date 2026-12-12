@@ -26,7 +26,8 @@ class ControllerTitleProductionTest : InstrumentationTestCase() {
     }
     private class Fixture(val app: FixtureApplication, val db: ConversationDatabase, val controller: ChatController,
         val titleStore: TitleModelSettingsStore, val entered: CountDownLatch, val release: CountDownLatch,
-        val cancelled: AtomicInteger, val calls: AtomicInteger)
+        val cancelled: AtomicInteger, val calls: AtomicInteger,
+        val mainEntered: CountDownLatch, val releaseMain: CountDownLatch)
     private val fixtures = mutableListOf<Fixture>()
     private fun main(work: () -> Unit) {
         val failure = AtomicReference<Throwable>()
@@ -41,7 +42,7 @@ class ControllerTitleProductionTest : InstrumentationTestCase() {
         try { await(done) } finally { main { f.controller.unobserve(listener) } }
     }
     private fun fresh(parentStatus: RunStatus = RunStatus.COMPLETED, customTitle: Boolean = true,
-        mainVision: Boolean? = null): Fixture {
+        mainVision: Boolean? = null, holdMain: Boolean = false): Fixture {
         val id = UUID.randomUUID().toString()
         val app = FixtureApplication(testContext(instrumentation.targetContext, "controller-title-$id-"))
         val db = ConversationDatabase(app)
@@ -61,9 +62,11 @@ class ControllerTitleProductionTest : InstrumentationTestCase() {
             ModelSettings("https://title.invalid", "synthetic-title", "synthetic-key", false)))
         val entered = CountDownLatch(1); val release = CountDownLatch(1)
         val cancelled = AtomicInteger(); val calls = AtomicInteger()
+        val mainEntered = CountDownLatch(1); val releaseMain = CountDownLatch(if (holdMain) 1 else 0)
         val controller = ChatController(app, db, settings, app.getSharedPreferences("conversation-ui", 0),
             model = { CatalogFixturePort { object : ModelSession {
                 override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                    mainEntered.countDown(); await(releaseMain)
                     if (parentStatus == RunStatus.FAILED) error("synthetic parent failure")
                     sink(ModelEvent.TextFinal("a", "已保存回答"))
                 }
@@ -79,7 +82,7 @@ class ControllerTitleProductionTest : InstrumentationTestCase() {
                     override fun cancel() { cancelled.incrementAndGet() }
                 } }
             }, titleSettingsOverride = titleStore, providerBalanceHost = { app.balances })
-        return Fixture(app, db, controller, titleStore, entered, release, cancelled, calls).also {
+        return Fixture(app, db, controller, titleStore, entered, release, cancelled, calls, mainEntered, releaseMain).also {
             fixtures.add(it); state(it) { controller.ready }; assertNull(controller.problem)
         }
     }
@@ -96,7 +99,7 @@ class ControllerTitleProductionTest : InstrumentationTestCase() {
     }
     override fun tearDown() {
         try { fixtures.forEach {
-            it.release.countDown(); it.controller.close(); it.app.balances.close(); it.db.close()
+            it.releaseMain.countDown(); it.release.countDown(); it.controller.close(); it.app.balances.close(); it.db.close()
             it.app.deleteDatabase("conversations.db"); it.app.filesDir.deleteRecursively()
         } } finally { super.tearDown() }
     }
@@ -110,10 +113,10 @@ class ControllerTitleProductionTest : InstrumentationTestCase() {
         assertNull(f.controller.consumeTitleNotice())
     }
 
-    fun testNewFirstTurnRunsExactlyOnceAfterPersistAndSurvivesNormalCleanup() {
+    fun testHeldTitleRunsOnlyOnceAndSurvivesNormalChatCleanup() {
         val f = fresh(); val saved = send(f); await(f.entered)
-        assertEquals(RunStatus.COMPLETED, f.db.messages(saved.id).last().second.status)
         state(f) { f.controller.active == null }
+        assertEquals(RunStatus.COMPLETED, f.db.messages(saved.id).last().second.status)
         // A separate title worker neither occupies the chat lane nor gets revoked by cleanupRun.
         send(f, f.db.conversations().single()); state(f) { f.controller.active == null }
         assertEquals(1, f.calls.get()); assertEquals(0, f.cancelled.get())
@@ -198,14 +201,33 @@ class ControllerTitleProductionTest : InstrumentationTestCase() {
         assertEquals("生产标题", f.db.conversations().single().title)
     }
 
-    fun testRenamedEmptyConversationAndFailedFirstTurnNeverStartTitle() {
-        val renamed = fresh(); val empty = renamed.db.create("default")
-        renamed.db.rename(empty.id, "自定标题")
-        send(renamed, empty); state(renamed) { renamed.controller.active == null }
-        assertEquals(0, renamed.calls.get())
-        val failed = fresh(RunStatus.FAILED); val accepted = send(failed)
-        state(failed) { failed.controller.active == null }
-        assertEquals(RunStatus.FAILED, failed.db.messages(accepted.id).last().second.status)
-        assertEquals(0, failed.calls.get())
+    fun testRenamedEmptyConversationNeverStartsTitle() {
+        val f = fresh(); val empty = f.db.create("default")
+        f.db.rename(empty.id, "自定标题")
+        send(f, empty); state(f) { f.controller.active == null }
+        assertEquals(0, f.calls.get())
+        assertEquals("自定标题", f.db.conversations().single().title)
+    }
+
+    fun testTitleSavesWhileFirstReplyIsStillRunning() {
+        val f = fresh(holdMain = true); val saved = send(f)
+        await(f.mainEntered); await(f.entered)
+        assertEquals(listOf(RunStatus.COMPLETED, RunStatus.RUNNING), f.db.messages(saved.id).map { it.second.status })
+        f.release.countDown(); state(f) { f.controller.titleRevision == 1L }
+        assertEquals("生产标题", f.db.conversations().single().title)
+        assertEquals(RunStatus.RUNNING, f.db.messages(saved.id).last().second.status)
+        assertEquals(1L, ContextService(f.app, f.db).usage(saved.id.value).requests)
+        f.releaseMain.countDown(); state(f) { f.controller.active == null }
+        assertEquals(1, f.calls.get())
+    }
+
+    fun testFailedFirstReplyDoesNotCancelOrBlockTitle() {
+        val f = fresh(RunStatus.FAILED, holdMain = true); val saved = send(f)
+        await(f.mainEntered); await(f.entered)
+        f.releaseMain.countDown(); state(f) { f.controller.active == null }
+        assertEquals(RunStatus.FAILED, f.db.messages(saved.id).last().second.status)
+        f.release.countDown(); state(f) { f.controller.titleRevision == 1L }
+        assertEquals("生产标题", f.db.conversations().single().title)
+        assertEquals(1, f.calls.get())
     }
 }

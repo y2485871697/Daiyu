@@ -17,9 +17,8 @@ class TitleModelCoordinatorTest : InstrumentationTestCase() {
     private val binding = TitleModelBinding("dedicated-title", "fixed-profile")
     private var calls = 0
     private var savedUsage: ParentTitleUsage? = null
-    private fun turn() = listOf(
-        Message(MessageId("u"), owner, run, "user", listOf(MessageBlock.Text("u", "synthetic question")), RunStatus.COMPLETED),
-        Message(MessageId("m"), owner, run, "assistant", listOf(MessageBlock.Text("a", "synthetic answer")), RunStatus.COMPLETED))
+    private fun user() = Message(MessageId("u"), owner, run, Message.USER_ROLE,
+        listOf(MessageBlock.Text("u", "synthetic question")), RunStatus.COMPLETED)
 
     override fun setUp() {
         super.setUp()
@@ -27,7 +26,7 @@ class TitleModelCoordinatorTest : InstrumentationTestCase() {
         db.execSQL("CREATE TABLE conversations(id TEXT PRIMARY KEY,title TEXT NOT NULL)")
         db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,conversation_id TEXT,run_id TEXT,role TEXT,status TEXT,blocks TEXT NOT NULL DEFAULT '[]',history_segments TEXT NOT NULL DEFAULT '[]')")
         db.execSQL("INSERT INTO conversations VALUES('a','新会话'),('b','新会话')")
-        db.execSQL("INSERT INTO messages(id,conversation_id,run_id,role,status) VALUES('u','a','run-a','user','COMPLETED'),('m','a','run-a','assistant','COMPLETED')")
+        db.execSQL("INSERT INTO messages(id,conversation_id,run_id,role,status) VALUES('u','a','run-a','user','COMPLETED'),('m','a','run-a','assistant','RUNNING')")
         db.execSQL("UPDATE messages SET blocks=? WHERE id='u'", arrayOf("[{\"type\":\"text\",\"item\":\"u\",\"text\":\"synthetic question\"}]"))
         db.beginTransaction()
         try { SqliteTitleCommitAdapter.installSchema(db); db.setTransactionSuccessful() } finally { db.endTransaction() }
@@ -64,11 +63,11 @@ class TitleModelCoordinatorTest : InstrumentationTestCase() {
 
     fun testDedicatedModelFinalOnlyAndLatestUsageOwnedByParent() {
         val c = coordinator(); val job = c.prepare(owner, run).job!!
-        assertEquals(TitleOutcome.SAVED, c.generate(job, turn()))
+        assertEquals(TitleOutcome.SAVED, c.generate(job, user()))
         assertEquals("最终标题", title("a")); assertEquals("新会话", title("b"))
         assertEquals(owner, savedUsage!!.conversationId); assertEquals(run, savedUsage!!.parentRunId)
         assertEquals(ModelEvent.Usage(9, null, null), savedUsage!!.usage)
-        assertEquals(TitleOutcome.ALREADY_STARTED, c.generate(job, turn())); assertEquals(1, calls)
+        assertEquals(TitleOutcome.ALREADY_STARTED, c.generate(job, user())); assertEquals(1, calls)
         c.close()
     }
     fun testManualSameTitleRenameBeforePreparationStillHasPriority() {
@@ -80,14 +79,14 @@ class TitleModelCoordinatorTest : InstrumentationTestCase() {
     fun testManualSameTitleRenameDuringGenerationWinsButRealRequestUsageRemains() {
         val c = coordinator(during = { db.execSQL("UPDATE conversations SET title='新会话' WHERE id='a'") })
         val job = c.prepare(owner, run).job!!
-        assertEquals(TitleOutcome.STALE, c.generate(job, turn()))
+        assertEquals(TitleOutcome.STALE, c.generate(job, user()))
         assertEquals("新会话", title("a")); assertNotNull(savedUsage)
         c.close()
     }
     fun testDisableDuringGenerationAndOldOwnerCloseFenceLateCallbacks() {
         val disabled = coordinator(during = { settings.disable() })
         val job = disabled.prepare(owner, run).job!!
-        assertEquals(TitleOutcome.OWNER_REVOKED, disabled.generate(job, turn()))
+        assertEquals(TitleOutcome.OWNER_REVOKED, disabled.generate(job, user()))
         assertNotNull(savedUsage); assertNull(savedUsage!!.usage); disabled.close()
     }
     fun testDisableThenReenableSameProfileCannotResurrectOldJob() {
@@ -96,37 +95,37 @@ class TitleModelCoordinatorTest : InstrumentationTestCase() {
             settings.save(TitleModelProfile(binding, ModelSettings("https://title.invalid", "title-model", "synthetic-key", false)))
         })
         val job = c.prepare(owner, run).job!!
-        assertEquals(TitleOutcome.OWNER_REVOKED, c.generate(job, turn()))
+        assertEquals(TitleOutcome.OWNER_REVOKED, c.generate(job, user()))
         assertNotNull(savedUsage); assertNull(savedUsage!!.usage); c.close()
     }
     fun testFirstMessageEditDuringGenerationUsesPreservedLateGuard() {
         val c = coordinator(during = { db.execSQL("UPDATE messages SET blocks='[]' WHERE id='u'") })
         val job = c.prepare(owner, run).job!!
-        assertEquals(TitleOutcome.STALE, c.generate(job, turn()))
+        assertEquals(TitleOutcome.STALE, c.generate(job, user()))
         assertEquals("新会话", title("a")); assertNotNull(savedUsage); c.close()
     }
     fun testCloseAndRevokeDoNotGenerateOrSave() {
         val c = coordinator(); val job = c.prepare(owner, run).job!!
         c.revoke(job)
-        assertEquals(TitleOutcome.OWNER_REVOKED, c.generate(job, turn()))
+        assertEquals(TitleOutcome.OWNER_REVOKED, c.generate(job, user()))
         val other = c.prepare(owner, run).job!!
         c.close()
-        assertEquals(TitleOutcome.OWNER_REVOKED, c.generate(other, turn()))
+        assertEquals(TitleOutcome.OWNER_REVOKED, c.generate(other, user()))
         assertEquals(0, calls); assertNull(savedUsage)
     }
     fun testCloseDuringHeldTransportCannotSaveEvenIfCancelDoesNothing() {
         lateinit var c: TitleModelCoordinator
         c = coordinator(during = { c.close() })
         val job = c.prepare(owner, run).job!!
-        assertEquals(TitleOutcome.OWNER_REVOKED, c.generate(job, turn()))
+        assertEquals(TitleOutcome.OWNER_REVOKED, c.generate(job, user()))
         assertEquals("新会话", title("a")); assertNotNull(savedUsage)
     }
-    fun testFailedTerminalAndWrongConversationNeverSave() {
+    fun testTitleTransportFailureAndWrongConversationNeverSave() {
         val c = coordinator(fail = true); val job = c.prepare(owner, run).job!!
-        assertEquals(TitleOutcome.MODEL_FAILED, c.generate(job, turn())); assertNotNull(savedUsage)
+        assertEquals(TitleOutcome.MODEL_FAILED, c.generate(job, user())); assertNotNull(savedUsage)
         assertEquals(ModelEvent.Usage(9, null, null), savedUsage!!.usage)
         val wrong = c.prepare(owner, run).job!!
-        assertEquals(TitleOutcome.INVALID_INPUT, c.generate(wrong, turn().map { it.copy(conversationId = ConversationId("b")) }))
+        assertEquals(TitleOutcome.INVALID_INPUT, c.generate(wrong, user().copy(conversationId = ConversationId("b"))))
         assertEquals(1, calls); assertEquals("新会话", title("a"))
         c.close()
     }
@@ -160,7 +159,7 @@ class TitleModelCoordinatorTest : InstrumentationTestCase() {
             }
             val job = c.prepare(owner, run).job!!
             val worker = Thread {
-                try { result.set(c.generate(job, turn())) } catch (t: Throwable) { failure.set(t) }
+                try { result.set(c.generate(job, user())) } catch (t: Throwable) { failure.set(t) }
                 finally { done.countDown() }
             }.apply { start() }
             try {
@@ -202,7 +201,7 @@ class TitleModelCoordinatorTest : InstrumentationTestCase() {
             }
         }
         val job = c.prepare(owner, run).job!!
-        Thread { try { result.set(c.generate(job, turn())) } finally { done.countDown() } }.start()
+        Thread { try { result.set(c.generate(job, user())) } finally { done.countDown() } }.start()
         try {
             assertTrue(opening.await(10, java.util.concurrent.TimeUnit.SECONDS))
             settings.disable() // must not block on open, nor allow an old job to publish later
@@ -221,7 +220,7 @@ class TitleModelCoordinatorTest : InstrumentationTestCase() {
                 override fun cancel() { }
             } }
         }
-        try { c.generate(c.prepare(owner, run).job!!, turn()); fail() }
+        try { c.generate(c.prepare(owner, run).job!!, user()); fail() }
         catch (_: TitleUsagePersistenceException) { }
         assertEquals("新会话", title("a")); c.close()
     }
@@ -233,7 +232,7 @@ class TitleModelCoordinatorTest : InstrumentationTestCase() {
         val job = c.prepare(owner, run, current).job!!
         assertNull(job.binding)
         assertEquals(current, job.provider)
-        assertEquals(TitleOutcome.SAVED, c.generate(job, turn()))
+        assertEquals(TitleOutcome.SAVED, c.generate(job, user()))
         assertEquals(1, calls); c.close()
     }
 
@@ -242,7 +241,7 @@ class TitleModelCoordinatorTest : InstrumentationTestCase() {
         val c = coordinator()
         val job = c.prepare(owner, run, current).job!!
         assertEquals(binding, job.binding)
-        assertEquals(TitleOutcome.SAVED, c.generate(job, turn()))
+        assertEquals(TitleOutcome.SAVED, c.generate(job, user()))
         assertEquals(1, calls); c.close()
     }
 

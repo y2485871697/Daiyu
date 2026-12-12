@@ -54,6 +54,8 @@ class ImmediateConversationContractTest(unittest.TestCase):
         title = controller.split('acceptedTitle.set(saved.title)', 1)[1].split('imageAttempt?.accepted(saved)', 1)[0]
         self.assertIn('if (!voiceConversation && physicalVideoHistory.rows.isEmpty() && actionRevision == null)', title)
         self.assertIn('coordinator.prepare(saved.id, run, requestProvider)', title)
+        self.assertIn('enqueueAcceptedTitle(it, user)', title)
+        self.assertNotIn('afterTitleParentPersisted', controller)
         self.assertNotIn('if (conversation == null)', title)
         self.assertIn('ControllerVideoHistory(database).assertCurrent(db, physicalVideoHistory, strictBlocks = true)', controller)
 
@@ -94,7 +96,9 @@ class ImmediateConversationContractTest(unittest.TestCase):
     def test_title_regression_keeps_first_send_once_and_manual_rename_protected(self):
         test = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ControllerTitleProductionTest.kt').read_text()
         self.assertIn('testPersistedEmptyConversationFirstTurnNamesOnceWithoutCreatingAnotherConversation', test)
-        self.assertIn('testRenamedEmptyConversationAndFailedFirstTurnNeverStartTitle', test)
+        self.assertIn('testRenamedEmptyConversationNeverStartsTitle', test)
+        self.assertIn('testTitleSavesWhileFirstReplyIsStillRunning', test)
+        self.assertIn('testFailedFirstReplyDoesNotCancelOrBlockTitle', test)
         self.assertIn('assertEquals(empty.id, f.db.conversations().single().id)', test)
         self.assertIn('assertEquals(1, f.calls.get())', test)
 

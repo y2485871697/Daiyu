@@ -35,7 +35,7 @@ class TitleJob internal constructor(
 data class TitlePreparation(val outcome: TitleOutcome?, val job: TitleJob? = null)
 
 /** Worker-only production coordinator, fixed to the preserved ConversationTitleModel algorithm.
- * prepare runs after accepted-send commit; generate only after terminal parent-save commit.
+ * Both preparation and generation follow the accepted-send commit; no assistant completion is required.
  * No executor, automatic retry/replay, main-model lookup, or parallel usage ledger is created. */
 class TitleModelCoordinator internal constructor(
     private val settings: TitleModelSettingsStore,
@@ -82,7 +82,7 @@ class TitleModelCoordinator internal constructor(
         TitlePreparation(null, job)
     }
 
-    fun generate(job: TitleJob, committedFirstTurn: List<Message>): TitleOutcome {
+    fun generate(job: TitleJob, committedUser: Message): TitleOutcome {
         synchronized(gate) {
             if (closed || job.coordinatorIdentity !== identity || job.revoked) return TitleOutcome.OWNER_REVOKED
             if (job.started) return TitleOutcome.ALREADY_STARTED
@@ -96,10 +96,9 @@ class TitleModelCoordinator internal constructor(
         var reported: ModelEvent.Usage? = null
         fun receipt() = ParentTitleUsage(job.requestId, job.conversationId, job.parentRunId, reported, job.usageRequest)
         try {
-            if (committedFirstTurn.isEmpty() || committedFirstTurn.any {
-                it.conversationId != job.conversationId || it.runId != job.parentRunId || it.status != RunStatus.COMPLETED
-            } || committedFirstTurn.none { it.role == Message.ASSISTANT_ROLE } ||
-                committedFirstTurn.none { it.role == Message.USER_ROLE && it.id.value == job.original.firstMessageId })
+            if (committedUser.conversationId != job.conversationId || committedUser.runId != job.parentRunId ||
+                committedUser.status != RunStatus.COMPLETED || committedUser.role != Message.USER_ROLE ||
+                committedUser.id.value != job.original.firstMessageId)
                 return TitleOutcome.INVALID_INPUT
             val question = commits.firstQuestion(job.original) ?: return TitleOutcome.STALE
             if (question.isBlank()) return TitleOutcome.INVALID_INPUT

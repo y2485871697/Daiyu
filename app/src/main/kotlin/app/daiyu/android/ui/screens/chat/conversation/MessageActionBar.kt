@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CallSplit
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +74,16 @@ internal fun MessageActionBar(
         }
         if (allowSpeech) ConversationIconButton(onClick = { actions.onSpeak(id) }, enabled = canSpeak && acceptsInput) {
             MessageSpeechIcon(speaking, Modifier.size(13.dp).alpha(if (canSpeak) 1f else .38f), preparing)
+        }
+        if (allowSpeech || showEditAction) {
+            val canQuote = interactionEnabled && messageActionsEnabled && actions.messageQuoteEnabled
+            TooltipBox(text = "引用消息", enabled = canQuote && acceptsInput) {
+                ConversationIconButton(onClick = { actions.onQuote(id) }, enabled = canQuote && acceptsInput,
+                    modifier = Modifier.testTag("message-quote:$id")) {
+                    Icon(Icons.Rounded.FormatQuote, "引用消息", Modifier.size(15.dp),
+                        tint = colors.muted.copy(alpha = if (canQuote) 1f else .38f))
+                }
+            }
         }
         TooltipBox(text = "分支", enabled = canBranch && acceptsInput) {
             ConversationIconButton(onClick = { actions.onBranch(id) }, enabled = canBranch && acceptsInput) {

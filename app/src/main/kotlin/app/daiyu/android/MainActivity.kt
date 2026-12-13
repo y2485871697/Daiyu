@@ -3855,6 +3855,8 @@ class MainActivity : ComponentActivity() {
             } })
         fun currentChat() = editorMatches() && draftRevision == renderedDraftRevision && controller.ready &&
             !controller.dataBusy && voiceForeground && retainedPage == "chat" && !sidebarVisible
+        fun quoteAvailable() = displayWindow == null && chatState.composer.enabled && inlineMessageEditor == null &&
+            currentComposerSuccessor() == null && !videoSending && !shizukuWritesBlocked && dictationDraft == null
         fun pickMenuReference(tree: Boolean, checkContextEpoch: Boolean) {
             if (!currentChat()) referenceTrace(tree, EntryPhase.MENU_BLOCKED, chatReferenceBlocker() ?: EntryReason.STALE_EDITOR)
             else if (checkContextEpoch && renderedContextEntryEpoch != contextManagementEntryEpoch)
@@ -3952,6 +3954,7 @@ class MainActivity : ComponentActivity() {
         messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog) && displayWindow == null,
         regenerationPreparing = renderedRegeneration != null && (controlOwner == null || controller.dataBusy),
         messageSpeechEnabled = displayWindow == null && controller.ready,
+        messageQuoteEnabled = quoteAvailable(),
         messageActionsCovered = !chatRouteSelected || sidebarVisible,
         onOpenWorkspace = { if (currentChat()) openConversationWorkspace() },
         onReferenceShortcut = { trigger, expected ->
@@ -4088,6 +4091,18 @@ class MainActivity : ComponentActivity() {
                     requestConfiguredSpeech(renderedSpeechOwner, id, text)
                 }
             }
+        },
+        onQuote = quote@{ id ->
+            if (!currentChat() || !quoteAvailable() || chatState.composer.text != draft) return@quote
+            val turn = chatState.turns.firstOrNull { it.matchesKey(id) } ?: chatState.indexedHistory?.findTurn(id)
+                ?: return@quote
+            val snapshot = turn.messageQuote()
+            if (snapshot == null) {
+                toast("这条消息没有可引用的正文")
+                return@quote
+            }
+            val next = ComposerReferences(draft).withQuote(snapshot)
+            if (next == draft) toast("已引用这条消息") else updateDraft(next)
         },
         onBranch = branch@{ id ->
             if (!controller.messageBranchAvailable() || !editorMatches() || !voiceForeground ||

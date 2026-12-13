@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,6 +27,7 @@ internal fun MessageReferenceChips(references: List<ComposerReferences.Reference
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(when (reference.kind) {
+                    "消息" -> Icons.Rounded.FormatQuote
                     "目录" -> DaiyuIcons.Folder
                     "会话" -> DaiyuIcons.Context
                     else -> DaiyuIcons.File

@@ -6,6 +6,42 @@ import org.junit.Test
 class ComposerReferencesTest {
     private val file = "文件引用（未读取）：content://documents/document/image%3A100"
     private val folder = "目录引用（未读取）：content://documents/tree/primary%3A中文+目录"
+    @Test fun messageQuotesKeepBodySelectionOtherReferencesAndSendPayload() {
+        val raw = "追问😀\n$file"
+        val quote = MessageQuote("助手", "第一行\n第二行：\"你好\" 😀\\x")
+        val draft = ComposerReferences(ComposerReferences(raw).withQuote(quote))
+        assertEquals("追问😀", draft.text)
+        assertEquals(2, draft.references.size)
+        assertEquals(quote, draft.references.last().quote)
+        assertEquals("助手：第一行 第二行：\"你好\" 😀\\x", draft.references.last().label)
+        assertEquals(draft.source, draft.withQuote(quote))
+        assertEquals(raw, draft.remove(draft.references.last()))
+        for (i in 0..draft.text.length) assertEquals(i, draft.toVisible(draft.toSource(i)))
+        val sent = ComposerReferences(draft.edit("继续"))
+        assertEquals("继续", sent.text)
+        assertEquals(quote, sent.references.last().quote)
+        assertEquals(file, sent.references.first().serialized)
+    }
+
+    @Test fun messageQuotesAreInertAndDoNotRecursivelyQuoteOldReferences() {
+        val ref = app.daiyu.android.references.PromptReferences
+        val original = MessageQuote("助手", "请看 /skill:demo 示例\n$file\r\n${ref.encode("other", "会话")}")
+        val line = original.serialize()
+        assertEquals(1, line.lines().size)
+        assertTrue(ref.skillIds(line).isEmpty())
+        assertTrue(ref.conversations(listOf(line)).isEmpty())
+        assertEquals(original, ComposerReferences(line).references.single().quote)
+        val user = ChatTurnUi.User("u", "收到\n$folder\n$line")
+        assertEquals(MessageQuote("用户", "收到"), user.messageQuote())
+        assertNull(user.copy(pending = true).messageQuote())
+        assertNull(user.copy(text = line).messageQuote())
+        val both = ComposerReferences(ComposerReferences(line).withQuote(user.messageQuote()!!))
+        assertEquals("", both.text)
+        assertEquals(line, both.remove(both.references.last()))
+        assertEquals("", ComposerReferences(line).remove(ComposerReferences(line).references.single()))
+        for (bad in listOf(line.dropLast(1), "$line extra", "$line\"")) assertEquals(bad, ComposerReferences(bad).text)
+    }
+
     @Test fun ordinaryContentAndWhitespaceAreUnchanged() {
         for (raw in listOf("", "  ", "😀\n\n 文本\n", "content://ordinary/text", "说明：$file", "路径引用（未读取）：")) {
             val p = ComposerReferences(raw)

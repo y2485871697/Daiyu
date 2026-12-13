@@ -8,8 +8,9 @@ private val fileReferenceSizeSuffix = Regex("（(?:[0-9]+ 字节|大小未知)�
 /** Presentation of the existing literal-reference draft format. Does not resolve or read a URI. */
 internal class ComposerReferences(val source: String, composing: IntRange? = null) {
     data class Reference(val line: Int, val kind: String, val value: String, val serialized: String,
-        val details: String? = null) {
+        val details: String? = null, val quote: MessageQuote? = null) {
         val label: String get() {
+            if (quote != null) return quote.label
             if (kind == "会话") return PromptReferences.conversation(serialized)?.title?.ifBlank { "会话" } ?: "会话"
             details?.substringBefore('；')?.takeIf { it.isNotBlank() && it != "名称及大小未知" }
                 ?.let { return (if (kind == "文件") it.replace(fileReferenceSizeSuffix, "") else it).take(200) }
@@ -26,6 +27,9 @@ internal class ComposerReferences(val source: String, composing: IntRange? = nul
         parsedOffset += line.length + 1
         if (composing != null && !composing.isEmpty() && composing.first < start + line.length && composing.last >= start)
             return@mapIndexedNotNull null
+        MessageQuote.parse(line)?.let { quote ->
+            return@mapIndexedNotNull Reference(index, "消息", quote.text, line, quote = quote)
+        }
         val conversation = PromptReferences.conversation(line)
         if (conversation != null) return@mapIndexedNotNull Reference(index, "会话", conversation.id, line)
         val kind = listOf("文件", "目录", "路径").firstOrNull { line.startsWith("${it}引用（未读取）：") }
@@ -75,6 +79,11 @@ internal class ComposerReferences(val source: String, composing: IntRange? = nul
     fun edit(body: String): String = if (body == text) source else
         if (references.isEmpty()) body else
             (if (body.isEmpty()) "" else "$body\n") + references.joinToString("\n") { it.serialized }
+
+    fun withQuote(quote: MessageQuote): String {
+        if (references.any { it.quote == quote }) return source
+        return (if (source.isEmpty()) "" else "$source\n") + quote.serialize()
+    }
 
     fun remove(reference: Reference): String = if (reference !in references) source else
         lines.filterIndexed { index, _ -> index != reference.line && !(reference.details != null && index == reference.line + 1) }.joinToString("\n")

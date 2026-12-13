@@ -10,6 +10,8 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.key
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,15 +39,25 @@ internal fun ComposerReferenceChips(references: List<ComposerReferences.Referenc
     }
     if (references.isEmpty()) return
     val colors = chatChromeColors()
+    val scroll = rememberScrollState()
+    val quoteCount = references.count { it.quote != null }
+    androidx.compose.runtime.LaunchedEffect(owner, quoteCount) {
+        if (quoteCount > 0 && references.last().quote != null) scroll.scrollTo(scroll.maxValue)
+    }
     Row(Modifier.fillMaxWidth().testTag("chat-reference-chips").padding(horizontal = 13.dp, vertical = 6.dp)
-        .horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        .horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         references.forEachIndexed { index, reference ->
             key(reference.line, reference.serialized) {
                 Row(Modifier.testTag("chat-reference:$index").widthIn(max = 220.dp)
                     .background(colors.accent.copy(alpha = .08f), RoundedCornerShape(10.dp))
                     .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Icon(when (reference.kind) { "目录" -> DaiyuIcons.Folder; "会话" -> DaiyuIcons.Context; else -> DaiyuIcons.File },
+                    Icon(when (reference.kind) {
+                        "消息" -> Icons.Rounded.FormatQuote
+                        "目录" -> DaiyuIcons.Folder
+                        "会话" -> DaiyuIcons.Context
+                        else -> DaiyuIcons.File
+                    },
                         null, Modifier.size(14.dp), tint = colors.accent)
                     Text("${reference.kind} · ${reference.label}", Modifier.weight(1f, fill = false),
                         fontSize = 10.sp, lineHeight = 14.sp, color = colors.text,

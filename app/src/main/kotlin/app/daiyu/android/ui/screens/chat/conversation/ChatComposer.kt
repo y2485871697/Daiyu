@@ -239,6 +239,17 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     val references = remember(state.text, composingSource) {
         ComposerReferences(state.text, composingSource?.takeIf { it.first == state.text }?.second?.let { it.min until it.max })
     }
+    // Focus only for a newly added quote, never for a restored draft or a switched conversation.
+    val quoteCount = references.references.count { it.quote != null }
+    val previousQuotes = remember(state.draftOwnerKey, editorFocus) { intArrayOf(quoteCount) }
+    androidx.compose.runtime.LaunchedEffect(previousQuotes, quoteCount) {
+        val added = quoteCount > previousQuotes[0]
+        previousQuotes[0] = quoteCount
+        if (added && inputOwned && pageActive && state.enabled && !editing && exitEditor == null && view.hasWindowFocus()) {
+            editorFocus.requestFocus()
+            keyboard?.show()
+        }
+    }
     val textExit = remember { ComposerTextExit() }
     val outgoingText = textExit.outgoing(state, pageActive && !editing)
     fun editReferenceDraft(next: String, start: Int, end: Int): Boolean {

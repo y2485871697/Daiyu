@@ -286,6 +286,7 @@ class ChatTurnMapperTest {
         val turn = mapped(original)
         val work = turn.workProcess!!
         assertEquals("Then I check\n\nThe answer", turn.finalText)
+        assertEquals(MessageQuote("助手", "First I search\n\nThen I check\n\nThe answer"), turn.messageQuote())
         assertEquals(listOf("First I search"), turn.leadingContent.map { it.text })
         assertTrue(work.segments.none { it.narration != null })
         assertEquals(listOf("one", "two", "three"), work.segments.flatMap { it.steps }.map { it.id })

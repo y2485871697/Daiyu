@@ -250,7 +250,9 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
                       'if (!expanded) cancelFocusChange()', 'it.consume()'):
             self.assertIn(token, source)
 
-    def test_workflow_total_card_alone_has_fixed_top_collapse(self):
+    def test_workflow_total_and_question_cards_have_fixed_top_collapse(self):
+        question = (CHAT / 'QuestionCard.kt').read_text()
+        self.assertIn('rememberWorkflowDisclosureMotion(owner.storageKey, visibility, collapseUp = true)', question)
         source = (CHAT / 'WorkProcessCard.kt').read_text()
         self.assertEqual(1, source.count('collapseUp = true'))
         self.assertIn('detailExtent.contentOffset', source)

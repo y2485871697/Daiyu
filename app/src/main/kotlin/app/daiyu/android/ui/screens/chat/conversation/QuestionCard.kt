@@ -158,7 +158,7 @@ private fun QuestionCardContent(
     }
     val visibility = remember(owner) { MutableTransitionState(expanded) }
     visibility.targetState = expanded
-    val disclosure = rememberWorkflowDisclosureMotion(owner.storageKey, visibility)
+    val disclosure = rememberWorkflowDisclosureMotion(owner.storageKey, visibility, collapseUp = true)
     LaunchedEffect(owner, archived) {
         if (archived && expanded) {
             disclosure.toggle(opening = false)

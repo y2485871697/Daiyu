@@ -33,11 +33,34 @@ class CallCaptionRevealTest {
         val typing = CallCaptionTypingState()
         var target = typing.update("旧".repeat(100), false)
         typing.advance(target, 1L); typing.advance(target, 16_000_001L)
+        val shown = typing.visible(target)
         target = typing.update("新".repeat(100), true)
-        assertEquals(0, target.start)
+        assertEquals(shown, target.start)
         val beforePause = typing.advance(target, 32_000_001L)
         typing.pause(target)
         assertEquals(beforePause + 1, typing.advance(target, 10_000_000_001L))
         assertEquals("😀", "😀组合".take(MarkdownTextBoundaries("😀组合").end(1)))
     }
+    @Test fun chineseNumberNormalizationReplacesTheExistingLineWithoutReplayingIt() {
+        val caption = CallCaptionTypingState()
+        val first = caption.update("讲个两千字故事", false)
+        for (frame in 1..25) caption.advance(first, frame * 16_000_000L)
+        assertEquals(first.total, caption.visible(first))
+        val corrected = caption.update("讲个 2000 字故事。", true)
+        // A normalized replacement plus punctuation is painted in place, not typed from zero.
+        assertEquals("讲个 2000 字故事。".length, corrected.start)
+        assertSame(corrected, caption.update("讲个 2000 字故事。", true))
+        assertEquals(0, CallCaptionTypingState().update("下一轮", false).start)
+    }
+
+    @Test fun aCorrectionAfterThePaintedPrefixDoesNotRevealUnseenText() {
+        val caption = CallCaptionTypingState()
+        val first = caption.update("已经说过的开头，尚未显示的两千字故事", false)
+        repeat(3) { caption.advance(first, (it + 1) * 16_000_000L) }
+        val shown = caption.visible(first)
+        assertTrue(shown in 1..5)
+        val revised = caption.update("已经说过的开头，尚未显示的 2000 字故事", true)
+        assertEquals(shown, revised.start)
+    }
+
 }

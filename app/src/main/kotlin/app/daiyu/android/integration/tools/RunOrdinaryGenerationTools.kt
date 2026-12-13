@@ -76,7 +76,7 @@ internal class RunOrdinaryGenerationTools(owner: RunExecutionOwner, authorizatio
                     "若替代暂停的旧媒体调用，先control_generation_task停止并确认，再提供replaces_call_id；新调用不接手或复用旧付费请求。" +
                     SubAgentDescriptor.initialDescription(profiles.map { profile ->
                         SubAgentDescriptor(profile.id, profile.label,
-                            if (video) "video_generation" else "image_generation", null, profile.model, profile.model)
+                            if (video) "video_generation" else "image_generation", null, mediaModel = profile.model)
                     }),
                 RunGenerationTools.CAPABILITY, ToolEffect.WRITE, ToolSchema(buildList {
                     add(ArgumentField("prompt", ArgumentType.Text(32768, minimumLength = 1)))

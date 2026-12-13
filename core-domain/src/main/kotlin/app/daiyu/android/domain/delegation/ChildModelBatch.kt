@@ -14,7 +14,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 
-data class ChildModelTask(val profileId: String, val prompt: String, val access: ChildToolAccess = ChildToolAccess.NONE)
+data class ChildModelTask(val profileId: String, val prompt: String, val access: ChildToolAccess = ChildToolAccess.NONE,
+    val browserRequested: Boolean = false) {
+    internal fun needsImplementation(role: ChildModelRole): Boolean =
+        role == ChildModelRole.REVIEW && (!access.toolNames.isNullOrEmpty() || browserRequested)
+}
 
 /** An exact host-frozen selection. Zero means no extra model-pool limit. */
 class ChildModelDefinition(val poolKey: String, val parallelLimit: Int, val display: ChildTaskDisplay?, val create: () -> ModelPort) {
@@ -221,6 +225,8 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
         if (snapshot.isEmpty() || snapshot.any {
             it.profileId !in models || it.prompt.isBlank() || it.prompt.length > 4096 || bytes(it.prompt) > 16 * 1024
         }) return ExecutionReceipt.NotExecuted("invalid_child_tasks")
+        if (queued == null && snapshot.any { it.needsImplementation(models.getValue(it.profileId).role) })
+            return ExecutionReceipt.NotExecuted("child_tools_require_implementation")
         val textOnlyBatch = snapshot.all { models.getValue(it.profileId).role == ChildModelRole.REVIEW }
         val parent: RunExecutionOwner
         val parentSession: SessionCapabilities

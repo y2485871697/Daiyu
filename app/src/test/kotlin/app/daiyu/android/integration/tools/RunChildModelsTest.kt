@@ -45,7 +45,7 @@ class RunChildModelsTest {
     private fun definition(port: ModelPort) = ChildModelDefinition("provider/api-model", 1) { port }
 
     @Test fun synchronousToolAdvertisesExactInitialRoleAndTierWithoutRunningAChild() {
-        val profile = SubAgentDescriptor("same-id", "审查", "implementation", SubAgentTaskTier.COMPLEX, "model", "model")
+        val profile = SubAgentDescriptor("same-id", "审查", "implementation", SubAgentTaskTier.COMPLEX)
         val model = ChildModelDefinition("pool", 0, ChildModelRole.IMPLEMENTATION) {
             error("description must not open models")
         }
@@ -54,7 +54,7 @@ class RunChildModelsTest {
             initialProfiles = listOf(profile))
         try {
             val definition = children.tool().definition
-            assertTrue(definition.description.contains(profile.toJson().toString()))
+            assertTrue(definition.description.contains(profile.routingJson().toString()))
             val registry = ToolRegistry().register(children.tool())
             val advertised = CatalogModelBridge(registry.snapshot(), SessionCapabilities("session", setOf(RunChildModels.CAPABILITY)),
                 ToolLedger(InMemoryToolLedgerStore()), parent.conversationId, parent.runId,
@@ -115,6 +115,23 @@ class RunChildModelsTest {
             val results = catalog.execute(parent, listOf(call(), call("unbound", "bad"))) { false }
             assertTrue(results.all { it.outcome is DispatchOutcome.NotExecuted })
             assertEquals(0, opened.get()); assertTrue(ledger.transaction { it.toList() }.isEmpty())
+        } finally { catalog.close() }
+    }
+
+    @Test fun explicitToolRequestsCannotStartReviewChildrenInSynchronousBatch() {
+        val opened = AtomicInteger()
+        val catalog = tools(mapOf("review" to definition(model(opened) { _, _ -> fail("unexpected model") })),
+            InMemoryToolLedgerStore())
+        try {
+            catalog.bindOwner(liveOwners.issue(parent)); catalog.definitions
+            for ((index, options) in listOf("\"tool_names\":[\"terminal_workspace_read\"]",
+                "\"browser_access\":\"read_only\"", "\"browser_access\":\"full\"").withIndex()) {
+                val invocation = call(id = "wrong-role-$index").copy(arguments =
+                    """{"tasks":[{"profile_id":"review","prompt":"Review"},{"profile_id":"review","prompt":"Read",$options}]}""")
+                val result = catalog.execute(parent, listOf(invocation)) { false }.single().outcome
+                assertEquals("child_tools_require_implementation", (result as DispatchOutcome.NotExecuted).code)
+            }
+            assertEquals(0, opened.get())
         } finally { catalog.close() }
     }
 

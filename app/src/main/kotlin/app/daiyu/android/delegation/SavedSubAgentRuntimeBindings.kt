@@ -217,7 +217,7 @@ internal class SavedSubAgentRuntimeBindings(
             selected
         }), descriptors = selected.map { binding ->
             SubAgentDescriptor(binding.profile.id, binding.profile.name, binding.profile.role,
-                binding.profile.tier.takeIf { binding.profile.supportsTaskTier }, binding.child.model, binding.modelName)
+                binding.profile.tier.takeIf { binding.profile.supportsTaskTier })
         })
     }
 }

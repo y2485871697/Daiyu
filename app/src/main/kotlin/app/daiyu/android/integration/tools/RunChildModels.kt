@@ -3,7 +3,6 @@ package app.daiyu.android.integration.tools
 import app.daiyu.android.delegation.SubAgentDescriptor
 
 import app.daiyu.android.domain.delegation.ChildModelBatch
-import app.daiyu.android.domain.delegation.ChildModelTask
 import app.daiyu.android.domain.runtime.RunExecutionOwner
 import app.daiyu.android.domain.tools.*
 
@@ -19,7 +18,7 @@ internal class RunChildModels(private val batch: ChildModelBatch, profiles: Set<
 
     fun tool(): RegisteredTool = object : RegisteredTool {
         override val definition = ToolDefinition(TOOL_NAME, 1,
-            "运行一批独立子任务，可能产生模型费用。执行角色可使用父任务已开放的可委派工具，审查角色仅文本审查。tool_names可收窄工具，空数组禁用；browser_access可收窄浏览器，默认full但不超过父权限。子任务不能递归委派，不自动重试。" + SubAgentDescriptor.initialDescription(initialProfiles),
+            "运行一批独立子任务，可能产生模型费用。执行角色可使用父任务已开放的可委派工具，审查角色仅文本审查。tool_names可收窄工具，空数组禁用；review收到非空tool_names或显式启用浏览器时，以child_tools_require_implementation拒绝整批，不启动子任务；browser_access可收窄浏览器，默认full但不超过父权限。子任务不能递归委派，不自动重试。" + SubAgentDescriptor.initialDescription(initialProfiles),
             CAPABILITY, ToolEffect.READ_ONLY,
             ToolSchema(listOf(ArgumentField("tasks", ArgumentType.ArrayValue(
                 ArgumentType.ObjectValue(ToolSchema(listOf(
@@ -30,7 +29,7 @@ internal class RunChildModels(private val batch: ChildModelBatch, profiles: Set<
         override fun prepare(arguments: ToolArguments): PreparedTool {
             val tasks = arguments.array("tasks").map {
                 val task = it as ToolArguments
-                ChildModelTask(task.text("profile_id"), task.text("prompt"), ChildToolAccessArguments.parse(task))
+                ChildToolAccessArguments.task(task)
             }
             val available = currentProfiles?.invoke() ?: profiles
             require(tasks.all { it.prompt.isNotBlank() && it.profileId in available }) { "invalid_arguments" }

@@ -28,19 +28,22 @@ internal class RunChildTaskAccess(
 ) {
     fun tools(): List<RegisteredTool> = listOf(object : RegisteredTool {
         override val definition = ToolDefinition("list_subagents", 1,
-            "查询新委派可用的当前子代理配置，仅返回配置及可用性，不查询已有任务。任务总数和状态汇总使用inspect_child_tasks，具体进度和结果使用get_child_task。无参数，只读，不委派、继续或重派任务。" + SubAgentDescriptor.initialDescription(initialProfiles),
-            CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(emptyList()))
+            "查询新委派可用的当前子代理配置，仅返回配置及可用性，不查询已有任务。任务总数和状态汇总使用inspect_child_tasks，具体进度和结果使用get_child_task。默认只列派发字段，不返回显示名称；仅当用户明确点名时传display_name做精确匹配，匹配结果仍须核对role与tool_policy。只读，不委派、继续或重派任务。" + SubAgentDescriptor.initialDescription(initialProfiles),
+            CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(listOf(
+                ArgumentField("display_name", ArgumentType.Text(80, minimumLength = 1), required = false))))
         override fun prepare(arguments: ToolArguments) = PreparedTool.contextual { context ->
             if (context.owner.conversationId.value != conversationId || context.cancelled())
                 return@contextual ExecutionReceipt.NotExecuted("child_conversation_mismatch")
+            val name = if (arguments.contains("display_name")) arguments.text("display_name") else null
             val metadata = runCatching { currentProfileMetadata?.invoke() }.getOrNull()
-            val profiles = if (currentProfileMetadata != null) metadata?.map { it.profileId }?.toSet()
+                ?.filter { name == null || it.name == name }
+            val profiles = if (currentProfileMetadata != null || name != null) metadata?.map { it.profileId }?.toSet()
                 else runCatching { currentProfiles() }.getOrNull()
             ExecutionReceipt.Confirmed(JSONObject()
                 .put("current_configuration_available", profiles != null)
                 .put("configuration_scope", "current_new_text_requests")
                 .put("available_profiles", JSONArray(profiles?.toList() ?: emptyList<String>()))
-                .put("available_profile_metadata", JSONArray(metadata.orEmpty().map { it.toJson() }))
+                .put("available_profile_metadata", JSONArray(metadata.orEmpty().map { it.routingJson() }))
                 .toString())
         }
     }, object : RegisteredTool {

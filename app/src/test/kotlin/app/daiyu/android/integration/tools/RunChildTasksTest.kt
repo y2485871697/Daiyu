@@ -76,11 +76,11 @@ class RunChildTasksTest {
         val grants = SessionCapabilities("session", setOf(RunChildTasks.CAPABILITY))
         val models = mapOf("review" to ChildModelDefinition("pool", 0) { error("no model request") })
         val binding = supervisor.bind(owner, grants, TaskAuthorization("session", owner.runId.value), models)
-        val profile = SubAgentDescriptor("review", "执行", "review", null, "model", "model")
+        val profile = SubAgentDescriptor("review", "执行", "review", null)
         val tasks = RunChildTasks(supervisor, binding, models.keys, initialProfiles = listOf(profile))
         try {
-            assertTrue(tasks.tool().definition.description.contains(profile.toJson().toString()))
-            assertEquals("text_only", profile.toJson().getString("tool_policy"))
+            assertTrue(tasks.tool().definition.description.contains(profile.routingJson().toString()))
+            assertEquals("text_only", profile.routingJson().getString("tool_policy"))
         } finally { tasks.close(); supervisor.closeWhenIdle {} }
     }
 
@@ -178,6 +178,29 @@ class RunChildTasksTest {
             val disabled = ToolDispatcher(registry, SessionCapabilities("session", emptySet()), ToolLedger(ledger))
             assertTrue(disabled.dispatchOwned(auth, listOf(call()), owner).single().outcome is DispatchOutcome.NotExecuted)
             assertEquals(0, journal.enqueues.get()); assertEquals(0, model.opened.get()); assertTrue(ledger.transaction { it.toList() }.isEmpty())
+        } finally { close(supervisor, model) }
+    }
+
+    @Test fun toolIntentRejectsReviewBeforeAnyChildAdmissionButDisabledToolsAreAccepted() {
+        val journal = Journal(); val model = Held(); val owner = owner()
+        val caps = SessionCapabilities("session", setOf(RunChildTasks.CAPABILITY)); val auth = TaskAuthorization("session", "run")
+        val supervisor = RetainedChildTasks(journal)
+        val binding = supervisor.bind(owner, caps, auth, mapOf("review" to ChildModelDefinition("pool", 1) { model }))
+        val registry = ToolRegistry().register(RunChildTasks(supervisor, binding, setOf("review")).tool()).snapshot()
+        try {
+            val dispatcher = ToolDispatcher(registry, caps, ToolLedger(InMemoryToolLedgerStore()))
+            for ((index, options) in listOf("\"tool_names\":[\"terminal_workspace_read\"]",
+                "\"browser_access\":\"read_only\"", "\"browser_access\":\"full\"").withIndex()) {
+                val invocation = call("wrong-role-$index").copy(arguments =
+                    """{"tasks":[{"profile_id":"review","prompt":"Review"},{"profile_id":"review","prompt":"Read",$options}]}""")
+                val result = dispatcher.dispatchOwned(auth, listOf(invocation), owner).single().outcome
+                assertEquals("child_tools_require_implementation", (result as DispatchOutcome.NotExecuted).code)
+            }
+            assertEquals(0, journal.enqueues.get()); assertEquals(0, model.opened.get())
+            val textOnly = call("text-only").copy(arguments =
+                """{"tasks":[{"profile_id":"review","prompt":"Review","tool_names":[],"browser_access":"disabled"}]}""")
+            assertTrue(dispatcher.dispatchOwned(auth, listOf(textOnly), owner).single().outcome is DispatchOutcome.Confirmed)
+            assertEquals(1, journal.enqueues.get())
         } finally { close(supervisor, model) }
     }
 

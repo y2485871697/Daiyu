@@ -12,4 +12,10 @@ internal object ChildToolAccessArguments {
         if (arguments.contains("tool_names")) arguments.array("tool_names").map { it as String }.toSet() else null,
         if (arguments.contains("browser_access")) ChildBrowserAccess.valueOf(arguments.text("browser_access").uppercase())
         else ChildBrowserAccess.FULL)
+
+    fun task(arguments: ToolArguments): ChildModelTask {
+        val access = parse(arguments)
+        return ChildModelTask(arguments.text("profile_id"), arguments.text("prompt"), access,
+            browserRequested = arguments.contains("browser_access") && access.browser != ChildBrowserAccess.DISABLED)
+    }
 }

@@ -185,6 +185,8 @@ class RetainedChildTasks(private val store: ChildTaskStore, private val warningM
             val resources = binding.resources ?: return ChildTaskAdmission.Rejected("child_binding_closed")
             if (closed || !binding.accepting) return ChildTaskAdmission.Rejected("child_binding_closed")
             if (inputSnapshot.any { it.profileId !in resources.models }) return ChildTaskAdmission.Rejected("invalid_child_tasks")
+            if (inputSnapshot.any { it.needsImplementation(resources.models.getValue(it.profileId).role) })
+                return ChildTaskAdmission.Rejected("child_tools_require_implementation")
             if (inputSnapshot.any { !resources.models.getValue(it.profileId).acceptsNewTask() })
                 return ChildTaskAdmission.Rejected("child_model_deleted")
             if (cancelled) return ChildTaskAdmission.Rejected("cancelled_before_admission")
@@ -860,7 +862,7 @@ class RetainedChildTasks(private val store: ChildTaskStore, private val warningM
     private fun fingerprint(tasks: List<ChildModelTask>): ByteArray {
         val digest = MessageDigest.getInstance("SHA-256")
         tasks.forEach { task ->
-            listOf(task.profileId, task.prompt, task.access.toJson()).forEach { text ->
+            listOf(task.profileId, task.prompt, task.access.toJson(), task.browserRequested.toString()).forEach { text ->
                 val bytes = text.toByteArray(Charsets.UTF_8)
                 digest.update(ByteBuffer.allocate(4).putInt(bytes.size).array())
                 digest.update(bytes)

@@ -58,7 +58,7 @@ class RunChildTaskAccessTest {
     }
 
     @Test fun currentMetadataIsAtomicFreshAndNeverBackfillsHistoricalTasks() {
-        val initial = listOf(SubAgentDescriptor(old.profileId, "审查", "implementation", SubAgentTaskTier.COMPLEX, "model", "model"))
+        val initial = listOf(SubAgentDescriptor(old.profileId, "审查", "implementation", SubAgentTaskTier.COMPLEX))
         var current = initial
         var unavailable = false
         var metadataReads = 0
@@ -67,7 +67,7 @@ class RunChildTaskAccessTest {
             { error("IDs must come from the same metadata snapshot") },
             currentProfileMetadata = { metadataReads++; check(!unavailable); current }, initialProfiles = initial)
         val description = access.tools().first().definition.description
-        assertTrue(description.contains(initial.single().toJson().toString()))
+        assertTrue(description.contains(initial.single().routingJson().toString()))
         current = listOf(initial.single().copy(name = "changed", taskTier = SubAgentTaskTier.SIMPLE))
         val owner = caller("conversation")
         val outcome = invoke(access, owner, "list_subagents", "{}") as DispatchOutcome.Confirmed
@@ -76,7 +76,7 @@ class RunChildTaskAccessTest {
         assertEquals(1, metadataReads)
         assertEquals(old.profileId, body.getJSONArray("available_profiles").getString(0))
         val actual = body.getJSONArray("available_profile_metadata").getJSONObject(0)
-        assertEquals("changed", actual.getString("name")); assertEquals("simple", actual.getString("task_tier"))
+        assertFalse(actual.has("name")); assertEquals("simple", actual.getString("task_tier"))
         assertEquals("implementation", actual.getString("role"))
         assertFalse(body.has("tasks")); assertFalse(body.has("total_count"))
         val overview = JSONObject((invoke(access, owner, "inspect_child_tasks", "{}") as DispatchOutcome.Confirmed).payload)
@@ -95,6 +95,23 @@ class RunChildTaskAccessTest {
         assertEquals(0, failed.getJSONArray("available_profile_metadata").length())
         assertEquals(0, failed.getJSONArray("available_profiles").length())
         assertFalse(failed.has("tasks"))
+    }
+
+    @Test fun exactNamedLookupDoesNotReturnLabelsOrSwitchRoles() {
+        val profiles = listOf(SubAgentDescriptor("review-id", "执行", "review", null),
+            SubAgentDescriptor("execution-id", "审查", "implementation", SubAgentTaskTier.COMPLEX))
+        val access = RunChildTaskAccess("conversation", { emptyList() }, { null }, { emptyList() }, { "" },
+            { error("no resume") }, { error("no pause") }, { error("no stop") }, { error("metadata supplies IDs") },
+            currentProfileMetadata = { profiles }, initialProfiles = profiles)
+        val owner = caller("conversation")
+        val matches = JSONObject((invoke(access, owner, "list_subagents", """{"display_name":"执行"}""") as DispatchOutcome.Confirmed).payload)
+        val route = matches.getJSONArray("available_profile_metadata").getJSONObject(0)
+        assertEquals(1, matches.getJSONArray("available_profiles").length())
+        assertEquals("review-id", route.getString("profile_id")); assertEquals("review", route.getString("role"))
+        assertEquals("text_only", route.getString("tool_policy")); assertFalse(route.has("name"))
+        val miss = JSONObject((invoke(access, owner, "list_subagents", """{"display_name":"执"}""") as DispatchOutcome.Confirmed).payload)
+        assertTrue(miss.getBoolean("current_configuration_available"))
+        assertEquals(0, miss.getJSONArray("available_profiles").length())
     }
 
     @Test fun newParentCanInspectAndContinueOldPausedTaskWhenNewConfigurationIsUnavailable() {

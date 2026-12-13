@@ -33,3 +33,24 @@ class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('writeRow(bytes, "chat-tail-follow", chatTailFollowFileBytes)', recorder)
         self.assertIn('.put("chat_tail_follow", exportRows("chat-tail-follow", chatTailFollowFileBytes))', recorder)
         self.assertIn('"chat-tail-follow"', recorder.split('fun clear() =', 1)[1].split('fun export()', 1)[0])
+
+    def test_swipe_trace_distinguishes_edge_transfer_from_completion_and_observes_velocity(self):
+        chat = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        trace = chat.split('fun traceTailScrollTransfer(', 1)[1].split('val boundaryRequests', 1)[0]
+        self.assertIn('if (!ChatGeometryTrace.active) return', trace)
+        for field in ('available_velocity_y_px_s', 'consumed_velocity_y_px_s', 'pointer_pressed',
+                      'inner_scrolling', 'outer_scrolling', 'boundary_delta_px', 'row_origin_px'):
+            self.assertIn(f'"{field}"', trace)
+        edge = chat.split('val boundaryRequests', 1)[1].split('// Unwrap only after', 1)[0]
+        self.assertLess(edge.index('traceTailScrollTransfer("edge_stop"'), edge.index('stopScroll('))
+        settled = chat.split('// Unwrap only after', 1)[1].split('var placedRegeneration', 1)[0]
+        self.assertLess(settled.index('traceTailScrollTransfer("settled_stop"'), settled.index('stopScroll('))
+        self.assertLess(settled.index('scrollToItem('), settled.index('traceTailScrollTransfer("settled_placed"'))
+        for method in ('onPreFling', 'onPostFling'):
+            fling = chat.split(f'override suspend fun {method}(', 1)[1].split('return Velocity.Zero', 1)[0]
+            self.assertIn('ChatGeometryTrace.active', fling)
+            self.assertIn('tailScrollTransferTrace(', fling)
+        recorder = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()
+        allowlist = recorder.split('private val chatTailFollowEvents', 1)[1].split('val workflowMotionEvents', 1)[0]
+        for event in ('chat_tail_scroll_transfer', 'chat_tail_edge_handoff', 'chat_tail_inner_edge'):
+            self.assertIn(f'"{event}"', allowlist)

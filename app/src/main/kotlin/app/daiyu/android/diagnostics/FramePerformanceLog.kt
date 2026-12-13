@@ -328,7 +328,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     private companion object {
         // Keep existing numeric geometry apart from noisy frame and text rows.
         private val chatTailFollowEvents = setOf("chat_tail_follow_source", "chat_tail_follow_draw",
-            "chat_tail_follow_press", "reply_body_blocked")
+            "chat_tail_follow_press", "reply_body_blocked", "chat_tail_scroll_transfer",
+            "chat_tail_edge_handoff", "chat_tail_inner_edge")
         val workflowMotionEvents = setOf("workflow_extent_animation_start", "disclosure_draw", "tail", "restore",
             "follow", "list_anchor_correction", "workflow_terminal_tail", "reply_ink_wait", "reply_body_blocked")
     }

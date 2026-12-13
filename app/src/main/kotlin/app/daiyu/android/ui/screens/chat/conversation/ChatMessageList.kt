@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.semantics.verticalScrollAxisRange
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Velocity
 import kotlin.math.roundToInt
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -1334,6 +1335,26 @@ internal fun ChatMessageList(
             }
         }
     }
+    fun traceTailScrollTransfer(stage: String, viewport: StreamingTailViewport, key: String?,
+        availableY: Float? = null, consumedY: Float? = null) {
+        if (!ChatGeometryTrace.active) return
+        val layout = listState.layoutInfo
+        val row = layout.visibleItemsInfo.firstOrNull { it.key == key }
+        if (row == null && !viewport.bounded && availableY != null) return
+        ChatGeometryTrace.record("chat_tail_scroll_transfer",
+            "stage" to stage, "owner" to viewport.diagnosticOwner, "touch_epoch" to touchEpoch,
+            "available_velocity_y_px_s" to availableY, "consumed_velocity_y_px_s" to consumedY,
+            "pointer_pressed" to (handoffPointer.epoch == touchEpoch && handoffPointer.pressed),
+            "inner_scrolling" to viewport.scroller?.isScrollInProgress,
+            "outer_scrolling" to listState.isScrollInProgress, "follow_bottom" to followBottom,
+            "bounded" to viewport.bounded, "inner_offset_px" to viewport.scrollOffset,
+            "inner_max_px" to viewport.maxOffset, "boundary_delta_px" to viewport.boundaryDelta,
+            "outer_can_scroll_forward" to listState.canScrollForward,
+            "outer_can_scroll_backward" to listState.canScrollBackward,
+            "first_index" to listState.firstVisibleItemIndex, "first_offset_px" to listState.firstVisibleItemScrollOffset,
+            "row_origin_px" to row?.let { it.offset + viewport.viewportOffset - viewport.scrollOffset },
+            "row_height_px" to row?.size, "viewport_top_px" to visibleTop(layout))
+    }
     val boundaryRequests = nestedStates.mapNotNull { (key, state) ->
         state.boundaryDelta.takeIf { it != 0f }?.let { key to it }
     }
@@ -1350,6 +1371,7 @@ internal fun ChatMessageList(
             var unwrapped = false
             var committed = false
             try {
+                traceTailScrollTransfer("edge_stop", viewport, key)
                 viewport.scroller?.stopScroll(MutatePriority.PreventUserInput)
                 listState.stopScroll(MutatePriority.PreventUserInput)
                 if (!current()) return@LaunchedEffect
@@ -1425,6 +1447,7 @@ internal fun ChatMessageList(
             if (!ownsMigration()) return@LaunchedEffect
         }
         if (!ownsMigration()) return@LaunchedEffect
+        traceTailScrollTransfer("settled_stop", nestedTail, tail.listKey)
         nestedTail.scroller?.stopScroll(MutatePriority.PreventUserInput)
         if (!ownsMigration()) return@LaunchedEffect
         listState.stopScroll(MutatePriority.PreventUserInput)
@@ -1449,6 +1472,7 @@ internal fun ChatMessageList(
             // waiting another frame here would expose a one-frame anchor jump.
             listState.scrollToItem(index, offset + delta)
             committed = true
+            traceTailScrollTransfer("settled_placed", nestedTail, tail.listKey)
         } finally {
             if (unwrapped && !committed) nestedTail.bounded = true
             nestedTail.migrating = false
@@ -1647,6 +1671,7 @@ internal fun ChatMessageList(
     fun noteNavigationScroll() {
         if (navigationAvailable) navigationInteraction = android.os.SystemClock.uptimeMillis()
     }
+    val tailScrollTransferTrace by rememberUpdatedState(::traceTailScrollTransfer)
     val historyGestures = remember(listState) {
         object : NestedScrollConnection {
             private fun traceBottomEdge(stage: String, available: Offset, source: NestedScrollSource, consumedY: Float?) {
@@ -1712,6 +1737,18 @@ internal fun ChatMessageList(
                 traceHandoffScroll("post", available, source, consumedY = consumed.y)
                 traceBottomEdge("post", available, source, consumedY = consumed.y)
                 return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (ChatGeometryTrace.active && available.y != 0f)
+                    tailScrollTransferTrace("pre_fling", currentNestedTail, assistantOwnerKey, available.y, null)
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (ChatGeometryTrace.active && (consumed.y != 0f || available.y != 0f))
+                    tailScrollTransferTrace("post_fling", currentNestedTail, assistantOwnerKey, available.y, consumed.y)
+                return Velocity.Zero
             }
         }
     }

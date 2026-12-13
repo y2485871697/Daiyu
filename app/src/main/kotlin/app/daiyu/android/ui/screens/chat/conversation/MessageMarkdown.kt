@@ -684,8 +684,19 @@ private fun MarkdownBlockBody(block: MarkdownBlock, openLink: (String) -> Unit, 
             }
         }
         is MarkdownBlock.Table -> MarkdownTable(block, openLink, visibility, paintOffset = paintOffset)
-        MarkdownBlock.Rule -> Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp)
-            .background(MiuixTheme.colorScheme.outline.copy(alpha = 0.5f)))
+        MarkdownBlock.Rule -> {
+            val ink = LocalMarkdownInk.current
+            val control = LocalReplyPlayback.current?.control
+            // A rule occupies one reveal slot but has no text node to acknowledge it.
+            // Wait for the real rule draw at its end before allowing the following leaf to start.
+            val ready = remember(ink, paintOffset) { derivedStateOf { ink?.position == paintOffset + 1.0 } }
+            Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp)
+                .drawWithContent {
+                    drawContent()
+                    if (ready.value && control?.stopped != true) ink?.acknowledgeDraw(paintOffset, 1)
+                }
+                .background(MiuixTheme.colorScheme.outline.copy(alpha = 0.5f)))
+        }
     }
 }
 

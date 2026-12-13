@@ -31,7 +31,7 @@ class TypewriterHapticsContract(unittest.TestCase):
         text = source.split("onVisibleAdvance = {", 1)[1].split("onRevealSettled =", 1)[0]
         for token in ["listState.layoutInfo", "currentOcclusionPx", "scrollResumed", "RunStatus.COMPLETED",
                       "it.key == turn.listKey", "it.size > 0", "it.offset < visibleBottom",
-                      "it.offset + it.size > layout.viewportStartOffset", "actions.onVisibleTextAdvance(turn.listKey)"]:
+                      "it.offset + it.size > visibleTop(layout)", "actions.onVisibleTextAdvance(turn.listKey)"]:
             self.assertIn(token, text)
         self.assertNotIn("setVisibleOutput", text)
 

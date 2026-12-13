@@ -54,7 +54,7 @@ class MessageRevisionExitContract(unittest.TestCase):
         viewport = rows.split('val replacementViewportHeight by', 1)[1].split('val replacementAnchor =', 1)[0]
         self.assertIn('remember(listState, anchoredReplacement?.replaceFromKey)', viewport)
         self.assertIn('derivedStateOf {', viewport)
-        self.assertIn('if (anchoredReplacement?.replaceFromKey == null) 0 else listState.layoutInfo.viewportSize.height', viewport)
+        self.assertIn('listState.layoutInfo.viewportSize.height - currentHeaderInsetPx', viewport)
         self.assertIn('replacementViewportHeight, touchEpoch, scrollRequest?.serial)', rows)
         self.assertNotIn('listState.layoutInfo.viewportSize.height, touchEpoch', rows)
         self.assertIn('replacementSpace.anchorMessageId', rows)

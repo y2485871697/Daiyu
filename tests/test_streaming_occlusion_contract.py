@@ -457,7 +457,7 @@ class StreamingOcclusionContract(unittest.TestCase):
 
     def test_padded_inner_clip_keeps_the_real_list_top_without_moving_layout(self):
         source = CHAT.read_text()
-        self.assertIn("contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 11.dp", source)
+        self.assertIn("contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerTopInset + 11.dp", source)
         self.assertIn("11.dp.roundToPx() + currentFollowClearancePx", source)
         device = DEVICE.read_text()
         for token in ('testTag("follow-window-host")', 'captureToImage().toPixelMap()',
@@ -661,7 +661,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         cleanup = source.split('LaunchedEffect(listState, turnKeys, assistantOwnerKey)', 1)[1].split('val boundaryRequests', 1)[0]
         self.assertIn('key == assistantOwnerKey && followBottom', cleanup)
         self.assertIn('(key != assistantOwnerKey || !followBottom)', cleanup)
-        self.assertIn('bottom <= layout.viewportStartOffset || top >= layout.viewportEndOffset', cleanup)
+        self.assertIn('bottom <= visibleTop(layout) || top >= layout.viewportEndOffset', cleanup)
         self.assertIn('viewport.scrollOffset = 0f', cleanup)
         owner = DEVICE.read_text().split('fun testRunningOwnerViewportHasRealContentWhenReaderScrollsBackIntoIt()', 1)[1].split('fun testContinuousEveryFrameGrowth', 1)[0]
         for token in ('height = 2400.dp', 'manualNonzeroPosition()', 'messageId = "u0"', 'sawRealStart && observedUnwrapped', 'assertTrue(running)', 'assertFalse(appendAssistant)'):

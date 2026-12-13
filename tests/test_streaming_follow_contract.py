@@ -48,7 +48,7 @@ class StreamingFollowContract(unittest.TestCase):
         self.assertIn("val followDistance = maxOf(overflow.toFloat(), obscuredTail.toFloat())", self.follow)
         self.assertIn("if (followDistance <= 0f)", self.follow)
         self.assertIn("val alignment = sidebarLandingOwnsFollow() || resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing", " ".join(self.follow.split()))
-        self.assertIn("last.size >= layout.viewportSize.height - currentOcclusionPx", self.follow)
+        self.assertIn("last.size >= layout.viewportSize.height - currentHeaderInsetPx - currentOcclusionPx", self.follow)
         self.assertIn("if (!alignment && !documentOverflow)", self.follow)
         self.assertIn("var delta = if (alignment || documentOverflow) followDistance else 0f", self.follow)
         self.assertIn("val frameFollowDistance = maxOf(frameOverflow.toFloat(), frameObscuredTail.toFloat())", self.follow)

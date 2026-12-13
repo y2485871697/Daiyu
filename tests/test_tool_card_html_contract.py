@@ -80,7 +80,7 @@ class ToolCardHtmlContractTest(unittest.TestCase):
         for token in ('Text(stateLabel', 'ToolActivityUi.STOPPING -> "所属运行停止中"',
                       'ToolActivityUi.STOPPED -> "所属运行已停止"',
                       'ToolActivityUi.INTERRUPTED -> "所属运行已中断"',
-                      'ToolCategoryContent(step.category, it)', 'toolContent(step)',
+                      'ToolCategoryContent(step.category, it)', 'toolContent(body)',
                       'ToolDetailSection(section,'):
             self.assertIn(token, shell)
         content = (CHAT / "ToolCategoryContent.kt").read_text()
@@ -192,7 +192,7 @@ class ToolCardHtmlContractTest(unittest.TestCase):
         self.assertIn('val truncated = content.length > 240', preview)
         self.assertNotIn('.trim()', preview)
         content = (CHAT / 'ToolCategoryContent.kt').read_text()
-        self.assertIn('Text(preview.text, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)', content)
+        self.assertIn('Text(preview.text, modifier = Modifier.fillMaxWidth()', content)
         self.assertIn('val previewPadding = if (log) PaddingValues(horizontal = 8.dp, vertical = 6.dp)', content)
         self.assertIn('ToolOutputDialog(document', content)
         dialog = (CHAT / 'ToolOutputDialog.kt').read_text()
@@ -242,7 +242,8 @@ class ToolCardHtmlContractTest(unittest.TestCase):
         self.assertIn('measured.isLineEllipsized(line)', readability)
         regression = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ReasoningWorkflowTest.kt').read_text()
         self.assertIn('fun testMixedResultCountsUpdateWithoutReopeningOrDuplicatingRows', regression)
-        self.assertIn('已完成5步', regression)
+        self.assertIn('ui.onNodeWithText("已完成3步").assertIsDisplayed()', regression)
+        self.assertIn('ui.onNodeWithText("已完成4步").assertIsDisplayed()', regression)
         self.assertIn('assertEquals(state, turn.workProcess!!.segments.flatMap { it.steps }.single().state)', regression)
 
 if __name__ == "__main__":

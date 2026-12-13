@@ -86,7 +86,7 @@ class JankDiagnosticsContract(unittest.TestCase):
             self.assertIn(token, probe)
         self.assertLess(probe.index('handoff.edgeHandoffConsumedY += consumedY'),
                         probe.index('handoff.edgeHandoffScrollSamples >= 24'))
-        self.assertIn('traceHandoffScroll("pre", available, source, consumedY = null)', chat)
+        self.assertIn('traceHandoffScroll("pre", available, source, consumedY = null, replayY = replayY)', chat)
         self.assertIn('traceHandoffScroll("post", available, source, consumedY = consumed.y)', chat)
         draw = chat.split('sample("chat_tail_edge_handoff_draw"', 1)[1].split('userMessageEntrance?', 1)[0]
         for field in ('total_consumed_y_px', 'anchor_index', 'anchor_offset_px', 'preceding_height_px'):
@@ -94,9 +94,8 @@ class JankDiagnosticsContract(unittest.TestCase):
 
     def test_tail_edge_handoff_compares_nested_scroll_with_the_original_pointer(self):
         chat = (APP / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
-        pointer = chat.split('val tracePointer =', 1)[1].split('val movement =', 1)[0]
-        self.assertIn('ChatGeometryTrace.active', pointer)
-        self.assertIn('handoffPointer.begin(touchEpoch, down.uptimeMillis)', pointer)
+        pointer = chat.split('val pointerEpoch = touchEpoch', 1)[1].split('val movement =', 1)[0]
+        self.assertIn('handoffPointer.begin(pointerEpoch, down.uptimeMillis)', pointer)
         self.assertIn('change.position.y - change.previousPosition.y', pointer)
         self.assertLess(pointer.index('PointerEventPass.Initial'), pointer.index('PointerEventPass.Final'))
         self.assertNotIn('.consume(', pointer)

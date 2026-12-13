@@ -246,33 +246,6 @@ internal class StreamingTextClearance {
         height <= availableHeight(coordinates) + .01f
 }
 
-// Non-snapshot bookkeeping for an opted-in trace, not a second gesture recognizer.
-private class ChatHandoffPointerTrace {
-    var epoch = -1L
-    var sequence = 0
-    var deltaY = 0f
-    var totalY = 0f
-    var uptimeMs = 0L
-    var pressed = false
-
-    fun begin(gesture: Long, uptime: Long) {
-        epoch = gesture
-        sequence = 0
-        deltaY = 0f
-        totalY = 0f
-        uptimeMs = uptime
-        pressed = true
-    }
-
-    fun observe(delta: Float, uptime: Long, isPressed: Boolean) {
-        sequence++
-        deltaY = delta
-        totalY += delta
-        uptimeMs = uptime
-        pressed = isPressed
-    }
-}
-
 internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementModifier {
     var remeasurement: Remeasurement? = null
         private set
@@ -670,7 +643,7 @@ internal fun ChatMessageList(
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex,
         initialFirstVisibleItemScrollOffset = restoreOffset, prefetchStrategy = rowPrefetch)
     val dragging by listState.interactionSource.collectIsDraggedAsState()
-    val handoffPointer = remember(listState) { ChatHandoffPointerTrace() }
+    val handoffPointer = remember(listState) { ChatHandoffPointer() }
     val followIntentState = rememberSaveable { mutableStateOf(true) }
     var followBottom by followIntentState
     var wasDragged by remember { mutableStateOf(false) }
@@ -1386,6 +1359,7 @@ internal fun ChatMessageList(
                 viewport.bounded = false
                 unwrapped = true
                 listState.scrollToItem(index, offset + delta)
+                if (current() && currentNestedTail === viewport) handoffPointer.arm(epoch)
                 if (trace) {
                     val layout = listState.layoutInfo
                     viewport.edgeHandoffExpectedOrigin = originBefore?.plus(remainder)
@@ -1678,7 +1652,8 @@ internal fun ChatMessageList(
                     "tail_max_offset_px" to tail.maxOffset)
             }
 
-            private fun traceHandoffScroll(stage: String, available: Offset, source: NestedScrollSource, consumedY: Float?) {
+            private fun traceHandoffScroll(stage: String, available: Offset, source: NestedScrollSource,
+                consumedY: Float?, replayY: Float = 0f) {
                 if (!app.daiyu.android.diagnostics.ChatGeometryTrace.active ||
                     (available.y == 0f && (consumedY == null || consumedY == 0f))) return
                 val handoff = currentNestedTail
@@ -1693,6 +1668,7 @@ internal fun ChatMessageList(
                     "owner" to handoff.diagnosticOwner, "stage" to stage, "touch_epoch" to touchEpoch,
                     "user_input" to (source == NestedScrollSource.UserInput), "available_y_px" to available.y,
                     "consumed_y_px" to consumedY, "total_consumed_y_px" to handoff.edgeHandoffConsumedY,
+                    "pointer_replay_y_px" to replayY,
                     "pointer_events_since_handoff" to (handoffPointer.sequence - handoff.edgeHandoffPointerSequence).takeIf { samePointer },
                     "pointer_y_since_handoff_px" to (handoffPointer.totalY - handoff.edgeHandoffPointerTotalY).takeIf { samePointer },
                     "pointer_last_dy_px" to handoffPointer.deltaY.takeIf { samePointer },
@@ -1703,7 +1679,9 @@ internal fun ChatMessageList(
             }
 
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                traceHandoffScroll("pre", available, source, consumedY = null)
+                val replayY = if (source == NestedScrollSource.UserInput)
+                    handoffPointer.takeReplay(touchEpoch, available.y) else 0f
+                traceHandoffScroll("pre", available, source, consumedY = null, replayY = replayY)
                 traceBottomEdge("pre", available, source, consumedY = null)
                 // Even a swipe that the list cannot consume at its edge has a direction.
                 if (source == NestedScrollSource.UserInput && abs(available.y) > abs(available.x)) {
@@ -1712,7 +1690,7 @@ internal fun ChatMessageList(
                     navigationAnchor = null
                     noteNavigationScroll()
                 }
-                return Offset.Zero
+                return Offset(0f, replayY)
             }
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
@@ -2547,25 +2525,28 @@ internal fun ChatMessageList(
                 touchEpoch++
                 navigationAnchor = null
                 historyGestureObserved = false
-                val tracePointer = app.daiyu.android.diagnostics.ChatGeometryTrace.active
-                if (tracePointer) handoffPointer.begin(touchEpoch, down.uptimeMillis)
-                do {
-                    if (tracePointer) {
+                val pointerEpoch = touchEpoch
+                handoffPointer.begin(pointerEpoch, down.uptimeMillis)
+                try {
+                    do {
                         // Sample before nested scroll dispatch on Main, without consuming the event.
                         val initial = awaitPointerEvent(PointerEventPass.Initial)
                         val change = initial.changes.firstOrNull { it.id == down.id }
+                        if (initial.changes.any { it.id != down.id && it.pressed }) handoffPointer.end(pointerEpoch)
                         if (change != null) handoffPointer.observe(change.position.y - change.previousPosition.y,
                             change.uptimeMillis, change.pressed)
-                    }
-                    val event = awaitPointerEvent(PointerEventPass.Final)
-                    val movement = event.changes.firstOrNull { it.id == down.id }?.let { it.position - down.position }
-                    if (movement != null && abs(movement.y) > viewConfiguration.touchSlop &&
-                        abs(movement.y) > abs(movement.x) && !historyGestureObserved) {
-                        historyScrollForward = movement.y < 0f
-                        historyGestureObserved = true
-                        noteNavigationScroll()
-                    }
-                } while (event.changes.any { it.pressed })
+                        val event = awaitPointerEvent(PointerEventPass.Final)
+                        val movement = event.changes.firstOrNull { it.id == down.id }?.let { it.position - down.position }
+                        if (movement != null && abs(movement.y) > viewConfiguration.touchSlop &&
+                            abs(movement.y) > abs(movement.x) && !historyGestureObserved) {
+                            historyScrollForward = movement.y < 0f
+                            historyGestureObserved = true
+                            noteNavigationScroll()
+                        }
+                    } while (event.changes.any { it.pressed })
+                } finally {
+                    handoffPointer.end(pointerEpoch)
+                }
                 disclosureViewport.pointerUp()
             }
         },

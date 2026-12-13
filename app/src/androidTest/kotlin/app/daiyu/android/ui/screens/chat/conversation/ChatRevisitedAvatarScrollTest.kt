@@ -101,6 +101,32 @@ class ChatRevisitedAvatarScrollTest : WiredActivityTestCase() {
         }
     }
 
+    fun testTransferredDragDiscardsOnlyTheTravelAlreadyAppliedByTheInnerReply() {
+        val pointer = ChatHandoffPointer()
+        // Real-device totals: 823 px before unwrap, 128 px from three new samples.
+        pointer.begin(2L, 0L)
+        pointer.observe(822.9209f, 1L, true)
+        pointer.arm(2L)
+        pointer.observe(44f, 2L, true)
+        pointer.observe(42.23145f, 3L, true)
+        pointer.observe(42.16992f, 4L, true)
+        assertEquals(128.40137f, 925.32227f - pointer.takeReplay(2L, 925.32227f), .001f)
+        pointer.observe(128.8291f, 5L, true)
+        assertEquals(0f, pointer.takeReplay(2L, 128.8291f), .001f)
+
+        // A genuinely fast movement is not capped. A new press and an ended press are unarmed.
+        pointer.begin(3L, 6L)
+        pointer.arm(3L)
+        pointer.observe(900f, 7L, true)
+        assertEquals(0f, pointer.takeReplay(3L, 890f), .001f)
+        pointer.arm(3L)
+        pointer.begin(4L, 8L)
+        assertEquals(0f, pointer.takeReplay(4L, 900f), .001f)
+        pointer.arm(4L)
+        pointer.end(4L)
+        assertEquals(0f, pointer.takeReplay(4L, 900f), .001f)
+    }
+
     fun testFinishedWorkflowMeasuresItsProseAndFooterOnTheFirstMount() {
         val firstText = "First archived workflow answer " + "alpha ".repeat(31)
         val finalText = "Final archived workflow answer " + "beta ".repeat(43)

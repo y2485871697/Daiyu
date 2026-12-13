@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.ui.test.*
 import app.daiyu.android.media.ImageAttachmentOwner
 import app.daiyu.android.model.ProviderSnapshot
+import app.daiyu.android.storage.ModelSettings
 import java.io.ByteArrayOutputStream
 import app.daiyu.android.domain.*
 
@@ -11,7 +12,9 @@ class ConversationBatchDeleteActivityTest : WiredActivityTestCase() {
     private val deleteNotice = java.util.concurrent.atomic.AtomicReference<String?>()
 
     internal override fun createFixture() = RunControlFixture(instrumentation.targetContext,
-        acceptFixtureImages = true).also { created ->
+        acceptFixtureImages = true,
+        initialSettings = ModelSettings("https://example.invalid", "run-control", "synthetic-key", false,
+            visionOverride = true)).also { created ->
         created.controller.observe {
             created.controller.dataNotice?.let { deleteNotice.set(it) }
         }
@@ -143,16 +146,22 @@ class ConversationBatchDeleteActivityTest : WiredActivityTestCase() {
             ByteArrayOutputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)); it.toByteArray() }
         } finally { bitmap.recycle() }
         val image = fixture.controller.imageAttachments.store.import(imageOwner, png.inputStream())
-        val settings = fixture.controller.providers.freezeActive().settings
-        val provider = ProviderSnapshot.capture(settings, settings.protocol, imageInputSupported = true)
+        val caption = "keep image run active during deletion"
+        fixture.database.draft(running.id, caption)
+        val configuration = fixture.controller.freezeConversationProvider(running.id)
+        val provider = ProviderSnapshot.capture(configuration.settings)
+        assertEquals(true, provider.imageInputSupported)
         val model = fixture.session("image reply stays active", holdSeconds = 90)
         val receipt = java.util.concurrent.atomic.AtomicReference<ImageSendResult>()
         mainThread {
             assertNotNull(fixture.controller.sendImages(running, imageOwner, 1,
-                listOf(ImageSendPart.Image(image)), provider, "") { receipt.set(it) })
+                listOf(ImageSendPart.Text(caption), ImageSendPart.Image(image)), provider, caption,
+                configuration = configuration) { receipt.set(it) })
         }
-        awaitControl("image receipt and model open") { receipt.get() != null && model.entered.count == 0L }
-        assertTrue(receipt.get() is ImageSendResult.Accepted)
+        awaitControl("image send receipt") { receipt.get() != null }
+        assertTrue("image send was not accepted: ${receipt.get()} / ${fixture.controller.problem}",
+            receipt.get() is ImageSendResult.Accepted)
+        awaitControl("image model open") { model.entered.count == 0L }
         assertMixedSelectionKeepsRun(running, idle, survivor, model)
     }
 

@@ -10,6 +10,9 @@ import app.daiyu.android.attachments.OpenAttachmentActivity
 import app.daiyu.android.attachments.OpenedFileStore
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.Conversation
+import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageBlock
+import app.daiyu.android.platform.PlatformSafGrants
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -20,7 +23,7 @@ import org.json.JSONObject
 class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
     fun testParallelReplyElsewhereDoesNotBlockNewChatAttachments() = verifyEntries(parallel = true, standalone = true)
     fun testNonParallelReplyElsewhereDoesNotBlockAnotherChatAttachments() = verifyEntries(parallel = false, standalone = false)
-    fun testCurrentConversationRunStillBlocksAllThreeEntries() = verifyEntries(parallel = false, standalone = false, sameOwner = true)
+    fun testCurrentReplyAllowsAllThreeEntriesAndKeepsItsNextDraft() = verifyEntries(parallel = true, standalone = false, sameOwner = true)
 
     private fun verifyEntries(parallel: Boolean, standalone: Boolean, sameOwner: Boolean = false) {
         val context = instrumentation.targetContext
@@ -31,13 +34,15 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
             else -> fixture.database.create("default")
         }
         val body = "unsent draft for attachment reproduction"
-        if (target != null) fixture.database.draft(target.id, body)
+        val prompt = "only this text is submitted to the model"
+        val initialDraft = if (sameOwner) prompt else body
+        if (target != null) fixture.database.draft(target.id, initialDraft)
         awaitControl("initial editor ready") { !fixture.controller.dataBusy }
         mainThread {
             activity.select(target)
             if (target == null) retainedControls(activity).onTextChange(body)
         }
-        assertDraft(body)
+        assertDraft(initialDraft)
         dismissIme()
         val originalDiagnostics = RuntimeDiagnostics.enabled
         RuntimeDiagnostics.enabled = true
@@ -49,13 +54,30 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
         val content = File(directory, "content").apply { writeText("local fixture; never sent to a model") }
         File(directory, "metadata.json").writeText(JSONObject().put("name", name).put("mime", "text/plain")
             .put("size", content.length()).toString())
+        val tree = Uri.parse("content://reference-fixture.invalid/tree/selected%20directory")
+        val fixturePrefs = "attachment-test-${directory.name}"
+        val persisted = CopyOnWriteArrayList<Uri>()
+        val fixtureGrants = PlatformSafGrants(context.getSharedPreferences(fixturePrefs, 0),
+            { persisted.toList() }, { assertTrue(persisted.addIfAbsent(it)) }, { persisted.remove(it); Unit })
+        // A synthetic picker result cannot create an Android system grant; substitute only the grant backend.
+        // MainActivity still launches/settles the real contracts and persists the normal draft references.
+        val grantsField = MainActivity::class.java.getDeclaredField("platformSaf\$delegate").apply { isAccessible = true }
+        val oldGrantDelegate = mainThreadValue { grantsField.get(activity) }
+        mainThread { grantsField.set(activity, lazyOf(fixtureGrants)) }
         val launches = CopyOnWriteArrayList<String>()
         val picker = object : Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
                 val action = intent.action ?: return null
-                if (action != Intent.ACTION_OPEN_DOCUMENT && action != Intent.ACTION_OPEN_DOCUMENT_TREE) return null
+                val selected = when (action) {
+                    Intent.ACTION_OPEN_DOCUMENT -> uri
+                    Intent.ACTION_OPEN_DOCUMENT_TREE -> tree
+                    else -> return null
+                }
                 launches += action
-                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+                val read = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                assertEquals(read, intent.flags and read)
+                assertEquals(0, intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                return Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(selected).addFlags(read))
             }
         }
         instrumentation.addMonitor(picker)
@@ -64,28 +86,43 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
         var acceptedCopy: OpenedFileStore.Document? = null
         val store = OpenedFileStore(context)
         try {
-            startRun(running, parallel)
-            awaitControl("background model entered and stays active") { model.entered.count == 0L && !fixture.controller.dataBusy }
+            if (sameOwner) node("chat-send").assertIsEnabled().performClick() else startRun(running, parallel)
+            awaitControl("fixture model entered and send receipt settled") {
+                model.entered.count == 0L && !fixture.controller.dataBusy && fixture.controller.textSendState() == null
+            }
             val run = checkNotNull(fixture.controller.activeFor(running.id))
             assertEquals(run.runId, fixture.controller.active?.runId)
             assertEquals(if (sameOwner) run.runId else null, fixture.controller.activeFor(target?.id)?.runId)
             assertEquals(target?.id?.value, fixture.controller.preferences.getString("selected", null))
-            val before = draftOf(target)
-            if (!sameOwner) assertEquals(body, before)
-            val messages = if (sameOwner) null else target?.let { fixture.database.messages(it.id) }
+            if (sameOwner) {
+                assertDraft("")
+                mainThread { retainedControls(activity).onTextChange(body) }
+                assertDraft(body)
+                dismissIme()
+            }
+            assertEquals(body, draftOf(target))
+            val sent = userMessages(running)
+            val targetBefore = target?.let(::userMessages)
+            if (sameOwner) {
+                assertEquals(listOf(prompt), sent.single().blocks.filterIsInstance<MessageBlock.Text>().map { it.text })
+                assertEquals(listOf(prompt), fixture.histories.single().filter { it.role == Message.USER_ROLE }
+                    .flatMap { it.blocks.filterIsInstance<MessageBlock.Text>().map { block -> block.text } })
+            }
 
             for ((index, pair) in pickerRoutes.withIndex()) {
                 val (tag, route) = pair
                 openPicker(tag)
-                if (sameOwner) {
-                    awaitEntry(since, route, "LAUNCH_BLOCKED", "ACTIVE_RUN")
-                    assertTrue("$route must not launch against its own active run", launches.isEmpty())
-                } else {
-                    awaitEntry(since, route, "LAUNCH_REQUESTED")
-                    ui.waitUntil(10_000) { launches.size == index + 1 }
-                    awaitEntry(since, route, "RESULT_CANCELLED")
-                }
+                awaitEntry(since, route, "LAUNCH_REQUESTED")
+                ui.waitUntil(10_000) { launches.size == index + 1 }
+                awaitEntry(since, route, "DRAFT_ADDED")
+                node("chat-reference:$index").assertIsDisplayed()
+                assertEquals(run.runId, fixture.controller.activeFor(running.id)?.runId)
             }
+            assertEquals(listOf(uri, tree), persisted.toList())
+            assertEquals(setOf(uri, tree), fixtureGrants.grants().toSet())
+            val afterPickers = draftOf(target)
+            assertTrue(afterPickers.startsWith("$body\n文件引用（未读取）：$uri\n"))
+            assertTrue(afterPickers.contains("\n目录引用（未读取）：$tree\n"))
             mainThread {
                 activity.startActivity(Intent(Intent.ACTION_SEND).setClass(activity, OpenAttachmentActivity::class.java)
                     .setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri)
@@ -93,32 +130,37 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
             }
             awaitEntry(since, "EXTERNAL_OPEN", "COPY_FINISHED", count = 1)
             awaitEntry(since, "EXTERNAL_OPEN", "HANDOFF_QUEUED", count = 1)
-            if (sameOwner) {
-                awaitEntry(since, "EXTERNAL_OPEN", "CHAT_BLOCKED", "ACTIVE_RUN")
-                assertEquals(before, draftOf(target))
-            } else {
-                awaitEntry(since, "EXTERNAL_OPEN", "DRAFT_ADDED", count = 1)
-                val draft = draftOf(target)
-                val reference = draft.lineSequence().single { it.startsWith("文件引用（未读取）：") }
-                val copyUri = Uri.parse(reference.substringAfter('：'))
-                val copied = store.document(copyUri)
-                acceptedCopy = copied
-                assertFalse(uri == copyUri)
-                assertEquals(name, copied.name)
-                assertEquals("$before\n${copied.reference()}", draft)
-                assertDraft(before)
-                node("chat-reference:0").assertIsDisplayed()
-                assertEquals(messages, target?.let { fixture.database.messages(it.id) })
-                assertEquals(listOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_OPEN_DOCUMENT_TREE), launches.toList())
-            }
+            awaitEntry(since, "EXTERNAL_OPEN", "DRAFT_ADDED", count = 1)
+            val draft = draftOf(target)
+            val reference = draft.lineSequence().last { it.startsWith("文件引用（未读取）：") }
+            val copyUri = Uri.parse(reference.substringAfter('：'))
+            val copied = store.document(copyUri)
+            acceptedCopy = copied
+            assertFalse(uri == copyUri)
+            assertEquals(name, copied.name)
+            assertEquals("$afterPickers\n${copied.reference()}", draft)
+            assertDraft(body)
+            node("chat-reference:2").assertIsDisplayed()
+            assertEquals(listOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_OPEN_DOCUMENT_TREE), launches.toList())
             assertEquals(run.runId, fixture.controller.activeFor(running.id)?.runId)
             assertEquals(1L, model.cancelled.count)
+            assertEquals(sent, userMessages(running))
+            assertEquals(targetBefore, target?.let(::userMessages))
             assertEquals(1, fixture.opens.get())
-            android.util.Log.i("AttachmentRunRepro", "All three verified: parallel=$parallel standalone=$standalone sameOwner=$sameOwner")
+            if (sameOwner) {
+                model.release.countDown()
+                awaitControl("same reply finished without consuming the draft") { fixture.controller.activeFor(running.id) == null }
+                assertEquals(draft, draftOf(target))
+                assertEquals(sent, userMessages(running))
+                assertEquals(1, fixture.opens.get())
+            }
+            android.util.Log.i("AttachmentRunRepro", "All three added to draft: parallel=$parallel standalone=$standalone sameOwner=$sameOwner")
         } finally {
             model.release.countDown()
             instrumentation.removeMonitor(picker)
             RuntimeDiagnostics.enabled = originalDiagnostics
+            mainThread { grantsField.set(activity, oldGrantDelegate) }
+            context.deleteSharedPreferences(fixturePrefs)
             acceptedCopy?.let(store::remove)
             directory.deleteRecursively()
         }
@@ -126,6 +168,9 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
 
     private fun draftOf(target: Conversation?): String = if (target == null) fixture.database.draft()
         else fixture.database.conversations().single { it.id == target.id }.draft
+
+    private fun userMessages(conversation: Conversation) = fixture.database.messages(conversation.id)
+        .map { it.second }.filter { it.role == Message.USER_ROLE }
 
     private fun startRun(running: Conversation, parallel: Boolean) {
         val prompt = "run in a different chat"

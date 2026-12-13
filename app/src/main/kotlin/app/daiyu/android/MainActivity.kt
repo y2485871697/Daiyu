@@ -1296,13 +1296,12 @@ class MainActivity : ComponentActivity() {
         RuntimeDiagnostics.attachmentEntry(route, phase, reason)
         android.util.Log.i("DaiyuReference", "${route.name} ${phase.name}${reason?.let { " reason=${it.name}" }.orEmpty()}")
     }
-    // References modify the selected draft, not a different conversation's active reply.
+    // A picker writes only to the draft, even while that conversation has a live reply.
     private fun chatReferenceBlocker(): EntryReason? = when {
         !activityUsable() -> EntryReason.ACTIVITY_UNUSABLE
         !selectionReady -> EntryReason.SELECTION_NOT_READY
         retainedPage != "chat" || sidebarVisible -> EntryReason.CHAT_NOT_VISIBLE
         !controller.ready || controller.dataBusy -> EntryReason.CONTROLLER_BUSY
-        controller.activeFor(selected?.id) != null -> EntryReason.ACTIVE_RUN
         pendingTextSend != null || controller.textSendState() != null -> EntryReason.TEXT_SEND_PENDING
         !(inlineMessageEditor?.let { !it.uncertain } ?:
             (!imageHost.busy && !imageHost.hasAttachments && videoHost.state.items.isEmpty())) -> EntryReason.EDITOR_OR_MEDIA_BUSY
@@ -8805,7 +8804,6 @@ class MainActivity : ComponentActivity() {
                 !controller.ready || !selectionReady -> EntryReason.SELECTION_NOT_READY
                 batch.conversation != selected?.id?.value -> EntryReason.OWNER_CHANGED
                 controller.dataBusy -> EntryReason.CONTROLLER_BUSY
-                controller.activeFor(selected?.id) != null -> EntryReason.ACTIVE_RUN
                 pendingTextSend != null || controller.textSendState() != null -> EntryReason.TEXT_SEND_PENDING
                 imageHost.busy || imageHost.hasAttachments || videoHost.state.items.isNotEmpty() -> EntryReason.EDITOR_OR_MEDIA_BUSY
                 videoSending || shizukuWritesBlocked -> EntryReason.WRITE_IN_PROGRESS

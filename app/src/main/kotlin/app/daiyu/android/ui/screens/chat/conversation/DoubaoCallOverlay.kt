@@ -473,18 +473,13 @@ private fun CallGeniePanel(
                         drawImage(bitmap, dstOffset = IntOffset(-outset, -outset), dstSize = captureSize)
                         return@drawWithContent
                     }
+                    val p = progress.value
+                    if (p <= 0f) return@drawWithContent
                     val position = panelPosition?.invoke() ?: panelBounds.topLeft
                     val endpointCenter = anchorBounds.center - position
-                    val endpointSize = 6.dp.toPx()
-                    // Both directions share the same handoff. Hide the entire raster (including
-                    // its shadow) until the strips have started to fan out from the dot.
-                    val p = progress.value
-                    val rasterAlpha = DoubaoGenieGeometry.smooth((p - .03f) / .07f)
-                    if (rasterAlpha < 1f) {
-                        drawCircle(Color(0xFFA18AC7), radius = endpointSize / 2f,
-                            center = endpointCenter, alpha = 1f - rasterAlpha)
-                        if (rasterAlpha == 0f) return@drawWithContent
-                    }
+                    // Taper the neck and its shadow to zero at the button center. Keep a
+                    // nonzero width in flight so delayed strips don't all fold flat at once.
+                    val endpointSize = 6.dp.toPx() * DoubaoGenieGeometry.smooth(p / .25f)
                     val sourceWidth = bitmap.width.toFloat()
                     val sourceHeight = bitmap.height.toFloat()
                     val anchor = DoubaoGenieGeometry.Bounds(
@@ -499,7 +494,7 @@ private fun CallGeniePanel(
                             clipRect(0f, 0f, sourceWidth, strip.sourceHeight)
                             translate(0f, -strip.sourceY)
                         }) {
-                            drawImage(bitmap, alpha = rasterAlpha)
+                            drawImage(bitmap)
                         }
                     }
                 }

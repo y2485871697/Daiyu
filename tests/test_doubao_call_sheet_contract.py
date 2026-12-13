@@ -227,10 +227,22 @@ class DoubaoCallSheetContractTest(unittest.TestCase):
         composition += panel.split('val panelWidth =', 1)[1].split('.drawWithContent {', 1)[0]
         self.assertNotIn('progress.value', composition)
         morph = overlay.split('// Never replay the full live display list once per strip.', 1)[1].split('.clip(shape)', 1)[0]
-        self.assertIn('drawImage(bitmap)', morph)
+        self.assertIn('drawImage(bitmap, alpha = rasterAlpha)', morph)
         self.assertIn('if (progress.value == 1f)', morph)
         self.assertIn('drawImage(bitmap, dstOffset = IntOffset(-outset, -outset), dstSize = captureSize)', morph)
         self.assertNotIn('drawLayer(', morph)
+
+    def test_genie_draws_only_a_dot_at_the_voice_entry_before_revealing_the_raster(self):
+        overlay = (CHAT / 'DoubaoCallOverlay.kt').read_text()
+        morph = overlay.split('// Never replay the full live display list once per strip.', 1)[1].split('.clip(shape)', 1)[0]
+        self.assertIn('val endpointCenter = anchorBounds.center - position', morph)
+        self.assertIn('val endpointSize = 6.dp.toPx()', morph)
+        self.assertIn('val rasterAlpha = DoubaoGenieGeometry.smooth((p - .03f) / .07f)', morph)
+        dot = morph.index('drawCircle(')
+        stop = morph.index('if (rasterAlpha == 0f) return@drawWithContent')
+        self.assertIn('radius = endpointSize / 2f', morph[dot:stop])
+        self.assertIn('center = endpointCenter, alpha = 1f - rasterAlpha', morph[dot:stop])
+        self.assertLess(stop, morph.index('DoubaoGenieGeometry.strips(p,'))
 
     def test_real_audio_starts_private_and_snapshot_tracks_only_live_routes(self):
         audio = (SRC / 'voice/duplex/AndroidDuplexAudio.kt').read_text()

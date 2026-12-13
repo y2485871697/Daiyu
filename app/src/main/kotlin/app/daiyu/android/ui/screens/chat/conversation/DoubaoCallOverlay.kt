@@ -473,23 +473,33 @@ private fun CallGeniePanel(
                         drawImage(bitmap, dstOffset = IntOffset(-outset, -outset), dstSize = captureSize)
                         return@drawWithContent
                     }
+                    val position = panelPosition?.invoke() ?: panelBounds.topLeft
+                    val endpointCenter = anchorBounds.center - position
+                    val endpointSize = 6.dp.toPx()
+                    // Both directions share the same handoff. Hide the entire raster (including
+                    // its shadow) until the strips have started to fan out from the dot.
+                    val p = progress.value
+                    val rasterAlpha = DoubaoGenieGeometry.smooth((p - .03f) / .07f)
+                    if (rasterAlpha < 1f) {
+                        drawCircle(Color(0xFFA18AC7), radius = endpointSize / 2f,
+                            center = endpointCenter, alpha = 1f - rasterAlpha)
+                        if (rasterAlpha == 0f) return@drawWithContent
+                    }
                     val sourceWidth = bitmap.width.toFloat()
                     val sourceHeight = bitmap.height.toFloat()
-                    val endpointSize = with(density) { 20.dp.toPx() }
-                    val position = panelPosition?.invoke() ?: panelBounds.topLeft
                     val anchor = DoubaoGenieGeometry.Bounds(
-                        anchorBounds.center.x - endpointSize / 2f - position.x,
-                        anchorBounds.center.y - endpointSize / 2f - position.y,
+                        endpointCenter.x - endpointSize / 2f,
+                        endpointCenter.y - endpointSize / 2f,
                         endpointSize, endpointSize,
                     ).outset(padding * endpointSize / size.width, padding * endpointSize / size.height)
                     val panel = DoubaoGenieGeometry.Bounds(0f, 0f, size.width, size.height).outset(padding)
-                    DoubaoGenieGeometry.strips(progress.value, anchor, panel, sourceWidth, sourceHeight).forEach { strip ->
+                    DoubaoGenieGeometry.strips(p, anchor, panel, sourceWidth, sourceHeight).forEach { strip ->
                         withTransform({
                             transform(Matrix(strip.matrix))
                             clipRect(0f, 0f, sourceWidth, strip.sourceHeight)
                             translate(0f, -strip.sourceY)
                         }) {
-                            drawImage(bitmap)
+                            drawImage(bitmap, alpha = rasterAlpha)
                         }
                     }
                 }

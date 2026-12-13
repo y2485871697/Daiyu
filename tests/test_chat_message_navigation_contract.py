@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import unittest
 
 CHAT = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
@@ -15,7 +16,7 @@ class ChatMessageNavigationContract(unittest.TestCase):
         self.assertIn('import app.daiyu.android.ui.haptics.combinedClickable', (CHAT / 'ChatTopBar.kt').read_text())
         self.assertIn('AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft', listing)
 
-    def test_moon_rail_shares_the_message_capture_without_sampling_itself(self):
+    def test_navigation_overlays_messages_without_sampling_them(self):
         layers = (CHAT / 'ChatComposerSurface.kt').read_text()
         screen = (CHAT / 'ChatScreen.kt').read_text()
         listing = (CHAT / 'ChatMessageList.kt').read_text()
@@ -24,30 +25,32 @@ class ChatMessageNavigationContract(unittest.TestCase):
         self.assertIn('ChatMessageBackdrop(backdrop, background)', layers)
         self.assertIn('messageBackdrop = messageBackdrop', screen)
         self.assertIn('Layout(modifier = Modifier.fillMaxSize().then(messageBackdrop?.capture ?: Modifier)', listing)
-        self.assertIn('backdrop = messageBackdrop?.layer', listing)
-        self.assertNotIn('captureForTopBar(', controls)
-        self.assertNotIn('rememberTopBarBackdrop(', controls)
-        self.assertIn('if (backdrop == null) 1f', controls)
-        self.assertIn('if (backdrop == null) Modifier else Modifier.textureBlur(', controls)
-        self.assertLess(controls.index('MoonRailGlass(backdrop,'), controls.index('ChatIconButton(icon,'))
+        self.assertNotIn('backdrop = messageBackdrop?.layer', listing)
+        for blurred_rail in ('captureForTopBar(', 'rememberTopBarBackdrop(', 'textureBlur(', '.shadow('):
+            self.assertNotIn(blurred_rail, controls)
 
-    def test_navigation_keeps_rail_surface_and_uses_soft_themed_linework(self):
+    def test_navigation_uses_individual_translucent_discs_and_switch_track_ink(self):
         icons = (CHAT.parent.parent.parent / 'icons' / 'ChatPreviewIcons.kt').read_text()
         controls = (CHAT / 'ChatMessageNavigation.kt').read_text()
-        self.assertIn('M5.5 14.2 12 7.7l6.5 6.5', icons)
-        self.assertIn('C8.1 12.1 10.2 9.3 12 9.3s3.9 2.8 6.5 6.1', icons)
-        self.assertIn('C8.1 11.9 10.2 14.7 12 14.7s3.9-2.8 6.5-6.1', icons)
-        self.assertIn('val keyInk = accent.copy', controls)
-        self.assertIn('val disabledInk = colors.onSurface.copy', controls)
-        self.assertIn('tint = if (enabled)', controls)
-        self.assertIn('Box(modifier.size(RailKeySize, RailHeight)', controls)
-        self.assertIn('.clip(CircleShape)', controls)
+        self.assertIn('Color(if (dark) 0xFF3A3B4C else 0xFFE5E5F1).copy(alpha = .65f)', controls)
+        self.assertIn('val keyInk = DaiyuPalette.switchTrack', controls)
+        self.assertIn('enabled = enabled, containerColor = keyFill, containerSize = RailDiscSize', controls)
+        self.assertIn('if (enabled) keyInk else keyInk.copy(alpha = .44f)', controls)
+        for name, path in (
+            ('Top', 'M5.9 10.8'), ('Previous', 'M5.9 14.8'),
+            ('Next', 'M18.1 9.2'), ('Bottom', 'M18.1 13.2'),
+        ):
+            self.assertRegex(icons, rf'previewIcon\("Navigation{name}"\) \{{\s+outline\("{re.escape(path)}[^"\n]+", 1\.95f\)')
 
-    def test_moon_rail_shares_short_viewports_and_keeps_all_four_actions(self):
+    def test_rail_adapts_to_short_viewports_and_keeps_all_four_actions(self):
         controls = (CHAT / 'ChatMessageNavigation.kt').read_text()
         self.assertIn('RailKeySize = 48.dp', controls)
-        self.assertIn('RailGap = 14.dp', controls)
-        self.assertIn('RailKeySize * 4 + RailGap * 3 + RailInset * 2', controls)
+        self.assertIn('RailDiscSize = 32.dp', controls)
+        self.assertIn('RailIconSize = 22.dp', controls)
+        self.assertIn('RailGap = 11.dp', controls)
+        self.assertIn('RailKeySize * MessageNavigationAction.entries.size', controls)
+        self.assertIn('RailGap * (MessageNavigationAction.entries.size - 1)', controls)
+        self.assertIn('Box(modifier.size(RailKeySize, RailHeight)', controls)
         self.assertIn('Arrangement.SpaceBetween', controls)
         self.assertIn('weight(1f, fill = false)', controls)
         for action in ('Top', 'Previous', 'Next', 'Bottom'):

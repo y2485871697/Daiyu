@@ -2743,12 +2743,12 @@ internal fun ChatMessageList(
       }
 
       if (navigationAvailable) {
-          Box(Modifier.fillMaxSize().padding(start = 12.dp, end = 12.dp, top = headerTopInset, bottom = composerBottomInset)) {
+          Box(Modifier.fillMaxSize().padding(start = 8.dp, end = 8.dp, top = headerTopInset, bottom = composerBottomInset)) {
               val side = if (appearance.messageNavigationSide == AppearanceMessageNavigationSide.RIGHT)
                   AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft
               ChatMessageNavigation(lastInteraction = { navigationInteraction },
                   userScrolling = { currentDragging || wasDragged }, targets = ::navigationTargets,
-                  onNavigate = ::navigateMessages, backdrop = messageBackdrop?.layer, modifier = Modifier.align(side))
+                  onNavigate = ::navigateMessages, modifier = Modifier.align(side))
           }
       }
     }

@@ -157,8 +157,8 @@ internal fun ChatConversationLayers(
     composer: @Composable (LayerBackdrop?) -> Unit,
 ) = ChatConversationLayers(modifier, header = null, messages = { _, bottom -> messages(bottom) }, composer = composer)
 
-/** A single capture, attached to the scrolling content only. Never sample an ancestor of the rail. */
-internal class ChatMessageBackdrop(val layer: LayerBackdrop?, background: Color) {
+/** A single capture, attached to the scrolling content only. */
+internal class ChatMessageBackdrop(layer: LayerBackdrop?, background: Color) {
     val capture = Modifier.captureForTopBar(layer).background(background)
 }
 
@@ -172,7 +172,7 @@ internal fun ChatConversationLayers(
     Box(Modifier.fillMaxSize().then(source.capture)) { messages(top, bottom) }
 }, composer = composer)
 
-/** Measure both bars first, then share the message layer with them and the floating navigation. */
+/** Measure both bars first, then share the message capture with them. */
 @Composable
 internal fun ChatConversationLayers(
     modifier: Modifier = Modifier,

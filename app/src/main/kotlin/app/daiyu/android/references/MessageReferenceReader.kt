@@ -49,8 +49,8 @@ private class StoredQuoteReferences(blocks: List<MessageBlock>) {
     val attachments = mutableListOf<PromptReferences.Attachment>()
     val nested = mutableListOf<MessageQuote>()
     val conversations = mutableListOf<PromptReferences.Conversation>()
-    val prose = blocks.filterIsInstance<MessageBlock.Text>().map { block ->
-        val lines = block.text.split('\n')
+    val prose = run {
+        val lines = blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n\n") { it.text }.split('\n')
         val visible = mutableListOf<String>()
         var at = 0
         while (at < lines.size) {
@@ -69,7 +69,7 @@ private class StoredQuoteReferences(blocks: List<MessageBlock>) {
             }
         }
         visible.joinToString("\n")
-    }.filter(String::isNotBlank).joinToString("\n\n")
+    }
 }
 
 internal class QuoteEvidence(val text: String, rows: List<Message>) {
@@ -77,6 +77,7 @@ internal class QuoteEvidence(val text: String, rows: List<Message>) {
     private val tools = blocks.filterIsInstance<MessageBlock.Tool>()
     private val reasoning = rows.flatMap { it.reportedReasoning }.filter { it.text.isNotBlank() }
     private val references = StoredQuoteReferences(rows.filter { it.role == Message.USER_ROLE }.flatMap { it.blocks })
+    val userProse: String get() = references.prose
     val nested: List<MessageQuote> = references.nested.distinct().take(32)
     val media: List<MessageBlock> = blocks.filter { it is MessageBlock.Image || it is MessageBlock.Video }
     private val images = media.count { it is MessageBlock.Image }
@@ -144,12 +145,17 @@ class MessageReferenceReader internal constructor(private val owner: Conversatio
         if (selected.any { app.daiyu.android.context.SummaryCheckpoint.isReplayMessage(it) || it.status == RunStatus.RUNNING }) return null
         val evidence = QuoteEvidence(quote.text, selected)
         if (quote.extras.any { it !in evidence.extras }) return null
-        if (quote.text.isNotBlank()) {
-            if (quote.author == "助手") {
-                val prose = selected.flatMap { it.blocks }.map(app.daiyu.android.model.LegacySearchDisplay::display)
-                    .filterIsInstance<MessageBlock.Text>().map { it.text }.filter(String::isNotBlank).joinToString("\n\n")
-                if (prose != quote.text) return null
-            } else if (!StoredQuoteReferences(selected.flatMap { it.blocks }).prose.contains(quote.text)) return null
+        if (quote.author == "用户") {
+            val prose = evidence.userProse
+            // Old text-only links used substring matching. A new structured link must
+            // describe the entire user message before its attachments can be recovered.
+            if (quote.extras.isNotEmpty()) {
+                if (prose.takeUnless(String::isBlank).orEmpty() != quote.text) return null
+            } else if (!prose.contains(quote.text)) return null
+        } else if (quote.text.isNotBlank()) {
+            val prose = selected.flatMap { it.blocks }.map(app.daiyu.android.model.LegacySearchDisplay::display)
+                .filterIsInstance<MessageBlock.Text>().map { it.text }.filter(String::isNotBlank).joinToString("\n\n")
+            if (prose != quote.text) return null
         } else if (evidence.extras.isEmpty()) return null
         return Grant(evidence, history, range.first, depth)
     }
@@ -202,6 +208,8 @@ class MessageReferenceReader internal constructor(private val owner: Conversatio
             }
         }
     }
+
+    @Synchronized internal fun beginRequest() { fallback = null }
 
     @Synchronized internal fun mediaFor(user: Message, quote: MessageQuote): List<MessageBlock> =
         if (quote.extras.none { it == 'i' || it == 'v' }) emptyList() else accepted(user, quote)?.evidence?.media.orEmpty()

@@ -60,3 +60,14 @@ class DeliveryFilesContract(unittest.TestCase):
             self.assertIn(token, card)
         self.assertIn('if (hasDeliveries(turn)) turnExtras(turn)', (CHAT / 'IndexedHistoryRow.kt').read_text())
         self.assertIn('DeliveryCard(turn, pageState.conversationKey', (SRC / 'MainActivity.kt').read_text())
+
+    def test_file_actions_use_attachment_style_without_dismiss_buttons(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        self.assertNotIn('DaiyuChoiceSheet', card)
+        self.assertIn('DeliveryFileMenu(file.name, options, onDismiss = { menu = null })', card)
+        menu = card.split('private fun DeliveryFileMenu(', 1)[1]
+        self.assertIn('ChatSelectionSheet(title, onDismiss, showCloseButton = false, titleFontSize = 20.sp)', menu)
+        self.assertNotIn('footer', menu)
+        self.assertNotIn('取消', menu)
+        for token in ('Icon(option.icon', 'DaiyuIcons.ChevronRight', 'verticalScroll', 'finishSelection', 'option.onSelect()'):
+            self.assertIn(token, menu)

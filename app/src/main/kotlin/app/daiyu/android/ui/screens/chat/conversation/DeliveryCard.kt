@@ -7,15 +7,18 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.text.format.Formatter
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -29,7 +32,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.daiyu.android.delivery.*
 import app.daiyu.android.domain.RunStatus
-import app.daiyu.android.ui.components.DaiyuChoiceSheet
+import app.daiyu.android.ui.components.rememberBottomSheetAction
+import app.daiyu.android.ui.components.usagePalette
+import app.daiyu.android.ui.icons.DaiyuFeatureColor
+import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.screens.assistants.AssistantPreviewDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -37,7 +44,6 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import app.daiyu.android.ui.screens.assistants.AssistantPreviewDialog
 import java.io.File
 
 internal fun hasDeliveries(turn: ChatTurnUi.Assistant): Boolean = turn.status == RunStatus.COMPLETED &&
@@ -199,7 +205,7 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                         modifier = Modifier.conversationClickable(enabled = active) { preview = file }
                             .padding(horizontal = 8.dp, vertical = 6.dp))
                     ConversationIconButton(onClick = { menu = file }, enabled = active, minWidth = 36.dp, minHeight = 44.dp) {
-                        Icon(ToolOperationIcons.operation("generic"), "${file.name} 更多操作", Modifier.size(17.dp), tint = colors.muted)
+                        Icon(DaiyuIcons.More, "${file.name} 更多操作", Modifier.size(17.dp), tint = colors.muted)
                     }
                 }
             } }
@@ -221,23 +227,24 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
             }
         }
         if (active) menu?.let { file ->
-            val options = buildList<Pair<String, () -> Unit>> {
+            fun run(action: DeliveryAction) = actions.run(owner, listOf(file), action)
+            val options = buildList {
                 if (available?.contains(file) != false) {
-                    if (file.extension == "apk") add("安装应用" to { actions.run(owner, listOf(file),
-                        if (context.packageManager.canRequestPackageInstalls()) DeliveryAction.INSTALL else DeliveryAction.SETTINGS) }) else {
-                        if (file.previewable) add("预览文件" to { preview = file })
-                        add("用其他应用打开" to { actions.run(owner, listOf(file), DeliveryAction.OPEN) })
+                    if (file.extension == "apk") {
+                        add(DeliveryMenuOption("安装应用", ToolOperationIcons.operation("install"), DaiyuFeatureColor.TEAL) {
+                            run(if (context.packageManager.canRequestPackageInstalls()) DeliveryAction.INSTALL else DeliveryAction.SETTINGS)
+                        })
+                    } else {
+                        if (file.previewable) add(DeliveryMenuOption("预览文件", DaiyuIcons.File, DaiyuFeatureColor.AMBER) { preview = file })
+                        add(DeliveryMenuOption("用其他应用打开", DaiyuIcons.Export, DaiyuFeatureColor.VIOLET) { run(DeliveryAction.OPEN) })
                     }
-                    add("保存到手机" to { actions.run(owner, listOf(file), DeliveryAction.SAVE) })
-                    add("分享文件" to { actions.run(owner, listOf(file), DeliveryAction.SHARE) })
-                    add("在工作区中定位" to { actions.run(owner, listOf(file), DeliveryAction.LOCATE) })
-                } else add("重新检查文件" to { revision++ })
-                add("复制工作区相对路径" to { actions.run(owner, listOf(file), DeliveryAction.COPY) })
+                    add(DeliveryMenuOption("保存到手机", DaiyuIcons.Import, DaiyuFeatureColor.TEAL) { run(DeliveryAction.SAVE) })
+                    add(DeliveryMenuOption("分享文件", DaiyuIcons.Share, DaiyuFeatureColor.ROSE) { run(DeliveryAction.SHARE) })
+                    add(DeliveryMenuOption("在工作区中定位", DaiyuIcons.Folder, DaiyuFeatureColor.AMBER) { run(DeliveryAction.LOCATE) })
+                } else add(DeliveryMenuOption("重新检查文件", DaiyuIcons.Refresh, DaiyuFeatureColor.TEAL) { revision++ })
+                add(DeliveryMenuOption("复制工作区相对路径", DaiyuIcons.Copy, DaiyuFeatureColor.VIOLET) { run(DeliveryAction.COPY) })
             }
-            DaiyuChoiceSheet(file.name, options.map { it.first }, onSelect = { index ->
-                menu = null
-                options.getOrNull(index)?.second?.invoke()
-            }, onDismiss = { menu = null }, preview = true)
+            DeliveryFileMenu(file.name, options, onDismiss = { menu = null })
         }
         if (active) preview?.let { file ->
             val apk = file.extension == "apk"
@@ -261,6 +268,33 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                         val allowed = context.packageManager.canRequestPackageInstalls()
                         Text(if (allowed) "请确认来源可信；可在文件菜单中选择安装应用。" else "请在文件菜单中选择安装应用以打开系统授权设置。")
                     }
+                }
+            }
+        }
+    }
+}
+
+private data class DeliveryMenuOption(val label: String, val icon: ImageVector, val tint: DaiyuFeatureColor, val onSelect: () -> Unit)
+
+@Composable
+private fun DeliveryFileMenu(title: String, options: List<DeliveryMenuOption>, onDismiss: () -> Unit) {
+    val colors = usagePalette()
+    val dark = conversationColors().dark
+    ChatSelectionSheet(title, onDismiss, showCloseButton = false, titleFontSize = 20.sp) {
+        val finishSelection = rememberBottomSheetAction()
+        Column(Modifier.fillMaxWidth().testTag("delivery-file-menu").verticalScroll(rememberScrollState())) {
+            options.forEach { option ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
+                    .conversationClickable {
+                        finishSelection {
+                            onDismiss()
+                            option.onSelect()
+                        }
+                    }.padding(horizontal = 12.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Icon(option.icon, null, Modifier.size(24.dp), tint = if (dark) option.tint.dark else option.tint.light)
+                    Text(option.label, Modifier.weight(1f), fontSize = 16.sp, lineHeight = 24.sp, color = colors.text)
+                    Icon(DaiyuIcons.ChevronRight, null, Modifier.size(18.dp).alpha(.4f), tint = colors.muted)
                 }
             }
         }

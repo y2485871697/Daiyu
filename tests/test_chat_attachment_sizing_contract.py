@@ -14,7 +14,7 @@ class ChatAttachmentSizingContract(unittest.TestCase):
         cls.attachment = cls.menus.split("internal fun ChatAttachmentSheet(", 1)[1].split("\n@Composable", 1)[0]
         cls.shell = (UI / "ChatSelectionSheet.kt").read_text()
 
-    def test_only_attachment_opts_into_larger_header_fonts(self):
+    def test_only_attachment_style_sheets_opt_into_larger_header_fonts(self):
         self.assertIn("titleFontSize: TextUnit = 18.sp", self.shell)
         self.assertIn("subtitleFontSize: TextUnit = 12.sp", self.shell)
         self.assertIn("fontSize = titleFontSize, lineHeight = 26.sp", self.shell)
@@ -24,6 +24,8 @@ class ChatAttachmentSizingContract(unittest.TestCase):
             if file.name not in {"ChatMenus.kt", "ChatSelectionSheet.kt"}:
                 text = file.read_text()
                 for call in re.findall(r"\bChatSelectionSheet\s*\(([^)]*)\)", text, re.S):
+                    if file.name == "DeliveryCard.kt" and call.strip() == 'title, onDismiss, showCloseButton = false, titleFontSize = 20.sp':
+                        continue  # File actions deliberately match the attachment style.
                     self.assertNotRegex(call, r"\b(?:titleFontSize|subtitleFontSize)\s*=", str(file))
 
     def test_attachment_omits_subtitle_and_its_spacing_without_changing_shared_shell(self):

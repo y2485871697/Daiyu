@@ -78,6 +78,43 @@ class RuntimeDiagnosticsTest {
         } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
     }
 
+    @Test fun genericUiFailureTraceIsOptInRetainedAndSanitized() {
+        RuntimeDiagnostics.install(Files.createTempDirectory("ui-operation-failures").toFile())
+        val root = installedTraceRoot()
+        val retained = root.resolve("ui-operation-failures.jsonl")
+        val failure = IllegalStateException("private failure message", IllegalArgumentException("private cause")).apply {
+            stackTrace = arrayOf(StackTraceElement("app.daiyu.android.MainActivity", "selectPaneConversation", "PrivateFile.kt", 123))
+        }
+        val read = RuntimeDiagnostics.UiOperationStep.PANE_READ
+        val busy = RuntimeDiagnostics.UiOperationStep.GUARD_DATA_BUSY
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false
+        try {
+            RuntimeDiagnostics.uiOperationFailure(read, failure)
+            RuntimeDiagnostics.awaitWrites()
+            assertFalse(retained.exists())
+            RuntimeDiagnostics.enabled = true
+            repeat(8) { RuntimeDiagnostics.uiOperationFailure(read, failure) }
+            RuntimeDiagnostics.uiOperationFailure(busy, failure)
+            RuntimeDiagnostics.awaitWrites()
+            assertEquals(9, RuntimeDiagnostics.export().length())
+            for (index in 0..2) root.resolve("trace-$index.jsonl").delete()
+            val rows = RuntimeDiagnostics.export()
+            assertEquals(8, rows.length())
+            assertEquals("UI_OP_PANE_READ", rows.getJSONObject(0).getString("code"))
+            val last = rows.getJSONObject(7)
+            assertEquals("UI_OPERATION_FAILURE", last.getString("stage"))
+            assertEquals("UI_OP_GUARD_DATA_BUSY", last.getString("code"))
+            assertEquals("java.lang.IllegalStateException", last.getString("exception_type"))
+            assertEquals(123, last.getJSONArray("frames").getJSONObject(0).getInt("line"))
+            for (secret in listOf("private failure message", "private cause", "PrivateFile.kt")) {
+                assertFalse(rows.toString().contains(secret))
+            }
+            RuntimeDiagnostics.clear()
+            assertFalse(retained.exists())
+            assertEquals(0, RuntimeDiagnostics.export().length())
+        } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
+    }
+
     @Test fun caughtRunSliceFailureSurvivesTraceChurnWithoutExceptionMessages() {
         RuntimeDiagnostics.install(Files.createTempDirectory("run-slice-failures").toFile())
         RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true

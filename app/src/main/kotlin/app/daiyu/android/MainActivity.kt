@@ -14,6 +14,7 @@ import app.daiyu.android.ui.RetainedToolOutcomes.ReadKey as ToolReceiptKey
 
 import app.daiyu.android.diagnostics.DictationStartupTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.UiOperationStep
 import app.daiyu.android.ui.components.materialImeCursorColor
 import app.daiyu.android.ui.components.managedInput
 
@@ -7414,6 +7415,7 @@ class MainActivity : ComponentActivity() {
             if (initial) logChatRestore("read")
             try {
                 while (paneSelectionRequest === request) {
+                    phase = "read"
                     val attempt = revisionRetries
                     switchTrace?.stage("read", attempt)
                     val revision = currentPaneRevision()
@@ -7570,7 +7572,14 @@ class MainActivity : ComponentActivity() {
                         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE, RuntimeDiagnostics.Code.FAILURE,
                             count = lifecycleTraceId)
                         publishChat()
-                    } else toast("操作或保存失败")
+                    } else {
+                        RuntimeDiagnostics.uiOperationFailure(when (phase) {
+                            "publish" -> UiOperationStep.PANE_PUBLISH
+                            "prepare" -> UiOperationStep.PANE_PREPARE
+                            else -> UiOperationStep.PANE_READ
+                        }, failure)
+                        toast("操作或保存失败")
+                    }
                 }
             } finally {
                 if (!published) switchTrace?.finish("not_published", "retries=$revisionRetries")
@@ -7826,9 +7835,12 @@ class MainActivity : ComponentActivity() {
     }
     private fun toast(text: String) { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
     private fun guard(onDataBusy: (() -> Unit)? = null, action: () -> Unit) {
+        var step = UiOperationStep.GUARD_ACTIVITY
         try {
             requireActivityUsable()
+            step = UiOperationStep.GUARD_DATA_BUSY
             check(!controller.dataBusy) { onDataBusy?.invoke(); "数据操作进行中" }
+            step = UiOperationStep.GUARD_ACTION
             action()
         } catch (blocked: ChatController.ConversationDeleteBlocked) {
             toast(when (blocked.blocker) {
@@ -7836,7 +7848,10 @@ class MainActivity : ComponentActivity() {
                 RuntimeDiagnostics.ConversationDeleteBlock.SELECTED_OWNER_BUSY -> "所选会话还有任务，暂未删除"
                 else -> "当前暂不能删除，请等相关操作结束后重试"
             })
-        } catch (_: Exception) { toast("操作或保存失败") }
+        } catch (failure: Exception) {
+            RuntimeDiagnostics.uiOperationFailure(step, failure)
+            toast("操作或保存失败")
+        }
     }
     private fun editComposerSuccessor(successor: ComposerSuccessorDraft, value: String, start: Int, end: Int): Boolean {
         if (currentComposerSuccessor() !== successor || !currentChatControlAvailable() ||

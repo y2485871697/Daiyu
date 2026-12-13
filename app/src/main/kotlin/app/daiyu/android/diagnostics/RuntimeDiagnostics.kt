@@ -29,13 +29,15 @@ internal object RuntimeDiagnostics {
         SUMMARY_BATCH, SUMMARY_MERGE, SUMMARY_ARCHIVE, SUMMARY_COMMIT, SUMMARY_REDUCTION, CONVERSATION_DELETE,
         SUPPLEMENT_ADMISSION, SUPPLEMENT_DURABLE,
         GUI_CONNECTION, GUI_OBSERVE, GUI_CAPTURE, GUI_WINDOW_WITNESS, GUI_PLATFORM_CAPTURE, GUI_ENCODE, GUI_PIXEL_EXTRACT, GUI_VALIDATE,
-        GUI_ACTION, GUI_GESTURE_SUBMIT, GUI_GESTURE_WAIT, UI_PREPARE, UI_DISPATCH, UI_PUBLISH,
+        GUI_ACTION, GUI_GESTURE_SUBMIT, GUI_GESTURE_WAIT, UI_PREPARE, UI_DISPATCH, UI_PUBLISH, UI_OPERATION_FAILURE,
         SPEECH_SYNTHESIS, VOICE_SEARCH, DICTATION_STARTUP, REPLY_HAPTIC, REPLY_WAIT_PROJECTION, REPLY_WAIT_REVEAL,
         REPLY_WAIT_DRAW, REPLY_PARSE, REPLY_PARSE_QUEUE, PROMPT_CACHE_WIRE, REPLY_WAIT_REASONING, REPLY_WAIT_ADMISSION, RUN_CLEANUP,
         TERMINAL_JOB_STOP, IMAGE_SEND_ROUTE, IMAGE_SEND_PREPARE, VIDEO_SEND_PREPARE, MIXED_SEND_PREPARE,
         MEDIA_SEND_HISTORY_READ, MEDIA_SEND_HISTORY_APPLY, IMAGE_SEND_UI, ATTACHMENT_ENTRY, HISTORY_SEARCH_JUMP, DIAGNOSTIC_PICKER_IME }
     enum class Code {
         PICKER_IME_SAVE_RETURN, PICKER_IME_HIDE_REQUEST, PICKER_IME_SAMPLE,
+        UI_OP_GUARD_ACTIVITY, UI_OP_GUARD_DATA_BUSY, UI_OP_GUARD_ACTION,
+        UI_OP_PANE_READ, UI_OP_PANE_PREPARE, UI_OP_PANE_PUBLISH,
         INPUT_TEXT_DELTA, INPUT_TEXT_FINAL, INPUT_REASON_DELTA, INPUT_REASON_FINAL, INPUT_OTHER,
         BODY_NO_SOURCE, BODY_WAIT_WORK, BODY_WAIT_REASON, BODY_WAIT_PARSE, BODY_NO_CURSOR, BODY_NO_PAINT,
         BODY_SOURCE_CHANGED, BODY_TAKEOVER, BODY_CAUGHT_UP, DETACHED_REASON, DETACHED_BODY,
@@ -757,6 +759,17 @@ internal object RuntimeDiagnostics {
         } catch (_: Throwable) { }
     }
 
+    enum class UiOperationStep(val code: Code) {
+        GUARD_ACTIVITY(Code.UI_OP_GUARD_ACTIVITY), GUARD_DATA_BUSY(Code.UI_OP_GUARD_DATA_BUSY),
+        GUARD_ACTION(Code.UI_OP_GUARD_ACTION), PANE_READ(Code.UI_OP_PANE_READ),
+        PANE_PREPARE(Code.UI_OP_PANE_PREPARE), PANE_PUBLISH(Code.UI_OP_PANE_PUBLISH)
+    }
+
+    fun uiOperationFailure(step: UiOperationStep, failure: Exception) {
+        if (!enabled) return
+        emit(Stage.UI_OPERATION_FAILURE, step.code, sequence.incrementAndGet(), 0, -1, -1, failure = failure)
+    }
+
     fun sendContextCancellation(failure: Exception, revocation: PreparationRevocation?,
         imageSource: ImageSendCancellationSource?, tokenCancelled: Boolean, interrupted: Boolean) {
         if (!enabled) return
@@ -787,6 +800,7 @@ internal object RuntimeDiagnostics {
                     if (retainProtocol) appendRetainedRow(PROTOCOL_FAILURES, row)
                     if (stage == Stage.RUN_SLICE_FAILURE) appendRetainedRow(RUN_SLICE_FAILURES, row)
                     if (sendCancellation != null) appendRetainedRow(SEND_CONTEXT_CANCELLATIONS, row)
+                    if (stage == Stage.UI_OPERATION_FAILURE) appendRetainedRow(UI_OPERATION_FAILURES, row)
                     if (stage == Stage.RUN_CLEANUP || code == Code.COMMAND_COMPLETION_UNKNOWN)
                         appendRetainedRow(RUN_CLEANUP_FAILURES, row)
                     if (stage == Stage.ATTACHMENT_ENTRY)
@@ -869,6 +883,11 @@ internal object RuntimeDiagnostics {
                     }
                 }
             }
+        }
+        if (stage == Stage.UI_OPERATION_FAILURE && failure != null) {
+            val type = failure.javaClass.name
+            if (listOf("app.daiyu.android.", "java.", "android.", "kotlin.", "kotlinx.").any { type.startsWith(it) } &&
+                type.matches(Regex("[A-Za-z0-9_.$]{1,200}"))) value.put("exception_type", type)
         }
         if (failure != null || stack) {
             value.put("failure_kind", when (failure) {
@@ -1025,6 +1044,7 @@ internal object RuntimeDiagnostics {
         }
         val present = rows.mapTo(mutableSetOf()) { it.toString() }
         val missing = retained.filter { present.add(it.toString()) }
+            .sortedBy { it.optLong("time_ms", Long.MAX_VALUE) }.takeLast(256)
         if (missing.isEmpty()) JSONArray(rows.toList())
         else JSONArray((rows.toList().takeLast(256 - missing.size) + missing)
             .sortedBy { it.optLong("time_ms", Long.MAX_VALUE) })
@@ -1048,6 +1068,7 @@ internal object RuntimeDiagnostics {
     private const val RUN_CLEANUP_FAILURES = "run-cleanup-failures.jsonl"
     private const val RUN_SLICE_FAILURES = "run-slice-failures.jsonl"
     private const val SEND_CONTEXT_CANCELLATIONS = "send-context-cancellations.jsonl"
+    private const val UI_OPERATION_FAILURES = "ui-operation-failures.jsonl"
     private const val IMAGE_SEND_TIMINGS = "image-send-timings.jsonl"
     private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"
     private const val CHAT_RECOVERY = "chat-recovery.jsonl"
@@ -1064,6 +1085,6 @@ internal object RuntimeDiagnostics {
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
     private val retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
         WORKFLOW_GEOMETRY, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
-        ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME)
+        ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES)
     internal const val FILE_BYTES = 512 * 1024
 }

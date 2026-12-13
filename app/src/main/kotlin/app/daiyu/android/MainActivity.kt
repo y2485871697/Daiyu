@@ -4116,7 +4116,7 @@ class MainActivity : ComponentActivity() {
             if (!currentChat() || !quoteAvailable() || chatState.composer.text != draft) return@quote
             val turn = chatState.turns.firstOrNull { it.matchesKey(id) } ?: chatState.indexedHistory?.findTurn(id)
                 ?: return@quote
-            val snapshot = turn.messageQuote()
+            val snapshot = turn.locatedMessageQuote()
             if (snapshot == null) {
                 toast("这条消息没有可引用的正文")
                 return@quote

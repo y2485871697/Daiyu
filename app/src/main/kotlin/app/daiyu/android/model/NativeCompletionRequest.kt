@@ -110,12 +110,15 @@ internal object NativeCompletionRequest {
     }
 
     fun history(protocol: ProviderProtocol, history: List<Message>, allowPending: Boolean = false,
-                images: FrozenMessageImagePlan? = null): JSONArray {
+                images: FrozenMessageImagePlan? = null,
+                references: app.daiyu.android.references.MessageReferenceReader? = null): JSONArray {
         requireNative(protocol)
         val expanded = MessageHistory.expand(history)
         FrozenMessageImagePlan.rejectRawImages(expanded, protocol)
         val rows = JSONArray()
+        val positions = app.daiyu.android.references.MessageQuoteProjection.positions(expanded)
         expanded.forEachIndexed { messageIndex, message ->
+            positions?.set(messageIndex, rows.length())
             require(message.role in setOf("user", "assistant")) { "系统指令必须使用独立指令通道" }
             val hasImages = message.blocks.any { it is MessageBlock.Image }
             require(!hasImages || protocol == ProviderProtocol.CHAT_COMPLETIONS) { "当前协议尚不支持图片输入" }
@@ -194,6 +197,7 @@ internal object NativeCompletionRequest {
             groupResults(protocol, missingResults).forEach { rows.put(it) }
             require(allowPending || results == pending.keys) { "历史工具结果缺失" }
         }
+        app.daiyu.android.references.MessageQuoteProjection.wire(expanded, positions, rows, references)
         return rows
     }
 

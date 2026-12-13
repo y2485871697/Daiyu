@@ -71,7 +71,7 @@ internal fun toolOperationGlyph(toolName: String, argumentJson: ToolPresentation
         "calendar_events" -> "calendar"
         "search_contacts" -> "contacts"
         "app_notifications", "current_notifications" -> "bell"
-        "notification_history", "context_archive_page", "conversation_reference_read" -> "history"
+        "notification_history", "context_archive_page", "message_reference_read", "conversation_reference_read" -> "history"
         "platform_set_alarm" -> "alarm"
         "platform_set_timer" -> "timer"
         "platform_media_key" -> "media"

@@ -19,6 +19,7 @@ internal class ConversationReferenceReader(
     private val filesDir: File,
     references: List<PromptReferences.Conversation>,
     private val owner: ConversationId,
+    private val messages: MessageReferenceReader? = null,
 ) : AutoCloseable {
     private val allowed = references.associateBy { it.id }
     private var closed = false
@@ -53,7 +54,7 @@ internal class ConversationReferenceReader(
                         .put("error", "reference_unavailable_or_invalid_page").toString(), isError = true) }
                 }
             }
-        })
+        }) + listOfNotNull(messages?.tool())
     }
 
     @Synchronized internal fun read(id: String, view: String, tool: String?, offset: Long, limit: Int): JSONObject {
@@ -111,6 +112,7 @@ internal class ConversationReferenceReader(
 
     @Synchronized override fun close() {
         closed = true
+        messages?.close()
         // Keep the explicitly requested workspace evidence; only this run's read grant is revoked.
         root = null; snapshots.clear()
     }

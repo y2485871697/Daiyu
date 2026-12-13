@@ -170,11 +170,14 @@ internal object MessagesRequest {
         return messagesEndpoint(settings.endpoint)
     }
 
-    fun history(history: List<Message>, images: app.daiyu.android.model.images.FrozenMessageImagePlan? = null): JSONArray {
+    fun history(history: List<Message>, images: app.daiyu.android.model.images.FrozenMessageImagePlan? = null,
+                references: app.daiyu.android.references.MessageReferenceReader? = null): JSONArray {
         val messages = JSONArray()
         val expanded = MessageHistory.expand(history)
         app.daiyu.android.model.images.FrozenMessageImagePlan.rejectRawImages(expanded, ProviderProtocol.MESSAGES)
+        val positions = app.daiyu.android.references.MessageQuoteProjection.positions(expanded)
         expanded.forEachIndexed { messageIndex, message ->
+            positions?.set(messageIndex, messages.length())
             require(message.role == "user" || message.blocks.none { it is MessageBlock.Image }) { "Images require user history" }
             require(message.protocolItems.isEmpty() || message.blocks.none { it is MessageBlock.Image }) {
                 "Images cannot also replay protocolItems"
@@ -222,6 +225,7 @@ internal object MessagesRequest {
                 if (results.length() > 0) messages.put(MessagesRequest.message("user", results))
             }
         }
+        app.daiyu.android.references.MessageQuoteProjection.wire(expanded, positions, messages, references)
         return messages
     }
 

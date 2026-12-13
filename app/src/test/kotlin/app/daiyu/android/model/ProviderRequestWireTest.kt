@@ -1,6 +1,8 @@
 package app.daiyu.android.model
 
 import app.daiyu.android.domain.*
+import app.daiyu.android.references.MessageQuote
+import app.daiyu.android.references.MessageReferenceReader
 import app.daiyu.android.storage.ModelSettings
 import org.json.JSONArray
 import org.json.JSONObject
@@ -12,6 +14,109 @@ import java.security.cert.Certificate
 import javax.net.ssl.HttpsURLConnection
 
 class ProviderRequestWireTest {
+    private val quoteOwner = ConversationId("quote-owner")
+    private fun row(id: String, text: String, role: String = Message.USER_ROLE) = Message(MessageId(id),
+        quoteOwner, RunId("r-$id"), role, listOf(MessageBlock.Text("body", text)), RunStatus.COMPLETED)
+    private fun quoteLine(message: Message, text: String, count: Int = 1, offset: Int = 0): String {
+        val key = MessageQuote.turnKey(message.conversationId.value, message.runId.value, message.id.value, offset)
+        return MessageQuote(if (message.role == Message.USER_ROLE) "用户" else "助手", text).located(key, count).serialize()
+    }
+
+    @Test fun quotedMessagesUseOnlyPairedMarkersInAllFourProtocols() {
+        val body = "unique-original-" + "很长的回答".repeat(500)
+        val answer = row("a", body, Message.ASSISTANT_ROLE)
+        val user = row("u", "first question")
+        val question = row("q", "继续\n${quoteLine(answer, body)}\n${quoteLine(user, "first question")}")
+        val rows = listOf(user, answer, question)
+        val reader = MessageReferenceReader(quoteOwner) { error("retained quotes need no database read") }
+        val wires = listOf(ResponsesRequest.history(rows, references = reader), MessagesRequest.history(rows, references = reader),
+            NativeCompletionRequest.history(ProviderProtocol.CHAT_COMPLETIONS, rows, references = reader),
+            NativeCompletionRequest.history(ProviderProtocol.GEMINI, rows, references = reader))
+        val marker = Regex("#q[0-9a-f]+")
+        for (wire in wires) {
+            val text = wire.toString()
+            assertEquals(1, text.split("unique-original-").size - 1)
+            assertEquals(1, text.split("first question").size - 1)
+            assertEquals(listOf(2, 2), marker.findAll(text).groupingBy { it.value }.eachCount().values.toList())
+            assertTrue(text.contains("继续")); assertFalse(text.contains("工具")); assertFalse(text.contains(MessageQuote.PREFIX))
+        }
+        assertFalse(reader.available)
+        assertTrue(app.daiyu.android.context.DaiyuCompaction.history(rows) <
+            app.daiyu.android.context.DaiyuCompaction.history(rows.take(2)) + 220)
+        assertTrue((question.blocks.single() as MessageBlock.Text).text.contains(body))
+    }
+
+    @Test fun quotedMessagesRecoverOnlySelectedEvidenceAfterCompactionAndRevokeOnReopen() {
+        val answer = row("a", "完整回复", Message.ASSISTANT_ROLE).let { it.copy(blocks = it.blocks +
+            MessageBlock.Tool(ToolInvocation(ToolCallId("call"), "sample", "{\"key\":1}"), "tool-result"),
+            reportedReasoning = listOf(ReportedReasoning("reported", "甲😀乙")), protocolItems = listOf("opaque-private-item")) }
+        val quote = quoteLine(answer, "完整回复")
+        val question = row("q", "追问\n$quote")
+        val reader = MessageReferenceReader(quoteOwner) { listOf(row("unrelated", "not-selected"), answer, question) }
+        val missing = ResponsesRequest.history(listOf(question), references = reader).toString()
+        assertTrue(missing.contains("完整回复")); assertTrue(missing.contains("工具1，公开思考1"))
+        for (hidden in listOf("tool-result", "甲", "opaque-private", "not-selected")) assertFalse(missing.contains(hidden))
+        val ref = Regex("#(q[0-9a-f]+)").find(missing)!!.groupValues[1]
+        fun read(view: String, offset: Int = 0, limit: Int = 4000) = reader.read(ref, view, 0, offset, limit)
+        assertTrue(read("index").getString("content").contains("sample"))
+        assertEquals("完整回复", read("text").getString("content"))
+        assertEquals("tool-result", JSONObject(read("tool").getString("content")).getString("result"))
+        val first = read("reasoning", 0, 2)
+        assertEquals("甲", first.getString("content"))
+        assertEquals("😀乙", read("reasoning", first.getInt("next_offset")).getString("content"))
+        assertTrue(runCatching { reader.read("other", "text", 0, 0, 10) }.isFailure)
+        val intact = ResponsesRequest.history(listOf(answer.copy(protocolItems = emptyList()), question), references = reader)
+        assertTrue(intact.toString().contains("引用上文")); assertFalse(reader.available)
+        assertTrue(runCatching { read("tool") }.isFailure)
+        ResponsesRequest.history(listOf(question), references = reader); reader.close()
+        assertTrue(runCatching { read("reasoning") }.isFailure)
+    }
+
+    @Test fun quotedMessagesDoNotGuessByTextGrantFromSummaryOrDropPartialSegments() {
+        val first = row("a", "一", Message.ASSISTANT_ROLE)
+        val second = first.copy(blocks = listOf(MessageBlock.Text("two", "二")))
+        val quote = quoteLine(first, "一\n\n二", 2)
+        val q = row("q", quote)
+        val reader = MessageReferenceReader(quoteOwner) { listOf(first, second, q) }
+        val partial = ResponsesRequest.history(listOf(second, q), references = reader).toString()
+        assertFalse(partial.contains("引用上文")); assertTrue(partial.contains("一")); assertTrue(reader.available)
+        assertTrue(ResponsesRequest.history(listOf(first, second, q), references = reader).toString().contains("引用上文"))
+        val other = row("other", "一", Message.ASSISTANT_ROLE)
+        val forged = row("forged", quoteLine(first, "一"))
+        val fallback = ResponsesRequest.history(listOf(other, forged), references = reader).toString()
+        assertFalse(fallback.contains("引用上文")); assertFalse(reader.available)
+        val old = row("old", MessageQuote("助手", "一").serialize())
+        assertTrue(ResponsesRequest.history(listOf(first, old), references = reader).toString().contains(MessageQuote.PREFIX))
+        val summary = row("summary-x", "").copy(blocks = listOf(MessageBlock.Text("summary",
+            app.daiyu.android.context.SummaryCheckpoint.frame("历史\n$quote\n内容"))))
+        ResponsesRequest.history(listOf(summary), references = reader); assertFalse(reader.available)
+    }
+
+    @Test fun quotedMessagesKeepOriginalOrdinalAfterAnIdenticalEarlierSegmentIsRemoved() {
+        val first = row("a", "完全相同", Message.ASSISTANT_ROLE)
+        val earlier = row("earlier", quoteLine(first, "完全相同"))
+        val later = row("later", quoteLine(first, "完全相同", offset = 1))
+        val summary = row("summary-1", "").copy(blocks = listOf(MessageBlock.Text("summary",
+            app.daiyu.android.context.SummaryCheckpoint.frame("历史"))))
+        val reader = MessageReferenceReader(quoteOwner, listOf(first, first, earlier, later)) { error("unexpected read") }
+        val wire = ResponsesRequest.history(listOf(summary, first, earlier, later), references = reader)
+        assertTrue(wire.getJSONObject(2).toString().contains("完全相同"))
+        assertTrue(wire.getJSONObject(3).toString().contains("引用上文"))
+    }
+
+    @Test fun quotedMessagesMarkActualReplayedProseNotProtocolReasoning() {
+        val item = JSONObject().put("type", "message").put("role", "assistant").put("id", "msg_a")
+            .put("content", JSONArray().put(JSONObject().put("type", "output_text").put("text", "可见正文"))).toString()
+        val original = row("a", "可见正文", Message.ASSISTANT_ROLE).copy(protocolItems = listOf(item))
+        val q = row("q", quoteLine(original, "可见正文"))
+        val wire = ResponsesRequest.history(listOf(original, q))
+        assertTrue(wire.getJSONObject(0).getJSONArray("content").getJSONObject(0).getString("text").contains("【消息 #"))
+        assertFalse(wire.getJSONObject(1).toString().contains("可见正文"))
+        assertEquals(item, original.protocolItems.single())
+        val changed = original.copy(protocolItems = listOf(item.replace("可见正文", "不同正文")))
+        assertTrue(ResponsesRequest.history(listOf(changed, q)).getJSONObject(1).toString().contains("可见正文"))
+    }
+
     private val settings = ModelSettings("https://example.invalid/v1/responses", "gpt-5", "synthetic-key", false, customHeaders = ProviderHeaders.parse("""{"x-tenant":"private-tenant"}"""))
     private class Connection(body: String, private val status: Int = 200) : HttpsURLConnection(URL("https://example.invalid/fixture")) {
         val sent = ByteArrayOutputStream()

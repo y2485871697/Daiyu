@@ -38,7 +38,7 @@ internal object TokenTailCompression {
         val latestScreen = if (!includeLatestScreen) null else history.asReversed().firstNotNullOfOrNull { message ->
             message.blocks.lastOrNull { it is MessageBlock.Tool && it.invocation.name == "screen" && it.result != null }
         }
-        return history.map { message ->
+        return app.daiyu.android.references.MessageQuoteProjection.estimate(history).map { message ->
             var messageBytes = 0L
             val payload = message.blocks.sumOf { block -> when (block) {
                 is MessageBlock.Text -> if (codex) { messageBytes += CodexTokenEstimate.bytes(block.text); 0L }

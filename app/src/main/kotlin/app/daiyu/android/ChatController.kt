@@ -4607,8 +4607,13 @@ class ChatController internal constructor(private val application:Application,
         }
         var auxiliaryPort: ControllerAuxiliaryVision? = null
         val acceptedTitle = java.util.concurrent.atomic.AtomicReference<String?>()
+        val messageReferences = app.daiyu.android.references.MessageReferenceReader(conversationId,
+            if (reuseStoredUser) retainedVideoHistory.rows else retainedVideoHistory.rows + user) {
+            ContextService.read(database.readableDatabase, conversationId)
+        }
+        val mainSessionContext = screenSessionContext(conversationId, run.value).copy(messageReferences = messageReferences)
         fun fileVideoModel(plan: ControllerVideoModelPlan): ModelPort {
-            val assembled = sessionModel?.invoke(requestProvider, assistantContext, screenSessionContext(conversationId, run.value))
+            val assembled = sessionModel?.invoke(requestProvider, assistantContext, mainSessionContext)
                 ?: assistantModel?.invoke(requestProvider, assistantContext)
                 ?: if (plan.images.hasImages) imageModel(requestProvider) else model(requestConfig)
             val background = frozenReconnect.responsesBackground
@@ -4625,7 +4630,7 @@ class ChatController internal constructor(private val application:Application,
                 checkNotNull(nativeVideo.first.post), onFrozenPlan = nativeVideo.first::onFrozenPlan,
                 modelFactory = { p, instructions, permission, approval ->
                     app.daiyu.android.model.ResponsesModel(p, instructions, permission, approval,
-                        sessionContext = screenSessionContext(conversationId, run.value))
+                        sessionContext = mainSessionContext)
                 })
                 nativeVideoWithFileFallback(nativeModel) {
                     val filePlan = if (reuseStoredUser)
@@ -4662,7 +4667,7 @@ class ChatController internal constructor(private val application:Application,
                         imageAttempt?.handle?.isCancelled()==true || shizukuPreparation?.isCancelled()==true
                 }
                 modelPreparationStage = "model_factory"
-                val assembledDelegate=sessionModel?.invoke(requestProvider,assistantContext,screenSessionContext(conversationId, run.value))
+                val assembledDelegate=sessionModel?.invoke(requestProvider,assistantContext,mainSessionContext)
                     ?: assistantModel?.invoke(requestProvider,assistantContext)
                     ?: if(plan.hasImages && auxiliaryFrozen == null) imageModel(requestProvider) else model(requestConfig)
                 // Auxiliary vision owns a Unit-sink lifecycle and cannot acknowledge background batches.
@@ -4769,7 +4774,7 @@ class ChatController internal constructor(private val application:Application,
             } else null
             val referenceTexts = user.blocks.filterIsInstance<MessageBlock.Text>().map { it.text }
             val referenceReader = app.daiyu.android.references.ConversationReferenceReader(database,
-                application.filesDir, app.daiyu.android.references.PromptReferences.conversations(referenceTexts), conversationId)
+                application.filesDir, app.daiyu.android.references.PromptReferences.conversations(referenceTexts), conversationId, messageReferences)
             val contextTools = ScopedContextTools.create(
                 ContextRegistry(contextService), ContextRegistryScope(conversationId),
                 run, preparedContext.archiveId) + referenceReader.tools()

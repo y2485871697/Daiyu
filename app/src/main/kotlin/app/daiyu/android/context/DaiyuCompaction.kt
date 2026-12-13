@@ -40,7 +40,7 @@ internal object DaiyuCompaction {
         val latestScreen = if (includeScreen) history.asReversed().firstNotNullOfOrNull { row ->
             row.blocks.lastOrNull { it is MessageBlock.Tool && it.invocation.name == "screen" && it.result != null }
         } else null
-        return history.map { row ->
+        return app.daiyu.android.references.MessageQuoteProjection.estimate(history).map { row ->
             val calls = JSONArray()
             var results = 0L
             var images = 0L

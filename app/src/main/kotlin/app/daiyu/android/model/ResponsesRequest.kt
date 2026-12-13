@@ -8,11 +8,14 @@ import org.json.JSONObject
 
 internal object ResponsesRequest {
     fun history(history: List<Message>, images: FrozenMessageImagePlan? = null,
-                videos: app.daiyu.android.model.videos.FrozenMessageVideoPlan? = null): JSONArray {
+                videos: app.daiyu.android.model.videos.FrozenMessageVideoPlan? = null,
+                references: app.daiyu.android.references.MessageReferenceReader? = null): JSONArray {
         val expanded = MessageHistory.expand(history)
         FrozenMessageImagePlan.rejectRawImages(expanded, ProviderProtocol.RESPONSES)
         val input = JSONArray()
+        val positions = app.daiyu.android.references.MessageQuoteProjection.positions(expanded)
         expanded.forEachIndexed { messageIndex, message ->
+            positions?.set(messageIndex, input.length())
             if (message.role == "user") {
                 val content = JSONArray()
                 message.blocks.forEachIndexed { blockIndex, block ->
@@ -77,6 +80,7 @@ internal object ResponsesRequest {
                 }
             }
         }
+        app.daiyu.android.references.MessageQuoteProjection.wire(expanded, positions, input, references)
         return input
     }
 

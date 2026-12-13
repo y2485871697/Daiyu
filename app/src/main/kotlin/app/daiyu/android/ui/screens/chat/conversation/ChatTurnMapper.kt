@@ -352,9 +352,7 @@ object ChatTurnMapper {
 
     private data class TurnOwner(val conversationId: String, val runId: String, val messageId: String) {
         fun listKey(segment: Int): String =
-            listOf(conversationId, runId, messageId, segment.toString()).joinToString("", prefix = "turn:") {
-                "${it.length}:$it"
-            }
+            MessageQuote.turnKey(conversationId, runId, messageId, segment)
     }
 
     /** Legacy text-only layout remains unchanged; mixed content is authoritative when set. */

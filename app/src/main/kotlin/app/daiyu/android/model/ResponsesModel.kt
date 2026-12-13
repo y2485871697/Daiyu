@@ -104,7 +104,10 @@ class ResponsesModel internal constructor(
         }
         private var acknowledgedSink: ((ModelEventBatch) -> ModelDeliveryAck)? = null
         @Synchronized
-        override fun updateToolDefinitions(definitions: List<ToolDefinition>) { tools = definitions.toList() }
+        override fun updateToolDefinitions(definitions: List<ToolDefinition>) {
+            tools = definitions.toList()
+            tools = visibleTools(tools)
+        }
 
         private val retry = app.daiyu.android.model.reconnect.ModelRequestRetry()
         private val cursorAvailable: Boolean get() = backgroundResume != null && resumeAllowed && decoder.canResume
@@ -235,7 +238,11 @@ class ResponsesModel internal constructor(
         private val historySnapshot = app.daiyu.android.model.images.FrozenMessageImagePlan.snapshot(history)
         private val imagePlan = ImageRequestPreflight.history(settings, ProviderProtocol.RESPONSES, capability, historySnapshot, images)
         private val videoPlan = videos?.also { it.validate(settings, videoCapability, historySnapshot) }
-        private var input = ResponsesRequest.history(historySnapshot, imagePlan, videoPlan)
+        private var input = ResponsesRequest.history(historySnapshot, imagePlan, videoPlan, references = sessionContext?.messageReferences)
+        private val showMessageReader = sessionContext?.messageReferences?.available == true
+        private fun visibleTools(definitions: List<ToolDefinition>) = if (showMessageReader) definitions else
+            definitions.filterNot { it.name == app.daiyu.android.references.MessageReferenceReader.NAME }
+        init { tools = visibleTools(tools) }
         private val imageFiles = OfficialImageFiles(settings, connect, cancelled::get) { connection = it }
         private val ownItems = mutableListOf<String>()
         private var usable = true

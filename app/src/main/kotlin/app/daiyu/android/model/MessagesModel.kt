@@ -56,7 +56,11 @@ class MessagesModel internal constructor(
         private val endpoint = MessagesRequest.endpoint(settings)
         private val historySnapshot = app.daiyu.android.model.images.FrozenMessageImagePlan.snapshot(history)
         private val imagePlan = ImageRequestPreflight.history(settings, ProviderProtocol.MESSAGES, capability, historySnapshot, images)
-        private var messages = MessagesRequest.history(historySnapshot, imagePlan)
+        private var messages = MessagesRequest.history(historySnapshot, imagePlan, references = sessionContext?.messageReferences)
+        private val showMessageReader = sessionContext?.messageReferences?.available == true
+        private fun visibleTools(definitions: List<ToolDefinition>) = if (showMessageReader) definitions else
+            definitions.filterNot { it.name == app.daiyu.android.references.MessageReferenceReader.NAME }
+        init { tools = visibleTools(tools) }
         private val ownItems = mutableListOf<String>()
         private val cancelled = AtomicBoolean(false)
         @Volatile private var connection: ModelHttpConnection? = null
@@ -72,7 +76,10 @@ class MessagesModel internal constructor(
         private fun checkCancelled() { if (cancelled.get()) throw InterruptedException() }
 
         @Synchronized
-        override fun updateToolDefinitions(definitions: List<ToolDefinition>) { tools = definitions.toList() }
+        override fun updateToolDefinitions(definitions: List<ToolDefinition>) {
+            tools = definitions.toList()
+            tools = visibleTools(tools)
+        }
 
         private val retry = app.daiyu.android.model.reconnect.ModelRequestRetry()
         override val canResume: Boolean get() = !cancelled.get() && retry.available

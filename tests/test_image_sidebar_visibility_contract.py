@@ -33,11 +33,28 @@ class ImageSidebarVisibilityContract(unittest.TestCase):
         self.assertIn("thumbnailsVisible == showThumbnails", transition)
         interactive = transition.split("if (interactionEnded) {", 1)[1].split("        }", 1)[0]
         self.assertIn("cancelTransient(session)", interactive)
-        self.assertIn("session.attempt?.cancel()", interactive)
+        self.assertNotIn(".attempt?.cancel(", transition)
         self.assertNotIn("lease.close()", interactive)
         self.assertNotIn("historyLoader =", interactive)
         self.assertIn("if (thumbnailsChanged && showThumbnails)", transition)
         self.assertIn("if (!showThumbnails) { lease.close(); historyLoader = null }", transition)
+
+    def test_hidden_chat_keeps_only_an_already_submitted_current_image_send(self):
+        host = (SRC / "ImageChatHost.kt").read_text()
+        send = host.split("pauseControl: ChatController.ComposerSendPause?", 1)[1].split("fun captureMixed", 1)[0]
+        start, route = send.split("io.launch {", 1)
+        self.assertIn("closed || !visible || busy", start)
+        self.assertLess(start.index("target.attempt = attempt"), start.index("if (!persist())"))
+        admission = route.split("withContext(Dispatchers.Main)", 1)[1].split("attempt.handle = controller.sendImages", 1)[0]
+        self.assertNotIn("visible", admission)
+        for guard in ("attempt.cancelled", "target.abandoned", "closed", "session !== target",
+                      "target.attempt !== attempt", "!stillCurrent()", "route?.actual?.imageInputSupported != true"):
+            self.assertIn(guard, admission)
+        self.assertEqual(1, route.count("controller.sendImages("))
+        self.assertIn("attempt.cancel(ImageSendCancellationSource.STOP_BUTTON)", host)
+        self.assertIn("abandon(session, ImageSendCancellationSource.EDITOR_ENTER)", host)
+        self.assertIn("abandon(session, ImageSendCancellationSource.HOST_CLOSED)", host)
+        self.assertIn("target.attempt?.cancel(source)", host)
 
     def test_originals_and_thumbnails_have_independent_revocation(self):
         source = (SRC / "ImageChatHost.kt").read_text()

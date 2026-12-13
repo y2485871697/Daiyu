@@ -173,8 +173,9 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         thumbnailsVisible = showThumbnails
         if (interactionEnded) {
             visit++
+            // A covering page ends picker/preview access, not an already submitted send.
+            // Stop, editor replacement and host close still cancel the exact attempt.
             cancelTransient(session)
-            session.attempt?.cancel(ImageSendCancellationSource.CHAT_HIDDEN)
         }
         if (thumbnailsChanged && showThumbnails) {
             renewPreviews(conversation)
@@ -338,7 +339,8 @@ internal class ImageChatHost private constructor(controller: ChatController) {
             withContext(Dispatchers.Main) {
                 val provider = request?.second
                 val route = request?.third
-                if (attempt.cancelled || target.abandoned || closed || !visible || !stillCurrent() || provider == null || route?.actual?.imageInputSupported != true) {
+                if (attempt.cancelled || target.abandoned || closed || session !== target ||
+                    target.attempt !== attempt || !stillCurrent() || provider == null || route?.actual?.imageInputSupported != true) {
                     finish(target, attempt, ImageSendResult.Rejected(target.owner, revision,
                         if (attempt.cancelled) "图片准备已取消"
                         else "图片配置或能力未确认，或编辑器已变化"))

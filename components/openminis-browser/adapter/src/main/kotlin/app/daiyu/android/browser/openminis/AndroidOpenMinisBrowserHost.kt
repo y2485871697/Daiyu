@@ -906,31 +906,26 @@ private class GuardedClient(
         }
     }
 
-    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+    // In model mode, the gate must see the pre-start override before any fallible
+    // navigation callback checks: a rejected idle request never changes the page.
+    private fun denyOverride(url: String, mainFrame: Boolean, forward: () -> Boolean): Boolean {
         var denied = true
         fenced {
-            val url = request.url.toString()
-            if (!blocked(url, request.isForMainFrame)) {
-                if (navigation.isManual) denied = !navigation.manualOverride(url, request.isForMainFrame)
-                else if (navigation.allowOverride(url, request.isForMainFrame) && live())
-                    denied = upstream.shouldOverrideUrlLoading(view, request)
+            denied = if (navigation.isManual) {
+                blocked(url, mainFrame) || !navigation.manualOverride(url, mainFrame)
+            } else {
+                !navigation.allowOverride(url, mainFrame) || !live() || forward()
             }
         }
         return denied
     }
 
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+        denyOverride(request.url.toString(), request.isForMainFrame) { upstream.shouldOverrideUrlLoading(view, request) }
+
     @Suppress("DEPRECATION")
-    override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
-        var denied = true
-        fenced {
-            if (!blocked(url, true)) {
-                if (navigation.isManual) denied = !navigation.manualOverride(url, true)
-                else if (navigation.allowOverride(url, true) && live())
-                    denied = upstream.shouldOverrideUrlLoading(view, url)
-            }
-        }
-        return denied
-    }
+    override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+        denyOverride(url, true) { upstream.shouldOverrideUrlLoading(view, url) }
 
     // Request callbacks are not UI callbacks. Never take navigation's monitor on that thread:
     // UI owns registry -> navigation ordering, and a request must not invert it.

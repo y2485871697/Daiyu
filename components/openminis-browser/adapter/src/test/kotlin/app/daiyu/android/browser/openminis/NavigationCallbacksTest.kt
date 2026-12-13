@@ -328,6 +328,35 @@ class NavigationCallbacksTest {
         assertEquals(NavigationCallbacks.Phase.QUARANTINED, h.gate.phase)
     }
 
+    @Test fun `idle main frame overrides are denied without revoking the confirmed page`() {
+        val h = Harness()
+        h.load(a)
+        assertTrue(h.finish(a))
+        assertTrue(h.gate.returned(true))
+        for (url in listOf(a, b, "file:///private", "https://accounts.google.com/")) {
+            assertFalse(h.gate.allowOverride(url, true))
+            assertEquals(NavigationCallbacks.Phase.IDLE, h.gate.phase)
+        }
+        assertTrue(h.rejections.isEmpty())
+        assertEquals(listOf(a), h.upstreamFinishes)
+        // Denial did not reserve b; a subsequent explicit navigation can use it.
+        h.load(b)
+        assertTrue(h.finish(b))
+        assertTrue(h.gate.returned(true))
+    }
+
+    @Test fun `actual start after a denied idle override still quarantines the page`() {
+        val h = Harness()
+        h.load(a)
+        assertTrue(h.finish(a))
+        assertTrue(h.gate.returned(true))
+        assertFalse(h.gate.allowOverride(b, true))
+        assertFalse(h.gate.onStarted(b))
+        assertFalse(h.finish(b))
+        assertEquals(NavigationCallbacks.Phase.QUARANTINED, h.gate.phase)
+        assertEquals(listOf(a), h.upstreamFinishes)
+    }
+
     @Test fun `unsolicited start direct load and previously used redirect quarantine`() {
         val unsolicited = Harness()
         assertFalse(unsolicited.gate.onStarted(a))

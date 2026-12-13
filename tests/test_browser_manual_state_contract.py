@@ -47,13 +47,23 @@ class BrowserManualStateContractTest(unittest.TestCase):
         self.assertIn('pageRequestBlocked(live(), url, mainFrame)', request)
         self.assertIn('if (!humanControl()) postRequestFailure(reason)', request)
         self.assertIn('if (requestBlocked(request.url.toString(), request.isForMainFrame)) return denied()', host)
-        self.assertIn('if (!blocked(url, request.isForMainFrame))', host)
+        self.assertIn('blocked(url, mainFrame) || !navigation.manualOverride(url, mainFrame)', host)
         self.assertIn('if (requestBlocked(url, false)) denied()', host)
         self.assertIn('ByteArrayInputStream("BROWSER_OPENMINIS_URL_BLOCKED"', host)
         # Renderer failure still quarantines; no blanket swallowing of real unknown outcomes.
         renderer = host.split('override fun onRenderProcessGone(', 1)[1].split('private fun denied()', 1)[0]
         self.assertIn('rendererGone()', renderer)
         self.assertIn('rendererGone = { if (!revoked) reject("BROWSER_OPENMINIS_RENDERER_FAILED") }', host)
+
+    def test_idle_model_override_is_denied_before_url_checks_without_retiring_page(self):
+        gate = (HOST / 'NavigationCallbacks.kt').read_text()
+        override = gate.split('fun allowOverride(', 1)[1].split('fun onStarted(', 1)[0]
+        self.assertLess(override.index('if (phase == Phase.IDLE) return false'), override.index('permittedKey(url)'))
+        self.assertIn('unknown("override_without_active_load")', override)
+        host = (HOST / 'AndroidOpenMinisBrowserHost.kt').read_text()
+        self.assertIn('!navigation.allowOverride(url, mainFrame) || !live() || forward()', host)
+        self.assertIn('denyOverride(request.url.toString(), request.isForMainFrame)', host)
+        self.assertIn('denyOverride(url, true)', host)
 
     def test_navigation_confirmation_does_not_wait_for_optional_metadata_js(self):
         host = (HOST / 'AndroidOpenMinisBrowserHost.kt').read_text()

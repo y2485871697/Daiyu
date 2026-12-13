@@ -118,6 +118,10 @@ internal class NavigationCallbacks(
     fun allowOverride(url: String, mainFrame: Boolean): Boolean {
         if (!available()) return false
         if (!mainFrame) return permits(url)
+        // WebView has not started this page-initiated navigation. Returning false here
+        // makes GuardedClient cancel it without revoking the confirmed document. An
+        // unexpected onPageStarted (i.e. actual delivery) still quarantines the view.
+        if (phase == Phase.IDLE) return false
         val key = permittedKey(url) ?: return false
         if (!directLoadSeen || phase !in setOf(Phase.AWAITING_START, Phase.LOADING)) {
             return unknown("override_without_active_load")

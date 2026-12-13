@@ -34,7 +34,8 @@ class BrowserProductionCompositionTest : InstrumentationTestCase() {
 
     private fun host(access: BrowserAccess = BrowserAccess.FULL,
                      kind: BrowserOwnerKind = BrowserOwnerKind.MAIN,
-                     mainFrameRequests: java.util.concurrent.atomic.AtomicInteger? = null): AndroidBrowserRunHost {
+                     mainFrameRequests: java.util.concurrent.atomic.AtomicInteger? = null,
+                     fixturePage: (String?) -> String? = { null }): AndroidBrowserRunHost {
         val context = instrumentation.targetContext
         val root = Files.createTempDirectory(context.cacheDir.toPath(), "browser-composition-")
         roots.add(root)
@@ -53,7 +54,7 @@ class BrowserProductionCompositionTest : InstrumentationTestCase() {
                         "blocked subresource reached the response override"
                     }
                     val marker = if (request.isForMainFrame) mainFrameRequests?.incrementAndGet() else null
-                    val page = if (request.url.path == "/blocked-subframe") blockedFrameHtml else html
+                    val page = fixturePage(request.url.path) ?: if (request.url.path == "/blocked-subframe") blockedFrameHtml else html
                     val response = if (marker == null) page else page.replace("<title>Browser fixture</title>",
                         "<title>Browser fixture $marker</title>")
                     WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(response.toByteArray()))
@@ -67,6 +68,41 @@ class BrowserProductionCompositionTest : InstrumentationTestCase() {
         val outcome = host.execute(mapOf(*args))
         assertTrue("Expected Confirmed action=${mapOf(*args)["action"]}, got $outcome", outcome is BrowserOutcome.Confirmed)
         return outcome as BrowserOutcome.Confirmed
+    }
+
+    fun testDelayedPageRedirectCannotInvalidateConfirmedBody() {
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val original = "https://browser-fixture.invalid/article"
+        val host = host(mainFrameRequests = requests, fixturePage = { path ->
+            when (path) {
+                "/article" -> """
+                    <html><title>Article</title><body><p>Confirmed article body</p><p id="attempt"></p>
+                    <script>
+                    window.addEventListener('load', () => setTimeout(() => {
+                        window.location.replace('/not-authorized');
+                        setTimeout(() => { document.getElementById('attempt').textContent = 'Redirect attempted'; }, 150);
+                    }, 800));
+                    </script></body></html>
+                """.trimIndent()
+                "/not-authorized" -> "<html><body>Unexpected replacement</body></html>"
+                else -> null
+            }
+        })
+        confirmed(host, "action" to "new_tab")
+        confirmed(host, "action" to "navigate", "url" to original)
+        val lease = requireNotNull(host.currentTab)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        var text: String
+        do {
+            // This poll only issues another independent observation after a confirmed read.
+            Thread.sleep(100)
+            text = confirmed(host, "action" to "get_text", "selector" to "body").result.text
+        } while (!text.contains("Redirect attempted") && System.nanoTime() < deadline)
+        assertTrue(text.contains("Redirect attempted"))
+        assertTrue(text.contains("Confirmed article body"))
+        assertEquals(original, main { host.webHost.currentUrl(lease) })
+        assertEquals(listOf(original), main { historyApprovals.toList() })
+        assertEquals("the intercepted redirect must never reach the network path", 1, requests.get())
     }
 
     fun testDistinctHttpRedirectsToPreviouslyLoadedPageBothConfirm() {

@@ -138,17 +138,21 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         val first = tool("before-pause")
         val prose = MessageContentUi.Text("between", "这段正文在后台完成。".repeat(5))
         val initial = ChatTurnUi.Assistant("resume-running", status = RunStatus.RUNNING,
-            isStreaming = false, content = listOf(first))
-        val resumed = initial.copy(content = listOf(first, prose, tool("after-pause")))
+            isStreaming = true, content = listOf(first))
+        val resumed = initial.copy(content = listOf(first, prose,
+            MessageContentUi.Tool(WorkStepUi("after-pause", "测试工具", "", WorkStepState.AWAITING_EXIT))))
         var shown by mutableStateOf<ChatTurnUi.Assistant?>(null)
         var background by mutableStateOf(initial)
         val control = ReplyPresentationControl(initial.listKey, initiallyLive = true)
         val playback = ReplyPlayback(control, runtimePaused = false)
         val ready = java.util.concurrent.atomic.AtomicBoolean()
         val reached = java.util.concurrent.atomic.AtomicBoolean()
+        val resumeObservationArmed = java.util.concurrent.atomic.AtomicBoolean()
+        val firstResumeEndSeen = java.util.concurrent.atomic.AtomicBoolean()
         val resumeAlignedAfterSections = java.util.concurrent.atomic.AtomicBoolean()
         val trace = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
-            if (row.optString("event") == "resume_follow_end")
+            if (row.optString("event") == "resume_follow_end" && resumeObservationArmed.get() &&
+                firstResumeEndSeen.compareAndSet(false, true))
                 resumeAlignedAfterSections.set(row.optBoolean("resume_sections_laid_out"))
             if (row.optString("event") == "background_reply_handoff" && row.optString("phase") == "release" &&
                 row.optLong("reply") == control.diagnosticId && row.optBoolean("background") &&
@@ -177,17 +181,34 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             ui.onNodeWithTag("tool-step:before-pause").assertIsDisplayed()
             mainThread { owner.registry.currentState = Lifecycle.State.CREATED; background = resumed }
             ui.waitUntil(12_000) { reached.get() }
+            ui.mainClock.autoAdvance = false
             mainThread {
                 assertFalse(control.hasTerminalDrawReceipt(resumed))
                 shown = resumed
+                resumeObservationArmed.set(true)
                 owner.registry.currentState = Lifecycle.State.RESUMED
             }
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.waitForIdle()
+                firstResumeEndSeen.get()
+            }
+            assertTrue("The first resume alignment must wait until every background-admitted section is laid out",
+                resumeAlignedAfterSections.get())
             ui.onNodeWithText(prose.text, substring = true).assertExists()
             ui.onNodeWithTag("tool-step:after-pause").assertIsDisplayed()
-            ui.waitUntil(5_000) { resumeAlignedAfterSections.get() }
-            assertTrue("Resume alignment must wait until all background-admitted sections are laid out",
-                resumeAlignedAfterSections.get())
-        } finally { trace.close() }
+            val alignedBubbleTop = top("chat-turn:resume-running")
+            repeat(12) { frameIndex ->
+                ui.mainClock.advanceTimeByFrame()
+                ui.waitForIdle()
+                val bubbleTop = top("chat-turn:resume-running")
+                assertEquals("Bubble must not keep scrolling upward after its first resume alignment (frame ${frameIndex + 1})",
+                    alignedBubbleTop, bubbleTop, 1f)
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+            trace.close()
+        }
     }
 
     fun testReopenRunningConversationDoesNotReplayReceivedBodyOrWorkflow() = assertReopenRunningReply(replacedRow = false)

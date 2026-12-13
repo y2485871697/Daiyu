@@ -228,7 +228,10 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('allBackgroundSectionsLaidOut = (0 until backgroundSections).all { laidOutSections.containsKey(it) }', self.chat)
         self.assertIn('onResumeSectionsLaidOut(allBackgroundSectionsLaidOut)', self.chat)
         self.assertIn('resume_sections_laid_out', self.chat)
-        self.assertIn('resumeAlignedAfterSections', DEVICE.read_text())
+        for token in ('resumeObservationArmed', 'firstResumeEndSeen.compareAndSet(false, true)',
+                      'val alignedBubbleTop = top("chat-turn:resume-running")',
+                      'assertEquals("Bubble must not keep scrolling upward after its first resume alignment'):
+            self.assertIn(token, DEVICE.read_text())
         self.assertIn('showCopyAction = hasTextActions && actionsVisible', self.chat)
         self.assertIn('val contentReady = hasNoBodyText || (projection?.sources == sources', self.chat)
         self.assertIn('SideEffect { onContentReady(contentReady) }', self.chat)

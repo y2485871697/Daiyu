@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import app.daiyu.android.diagnostics.DiagnosticEvent
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ConversationDeleteBlock as DeleteBlock
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.ImageAcceptanceBlock
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ImageSendMilestone
 import android.app.Application
 import android.content.SharedPreferences
@@ -5300,14 +5301,22 @@ class ChatController internal constructor(private val application:Application,
         imageSendTimings?.reached(ImageSendMilestone.RESOURCES_READY)
         val (owned, tools) = prepared
         if (childPreparation != null && !runCatching { childPreparation.isCurrent() }.getOrDefault(false)) {
+            imageSendTimings?.blocked(ImageAcceptanceBlock.CHILD_CONFIGURATION_STALE)
             auxiliaryPort?.close(); closeUnacceptedTools(token, tools, conversation?.id, conversationId)
             problem="子代理配置或提供商已变化";notifyChanged();return null
         }
-        if (!runCatching {
+        val providerBlock = runCatching {
             val binding = database.modelBinding(conversation?.id)
-            binding != null && binding.providerSlotId == frozenProvider.editor.slotId &&
-                binding.localModelIdentity == frozenProvider.localModelIdentity && providers.isCurrentConversation(binding, frozenProvider)
-        }.getOrDefault(false)) {
+            when {
+                binding == null -> ImageAcceptanceBlock.MODEL_BINDING_MISSING
+                binding.providerSlotId != frozenProvider.editor.slotId -> ImageAcceptanceBlock.PROVIDER_SLOT_CHANGED
+                binding.localModelIdentity != frozenProvider.localModelIdentity -> ImageAcceptanceBlock.MODEL_IDENTITY_CHANGED
+                !providers.isCurrentConversation(binding, frozenProvider) -> ImageAcceptanceBlock.PROVIDER_CONFIGURATION_STALE
+                else -> null
+            }
+        }.getOrElse { ImageAcceptanceBlock.PROVIDER_CHECK_FAILED }
+        if (providerBlock != null) {
+            imageSendTimings?.blocked(providerBlock)
             auxiliaryPort?.close(); closeUnacceptedTools(token, tools, conversation?.id, conversationId)
             problem="提供商选择或配置已变化";notifyChanged();return null
         }
@@ -5315,19 +5324,33 @@ class ChatController internal constructor(private val application:Application,
         // beginCommit must never encompass SQLite or provider/model I/O.
         if (terminalPreparation != null && runCatching { terminalConfiguration(conversation) }.getOrNull() !=
             (terminalPreparation.assistant to terminalPreparation.provider)) {
+            imageSendTimings?.blocked(ImageAcceptanceBlock.TERMINAL_CONFIGURATION_STALE)
             closeUnacceptedTools(token, tools, conversation?.id, conversationId)
             return null
         }
         if (terminalJobPreparation != null && runCatching { terminalConfiguration(conversation) }.getOrNull() !=
             (terminalJobPreparation.assistant to terminalJobPreparation.provider)) {
+            imageSendTimings?.blocked(ImageAcceptanceBlock.TERMINAL_CONFIGURATION_STALE)
             closeUnacceptedTools(token, tools, conversation?.id, conversationId)
             return null
         }
         val mayCommit=synchronized(this) {
-            if(preparation !== token || closed || token.revoked || token.committing ||
-                !auxiliaryCurrent() || token.cancellation.isCancelled || platformAction?.cancelled==true || shizukuPreparation?.isCancelled()==true ||
-                mcpPreparation?.confirmed==false || browserPreparation?.isCancelled==true || (imageAttempt!=null && !imageAttempt.beginCommit())) false
-            else { token.committing=true; true }
+            val block = when {
+                preparation !== token -> ImageAcceptanceBlock.PREPARATION_REPLACED
+                closed -> ImageAcceptanceBlock.CONTROLLER_CLOSED
+                token.revoked -> ImageAcceptanceBlock.PREPARATION_REVOKED
+                token.committing -> ImageAcceptanceBlock.ALREADY_COMMITTING
+                !auxiliaryCurrent() -> ImageAcceptanceBlock.AUXILIARY_CONFIGURATION_STALE
+                token.cancellation.isCancelled -> ImageAcceptanceBlock.TOKEN_CANCELLED
+                platformAction?.cancelled == true || shizukuPreparation?.isCancelled() == true ||
+                    mcpPreparation?.confirmed == false || browserPreparation?.isCancelled == true ->
+                    ImageAcceptanceBlock.AUTHORIZATION_REVOKED
+                imageAttempt != null && !imageAttempt.beginCommit() -> ImageAcceptanceBlock.IMAGE_HANDLE_REFUSED
+                else -> null
+            }
+            if (block == null) token.committing = true
+            else imageSendTimings?.blocked(block, token.revocation, imageAttempt?.handle?.firstCancellationSource())
+            block == null
         }
         if (!mayCommit) { auxiliaryPort?.close(); closeUnacceptedTools(token, tools, conversation?.id, conversationId); return null }
         imageSendTimings?.reached(ImageSendMilestone.ACCEPTANCE_START)

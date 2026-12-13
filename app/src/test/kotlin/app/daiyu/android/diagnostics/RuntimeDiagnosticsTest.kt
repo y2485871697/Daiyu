@@ -195,6 +195,7 @@ class RuntimeDiagnosticsTest {
             val row = exported.getJSONObject(7)
             assertEquals("IMAGE_SEND_PREPARE", row.getString("stage"))
             assertEquals("END", row.getString("code"))
+            assertFalse(row.has("image_send_acceptance_rejection"))
             assertEquals(19L, row.getLong("revision_or_count"))
             assertEquals(2L, row.getLong("bytes_or_size"))
             val marks = row.getJSONObject("image_send_through_ms")
@@ -203,6 +204,38 @@ class RuntimeDiagnosticsTest {
             assertTrue(marks.getLong("HISTORY_VERIFY_END") <= row.getLong("elapsed_ms"))
             RuntimeDiagnostics.clear()
             assertEquals(0, RuntimeDiagnostics.export().length())
+        } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
+    }
+
+    @Test fun imageAcceptanceRejectionKeepsOnlyFixedReasonAndFirstCancellationSourcesAfterRotation() {
+        RuntimeDiagnostics.install(Files.createTempDirectory("image-send-acceptance").toFile())
+        val directory = installedTraceRoot()
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = true
+        try {
+            val result = RuntimeDiagnostics.measureImageSendPreparation(6510L, 3L) { timing ->
+                val trace = checkNotNull(timing)
+                trace.reached(RuntimeDiagnostics.ImageSendMilestone.RESOURCES_READY)
+                trace.blocked(RuntimeDiagnostics.ImageAcceptanceBlock.PREPARATION_REVOKED,
+                    PreparationRevocation.CONTEXT_VISIT, ImageSendCancellationSource.CHAT_HIDDEN)
+                trace.blocked(RuntimeDiagnostics.ImageAcceptanceBlock.TOKEN_CANCELLED)
+                "unchanged"
+            }
+            assertEquals("unchanged", result)
+            RuntimeDiagnostics.awaitWrites()
+            for (index in 0..2) directory.resolve("trace-$index.jsonl").delete()
+            val exported = RuntimeDiagnostics.export()
+            assertEquals(1, exported.length())
+            val row = exported.getJSONObject(0)
+            assertEquals("IMAGE_SEND_PREPARE", row.getString("stage"))
+            assertEquals("REJECTED", row.getString("code"))
+            val detail = row.getJSONObject("image_send_acceptance_rejection")
+            assertEquals(setOf("reason", "revocation", "image_source"), detail.keys().asSequence().toSet())
+            assertEquals("PREPARATION_REVOKED", detail.getString("reason"))
+            assertEquals("CONTEXT_VISIT", detail.getString("revocation"))
+            assertEquals("CHAT_HIDDEN", detail.getString("image_source"))
+            val marks = row.getJSONObject("image_send_through_ms")
+            assertTrue(marks.has("RESOURCES_READY"))
+            assertFalse(marks.has("ACCEPTANCE_START"))
         } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
     }
 

@@ -422,9 +422,36 @@ internal object RuntimeDiagnostics {
         COMMITTED, RECEIPT_READY, RUN_INSTALL_END,
     }
 
+    internal enum class ImageAcceptanceBlock {
+        MODEL_BINDING_MISSING, PROVIDER_SLOT_CHANGED, MODEL_IDENTITY_CHANGED, PROVIDER_CONFIGURATION_STALE,
+        PROVIDER_CHECK_FAILED, CHILD_CONFIGURATION_STALE, TERMINAL_CONFIGURATION_STALE,
+        PREPARATION_REPLACED, CONTROLLER_CLOSED, PREPARATION_REVOKED, ALREADY_COMMITTING,
+        AUXILIARY_CONFIGURATION_STALE, TOKEN_CANCELLED, AUTHORIZATION_REVOKED, IMAGE_HANDLE_REFUSED,
+    }
+
     // One bounded row per attempt; the busy runtime ring may rotate before it is read.
     class ImageSendTimings internal constructor(private val startedNs: Long) {
         private val reachedMs = LongArray(ImageSendMilestone.entries.size) { -1 }
+        internal var acceptanceBlock: ImageAcceptanceBlock? = null
+            private set
+        private var revocation: PreparationRevocation? = null
+        private var imageSource: ImageSendCancellationSource? = null
+
+        // The controller captures fixed enums at the failing check. Serialize outside its monitor.
+        internal fun blocked(reason: ImageAcceptanceBlock, revocation: PreparationRevocation? = null,
+            imageSource: ImageSendCancellationSource? = null) {
+            if (acceptanceBlock != null) return
+            acceptanceBlock = reason
+            this.revocation = revocation
+            this.imageSource = imageSource
+        }
+
+        internal fun rejectionJson(): JSONObject? = acceptanceBlock?.let { reason ->
+            JSONObject().put("reason", reason.name).apply {
+                revocation?.let { put("revocation", it.name) }
+                imageSource?.let { put("image_source", it.name) }
+            }
+        }
 
         fun reached(milestone: ImageSendMilestone) {
             reachedMs[milestone.ordinal] = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
@@ -450,9 +477,14 @@ internal object RuntimeDiagnostics {
             if (!ended.compareAndSet(false, true)) return
             active.remove(id)
             if (failure is OutOfMemoryError) reserve = null
-            emit(stage, if (failure is OutOfMemoryError) Code.OOM else if (failure != null) Code.FAILURE else Code.END,
-                id, elapsed(), revision, size, failure, thread, critical = failure != null, sourceEpoch = epoch,
-                imageSendTimings = imageSendTimings)
+            val code = when {
+                failure is OutOfMemoryError -> Code.OOM
+                failure != null -> Code.FAILURE
+                imageSendTimings?.acceptanceBlock != null -> Code.REJECTED
+                else -> Code.END
+            }
+            emit(stage, code, id, elapsed(), revision, size, failure, thread,
+                critical = failure != null || code == Code.REJECTED, sourceEpoch = epoch, imageSendTimings = imageSendTimings)
             } catch (_: Throwable) { }
         }
         fun mark(code: Code, size: Long = -1, count: Long = -1) {
@@ -776,7 +808,10 @@ internal object RuntimeDiagnostics {
             .put("heap_max", runtime.maxMemory()).put("active_spans", active.size)
         if (attachment != null) value.put("attachment", attachment)
         if (presentation != null) value.put("presentation", presentation)
-        if (imageSendTimings != null) value.put("image_send_through_ms", imageSendTimings.json())
+        if (imageSendTimings != null) {
+            value.put("image_send_through_ms", imageSendTimings.json())
+            imageSendTimings.rejectionJson()?.let { value.put("image_send_acceptance_rejection", it) }
+        }
         if (deletionBlock != null) value.put("deletion_blocker", deletionBlock.name)
         if (terminalReason != null) value.put("terminal_reason", terminalReason)
         if (sendCancellation != null) value.put("send_cancellation", sendCancellation)

@@ -105,6 +105,8 @@ class MessageActionsActivityTest : WiredActivityTestCase() {
             awaitUniqueTag(regenerateTag)
             val replacement = fixture.session("independent replacement", held = false)
             node(regenerateTag).assertIsEnabled().performClick()
+            awaitUniqueTag("regenerate-confirm-dialog")
+            node("dialog-confirm").assertIsEnabled().performClick()
             assertTrue(replacement.entered.await(15, java.util.concurrent.TimeUnit.SECONDS))
             assertEquals(running.id, fixture.controller.activeFor(source.id)?.id)
             assertEquals(1L, held.release.count)
@@ -588,6 +590,8 @@ class MessageActionsActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
         fixture.session("regenerated after gate released", held = false)
         mainThread { retainedControls(activity).onRegenerate(before.last().second.id.value) }
+        awaitUniqueTag("regenerate-confirm-dialog")
+        node("dialog-confirm").assertIsEnabled().performClick()
         awaitControl("regeneration accepted after transient snapshot rejection") {
             !fixture.controller.dataBusy && fixture.controller.active == null && fixture.opens.get() == 1
         }

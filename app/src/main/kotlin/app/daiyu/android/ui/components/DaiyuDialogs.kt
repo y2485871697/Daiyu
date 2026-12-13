@@ -107,7 +107,13 @@ internal fun DaiyuConfirmDialog(
     deletionAppearance: Boolean = false,
     showCloseButton: Boolean = true,
     secondaryCancel: Boolean = false,
+    regenerationAppearance: Boolean = false,
 ) {
+    if (regenerationAppearance) {
+        DaiyuDeleteConfirmDialog(title = title, onConfirm = onConfirm, onDismiss = onDismiss,
+            confirmText = confirmText, regenerate = true)
+        return
+    }
     if (deletionAppearance) {
         DaiyuDeleteConfirmDialog(title = title, onConfirm = onConfirm, onDismiss = onDismiss, confirmText = confirmText)
         return

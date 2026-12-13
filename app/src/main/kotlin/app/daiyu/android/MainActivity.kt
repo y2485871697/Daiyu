@@ -2169,7 +2169,7 @@ class MainActivity : ComponentActivity() {
     private class ConfirmPrompt(val title: String, val message: String, val confirm: String,
         val destructive: Boolean = false, val action: () -> Unit, override val backup: Boolean = false,
         val showCloseButton: Boolean = true, val secondaryCancel: Boolean = false,
-        val deletionAppearance: Boolean = false) : Prompt
+        val deletionAppearance: Boolean = false, val regenerationAppearance: Boolean = false) : Prompt
     private var prompt by mutableStateOf<Prompt?>(null)
     private var lastOpenedBackupUri: String? = null
     // One validated, bounded URI only: never an Intent/ClipData, descriptor, saved state or grant.
@@ -4073,10 +4073,17 @@ class MainActivity : ComponentActivity() {
                 regenerationTrace(RuntimeDiagnostics.Code.REGEN_BUSY)
                 return@regenerate
             }
+            if (prompt != null || !messageActionOwnerCurrent() || actionSnapshot == null ||
+                actionSnapshot !== messageActionSnapshot) return@regenerate
             val firstSourceKey = chatState.turns.firstOrNull { it.matchesKey(id) }?.listKey ?: id
-            messageCallbacks.onRegenerate(firstSourceKey)
-            if (controller.regenerationPreview(renderedMessageOwner) != null)
-                publishChat(rowsChanged = false)
+            val target = actionSnapshot.renderedTargets[firstSourceKey] ?: actionSnapshot.targets[firstSourceKey]
+            if (target?.role != Message.ASSISTANT_ROLE || target.branchPrefixSize != null) return@regenerate
+            prompt = ConfirmPrompt("重新生成将删除后续所有消息", "", "确认",
+                action = {
+                    messageCallbacks.onRegenerate(firstSourceKey)
+                    if (controller.regenerationPreview(renderedMessageOwner) != null)
+                        publishChat(rowsChanged = false)
+                }, showCloseButton = false, regenerationAppearance = true)
         }, onSpeak = speak@{ id ->
             if (displayWindow != null || !activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible ||
                 speechHost.owner != renderedSpeechOwner || selected?.id?.value != renderedConversation ||
@@ -6560,7 +6567,7 @@ class MainActivity : ComponentActivity() {
                 onSelect = { index -> if (valid()) { prompt = null; current.action(index) } }, onDismiss = { if (valid()) prompt = null })
             is ConfirmPrompt -> DaiyuConfirmDialog(current.title, current.message, current.confirm, current.destructive,
                 preview = retainedPage == "chat", showCloseButton = current.showCloseButton, secondaryCancel = current.secondaryCancel,
-                deletionAppearance = current.deletionAppearance,
+                deletionAppearance = current.deletionAppearance, regenerationAppearance = current.regenerationAppearance,
                 onConfirm = { confirmPrompt(current) }, onDismiss = { if (valid()) dismissPrompt(current) })
         }
     }

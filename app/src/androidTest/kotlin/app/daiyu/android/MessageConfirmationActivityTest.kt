@@ -27,6 +27,8 @@ import kotlin.math.floor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 class MessageConfirmationActivityTest : WiredActivityTestCase() {
+    override val requiresWindowDraw = true
+
     private fun seed(): Pair<Conversation, List<Message>> {
         val conversation = fixture.database.create("default")
         val suffix = UUID.randomUUID().toString()
@@ -81,9 +83,33 @@ class MessageConfirmationActivityTest : WiredActivityTestCase() {
 
     fun testDeleteConfirmationCancelBackAndOutsideLeaveHistoryUnchanged() {
         val (_, messages) = seed()
+        assertDismissalsLeaveHistoryUnchanged { openDelete(messages) }
+    }
+
+    fun testRegenerateCancelBackAndOutsideLeaveHistoryUnchanged() {
+        val (_, messages) = seed()
+        assertDismissalsLeaveHistoryUnchanged {
+            mainThread { retainedControls(activity).onRegenerate(messages[1].id.value) }
+            assertRegeneratePrompt()
+        }
+    }
+
+    private fun assertRegeneratePrompt() {
+        awaitUniqueTag("regenerate-confirm-dialog")
+        awaitNodeWindowFocus(node("regenerate-confirm-dialog"))
+        node("regenerate-confirm-icon").assertIsDisplayed()
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        node("regenerate-confirm-title").assertTextEquals("重新生成将删除后续所有消息")
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(1, layouts.single().lineCount)
+        assertFalse(layouts.single().hasVisualOverflow)
+        assertActions("确认", instrumentation.targetContext.getString(R.string.action_cancel))
+    }
+
+    private fun assertDismissalsLeaveHistoryUnchanged(open: () -> Unit) {
         val before = fixture.database.exportBackup()
         for (action in listOf("cancel", "back", "outside")) {
-            openDelete(messages)
+            open()
             when (action) {
                 "cancel" -> node("dialog-cancel").performTouchInput { click() }
                 "back" -> instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -109,7 +135,7 @@ class MessageConfirmationActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testRegenerateButtonMakesOneRequestAndTruncatesLaterMessagesWithoutConfirmation() {
+    fun testRegenerateButtonMakesOneRequestAndTruncatesLaterMessagesOnlyAfterConfirmation() {
         val (conversation, messages) = seed()
         fixture.session("direct replacement", held = false)
         val answer = messages[1]
@@ -119,7 +145,13 @@ class MessageConfirmationActivityTest : WiredActivityTestCase() {
         ui.onNodeWithTag("chat-messages").performScrollToIndex(1)
         awaitUniqueTag(button)
         node(button).assertIsEnabled().performClick()
-        ui.onAllNodesWithTag("dialog-confirm").assertCountEquals(0)
+        assertRegeneratePrompt()
+        assertEquals(messages, fixture.database.messages(conversation.id).map { it.second })
+        assertEquals(0, fixture.opens.get())
+        val oldConfirm = node("dialog-confirm").fetchSemanticsNode().config[SemanticsActions.OnClick].action
+        node("dialog-confirm").performClick()
+        mainThread { oldConfirm?.invoke() }
+        awaitClosed()
         awaitControl("regeneration completed") {
             !fixture.controller.dataBusy && fixture.controller.active == null && fixture.opens.get() == 1
         }
@@ -129,6 +161,32 @@ class MessageConfirmationActivityTest : WiredActivityTestCase() {
         assertFalse(stored.first().runId == stored.last().runId)
         assertTrue(stored.last().blocks.filterIsInstance<MessageBlock.Text>().any { it.text == "direct replacement" })
         assertEquals(1, fixture.opens.get())
+    }
+
+    fun testRegenerateOnlyConfirmUsesPrimaryColorInBothThemes() {
+        for (dark in listOf(false, true)) {
+            val mode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT
+            mainThread { activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = mode), applyInterfaceScale = false) {
+                    DaiyuConfirmDialog("重新生成将删除后续所有消息", "", "确认", destructive = false,
+                        onConfirm = {}, onDismiss = {}, preview = true, regenerationAppearance = true)
+                }
+            } }
+            assertRegeneratePrompt()
+            val primary = resolveAppearanceActions(dark).primary
+            val red = Color(if (dark) 0xFFCB6B70 else 0xFFBB5358)
+            fun matchingPixels(tag: String, expected: Color): Int {
+                val pixels = captureScreenNode(node(tag)).toPixelMap()
+                var count = 0
+                for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
+                    if (near(pixels[x, y], expected)) count++
+                }
+                return count
+            }
+            assertTrue(matchingPixels("regenerate-confirm-icon", red) > 8)
+            assertTrue(matchingPixels("dialog-confirm", primary) > 100)
+            assertEquals(0, matchingPixels("dialog-cancel", primary))
+        }
     }
 
     fun testThemePrimaryAndSecondaryMatchThePreviewInBothThemes() {
@@ -154,6 +212,11 @@ class MessageConfirmationActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
+    private fun near(actual: Color, expected: Color) =
+        kotlin.math.abs(actual.red - expected.red) < .025f &&
+            kotlin.math.abs(actual.green - expected.green) < .025f &&
+            kotlin.math.abs(actual.blue - expected.blue) < .025f
+
     private fun assertButtonColors(dark: Boolean) {
         val actions = resolveAppearanceActions(dark)
         val sheet = node("chat-selection-sheet")
@@ -166,10 +229,6 @@ class MessageConfirmationActivityTest : WiredActivityTestCase() {
         val leftX = ((sheetBounds.left + cancelBounds.left) * .5f - originX).toInt()
         val rightX = ((confirmBounds.right + sheetBounds.right) * .5f - originX).toInt()
         assertTrue(leftX >= 0 && rightX < pixels.width && leftX < rightX)
-        fun near(actual: Color, expected: Color) =
-            kotlin.math.abs(actual.red - expected.red) < .025f &&
-                kotlin.math.abs(actual.green - expected.green) < .025f &&
-                kotlin.math.abs(actual.blue - expected.blue) < .025f
         for ((tag, background, foreground) in listOf(
             Triple("dialog-confirm", actions.primary, actions.onPrimary),
             Triple("dialog-cancel", actions.secondaryContainer, actions.onSecondary))) {

@@ -889,6 +889,10 @@ RETURN_CHAT_HANDOFF_MODULES = tuple(dict.fromkeys(
 ))
 
 
+REGENERATION_CONFIRM_CLASSES = tuple('app.daiyu.android.' + name for name in (
+    'ChatSubmissionActivityTest', 'MessageActionScrollActivityTest',
+    'MessageActionsActivityTest', 'MessageConfirmationActivityTest',
+))
 MESSAGE_ACTION_PLATFORM_CLASSES = ('app.daiyu.android.ControllerMessageActionsTest', 'app.daiyu.android.MessageActionsActivityTest', 'app.daiyu.android.MessageConfirmationActivityTest', 'app.daiyu.android.ui.screens.chat.conversation.MessageActionBarLayoutTest', 'app.daiyu.android.ui.screens.chat.conversation.MessageActionAvailabilityTest')
 MESSAGE_ACTION_MODULES = (
     "test_chat_submission_preview_contract", "test_message_generation_actions_contract", "test_message_action_snapshot_admission_contract",
@@ -1141,6 +1145,10 @@ def command_for(python, env):
             and env.get("SMOKE_TEST_CLASSES") == "app.daiyu.android.ChatSubmissionActivityTest"):
         return [python, "-B", "-m", "unittest", "test_chat_submission_preview_contract",
                 "test_message_confirmation_contract", "-v"], "regeneration-preparation-targeted"
+    if (env.get("SMOKE_MODE") == "smoke"
+            and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(REGENERATION_CONFIRM_CLASSES)):
+        return [python, "-B", "-m", "unittest", *MESSAGE_ACTION_MODULES, "test_conversation_delete_close_contract",
+                "test_delete_confirm_dialog_contract", "-v"], "regeneration-confirm-targeted"
     if (env.get("SMOKE_MODE") == "smoke"
             and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(MESSAGE_ACTION_PLATFORM_CLASSES)):
         return [python, "-B", "-m", "unittest", *MESSAGE_ACTION_MODULES, "-v"], "message-actions-targeted"

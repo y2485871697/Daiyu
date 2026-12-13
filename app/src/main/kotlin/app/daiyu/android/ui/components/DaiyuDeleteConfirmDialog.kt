@@ -6,6 +6,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -22,12 +24,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.R
 import app.daiyu.android.ui.app.LocalAppearanceDark
+import app.daiyu.android.ui.app.resolveAppearanceActions
 import app.daiyu.android.ui.haptics.clickable
 import app.daiyu.android.ui.icons.DaiyuIcons
 import top.yukonga.miuix.kmp.basic.Text
@@ -44,6 +48,7 @@ internal fun DaiyuDeleteConfirmDialog(
     confirmText: String = stringResource(R.string.action_delete),
     onOutsideDismiss: () -> Unit = onDismiss,
     modifier: Modifier = Modifier,
+    regenerate: Boolean = false,
 ) {
     val dark = LocalAppearanceDark.current
     val red = Color(if (dark) 0xFFCB6B70 else 0xFFBB5358)
@@ -60,7 +65,7 @@ internal fun DaiyuDeleteConfirmDialog(
             modifier.align(Alignment.Center).padding(24.dp)
                 .widthIn(max = 360.dp).fillMaxWidth()
                 .heightIn(max = (maxHeight - 48.dp).coerceAtLeast(0.dp))
-                .testTag("delete-confirm-dialog").semantics { paneTitle = title }
+                .testTag(if (regenerate) "regenerate-confirm-dialog" else "delete-confirm-dialog").semantics { paneTitle = title }
                 .shadow(24.dp, shape, ambientColor = Color.Black.copy(alpha = .06f),
                     spotColor = Color.Black.copy(alpha = if (dark) .3f else .15f))
                 .clip(shape).previewGlassBlur(shape, radius = 30f, saturation = 1.45f)
@@ -76,11 +81,17 @@ internal fun DaiyuDeleteConfirmDialog(
         ) {
             Box(Modifier.size(58.dp).clip(RoundedCornerShape(19.dp))
                 .background(red.copy(alpha = if (dark) .12f else .09f))
-                .testTag("delete-confirm-icon"), contentAlignment = Alignment.Center) {
-                Icon(DaiyuIcons.Delete, contentDescription = null, tint = red, modifier = Modifier.size(26.dp))
+                .testTag(if (regenerate) "regenerate-confirm-icon" else "delete-confirm-icon"), contentAlignment = Alignment.Center) {
+                Icon(if (regenerate) DaiyuIcons.Regenerate else DaiyuIcons.Delete,
+                    contentDescription = null, tint = red, modifier = Modifier.size(26.dp))
             }
             Spacer(Modifier.height(21.dp))
-            Text(title, color = text, fontSize = 20.sp, lineHeight = 28.sp,
+            if (regenerate) {
+                BasicText(title, modifier = Modifier.fillMaxWidth().testTag("regenerate-confirm-title"),
+                    style = TextStyle(color = text, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center), maxLines = 1,
+                    autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 20.sp))
+            } else Text(title, color = text, fontSize = 20.sp, lineHeight = 28.sp,
                 fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().testTag("delete-confirm-title"))
             Spacer(Modifier.height(27.dp))
@@ -89,8 +100,13 @@ internal fun DaiyuDeleteConfirmDialog(
                     Color.White.copy(alpha = if (dark) .065f else .48f),
                     Modifier.weight(1f).fillMaxHeight().testTag("dialog-cancel").then(cancelModifier), enabled = cancelEnabled,
                     border = Color(if (dark) 0x0AFFFFFF else 0x10293F30))
-                DeleteConfirmButton(confirmText, onConfirm, Color.White, red,
-                    Modifier.weight(1f).fillMaxHeight().testTag("dialog-confirm").then(confirmModifier), enabled = confirmEnabled)
+                val confirm = Modifier.weight(1f).fillMaxHeight().testTag("dialog-confirm").then(confirmModifier)
+                if (regenerate) {
+                    val actions = resolveAppearanceActions(dark)
+                    DeleteConfirmButton(confirmText, onConfirm, actions.onPrimary, actions.primary, confirm, enabled = confirmEnabled)
+                } else {
+                    DeleteConfirmButton(confirmText, onConfirm, Color.White, red, confirm, enabled = confirmEnabled)
+                }
             }
         }
     }

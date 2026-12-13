@@ -79,6 +79,8 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         composerBounds = ui.onNodeWithTag("chat-composer-surface").fetchSemanticsNode().boundsInRoot
         val original = fixture.database.messages(conversation.id)
         mainThread { retainedControls(activity).onRegenerate("preview-answer") }
+        awaitUniqueTag("regenerate-confirm-dialog")
+        node("dialog-confirm").assertIsEnabled().performClick()
         assertTrue(preparing.await(5, TimeUnit.SECONDS))
         awaitControl("preview published during preparation") { state().submissionPreview?.replaceFromKey != null }
         ui.onNodeWithTag("chat-turn:preview-answer").assertDoesNotExist()
@@ -312,6 +314,8 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
                 assertEquals("$phase: the composer must not move", composerBefore, composerBounds)
             }
             regenerate.performClick()
+            awaitUniqueTag("regenerate-confirm-dialog")
+            node("dialog-confirm").assertIsEnabled().performClick()
             ui.waitUntil(5_000) {
                 drawNextFrame()
                 val fadingReply = ui.onAllNodesWithTag(oldReplyTag).fetchSemanticsNodes().singleOrNull()
@@ -379,6 +383,8 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
             ui.onNodeWithTag("chat-turn:tall-user").assertIsNotDisplayed()
             phase("regenerate")
             controlMain { retainedControls(activity).onRegenerate("tall-answer") }
+            awaitUniqueTag("regenerate-confirm-dialog")
+            node("dialog-confirm").assertIsEnabled().performClick()
             assertTrue("Tall regeneration reached model preparation", preparing.await(5, TimeUnit.SECONDS))
             phase("preview-viewport")
             val oldReply = ui.onNodeWithTag("chat-turn:tall-answer")

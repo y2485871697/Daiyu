@@ -15,8 +15,8 @@ class ConversationDeleteCloseContractTest(unittest.TestCase):
         turn = main.split("onDeleteTurn = delete@{ id ->", 1)[1].split("}, onRetryStep =", 1)[0]
         self.assertIn("showCloseButton = false", turn)
         regenerate = main.split("onRegenerate = regenerate@{ id ->", 1)[1].split("}, onSpeak =", 1)[0]
-        self.assertNotIn("ConfirmPrompt", regenerate)
-        self.assertEqual(3, main.count("showCloseButton = false"))
+        self.assertIn("showCloseButton = false, regenerationAppearance = true", regenerate)
+        self.assertEqual(4, main.count("showCloseButton = false"))
 
     def test_prompt_and_preview_forward_close_visibility_without_changing_callbacks(self):
         main = (APP / "MainActivity.kt").read_text()

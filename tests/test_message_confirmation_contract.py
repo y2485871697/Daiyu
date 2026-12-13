@@ -14,7 +14,7 @@ class MessageConfirmationContractTest(unittest.TestCase):
     def callback(self, start, end):
         return self.main.split(start, 1)[1].split(end, 1)[0]
 
-    def test_delete_keeps_confirmation_while_regeneration_admits_directly(self):
+    def test_delete_and_regenerate_use_distinct_confirmations(self):
         deletion = self.callback("onDeleteTurn = delete@{ id ->", "}, onRetryStep =")
         self.assertIn('ConfirmPrompt("删除这条消息及后面的内容？", "", "删除",', deletion)
         self.assertIn('action = { messageCallbacks.onDeleteTurn(firstSourceKey) }', deletion)
@@ -23,7 +23,16 @@ class MessageConfirmationContractTest(unittest.TestCase):
         caller = self.callback("onRegenerate = regenerate@{ id ->", "}, onSpeak =")
         self.assertIn('messageCallbacks.onRegenerate(firstSourceKey)', caller)
         self.assertIn('publishChat(rowsChanged = false)', caller)
-        self.assertNotIn('ConfirmPrompt', caller)
+        self.assertIn('ConfirmPrompt("重新生成将删除后续所有消息", "", "确认",', caller)
+        self.assertIn('showCloseButton = false, regenerationAppearance = true', caller)
+        self.assertIn('actionSnapshot !== messageActionSnapshot', caller)
+        self.assertEqual(1, caller.count('messageCallbacks.onRegenerate('))
+        self.assertLess(caller.index('action = {'), caller.index('messageCallbacks.onRegenerate('))
+        card = (APP / 'ui/components/DaiyuDeleteConfirmDialog.kt').read_text()
+        self.assertIn('if (regenerate) DaiyuIcons.Regenerate else DaiyuIcons.Delete', card)
+        self.assertIn('contentDescription = null, tint = red', card)
+        self.assertIn('actions.onPrimary, actions.primary', card)
+        self.assertIn('maxLines = 1', card)
         bar = (APP / 'ui/screens/chat/conversation/MessageActionBar.kt').read_text()
         self.assertIn('actions.regenerationTargetKeys?.contains(id) != false', bar)
         self.assertIn('onClick = { actions.onRegenerate(id) }, enabled = canRegenerate', bar)
@@ -61,6 +70,25 @@ class MessageConfirmationContractTest(unittest.TestCase):
                               ("smoke", target + ",app.daiyu.android.OtherTest")):
             self.assertEqual("full", recorder.command_for("python3", dict(SMOKE_MODE=mode, SMOKE_TEST_CLASSES=classes))[1])
 
+    def test_four_affected_android_classes_select_the_confirmation_contracts_only_as_a_set(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("regeneration_confirm_recorder", ROOT / "scripts/acceptance/record_tool_tests.py")
+        recorder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(recorder)
+        classes = ['app.daiyu.android.' + name for name in ('MessageConfirmationActivityTest', 'MessageActionsActivityTest',
+                   'MessageActionScrollActivityTest', 'ChatSubmissionActivityTest')]
+        def select(names, mode="smoke"):
+            return recorder.command_for("python3", dict(SMOKE_MODE=mode, SMOKE_TEST_CLASSES=",".join(names)))
+        command, scope = select(classes)
+        self.assertEqual("regeneration-confirm-targeted", scope)
+        for module in ("test_message_confirmation_contract", "test_delete_confirm_dialog_contract",
+                       "test_conversation_delete_close_contract", "test_message_action_scroll_contract",
+                       "test_chat_submission_preview_contract"):
+            self.assertIn(module, command)
+        for names in (classes[:-1], classes + classes[:1], classes + ["app.daiyu.android.OtherTest"]):
+            self.assertEqual("full", select(names)[1])
+        self.assertEqual("full", select(classes, "release")[1])
+
     def test_prompt_options_are_explicit_and_keep_existing_defaults(self):
         prompt = self.main.split("private class ConfirmPrompt(", 1)[1].split("private var prompt", 1)[0]
         self.assertIn("val destructive: Boolean = false", prompt)
@@ -96,7 +124,9 @@ class MessageConfirmationContractTest(unittest.TestCase):
                       "cancel.width, confirm.width", "captureScreenNode", "actions.secondaryContainer",
                       "actions.onSecondary", "actions.primary", "actions.onPrimary", "fixture.opens.get()",
                       "testDeleteConfirmKeepsEarlierMessagesAndCommitsOnce",
-                      "testRegenerateButtonMakesOneRequestAndTruncatesLaterMessagesWithoutConfirmation"):
+                      "testRegenerateCancelBackAndOutsideLeaveHistoryUnchanged",
+                      "testRegenerateOnlyConfirmUsesPrimaryColorInBothThemes",
+                      "testRegenerateButtonMakesOneRequestAndTruncatesLaterMessagesOnlyAfterConfirmation"):
             self.assertIn(token, test)
 
 

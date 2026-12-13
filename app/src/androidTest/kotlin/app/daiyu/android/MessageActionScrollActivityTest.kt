@@ -150,6 +150,8 @@ class MessageActionScrollActivityTest : WiredActivityTestCase() {
         }
         try {
             mainThread { readerField.set(activity, reader); retainedControls(activity).onRegenerate("scroll-answer-39") }
+            awaitUniqueTag("regenerate-confirm-dialog")
+            node("dialog-confirm").assertIsEnabled().performClick()
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             assertTrue(session.entered.await(5, TimeUnit.SECONDS))
             awaitControl("replacement finished before loaded history") { fixture.controller.active == null && !fixture.controller.dataBusy }

@@ -1,6 +1,7 @@
 package app.daiyu.android.ui
 
 import android.content.ContentValues
+import android.os.Build
 import android.os.CancellationSignal
 import app.daiyu.android.domain.context.ContextRevision
 import java.security.MessageDigest
@@ -193,11 +194,22 @@ internal class RetainedConversationData(private val database: ConversationDataba
         return hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
-    fun stats(): UsageStatsSnapshot = DatabaseTransactions { database.readableDatabase }.run { db ->
-        val usage = RecordedUsageReader.readAttributed(db)
-        app.daiyu.android.storage.UsageStatisticsStore.snapshot(db, database.usageLaunchCount).copy(
-            recordedUsage = usage.parentCoverage, attributedUsage = usage,
-            accountingFailure = app.daiyu.android.model.usage.UsageAccounting.failures.value != null)
+    fun stats(): UsageStatsSnapshot {
+        val db = database.readableDatabase
+        // Keep the accounting queries on one snapshot without occupying WAL's writer
+        // connection while scanning history. On older Android keep the existing transaction.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) db.beginTransactionReadOnly()
+        else db.beginTransaction()
+        try {
+            val usage = RecordedUsageReader.readAttributed(db)
+            val result = app.daiyu.android.storage.UsageStatisticsStore.snapshot(db, database.usageLaunchCount).copy(
+                recordedUsage = usage.parentCoverage, attributedUsage = usage,
+                accountingFailure = app.daiyu.android.model.usage.UsageAccounting.failures.value != null)
+            db.setTransactionSuccessful()
+            return result
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun folders(): List<ConversationFolderUi> {

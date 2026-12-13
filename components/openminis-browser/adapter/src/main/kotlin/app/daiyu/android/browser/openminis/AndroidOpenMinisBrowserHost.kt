@@ -391,7 +391,8 @@ private class AndroidPageResource(
     private val navigation = NavigationCallbacks(::resourceLive, { url, title ->
         // Read the rebound lease at each hook, not the allocation/constructor snapshot.
         history.allowUpstreamRecord(lease, url, title)
-    }, reject, withoutHistory = com.openminis.app.browser.BrowserHistoryStore::withoutRecording)
+    }, reject, withoutHistory = com.openminis.app.browser.BrowserHistoryStore::withoutRecording,
+        diagnostic = { android.util.Log.w("DaiyuBrowser", "navigation:unconfirmed:$it") })
     private val view = GuardedWebView(context, ::resourceLive, reject, navigation, ::callbackFence)
     private var manager: BrowserUseManager? = null
     private var visualRequest = 0L

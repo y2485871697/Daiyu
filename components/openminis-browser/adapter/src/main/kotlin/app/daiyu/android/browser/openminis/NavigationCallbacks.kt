@@ -19,6 +19,7 @@ internal class NavigationCallbacks(
     private val permits: (String?) -> Boolean = OpenMinisNavigationPolicy::permits,
     private val nowNanos: () -> Long = System::nanoTime,
     private val withoutHistory: (() -> Unit) -> Unit = { it() },
+    private val diagnostic: (String) -> Unit = {},
 ) {
     internal enum class Phase { IDLE, AWAITING_START, LOADING, FORWARDING, FINISHED, QUARANTINED }
 
@@ -83,7 +84,7 @@ internal class NavigationCallbacks(
     fun begin(url: String, timeoutMillis: Long = 8_000): Boolean {
         if (isManual) return false
         if (!available()) return false
-        if (phase != Phase.IDLE) return fail("BROWSER_OPENMINIS_NAVIGATION_UNKNOWN")
+        if (phase != Phase.IDLE) return unknown("begin_while_active")
         require(timeoutMillis in 1..60_000)
         begunNanos = nowNanos()
         // Keep the host main-frame completion window capped at 30 seconds.
@@ -106,7 +107,7 @@ internal class NavigationCallbacks(
         if (!available()) return false
         val key = permittedKey(url) ?: return false
         if (phase != Phase.AWAITING_START || directLoadSeen || key != pending) {
-            return fail("BROWSER_OPENMINIS_NAVIGATION_UNKNOWN")
+            return unknown("direct_load_mismatch")
         }
         directLoadSeen = true
         return true
@@ -119,7 +120,7 @@ internal class NavigationCallbacks(
         if (!mainFrame) return permits(url)
         val key = permittedKey(url) ?: return false
         if (!directLoadSeen || phase !in setOf(Phase.AWAITING_START, Phase.LOADING)) {
-            return fail("BROWSER_OPENMINIS_NAVIGATION_UNKNOWN")
+            return unknown("override_without_active_load")
         }
         if (key == pending) return true
         // Repeated/same-document main-frame navigation is ambiguous too. Fail before upstream.
@@ -140,7 +141,7 @@ internal class NavigationCallbacks(
         if (isManual && (pending != null && key != pending && key in used ||
                 pending == null && phase == Phase.LOADING && key in used && key != current)) return false
         if (!directLoadSeen || phase !in setOf(Phase.AWAITING_START, Phase.LOADING)) {
-            return fail("BROWSER_OPENMINIS_NAVIGATION_UNKNOWN")
+            return unknown("start_without_active_load")
         }
         if (isManual) {
             manualSequence++
@@ -155,11 +156,11 @@ internal class NavigationCallbacks(
             return fail("BROWSER_OPENMINIS_NAVIGATION_URL_REUSE")
         }
         if (pending != null && key != pending) {
-            return fail("BROWSER_OPENMINIS_NAVIGATION_UNKNOWN")
+            return unknown("start_pending_mismatch")
         }
         if (key !in epochUrls) {
             // Some WebView redirect paths have a start without an override callback.
-            if (phase != Phase.LOADING) return fail("BROWSER_OPENMINIS_NAVIGATION_UNKNOWN")
+            if (phase != Phase.LOADING) return unknown("start_without_redirect_override")
             used += key
             epochUrls += key
         }
@@ -186,7 +187,7 @@ internal class NavigationCallbacks(
         }
         if (key != keyOf(visibleUrl)) {
             if (isManual) { used += key; return false }
-            return fail("BROWSER_OPENMINIS_NAVIGATION_UNKNOWN")
+            return unknown("finish_visible_mismatch")
         }
         if (isManual) {
             current = null
@@ -209,7 +210,7 @@ internal class NavigationCallbacks(
             phase = Phase.FINISHED
             true
         } catch (_: Exception) {
-            fail("BROWSER_OPENMINIS_NAVIGATION_UNKNOWN")
+            unknown("forward_callback_failed")
         }
     }
 
@@ -218,7 +219,7 @@ internal class NavigationCallbacks(
     fun returned(success: Boolean): Boolean {
         if (isManual) return false
         if (!available()) return false
-        if (!success || phase != Phase.FINISHED) return fail("BROWSER_OPENMINIS_NAVIGATION_UNKNOWN")
+        if (!success || phase != Phase.FINISHED) return unknown("returned_without_finish")
         current = null
         pending = null
         epochUrls.clear()
@@ -252,6 +253,12 @@ internal class NavigationCallbacks(
         return keyOf(url) ?: run { fail("BROWSER_OPENMINIS_PAGE_URL_BLOCKED"); null }
     }
 
+
+    private fun unknown(stage: String): Boolean {
+        // Only constant transitions and enum/counter fields; never web content.
+        runCatching { diagnostic("$stage:phase=$phase:started=${started.size}:epoch=${epochUrls.size}") }
+        return fail("BROWSER_OPENMINIS_NAVIGATION_UNKNOWN")
+    }
 
     private fun fail(reason: String): Boolean {
         if (phase != Phase.QUARANTINED) {

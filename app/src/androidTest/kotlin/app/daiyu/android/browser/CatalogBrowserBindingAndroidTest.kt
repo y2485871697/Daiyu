@@ -272,10 +272,8 @@ class CatalogBrowserBindingAndroidTest : InstrumentationTestCase() {
                         requestOverride = { request ->
                             check(request.url.host == "ordinary-fixture.invalid")
                             if (request.isForMainFrame) requests.incrementAndGet()
-                            if (request.url.path == "/unavailable") {
-                                android.webkit.WebResourceResponse("text/plain", "UTF-8", 503, "Service Unavailable",
-                                    emptyMap(), java.io.ByteArrayInputStream("unavailable".toByteArray()))
-                            } else android.webkit.WebResourceResponse("text/html", "UTF-8",
+                            if (request.url.path == "/unavailable" && request.isForMainFrame) error("fixture failed after dispatch")
+                            android.webkit.WebResourceResponse("text/html", "UTF-8",
                                 java.io.ByteArrayInputStream("<html><body>Fresh ordinary browser</body></html>".toByteArray()))
                         })
                     CatalogBrowserBinding.attach(host, assistant, confirmed)

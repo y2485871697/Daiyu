@@ -116,7 +116,8 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
     def test_hidden_answer_and_typewriter_share_the_same_release_gate(self):
         chat = (BASE / 'ChatMessageList.kt').read_text()
         typing = (BASE / 'MarkdownTyping.kt').read_text()
-        for token in ('val bodyVisible = answerReleased || canReleaseWithoutWorkflow',
+        for token in ('val bodyVisible = showSettledHistory || answerReleased || canReleaseWithoutWorkflow ||',
+                      'visualScope?.bodyWasReleased(turn.listKey) == true',
                       'if (bodyVisible) emptySet() else ordered.body.filterIsInstance<MessageContentUi.Text>()',
                       'blockedSources = blockedSources', 'ordered.body.isNotEmpty() && bodyVisible'):
             self.assertIn(token, chat)

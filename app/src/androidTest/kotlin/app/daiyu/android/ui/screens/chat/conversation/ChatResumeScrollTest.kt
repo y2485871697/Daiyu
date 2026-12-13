@@ -150,9 +150,11 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         val thoughtText = "切回前已经结束的思考摘要，不应重新打开。"
         val endedThought = MessageContentUi.Reasoning(app.daiyu.android.domain.ReportedReasoning("reopen-ended-thought", thoughtText))
         val initial = listOf(prose("reopen-body-0", shownText), tool("reopen-tool-0"))
-        val expectedSteps = if (replacedRow) 5 else 4
+        val earlierThoughtText = "前一个工作流程已经结束的思考。"
+        val earlierThought = MessageContentUi.Reasoning(app.daiyu.android.domain.ReportedReasoning("reopen-earlier-thought", earlierThoughtText))
+        val expectedSteps = if (replacedRow) 6 else 5
         val awayBatches = listOf(
-            listOf(tool("reopen-tool-1")),
+            listOf(earlierThought, tool("reopen-tool-1")),
             listOf(prose("reopen-body-1", awayText1), tool("reopen-tool-2")),
             listOfNotNull(prose("reopen-body-2", awayText2), endedThought.takeIf { replacedRow }, tool("reopen-tool-3")),
         )
@@ -173,7 +175,8 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         val lease = trace.observe { row ->
             if (row.optString("event") in setOf("reply_presentation_binding", "workflow_reopen_snapshot",
                     "workflow_progress_frontier", "workflow_node_animation_start", "reply_text_draw",
-                    "reasoning_disclosure_state", "reply_retention_lookup")) rows += row
+                    "reasoning_disclosure_state", "reply_retention_lookup", "workflow_reopen_section",
+                    "workflow_extent_animation_start")) rows += row
         }
         var conversationTrace = -1L
         var replyTrace = -1L
@@ -274,6 +277,15 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             }.distinctBy { it.getLong("row") }
             if (firstByCard.size != 3 || firstByCard.sumOf { it.optInt("admitted_entries", 0) } != expectedSteps)
                 failures += "Expected three cards and $expectedSteps steps on first active presentation: $firstByCard"
+            val completedCards = returned.filter {
+                it.optString("event") == "workflow_reopen_section" && it.optLong("scope") == returnScope &&
+                    it.optInt("section") < 2
+            }.map { it.getLong("row") }.toSet()
+            if (completedCards.size != 2 || firstByCard.any { it.getLong("row") in completedCards && it.optBoolean("expanded") } ||
+                returned.any { it.optString("event") == "workflow_extent_animation_start" &&
+                    it.optLong("scope") == returnScope && it.optLong("row") in completedCards && !it.optBoolean("expanded") }) {
+                failures += "Completed workflow cards reopened or replayed their exit: $completedCards, $firstByCard"
+            }
             if (replacedRow) {
                 val thought = returned.filter { it.optString("event") == "reasoning_disclosure_state" &&
                     it.optLong("scope") == returnScope && it.optInt("source_chars") == thoughtText.length }

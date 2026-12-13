@@ -55,7 +55,7 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
         if (prefix.isNotEmpty()) replyEntrances.add(ReplyEntrancePart.FirstWorkflow)
     }
     // Reopening a chat displays already accepted steps without replaying entrances.
-    // Do not close the workflow or invent a foreground paint receipt.
+    // Keep the live tail open; completed earlier sections already crossed a prose boundary.
     fun restoreWorkflowSnapshot(row: String, snapshot: AssistantWorkflowContent) {
         val sections = snapshot.presentationSections()
         sections.forEachIndexed { index, section ->
@@ -64,6 +64,16 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
             if (steps.isNotEmpty()) advanceBackgroundEntry(key, steps, through = steps.size)
             val reasoning = steps.filterIsInstance<MessageContentUi.Reasoning>()
             if (reasoning.isNotEmpty()) reopenedThoughts[key] = reasoning.associateBy { it.reported.itemId }
+            if (index < sections.lastIndex && section.work?.running == false && section.body.isNotEmpty() &&
+                section.pending.isEmpty() && reasoning.all { it.reported.activeSinceNanos == null }) {
+                // The next section already exists. Restore this earlier card closed with its
+                // prose admitted, without waiting for an exit animation or faking a draw receipt.
+                val ended = reasoning.map { it.reported }
+                val sequence = handoff(key, ended)
+                ended.forEach(sequence::complete)
+                closeInBackground(key, steps)
+                rememberReleasedBody(key)
+            }
             // Pending prose still waits for its real request boundary. Keeping its received
             // prefix here only prevents typing it again once that boundary admits it.
             val body = (section.leading + section.body + section.pending).filterIsInstance<MessageContentUi.Text>()

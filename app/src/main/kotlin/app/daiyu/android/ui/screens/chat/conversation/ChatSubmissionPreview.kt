@@ -1,5 +1,8 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import app.daiyu.android.ui.media.ChatMediaPreviewItem
 
 /** A preparation row is not a saved message and grants no message actions. */
@@ -69,6 +72,7 @@ internal class RegenerationTailSpace {
     private var previous: List<ChatTurnUi> = emptyList()
     private var previewKey: String? = null
     private var replacedKey: String? = null
+    private var releasedEditKey by mutableStateOf<String?>(null)
     private var anchorId: String? = null
     var placeholderKey: String? = null
         private set
@@ -89,6 +93,15 @@ internal class RegenerationTailSpace {
     var holding: Boolean = false
         private set
 
+    fun editReleased(key: String) = releasedEditKey == key
+
+    fun releaseEdit(key: String): Boolean {
+        if (previewKey != key || editReleased(key)) return false
+        clearAnchor()
+        releasedEditKey = key
+        return true
+    }
+
     fun record(turns: List<ChatTurnUi>) { previous = turns }
     fun retainedBefore(key: String): List<ChatTurnUi> {
         val index = previous.indexOfFirst { it.matchesKey(key) }
@@ -108,6 +121,7 @@ internal class RegenerationTailSpace {
             gesture = touchEpoch
             navigation = scrollSerial
         }
+        if (previewKey?.let(::editReleased) == true) extent = 0
         if (touchEpoch != gesture || scrollSerial != navigation) { extent = 0; clearAnchor() }
         if (preview == null && replacedKey?.let { key -> turns.any { it.matchesKey(key) } } == true) extent = 0
         val anchor = turns.indexOfLast { it.id == anchorId }

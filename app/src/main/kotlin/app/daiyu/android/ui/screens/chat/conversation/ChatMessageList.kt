@@ -708,7 +708,8 @@ internal fun ChatMessageList(
                 ?: retained.lastOrNull()?.let { it.listKey to layout.viewportStartOffset }
         }
     }
-    if (anchoredReplacement?.replaceFromKey != null && replacementSpace.anchorKey == null)
+    if (anchoredReplacement?.replaceFromKey != null && replacementSpace.anchorKey == null &&
+        !replacementSpace.editReleased(anchoredReplacement.key))
         replacementSpace.captureAnchor(replacementAnchor?.first, replacementAnchor?.second)
     LaunchedEffect(anchoredReplacement?.key, revisionExit, replacementAnchor) {
         if (revisionExit != null || replacementAnchor == null || !scrollResumed || !pageActive) return@LaunchedEffect
@@ -717,7 +718,7 @@ internal fun ChatMessageList(
         if (touchEpoch != gesture || !scrollResumed || !pageActive || listState.isScrollInProgress) return@LaunchedEffect
         val (key, offset) = replacementAnchor
         val anchor = turns.indexOfFirst { it.listKey == key }
-        if (anchor >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.key == key })
+        if (anchor >= 0 && replacementSpace.anchorKey == key && listState.layoutInfo.visibleItemsInfo.none { it.key == key })
             listState.scrollToItem(anchor + indexedPrefixSize, -offset)
     }
     val replacementClearancePx = replacementSpace.clearance(turns, anchoredReplacement, turnHeights,
@@ -725,6 +726,7 @@ internal fun ChatMessageList(
         replacementViewportHeight, touchEpoch, scrollRequest?.serial)
     val replacementClearance = with(density) { replacementClearancePx.toDp() }
     val holdingReplacement by rememberUpdatedState(replacementSpace.holding)
+    val replacementPlaceholder by rememberUpdatedState(replacementSpace.placeholderKey)
     SideEffect { replacementSpace.record(turns) }
     val occlusionPx = with(density) { composerBottomInset.roundToPx() }
     val currentDensity by rememberUpdatedState(density.density)
@@ -2177,6 +2179,35 @@ internal fun ChatMessageList(
                 "edit" to (submissionPreview?.isEdit == true), "revision_exit" to (currentRevisionExit != null),
                 "replacement_space" to holdingReplacement)
         }
+    }
+
+    // The reserve reuses the removed row's key to hold the old extent. If the lazy list
+    // follows that key into the reserve, hand the viewport to the edited row instead.
+    val editEntrance = userMessageEntrance?.takeIf { it.request.editReplacement }
+    val editGesture = remember(editEntrance) { touchEpoch }
+    val editNavigation = remember(editEntrance) { currentScrollSerial }
+    LaunchedEffect(editEntrance, listState) {
+        val entrance = editEntrance ?: return@LaunchedEffect
+        val index = snapshotFlow {
+            if (currentRevisionExit != null || !entrance.request.revisionReady ||
+                touchEpoch != editGesture || currentScrollSerial != editNavigation ||
+                currentDragging || listState.isScrollInProgress) return@snapshotFlow null
+            val placeholder = replacementPlaceholder ?: return@snapshotFlow null
+            val placement = entrancePlacement(entrance)
+            if (placement != "row_not_measured" && placement != "row_outside_viewport" &&
+                placement != "tail_not_aligned") return@snapshotFlow null
+            val layout = listState.layoutInfo
+            if (layout.visibleItemsInfo.none { it.key == placeholder &&
+                    it.offset < layout.viewportEndOffset - currentOcclusionPx &&
+                    it.offset + it.size > layout.viewportStartOffset }) return@snapshotFlow null
+            currentTurns.indexOfLast { it is ChatTurnUi.User &&
+                (it.matchesKey(entrance.request.key) || it.matchesKey(entrance.request.messageId)) }
+                .takeIf { it >= 0 }?.plus(currentHistoryPrefix)
+        }.first { it != null } ?: return@LaunchedEffect
+        if (!replacementSpace.releaseEdit(entrance.request.key)) return@LaunchedEffect
+        disclosureViewport.cancelAnchor()
+        listState.requestScrollToItem(index)
+        entrance.request.trace("replacement_viewport_released")
     }
 
     // One delayed sample per edit: separate a missing row, a viewport gate and an

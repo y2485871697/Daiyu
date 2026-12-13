@@ -19,7 +19,10 @@ class EditResendBubbleActivityTest : WiredActivityTestCase(object : MotionDurati
     fun testEditedLatestUserAppearsWithoutASwipe() = editAndResend(editEarlier = false)
     fun testEditedEarlierUserAppearsWithoutASwipeAfterLongSuffixIsRemoved() = editAndResend(editEarlier = true)
 
-    private fun editAndResend(editEarlier: Boolean) {
+    fun testEditedFirstUserAppearsWithoutASwipeWhenOldTailWasTheReadingAnchor() =
+        editAndResend(editEarlier = true, editFirst = true)
+
+    private fun editAndResend(editEarlier: Boolean, editFirst: Boolean = false) {
         val conversation = fixture.database.create("default")
         fun append(key: String, question: String, lines: Int): Message {
             val user = Message(MessageId("$key-user"), conversation.id, RunId("$key-run"), Message.USER_ROLE,
@@ -31,9 +34,11 @@ class EditResendBubbleActivityTest : WiredActivityTestCase(object : MotionDurati
             fixture.database.save(assistant.copy(status = RunStatus.COMPLETED))
             return user
         }
-        append("history", "此前的长回复", 55)
-        append("poll", "轮询", 8)
-        val target = append("edit-target", "再试试", 26)
+        if (!editFirst) {
+            append("history", "此前的长回复", 55)
+            append("poll", "轮询", 8)
+        }
+        val target = append("edit-target", "再试试", if (editFirst) 105 else 26)
         if (editEarlier) append("suffix", "之后一轮", 70)
 
         val session = fixture.session(holdSeconds = 120)
@@ -47,7 +52,12 @@ class EditResendBubbleActivityTest : WiredActivityTestCase(object : MotionDurati
             state().turns.any { it.id == target.id.value } && !fixture.controller.dataBusy &&
                 MainActivity::class.java.getDeclaredField("messageActionSnapshot").apply { isAccessible = true }.get(activity) != null
         }
-        list.performScrollToIndex(4)
+        list.performScrollToIndex(if (editFirst) 0 else 4)
+        if (editFirst) {
+            // Match a detached reader whose first visible key belongs to the removed suffix.
+            list.performTouchInput { swipeDown(durationMillis = 300) }
+            ui.onNodeWithText("再试试", useUnmergedTree = true).assertIsDisplayed()
+        }
         ui.waitForIdle()
         // Use the same keyed edit action as the retained screen, without depending on
         // where the edit icon ends up inside the emulator's initial lazy viewport.

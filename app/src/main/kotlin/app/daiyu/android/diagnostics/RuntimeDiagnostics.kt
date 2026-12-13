@@ -31,7 +31,7 @@ internal object RuntimeDiagnostics {
         SPEECH_SYNTHESIS, VOICE_SEARCH, REPLY_HAPTIC, REPLY_WAIT_PROJECTION, REPLY_WAIT_REVEAL,
         REPLY_WAIT_DRAW, REPLY_PARSE, REPLY_PARSE_QUEUE, PROMPT_CACHE_WIRE, REPLY_WAIT_REASONING, REPLY_WAIT_ADMISSION, RUN_CLEANUP,
         TERMINAL_JOB_STOP, IMAGE_SEND_ROUTE, IMAGE_SEND_PREPARE, VIDEO_SEND_PREPARE, MIXED_SEND_PREPARE,
-        MEDIA_SEND_HISTORY_READ, MEDIA_SEND_HISTORY_APPLY, IMAGE_SEND_UI, ATTACHMENT_ENTRY }
+        MEDIA_SEND_HISTORY_READ, MEDIA_SEND_HISTORY_APPLY, IMAGE_SEND_UI, ATTACHMENT_ENTRY, HISTORY_SEARCH_JUMP }
     enum class Code {
         INPUT_TEXT_DELTA, INPUT_TEXT_FINAL, INPUT_REASON_DELTA, INPUT_REASON_FINAL, INPUT_OTHER,
         BODY_NO_SOURCE, BODY_WAIT_WORK, BODY_WAIT_REASON, BODY_WAIT_PARSE, BODY_NO_CURSOR, BODY_NO_PAINT,
@@ -62,6 +62,13 @@ internal object RuntimeDiagnostics {
 
         SPEECH_REQUEST_INVALID, SPEECH_TRANSPORT_FAILED, SPEECH_HTTP_REJECTED, SPEECH_RESPONSE_TOO_LARGE,
         SPEECH_RESPONSE_EMPTY, SPEECH_AUDIO_REJECTED, SPEECH_AUDIO_SIZE_INVALID, SPEECH_AUTHORIZATION_DENIED,
+        HISTORY_HIT_CLICK, HISTORY_HIT_CLICK_REJECTED, HISTORY_HIT_HOST_REJECTED, HISTORY_HIT_HOST_ACCEPTED,
+        HISTORY_HIT_SELECT_BEGIN, HISTORY_HIT_RECENT_READY, HISTORY_HIT_INDEX_READY, HISTORY_HIT_PREPARED,
+        HISTORY_HIT_OWNER_LOST, HISTORY_HIT_REVISION_RETRY, HISTORY_HIT_TIMELINE_RETRY, HISTORY_HIT_SELECT_FAILED,
+        HISTORY_HIT_CANCELLED, HISTORY_HIT_PUBLISHED, HISTORY_HIT_VIEWPORT_GATE, HISTORY_HIT_TARGET_MISSING,
+        HISTORY_HIT_TARGET_LIVE, HISTORY_HIT_TARGET_INDEXED, HISTORY_HIT_ARCHIVE_SEGMENT_MISSING,
+        HISTORY_HIT_ARCHIVE_SEGMENT_FOUND, HISTORY_HIT_POSITIONED, HISTORY_HIT_DRAWN, HISTORY_HIT_DISMISSED,
+        HISTORY_HIT_DRAW_RECEIPT_REJECTED, HISTORY_HIT_DISMISSED_MANUALLY,
         SEARCH_POLICY_FROZEN, SEARCH_POLICY_WIRE,
         SEARCH_WIRE_CHAT, SEARCH_WIRE_RESPONSES, SEARCH_WIRE_NONE, SEARCH_WIRE_RESUME,
         SEARCH_SEND_ATTEMPTED, SEARCH_SEND_COMPLETED, SEARCH_RUNNING, SEARCH_COMPLETED, SEARCH_FAILED,
@@ -499,6 +506,12 @@ internal object RuntimeDiagnostics {
         emit(stage, code, 0, 0, count, size, critical = code == Code.REJECTED || code == Code.UNKNOWN,
             sourceEpoch = sourceEpoch)
 
+    // Only fixed milestones, process-local counters and numeric geometry/counts; no search data or IDs.
+    internal fun historySearchJump(code: Code, trace: Long = -1, detail: Long = -1) =
+        event(Stage.HISTORY_SEARCH_JUMP, code, count = trace, size = detail)
+
+    internal fun nextHistorySearchJumpTrace(): Long = if (enabled) sequence.incrementAndGet() else -1
+
     internal fun androidRootWrapperDrainWait(elapsedMs: Long, outputComplete: Boolean) =
         emit(Stage.RUN_CLEANUP, Code.TERMINAL_DRAIN_ANDROID_ROOT_WRAPPER_WAIT, 0, elapsedMs,
             if (outputComplete) 1 else 0, -1)
@@ -714,6 +727,8 @@ internal object RuntimeDiagnostics {
                         appendRetainedRow(RUN_CLEANUP_FAILURES, row)
                     if (stage == Stage.ATTACHMENT_ENTRY)
                         appendRetainedRow(ATTACHMENT_ENTRIES, row, limit = ATTACHMENT_ENTRY_LIMIT)
+                    if (stage == Stage.HISTORY_SEARCH_JUMP)
+                        appendRetainedRow(HISTORY_SEARCH_JUMPS, row, limit = HISTORY_SEARCH_JUMP_LIMIT)
                     if (imageSendTimings != null) appendRetainedRow(IMAGE_SEND_TIMINGS, row)
                     if (code == Code.WORKFLOW_SURFACE_GEOMETRY) appendRetainedRow(WORKFLOW_GEOMETRY, row)
                     if (stage == Stage.REPLY_HAPTIC && code in toolCardHapticCodes)
@@ -916,6 +931,7 @@ internal object RuntimeDiagnostics {
                 val limit = when (name) {
                     TOOL_CARD_HAPTICS -> TOOL_CARD_HAPTIC_LIMIT
                     ATTACHMENT_ENTRIES -> ATTACHMENT_ENTRY_LIMIT
+                    HISTORY_SEARCH_JUMPS -> HISTORY_SEARCH_JUMP_LIMIT
                     else -> 8
                 }
                 file.readLines().takeLast(limit).mapNotNull { line ->
@@ -951,12 +967,14 @@ internal object RuntimeDiagnostics {
     private const val CONVERSATION_DELETE_FAILURES = "conversation-delete-failures.jsonl"
     private const val ATTACHMENT_ENTRY_LIMIT = 48
     private const val ATTACHMENT_ENTRIES = "attachment-entries.jsonl"
+    private const val HISTORY_SEARCH_JUMP_LIMIT = 48
+    private const val HISTORY_SEARCH_JUMPS = "history-search-jumps.jsonl"
     private const val TOOL_CARD_HAPTIC_LIMIT = 64
     private const val TOOL_CARD_HAPTICS = "tool-card-haptics.jsonl"
     private val toolCardHapticCodes = setOf(Code.TOOL_CARD_ARRIVAL, Code.TOOL_CARD_DRAW, Code.TOOL_CARD_MOTOR,
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
     private val retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, IMAGE_SEND_TIMINGS,
         WORKFLOW_GEOMETRY, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
-        ATTACHMENT_ENTRIES)
+        ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS)
     internal const val FILE_BYTES = 512 * 1024
 }

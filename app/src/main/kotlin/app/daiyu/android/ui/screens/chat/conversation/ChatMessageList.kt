@@ -4,6 +4,7 @@ import app.daiyu.android.diagnostics.ChatPresentationPhase
 import app.daiyu.android.diagnostics.ChatPresentationSnapshot
 import app.daiyu.android.diagnostics.ChatPresentationTrace
 import app.daiyu.android.diagnostics.HapticTrace
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 
 
@@ -1426,6 +1427,16 @@ internal fun ChatMessageList(
                     "trace" to regenerationTrace?.id)
         }
     }
+    if (scrollRequest?.snapToTarget == true) {
+        // Observe only gate transitions, not every frame. Bits: page, resume, retained rows, presentation, initial position.
+        LaunchedEffect(scrollRequest.serial) {
+            if (RuntimeDiagnostics.enabled) snapshotFlow {
+                (if (pageActive) 1L else 0L) or (if (scrollResumed) 2L else 0L) or
+                    (if (currentRetainingRows) 4L else 0L) or (if (presentationActive) 8L else 0L) or
+                    (if (initialPositionPending) 16L else 0L)
+            }.collect { RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_VIEWPORT_GATE, scrollRequest.serial, it) }
+        }
+    }
     LaunchedEffect(scrollRequest, requestedIndex, turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows) {
         if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
         val request = scrollRequest?.takeIf { it.serial != consumedScrollSerial }
@@ -1439,6 +1450,11 @@ internal fun ChatMessageList(
             withFrameNanos { }
             if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
             if (request != null && (request.messageId != null || request.listKey != null)) {
+                if (request.snapToTarget) RuntimeDiagnostics.historySearchJump(when {
+                    liveTarget >= 0 -> HC.HISTORY_HIT_TARGET_LIVE
+                    archiveTarget >= 0 -> HC.HISTORY_HIT_TARGET_INDEXED
+                    else -> HC.HISTORY_HIT_TARGET_MISSING
+                }, request.serial, requestedIndex.toLong())
                 if (liveTarget < 0 && archiveTarget >= 0) {
                     // Mount the exact owner's slot rather than animate through unrelated rows.
                     listState.scrollToItem(archiveTarget)
@@ -1458,6 +1474,7 @@ internal fun ChatMessageList(
                     if (request.snapToTarget) listState.scrollToItem(liveTarget)
                     else listState.animateScrollToItem(liveTarget)
                     consumedScrollSerial = request.serial
+                    if (request.snapToTarget) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_POSITIONED, request.serial)
                 }
             } else if (followBottom && tailIndex >= 0) {
                 if (tailAssistant?.status == RunStatus.RUNNING) {
@@ -2345,7 +2362,10 @@ internal fun ChatMessageList(
                     val exact = scrollRequest?.takeIf { index == archiveTarget && it.serial != consumedScrollSerial && liveTarget < 0 }
                     IndexedHistoryRow(indexedHistory, index, actions, imageLoader, toolContent,
                         exact, speechMessageId, speechPreparingMessageId, onTurnComposed) {
-                        if (scrollRequest?.serial == it) consumedScrollSerial = it
+                        if (scrollRequest != null && scrollRequest.serial == it) {
+                            consumedScrollSerial = it
+                            if (scrollRequest.snapToTarget) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_POSITIONED, it)
+                        }
                     }
                 }
             }

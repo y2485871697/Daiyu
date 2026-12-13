@@ -2216,6 +2216,7 @@ class MainActivity : ComponentActivity() {
     private var searchPage by mutableStateOf<SearchPage?>(null)
     private class HistoryHitLanding(val page: SearchPage, val serial: Long) {
         var drawPosted = false
+        var drawTraced = false
     }
     private var historyHitLanding by mutableStateOf<HistoryHitLanding?>(null)
     private var historySearchEpoch by mutableLongStateOf(0L)
@@ -7637,6 +7638,9 @@ class MainActivity : ComponentActivity() {
     private fun selectPaneConversation(id: String) = selectPaneConversation(id, null)
 
     private fun selectPaneConversation(id: String, target: ChatScrollRequest?, historyPage: SearchPage? = null) { guard {
+        fun trace(code: HC, detail: Long = -1) {
+            if (historyPage != null) RuntimeDiagnostics.historySearchJump(code, target?.historyTrace ?: -1, detail)
+        }
         check(!selectionReady || (pendingTextSend == null && controller.textSendState() == null))
         check(controller.ready && !controller.dataBusy && controller.problem?.startsWith("会话恢复失败") != true)
         cancelPaneConversationSelection()
@@ -7645,6 +7649,7 @@ class MainActivity : ComponentActivity() {
         val editor = editorGeneration
         val initial = !selectionReady
         val sidebarSwitch = !initial && sidebarVisible && target == null
+        trace(HC.HISTORY_HIT_SELECT_BEGIN)
         val switchTrace = if (sidebarSwitch) SidebarSwitchTrace(id, lifecycleTraceId) else null
         sidebarSwitchTrace = switchTrace
         if (initial) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE, RuntimeDiagnostics.Code.BEGIN,
@@ -7669,6 +7674,7 @@ class MainActivity : ComponentActivity() {
                     val timestamps = appearance.messageTimestampsEnabled
                     val snapshot = withContext(Dispatchers.IO) {
                         val readSnapshot = read(id) ?: return@withContext null
+                        trace(HC.HISTORY_HIT_RECENT_READY, (readSnapshot.display?.rows?.size ?: readSnapshot.messages.size).toLong())
                         switchTrace?.stage("recent_read", attempt,
                             "rows=${readSnapshot.display?.rows?.size ?: readSnapshot.messages.size}")
                         phase = "prepare"
@@ -7681,6 +7687,7 @@ class MainActivity : ComponentActivity() {
                             switchTrace?.stage("old_history_begin", attempt)
                             val before = (readSnapshot.display?.rows ?: readSnapshot.messages).firstOrNull()?.first
                             runInterruptible { readHistoryIndex(readSnapshot.conversation.id, before, timestamps) }.also {
+                                trace(HC.HISTORY_HIT_INDEX_READY, it.index.rows.size.toLong())
                                 switchTrace?.stage("old_history_ready", attempt, "rows=${it.index.rows.size}")
                             }
                         }
@@ -7694,13 +7701,18 @@ class MainActivity : ComponentActivity() {
                             prepared.copy(preparedThumbnails = thumbnails)
                         } else prepared
                     }
+                    if (snapshot != null) trace(HC.HISTORY_HIT_PREPARED)
                     val routeCurrent = if (historyPage == null) initial || retainedPage == "chat"
                     else searchPage === historyPage && retainedPage == historyPage.route &&
                         lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
                     if (paneSelectionRequest !== request || !activityUsable() ||
                         !routeCurrent || selected?.id != owner || editorGeneration != editor ||
-                        !controller.ready || controller.dataBusy || controller.problem?.startsWith("会话恢复失败") == true) return@launch
+                        !controller.ready || controller.dataBusy || controller.problem?.startsWith("会话恢复失败") == true) {
+                        trace(HC.HISTORY_HIT_OWNER_LOST)
+                        return@launch
+                    }
                     if (revision != currentPaneRevision()) {
+                        trace(HC.HISTORY_HIT_REVISION_RETRY, (revisionRetries + 1).toLong())
                         if (revisionRetries++ == 0 && initial) logChatRestore("retry", "reason=paneRevision")
                         continue
                     }
@@ -7713,6 +7725,7 @@ class MainActivity : ComponentActivity() {
                         break
                     }
                     if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) {
+                        trace(HC.HISTORY_HIT_TIMELINE_RETRY, (revisionRetries + 1).toLong())
                         if (revisionRetries++ == 0 && initial) logChatRestore("retry", "reason=timelineRevision")
                         continue
                     }
@@ -7726,6 +7739,8 @@ class MainActivity : ComponentActivity() {
                         returnToChat(refreshState = false)
                         // Keep the same dialog window mounted until the exact destination draws.
                         historyHitLanding = HistoryHitLanding(historyPage, serial)
+                        // Bridge the selection attempt to the request serial used by the list.
+                        trace(HC.HISTORY_HIT_PUBLISHED, serial)
                     }
                     published = true
                     switchTrace?.published(editorGeneration, attempt)
@@ -7783,8 +7798,10 @@ class MainActivity : ComponentActivity() {
                     break
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                if (!published) trace(HC.HISTORY_HIT_CANCELLED)
                 throw cancelled
             } catch (failure: Exception) {
+                trace(HC.HISTORY_HIT_SELECT_FAILED)
                 switchTrace?.stage("failed", revisionRetries, "type=${failure.javaClass.simpleName}")
                 if (initial) logChatRestore("failed", "stage=$phase type=${failure.javaClass.simpleName}")
                 if (paneSelectionRequest === request && activityUsable()) {
@@ -7975,14 +7992,18 @@ class MainActivity : ComponentActivity() {
             if (activityUsable() && epoch == historySearchEpoch && searchPage === page && retainedPage == page.route &&
                 selected?.id?.value == page.conversationId &&
                 lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
-                guard { openHistoryHit(hit, page) }
-            }
+                val trace = RuntimeDiagnostics.nextHistorySearchJumpTrace()
+                RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_HOST_ACCEPTED, trace)
+                guard { openHistoryHit(hit, page, trace) }
+            } else RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_HOST_REJECTED)
         }
     }
 
     private fun closeSearch(page: SearchPage) {
         if (!activityUsable()) return
-        if (historyHitLanding?.page === page) {
+        val landing = historyHitLanding
+        if (landing != null && landing.page === page) {
+            RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_DISMISSED_MANUALLY, landing.serial)
             historyHitLanding = null
             return
         }
@@ -8019,21 +8040,28 @@ class MainActivity : ComponentActivity() {
                     } } })
             } })
     }
-    private fun openHistoryHit(hit: MessageSearchHit, page: SearchPage? = null) {
+    private fun openHistoryHit(hit: MessageSearchHit, page: SearchPage? = null, historyTrace: Long = -1) {
         if (page == null) { dismissSidebar(); returnToChat() }
         val target = ChatScrollRequest(0, hit.messageId, false, hit.segmentIndex,
-            ownerMessageId = hit.ownerMessageId, snapToTarget = page != null)
+            ownerMessageId = hit.ownerMessageId, snapToTarget = page != null, historyTrace = historyTrace)
         selectPaneConversation(hit.conversationId, target, historyPage = page)
     }
 
     private fun reportHistoryHitDraw(serial: Long) {
         val landing = historyHitLanding?.takeIf { it.serial == serial && !it.drawPosted } ?: return
         landing.drawPosted = true
+        if (!landing.drawTraced) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_DRAWN, serial)
         window.decorView.post {
             if (historyHitLanding !== landing) return@post
             landing.drawPosted = false
             if (activityUsable() && retainedPage == "chat" && chatState.scrollRequest?.serial == serial &&
-                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) historyHitLanding = null
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_DISMISSED, serial)
+                historyHitLanding = null
+            } else if (!landing.drawTraced) {
+                RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_DRAW_RECEIPT_REJECTED, serial)
+            }
+            landing.drawTraced = true
         }
     }
     private fun toast(text: String) { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }

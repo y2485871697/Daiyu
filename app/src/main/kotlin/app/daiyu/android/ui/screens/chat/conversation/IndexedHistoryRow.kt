@@ -16,6 +16,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 import app.daiyu.android.timeline.ChatTimelineEntry
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -41,6 +43,10 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     }
     val archived = actions
     val target = request?.targetIndex(content.turns) ?: -1
+    if (request?.snapToTarget == true) LaunchedEffect(request.serial, target) {
+        RuntimeDiagnostics.historySearchJump(if (target < 0) HC.HISTORY_HIT_ARCHIVE_SEGMENT_MISSING
+            else HC.HISTORY_HIT_ARCHIVE_SEGMENT_FOUND, request.serial, target.toLong())
+    }
     val requester = remember { BringIntoViewRequester() }
     val reconnects = remember(content) { content.timeline.filterIsInstance<ChatTimelineEntry.Reconnect>() }
     val parts = remember(content) { reconnectPartsForTurns(content.turns, reconnects) }

@@ -1,5 +1,8 @@
 package app.daiyu.android.ui.app
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
+
 import app.daiyu.android.ui.haptics.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -183,8 +186,10 @@ internal fun SearchHistoryDialog(
                                     val now = requests.state.value
                                     if (!renderReadOnly && available() && now.generation == generation && now.request == request &&
                                         now.phase == SearchPhase.Results && (searchAll || hit.conversationId == conversationId)) {
+                                        RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_CLICK,
+                                            detail = if (hit.conversationId == conversationId) 0 else 1)
                                         TouchHaptics.action(feedbackView) { onOpenHit(hit) }
-                                    }
+                                    } else RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_CLICK_REJECTED)
                                 }
                                 Column(Modifier.fillMaxWidth().heightIn(min = 44.dp)
                                     .testTag("search:message:${hit.conversationId}:${hit.messageId}:${hit.segmentIndex}")

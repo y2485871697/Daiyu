@@ -42,6 +42,8 @@ data class ChatScrollRequest(
     val allowPendingProjection: Boolean = false,
     /** A search sheet hands off to the destination, not a scroll through intervening rows. */
     val snapToTarget: Boolean = false,
+    /** Process-local diagnostics only; not a message or conversation identifier. */
+    val historyTrace: Long = -1,
 )
 
 /** A missing exact target stays pending; it must never fall back to the owner's first segment. */

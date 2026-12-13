@@ -275,9 +275,12 @@ class MarkdownTypingContract(unittest.TestCase):
             "        else -> actionResponseVisible && generationComplete && revealSettled\n",
             assistant)
         self.assertIn(
-            "        if (actionsVisible) {\n"
+            "        if (actionsVisible || reserveHistoryActionSlot) {\n"
             "            MessageActionBar(actionTurn.actionKey, actions, timestamp = actionTurn.timestamp,\n",
             assistant)
+        self.assertIn('val reserveHistoryActionSlot = actionSlotOwner && showSettledHistory && generationComplete', assistant)
+        self.assertIn('layout(footer.width, footer.height) { /* Do not place the unreleased controls. */ }', assistant)
+        self.assertIn('interactionEnabled = actionsVisible', assistant)
         reconnect = (BASE / "ReconnectedAssistantTurn.kt").read_text()
         self.assertIn("val actionsReady = turn.status != RunStatus.RUNNING && !turn.stopRequested", reconnect)
         self.assertIn("parts.parts.all", reconnect)

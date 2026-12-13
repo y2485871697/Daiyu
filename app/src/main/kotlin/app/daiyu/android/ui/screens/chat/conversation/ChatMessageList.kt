@@ -3017,12 +3017,17 @@ private fun AssistantTurnSection(
         stoppedFooter -> actionResponseVisible
         else -> actionResponseVisible && generationComplete && revealSettled
     }
+    // A settled history row can be measured while it is still above the viewport.
+    // Admit the final footer extent now; its presentation still waits for the existing receipts.
+    val reserveHistoryActionSlot = actionSlotOwner && showSettledHistory && generationComplete &&
+        actionTurn.status == RunStatus.COMPLETED && !actionTurn.stopRequested && !stoppedFooter && actionResponseVisible
     SideEffect {
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
             app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_action_state",
                 "owner" to reveal.diagnosticOwner, "status" to actionTurn.status.name,
                 "stop_requested" to actionTurn.stopRequested, "stopped_footer" to stoppedFooter,
-                "show_actions" to showActions, "actions_visible" to actionsVisible)
+                "show_actions" to showActions, "actions_visible" to actionsVisible,
+                "history_slot_reserved" to reserveHistoryActionSlot)
     }
     if (previousActionSlotSources != actionSlotSources) {
         val appended = assistantActionSlotAppended(previousActionSlotSources, actionSlotSources)
@@ -3044,7 +3049,7 @@ private fun AssistantTurnSection(
     val animateReplyEntrance = turn.status == RunStatus.RUNNING
     val replyEntranceActive = LocalChatPresentationActive.current && !stoppedFooter && !actionTurn.stopRequested
     // A ready but empty reconnect tail must not add a spaced child before its action bar exists.
-    if (responseVisible || actionsVisible || holdActionSlot) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    if (responseVisible || actionsVisible || holdActionSlot || reserveHistoryActionSlot) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (showIdentity) Row(Modifier.testTag("reply-identity:${turn.listKey}").workflowInkClearance().drawWithContent {
             if (customAvatar == null || avatar.value != null) drawContent()
         }.replyEntrance(visualScope, ReplyEntrancePart.Identity, animateReplyEntrance, replyEntranceActive,
@@ -3064,11 +3069,16 @@ private fun AssistantTurnSection(
         if (!turn.error.isNullOrBlank()) {
             ChatFailureDivider(turn.listKey, turn.error)
         }
-        if (actionsVisible) {
+        if (actionsVisible || reserveHistoryActionSlot) {
             MessageActionBar(actionTurn.actionKey, actions, timestamp = actionTurn.timestamp,
-                modifier = Modifier.onSizeChanged { actionSlotHeightPx = it.height },
+                modifier = Modifier.onSizeChanged { actionSlotHeightPx = it.height }.then(
+                    if (actionsVisible) Modifier else Modifier.clearAndSetSemantics { }.layout { measurable, constraints ->
+                        val footer = measurable.measure(constraints)
+                        layout(footer.width, footer.height) { /* Do not place the unreleased controls. */ }
+                    }),
                 messageActionsEnabled = !actionRunning, branchEnabled = !actionRunning,
-                allowSpeech = hasTextActions, showCopyAction = hasTextActions, speaking = speaking, preparing = preparing)
+                allowSpeech = hasTextActions, showCopyAction = hasTextActions, speaking = speaking, preparing = preparing,
+                interactionEnabled = actionsVisible)
         } else if (holdActionSlot) {
             Box(Modifier.fillMaxWidth().height(
                 with(androidx.compose.ui.platform.LocalDensity.current) { actionSlotHeightPx.toDp() }))

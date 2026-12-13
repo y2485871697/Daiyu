@@ -249,7 +249,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn('!LocalChatBottomFollowIntent.current.value', assistant)
         self.assertIn('if (appended && !retainDetachedSlot) actionSlotHeightPx = 0', assistant)
         self.assertIn('if (!retainDetachedSlot || actionsVisible) previousActionSlotSources = actionSlotSources', assistant)
-        self.assertIn('if (actionsVisible) {', assistant)
+        self.assertIn('if (actionsVisible || reserveHistoryActionSlot) {', assistant)
         helper = source.split('internal fun assistantActionSlotAppended(', 1)[1].split('@Composable', 1)[0]
         self.assertIn('markdownTypingAppends(previous, next) &&', helper)
         self.assertIn('next.sumOf { it.text.length.toLong() } > previous.sumOf { it.text.length.toLong() }', helper)

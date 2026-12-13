@@ -101,7 +101,7 @@ class ChatRevisitedAvatarScrollTest : WiredActivityTestCase() {
         }
     }
 
-    fun testFinishedWorkflowMeasuresItsProseOnTheFirstMount() {
+    fun testFinishedWorkflowMeasuresItsProseAndFooterOnTheFirstMount() {
         val firstText = "First archived workflow answer " + "alpha ".repeat(31)
         val finalText = "Final archived workflow answer " + "beta ".repeat(43)
         runBlocking {
@@ -113,22 +113,40 @@ class ChatRevisitedAvatarScrollTest : WiredActivityTestCase() {
                 tool("two"), MessageContentUi.Text("body-two", finalText)))
         val expected = setOf(firstText.length, finalText.length)
         val bodyAdmission = CopyOnWriteArrayList<Pair<Int, Boolean>>()
+        data class Footer(val owner: Long, val visible: Boolean, val reserved: Boolean)
+        val footerAdmission = CopyOnWriteArrayList<Footer>()
+        val readyFinalBody = CopyOnWriteArrayList<Long>()
+        var showFooter by mutableStateOf(false)
         val trace = ChatGeometryTrace.observe { row ->
             val count = row.optInt("body_chars")
-            if (row.optString("event") == "reply_body_state" && count in expected &&
-                row.optBoolean("content_ready")) bodyAdmission += count to row.optBoolean("body_visible")
+            val owner = row.optLong("owner")
+            if (row.optString("event") == "reply_body_state" && count in expected && row.optBoolean("content_ready")) {
+                bodyAdmission += count to row.optBoolean("body_visible")
+                if (count == finalText.length) readyFinalBody += owner
+            }
+            if (row.optString("event") == "reply_action_state" && owner in readyFinalBody) {
+                footerAdmission += Footer(owner, row.optBoolean("actions_visible"), row.optBoolean("history_slot_reserved"))
+            }
         }
         try {
             mainThread {
                 activity.setContent {
                     AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                         CompositionLocalProvider(LocalWorkflowVisualScope provides WorkflowVisualScope(baseline = true)) {
-                            Box(Modifier.size(320.dp, 500.dp)) { AssistantTurn(turn, ChatScreenActions()) }
+                            Box(Modifier.size(320.dp, 500.dp)) {
+                                AssistantTurn(turn, ChatScreenActions(), showActions = showFooter, actionSlotOwner = true)
+                            }
                         }
                     }
                 }
             }
-            ui.waitUntil(5_000) { expected.all { count -> bodyAdmission.any { it.first == count } } }
+            ui.waitUntil(5_000) { expected.all { count -> bodyAdmission.any { it.first == count } } && footerAdmission.isNotEmpty() }
+            val initialFooter = footerAdmission.first()
+            assertFalse("An unreleased footer must not be visible: $footerAdmission", initialFooter.visible)
+            assertTrue("The history footer must already occupy its final layout slot: $footerAdmission", initialFooter.reserved)
+            ui.onNodeWithTag("message-regenerate:${turn.actionKey}", useUnmergedTree = true).assertIsNotDisplayed()
+            mainThread { showFooter = true }
+            ui.waitUntil(5_000) { footerAdmission.any { it.owner == initialFooter.owner && it.visible } }
             expected.forEach { count ->
                 assertTrue("Restored prose was initially omitted from layout: $bodyAdmission",
                     bodyAdmission.first { it.first == count }.second)

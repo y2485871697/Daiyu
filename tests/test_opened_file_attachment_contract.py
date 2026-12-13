@@ -41,7 +41,8 @@ class OpenedFileAttachmentContract(unittest.TestCase):
         self.assertIn("linkedSetOf<Uri>()", receiver)
         self.assertNotIn("takePersistableUriPermission", receiver)
         self.assertNotIn("FLAG_GRANT_WRITE_URI_PERMISSION",receiver)
-        self.assertIn("if (state != null) { finish(); return }", receiver)
+        restored = receiver.split("if (state != null)", 1)[1].split("EntryPhase.RECEIVER_STARTED", 1)[0]
+        self.assertIn("finish(); return", restored)
     def test_file_tools_preserve_external_grant_check_and_only_allow_exact_owned_document(self):
         source = (ROOT / "app/src/main/kotlin/app/daiyu/android/platform/AndroidPlatformReads.kt").read_text()
         self.assertIn("!OpenedFileStore(app).owns(uri) &&",source)

@@ -1,5 +1,8 @@
 package app.daiyu.android
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryPhase as EntryPhase
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryRoute as EntryRoute
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryReason as EntryReason
 import app.daiyu.android.ChatController.VideoRouteInvalidation
 import app.daiyu.android.storage.ChatHistoryPayload
 import app.daiyu.android.storage.videoAssets
@@ -1272,35 +1275,40 @@ class MainActivity : ComponentActivity() {
     private var chatReferencePick: ChatReferencePick? = null
     private val chatReferencePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val request = chatReferencePick
-        referenceTrace(request?.tree, "picker_result ok=${result.resultCode == RESULT_OK} pending=${request != null} live=${request?.live}")
+        referenceTrace(request?.tree, when {
+            request == null -> EntryPhase.RESULT_WITHOUT_OWNER
+            result.resultCode == RESULT_OK -> EntryPhase.RESULT_OK
+            else -> EntryPhase.RESULT_CANCELLED
+        }, if (request?.live == false) EntryReason.REVOKED else null)
         if (request != null && !request.returned) {
             request.returned = true
             request.uri = if (request.live && result.resultCode == RESULT_OK) result.data?.let {
                 app.daiyu.android.platform.PlatformSettingsAccess.acceptedUri(it, request.tree)
             } else null
             request.resultData = if (request.uri != null) result.data else null
-            if (request.live && result.resultCode == RESULT_OK && request.uri == null) referenceTrace(request.tree, "result_rejected")
+            if (request.live && result.resultCode == RESULT_OK && request.uri == null)
+                referenceTrace(request.tree, EntryPhase.RESULT_REJECTED, EntryReason.INVALID_URI)
             settleChatReference()
         }
     }
-    // Log stages and admission reasons only; never include URIs, drafts, or provider error messages.
-    private fun referenceTrace(tree: Boolean?, event: String) {
-        val kind = when (tree) { true -> "folder"; false -> "file"; null -> "unknown" }
-        android.util.Log.i("DaiyuReference", "$kind $event")
+    private fun referenceTrace(tree: Boolean?, phase: EntryPhase, reason: EntryReason? = null) {
+        val route = EntryRoute.picker(tree)
+        RuntimeDiagnostics.attachmentEntry(route, phase, reason)
+        android.util.Log.i("DaiyuReference", "${route.name} ${phase.name}${reason?.let { " reason=${it.name}" }.orEmpty()}")
     }
-    private fun chatReferenceBlocker(): String? = when {
-        !activityUsable() -> "activity_unusable"
-        !selectionReady -> "selection_not_ready"
-        retainedPage != "chat" || sidebarVisible -> "chat_not_visible"
-        !controller.ready || controller.dataBusy -> "controller_busy"
-        controller.active != null -> "active_run"
-        pendingTextSend != null || controller.textSendState() != null -> "text_send_pending"
+    private fun chatReferenceBlocker(): EntryReason? = when {
+        !activityUsable() -> EntryReason.ACTIVITY_UNUSABLE
+        !selectionReady -> EntryReason.SELECTION_NOT_READY
+        retainedPage != "chat" || sidebarVisible -> EntryReason.CHAT_NOT_VISIBLE
+        !controller.ready || controller.dataBusy -> EntryReason.CONTROLLER_BUSY
+        controller.active != null -> EntryReason.ACTIVE_RUN
+        pendingTextSend != null || controller.textSendState() != null -> EntryReason.TEXT_SEND_PENDING
         !(inlineMessageEditor?.let { !it.uncertain } ?:
-            (!imageHost.busy && !imageHost.hasAttachments && videoHost.state.items.isEmpty())) -> "editor_or_media_busy"
-        videoSending || shizukuWritesBlocked -> "write_in_progress"
+            (!imageHost.busy && !imageHost.hasAttachments && videoHost.state.items.isEmpty())) -> EntryReason.EDITOR_OR_MEDIA_BUSY
+        videoSending || shizukuWritesBlocked -> EntryReason.WRITE_IN_PROGRESS
         terminalEditor != null || virtualDisplayEditor != null || virtualDisplayPlanVisit != null ||
             guiEditor != null || shizukuEditor != null || browserApproval != null || browserPreparing ||
-            generationApproval != null || generationRequest != null || mcpApproval != null || mcpPreparing || prompt != null -> "another_entry_pending"
+            generationApproval != null || generationRequest != null || mcpApproval != null || mcpPreparing || prompt != null -> EntryReason.ANOTHER_ENTRY_PENDING
         else -> null
     }
     private fun chatReferenceAvailable() = chatReferenceBlocker() == null
@@ -1318,17 +1326,17 @@ class MainActivity : ComponentActivity() {
     }
     private fun pickChatReference(tree: Boolean) {
         val blocker = when {
-            !generationResumed() || !voiceForeground -> "not_resumed"
-            else -> chatReferenceBlocker() ?: if (chatReferencePick != null) "picker_pending" else null
+            !generationResumed() || !voiceForeground -> EntryReason.NOT_RESUMED
+            else -> chatReferenceBlocker() ?: if (chatReferencePick != null) EntryReason.PICKER_PENDING else null
         }
-        if (blocker != null) { referenceTrace(tree, "launch_blocked reason=$blocker"); return }
+        if (blocker != null) { referenceTrace(tree, EntryPhase.LAUNCH_BLOCKED, blocker); return }
         val request = ChatReferencePick(tree, ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision),
             inlineMessageEditor?.text ?: draft, inlineMessageEditor?.visit)
         chatReferencePick = request
-        referenceTrace(tree, "launch_requested")
+        referenceTrace(tree, EntryPhase.LAUNCH_REQUESTED)
         try { chatReferencePicker.launch(app.daiyu.android.platform.PlatformSettingsAccess.pickerIntent(tree)) }
         catch (_: Exception) {
-            referenceTrace(tree, "launch_failed")
+            referenceTrace(tree, EntryPhase.LAUNCH_FAILED)
             if (chatReferencePick === request) chatReferencePick = null
             toast("无法打开文件选择器")
         }
@@ -1339,10 +1347,13 @@ class MainActivity : ComponentActivity() {
         if (!request.live) { chatReferencePick = null; return }
         if (!generationResumed() || !voiceForeground) return
         val uri = request.uri ?: run { chatReferencePick = null; return }
-        val blocker = chatReferenceBlocker() ?: if (!chatReferenceMatches(request)) "owner_changed" else null
-        if (blocker != null) { referenceTrace(request.tree, "result_blocked reason=$blocker"); chatReferencePick = null; return }
+        val blocker = chatReferenceBlocker() ?: if (!chatReferenceMatches(request)) EntryReason.OWNER_CHANGED else null
+        if (blocker != null) { referenceTrace(request.tree, EntryPhase.RESULT_BLOCKED, blocker); chatReferencePick = null; return }
         val raw = uri.toString()
-        if (raw.any { it.code < 0x20 || it.code == 0x7f }) { chatReferencePick = null; return }
+        if (raw.any { it.code < 0x20 || it.code == 0x7f }) {
+            referenceTrace(request.tree, EntryPhase.RESULT_REJECTED, EntryReason.INVALID_URI)
+            chatReferencePick = null; return
+        }
         val data = request.resultData
         request.settling = true
         if (request.editVisit != null) publishChat(rowsChanged = false)
@@ -1354,10 +1365,15 @@ class MainActivity : ComponentActivity() {
                 }
                 if (chatReferencePick !== request || !request.live || !generationResumed() || !voiceForeground ||
                     !chatReferenceAvailable() || !chatReferenceMatches(request)) {
-                    referenceTrace(request.tree, "apply_blocked"); return@launch
+                    val reason = when {
+                        chatReferencePick !== request || !request.live -> EntryReason.REVOKED
+                        !generationResumed() || !voiceForeground -> EntryReason.NOT_RESUMED
+                        else -> chatReferenceBlocker() ?: EntryReason.OWNER_CHANGED
+                    }
+                    referenceTrace(request.tree, EntryPhase.APPLY_BLOCKED, reason); return@launch
                 }
                 if (description == null) {
-                    referenceTrace(request.tree, "grant_not_saved")
+                    referenceTrace(request.tree, EntryPhase.GRANT_NOT_SAVED)
                     toast("文件只读授权未保存，请重新选择"); return@launch
                 }
                 val reference = "${if (request.tree) "目录" else "文件"}引用（未读取）：$raw"
@@ -1368,14 +1384,14 @@ class MainActivity : ComponentActivity() {
                 val editor = inlineMessageEditor
                 if (request.editVisit != null && editor?.visit === request.editVisit) {
                     inlineMessageEditor = editor.copy(text = next, selectionStart = next.length, selectionEnd = next.length)
-                    referenceTrace(request.tree, "draft_added")
+                    referenceTrace(request.tree, EntryPhase.DRAFT_ADDED)
                     publishChat(rowsChanged = false)
                 } else if (request.editVisit == null && editor == null) {
                     updateDraft(next)
                     if (draft == next) {
-                        referenceTrace(request.tree, "draft_added")
+                        referenceTrace(request.tree, EntryPhase.DRAFT_ADDED)
                         selectionStart = next.length; selectionEnd = next.length; publishChat(rowsChanged = false)
-                    } else { referenceTrace(request.tree, "draft_not_saved"); toast("引用未加入") }
+                    } else { referenceTrace(request.tree, EntryPhase.DRAFT_NOT_SAVED); toast("引用未加入") }
                 }
             } finally {
                 if (chatReferencePick === request) {
@@ -3856,10 +3872,19 @@ class MainActivity : ComponentActivity() {
         fun currentChat() = editorMatches() && draftRevision == renderedDraftRevision && controller.ready &&
             !controller.dataBusy && voiceForeground && retainedPage == "chat" && !sidebarVisible
         fun pickMenuReference(tree: Boolean, checkContextEpoch: Boolean) {
-            if (!currentChat()) referenceTrace(tree, "menu_blocked reason=chat_not_current")
+            if (!currentChat()) referenceTrace(tree, EntryPhase.MENU_BLOCKED, chatReferenceBlocker() ?: EntryReason.STALE_EDITOR)
             else if (checkContextEpoch && renderedContextEntryEpoch != contextManagementEntryEpoch)
-                referenceTrace(tree, "menu_blocked reason=entry_changed")
+                referenceTrace(tree, EntryPhase.MENU_BLOCKED, EntryReason.ENTRY_CHANGED)
             else pickChatReference(tree)
+        }
+        fun guardMenuAction(action: ChatMenuAction, run: () -> Unit) {
+            val tree = when (action) {
+                ChatMenuAction.ATTACH_FILE -> false
+                ChatMenuAction.ATTACH_FOLDER -> true
+                else -> return guard(action = run)
+            }
+            if (!activityUsable()) referenceTrace(tree, EntryPhase.MENU_BLOCKED, EntryReason.ACTIVITY_UNUSABLE)
+            guard(onDataBusy = { referenceTrace(tree, EntryPhase.MENU_BLOCKED, EntryReason.CONTROLLER_BUSY) }, action = run)
         }
         fun currentComposerTools() = currentChat() || (
             chatState.composer.toolsAvailableDuringSend && composerPageAvailable() && activityUsable() && voiceForeground &&
@@ -4317,7 +4342,7 @@ class MainActivity : ComponentActivity() {
         onModelClick = { guard { if (currentComposerTools()) openChatModels() } },
         onReasoningClick = { if (currentComposerTools()) thinkingPicker = true },
         onAssistantClick = { if (currentComposerTools()) openAssistantPicker() }, onCopy = { id -> copyMessage(id) },
-        onMenuAction = { action -> guard {
+        onMenuAction = { action -> guardMenuAction(action) {
             if (action == ChatMenuAction.ATTACH_FILE || action == ChatMenuAction.ATTACH_FOLDER) {
                 pickMenuReference(action == ChatMenuAction.ATTACH_FOLDER, checkContextEpoch = inlineMessageEditor == null)
             } else if (inlineMessageEditor != null) {
@@ -7114,7 +7139,7 @@ class MainActivity : ComponentActivity() {
         chatReferencePick?.let { request ->
             val preserve = request.live && request.firstPickerHop && !request.returned &&
                 chatReferenceAvailable() && chatReferenceMatches(request)
-            referenceTrace(request.tree, "pause preserve_picker=$preserve")
+            referenceTrace(request.tree, if (preserve) EntryPhase.PICKER_LEFT else EntryPhase.PICKER_REVOKED_ON_PAUSE)
             request.firstPickerHop = false; request.pickerAway = preserve
             if (!preserve) revokeChatReferencePick(preserveShortcut = true)
         }
@@ -8742,11 +8767,19 @@ class MainActivity : ComponentActivity() {
         val store = app.daiyu.android.attachments.OpenedFileStore(applicationContext)
         var accepted = false
         try {
-            if (!controller.ready || !selectionReady || batch.conversation != selected?.id?.value ||
-                controller.dataBusy || controller.active != null || pendingTextSend != null ||
-                controller.textSendState() != null || imageHost.busy || imageHost.hasAttachments ||
-                videoHost.state.items.isNotEmpty() || videoSending || shizukuWritesBlocked ||
-                controller.problem?.startsWith("会话恢复失败") == true) {
+            val blocker = when {
+                controller.problem?.startsWith("会话恢复失败") == true -> EntryReason.RECOVERY_FAILED
+                !controller.ready || !selectionReady -> EntryReason.SELECTION_NOT_READY
+                batch.conversation != selected?.id?.value -> EntryReason.OWNER_CHANGED
+                controller.dataBusy -> EntryReason.CONTROLLER_BUSY
+                controller.active != null -> EntryReason.ACTIVE_RUN
+                pendingTextSend != null || controller.textSendState() != null -> EntryReason.TEXT_SEND_PENDING
+                imageHost.busy || imageHost.hasAttachments || videoHost.state.items.isNotEmpty() -> EntryReason.EDITOR_OR_MEDIA_BUSY
+                videoSending || shizukuWritesBlocked -> EntryReason.WRITE_IN_PROGRESS
+                else -> null
+            }
+            if (blocker != null) {
+                RuntimeDiagnostics.attachmentEntry(EntryRoute.EXTERNAL_OPEN, EntryPhase.CHAT_BLOCKED, blocker)
                 toast("当前会话已变化或正在运行；未添加附件，请稍后重新打开")
                 return
             }
@@ -8755,6 +8788,12 @@ class MainActivity : ComponentActivity() {
             returnToChat(); dismissSidebar()
             if (ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision) != owner || draft != original ||
                 controller.dataBusy || pendingTextSend != null || controller.textSendState() != null) {
+                val reason = when {
+                    controller.dataBusy -> EntryReason.CONTROLLER_BUSY
+                    pendingTextSend != null || controller.textSendState() != null -> EntryReason.TEXT_SEND_PENDING
+                    else -> EntryReason.OWNER_CHANGED
+                }
+                RuntimeDiagnostics.attachmentEntry(EntryRoute.EXTERNAL_OPEN, EntryPhase.CHAT_BLOCKED, reason)
                 toast("当前会话已变化；未添加附件，请重新打开")
                 return
             }
@@ -8762,6 +8801,8 @@ class MainActivity : ComponentActivity() {
             val next = if (draft.isEmpty()) references else "$draft\n$references"
             updateDraft(next)
             accepted = draft == next
+            RuntimeDiagnostics.attachmentEntry(EntryRoute.EXTERNAL_OPEN,
+                if (accepted) EntryPhase.DRAFT_ADDED else EntryPhase.DRAFT_NOT_SAVED, count = batch.documents.size)
             if (accepted) { selectionStart = next.length; selectionEnd = next.length; publishChat(rowsChanged = false) }
             else toast("附件未加入")
         } finally {

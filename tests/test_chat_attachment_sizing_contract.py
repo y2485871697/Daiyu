@@ -46,7 +46,10 @@ class ChatAttachmentSizingContract(unittest.TestCase):
                       self.attachment))
         self.assertIn("import app.daiyu.android.ui.haptics.clickable", self.menus)
         self.assertIn("indication = null", self.attachment)
-        self.assertIn("role = Role.Button) { finishSelection { onDismiss(); onAction(entry.action) } }", self.attachment)
+        action = self.attachment.split("role = Role.Button) {", 1)[1].split(".padding(horizontal = 12.dp", 1)[0]
+        self.assertLess(action.index("EntryPhase.SHEET_CLICK"), action.index("finishSelection {"))
+        delivery = action.split("finishSelection {", 1)[1]
+        self.assertLess(delivery.index("EntryPhase.SHEET_DELIVER"), delivery.index("onDismiss(); onAction(entry.action)"))
         self.assertIn("showCloseButton = false", self.attachment)
 
     def test_rows_use_readable_text_icons_and_flexible_touch_targets(self):

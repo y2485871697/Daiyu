@@ -31,7 +31,7 @@ internal object RuntimeDiagnostics {
         SPEECH_SYNTHESIS, VOICE_SEARCH, REPLY_HAPTIC, REPLY_WAIT_PROJECTION, REPLY_WAIT_REVEAL,
         REPLY_WAIT_DRAW, REPLY_PARSE, REPLY_PARSE_QUEUE, PROMPT_CACHE_WIRE, REPLY_WAIT_REASONING, REPLY_WAIT_ADMISSION, RUN_CLEANUP,
         TERMINAL_JOB_STOP, IMAGE_SEND_ROUTE, IMAGE_SEND_PREPARE, VIDEO_SEND_PREPARE, MIXED_SEND_PREPARE,
-        MEDIA_SEND_HISTORY_READ, MEDIA_SEND_HISTORY_APPLY, IMAGE_SEND_UI }
+        MEDIA_SEND_HISTORY_READ, MEDIA_SEND_HISTORY_APPLY, IMAGE_SEND_UI, ATTACHMENT_ENTRY }
     enum class Code {
         INPUT_TEXT_DELTA, INPUT_TEXT_FINAL, INPUT_REASON_DELTA, INPUT_REASON_FINAL, INPUT_OTHER,
         BODY_NO_SOURCE, BODY_WAIT_WORK, BODY_WAIT_REASON, BODY_WAIT_PARSE, BODY_NO_CURSOR, BODY_NO_PAINT,
@@ -566,6 +566,42 @@ internal object RuntimeDiagnostics {
         } catch (_: Throwable) { dropped.incrementAndGet() }
     }
 
+    enum class AttachmentEntryRoute { FILE_PICKER, FOLDER_PICKER, EXTERNAL_OPEN, UNKNOWN_PICKER;
+        companion object {
+            fun picker(tree: Boolean?) = when (tree) {
+                true -> FOLDER_PICKER
+                false -> FILE_PICKER
+                null -> UNKNOWN_PICKER
+            }
+        }
+    }
+    enum class AttachmentEntryPhase {
+        SHEET_CLICK, SHEET_DELIVER, MENU_BLOCKED, LAUNCH_BLOCKED, LAUNCH_REQUESTED, LAUNCH_FAILED,
+        PICKER_LEFT, PICKER_REVOKED_ON_PAUSE, RESULT_OK, RESULT_CANCELLED, RESULT_WITHOUT_OWNER,
+        RESULT_REJECTED, RESULT_BLOCKED, APPLY_BLOCKED, GRANT_NOT_SAVED, DRAFT_ADDED, DRAFT_NOT_SAVED,
+        RECEIVER_STARTED, RECEIVER_RECREATED, SOURCES_REJECTED, SOURCES_ACCEPTED, SOURCE_FAILED,
+        COPY_FINISHED, HANDOFF_QUEUED, HANDOFF_REJECTED, RECEIVER_CANCELLED, RECEIVER_FAILED, CHAT_BLOCKED,
+    }
+    enum class AttachmentEntryReason {
+        ACTIVITY_UNUSABLE, SELECTION_NOT_READY, CHAT_NOT_VISIBLE, CONTROLLER_BUSY, ACTIVE_RUN,
+        TEXT_SEND_PENDING, EDITOR_OR_MEDIA_BUSY, WRITE_IN_PROGRESS, ANOTHER_ENTRY_PENDING,
+        NOT_RESUMED, PICKER_PENDING, OWNER_CHANGED, ENTRY_CHANGED, STALE_EDITOR, REVOKED,
+        INVALID_URI, NO_READ_GRANT, SOURCE_UNAVAILABLE, COPY_REJECTED, COPY_FAILED, RECOVERY_FAILED,
+    }
+
+    /** Opt-in, bounded breadcrumbs. There is no parameter for a URI, filename, draft or exception. */
+    fun attachmentEntry(route: AttachmentEntryRoute, phase: AttachmentEntryPhase,
+        reason: AttachmentEntryReason? = null, count: Int? = null) {
+        if (!enabled || directory == null) return
+        val epoch = generation.get()
+        try {
+            val detail = JSONObject().put("route", route.name).put("phase", phase.name)
+            reason?.let { detail.put("reason", it.name) }
+            count?.let { detail.put("count", it) }
+            emit(Stage.ATTACHMENT_ENTRY, Code.END, 0, 0, -1, -1, attachment = detail, sourceEpoch = epoch)
+        } catch (_: Throwable) { dropped.incrementAndGet() }
+    }
+
     enum class AttachmentKind { REFERENCE, IMAGE, RASTER, VIDEO }
     enum class AttachmentPhase { REMOVE_REQUEST, REMOVE_APPLIED, REMOVE_REJECTED, PERSISTED, PERSIST_FAILED, PUBLISHED }
 
@@ -666,6 +702,8 @@ internal object RuntimeDiagnostics {
                     if (retainProtocol) appendRetainedRow(PROTOCOL_FAILURES, row)
                     if (stage == Stage.RUN_SLICE_FAILURE) appendRetainedRow(RUN_SLICE_FAILURES, row)
                     if (stage == Stage.RUN_CLEANUP) appendRetainedRow(RUN_CLEANUP_FAILURES, row)
+                    if (stage == Stage.ATTACHMENT_ENTRY)
+                        appendRetainedRow(ATTACHMENT_ENTRIES, row, limit = ATTACHMENT_ENTRY_LIMIT)
                     if (imageSendTimings != null) appendRetainedRow(IMAGE_SEND_TIMINGS, row)
                     if (code == Code.WORKFLOW_SURFACE_GEOMETRY) appendRetainedRow(WORKFLOW_GEOMETRY, row)
                     if (stage == Stage.REPLY_HAPTIC && code in toolCardHapticCodes)
@@ -864,7 +902,12 @@ internal object RuntimeDiagnostics {
         val retained = retainedTraceFiles.flatMap { name ->
             val file = File(root, name)
             if (file.isFile && file.length() <= 128 * 1024) {
-                file.readLines().takeLast(if (name == TOOL_CARD_HAPTICS) TOOL_CARD_HAPTIC_LIMIT else 8).mapNotNull { line ->
+                val limit = when (name) {
+                    TOOL_CARD_HAPTICS -> TOOL_CARD_HAPTIC_LIMIT
+                    ATTACHMENT_ENTRIES -> ATTACHMENT_ENTRY_LIMIT
+                    else -> 8
+                }
+                file.readLines().takeLast(limit).mapNotNull { line ->
                     try { JSONObject(line) } catch (_: org.json.JSONException) { null }
                 }
             } else emptyList()
@@ -895,11 +938,14 @@ internal object RuntimeDiagnostics {
     private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"
     private const val CHAT_RECOVERY = "chat-recovery.jsonl"
     private const val CONVERSATION_DELETE_FAILURES = "conversation-delete-failures.jsonl"
+    private const val ATTACHMENT_ENTRY_LIMIT = 48
+    private const val ATTACHMENT_ENTRIES = "attachment-entries.jsonl"
     private const val TOOL_CARD_HAPTIC_LIMIT = 64
     private const val TOOL_CARD_HAPTICS = "tool-card-haptics.jsonl"
     private val toolCardHapticCodes = setOf(Code.TOOL_CARD_ARRIVAL, Code.TOOL_CARD_DRAW, Code.TOOL_CARD_MOTOR,
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
     private val retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, IMAGE_SEND_TIMINGS,
-        WORKFLOW_GEOMETRY, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS)
+        WORKFLOW_GEOMETRY, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
+        ATTACHMENT_ENTRIES)
     internal const val FILE_BYTES = 512 * 1024
 }

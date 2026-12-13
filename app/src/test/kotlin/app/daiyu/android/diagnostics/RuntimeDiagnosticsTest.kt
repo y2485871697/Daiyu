@@ -11,6 +11,45 @@ class RuntimeDiagnosticsTest {
         RuntimeDiagnostics::class.java.getDeclaredField("directory").apply { isAccessible = true }
             .get(RuntimeDiagnostics) as java.io.File
 
+    @Test fun attachmentEntryDiagnosticsAreOptInBoundedAndSurviveTraceRotation() {
+        RuntimeDiagnostics.install(Files.createTempDirectory("attachment-entry-trace").toFile())
+        val root = installedTraceRoot()
+        val retained = root.resolve("attachment-entries.jsonl")
+        val file = RuntimeDiagnostics.AttachmentEntryRoute.FILE_PICKER
+        val folder = RuntimeDiagnostics.AttachmentEntryRoute.FOLDER_PICKER
+        val external = RuntimeDiagnostics.AttachmentEntryRoute.EXTERNAL_OPEN
+        val click = RuntimeDiagnostics.AttachmentEntryPhase.SHEET_CLICK
+        val blocked = RuntimeDiagnostics.AttachmentEntryPhase.CHAT_BLOCKED
+        val busy = RuntimeDiagnostics.AttachmentEntryReason.ACTIVE_RUN
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false
+        try {
+            RuntimeDiagnostics.attachmentEntry(file, click)
+            RuntimeDiagnostics.awaitWrites()
+            assertFalse(retained.exists())
+            RuntimeDiagnostics.enabled = true
+            repeat(48) { RuntimeDiagnostics.attachmentEntry(file, click, count = it) }
+            RuntimeDiagnostics.attachmentEntry(folder, RuntimeDiagnostics.AttachmentEntryPhase.LAUNCH_REQUESTED)
+            RuntimeDiagnostics.attachmentEntry(external, blocked, busy, 1)
+            RuntimeDiagnostics.awaitWrites()
+            val withRing = RuntimeDiagnostics.export()
+            assertEquals(50, withRing.length()) // Same entry in the main ring and retained file must not be duplicated.
+            for (index in 0..2) root.resolve("trace-$index.jsonl").delete()
+            val rows = RuntimeDiagnostics.export()
+            assertEquals(48, rows.length())
+            for (index in 0..47) assertEquals("ATTACHMENT_ENTRY", rows.getJSONObject(index).getString("stage"))
+            assertEquals(folder.name, rows.getJSONObject(46).getJSONObject("attachment").getString("route"))
+            val detail = rows.getJSONObject(47).getJSONObject("attachment")
+            assertEquals(setOf("route", "phase", "reason", "count"), detail.keys().asSequence().toSet())
+            assertEquals(external.name, detail.getString("route"))
+            assertEquals(blocked.name, detail.getString("phase"))
+            assertEquals(busy.name, detail.getString("reason"))
+            assertEquals(1, detail.getInt("count"))
+            RuntimeDiagnostics.clear()
+            assertFalse(retained.exists())
+            assertEquals(0, RuntimeDiagnostics.export().length())
+        } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
+    }
+
     @Test fun sampledToolCardOutcomesSurviveTraceRotationWithoutRetainingTextHaptics() {
         RuntimeDiagnostics.install(Files.createTempDirectory("tool-card-haptics").toFile())
         val root = installedTraceRoot()

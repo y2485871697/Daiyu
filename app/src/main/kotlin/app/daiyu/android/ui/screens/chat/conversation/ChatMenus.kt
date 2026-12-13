@@ -1,5 +1,8 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryPhase as EntryPhase
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryRoute as EntryRoute
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import app.daiyu.android.ui.icons.ChatPreviewIcons
@@ -184,10 +187,20 @@ internal fun ChatAttachmentSheet(onDismiss: () -> Unit, onAction: (ChatMenuActio
                     .heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
                         role = Role.Button) {
-                        val reference = entry.action == ChatMenuAction.ATTACH_FILE || entry.action == ChatMenuAction.ATTACH_FOLDER
-                        if (reference) android.util.Log.i("DaiyuReference", "sheet_click action=${entry.action}")
+                        val route = when (entry.action) {
+                            ChatMenuAction.ATTACH_FILE -> EntryRoute.FILE_PICKER
+                            ChatMenuAction.ATTACH_FOLDER -> EntryRoute.FOLDER_PICKER
+                            else -> null
+                        }
+                        if (route != null) {
+                            RuntimeDiagnostics.attachmentEntry(route, EntryPhase.SHEET_CLICK)
+                            android.util.Log.i("DaiyuReference", "sheet_click action=${entry.action}")
+                        }
                         finishSelection {
-                            if (reference) android.util.Log.i("DaiyuReference", "sheet_deliver action=${entry.action}")
+                            if (route != null) {
+                                RuntimeDiagnostics.attachmentEntry(route, EntryPhase.SHEET_DELIVER)
+                                android.util.Log.i("DaiyuReference", "sheet_deliver action=${entry.action}")
+                            }
                             onDismiss(); onAction(entry.action)
                         }
                     }

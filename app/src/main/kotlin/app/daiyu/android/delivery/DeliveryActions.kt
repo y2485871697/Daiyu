@@ -8,7 +8,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
-import android.provider.Settings
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -44,7 +43,7 @@ internal val DeliveryFile.mime: String get() = when (extension) {
     else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: if (textual) "text/plain" else "application/octet-stream"
 }
 
-internal enum class DeliveryAction { OPEN, BROWSE_HTML, SHARE, INSTALL, SAVE, COPY, LOCATE, SETTINGS }
+internal enum class DeliveryAction { OPEN, BROWSE_HTML, SHARE, INSTALL, SAVE, COPY, LOCATE }
 
 internal class DeliveryActions(
     private val activity: ComponentActivity,
@@ -73,8 +72,6 @@ internal class DeliveryActions(
         if (busy || saving != null) return notify("正在处理文件，请稍候")
         try {
             when (action) {
-                DeliveryAction.SETTINGS -> if (file.extension == "apk") activity.startActivity(Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
                 DeliveryAction.SAVE -> {
                     val intent = if (entries.size == 1) Intent(Intent.ACTION_CREATE_DOCUMENT)
                         .addCategory(Intent.CATEGORY_OPENABLE).setType(file.mime).putExtra(Intent.EXTRA_TITLE, file.name)
@@ -163,10 +160,7 @@ internal class DeliveryActions(
 
     @Suppress("DEPRECATION")
     private fun send(owner: String, file: DeliveryFile, action: DeliveryAction) {
-        if (action == DeliveryAction.INSTALL && (file.extension != "apk" || !activity.packageManager.canRequestPackageInstalls())) {
-            notify("请先允许代鱼安装应用，再点击安装")
-            return
-        }
+        if (action == DeliveryAction.INSTALL && file.extension != "apk") return
         if (action == DeliveryAction.OPEN && file.mime == APK_MIME) return
         busy = true
         activity.lifecycleScope.launch {
@@ -183,6 +177,7 @@ internal class DeliveryActions(
                 }
                 fun view(type: String) = grant(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type))
                 val intent = when (action) {
+                    // The system installer owns source authorization and installation confirmation.
                     DeliveryAction.INSTALL -> grant(Intent(Intent.ACTION_INSTALL_PACKAGE, uri))
                     DeliveryAction.SHARE -> Intent.createChooser(grant(Intent(Intent.ACTION_SEND).setType(file.mime)
                         .putExtra(Intent.EXTRA_STREAM, uri)), "分享文件")

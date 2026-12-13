@@ -22,8 +22,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,6 +35,7 @@ import app.daiyu.android.delivery.*
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.ui.components.rememberBottomSheetAction
 import app.daiyu.android.ui.components.usagePalette
+import app.daiyu.android.ui.haptics.combinedClickable
 import app.daiyu.android.ui.icons.DaiyuFeatureColor
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.screens.assistants.AssistantPreviewDialog
@@ -60,7 +60,7 @@ private fun delivered(turn: ChatTurnUi.Assistant, owner: String): List<DeliveryF
         .mapNotNull { it.deliveryReceipt }.flatMap { DeliveryFiles.decode(it).asSequence() }
         .toList().associateBy { it.request.path }.values.toList()
 
-private val DeliveryFile.previewable: Boolean get() = textual || extension == "pdf" || mime.startsWith("image/") || extension == "apk"
+private val DeliveryFile.previewable: Boolean get() = textual || extension == "pdf" || mime.startsWith("image/")
 private data class Sample(val image: Bitmap? = null, val text: String? = null, val appInfo: String? = null)
 
 private fun loadImage(path: String, edge: Int): Bitmap? {
@@ -89,7 +89,7 @@ private fun sample(context: Context, file: DeliveryFile, copy: File, thumbnail: 
                     icon.draw(android.graphics.Canvas(it))
                 }
             }.getOrNull(),
-                appInfo = listOfNotNull(label, info.versionName?.take(40)).joinToString(" · "), text = info.packageName)
+                appInfo = listOfNotNull(label, info.versionName?.take(40)).joinToString(" · "))
         }
         file.mime.startsWith("image/") -> loadImage(path, if (thumbnail) 160 else 1600)?.let { Sample(image = it) }
             ?: Sample(text = "无法解码这张图片，请尝试使用其他应用打开")
@@ -169,14 +169,9 @@ internal fun DeliveryCard(
                 catch (e: CancellationException) { throw e } catch (_: Exception) { /* keep type glyph */ }
             }
         }
-        fun install(file: DeliveryFile) {
-            actions.run(owner, listOf(file), if (context.packageManager.canRequestPackageInstalls()) {
-                DeliveryAction.INSTALL
-            } else DeliveryAction.SETTINGS)
-        }
         fun open(file: DeliveryFile) {
             when {
-                file.extension == "apk" -> install(file)
+                file.extension == "apk" -> actions.run(owner, listOf(file), DeliveryAction.INSTALL)
                 file.html -> actions.run(owner, listOf(file), DeliveryAction.BROWSE_HTML)
                 file.previewable -> preview = file
                 else -> actions.run(owner, listOf(file), DeliveryAction.OPEN)
@@ -202,15 +197,21 @@ internal fun DeliveryCard(
                     "zip", "7z", "json" -> colors.warning
                     else -> colors.accent
                 }
-                Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).conversationClickable(enabled = active) { if (missing) menu = file else open(file) }
-                        .padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                        val iconAction = if (ext == "apk" && !missing) Modifier
-                            .semantics { contentDescription = "查看 ${file.name} 的安装包信息" }
-                            .conversationClickable(enabled = active) { preview = file }
-                        else Modifier
-                        Box(Modifier.size(36.dp).then(iconAction), contentAlignment = Alignment.Center) {
+                val wholeRowInstalls = ext == "apk" && !missing
+                val rowAction = if (wholeRowInstalls) Modifier.combinedClickable(
+                    enabled = active, role = Role.Button,
+                    onClickLabel = "安装应用", onLongClickLabel = "打开文件操作菜单",
+                    onLongClick = { menu = file }, indication = null, interactionSource = null,
+                    onClick = { open(file) },
+                ) else Modifier
+                Row(Modifier.fillMaxWidth().then(rowAction).padding(start = 10.dp, end = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    val contentAction = if (wholeRowInstalls) Modifier else Modifier.conversationClickable(enabled = active) {
+                        if (missing) menu = file else open(file)
+                    }
+                    Row(Modifier.weight(1f).then(contentAction).padding(vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
                             if (sample?.image != null) Image(sample.image.asImageBitmap(), null, Modifier.size(34.dp), contentScale = ContentScale.Crop)
                             else Icon(ToolOperationIcons.operation(when (ext) {
                                 "apk" -> "install"
@@ -229,7 +230,7 @@ internal fun DeliveryCard(
                                 color = if (missing) colors.error else colors.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    ConversationIconButton(onClick = { menu = file }, enabled = active, minWidth = 44.dp, minHeight = 44.dp) {
+                    if (!wholeRowInstalls) ConversationIconButton(onClick = { menu = file }, enabled = active, minWidth = 44.dp, minHeight = 44.dp) {
                         Icon(DaiyuIcons.ChevronDown, "展开 ${file.name} 的操作菜单", Modifier.size(18.dp), tint = colors.muted)
                     }
                 }
@@ -257,11 +258,7 @@ internal fun DeliveryCard(
             fun run(action: DeliveryAction) = actions.run(owner, listOf(file), action)
             val options = buildList {
                 if (available?.contains(file) != false) {
-                    if (file.extension == "apk") {
-                        add(DeliveryMenuOption("安装应用", ToolOperationIcons.operation("install"), DaiyuFeatureColor.TEAL) {
-                            install(file)
-                        })
-                    } else {
+                    if (file.extension != "apk") {
                         if (file.html) add(DeliveryMenuOption("在浏览器中打开", DaiyuIcons.Browser, DaiyuFeatureColor.TEAL) { open(file) })
                         else if (file.previewable) add(DeliveryMenuOption("预览文件", DaiyuIcons.File, DaiyuFeatureColor.AMBER) { preview = file })
                         add(DeliveryMenuOption("用其他应用打开", DaiyuIcons.Export, DaiyuFeatureColor.VIOLET) { run(DeliveryAction.OPEN) })
@@ -274,8 +271,7 @@ internal fun DeliveryCard(
             }
             DeliveryFileMenu(file.name, options, onDismiss = { menu = null })
         }
-        if (active) preview?.let { file ->
-            val apk = file.extension == "apk"
+        if (active) preview?.takeIf { it.previewable && !it.html }?.let { file ->
             val sample by produceState<Sample?>(null, file, revision) {
                 value = try { actions.preview(context, owner, file, false) }
                 catch (e: CancellationException) { throw e }
@@ -287,16 +283,10 @@ internal fun DeliveryCard(
                     verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (sample == null) Text("正在核验文件…")
                     sample?.image?.let { image -> Image(image.asImageBitmap(), file.name,
-                        if (apk) Modifier.size(64.dp) else Modifier.fillMaxWidth().heightIn(max = 350.dp), contentScale = ContentScale.Fit) }
-                    sample?.appInfo?.let { Text(it, fontWeight = FontWeight.SemiBold) }
+                        Modifier.fillMaxWidth().heightIn(max = 350.dp), contentScale = ContentScale.Fit) }
                     sample?.text?.let { text -> SelectionContainer {
                         Text(text, style = MiuixTheme.textStyles.footnote1.copy(fontFamily = FontFamily.Monospace))
                     } }
-                    if (apk && sample?.appInfo != null) {
-                        val allowed = context.packageManager.canRequestPackageInstalls()
-                        Text(if (allowed) "请确认来源可信。关闭此提示后，点击文件名即可安装。"
-                            else "请确认来源可信。关闭此提示后，点击文件名可打开系统授权设置。")
-                    }
                 }
             }
         }

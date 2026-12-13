@@ -24,8 +24,8 @@ class DeliveryFilesContract(unittest.TestCase):
         actions = (SRC / 'delivery/DeliveryActions.kt').read_text()
         self.assertNotIn('FLAG_GRANT_WRITE_URI_PERMISSION', actions)
         for token in ('FLAG_GRANT_READ_URI_PERMISSION', 'require(mode == "r")', 'Intent.ACTION_VIEW',
-                      'Intent.createChooser', 'Intent.EXTRA_EXCLUDE_COMPONENTS', 'canRequestPackageInstalls()',
-                      'Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES', 'Intent.ACTION_CREATE_DOCUMENT'):
+                      'Intent.createChooser', 'Intent.EXTRA_EXCLUDE_COMPONENTS', 'Intent.ACTION_INSTALL_PACKAGE',
+                      'Intent.ACTION_CREATE_DOCUMENT'):
             self.assertIn(token, actions)
         self.assertIn('android.permission.REQUEST_INSTALL_PACKAGES',
                       [p.get(A + 'name') for p in manifest.findall('uses-permission')])
@@ -154,16 +154,22 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertNotIn('BrowserUiPool', browser)
         self.assertNotIn('addJavascriptInterface', browser)
 
-    def test_apk_icon_previews_and_file_row_installs_without_inline_button(self):
+    def test_entire_available_apk_row_opens_the_system_installer_and_long_press_opens_menu(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         dispatch = card.split('fun open(file: DeliveryFile)', 1)[1].split('Column(', 1)[0]
-        self.assertLess(dispatch.index('file.extension == "apk" -> install(file)'), dispatch.index('file.previewable -> preview = file'))
-        install = card.split('fun install(file: DeliveryFile)', 1)[1].split('fun open(', 1)[0]
-        for token in ('canRequestPackageInstalls()', 'DeliveryAction.INSTALL', 'DeliveryAction.SETTINGS'):
-            self.assertIn(token, install)
+        self.assertLess(dispatch.index('file.extension == "apk" -> actions.run(owner, listOf(file), DeliveryAction.INSTALL)'),
+                        dispatch.index('file.previewable -> preview = file'))
         row = card.split('shown.forEach', 1)[1].split('if (files.size > 4)', 1)[0]
-        self.assertIn('if (missing) menu = file else open(file)', row)
-        self.assertIn('if (ext == "apk" && !missing) Modifier', row)
-        self.assertIn('.conversationClickable(enabled = active) { preview = file }', row)
+        for token in ('val wholeRowInstalls = ext == "apk" && !missing', 'Modifier.fillMaxWidth().then(rowAction).padding',
+                      'onClick = { open(file) }', 'onLongClick = { menu = file }',
+                      'if (!wholeRowInstalls) ConversationIconButton'):
+            self.assertIn(token, row)
+        self.assertNotIn('preview = file', row)
         self.assertNotIn('Text("安装"', row)
-        self.assertIn('关闭此提示后，点击文件名即可安装', card)
+        self.assertNotIn('请确认来源可信', card)
+        previewable = card.split('private val DeliveryFile.previewable:', 1)[1].splitlines()[0]
+        self.assertNotIn('"apk"', previewable)
+        actions = (SRC / 'delivery/DeliveryActions.kt').read_text()
+        self.assertIn('DeliveryAction.INSTALL -> grant(Intent(Intent.ACTION_INSTALL_PACKAGE, uri))', actions)
+        self.assertNotIn('canRequestPackageInstalls()', actions)
+        self.assertNotIn('ACTION_MANAGE_UNKNOWN_APP_SOURCES', actions)

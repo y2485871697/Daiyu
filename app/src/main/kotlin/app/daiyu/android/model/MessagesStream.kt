@@ -128,6 +128,11 @@ internal object MessagesStream {
                                     MessagesRequest.MAX_TOOL_INPUT_CONTAINER_DEPTH)
                                 chars += initialInput.toString().length
                                 protocol(chars <= 2_000_000)
+                                val toolId = "$id:$index"
+                                wire.optString("name").takeIf { it.isNotEmpty() }?.let {
+                                    deliver(ModelEvent.OutputDelta("$toolId:name", it))
+                                }
+                                if (initialInput.length() > 0) deliver(ModelEvent.OutputDelta("$toolId:arguments", initialInput.toString()))
                             }
                             else -> {
                                 if (MessagesRequest.isServerToolUse(wire.optString("type")) && !wire.has("input"))
@@ -198,6 +203,7 @@ internal object MessagesStream {
                                 chars += fragment.length
                                 protocol(chars <= 2_000_000)
                                 block.json.append(fragment)
+                                if (fragment.isNotEmpty()) deliver(ModelEvent.OutputDelta("$id:$index:arguments", fragment))
                             }
                             else -> throw ModelRequestException(ModelFailure.PROTOCOL)
                         }

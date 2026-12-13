@@ -145,7 +145,7 @@ class AndroidPetModelPort internal constructor(
                             is ModelEvent.InputEstimate -> Unit
                             is ModelEvent.Usage -> { input = event.inputTokens; output = event.outputTokens }
                             is ModelEvent.ToolReady, is ModelEvent.NativeSearch -> error("Pet model attempted a tool call")
-                            is ModelEvent.ReasoningDelta, is ModelEvent.ReasoningFinal -> Unit
+                            is ModelEvent.ReasoningDelta, is ModelEvent.ReasoningFinal, is ModelEvent.OutputDelta -> Unit
                             is ModelEvent.ProtocolOutput -> Unit
                         }
                         require(texts.size <= 16 && texts.values.sumOf { it.length } <= 8192) { "Pet response too large" }

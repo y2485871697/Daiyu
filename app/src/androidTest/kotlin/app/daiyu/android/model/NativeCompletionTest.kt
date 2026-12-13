@@ -172,6 +172,7 @@ class NativeCompletionTest : InstrumentationTestCase() {
             session.next(emptyList(), events::add)
             val invocation = events.filterIsInstance<ModelEvent.ToolReady>().single().invocation
             assertEquals("call", invocation.id.value); assertEquals(1, JSONObject(invocation.arguments).getInt("x"))
+            assertTrue(events.filterIsInstance<ModelEvent.OutputDelta>().isNotEmpty())
             rejected { session.next(listOf(ToolOutput(ToolCallId("wrong"), "ok")), events::add) }
             rejected { session.next(listOf(ToolOutput(invocation.id, "ok"), ToolOutput(invocation.id, "ok")), events::add) }
             assertEquals(1, posts)

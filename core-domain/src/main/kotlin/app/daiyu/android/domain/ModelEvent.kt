@@ -6,6 +6,8 @@ sealed interface ModelEvent {
     /** An ongoing update; cumulative replaces the public text without completing the item. */
     data class ReasoningDelta(val itemId: String, val text: String, val cumulative: Boolean = false) : ModelEvent
     data class ReasoningFinal(val itemId: String, val text: String) : ModelEvent
+    /** Incremental model-generated non-prose output (for example tool names and arguments). */
+    data class OutputDelta(val itemId: String, val text: String, val cumulative: Boolean = false) : ModelEvent
     /** Replacement snapshot cumulative within one ModelSession, including submitted outputs, excluding open history. */
     data class ProtocolOutput(val items: List<String>) : ModelEvent
     /** Provider-reported hosted search only; never a locally executable tool. */

@@ -371,6 +371,7 @@ internal object ResponsesStream {
                 "response.output_text.delta", "response.refusal.delta" -> ModelStreamStage.TEXT_DELTA
                 "response.output_text.done", "response.refusal.done" -> ModelStreamStage.BLOCK_STOP
                 "response.reasoning_summary_text.delta" -> ModelStreamStage.THINKING_DELTA
+                "response.function_call_arguments.delta" -> ModelStreamStage.INPUT_JSON_DELTA
                 "response.reasoning_summary_text.done", "response.reasoning_summary_part.done" -> ModelStreamStage.REASONING_PART
                 "response.completed" -> ModelStreamStage.RESPONSE_COMPLETED
                 "response.incomplete" -> ModelStreamStage.RESPONSE_INCOMPLETE
@@ -388,7 +389,7 @@ internal object ResponsesStream {
             val seen = tail ?: acknowledgedSequence
             if (seq != null && seen != null && seq <= seen) return@read true
             if (acknowledgedSink != null) checkProtocol(seq != null && seq >= 0, ModelStreamIssue.SEQUENCE)
-            val deltaFrame = bufferDeltas && type in setOf("response.output_text.delta", "response.refusal.delta", "response.reasoning_summary_text.delta")
+            val deltaFrame = bufferDeltas && type in setOf("response.output_text.delta", "response.refusal.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta")
             val key = if (deltaFrame) "$type:${event.optString("item_id")}:${event.optInt("content_index", 0)}:${event.optInt("summary_index", 0)}" else null
             if (!deltaFrame || key != pendingKey) flushPending()
             batch.clear()
@@ -404,6 +405,13 @@ internal object ResponsesStream {
             when(event.getString("type")) {
                 "response.output_item.added" -> {
                     val item = event.getJSONObject("item")
+                    if (item.optString("type") == "function_call") {
+                        val callId = item.optString("call_id").ifBlank { item.optString("id") }
+                        val name = item.optString("name")
+                        if (callId.isNotBlank() && name.isNotEmpty()) sink(ModelEvent.OutputDelta("responses:$callId:name", name))
+                        val initial = item.optString("arguments")
+                        if (callId.isNotBlank() && initial.isNotEmpty()) sink(ModelEvent.OutputDelta("responses:$callId:arguments", initial))
+                    }
                     if (item.optString("type") == "web_search_call") bindSearch(outputIndex(event), item.getString("id"))
                     searchItem(item)
                     if (item.optString("type") == "reasoning") outputIndex(event)?.let {
@@ -419,6 +427,14 @@ internal object ResponsesStream {
                     val delta=event.getString("delta");chars+=delta.length
                     checkProtocol(chars<=2_000_000, ModelStreamIssue.CONTENT_LIMIT)
                     summary(event,delta,false)
+                }
+                "response.function_call_arguments.delta" -> {
+                    val itemId = event.optString("item_id")
+                    val delta = event.get("delta") as? String ?: throw ModelRequestException(ModelFailure.PROTOCOL)
+                    checkProtocol(itemId.isNotBlank() && delta.isNotEmpty(), ModelStreamIssue.TOOL_ARGUMENTS)
+                    chars += delta.length
+                    checkProtocol(chars <= 2_000_000, ModelStreamIssue.CONTENT_LIMIT)
+                    sink(ModelEvent.OutputDelta("responses:$itemId:arguments", delta))
                 }
                 "response.reasoning_summary_text.done" -> done(event,"text") { summary(event,it,true) }
                 "response.reasoning_summary_part.done" -> {
@@ -437,6 +453,12 @@ internal object ResponsesStream {
                 "response.refusal.done" -> done(event,"refusal") { text(event,it,true) }
                 "response.output_item.done" -> {
                     val item=event.getJSONObject("item")
+                    if (item.optString("type") == "function_call") {
+                        val callId = item.optString("call_id").ifBlank { item.optString("id") }
+                        val arguments = item.optString("arguments")
+                        if (callId.isNotBlank() && arguments.isNotEmpty())
+                            sink(ModelEvent.OutputDelta("responses:$callId:arguments", arguments, cumulative = true))
+                    }
                     checkProtocol(item.optString("type") != "function_call_output", ModelStreamIssue.TOOL_OUTPUT_ECHO)
                     if (item.optString("type") == "web_search_call") {
                         try { ResponsesSearchProtocol.validateItem(item) } catch (_: IllegalArgumentException) {

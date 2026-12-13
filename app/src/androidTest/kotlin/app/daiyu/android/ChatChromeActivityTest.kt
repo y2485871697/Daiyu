@@ -456,6 +456,9 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
     fun testContextSpeedTracksOnlyNewOutputAndStopsWhilePausedOrIdle() {
         var now = 0L
         val rate = MainOutputRate { now }
+        rate.accept("arguments-only", ModelEvent.OutputDelta("call", "{\"x\":123}"))
+        assertTrue("tool arguments count without any body/reasoning", rate.label() != "0t/s")
+        rate.complete()
         val current = mutableStateOf(composer().copy(mainOutputRate = rate::label))
         show(current.value, readComposer = { current.value })
         val automatic = ui.mainClock.autoAdvance
@@ -499,6 +502,29 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
             mainThread { current.value = current.value.copy(phase = ComposerPhase.IDLE) }
             ui.mainClock.advanceTimeBy(100)
             ui.onNodeWithText("0t/s", useUnmergedTree = true).assertIsDisplayed()
+        } finally { ui.mainClock.autoAdvance = automatic }
+    }
+
+    fun testContextSpeedCountsReasoningAndIncrementalToolArgumentsWithoutBodyText() {
+        var now = 1_000L
+        val rate = MainOutputRate { now }
+        val current = mutableStateOf(composer().copy(mainOutputRate = rate::label))
+        show(current.value, readComposer = { current.value })
+        val automatic = ui.mainClock.autoAdvance
+        try {
+            ui.mainClock.autoAdvance = false
+            repeat(2) { node("chat-context").performClick() }
+            rate.accept("tool-request", ModelEvent.ReasoningDelta("r", "thinking"))
+            now += 1_000L
+            rate.accept("tool-request", ModelEvent.OutputDelta("call:args", "{\"a\":1}"))
+            ui.mainClock.advanceTimeBy(600)
+            assertTrue("reasoning and tool arguments count even with no visible body text",
+                rate.label().startsWith("≈") && rate.label().endsWith("t/s"))
+            rate.accept("tool-request", ModelEvent.ToolReady(app.daiyu.android.domain.ToolInvocation(
+                app.daiyu.android.domain.ToolCallId("call"), "read", "{\"a\":1}")))
+            assertTrue("tool-call generation remains visible until model output ends", rate.label() != "0t/s")
+            rate.complete()
+            assertEquals("0t/s", rate.label())
         } finally { ui.mainClock.autoAdvance = automatic }
     }
 

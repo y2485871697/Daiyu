@@ -928,7 +928,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     val observer = options.onStreamOutput ?: return
                     if (event is ModelEvent.TextDelta || event is ModelEvent.TextFinal ||
                         event is ModelEvent.ReasoningDelta || event is ModelEvent.ReasoningFinal ||
-                        event is ModelEvent.Usage || event is ModelEvent.ToolReady || event is ModelEvent.NativeSearch) {
+                        event is ModelEvent.OutputDelta || event is ModelEvent.Usage || event is ModelEvent.ToolReady || event is ModelEvent.NativeSearch) {
                         try {
                             val currentRequest = checkNotNull(request)
                             observer(currentRequest.requestId, event, currentRequest.operation == RequestOperation.RESUME ||
@@ -1016,6 +1016,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             try { if (!stagingTransportBatch) options.onNativeSearch(event.copy(
                                 itemId = checkNotNull(request).requestId + ":" + event.itemId)) } catch (_: Exception) {}
                         }
+                        is ModelEvent.OutputDelta -> Unit // display-only model-output accounting
                         is ModelEvent.ProtocolOutput -> {
                             segmentHistory.replaceSessionProtocol(current, event.items)
                             apply(current.copy(protocolItems = event.items))

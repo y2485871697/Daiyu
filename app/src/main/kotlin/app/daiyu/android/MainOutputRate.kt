@@ -35,6 +35,7 @@ internal class MainOutputRate(
     private var request: String? = null
     private val body = mutableMapOf<String, Int>()
     private val reasoning = mutableMapOf<String, Int>()
+    private val otherOutput = mutableMapOf<String, Int>()
     private class Bucket(val time: Long, var quarters: Long)
     private val window = ArrayDeque<Bucket>()
     private var started = 0L
@@ -50,6 +51,7 @@ internal class MainOutputRate(
         request = null
         body.clear()
         reasoning.clear()
+        otherOutput.clear()
         window.clear()
         totalQuarters = 0L
         receipt = null
@@ -76,6 +78,7 @@ internal class MainOutputRate(
             is ModelEvent.TextFinal -> append(body, event.itemId, event.text, true)
             is ModelEvent.ReasoningDelta -> append(reasoning, event.itemId, event.text, event.cumulative)
             is ModelEvent.ReasoningFinal -> append(reasoning, event.itemId, event.text, true)
+            is ModelEvent.OutputDelta -> append(otherOutput, event.itemId, event.text, event.cumulative)
             // A receipt replaces, rather than adds to, earlier snapshots (including null).
             is ModelEvent.Usage -> {
                 // Exclude both prefill and any trailing wait for the usage frame.

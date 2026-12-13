@@ -208,8 +208,16 @@ internal object NativeCompletionStream {
                     if (call.id.toString() != value) append(call.id, value)
                 }
                 wire.optJSONObject("function")?.let { f ->
-                    if (f.has("name")) append(call.name, f.string("name"))
-                    if (f.has("arguments")) append(call.arguments, f.string("arguments"))
+                    if (f.has("name")) {
+                        val fragment = f.string("name")
+                        append(call.name, fragment)
+                        if (fragment.isNotEmpty()) sink(ModelEvent.OutputDelta("$eventId:tool:$index:name", fragment))
+                    }
+                    if (f.has("arguments")) {
+                        val fragment = f.string("arguments")
+                        append(call.arguments, fragment)
+                        if (fragment.isNotEmpty()) sink(ModelEvent.OutputDelta("$eventId:tool:$index:arguments", fragment))
+                    }
                 }
             } }
             if (!choice.isNull("finish_reason")) {
@@ -332,6 +340,8 @@ internal object NativeCompletionStream {
                             protocol(id.isNotBlank() && name.isNotBlank() && ids.add(id))
                             val args = if (f.has("args")) f.getJSONObject("args") else JSONObject().also { f.put("args", it) }
                             val invocation = ToolInvocation(ToolCallId(id), name, args.toString())
+                            sink(ModelEvent.OutputDelta("gemini:$id:name", name))
+                            if (args.length() > 0) sink(ModelEvent.OutputDelta("gemini:$id:arguments", args.toString()))
                             confirmed.add(invocation); sequence.add(invocation)
                         }
                         parts.put(part)

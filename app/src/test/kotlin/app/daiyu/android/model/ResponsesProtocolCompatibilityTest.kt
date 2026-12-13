@@ -65,6 +65,15 @@ class ResponsesProtocolCompatibilityTest {
         ResponsesStream.read(stream.reader().buffered(), { false }, events::add)
         assertEquals("hello", events.filterIsInstance<ModelEvent.TextFinal>().last().text)
     }
+    @Test fun functionArgumentDeltasAreExposedAsModelOutput() {
+        val events = mutableListOf<ModelEvent>()
+        val stream = frame(event("response.function_call_arguments.delta").put("item_id", "item-call").put("delta", "{\"x\":")) +
+            frame(event("response.function_call_arguments.delta").put("item_id", "item-call").put("delta", "1}")) +
+            frame(terminal(call("{\"x\":1}")))
+        ResponsesStream.read(stream.reader().buffered(), { false }, events::add)
+        assertEquals(listOf("{\"x\":", "1}"), events.filterIsInstance<ModelEvent.OutputDelta>().map { it.text })
+    }
+
     @Test fun summaryIndexFallsBackToContentIndexAndDoneCanBeEmpty() {
         val events = mutableListOf<ModelEvent>()
         val stream = frame(event("response.reasoning_summary_text.delta").put("item_id", "r").put("content_index", 2).put("delta", "summary")) +

@@ -173,6 +173,8 @@ class MessagesTest : InstrumentationTestCase() {
         session.next(emptyList(), events::add)
         assertEquals("call", events.filterIsInstance<ModelEvent.ToolReady>().single().invocation.id.value)
         assertEquals(1, JSONObject(events.filterIsInstance<ModelEvent.ToolReady>().single().invocation.arguments).getInt("a"))
+        assertTrue(events.filterIsInstance<ModelEvent.OutputDelta>().any { it.text == "{\"a\":" })
+        assertTrue(events.filterIsInstance<ModelEvent.OutputDelta>().any { it.text == "get_battery_status" })
         assertEquals(4L, events.filterIsInstance<ModelEvent.Usage>().single().outputTokens)
         session.next(listOf(ToolOutput(ToolCallId("call"), "exact output")), events::add)
         assertEquals(JSONObject(first.request.toString("UTF-8")).getJSONArray("tools").toString(),

@@ -22,7 +22,8 @@ internal class StreamEventBuffer(
 
     fun accept(event: ModelEvent) {
         failure?.let { throw it }
-        if ((immediateText && event is ModelEvent.TextDelta) || (immediateReasoning && event is ModelEvent.ReasoningDelta)) {
+        if ((immediateText && event is ModelEvent.TextDelta) || (immediateReasoning && event is ModelEvent.ReasoningDelta) ||
+            event is ModelEvent.OutputDelta) {
             flush()
             emit(event)
             return

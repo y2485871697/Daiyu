@@ -209,7 +209,7 @@ class FramePerformanceLogTest {
     @Test fun stallsRetainFrameAndNativeMeasureContextAfterOrdinaryRotation() = fixture { dir, log ->
         log.setEnabled(true)
         val epoch = log.captureEpoch()!!
-        val batch = PerformanceFrameBatch({ _, row -> log.append(epoch, row) }, { 123L })
+        val batch = PerformanceFrameBatch({ _, row -> log.append(epoch, row.put("window", "main")) }, { 123L })
         val path = ScrollTextTiming.MeasurePath.CLEARANCE
         val change = ScrollTextTiming.InputChange.CHANGED_TEXT
         val timing = ScrollTextTiming()
@@ -219,11 +219,11 @@ class FramePerformanceLogTest {
             scrollText = timing.sample(vsyncNs, vsyncNs + totalNs)
         })
         batch.flush("test")
-        batch.add(epoch, scroll, frame(20_000_001, duration = 25_000_000))
+        batch.add(epoch, scroll, frame(20_000_001, duration = 25_000_000, budget = 30_000_000))
         batch.flush("test")
         batch.add(epoch, "chat/chat-session=selected", frame(40_000_001, duration = 40_000_000))
         batch.flush("test")
-        log.append(epoch, JSONObject().put("page", scroll).put("max_us", 50_000)) // Not a frame window.
+        log.append(epoch, JSONObject().put("page", scroll).put("window", "main").put("max_us", 50_000)) // Not a frame window.
         log.export()
         repeat(24) {
             log.append(epoch, row(it).put("fixed", "x".repeat(500))); log.export()

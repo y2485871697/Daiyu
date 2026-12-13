@@ -11,7 +11,7 @@ class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
         source = chat.split('// Keep source publication separate', 1)[1].split('fun traceTailFollowDraw()', 1)[0]
         self.assertIn('SideEffect {', source)
         self.assertIn('ChatGeometryTrace.active && presentationActive && pageActive && scrollResumed', source)
-        self.assertIn('"workflow_completed" to tail.workProcess?.completedStepCount', source)
+        self.assertIn('"workflow_completed" to work?.completedStepCount', source)
         draw = chat.split('fun traceTailFollowDraw()', 1)[1].split('val viewportHeightPx', 1)[0]
         self.assertIn('if (!ChatGeometryTrace.active) return', draw)
         self.assertIn('Snapshot.withoutReadObservation', draw)
@@ -24,6 +24,24 @@ class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
             self.assertIn('ChatGeometryTrace.replayOwnerId', block)
             for unrelated in ('.text', 'scrollBy(', 'requestScrollToItem(', 'consume('):
                 self.assertNotIn(unrelated, block.replace('.textClearance', ''))
+
+    def test_tail_handoff_distinguishes_missing_projection_from_offscreen_rows(self):
+        chat = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        source = chat.split('// Keep source publication separate', 1)[1].split('fun traceTailFollowDraw()', 1)[0]
+        draw = chat.split('fun traceTailFollowDraw()', 1)[1].split('val viewportHeightPx', 1)[0]
+        for field in ('row', 'user_row', 'reply_owner', 'status'):
+            for block in (source, draw):
+                self.assertIn(f'"{field}"', block)
+        for field in ('incoming_rows', 'live_rows', 'history_rows', 'retained'):
+            self.assertIn(f'"{field}"', source)
+        for field in ('user_visible', 'layout_rows', 'tail_index', 'first_visible_index',
+                      'last_visible_index', 'outer_scrolling', 'inner_migrating'):
+            self.assertIn(f'"{field}"', draw)
+        # A source rollback may temporarily leave a user row (or no rows) at the tail.
+        self.assertNotIn('?: return@withoutReadObservation', draw)
+        self.assertNotIn('if (tail != null)', source)
+        self.assertIn('last as? ChatTurnUi.User', source)
+        self.assertIn('measuredUser?.let(::inViewport)', draw)
 
     def test_event_allowlist_retention_export_and_clear(self):
         recorder = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()

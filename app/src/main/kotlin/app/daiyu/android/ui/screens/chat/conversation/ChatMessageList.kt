@@ -64,6 +64,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -2413,14 +2414,22 @@ internal fun ChatMessageList(
     // Keep source publication separate from actual draws so a stationary viewport can be diagnosed.
     SideEffect {
         if (ChatGeometryTrace.active && presentationActive && pageActive && scrollResumed) {
-            val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
-            if (tail != null) ChatGeometryTrace.record("chat_tail_follow_source",
-                "row" to ChatGeometryTrace.replayOwnerId(tail.listKey), "status" to tail.status.name,
-                "streaming" to tail.isStreaming, "parts" to tail.content.size,
-                "workflow_segments" to tail.workProcess?.segments?.size,
-                "workflow_steps" to tail.workProcess?.segments?.sumOf { it.steps.size },
-                "workflow_completed" to tail.workProcess?.completedStepCount,
-                "workflow_running" to tail.workProcess?.running)
+            val rows = currentTurns
+            val last = rows.lastOrNull()
+            val tail = last as? ChatTurnUi.Assistant
+            val user = last as? ChatTurnUi.User ?: rows.getOrNull(rows.lastIndex - 1) as? ChatTurnUi.User
+            val work = tail?.workProcess
+            ChatGeometryTrace.record("chat_tail_follow_source",
+                "row" to ChatGeometryTrace.replayOwnerId(last?.listKey), "status" to tail?.status?.name,
+                "reply_owner" to ChatGeometryTrace.replayOwnerId(tail?.ownerMessageId),
+                "user_row" to ChatGeometryTrace.replayOwnerId(user?.listKey), "user_pending" to user?.pending,
+                "incoming_rows" to incomingTurns.size, "live_rows" to rows.size,
+                "history_rows" to currentHistoryPrefix, "retained" to currentRetainingRows,
+                "streaming" to tail?.isStreaming, "parts" to tail?.content?.size,
+                "workflow_segments" to work?.segments?.size,
+                "workflow_steps" to work?.segments?.sumOf { it.steps.size },
+                "workflow_completed" to work?.completedStepCount,
+                "workflow_running" to work?.running)
         }
     }
     fun traceTailFollowDraw() {
@@ -2428,25 +2437,39 @@ internal fun ChatMessageList(
         // The probe is passive: reading a gate must not itself schedule a new draw.
         androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
             if (!pageActive || !scrollResumed || !presentationActive) return@withoutReadObservation
-            val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant ?: return@withoutReadObservation
+            val rows = currentTurns
+            val last = rows.lastOrNull()
+            val tail = last as? ChatTurnUi.Assistant
+            val user = last as? ChatTurnUi.User ?: rows.getOrNull(rows.lastIndex - 1) as? ChatTurnUi.User
             val layout = listState.layoutInfo
-            val measured = layout.visibleItemsInfo.lastOrNull { it.key == tail.listKey }
+            val visibleItems = layout.visibleItemsInfo
+            val measured = visibleItems.lastOrNull { last != null && it.key == last.listKey }
+            val measuredUser = visibleItems.lastOrNull { user != null && it.key == user.listKey }
+            val visibleTop = visibleTop(layout)
             val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
-            val pixels = measured?.let {
-                (minOf(it.offset + it.size, visibleBottom) - maxOf(it.offset, visibleTop(layout))).coerceAtLeast(0)
-            } ?: 0
+            fun inViewport(item: LazyListItemInfo) = item.size > 0 &&
+                minOf(item.offset + item.size, visibleBottom) > maxOf(item.offset, visibleTop)
+            val firstVisible = visibleItems.firstOrNull(::inViewport)
+            val lastVisible = visibleItems.lastOrNull(::inViewport)
             val inner = currentNestedTail
             ChatGeometryTrace.record("chat_tail_follow_draw",
-                "row" to ChatGeometryTrace.replayOwnerId(tail.listKey),
+                "row" to ChatGeometryTrace.replayOwnerId(last?.listKey),
+                "reply_owner" to ChatGeometryTrace.replayOwnerId(tail?.ownerMessageId),
+                "status" to tail?.status?.name,
+                "user_row" to ChatGeometryTrace.replayOwnerId(user?.listKey),
+                "user_visible" to (measuredUser?.let(::inViewport) == true),
+                "layout_rows" to layout.totalItemsCount, "tail_index" to currentTailIndex,
+                "first_visible_index" to firstVisible?.index, "last_visible_index" to lastVisible?.index,
+                "outer_scrolling" to listState.isScrollInProgress, "inner_migrating" to inner.migrating,
                 "follow" to followBottom, "can_follow" to canFollowBottom(),
                 "initial_pending" to initialPositionPending, "resume_pending" to resumeFollowPending,
-                "resume_sections_ready" to resumeSectionsLaidOut(tail),
-                "projected" to projectionReady(tail), "reveal_settled" to revealSettled(tail),
+                "resume_sections_ready" to tail?.let(::resumeSectionsLaidOut),
+                "projected" to tail?.let(::projectionReady), "reveal_settled" to tail?.let(::revealSettled),
                 "typing_pending" to inner.textClearance.typingPending,
                 "scroll_request_pending" to (currentScrollSerial != null && currentScrollSerial != consumedScrollSerial),
                 "disclosure_owns_anchor" to (disclosureViewport.active != null),
                 "gesture" to touchEpoch, "dragging" to currentDragging, "draw_enabled" to !initialPositionPending,
-                "measured" to (measured != null), "visible" to (pixels > 0),
+                "measured" to (measured != null), "visible" to (measured?.let(::inViewport) == true),
                 "tail_clipped_below" to measured?.let { it.offset + it.size > visibleBottom },
                 "outer_can_scroll" to listState.canScrollForward, "inner_bounded" to inner.bounded,
                 "inner_at_end" to (inner.scrollOffset >= inner.maxOffset - 0.5f))

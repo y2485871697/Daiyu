@@ -137,6 +137,19 @@ class MediaSendContract(unittest.TestCase):
         self.assertNotIn("video", ordinary)
         self.assertIn("--tests '*ControllerVideoFilesTest'", (ROOT / ".github/workflows/media-inline-checks.yml").read_text())
 
+    def test_video_file_admission_records_route_invalidation_before_any_workspace_write(self):
+        controller = (SRC / "ChatController.kt").read_text()
+        invalidate = controller.split("internal fun invalidateVideo(", 1)[1].split("private fun invalidateVideoConfiguration", 1)[0]
+        self.assertLess(invalidate.index("it.videoRouteEpoch == previousEpoch"), invalidate.index("it.videoRequired"))
+        admission = controller.split("if (hasVideoFiles && nativeVideo == null) preparedVideoPlan = try {", 1)[1].split("val videoPlan = preparedVideoPlan", 1)[0]
+        self.assertIn("DiagnosticEvent.VIDEO_FILES_ROUTE_STALE to token.videoRouteInvalidation?.event", admission)
+        self.assertIn("preparationCancelled(token) -> DiagnosticEvent.VIDEO_FILES_ADMISSION_CANCELLED", admission)
+        self.assertIn("videoFilesFailureStage = admissionFailure.first", admission)
+        self.assertIn("admissionFailure.second?.let { diagnostics?.recordAsync(it) }", admission)
+        self.assertIn("diagnostics?.recordAsync(videoFilesFailureStage)", admission)
+        self.assertLess(admission.index('error("video_files_admission_rejected")'), admission.index("prepareFiles("))
+        self.assertLess(admission.index("prepareFiles("), admission.index("messageVideoFiles.preflight("))
+
     def test_local_video_manifest_is_not_native_video_upload_or_android_frame_extraction(self):
         source = (SRC / "ControllerVideoFiles.kt").read_text()
         for expected in ("assets.openOriginal", "ATOMIC_MOVE", "ref.sha256", "Linux 路径:",

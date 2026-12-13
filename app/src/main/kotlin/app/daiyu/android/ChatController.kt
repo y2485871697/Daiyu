@@ -540,6 +540,8 @@ class ChatController internal constructor(private val application:Application,
         @Volatile var videoCommitted = false
         var videoEditor: ControllerVideoEditor? = null
         var videoRouteEpoch = 0L
+        // First invalidation of this preparation, including before history reveals it needs video.
+        var videoRouteInvalidation: VideoRouteInvalidation? = null
         var videoReceipt: VideoDraftReceipt? = null
         var video: ControllerVideoSession? = null
     }
@@ -943,15 +945,31 @@ class ChatController internal constructor(private val application:Application,
     private val videoConfigurationEpoch = java.util.concurrent.atomic.AtomicLong()
     private val videoRouteEpoch = java.util.concurrent.atomic.AtomicLong()
     private val videoRunEpoch = java.util.concurrent.atomic.AtomicLong()
-    internal fun attachVideoUi(ui: ControllerVideoUi) { invalidateVideo(); videoUi = ui }
+    internal enum class VideoRouteInvalidation(val event: DiagnosticEvent) {
+        UI_ATTACH(DiagnosticEvent.VIDEO_ROUTE_INVALIDATED_UI_ATTACH),
+        UI_DETACH(DiagnosticEvent.VIDEO_ROUTE_INVALIDATED_UI_DETACH),
+        SIDEBAR(DiagnosticEvent.VIDEO_ROUTE_INVALIDATED_SIDEBAR),
+        PAGE_CHANGE(DiagnosticEvent.VIDEO_ROUTE_INVALIDATED_PAGE_CHANGE),
+        EDITOR_REPLACED(DiagnosticEvent.VIDEO_ROUTE_INVALIDATED_EDITOR_REPLACED),
+        DRAFT_EDIT(DiagnosticEvent.VIDEO_ROUTE_INVALIDATED_DRAFT_EDIT),
+        ACTIVITY_PAUSE(DiagnosticEvent.VIDEO_ROUTE_INVALIDATED_ACTIVITY_PAUSE),
+        ACTIVITY_STOP(DiagnosticEvent.VIDEO_ROUTE_INVALIDATED_ACTIVITY_STOP),
+        ACTIVITY_DESTROY(DiagnosticEvent.VIDEO_ROUTE_INVALIDATED_ACTIVITY_DESTROY),
+        CONFIGURATION(DiagnosticEvent.VIDEO_ROUTE_INVALIDATED_CONFIGURATION),
+    }
+    internal fun attachVideoUi(ui: ControllerVideoUi) {
+        invalidateVideo(source = VideoRouteInvalidation.UI_ATTACH)
+        videoUi = ui
+    }
     internal fun detachVideoUi(ui: ControllerVideoUi) {
-        if (videoUi === ui) { invalidateVideo(); videoUi = null }
+        if (videoUi === ui) { invalidateVideo(source = VideoRouteInvalidation.UI_DETACH); videoUi = null }
     }
     internal fun ownsVideoUi(ui: ControllerVideoUi): Boolean = videoUi === ui
-    internal fun invalidateVideo(expectedUi: ControllerVideoUi? = null) {
+    internal fun invalidateVideo(expectedUi: ControllerVideoUi? = null, source: VideoRouteInvalidation? = null) {
         if (expectedUi != null && videoUi !== expectedUi) return
         val token = synchronized(this) {
-            videoRouteEpoch.incrementAndGet()
+            val previousEpoch = videoRouteEpoch.getAndIncrement()
+            preparation?.takeIf { it.videoRouteEpoch == previousEpoch }?.videoRouteInvalidation = source
             preparation?.takeIf { it.videoRequired && !it.videoCommitted }?.also {
                 it.revoke(PreparationRevocation.VIDEO_ROUTE)
                 it.video?.revoke()
@@ -969,7 +987,7 @@ class ChatController internal constructor(private val application:Application,
                 runFor(session.assistant)
             }.also { videoConfigurationEpoch.incrementAndGet() }
         }
-        invalidateVideo()
+        invalidateVideo(source = VideoRouteInvalidation.CONFIGURATION)
         lifetimes.forEach(::stopRun)
         revokeImageProvider()
     }
@@ -4656,7 +4674,19 @@ class ChatController internal constructor(private val application:Application,
         var videoFilesFailureStage = DiagnosticEvent.VIDEO_FILES_DRAFT_PREPARATION_FAILED
         if (hasVideoFiles && nativeVideo == null) preparedVideoPlan = try {
             token.videoRequired = true
-            check(token.videoRouteEpoch == videoRouteEpoch.get() && !preparationCancelled(token))
+            val admissionFailure = synchronized(this) {
+                when {
+                    token.videoRouteEpoch != videoRouteEpoch.get() ->
+                        DiagnosticEvent.VIDEO_FILES_ROUTE_STALE to token.videoRouteInvalidation?.event
+                    preparationCancelled(token) -> DiagnosticEvent.VIDEO_FILES_ADMISSION_CANCELLED to null
+                    else -> null
+                }
+            }
+            if (admissionFailure != null) {
+                videoFilesFailureStage = admissionFailure.first
+                admissionFailure.second?.let { diagnostics?.recordAsync(it) }
+                error("video_files_admission_rejected")
+            }
             videoPrepared = videoAttempt?.prepareFiles(videoAttachments.store, acceptedAt) {
                 preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get()
             }

@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import app.daiyu.android.ChatController.VideoRouteInvalidation
 import app.daiyu.android.storage.ChatHistoryPayload
 import app.daiyu.android.storage.videoAssets
 import app.daiyu.android.diagnostics.HapticTrace
@@ -986,9 +987,9 @@ class MainActivity : ComponentActivity() {
         commandDialog?.dismiss(); commandDialog = null; commandRequest = null
     }
 
-    private fun fenceVideoRoute(detachHost: Boolean = true) {
+    private fun fenceVideoRoute(source: VideoRouteInvalidation, detachHost: Boolean = true) {
         videoPickEntry = null
-        controller.invalidateVideo(videoUi) // Fence the unaccepted editor before dismissing; accepted runs keep their owner.
+        controller.invalidateVideo(videoUi, source) // Fence the unaccepted editor before dismissing; accepted runs keep their owner.
         videoDialog?.dismiss(); videoDialog = null
         if (detachHost && controller.ownsVideoUi(videoUi)) videoHost.detach()
     }
@@ -1418,7 +1419,7 @@ class MainActivity : ComponentActivity() {
             // Opening revokes even without a visit; closing cannot revive clicks rendered behind it.
             if (value != sidebarVisibleState) revokeContextManagementEntry()
             if (value && !sidebarVisibleState) revokeCommandApproval()
-            if (value && !sidebarVisibleState) { revokeChatReferencePick(); voiceConversationDialogOwner = null; revokePlatformActionVisit(); cancelBrowserDownloadVisit(); revokeTerminalJobsVisit(); stopCascadeVoice(); pauseNonCallVoice(keepDictation = true); fenceVideoRoute(); cancelGenerationEditor(); cancelGenerationOutputs(); cancelTerminalEditor(); cancelVirtualDisplayEditor(); leaveGuiEditor(); cancelMcpEditor() }
+            if (value && !sidebarVisibleState) { revokeChatReferencePick(); voiceConversationDialogOwner = null; revokePlatformActionVisit(); cancelBrowserDownloadVisit(); revokeTerminalJobsVisit(); stopCascadeVoice(); pauseNonCallVoice(keepDictation = true); fenceVideoRoute(VideoRouteInvalidation.SIDEBAR); cancelGenerationEditor(); cancelGenerationOutputs(); cancelTerminalEditor(); cancelVirtualDisplayEditor(); leaveGuiEditor(); cancelMcpEditor() }
             sidebarVisibleState = value
             refreshFloatingCall()
         }
@@ -1549,7 +1550,7 @@ class MainActivity : ComponentActivity() {
                 reconnectSettingsPageOwner?.revoke()
                 reconnectSettingsPageOwner = null
             }
-            if (value != retainedPageState) { stopCascadeVoice(); pauseNonCallVoice(keepDictation = true); fenceVideoRoute(); cancelGenerationOutputs(); cancelVirtualDisplayEditor(); leaveGuiEditor() }
+            if (value != retainedPageState) { stopCascadeVoice(); pauseNonCallVoice(keepDictation = true); fenceVideoRoute(VideoRouteInvalidation.PAGE_CHANGE); cancelGenerationOutputs(); cancelVirtualDisplayEditor(); leaveGuiEditor() }
             if (value != "models") { modelSaveOwner?.revoke(); modelSaveOwner = null }
             if (value != "session-gateway") {
                 gatewayOwner?.revoke(); gatewayOwner = null
@@ -7136,7 +7137,7 @@ class MainActivity : ComponentActivity() {
         val picker = pendingBrowserDownload
         if (picker == null || pendingBackupRequest != picker.requestCode ||
             !browserDownloadVisitCurrent(picker.visit)) cancelBrowserDownloadVisit(preservePresentation = true)
-        controller.invalidateVideo(videoUi)
+        controller.invalidateVideo(videoUi, VideoRouteInvalidation.ACTIVITY_PAUSE)
         videoDialog?.dismiss(); videoDialog = null
         (application as ChatApplication).let { app ->
             if (app.petSettingsNavigator === openPetSettings) app.petSettingsNavigator = null
@@ -7190,7 +7191,7 @@ class MainActivity : ComponentActivity() {
         revokeContextManagementEntry(closeRoute = false, preservePresentation = true)
         suspendMessageActionEditor()
         gatewayOwner?.revoke()
-        controller.invalidateVideo(videoUi)
+        controller.invalidateVideo(videoUi, VideoRouteInvalidation.ACTIVITY_STOP)
         // Idempotent fallback as well as the earlier onPause cancellation.
         voiceForeground = false
         refreshFloatingCall()
@@ -7238,7 +7239,7 @@ class MainActivity : ComponentActivity() {
         gatewayOwner?.revoke(); gatewayOwner = null
         gatewayEditing = null; gatewayProviderEditor = null; gatewayDraft = null
         cancelGuiEditor()
-        fenceVideoRoute()
+        fenceVideoRoute(VideoRouteInvalidation.ACTIVITY_DESTROY)
         controller.detachVideoUi(videoUi)
         pendingTextSend?.let { controller.detachTextSendUi(it.ticket) }
         linuxSettingsVisit = null
@@ -8045,7 +8046,7 @@ class MainActivity : ComponentActivity() {
     private fun updateDraft(value: String, ownedRecognition: Boolean) {
         if (!activityUsable() || (sidebarVisible && !ownedRecognition) || controller.dataBusy || !controller.ready || controller.textSendState() != null || pendingTextSend != null || imageHost.sending || shizukuWritesBlocked) return
         if (value == draft || pendingComposerMedia != null || videoSending) return
-        controller.invalidateVideo(videoUi)
+        controller.invalidateVideo(videoUi, VideoRouteInvalidation.DRAFT_EDIT)
         videoDialog?.dismiss(); videoDialog = null
         if (!applyingDictationDraft) { dictationHost.invalidate(); offlineHost.invalidate() }
         cancelShizukuEditor()
@@ -8128,7 +8129,7 @@ class MainActivity : ComponentActivity() {
         if (revokeContextManagementEntry()) editorGeneration++
         voiceConversationDialogOwner = null
         // Replacing the editor retires its visit, not the mounted chat route.
-        fenceVideoRoute(detachHost = false)
+        fenceVideoRoute(VideoRouteInvalidation.EDITOR_REPLACED, detachHost = false)
         val shizukuOwned = shizukuEditor != null || shizukuWritesBlocked
         cancelShizukuEditor()
         cancelBrowserEditor()

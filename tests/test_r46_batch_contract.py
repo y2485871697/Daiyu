@@ -9,10 +9,10 @@ class R46BatchContract(unittest.TestCase):
     def test_editor_replacement_retires_video_visit_without_detaching_route(self):
         text = (MAIN / 'MainActivity.kt').read_text()
         select = text.split('internal fun select(conversation:', 1)[1].split('private fun sendDraft', 1)[0]
-        self.assertIn('fenceVideoRoute(detachHost = false)', select)
+        self.assertIn('fenceVideoRoute(VideoRouteInvalidation.EDITOR_REPLACED, detachHost = false)', select)
         self.assertIn('videoHost.enter(conversation?.id?.value)', select)
         self.assertIn('if (detachHost && controller.ownsVideoUi(videoUi)) videoHost.detach()', text)
-        self.assertIn('private fun fenceVideoRoute(detachHost: Boolean = true)', text)
+        self.assertIn('private fun fenceVideoRoute(source: VideoRouteInvalidation, detachHost: Boolean = true)', text)
 
     def test_input_window_retains_dialog_token_and_view_tree_owner(self):
         text = (MAIN / 'ui/components/ManagedInput.kt').read_text()

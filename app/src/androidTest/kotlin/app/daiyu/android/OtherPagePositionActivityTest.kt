@@ -61,7 +61,7 @@ class OtherPagePositionActivityTest : WiredActivityTestCase() {
             node("linux-rootfs-entry:nested").performClick()
             val tag = "linux-rootfs-entry:nested/file-30.txt"
             awaitUniqueTag("linux-rootfs-entry:nested/file-00.txt")
-            node("page:Rootfs 位置").performScrollToKey(tag)
+            reveal(tag, "Rootfs 位置", lazyKey = tag)
             for (stop in listOf(false, true)) {
                 val before = position("Rootfs 位置", tag)
                 assertTrue(before.scroll > 0f)

@@ -114,19 +114,15 @@ class WorkspaceEntryActionsActivityTest : WiredActivityTestCase() {
             awaitUniqueTag("linux-rootfs-entry:sub")
             ui.onNodeWithText("仅显示前 100 项", substring = true).assertDoesNotExist()
             node("linux-rootfs-entry:entry-109").assertDoesNotExist()
-            val list = node("page:Rootfs长目录测试")
             for (index in listOf(99, 100, 109)) {
                 val tag = "linux-rootfs-entry:entry-${index.toString().padStart(3, '0')}"
-                list.performScrollToKey(tag)
-                node(tag).assertIsDisplayed()
+                reveal(tag, "Rootfs长目录测试", lazyKey = tag)
             }
-            list.performScrollToKey("linux-rootfs-entry:sub")
-            node("linux-rootfs-entry:sub").performClick()
+            reveal("linux-rootfs-entry:sub", "Rootfs长目录测试", lazyKey = "linux-rootfs-entry:sub").performClick()
             awaitUniqueTag("linux-file-empty-state")
             node("linux-rootfs-parent").performClick()
             awaitUniqueTag("linux-rootfs-entry:sub")
-            list.performScrollToKey("linux-rootfs-entry:entry-109")
-            node("linux-rootfs-entry:entry-109").assertIsDisplayed()
+            reveal("linux-rootfs-entry:entry-109", "Rootfs长目录测试", lazyKey = "linux-rootfs-entry:entry-109")
             assertTrue(sub.isDirectory)
         } finally { mainThread { activity.setContent {} }; fixtureRoot.deleteRecursively() }
     }

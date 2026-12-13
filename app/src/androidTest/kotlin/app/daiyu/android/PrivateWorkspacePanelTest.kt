@@ -185,8 +185,7 @@ class PrivateWorkspacePanelTest : WiredActivityTestCase() {
             awaitUniqueTag("workspace-private-entry:entry-000")
             ui.onNodeWithText("仅显示前 100 项", substring = true).assertDoesNotExist()
             node("workspace-private-entry:entry-109").assertDoesNotExist()
-            node("page:私有长目录测试").performScrollToKey("workspace-private-entry:entry-109")
-            node("workspace-private-entry:entry-109").assertIsDisplayed()
+            reveal("workspace-private-entry:entry-109", "私有长目录测试", lazyKey = "workspace-private-entry:entry-109")
         } finally { mainThread { activity.setContent {} }; ui.waitForIdle(); storage.deleteRecursively() }
     }
 

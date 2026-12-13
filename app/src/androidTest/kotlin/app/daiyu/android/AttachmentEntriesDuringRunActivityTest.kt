@@ -134,6 +134,8 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
             awaitEntry(since, "EXTERNAL_OPEN", "COPY_FINISHED", count = 1)
             awaitEntry(since, "EXTERNAL_OPEN", "HANDOFF_QUEUED", count = 1)
             awaitEntry(since, "EXTERNAL_OPEN", "DRAFT_ADDED", count = 1)
+            assertEquals("the original reply must still be live when the share is added",
+                run.runId, fixture.controller.activeFor(running.id)?.runId)
             val draft = draftOf(target)
             val reference = draft.lineSequence().last { it.startsWith("文件引用（未读取）：") }
             val copyUri = Uri.parse(reference.substringAfter('：'))
@@ -143,7 +145,9 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
             assertEquals(name, copied.name)
             assertEquals("$afterPickers\n${copied.reference()}", draft)
             assertDraft(body)
-            node("chat-reference:2").performScrollTo().assertIsDisplayed()
+            // The last chip can be outside the horizontal viewport. Scrolling invokes an animation
+            // and can wait for live-reply UI idling past the model fixture's deadline.
+            node("chat-reference:2").assertExists()
             assertEquals(listOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_OPEN_DOCUMENT_TREE), launches.toList())
             assertEquals(run.runId, fixture.controller.activeFor(running.id)?.runId)
             assertEquals(1L, model.cancelled.count)

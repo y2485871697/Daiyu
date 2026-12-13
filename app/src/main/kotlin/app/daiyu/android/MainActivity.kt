@@ -8807,7 +8807,7 @@ class MainActivity : ComponentActivity() {
             }
             if (blocker != null) {
                 RuntimeDiagnostics.attachmentEntry(EntryRoute.EXTERNAL_OPEN, EntryPhase.CHAT_BLOCKED, blocker)
-                toast("当前会话已变化或正在运行；未添加附件，请稍后重新打开")
+                toast("草稿暂不可编辑；未添加附件，请稍后重新打开")
                 return
             }
             val owner = ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision)

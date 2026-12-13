@@ -90,6 +90,15 @@ class ChatMessageNavigationContract(unittest.TestCase):
         self.assertLess(targets.index('if (followBottom)'), targets.index('navigationAnchor'))
         self.assertLess(targets.index('navigationAnchor'), targets.index('listState.firstVisibleItemIndex'))
 
+    def test_bottom_navigation_requires_detached_follow_even_with_outer_or_inner_scroll_room(self):
+        listing = (CHAT / 'ChatMessageList.kt').read_text()
+        targets = listing.split('fun navigationTargets()', 1)[1].split('fun navigateMessages(', 1)[0]
+        self.assertRegex(targets, r'canGoBottom = !followBottom && \(listState\.canScrollForward \|\|\s+'
+                         r'inner\.bounded && inner\.scrollOffset < inner\.maxOffset \|\| listState\.canScrollBackward\)')
+        controls = (CHAT / 'ChatMessageNavigation.kt').read_text()
+        self.assertIn('MessageNavigationAction.BOTTOM -> canGoBottom', controls)
+        self.assertIn('if (!targets.enabled(action)) return', listing)
+
     def test_step_indexes_exclude_status_rows_and_only_bottom_restores_follow(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         nav = listing.split('fun navigationTargets()', 1)[1].split('val viewportHeightPx', 1)[0]

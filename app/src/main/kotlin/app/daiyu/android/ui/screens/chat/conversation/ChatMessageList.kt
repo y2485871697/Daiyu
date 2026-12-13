@@ -2291,10 +2291,12 @@ internal fun ChatMessageList(
                 ?: listState.firstVisibleItemIndex.coerceAtMost(lastMessage.coerceAtLeast(0))
         }
         val inner = currentNestedTail
+        // Streaming can briefly leave room below the viewport while the active follower catches up.
+        // Returning to the bottom is only useful when the user has detached from that follower.
         return MessageNavigationTargets(lastMessage, anchor,
             canGoTop = listState.canScrollBackward || inner.bounded && inner.scrollOffset > 0f,
-            canGoBottom = listState.canScrollForward || inner.bounded && inner.scrollOffset < inner.maxOffset ||
-                !followBottom && listState.canScrollBackward)
+            canGoBottom = !followBottom && (listState.canScrollForward ||
+                inner.bounded && inner.scrollOffset < inner.maxOffset || listState.canScrollBackward))
     }
 
     fun navigateMessages(action: MessageNavigationAction) {

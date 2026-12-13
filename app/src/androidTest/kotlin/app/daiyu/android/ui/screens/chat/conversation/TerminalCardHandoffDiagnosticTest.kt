@@ -28,11 +28,11 @@ import app.daiyu.android.ui.app.AgentAppTheme
 import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
 
-/** Offline diagnosis of the reported flash. No command is executed; only publish the three states. */
+/** Production UI regression for the receipt handoff. No command is executed. */
 class TerminalCardHandoffDiagnosticTest : WiredActivityTestCase() {
     override val requiresWindowDraw: Boolean = true
 
-    fun testDispatchClearedBeforeResultCanReproduceTheMissingCard() {
+    fun testAdmittedTerminalCardSurvivesDispatchClearedBeforeResult() {
         val call = ToolInvocation(ToolCallId("tail"), "terminal_exec", "{}")
         val result = """{"ok":true,"backend":"linux:debian","uid":0,"guest_uid":0,"root":true,"exit_code":0,"state":"exited"}"""
         val prefix = (1..3).map { index ->
@@ -44,15 +44,17 @@ class TerminalCardHandoffDiagnosticTest : WiredActivityTestCase() {
         val active = ExecutionState(phase = ExecutionPhase.TOOL_EXECUTING, activeToolCalls = setOf(call.id),
             terminalTargets = mapOf(call to TerminalExecutionTarget("linux:debian", uid = 0, guestUid = 0, root = true)))
         val cleared = active.copy(activeToolCalls = emptySet())
-        fun project(message: Message, execution: ExecutionState): ChatTurnUi.Assistant {
+        fun project(message: Message, execution: ExecutionState, previous: ChatTurnUi.Assistant? = null): ChatTurnUi.Assistant {
             val turns = ChatTurnMapper.map(listOf(message), toolReceipt = { owner, block ->
                 if (block.result != null) ToolReceiptUi(WorkStepState.OK)
                 else RetainedToolOutcomes.pendingProjection(owner, block, execution)
             })
             return ChatTurnMapper.withStreamingOwner(turns, message, phase = execution.phase,
-                terminalTargets = execution.terminalTargets).single() as ChatTurnUi.Assistant
+                terminalTargets = execution.terminalTargets, previousTurns = listOfNotNull(previous)).single() as ChatTurnUi.Assistant
         }
-        val displayed = mutableStateOf(project(unresolved, active))
+        // A resolved target alone cannot admit this card or borrow admission from another run.
+        val unrelated = project(unresolved.copy(runId = RunId("other-run")), active)
+        val displayed = mutableStateOf(project(unresolved, cleared, unrelated))
         val rows = CopyOnWriteArrayList<JSONObject>()
         ChatGeometryTrace.observe({ if (it.optString("event") == "workflow_terminal_tail") rows.add(it) }).use {
             mainThread {
@@ -65,30 +67,37 @@ class TerminalCardHandoffDiagnosticTest : WiredActivityTestCase() {
                 } }
             }
             val tail = ui.onNodeWithTag("tool-step:tail", useUnmergedTree = true)
+            tail.assertDoesNotExist()
+            assertEquals(3, rows.last().getInt("visible_terminal_count"))
+            assertTrue(rows.last().getBoolean("awaiting_dispatch"))
+
+            mainThread { displayed.value = project(unresolved, active, displayed.value) }
             tail.assertIsDisplayed()
             assertEquals(4, rows.last().getInt("visible_terminal_count"))
 
-            // Keep the exact message, invocation and resolved execution target. Only remove the
-            // live dispatch marker, as the receipt-batch path does before applying tool results.
-            mainThread { displayed.value = project(unresolved, cleared) }
-            ui.waitForIdle()
-            tail.assertDoesNotExist()
+            // Clear the dispatch marker before publishing the result, as the receipt batch does.
+            mainThread { displayed.value = project(unresolved, cleared, displayed.value) }
+            tail.assertIsDisplayed()
             ui.onNodeWithTag("tool-step:previous-3", useUnmergedTree = true).assertIsDisplayed()
             val gap = rows.last()
             assertEquals(4, gap.getInt("source_terminal_count"))
-            assertEquals(3, gap.getInt("visible_terminal_count"))
+            assertEquals(4, gap.getInt("visible_terminal_count"))
             assertTrue(gap.getBoolean("has_target"))
-            assertTrue(gap.getBoolean("awaiting_dispatch"))
+            assertEquals("PENDING", gap.getString("state"))
+            assertEquals("UNKNOWN", gap.getString("activity"))
 
-            mainThread { displayed.value = project(completed, cleared) }
+            // A second rebuild with no result must not forget the admitted slot.
+            mainThread { displayed.value = project(unresolved, cleared, displayed.value) }
+            tail.assertIsDisplayed()
+            mainThread { displayed.value = project(completed, cleared, displayed.value) }
             tail.assertIsDisplayed()
             val final = rows.last()
             assertEquals("OK", final.getString("state"))
             val snapshots = rows.toList()
-            assertEquals(listOf(4, 3, 4), snapshots.map { it.getInt("visible_terminal_count") })
+            assertEquals(listOf(3, 4, 4, 4), snapshots.map { it.getInt("visible_terminal_count") })
             assertEquals(1, snapshots.map { it.getLong("row") }.distinct().size)
             assertEquals(1, snapshots.map { it.getLong("terminal") }.distinct().size)
-            android.util.Log.i("DaiyuTerminalHandoff", "source=4/4/4 visible=4/3/4 same_terminal=true gap_has_target=true gap_awaiting_dispatch=true")
+            android.util.Log.i("DaiyuTerminalHandoff", "source=4/4/4 visible=4/4/4 same_terminal=true gap_state=PENDING gap_activity=UNKNOWN")
         }
     }
 }

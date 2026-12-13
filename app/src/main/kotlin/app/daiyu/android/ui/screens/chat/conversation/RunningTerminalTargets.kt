@@ -11,7 +11,8 @@ import org.json.JSONObject
 
 internal object RunningTerminalTargets {
     fun project(turns: List<ChatTurnUi>, owner: Message?, targets: Map<ToolInvocation, TerminalExecutionTarget>,
-        waitTimings: Map<ToolInvocation, WaitTiming> = emptyMap()): List<ChatTurnUi> {
+        waitTimings: Map<ToolInvocation, WaitTiming> = emptyMap(),
+        previousTurns: List<ChatTurnUi> = emptyList()): List<ChatTurnUi> {
         val live = owner?.takeIf { it.role == Message.ASSISTANT_ROLE && it.status == RunStatus.RUNNING }
         val scope = live?.let { WorkStepOwnerUi(it.conversationId.value, it.runId.value, it.id.value) }
         val renderedKeys = mutableMapOf<String, MutableSet<String>>()
@@ -38,6 +39,20 @@ internal object RunningTerminalTargets {
             val label = TerminalToolTarget.from(block.invocation.name, receipt)?.label ?: return@mapNotNull null
             id to (block.invocation.name to label)
         }.toMap()
+        // Exact live occurrences that were already admitted. A resolved target alone is not a
+        // dispatch receipt, and cannot show a new card while the call is still awaiting dispatch.
+        val admitted = mutableSetOf<String>()
+        if (pending.isNotEmpty()) {
+            fun retain(step: WorkStepUi) {
+                if (step.owner == scope && pending[step.id]?.first == step.toolName &&
+                    step.state == WorkStepState.PENDING && step.isVisibleInWorkflow) admitted += step.renderKey
+            }
+            previousTurns.filterIsInstance<ChatTurnUi.Assistant>().forEach { turn ->
+                turn.workProcess?.segments?.forEach { it.steps.forEach(::retain) }
+                turn.content.filterIsInstance<MessageContentUi.Tool>().forEach { retain(it.step) }
+                turn.reconnectSource?.content?.filterIsInstance<MessageContentUi.Tool>()?.forEach { retain(it.step) }
+            }
+        }
         fun step(value: WorkStepUi): WorkStepUi {
             if (value.toolName == WaitSecondsTool.NAME) {
                 // A local timing sample proves this exact invocation started, even if activeToolCalls
@@ -54,10 +69,14 @@ internal object RunningTerminalTargets {
             val label = pending[value.id]?.takeIf { it.first == value.toolName }?.second
             val awaiting = value.executionTargetLabel == null && value.state == WorkStepState.PENDING &&
                 value.activity == ToolActivityUi.RUNNING && value.toolName in setOf("terminal_exec", "terminal_job_start")
-            if (label == null || value.executionTargetLabel != null) {
-                return if (value.awaitingExecutionTarget == awaiting) value else value.copy(awaitingExecutionTarget = awaiting)
-            }
-            return value.copy(name = "${value.name} · $label", executionTargetLabel = label, awaitingExecutionTarget = false)
+            val resolved = if (label == null || value.executionTargetLabel != null) {
+                if (value.awaitingExecutionTarget == awaiting) value else value.copy(awaitingExecutionTarget = awaiting)
+            } else value.copy(name = "${value.name} · $label", executionTargetLabel = label, awaitingExecutionTarget = false)
+            // The batch can clear activeToolCalls before its durable result is published. Preserve
+            // only an already admitted card in that gap; do not assert it is executing or succeeded.
+            return if (label != null && resolved.awaitingDispatch && resolved.state == WorkStepState.PENDING &&
+                resolved.renderKey in admitted) resolved.copy(awaitingDispatch = false, activity = ToolActivityUi.UNKNOWN)
+            else resolved
         }
         fun content(items: List<MessageContentUi>): List<MessageContentUi> = items.map { item ->
             if (item !is MessageContentUi.Tool) item else {

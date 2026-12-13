@@ -9271,7 +9271,8 @@ class MainActivity : ComponentActivity() {
                     controlOwner, phase = state?.phase ?: ExecutionPhase.IDLE, pauseRequested = state?.pauseRequested == true,
                     stopRequested = controlOwner?.let(controller::runStopping) == true,
                     waitTimings = state?.waitTimings.orEmpty(),
-                    terminalTargets = state?.terminalTargets.orEmpty()).also { projected ->
+                    terminalTargets = state?.terminalTargets.orEmpty(),
+                    previousTurns = chatState.turns.takeIf { chatState.conversationKey == selected?.id?.value }.orEmpty()).also { projected ->
                     // Transfer the selected cover before the first publication of the matching saved row.
                     acceptedVideoCovers?.let { (id, covers) ->
                         projected.filterIsInstance<ChatTurnUi.User>().firstOrNull { it.id == id && !it.pending }?.let { row ->

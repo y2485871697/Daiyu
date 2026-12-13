@@ -88,31 +88,28 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('loadFilePresentation = deliveryPresented', call)
         self.assertIn('active = deliveryPresented && !sidebarVisible', call)
         card = (CHAT / 'DeliveryCard.kt').read_text()
-        check = card.split('LaunchedEffect(loadFilePresentation, revision) {', 1)[1].split('LaunchedEffect(loadFilePresentation, available, expanded)', 1)[0]
+        check = card.split('LaunchedEffect(loadFilePresentation, revision) {', 1)[1].split('val prepared = presentation ?: return@key', 1)[0]
         self.assertIn('if (!loadFilePresentation) return@LaunchedEffect', check)
-        self.assertIn('available = try', check)
+        self.assertIn('val checked = try', check)
         self.assertIn('source.checkSize(it)', check)
         self.assertNotIn('if (!active)', check)
         self.assertIn('key(owner, turn.listKey, files)', card)
 
     def test_apk_metadata_and_image_thumbnails_do_not_require_interaction(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
-        loading = card.split('LaunchedEffect(loadFilePresentation, available, expanded) {', 1)[1].split('fun open(', 1)[0]
-        for token in ('if (!loadFilePresentation) return@LaunchedEffect', 'val checked = available ?: return@LaunchedEffect',
-                      'file !in checked || file in thumbnails', 'file.bytes > 96L * 1024 * 1024',
-                      'actions.preview(context, owner, file, true)'):
+        loading = card.split('private suspend fun DeliveryActions.cardThumbnails', 1)[1].split('@Composable', 1)[0]
+        for token in ('file.bytes > 96L * 1024 * 1024', 'preview(context, owner, file, true)', 'return samples'):
             self.assertIn(token, loading)
-        self.assertNotIn('if (!active)', loading)
+        self.assertIn('ready.filter { it !in initialFiles }', card)
         self.assertIn('val copy = stage(owner, file)', card)
         self.assertIn('app.loadLabel(pm)', card)
         self.assertIn('app.loadIcon(pm)', card)
         self.assertIn('val description = sample?.appInfo ?: file.request.description', card)
         self.assertIn('Image(sample.image.asImageBitmap()', card)
 
-    def test_save_footer_reserves_its_button_while_checking_or_unavailable(self):
+    def test_checked_card_footer_has_save_button_even_when_files_are_unavailable(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
-        footer = card.split('val ready = available.orEmpty()', 1)[1].split('if (active) menu?.let', 1)[0]
-        self.assertIn('available == null -> "正在检查文件…"', footer)
+        footer = card.split('if (files.size > 4) ConversationTextButton', 1)[1].split('if (active) menu?.let', 1)[0]
         self.assertIn('\n                ConversationTextButton(when {', footer)
         self.assertIn('files.size == 1 -> "保存到手机"', footer)
         self.assertIn('DeliveryAction.SAVE) }, enabled = active && ready.isNotEmpty())', footer)
@@ -143,7 +140,8 @@ class DeliveryFilesContract(unittest.TestCase):
 
     def test_live_files_wait_for_the_exact_reply_projection_and_reveal(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
-        self.assertIn('!hasDeliveries(turn) || !LocalDeliveryPresentationReady.current) return', card)
+        self.assertIn('if (owner == null || !hasDeliveries(turn)) return', card)
+        self.assertIn('if (!LocalDeliveryPresentationReady.current) return@key', card)
         row = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertIn('?.receipt?.ready == turn', row)
         self.assertIn('?.receipt?.revealed == turn', row)
@@ -202,3 +200,20 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('error.errorCode', browser)
         for sensitive in ('document', 'url', 'description', 'markup', 'exception'):
             self.assertNotIn(sensitive, trace.lower())
+
+    def test_first_card_waits_for_background_availability_and_initial_thumbnail_snapshot(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        prep = card.split('LaunchedEffect(loadFilePresentation, revision) {', 1)[1]
+        for before, after in zip(('actions.read(owner)', 'val initialThumbnails = actions.cardThumbnails',
+                                 'presentation = DeliveryCardPresentation(checked, initialThumbnails)',
+                                 'val prepared = presentation ?: return@key', 'if (!LocalDeliveryPresentationReady.current) return@key'),
+                                ('val initialThumbnails = actions.cardThumbnails',
+                                 'presentation = DeliveryCardPresentation(checked, initialThumbnails)',
+                                 'val prepared = presentation ?: return@key',
+                                 'if (!LocalDeliveryPresentationReady.current) return@key', '.testTag("delivery:${turn.listKey}"))')):
+            self.assertLess(prep.index(before), prep.index(after))
+        self.assertNotIn('正在检查文件', card)
+        self.assertNotIn('presentation = null', prep)
+        actions = (SRC / 'delivery/DeliveryActions.kt').read_text()
+        self.assertIn('block: (DeliveryFiles) -> T): T = withContext(Dispatchers.IO)', actions)
+        self.assertIn('withContext(Dispatchers.IO) { sample(context, file, copy, thumbnail) }', card)

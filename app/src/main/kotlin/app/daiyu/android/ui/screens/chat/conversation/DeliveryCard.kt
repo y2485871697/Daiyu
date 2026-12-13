@@ -124,6 +124,18 @@ private suspend fun DeliveryActions.preview(context: Context, owner: String, fil
     finally { withContext(NonCancellable + Dispatchers.IO) { DeliveryActions.discard(copy) } }
 }
 
+private data class DeliveryCardPresentation(val available: List<DeliveryFile>, val thumbnails: Map<DeliveryFile, Sample>)
+
+private suspend fun DeliveryActions.cardThumbnails(context: Context, owner: String, files: List<DeliveryFile>): Map<DeliveryFile, Sample> {
+    val samples = mutableMapOf<DeliveryFile, Sample>()
+    for (file in files) {
+        if (file.bytes > 96L * 1024 * 1024 || (file.extension != "apk" && !file.mime.startsWith("image/"))) continue
+        try { samples[file] = preview(context, owner, file, true) }
+        catch (e: CancellationException) { throw e } catch (_: Exception) { /* keep type glyph */ }
+    }
+    return samples
+}
+
 @Composable
 internal fun DeliveryCard(
     turn: ChatTurnUi.Assistant,
@@ -132,7 +144,7 @@ internal fun DeliveryCard(
     loadFilePresentation: Boolean,
     active: Boolean,
 ) {
-    if (owner == null || !hasDeliveries(turn) || !LocalDeliveryPresentationReady.current) return
+    if (owner == null || !hasDeliveries(turn)) return
     val files = remember(owner, turn.workProcess) { delivered(turn, owner) }
     if (files.isEmpty()) return
     key(owner, turn.listKey, files) {
@@ -148,27 +160,25 @@ internal fun DeliveryCard(
         var expanded by remember { mutableStateOf(false) }
         var menu by remember { mutableStateOf<DeliveryFile?>(null) }
         var preview by remember { mutableStateOf<DeliveryFile?>(null) }
-        val thumbnails = remember { mutableStateMapOf<DeliveryFile, Sample>() }
-        var available by remember { mutableStateOf<List<DeliveryFile>?>(null) }
-        val shown = if (expanded || files.size <= 4) files else files.take(3)
-        // Checking availability is read-only; covering the current chat must not cancel it.
+        var presentation by remember { mutableStateOf<DeliveryCardPresentation?>(null) }
+        val initialFiles = remember(files) { if (files.size <= 4) files else files.take(3) }
+        // Prepare the first card off the UI thread, independent of the last characters being revealed.
         LaunchedEffect(loadFilePresentation, revision) {
             if (!loadFilePresentation) return@LaunchedEffect
-            available = try {
+            val checked = try {
                 actions.read(owner) { source -> files.filter { runCatching { source.checkSize(it) }.getOrDefault(false) } }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+            val initialThumbnails = actions.cardThumbnails(context, owner, initialFiles.filter { it in checked })
+            presentation = DeliveryCardPresentation(checked, initialThumbnails)
         }
-        // APK labels/icons and image thumbnails describe the current card even under the drawer.
-        LaunchedEffect(loadFilePresentation, available, expanded) {
-            if (!loadFilePresentation) return@LaunchedEffect
-            val checked = available ?: return@LaunchedEffect
-            // Limit eager decoding and never load full-size bitmaps on the UI thread.
-            for (file in shown) {
-                if (file !in checked || file in thumbnails || file.bytes > 96L * 1024 * 1024 ||
-                    (file.extension != "apk" && !file.mime.startsWith("image/"))) continue
-                try { thumbnails[file] = actions.preview(context, owner, file, true) }
-                catch (e: CancellationException) { throw e } catch (_: Exception) { /* keep type glyph */ }
-            }
+        val prepared = presentation ?: return@key
+        if (!LocalDeliveryPresentationReady.current) return@key
+        val ready = prepared.available
+        val shown = if (expanded) files else initialFiles
+        var extraThumbnails by remember(prepared) { mutableStateOf<Map<DeliveryFile, Sample>?>(null) }
+        LaunchedEffect(loadFilePresentation, prepared, expanded) {
+            if (!loadFilePresentation || !expanded || extraThumbnails != null) return@LaunchedEffect
+            extraThumbnails = actions.cardThumbnails(context, owner, ready.filter { it !in initialFiles })
         }
         fun open(file: DeliveryFile) {
             when {
@@ -189,8 +199,8 @@ internal fun DeliveryCard(
                     style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium))
             }
             shown.forEach { file -> key(file) {
-                val missing = available?.contains(file) == false
-                val sample = thumbnails[file].takeUnless { missing }
+                val missing = file !in ready
+                val sample = (prepared.thumbnails[file] ?: extraThumbnails?.get(file)).takeUnless { missing }
                 val ext = file.extension
                 val tint = when (ext) {
                     "xlsx", "xls", "csv", "apk" -> colors.success
@@ -234,16 +244,14 @@ internal fun DeliveryCard(
             } }
             if (files.size > 4) ConversationTextButton(if (expanded) "收起文件" else "展开其余 ${files.size - 3} 个文件",
                 { expanded = !expanded }, Modifier.align(Alignment.CenterHorizontally), enabled = active)
-            val ready = available.orEmpty()
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(when {
-                    available == null -> "正在检查文件…"
                     ready.size != files.size -> "${ready.size} 个可用"
                     else -> "共 ${Formatter.formatShortFileSize(context, ready.sumOf { it.bytes })}"
                 }, modifier = Modifier.weight(1f), color = colors.muted, fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                // Reserve the same footer before, during, and after the availability check.
+                // A recheck keeps the last complete presentation mounted until its replacement is ready.
                 ConversationTextButton(when {
                     files.size == 1 -> "保存到手机"
                     ready.isNotEmpty() && ready.size < files.size -> "保存可用文件"
@@ -254,7 +262,7 @@ internal fun DeliveryCard(
         if (active) menu?.let { file ->
             fun run(action: DeliveryAction) = actions.run(owner, listOf(file), action)
             val options = buildList {
-                if (available?.contains(file) != false) {
+                if (file in ready) {
                     if (file.extension != "apk") {
                         if (file.html) add(DeliveryMenuOption("在浏览器中打开", DaiyuIcons.Browser, DaiyuFeatureColor.TEAL) { open(file) })
                         else if (file.previewable) add(DeliveryMenuOption("预览文件", DaiyuIcons.File, DaiyuFeatureColor.AMBER) { preview = file })

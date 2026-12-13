@@ -10,7 +10,7 @@ CHAT = MAIN / 'ui/screens/chat/conversation'
 class ChatImeMotionContractTest(unittest.TestCase):
     def test_hide_has_one_owner_and_native_fallback_is_exclusive(self):
         helper = (MAIN / 'ui/components/ChatInputIme.kt').read_text().split('internal fun hideChatInputIme(', 1)[1].split('internal suspend fun', 1)[0]
-        self.assertIn('clearManagedInputFocus(view, hideIme = {', helper)
+        self.assertIn('clearManagedInputFocus(view, hideIme = { requestChatImeHide(keyboard, view, source) })', helper)
         self.assertIn('if (keyboard != null) keyboard.hide() else hideManagedInputIme(view)', helper)
         self.assertNotIn('WindowCompat.getInsetsController', helper)
         managed = (MAIN / 'ui/components/ManagedInput.kt').read_text()
@@ -32,6 +32,7 @@ class ChatImeMotionContractTest(unittest.TestCase):
         self.assertIn('finally { lifecycleDismissInProgress = false }', click)
         for call in ('actions.onSend(state.text)', 'actions.onSupplement(state.text)'):
             self.assertLess(click.index('hideChatInputIme(focus, keyboard, view)'), click.index(call))
+            self.assertLess(click.index('requestChatImeHide(keyboard, view, "chat_action")'), click.index(call))
         self.assertNotIn('postDelayed', click)
         self.assertNotIn('requestFocus', click)
         self.assertNotIn('onTextChange', click)
@@ -71,7 +72,7 @@ class ChatImeMotionContractTest(unittest.TestCase):
         self.assertIn('testDrawerSearchImeDoesNotLiftBackgroundComposer', ime)
         self.assertIn('testManagedAndFallbackDismissDispatchHideExactlyOnceAfterClear', ime)
         self.assertIn('assertEquals(listOf("clear", "hide"), events)', ime)
-        self.assertIn('testSendAndAppendReleaseImeBeforeDispatchAndPreserveDraft', ime)
+        self.assertIn('testSendAndAppendRequestImeHideBeforeDispatchThenReleaseFocus', ime)
         self.assertIn('for (phase in listOf(ComposerPhase.IDLE, ComposerPhase.RUNNING))', ime)
 
 

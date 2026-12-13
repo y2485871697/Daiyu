@@ -14,7 +14,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import app.daiyu.android.ui.components.clearManagedInputFocus
 import app.daiyu.android.ui.components.hideChatInputIme
+import app.daiyu.android.ui.components.requestChatImeHide
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
@@ -111,6 +113,14 @@ internal val ComposerHeaderControlHeight = 26.dp
 
 private enum class ComposerHeaderAction { NONE, QUEUE, CANCEL_EDIT }
 
+private class TextActionImeEditor(
+    val generation: Long,
+    val editingMessageKey: String?,
+    val references: ComposerReferences,
+    val selectionStart: Int,
+    val selectionEnd: Int,
+)
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifier: Modifier = Modifier, assistant: AssistantDisplay? = null,
@@ -160,7 +170,22 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     val holdClosingEditor = drawerBlocksInput && routeInputOwned && !drawerSearchOwnsIme &&
         inputFocused && imeStillOnScreen && (state.enabled || state.drawerKeepsComposerAppearance)
     val retainInputConnection = inputOwned || holdClosingEditor
-    val editorFocus = remember(state.editorGeneration, actions.editingMessageKey) { FocusRequester() }
+    var exitingTextEditor by remember { mutableStateOf<TextActionImeEditor?>(null) }
+    val exitEditor = exitingTextEditor?.takeIf { inputOwned && pageActive && inputFocused }
+    val fieldGeneration = exitEditor?.generation ?: state.editorGeneration
+    val fieldEditingKey = if (exitEditor != null) exitEditor.editingMessageKey else actions.editingMessageKey
+    val editorFocus = remember(fieldGeneration, fieldEditingKey) { FocusRequester() }
+    // The real animation endpoints lag the final root-inset dispatch. Keep the exact
+    // served field alive until they rest, even if the send replaces the draft generation.
+    androidx.compose.runtime.LaunchedEffect(exitingTextEditor, exitEditor, imeStillOnScreen) {
+        val pending = exitingTextEditor ?: return@LaunchedEffect
+        if (exitEditor == null || !view.hasWindowFocus()) {
+            exitingTextEditor = null
+        } else if (!imeStillOnScreen) {
+            try { clearManagedInputFocus(view, hideIme = {}) { focus.clearFocus(force = true) } }
+            finally { if (exitingTextEditor === pending) exitingTextEditor = null }
+        }
+    }
     // ModalNavigationDrawer requests focus as soon as it opens, including when its
     // motion ends before the keyboard does. Reject that transfer until the IME rests.
     DisposableEffect(editorFocus, holdClosingEditor) {
@@ -366,7 +391,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                             else spring(dampingRatio = 1f, stiffness = 500f),
                         alignment = Alignment.BottomCenter,
                     )) {
-                    key(state.editorGeneration, actions.editingMessageKey) {
+                    key(fieldGeneration, fieldEditingKey) {
                         DisposableEffect(Unit) {
                             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active && imeStillOnScreen) {
                                 traceEditorIme("chat_editor_ime_lifecycle", "mounted")
@@ -377,11 +402,14 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                 }
                             }
                         }
-                        val mountedGeneration = state.editorGeneration
+                        val mountedGeneration = fieldGeneration
+                        val fieldReferences = exitEditor?.references ?: references
+                        val fieldStart = fieldReferences.toVisible(exitEditor?.selectionStart ?: state.selectionStart)
+                        val fieldEnd = fieldReferences.toVisible(exitEditor?.selectionEnd ?: state.selectionEnd)
                         var editingValue by remember {
-                            mutableStateOf(TextFieldValue(references.text).forComposer(references.text, references.toVisible(state.selectionStart), references.toVisible(state.selectionEnd)))
+                            mutableStateOf(TextFieldValue(fieldReferences.text).forComposer(fieldReferences.text, fieldStart, fieldEnd))
                         }
-                        val renderedValue = editingValue.forComposer(references.text, references.toVisible(state.selectionStart), references.toVisible(state.selectionEnd))
+                        val renderedValue = editingValue.forComposer(fieldReferences.text, fieldStart, fieldEnd)
                         SideEffect { if (editingValue != renderedValue) editingValue = renderedValue }
                         BasicTextField(
                             value = renderedValue,
@@ -389,7 +417,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                 // Explicit dismissal and ON_STOP must not write back a collapsed selection.
                                 if (((!lifecycleDismissInProgress && !isInputDismissInProgress() && !app.daiyu.android.ui.components.InputDismissal.inProgress) || value.text != references.text) &&
                                     !drawerBlocksInput && pageActive && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
-                                    mountedGeneration == currentEditorGeneration && state.enabled && currentEditorEnabled) {
+                                    exitingTextEditor == null && mountedGeneration == currentEditorGeneration && state.enabled && currentEditorEnabled) {
                                     val bodyChanged = value.text != references.text
                                     val next = references.edit(value.text)
                                     fun rawOffset(offset: Int) = if (bodyChanged) offset.coerceIn(0, value.text.length) else references.toSource(offset)
@@ -413,10 +441,10 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                     }
                                 }
                             },
-                            enabled = state.enabled || holdClosingEditor,
+                            enabled = state.enabled || holdClosingEditor || exitEditor != null,
                             readOnly = !retainInputConnection,
                             modifier = Modifier.testTag("chat-draft")
-                                .onPreviewKeyEvent { drawerBlocksInput }
+                                .onPreviewKeyEvent { drawerBlocksInput || exitingTextEditor != null }
                                 .focusRequester(editorFocus)
                                 .focusProperties { canFocus = retainInputConnection }
                                 .onFocusChanged {
@@ -438,7 +466,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                             cursorBrush = SolidColor(if (WindowInsets.isImeVisible) chrome.accent else Color.Unspecified),
                             decorationBox = { inner ->
                                 Box {
-                                    if (references.text.isEmpty()) Text("给代鱼发消息，或使用 @ 和 / 引用", color = chrome.muted,
+                                    if (fieldReferences.text.isEmpty()) Text("给代鱼发消息，或使用 @ 和 / 引用", color = chrome.muted,
                                         style = MiuixTheme.textStyles.body1.copy(fontSize = 16.sp, lineHeight = 24.sp))
                                     inner()
                                 }
@@ -489,11 +517,19 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                 else if (compressionBlocked) actions.onCompressionSendBlocked()
                                 else if (!textAction) controlActions.onPrimaryTap()
                                 else {
+                                    if (exitingTextEditor != null) return@ChatIconButton
                                     val traceIme = app.daiyu.android.diagnostics.ChatGeometryTrace.active && imeStillOnScreen
                                     if (traceIme) traceEditorIme("chat_text_action_ime", "before_hide")
-                                    lifecycleDismissInProgress = true
-                                    try { hideChatInputIme(focus, keyboard, view) }
-                                    finally { lifecycleDismissInProgress = false }
+                                    if (inputOwned && inputFocused && imeStillOnScreen && view.hasWindowFocus() &&
+                                        !editing && state.text.isNotBlank() && !state.imageSendAvailable && !state.videoSendAvailable) {
+                                        exitingTextEditor = TextActionImeEditor(state.editorGeneration, actions.editingMessageKey,
+                                            references, state.selectionStart, state.selectionEnd)
+                                        requestChatImeHide(keyboard, view, "chat_action")
+                                    } else {
+                                        lifecycleDismissInProgress = true
+                                        try { hideChatInputIme(focus, keyboard, view) }
+                                        finally { lifecycleDismissInProgress = false }
+                                    }
                                     if (traceIme) traceEditorIme("chat_text_action_ime", "after_hide_request")
                                     if (state.phase == ComposerPhase.IDLE || state.presentationOnly) actions.onSend(state.text)
                                     else actions.onSupplement(state.text)

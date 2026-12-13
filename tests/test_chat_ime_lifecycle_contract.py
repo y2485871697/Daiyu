@@ -50,7 +50,7 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
         self.assertIn('maxOf(ime.getBottom(density), imeSource.getBottom(density), imeTarget.getBottom(density)) > 0', composer)
         self.assertIn('val retainInputConnection = inputOwned || holdClosingEditor', composer)
         self.assertIn('!drawerBlocksInput && pageActive && lifecycle.currentState', composer)
-        self.assertIn('.onPreviewKeyEvent { drawerBlocksInput }', composer)
+        self.assertIn('.onPreviewKeyEvent { drawerBlocksInput || exitingTextEditor != null }', composer)
         self.assertIn('holdClosingEditor && editorFocus.captureFocus()', composer)
         self.assertIn('onDispose { if (captured) editorFocus.freeFocus() }', composer)
         self.assertIn('.focusRequester(editorFocus)', composer)

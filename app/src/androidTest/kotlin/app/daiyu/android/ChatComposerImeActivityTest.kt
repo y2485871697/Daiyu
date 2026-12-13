@@ -302,6 +302,8 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
             node("chat-draft").assertIsFocused()
             val focusLossInsets = mutableListOf<Int>()
             val textActionStages = mutableListOf<String>()
+            val textActionEditorFocused = mutableListOf<Boolean>()
+            val editorReplacements = mutableListOf<String>()
             val preDrawFrames = mutableListOf<DismissalSample>()
             val insetFrames = mutableListOf<DismissalSample>()
             var startedAt = 0L
@@ -309,7 +311,12 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                 val frames = when (row.optString("event")) {
                     "chat_text_action_ime", "chat_editor_ime_lifecycle" -> {
                         if (startedAt != 0L) {
-                            if (row.optString("event") == "chat_text_action_ime") textActionStages += row.getString("stage")
+                            if (row.optString("event") == "chat_text_action_ime") {
+                                textActionStages += row.getString("stage")
+                                textActionEditorFocused += row.getBoolean("editor_focused")
+                            } else {
+                                editorReplacements += row.getString("stage")
+                            }
                             android.util.Log.i("DaiyuImeDismissal", "$path $row")
                         }
                         return@observe
@@ -346,7 +353,15 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                     }
                     DismissalPath.SEND -> node("chat-send").performTouchInput { click() }
                 }
-                settledFrame(visible = false, before = before)
+                val resting = settledFrame(visible = false, before = before)
+                if (dismissal == DismissalPath.SEND) {
+                    ui.waitUntil(timeoutMillis = 5_000) {
+                        var released = false
+                        instrumentation.runOnMainSync { released = focusLossInsets.isNotEmpty() }
+                        released
+                    }
+                }
+                resting
             } finally {
                 mainThread { lease.close() }
             }
@@ -373,6 +388,11 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                 }
                 DismissalPath.SEND -> {
                     assertEquals(listOf("before_hide", "after_hide_request", "after_dispatch"), textActionStages)
+                    assertEquals("Sending must dispatch while the served editor is still focused",
+                        listOf(true, true, true), textActionEditorFocused)
+                    assertEquals("Sending must not replace the served editor during IME motion",
+                        emptyList<String>(), editorReplacements)
+                    assertEquals("Sending must release focus only at IME rest", listOf(0), focusLossInsets)
                     awaitTextSendResult(activity)
                     assertTrue("The send must reach its wired model session",
                         checkNotNull(session).entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
@@ -1008,7 +1028,7 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
         }
     }
 
-    fun testSendAndAppendReleaseImeBeforeDispatchAndPreserveDraft() {
+    fun testSendAndAppendRequestImeHideBeforeDispatchThenReleaseFocus() {
         val database = fixture.database.exportBackup()
         val draft = (1..6).joinToString("\n") { "保留消息 $it" }
         for (phase in listOf(ComposerPhase.IDLE, ComposerPhase.RUNNING)) {
@@ -1036,8 +1056,8 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                             }
                         }
                         val actions = ChatScreenActions(
-                            onSend = { assertEquals(listOf("clear", "hide"), dismissEvents); observedDraft = it; sends++ },
-                            onSupplement = { assertEquals(listOf("clear", "hide"), dismissEvents); observedDraft = it; appends++; true })
+                            onSend = { assertEquals(listOf("hide"), dismissEvents); observedDraft = it; sends++ },
+                            onSupplement = { assertEquals(listOf("hide"), dismissEvents); observedDraft = it; appends++; true })
                         androidx.compose.runtime.CompositionLocalProvider(
                             androidx.compose.ui.platform.LocalFocusManager provides focus,
                             androidx.compose.ui.platform.LocalSoftwareKeyboardController provides keyboard) {
@@ -1058,8 +1078,14 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
             settledFrame(visible = true, before = before)
             mainThread { dismissEvents.clear() }
             node("chat-send").performTouchInput { click() }
-            node("chat-draft").assertIsNotFocused()
             settledFrame(visible = false, before = before)
+            ui.waitUntil(timeoutMillis = 5_000) {
+                var released = false
+                instrumentation.runOnMainSync { released = dismissEvents.contains("clear") }
+                released
+            }
+            node("chat-draft").assertIsNotFocused()
+            mainThread { assertEquals(listOf("hide", "clear"), dismissEvents) }
             assertEquals(draft, observedDraft)
             assertEquals(if (phase == ComposerPhase.IDLE) 1 else 0, sends)
             assertEquals(if (phase == ComposerPhase.RUNNING) 1 else 0, appends)

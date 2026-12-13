@@ -22,7 +22,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,7 +34,6 @@ import app.daiyu.android.delivery.*
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.ui.components.rememberBottomSheetAction
 import app.daiyu.android.ui.components.usagePalette
-import app.daiyu.android.ui.haptics.combinedClickable
 import app.daiyu.android.ui.icons.DaiyuFeatureColor
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.screens.assistants.AssistantPreviewDialog
@@ -198,19 +196,11 @@ internal fun DeliveryCard(
                     "zip", "7z", "json" -> colors.warning
                     else -> colors.accent
                 }
-                val wholeRowInstalls = ext == "apk" && !missing
-                val rowAction = if (wholeRowInstalls) Modifier.combinedClickable(
-                    enabled = active, role = Role.Button,
-                    onClickLabel = "安装应用", onLongClickLabel = "打开文件操作菜单",
-                    onLongClick = { menu = file }, indication = null, interactionSource = null,
-                    onClick = { open(file) },
-                ) else Modifier
-                Row(Modifier.fillMaxWidth().then(rowAction).padding(start = 10.dp, end = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    val contentAction = if (wholeRowInstalls) Modifier else Modifier.conversationClickable(enabled = active) {
-                        if (missing) menu = file else open(file)
-                    }
-                    Row(Modifier.weight(1f).then(contentAction).padding(vertical = 7.dp),
+                Row(Modifier.fillMaxWidth().padding(end = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).conversationClickable(
+                        enabled = active, onClickLabel = "安装应用".takeIf { ext == "apk" && !missing },
+                    ) { if (missing) menu = file else open(file) }
+                        .padding(start = 10.dp, top = 7.dp, bottom = 7.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                         Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
                             if (sample?.image != null) Image(sample.image.asImageBitmap(), null, Modifier.size(34.dp), contentScale = ContentScale.Crop)
@@ -231,7 +221,7 @@ internal fun DeliveryCard(
                                 color = if (missing) colors.error else colors.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    if (!wholeRowInstalls) ConversationIconButton(onClick = { menu = file }, enabled = active, minWidth = 44.dp, minHeight = 44.dp) {
+                    ConversationIconButton(onClick = { menu = file }, enabled = active, minWidth = 44.dp, minHeight = 44.dp) {
                         Icon(DaiyuIcons.ChevronDown, "展开 ${file.name} 的操作菜单", Modifier.size(18.dp), tint = colors.muted)
                     }
                 }

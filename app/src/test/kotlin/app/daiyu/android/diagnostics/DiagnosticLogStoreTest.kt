@@ -14,6 +14,66 @@ class DiagnosticLogStoreTest {
         try { val file = File(root, "diagnostics/state.json"); work(file, DiagnosticLogStore(file, clock = { 123L })) }
         finally { root.deleteRecursively() }
     }
+    @Test fun bodyDrawTraceDistinguishesRemountAndRewindFromAnotherSourceOrWindow() {
+        val trace = ReplyBodyDrawTrace(clock = { 123L })
+        trace.setEnabled(true)
+        trace.observe(1, 10, 100, 0, 100, 70, false)
+        trace.observe(1, 10, 100, 0, 100, 90, false)
+        trace.observe(2, 11, 100, 0, 100, 1, false)
+        assertEquals(0, trace.export().length())
+        trace.observe(1, 12, 100, 0, 100, 2, false)
+        trace.observe(1, 13, 100, 100, 200, 1, false)
+        trace.observe(1, 13, 100, 100, 200, 1, false)
+        val rows = trace.export()
+        assertEquals(2, rows.length())
+        val rewind = rows.getJSONObject(0)
+        assertEquals(123L, rewind.getLong("time_ms"))
+        assertEquals(1L, rewind.getLong("draw_source"))
+        assertEquals(10L, rewind.getLong("previous_owner"))
+        assertEquals(90, rewind.getInt("previous_cursor_chars"))
+        assertEquals(2, rewind.getInt("cursor_chars"))
+        assertTrue(rewind.getBoolean("cursor_backwards"))
+        assertFalse(rows.getJSONObject(1).getBoolean("same_source_span"))
+        assertFalse(rows.getJSONObject(1).getBoolean("cursor_backwards"))
+    }
+
+    @Test fun bodyDrawTraceIsOptInAndBoundedAndClearsItsBaselines() {
+        val trace = ReplyBodyDrawTrace()
+        trace.observe(1, 10, 100, 0, 100, null, true)
+        trace.setEnabled(true)
+        trace.observe(1, 11, 100, 0, 100, 1, false)
+        assertEquals(0, trace.export().length())
+        repeat(ReplyBodyDrawTrace.MAX_RECEIPTS + 1) { index ->
+            val owner = 20L + index
+            trace.observe(1, owner, 100, 0, 100, null, true)
+        }
+        assertEquals(ReplyBodyDrawTrace.MAX_RECEIPTS, trace.export().length())
+        assertEquals(21L, trace.export().getJSONObject(0).getLong("owner"))
+        trace.setEnabled(false)
+        trace.setEnabled(true)
+        trace.observe(1, 120, 100, 0, 100, 1, false)
+        assertEquals(20L + ReplyBodyDrawTrace.MAX_RECEIPTS,
+            trace.export().getJSONObject(ReplyBodyDrawTrace.MAX_RECEIPTS - 1).getLong("owner"))
+        trace.clear()
+        trace.observe(1, 121, 100, 0, 100, 0, false)
+        assertEquals(0, trace.export().length())
+    }
+
+    @Test fun exportsBodyDrawTransitionsSeparatelyFromFrameSamples() = fixture { _, store ->
+        store.setEnabled(true)
+        try {
+            RuntimeDiagnostics.recordReplyBodyDraw(1, 2, 50, 0, 50, null, true)
+            RuntimeDiagnostics.recordReplyBodyDraw(1, 3, 50, 0, 50, 0, false)
+            val row = JSONObject(String(store.exportSnapshot(), Charsets.UTF_8))
+                .getJSONArray("reply_body_draw_transitions").getJSONObject(0)
+            assertTrue(row.getBoolean("cursor_backwards"))
+            assertTrue(row.isNull("previous_cursor_chars"))
+        } finally {
+            store.clear()
+            store.setEnabled(false)
+        }
+    }
+
     @Test fun defaultsOffAndDisabledEventsDoNotCreateAFile() = fixture { file, store ->
         assertEquals(DiagnosticLogState(loaded = true), store.load())
         store.record(DiagnosticEvent.RUN_COMPLETED)
@@ -108,7 +168,7 @@ class DiagnosticLogStoreTest {
     @Test fun exportUsesOnlyTheFixedMetadataContract() = fixture { _, store ->
         store.setEnabled(true); store.record(DiagnosticEvent.RUN_WAITING_USER)
         val json = JSONObject(String(store.exportSnapshot(), Charsets.UTF_8))
-        assertEquals(setOf("format", "version", "enabled", "events", "privacy", "frame_performance", "runtime_trace", "child_task_trace", "native_model_streams"), json.keys().asSequence().toSet())
+        assertEquals(setOf("format", "version", "enabled", "events", "privacy", "frame_performance", "runtime_trace", "child_task_trace", "native_model_streams", "reply_body_draw_transitions"), json.keys().asSequence().toSet())
         assertEquals("daiyu-diagnostics", json.getString("format")); assertEquals(2, json.getInt("version"))
         assertTrue(json.getJSONArray("runtime_trace").length() <= 256)
         val row = json.getJSONArray("events").getJSONObject(0)

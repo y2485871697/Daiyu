@@ -390,6 +390,7 @@ internal object RuntimeDiagnostics {
 
     private val active = ConcurrentHashMap<Long, Span>()
     private val modelStreamProgress = ModelStreamProgress()
+    private val replyBodyDrawTrace = ReplyBodyDrawTrace()
     private val lock = ReentrantLock()
     @Volatile private var directory: File? = null
     @Volatile var enabled = false
@@ -398,6 +399,7 @@ internal object RuntimeDiagnostics {
                 generation.incrementAndGet()
                 active.clear()
                 modelStreamProgress.setEnabled(value)
+                replyBodyDrawTrace.setEnabled(value)
                 field = value
             }
         }
@@ -963,6 +965,13 @@ internal object RuntimeDiagnostics {
 
     fun exportModelStreams(): JSONArray = modelStreamProgress.export()
 
+    fun recordReplyBodyDraw(source: Long, owner: Long, chars: Int, start: Int, end: Int,
+        cursor: Int?, drawn: Boolean) {
+        if (enabled) replyBodyDrawTrace.observe(source, owner, chars, start, end, cursor, drawn)
+    }
+
+    fun exportReplyBodyDraws(): JSONArray = replyBodyDrawTrace.export()
+
     fun exportChildTasks(): JSONArray {
         awaitWrites()
         return exportLocked(childOnly = true)
@@ -1016,6 +1025,7 @@ internal object RuntimeDiagnostics {
         generation.incrementAndGet()
         active.clear()
         modelStreamProgress.clear()
+        replyBodyDrawTrace.clear()
         directory?.let { root ->
             for (name in (0..2).map { "trace-$it.jsonl" } + retainedTraceFiles.flatMap { listOf(it, "$it.tmp") })
                 File(root, name).let { check(!it.exists() || it.delete()) }

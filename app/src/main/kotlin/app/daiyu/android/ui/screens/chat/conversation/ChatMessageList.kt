@@ -3149,16 +3149,25 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
             val current = currentReveal.value
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
                 val ink = current.publication.inks[text.itemId]
+                val drawSource = replyDrawSourceId(traceRow, if (streamAnswer) "body" else "workflow", text.itemId)
+                val sourceDrawn = current.wasDrawn(text.itemId, text.text, text.markdownWindow)
+                if (streamAnswer && drawSource != null && RuntimeDiagnostics.enabled &&
+                    (sourceDrawn || ink != null && current.hasSource(text.itemId, text.text, text.markdownWindow))) {
+                    val window = text.markdownWindow
+                    RuntimeDiagnostics.recordReplyBodyDraw(drawSource,
+                        current.diagnosticOwner, text.text.length, window?.start ?: 0, window?.end ?: text.text.length,
+                        ink?.position?.toInt(), sourceDrawn)
+                }
                 app.daiyu.android.diagnostics.ChatGeometryTrace.sample("reply_text_draw",
                     "owner" to current.diagnosticOwner, "part" to index, "lane" to if (streamAnswer) "body" else "workflow",
-                    "draw_source" to replyDrawSourceId(traceRow, if (streamAnswer) "body" else "workflow", text.itemId),
+                    "draw_source" to drawSource,
                     "source_chars" to text.text.length, "parsed_chars" to displayed.length,
                     "visible_chars" to current.limit(text.itemId), "ink_cursor_chars" to ink?.position,
                     "ink_baseline_chars" to ink?.baselineEnd, "has_painted_glyph" to ink?.hasPaintedGlyph,
                     "table_count" to tableCount, "feedback_frontier" to ink?.feedbackFrontier,
                     "feedback_bound" to (ink?.onGlyphDrawn != null), "detached_cursor" to ink?.detached,
                     "first_glyph_cursor_chars" to ink?.firstGlyphCursor, "first_glyph_route" to ink?.firstGlyphRoute,
-                    "source_drawn" to current.wasDrawn(text.itemId, text.text, text.markdownWindow))
+                    "source_drawn" to sourceDrawn)
             }
             if (reportNarrationDraw && !current.wasDrawn(text.itemId, text.text, text.markdownWindow) &&
                 current.ready(text.itemId, text.text, text.markdownWindow)) current.drawn(text.itemId)

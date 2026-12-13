@@ -30,7 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -65,6 +64,7 @@ private fun loadImage(path: String, edge: Int): Bitmap? {
     BitmapFactory.decodeFile(path, options)
     if (options.outWidth <= 0 || options.outHeight <= 0) return null
     options.inJustDecodeBounds = false
+    options.inSampleSize = 1
     while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > edge) options.inSampleSize *= 2
     return BitmapFactory.decodeFile(path, options)
 }
@@ -78,10 +78,17 @@ private fun sample(context: Context, file: DeliveryFile, copy: File, thumbnail: 
             val info = pm.getPackageArchiveInfo(path, 0) ?: return Sample(text = "无法解析安装包")
             val app = checkNotNull(info.applicationInfo).apply { sourceDir = path; publicSourceDir = path }
             val label = app.loadLabel(pm).toString().take(64).filterNot { it.isISOControl() }
-            Sample(image = runCatching { app.loadIcon(pm).toBitmap(112, 112) }.getOrNull(),
+            Sample(image = runCatching {
+                val icon = app.loadIcon(pm)
+                Bitmap.createBitmap(112, 112, Bitmap.Config.ARGB_8888).also {
+                    icon.setBounds(0, 0, 112, 112)
+                    icon.draw(android.graphics.Canvas(it))
+                }
+            }.getOrNull(),
                 appInfo = listOfNotNull(label, info.versionName?.take(40)).joinToString(" · "), text = info.packageName)
         }
-        file.mime.startsWith("image/") -> Sample(image = loadImage(path, if (thumbnail) 160 else 1600))
+        file.mime.startsWith("image/") -> loadImage(path, if (thumbnail) 160 else 1600)?.let { Sample(image = it) }
+            ?: Sample(text = "无法解码这张图片，请尝试使用其他应用打开")
         file.extension == "pdf" -> PdfRenderer(ParcelFileDescriptor.open(copy, ParcelFileDescriptor.MODE_READ_ONLY)).use { pdf ->
             pdf.openPage(0).use { page ->
                 val ratio = 1200f / maxOf(page.width, page.height).coerceAtLeast(1)

@@ -123,6 +123,7 @@ internal class DeliveryActions(
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun send(owner: String, file: DeliveryFile, action: DeliveryAction) {
         if (action == DeliveryAction.INSTALL && (file.extension != "apk" || !activity.packageManager.canRequestPackageInstalls())) {
             notify("请先允许代鱼安装应用，再点击安装")
@@ -144,7 +145,7 @@ internal class DeliveryActions(
                 }
                 fun view(type: String) = grant(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type))
                 val intent = when (action) {
-                    DeliveryAction.INSTALL -> view(APK_MIME)
+                    DeliveryAction.INSTALL -> grant(Intent(Intent.ACTION_INSTALL_PACKAGE, uri))
                     DeliveryAction.SHARE -> Intent.createChooser(grant(Intent(Intent.ACTION_SEND).setType(file.mime)
                         .putExtra(Intent.EXTRA_STREAM, uri)), "分享文件")
                     else -> Intent.createChooser(view(file.mime), "用其他应用打开").apply {

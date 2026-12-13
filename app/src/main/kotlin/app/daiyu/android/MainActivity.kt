@@ -3868,8 +3868,15 @@ class MainActivity : ComponentActivity() {
             } })
         fun currentChat() = editorMatches() && draftRevision == renderedDraftRevision && controller.ready &&
             !controller.dataBusy && voiceForeground && retainedPage == "chat" && !sidebarVisible
-        fun quoteAvailable() = displayWindow == null && chatState.composer.enabled && inlineMessageEditor == null &&
-            currentComposerSuccessor() == null && !videoSending && !shizukuWritesBlocked && dictationDraft == null
+        fun quoteAvailable(ignoreSidebar: Boolean = false): Boolean {
+            val composer = chatState.composer
+            // The drawer blocks input, not the appearance of an otherwise available quote.
+            val composerAvailable = if (ignoreSidebar && sidebarVisible)
+                composerPageAvailable(ignoreSidebar = true) && composerProjectionCurrent(composer) && composerInputIdle()
+            else composer.enabled
+            return displayWindow == null && composerAvailable && inlineMessageEditor == null &&
+                currentComposerSuccessor() == null && !videoSending && !shizukuWritesBlocked && dictationDraft == null
+        }
         fun pickMenuReference(tree: Boolean, checkContextEpoch: Boolean) {
             if (!currentChat()) referenceTrace(tree, EntryPhase.MENU_BLOCKED, chatReferenceBlocker() ?: EntryReason.STALE_EDITOR)
             else if (checkContextEpoch && renderedContextEntryEpoch != contextManagementEntryEpoch)
@@ -3967,7 +3974,7 @@ class MainActivity : ComponentActivity() {
         messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog) && displayWindow == null,
         regenerationPreparing = renderedRegeneration != null && (controlOwner == null || controller.dataBusy),
         messageSpeechEnabled = displayWindow == null && controller.ready,
-        messageQuoteEnabled = quoteAvailable(),
+        messageQuoteEnabled = quoteAvailable(ignoreSidebar = true),
         messageActionsCovered = !chatRouteSelected || sidebarVisible,
         onOpenWorkspace = { if (currentChat()) openConversationWorkspace() },
         onReferenceShortcut = { trigger, expected ->
@@ -8794,11 +8801,16 @@ class MainActivity : ComponentActivity() {
     private fun composerPageAvailable(ignoreSidebar: Boolean = false) = (ignoreSidebar || !sidebarVisible) && controller.ready && selectionReady &&
         controller.problem?.startsWith("会话恢复失败") != true && !shizukuWritesBlocked && !mcpPreparing && mcpApproval == null
 
+    private fun composerProjectionCurrent(composer: ComposerUi) =
+        !controller.dataBusy && dataRevision == controller.dataRevision && composer.editorGeneration == editorGeneration
+
+    private fun composerInputIdle() = controller.textSendState() == null && pendingTextSend == null &&
+        !imageHost.sending && pendingComposerMedia == null
+
     private fun withComposerAdmission(composer: ComposerUi): ComposerUi {
         val pageAvailable = composerPageAvailable()
-        val currentPage = !controller.dataBusy && dataRevision == controller.dataRevision && composer.editorGeneration == editorGeneration
-        val composerAvailable = pageAvailable && controller.textSendState() == null && pendingTextSend == null &&
-            !imageHost.sending && pendingComposerMedia == null && currentComposerSuccessor() == null
+        val currentPage = composerProjectionCurrent(composer)
+        val composerAvailable = pageAvailable && composerInputIdle() && currentComposerSuccessor() == null
         val allowed = composerAvailable && currentPage
         // Opening a tool does not write or resend the frozen draft. Each tool retains its own admission.
         val submitting = composer.preparingSendKey != null || composer.mediaSubmissionKey != null

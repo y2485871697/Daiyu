@@ -209,7 +209,7 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                 }
             } }
             if (files.size > 4) ConversationTextButton(if (expanded) "收起文件" else "展开其余 ${files.size - 3} 个文件",
-                { expanded = !expanded }, Modifier.align(Alignment.CenterHorizontally))
+                { expanded = !expanded }, Modifier.align(Alignment.CenterHorizontally), enabled = active)
             val ready = available.orEmpty()
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -218,11 +218,12 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                     ready.size != files.size -> "${ready.size} 个可用"
                     else -> "共 ${Formatter.formatShortFileSize(context, ready.sumOf { it.bytes })}"
                 }, color = colors.muted, fontSize = 12.sp)
-                if (active && ready.isNotEmpty()) ConversationTextButton(when {
+                // A covering drawer disables taps without removing the footer's tallest child.
+                if (ready.isNotEmpty()) ConversationTextButton(when {
                     files.size == 1 -> "保存到手机"
                     ready.size < files.size -> "保存可用文件"
                     else -> "全部保存"
-                }, { actions.run(owner, ready, DeliveryAction.SAVE) })
+                }, { actions.run(owner, ready, DeliveryAction.SAVE) }, enabled = active)
             }
         }
         if (active) menu?.let { file ->

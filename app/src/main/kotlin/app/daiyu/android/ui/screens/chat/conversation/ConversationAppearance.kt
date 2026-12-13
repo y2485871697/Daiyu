@@ -76,8 +76,13 @@ internal fun ConversationIconButton(
 }
 
 @Composable
-internal fun ConversationTextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Text(text, modifier.conversationClickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 7.dp),
+internal fun ConversationTextButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    Text(text, modifier.conversationClickable(enabled = enabled, onClick = onClick).padding(horizontal = 8.dp, vertical = 7.dp),
         style = MiuixTheme.textStyles.footnote1.copy(fontSize = 11.sp, lineHeight = 17.sp),
         color = conversationColors().accent)
 }

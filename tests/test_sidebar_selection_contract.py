@@ -168,7 +168,9 @@ class SidebarSelectionContractTest(unittest.TestCase):
             '!shizukuWritesBlocked && !mcpPreparing && mcpApproval == null',
             ' '.join(host.split()),
         )
-        self.assertIn('val currentPage = !controller.dataBusy && dataRevision == controller.dataRevision', host)
+        self.assertIn('val currentPage = composerProjectionCurrent(composer)', host)
+        projection = host.split('private fun composerProjectionCurrent(', 1)[1].split('private fun composerInputIdle(', 1)[0]
+        self.assertIn('!controller.dataBusy && dataRevision == controller.dataRevision', projection)
         self.assertIn('val allowed = composerAvailable && currentPage', host)
         self.assertIn('val toolsAvailable = pageAvailable && currentPage', host)
         self.assertIn('val drawerKeepsComposerAppearance = sidebarVisible && currentPage && composerPageAvailable(ignoreSidebar = true)', host)

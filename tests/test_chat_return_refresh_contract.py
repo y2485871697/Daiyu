@@ -67,8 +67,10 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
         self.assertNotIn('chatReturnRefresh == null', self.main)
         self.assertIn('val allowed = composerAvailable && currentPage', self.main)
         admission = body(self.main, 'private fun withComposerAdmission(')
-        self.assertIn('dataRevision == controller.dataRevision', admission)
-        self.assertIn('composer.editorGeneration == editorGeneration', admission)
+        self.assertIn('val currentPage = composerProjectionCurrent(composer)', admission)
+        projection = self.main.split('private fun composerProjectionCurrent(', 1)[1].split('private fun composerInputIdle(', 1)[0]
+        self.assertIn('dataRevision == controller.dataRevision', projection)
+        self.assertIn('composer.editorGeneration == editorGeneration', projection)
         self.assertNotIn('chatReturnRefresh', admission)
         self.assertNotIn('publishChat(', admission)
         self.assertIn(').let(::withComposerAdmission)', self.main)

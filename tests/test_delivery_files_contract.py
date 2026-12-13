@@ -81,6 +81,18 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('minWidth = 44.dp, minHeight = 44.dp', trigger)
         self.assertIn('Icon(DaiyuIcons.ChevronDown, "展开 ${file.name} 的操作菜单"', card)
 
+    def test_save_footer_keeps_its_button_and_style_when_drawer_covers_chat(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        footer = card.split('val ready = available.orEmpty()', 1)[1].split('if (active) menu?.let', 1)[0]
+        self.assertIn('if (ready.isNotEmpty()) ConversationTextButton', footer)
+        self.assertIn('DeliveryAction.SAVE) }, enabled = active)', footer)
+        self.assertEqual(1, footer.count('active'))
+        button = (CHAT / 'ConversationAppearance.kt').read_text().split('fun ConversationTextButton(', 1)[1]
+        self.assertIn('conversationClickable(enabled = enabled, onClick = onClick)', button)
+        self.assertIn('color = conversationColors().accent', button)
+        host = (SRC / 'MainActivity.kt').read_text().split('DeliveryCard(turn, pageState.conversationKey', 1)[1]
+        self.assertIn('active = routeActive && pageCurrent && presented && !sidebarVisible', host.split('hasTurnExtras', 1)[0])
+
     def test_locate_rebases_verified_receipt_and_targets_the_file_in_the_browser(self):
         actions = (SRC / 'delivery/DeliveryActions.kt').read_text()
         self.assertIn('DeliveryAction.LOCATE -> locate(owner, file)', actions)

@@ -16,6 +16,25 @@ class MessageGenerationActionsContract(unittest.TestCase):
         self.assertIn("if (actionsEnabled) 1f else .38f", bar)
         self.assertIn("branchEnabled && actions.messageBranchEnabled", bar)
 
+    def test_quote_ignores_drawer_only_for_appearance(self):
+        activity = (SRC / "MainActivity.kt").read_text()
+        self.assertIn("messageQuoteEnabled = quoteAvailable(ignoreSidebar = true)", activity)
+        availability = activity.split("fun quoteAvailable(", 1)[1].split("fun pickMenuReference", 1)[0]
+        self.assertIn("if (ignoreSidebar && sidebarVisible)", availability)
+        self.assertIn("composerPageAvailable(ignoreSidebar = true) && composerProjectionCurrent(composer) && composerInputIdle()", availability)
+        self.assertIn("else composer.enabled", availability)
+        for condition in ("displayWindow == null", "inlineMessageEditor == null", "currentComposerSuccessor() == null",
+                          "!videoSending", "!shizukuWritesBlocked", "dictationDraft == null"):
+            self.assertIn(condition, availability)
+        self.assertIn("val composerAvailable = pageAvailable && composerInputIdle() && currentComposerSuccessor() == null", activity)
+        quote_action = activity.split("onQuote = quote@{", 1)[1].split("onBranch =", 1)[0]
+        self.assertIn("if (!currentChat() || !quoteAvailable() || chatState.composer.text != draft) return@quote", quote_action)
+        bar = (SRC / "ui/screens/chat/conversation/MessageActionBar.kt").read_text()
+        quote = bar.split("val canQuote =", 1)[1].split('TooltipBox(text = "分支"', 1)[0]
+        self.assertTrue(quote.lstrip().startswith('interactionEnabled && messageActionsEnabled && actions.messageQuoteEnabled'))
+        self.assertIn("enabled = canQuote && acceptsInput", quote)
+        self.assertIn("alpha = if (canQuote) 1f else .38f", quote)
+
     def test_host_projects_real_admission_and_blocks_old_mutation_gestures(self):
         activity = (SRC / "MainActivity.kt").read_text()
         self.assertIn("messageActionsEnabled = controller.messageMutationsAvailable(renderedMessageOwner, behindCompressionDialog)", activity)

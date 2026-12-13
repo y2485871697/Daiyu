@@ -40,7 +40,10 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
     var pickerPending by remember { mutableStateOf(false) }
     var pickerRetired by remember { mutableStateOf(false) }
     var pendingUri by remember { mutableStateOf<Uri?>(null) }
+    var pickerReturned by remember { mutableStateOf(false) }
     var hidePickerImeOnReturn by remember { mutableStateOf(false) }
+    val pickerSoftInput = remember(view) { DiagnosticPickerSoftInputState() }
+    DisposableEffect(pickerSoftInput) { onDispose { pickerSoftInput.restore() } }
     val imeObservation = remember { arrayOfNulls<Job>(1) }
     var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     fun admitted() = current() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
@@ -55,19 +58,26 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
     LaunchedEffect(store) { if (store != null) withContext(Dispatchers.IO) { store.load() } }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (pickerPending && !pickerRetired && current()) {
+            pickerReturned = true
             pendingUri = uri
             hidePickerImeOnReturn = uri?.scheme == "content"
             if (hidePickerImeOnReturn) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.DIAGNOSTIC_PICKER_IME,
                 RuntimeDiagnostics.Code.PICKER_IME_SAVE_RETURN, size = diagnosticPickerImeFlags(view))
             if (uri == null) pickerPending = false
-        } else { pendingUri = null; pickerPending = false }
+        } else {
+            pendingUri = null; pickerPending = false; pickerReturned = false
+            pickerSoftInput.restore()
+        }
     }
-    // The picker can return its result before our window regains focus. Keep the one-shot
-    // IME request separate from the write, which only needs the activity to be resumed.
-    LaunchedEffect(hidePickerImeOnReturn, resumed, windowFocused, view) {
-        if (hidePickerImeOnReturn && resumed && windowFocused && view.hasWindowFocus()) {
+    // Keep the window policy until Android actually hands focus back, including on cancel.
+    // The visibility/control fallback remains independent of writing the document.
+    LaunchedEffect(pickerReturned, resumed, windowFocused, view) {
+        if (pickerReturned && resumed && windowFocused && view.hasWindowFocus()) {
+            pickerReturned = false
+            pickerSoftInput.restore()
+            val shouldHide = hidePickerImeOnReturn
             hidePickerImeOnReturn = false
-            if (admitted()) {
+            if (shouldHide && admitted()) {
                 imeObservation[0]?.cancel()
                 imeObservation[0] = requestDiagnosticPickerImeHide(view, scope) { admitted() && !pickerRetired }
             }
@@ -122,14 +132,21 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
             if (admitted() && state.loaded && !state.unavailable && !busy && !pickerPending && store != null) {
                 imeObservation[0]?.cancel(); imeObservation[0] = null
                 pickerRetired = false; pickerPending = true; notice = null
-                try { picker.launch("daiyu-diagnostics.json") }
-                catch (_: Exception) { pickerPending = false; notice = "无法打开文件保存位置" }
+                try {
+                    pickerSoftInput.arm(view)
+                    picker.launch("daiyu-diagnostics.json")
+                } catch (_: Exception) {
+                    pickerSoftInput.restore()
+                    pickerPending = false; notice = "无法打开文件保存位置"
+                }
             }
         }, clear = {
             if (admitted() && state.loaded && !busy && !pickerPending && store != null) confirming = true
         }, retirePicker = {
             pickerRetired = true
             confirming = false
+            pickerReturned = false
+            pickerSoftInput.restore()
             hidePickerImeOnReturn = false
             imeObservation[0]?.cancel(); imeObservation[0] = null
             // Keep an outstanding launcher slot occupied until its original result drains.

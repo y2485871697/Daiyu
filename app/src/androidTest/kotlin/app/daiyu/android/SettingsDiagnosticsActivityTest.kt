@@ -7,6 +7,7 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.view.WindowManager.LayoutParams
 import androidx.compose.ui.test.*
 import app.daiyu.android.diagnostics.DiagnosticEvent
 import java.util.UUID
@@ -138,6 +139,14 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
         backToChat(activity); assertDraft("diagnostics unsent private-canary")
     }
+    private fun softInputMode(): Int = activity.window.attributes.softInputMode
+
+    private fun assertPickerReturnSuppressesIme(previousMode: Int) {
+        val mode = softInputMode()
+        assertEquals(LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN, mode and LayoutParams.SOFT_INPUT_MASK_STATE)
+        assertEquals(previousMode and LayoutParams.SOFT_INPUT_MASK_STATE.inv(), mode and LayoutParams.SOFT_INPUT_MASK_STATE.inv())
+    }
+
     fun testExportWritesOnlyStructuredSnapshotToAnExplicitDocumentTarget() {
         openDiagnostics(); enable()
         fixture.diagnostics.record(DiagnosticEvent.RUN_FAILED)
@@ -148,9 +157,11 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
             PackageManager.GET_PROVIDERS).providers.orEmpty().single { it.name == DiagnosticExportTestProvider::class.java.name }
         val uri = Uri.Builder().scheme("content").authority(provider.authority).appendPath(UUID.randomUUID().toString()).build()
         val launches = AtomicInteger()
+        val previousMode = ui.runOnIdle { softInputMode() }
         val monitor = object : Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
                 if (intent.action != Intent.ACTION_CREATE_DOCUMENT) return null
+                assertPickerReturnSuppressesIme(previousMode)
                 assertEquals("application/json", intent.type)
                 assertEquals("daiyu-diagnostics.json", intent.getStringExtra(Intent.EXTRA_TITLE))
                 launches.incrementAndGet()
@@ -160,6 +171,7 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
         instrumentation.addMonitor(monitor)
         try {
             row("导出日志").performClick(); awaitNotice("诊断日志已导出")
+            ui.runOnIdle { assertEquals(previousMode, softInputMode()) }
             assertActionSummaries()
             assertFalse(fixture.diagnostics.state.value.enabled)
             assertEquals(1, launches.get())
@@ -200,12 +212,19 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
     fun testExportCancellationAndPauseDismissClearWithoutChangingTheLog() {
         openDiagnostics(); enable(); fixture.diagnostics.record(DiagnosticEvent.RUN_COMPLETED)
         val before = fixture.diagnosticsFile.readBytes()
+        val previousMode = ui.runOnIdle { softInputMode() }
         val monitor = object : Instrumentation.ActivityMonitor() {
-            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? =
-                if (intent.action == Intent.ACTION_CREATE_DOCUMENT) Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null) else null
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_CREATE_DOCUMENT) return null
+                assertPickerReturnSuppressesIme(previousMode)
+                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+            }
         }
         instrumentation.addMonitor(monitor)
-        try { row("导出日志").performClick(); ui.waitForIdle() }
+        try {
+            row("导出日志").performClick()
+            ui.runOnIdle { assertEquals(previousMode, softInputMode()) }
+        }
         finally { instrumentation.removeMonitor(monitor) }
         assertArrayEquals(before, fixture.diagnosticsFile.readBytes())
         row("清除日志").performClick()

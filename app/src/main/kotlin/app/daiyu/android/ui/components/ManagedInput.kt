@@ -74,7 +74,7 @@ private fun Context.inputActivity(): Activity? = when (this) {
     else -> null
 }
 
-private fun View.inputWindow(): Window? {
+internal fun View.inputWindow(): Window? {
     var ancestor: Any? = this
     while (ancestor is View) {
         if (ancestor is DialogWindowProvider) return ancestor.window

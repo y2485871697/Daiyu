@@ -3,16 +3,49 @@ package app.daiyu.android.ui.screens.settings
 import android.os.Build
 import android.os.SystemClock
 import android.view.View
+import android.view.Window
+import android.view.WindowManager.LayoutParams
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.ui.components.hideManagedInputIme
+import app.daiyu.android.ui.components.inputWindow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+// Set on the receiving window before launch: the post-focus hide below cannot prevent a
+// keyboard frame that the system already presented during the handoff.
+internal class DiagnosticPickerSoftInputState {
+    private var window: Window? = null
+    private var previousState = LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
+
+    fun arm(view: View) {
+        restore()
+        val target = view.inputWindow() ?: return
+        val mode = target.attributes.softInputMode
+        previousState = mode and LayoutParams.SOFT_INPUT_MASK_STATE
+        if (previousState == LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN) return
+        window = target
+        target.setSoftInputMode((mode and LayoutParams.SOFT_INPUT_MASK_STATE.inv()) or
+            LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+    }
+
+    fun restore() {
+        val target = window ?: return
+        window = null
+        val mode = target.attributes.softInputMode
+        // Do not overwrite a newer window policy; keep the current adjustment bits.
+        if ((mode and LayoutParams.SOFT_INPUT_MASK_STATE) != LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN) return
+        val restored = (mode and LayoutParams.SOFT_INPUT_MASK_STATE.inv()) or previousState
+        target.setSoftInputMode(restored)
+        // Window.setSoftInputMode(0) resets the explicit mode but may retain the old attributes.
+        if (restored == 0) target.attributes = target.attributes.apply { softInputMode = restored }
+    }
+}
 
 // Bit flags: focused window (1), root insets available (2), IME visible (4),
 // IME control known (8), IME controllable (16). No editor data or file information.

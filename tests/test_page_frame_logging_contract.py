@@ -95,12 +95,27 @@ class PageFrameLoggingContract(unittest.TestCase):
         result = source.split('CreateDocument("application/json")', 1)[1].split('LaunchedEffect', 1)[0]
         self.assertIn('if (pickerPending && !pickerRetired && current())', result)
         self.assertIn('hidePickerImeOnReturn = uri?.scheme == "content"', result)
-        hide = source.split('LaunchedEffect(hidePickerImeOnReturn, resumed, windowFocused, view)', 1)[1]
+        hide = source.split('LaunchedEffect(pickerReturned, resumed, windowFocused, view)', 1)[1]
         hide, write = hide.split('LaunchedEffect(pendingUri, resumed)', 1)
-        self.assertIn('resumed && windowFocused && view.hasWindowFocus()', hide)
+        self.assertIn('pickerReturned && resumed && windowFocused && view.hasWindowFocus()', hide)
+        self.assertIn('pickerReturned = true', result)
+        self.assertLess(hide.index('pickerSoftInput.restore()'), hide.index('requestDiagnosticPickerImeHide(view, scope)'))
+        self.assertIn('if (shouldHide && admitted())', hide)
         self.assertLess(hide.index('hidePickerImeOnReturn = false'), hide.index('requestDiagnosticPickerImeHide(view, scope)'))
         self.assertNotIn('windowFocused', write)
         self.assertIn('hidePickerImeOnReturn = false', write.split('retirePicker = {', 1)[1])
+
+    def test_picker_window_policy_is_armed_before_launch_and_released_on_abandon(self):
+        source = (APP / "ui/screens/settings/SettingsDiagnosticsHost.kt").read_text()
+        launch, retire = source.split('export = {', 1)[1].split('retirePicker = {', 1)
+        self.assertLess(launch.index('pickerSoftInput.arm(view)'), launch.index('picker.launch('))
+        self.assertIn('pickerSoftInput.restore()', launch.split('catch (_: Exception)', 1)[1])
+        self.assertIn('pickerSoftInput.restore()', retire)
+        self.assertIn('onDispose { pickerSoftInput.restore() }', source)
+        guard = (APP / "ui/screens/settings/DiagnosticPickerImeTrace.kt").read_text()
+        self.assertIn('if (previousState == LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN) return', guard)
+        self.assertIn('if ((mode and LayoutParams.SOFT_INPUT_MASK_STATE) != LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN) return', guard)
+        self.assertIn('(mode and LayoutParams.SOFT_INPUT_MASK_STATE.inv()) or previousState', guard)
 
     def test_diagnostic_picker_hides_only_after_visible_ime_control_handoff(self):
         trace = (APP / "ui/screens/settings/DiagnosticPickerImeTrace.kt").read_text()

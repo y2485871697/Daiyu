@@ -121,7 +121,9 @@ internal class DoubaoDuplexSession(
 
     private class EventFailure(val diagnostic: DiagnosticEvent) : RuntimeException()
     private inline fun <T> diagnosed(diagnostic: DiagnosticEvent, action: () -> T): T =
-        try { action() } catch (_: Exception) { throw EventFailure(diagnostic) }
+        try { action() }
+        catch (limit: DuplexPlaybackBufferLimit) { throw limit }
+        catch (_: Exception) { throw EventFailure(diagnostic) }
 
     private class SendFailure(val result: DuplexSendResult) : RuntimeException()
     private fun send(json: String) {
@@ -144,6 +146,9 @@ internal class DoubaoDuplexSession(
                     DuplexSendResult.BACKPRESSURE -> DuplexPhase.FAILED to "outbound_backpressure"
                     else -> DuplexPhase.FAILED to "send_rejected"
                 }
+            } catch (_: DuplexPlaybackBufferLimit) {
+                diagnostic = DUPLEX_PLAYBACK_BUFFER_LIMIT
+                terminal = DuplexPhase.FAILED to DUPLEX_PLAYBACK_BUFFER_LIMIT_REASON
             } catch (failure: Exception) {
                 diagnostic = (failure as? EventFailure)?.diagnostic ?: DUPLEX_EVENT_PROCESSING_FAILED
                 terminal = DuplexPhase.FAILED to "invalid_event_or_audio"

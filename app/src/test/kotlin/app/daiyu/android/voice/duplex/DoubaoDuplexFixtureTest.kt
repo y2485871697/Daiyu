@@ -45,10 +45,13 @@ class DoubaoDuplexFixtureTest {
             if (!routeAvailable) return false
             routeSpeaker = speaker; return true
         }
-        override fun stopImmediately() { stops++; pending.clear() }
+        override fun stopImmediately() { stops++; pending.clear(); productionQueue?.clear() }
         var onDrain: (() -> Unit)? = null
         val playbackTails = mutableListOf<() -> Unit>()
-        override fun finishPlayback(epoch: Long, onDrained: () -> Unit) { playbackTails += onDrained }
+        override fun finishPlayback(epoch: Long, onDrained: () -> Unit) {
+            val queue = productionQueue
+            if (queue == null) playbackTails += onDrained else queue.finishPlayback(epoch, onDrained)
+        }
         fun playTail(index: Int = playbackTails.lastIndex) {
             pending.clear()
             playbackTails[index].invoke()
@@ -57,8 +60,12 @@ class DoubaoDuplexFixtureTest {
         val flushed = mutableListOf<Long>()
         override fun open(onFailure: () -> Unit) { opens++ }
         override fun startCapture(onPcm: (ByteArray) -> Unit) { starts++; capture = onPcm }
-        override fun enqueue(pcm: ByteArray, epoch: Long) { pending += epoch to pcm }
-        override fun flush(epoch: Long) { this.epoch = epoch; flushed += epoch; pending.clear() }
+        var productionQueue: DuplexPlaybackQueue? = null
+        override fun enqueue(pcm: ByteArray, epoch: Long) {
+            val queue = productionQueue
+            if (queue == null) pending += epoch to pcm else queue.enqueue(pcm, epoch)
+        }
+        override fun flush(epoch: Long) { this.epoch = epoch; flushed += epoch; pending.clear(); productionQueue?.clear() }
         override fun closeAndDrain() {
             drains++; pending.clear(); onDrain?.invoke()
             if (failDrain) error("fixture_release_failure")
@@ -485,6 +492,76 @@ class DoubaoDuplexFixtureTest {
             fail("failed release must remain poisoned")
         } catch (expected: IllegalStateException) { assertEquals("audio_release_pending", expected.message) }
         assertEquals(1, c.wire.drains)
+    }
+
+    @Test fun longReplyCanBurstPastOldTwoMebibyteLimitAndKeepPlayingInOrder() {
+        Call().use { c ->
+            val queue = DuplexPlaybackQueue()
+            c.audio.productionQueue = queue
+            c.ready()
+            c.wire.receive("response.output_audio.started", id = "long")
+            val segment = ByteArray(24_000)
+            // No consumer progress during the burst: 120 × 0.5s of PCM in one reply.
+            repeat(120) { index ->
+                segment[0] = index.toByte()
+                c.wire.receive("response.output_audio.delta", "audio",
+                    java.util.Base64.getEncoder().encodeToString(segment), "long")
+            }
+            c.wire.receive("response.output_audio.done", id = "long")
+            assertEquals(DuplexPhase.SPEAKING, c.session.state.value.phase)
+            repeat(120) { index -> assertEquals(index.toByte(), checkNotNull(queue.removeFirstOrNull()).bytes[0]) }
+            queue.removeFirstOrNull()!!.onDrained!!.invoke()
+            assertNull(queue.removeFirstOrNull())
+            assertEquals(DuplexPhase.LISTENING, c.session.state.value.phase)
+        }
+    }
+
+    @Test fun queueAtNewByteLimitRejectsExtraAudioWithSpecificReason() {
+        val events = mutableListOf<DiagnosticEvent>()
+        Call(recordDiagnostic = { events.add(it) }).use { c ->
+            val queue = DuplexPlaybackQueue()
+            c.audio.productionQueue = queue
+            c.ready()
+            val frame = ByteArray(48_000)
+            repeat(DuplexPlaybackQueue.MAX_PENDING_BYTES / frame.size) { queue.enqueue(frame, 0) }
+            c.wire.receive("response.output_audio.delta", "audio", "AAA=", "overflow")
+            assertEquals(DuplexPhase.FAILED, c.session.state.value.phase)
+            assertEquals(DUPLEX_PLAYBACK_BUFFER_LIMIT_REASON, c.session.state.value.reason)
+            assertNull(queue.removeFirstOrNull())
+            assertEquals(listOf(DUPLEX_CONNECTING, DUPLEX_SESSION_CREATED, DUPLEX_PLAYBACK_BUFFER_LIMIT), events)
+        }
+    }
+
+    @Test fun playbackQueueAccountsBytesAndTailMarkersAndClearsTheOldEpoch() {
+        val queue = DuplexPlaybackQueue()
+        val almostFull = ByteArray(DuplexPlaybackQueue.MAX_PENDING_BYTES - 2)
+        queue.enqueue(byteArrayOf(9, 0), 1)
+        queue.enqueue(almostFull, 1)
+        assertArrayEquals(byteArrayOf(9, 0), queue.removeFirstOrNull()!!.bytes)
+        queue.enqueue(byteArrayOf(7, 0), 1) // read freed exactly two bytes
+        var oldTailCalled = false
+        queue.finishPlayback(1) { oldTailCalled = true }
+        queue.clear()
+        assertNull(queue.removeFirstOrNull())
+        queue.enqueue(byteArrayOf(4, 0), 2)
+        var newTailCalled = false
+        queue.finishPlayback(2) { newTailCalled = true }
+        assertEquals(2L, queue.removeFirstOrNull()!!.epoch)
+        queue.removeFirstOrNull()!!.onDrained!!.invoke()
+        assertFalse(oldTailCalled)
+        assertTrue(newTailCalled)
+        assertNull(queue.removeFirstOrNull())
+    }
+
+    @Test fun zeroByteTailMarkersAlsoHaveABound() {
+        val queue = DuplexPlaybackQueue()
+        repeat(DuplexPlaybackQueue.MAX_PACKETS) { queue.finishPlayback(0) {} }
+        val result = runCatching { queue.finishPlayback(0) {} }
+        assertTrue(result.exceptionOrNull() is DuplexPlaybackBufferLimit)
+        queue.removeFirstOrNull()
+        queue.finishPlayback(0) {}
+        queue.clear()
+        assertNull(queue.removeFirstOrNull())
     }
 
     @Test fun genericUiErrorRecordsSpecificFixedFailureOnce() {

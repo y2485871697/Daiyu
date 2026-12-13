@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import app.daiyu.android.ui.screens.chat.conversation.DoubaoCallPresentation
 import app.daiyu.android.ui.screens.chat.conversation.DoubaoCallUi
 import app.daiyu.android.ui.screens.chat.conversation.DoubaoCallVisualState
+import app.daiyu.android.voice.duplex.DUPLEX_PLAYBACK_BUFFER_LIMIT_REASON
 import app.daiyu.android.voice.duplex.DuplexPhase
 
 /** Keeps the departing picture independent of the already stopped call. */
@@ -19,6 +20,7 @@ internal class DoubaoCallPresentationOwner {
             (snapshot == null || snapshot.sessionKey == previous.sessionKey)) return
         if (snapshot == null) { state = null; return }
         val sameCall = previous?.sessionKey == snapshot.sessionKey
+        val playbackLimit = snapshot.state.reason == DUPLEX_PLAYBACK_BUFFER_LIMIT_REASON
         state = DoubaoCallUi(
             sessionKey = snapshot.sessionKey,
             conversationKey = snapshot.conversationId,
@@ -37,7 +39,8 @@ internal class DoubaoCallPresentationOwner {
             captionEpoch = snapshot.state.captionEpoch,
             replyTextComplete = snapshot.state.replyTextComplete,
             transcriptTextComplete = snapshot.state.transcriptTextComplete,
-            reason = snapshot.state.reason,
+            errorTitle = if (playbackLimit) "语音播放缓冲已满" else "连接遇到问题",
+            reason = if (playbackLimit) "可以重新通话，试着让豆包分段回答" else snapshot.state.reason,
             muted = snapshot.muted,
             speaker = snapshot.speaker,
             captionsEnabled = if (sameCall) previous!!.captionsEnabled else true,

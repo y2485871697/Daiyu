@@ -29,11 +29,9 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
     override fun setSpeaker(speaker: Boolean): Boolean = synchronized(lock) {
         !closing && opened && route?.setSpeaker(speaker) == true
     }
-    private data class Packet(val bytes: ByteArray, val epoch: Long, val onDrained: (() -> Unit)? = null)
     private val lock = Any()
     private val drained = CountDownLatch(1)
-    private val queue = ArrayDeque<Packet>()
-    private var queuedBytes = 0
+    private val queue = DuplexPlaybackQueue()
     private var writtenFrames = 0L
     private var startThresholdFrames = 1
     private var epoch = 0L
@@ -107,15 +105,14 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
     override fun enqueue(pcm: ByteArray, epoch: Long) {
         synchronized(lock) {
             if (closing || epoch != this.epoch) return
-            check(pcm.size % 2 == 0 && queuedBytes + pcm.size <= MAX_QUEUE_BYTES) { "playback_queue_limit" }
-            queue.addLast(Packet(pcm.copyOf(), epoch)); queuedBytes += pcm.size
+            queue.enqueue(pcm, epoch)
         }
     }
 
     override fun finishPlayback(epoch: Long, onDrained: () -> Unit) {
         synchronized(lock) {
             if (closing || epoch != this.epoch) return
-            queue.addLast(Packet(ByteArray(0), epoch, onDrained))
+            queue.finishPlayback(epoch, onDrained)
         }
     }
 
@@ -123,7 +120,7 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
         synchronized(lock) {
             if (closing) return
             require(epoch >= this.epoch)
-            this.epoch = epoch; queue.clear(); queuedBytes = 0; writtenFrames = 0
+            this.epoch = epoch; queue.clear(); writtenFrames = 0
             // The writer uses this same lock for each small nonblocking write: no
             // in-flight old partial packet can be re-enqueued after hardware flush.
             player?.let { it.pause(); it.flush(); it.play() }
@@ -133,9 +130,7 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
     private fun playLoop() {
         try {
             while (!closing) {
-                val packet = synchronized(lock) {
-                    if (queue.isEmpty()) null else queue.removeFirst().also { queuedBytes -= it.bytes.size }
-                }
+                val packet = synchronized(lock) { queue.removeFirstOrNull() }
                 if (packet == null) { Thread.sleep(5); continue }
                 if (packet.onDrained != null) {
                     val target = synchronized(lock) {
@@ -150,7 +145,7 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
                                 (startThresholdFrames - pending).toInt() else 0
                         }
                     }
-                    if (padding > 0) writePacket(Packet(ByteArray(padding * 2), packet.epoch))
+                    if (padding > 0) writePacket(DuplexPlaybackQueue.Packet(ByteArray(padding * 2), packet.epoch))
                     while (!closing) {
                         val complete = synchronized(lock) {
                             if (closing || packet.epoch != epoch) null else {
@@ -170,7 +165,7 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
         } catch (_: Exception) { signalFailure() }
     }
 
-    private fun writePacket(packet: Packet) {
+    private fun writePacket(packet: DuplexPlaybackQueue.Packet) {
         var offset = 0
         while (!closing && offset < packet.bytes.size) {
             val n = synchronized(lock) {
@@ -200,7 +195,7 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
     override fun stopImmediately() {
         synchronized(lock) {
             if (closing) return
-            closing = true; epoch++; queue.clear(); queuedBytes = 0; failure = null
+            closing = true; epoch++; queue.clear(); failure = null
             fun attempt(action: () -> Unit) {
                 try { action() } catch (t: Throwable) { if (stopFailure == null) stopFailure = t }
             }
@@ -251,8 +246,6 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
         } finally { closeFailure = problem; drained.countDown() }
         problem?.let { throw it }
     }
-
-    companion object { private const val MAX_QUEUE_BYTES = 2 * 1024 * 1024 }
 }
 
 /** Small testable ownership boundary: never restore over a route/mode changed by another user. */

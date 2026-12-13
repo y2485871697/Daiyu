@@ -3,6 +3,7 @@ package app.daiyu.android
 import app.daiyu.android.ui.screens.chat.conversation.DoubaoCallPresentation.*
 import app.daiyu.android.ui.screens.chat.conversation.DoubaoCallVisualState
 import app.daiyu.android.voice.VoiceOwner
+import app.daiyu.android.voice.duplex.DUPLEX_PLAYBACK_BUFFER_LIMIT_REASON
 import app.daiyu.android.voice.duplex.DuplexPhase
 import app.daiyu.android.voice.duplex.DuplexState
 import org.junit.Assert.*
@@ -58,6 +59,17 @@ class DoubaoCallPresentationOwnerTest {
         owner.update(snapshot(phase = DuplexPhase.CONNECTING))
         assertEquals(CLOSING, owner.state!!.presentation)
         assertEquals(DoubaoCallVisualState.ERROR, owner.state!!.visualState)
+    }
+
+    @Test fun playbackLimitExplainsTheLocalBufferInsteadOfBlamingTheConnection() {
+        val owner = DoubaoCallPresentationOwner()
+        val failed = snapshot(phase = DuplexPhase.FAILED, endedAtMillis = 400)
+        owner.update(failed.copy(state = failed.state.copy(
+            reason = DUPLEX_PLAYBACK_BUFFER_LIMIT_REASON)))
+        assertEquals(DoubaoCallVisualState.ERROR, owner.state!!.visualState)
+        assertEquals("语音播放缓冲已满", owner.state!!.errorTitle)
+        assertTrue(owner.state!!.reason!!.contains("分段回答"))
+        assertEquals(failed.state.reply, owner.state!!.reply)
     }
 
     @Test fun privateDefaultAndManualSpeakerSurvivePresentationChangesAndFreezeOnClose() {

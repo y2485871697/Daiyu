@@ -32,6 +32,7 @@ internal val LocalReasoningPaused = staticCompositionLocalOf { false }
 internal class WorkflowVisualScope(private val baseline: Boolean) {
     val historicalBaseline: Boolean get() = baseline
     val diagnosticId by lazy(LazyThreadSafetyMode.NONE) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
+    val toolStatusWatch by lazy(LazyThreadSafetyMode.NONE) { WorkflowToolStatusWatch() }
     private val paintedToolCards = mutableSetOf<String>()
     private var toolPaintBaselineSeeded = !baseline
     fun seedToolPaint(keys: () -> List<String>) {

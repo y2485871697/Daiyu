@@ -41,7 +41,7 @@ internal object RuntimeDiagnostics {
         INPUT_TEXT_DELTA, INPUT_TEXT_FINAL, INPUT_REASON_DELTA, INPUT_REASON_FINAL, INPUT_OTHER,
         BODY_NO_SOURCE, BODY_WAIT_WORK, BODY_WAIT_REASON, BODY_WAIT_PARSE, BODY_NO_CURSOR, BODY_NO_PAINT,
         BODY_SOURCE_CHANGED, BODY_TAKEOVER, BODY_CAUGHT_UP, DETACHED_REASON, DETACHED_BODY,
-        REPLY_CONTROL_PROJECTION, COMPRESSION_PROJECTION, COMPRESSION_TIMELINE_READ, WORKFLOW_SURFACE_GEOMETRY, BACKGROUND_CURSOR, BACKGROUND_MOTOR_SUBMITTED,
+        REPLY_CONTROL_PROJECTION, COMPRESSION_PROJECTION, COMPRESSION_TIMELINE_READ, WORKFLOW_SURFACE_GEOMETRY, WORKFLOW_TOOL_STATUS_CHANGE, BACKGROUND_CURSOR, BACKGROUND_MOTOR_SUBMITTED,
         BACKGROUND_NOT_PACED, BACKGROUND_FOREGROUND, BACKGROUND_READ_REJECTED, BACKGROUND_WAIT, BACKGROUND_NO_PENDING,
         VIEWPORT_REPLY_INACTIVE, VIEWPORT_REPLY_PAUSED, VIEWPORT_REPLY_NO_PENDING, VIEWPORT_REPLY_WAITING_WORKFLOW,
         VIEWPORT_REPLY_WAITING_SOURCE, VIEWPORT_REPLY_ADVANCING, VIEWPORT_REPLY_CAUGHT_UP,
@@ -613,6 +613,20 @@ internal object RuntimeDiagnostics {
     }
 
     /** Retain rare card anomalies independently of the high-volume frame trace. */
+    internal fun workflowToolStatusChange(scope: Long,
+        change: app.daiyu.android.ui.screens.chat.conversation.WorkflowToolStatusWatch.Change,
+        running: Boolean, epoch: Long) {
+        if (!enabled) return
+        try {
+            val metrics = JSONObject().put("scope", scope).put("row", change.row)
+                .put("previous_state", change.before.state.name).put("state", change.after.state.name)
+                .put("previous_activity", change.before.activity.name).put("activity", change.after.activity.name)
+                .put("remounted", change.remounted).put("running", running)
+            emit(Stage.CHAT_PRESENTATION, Code.WORKFLOW_TOOL_STATUS_CHANGE, 0, 0, -1, -1,
+                sourceEpoch = epoch, presentation = metrics)
+        } catch (_: Throwable) { dropped.incrementAndGet() }
+    }
+
     internal fun workflowSurfaceGeometry(card: Long, kind: Int, layout: Int, header: Int, painted: Int,
         available: Int, detail: Int, expanded: Boolean, stopped: Boolean, idle: Boolean,
         expectedItems: Int, contentMounted: Boolean, running: Boolean,
@@ -813,6 +827,8 @@ internal object RuntimeDiagnostics {
                         appendRetainedRow(DIAGNOSTIC_PICKER_IME, row, limit = DIAGNOSTIC_PICKER_IME_LIMIT)
                     if (imageSendTimings != null) appendRetainedRow(IMAGE_SEND_TIMINGS, row)
                     if (code == Code.WORKFLOW_SURFACE_GEOMETRY) appendRetainedRow(WORKFLOW_GEOMETRY, row)
+                    if (code == Code.WORKFLOW_TOOL_STATUS_CHANGE)
+                        appendRetainedRow(WORKFLOW_TOOL_STATUS, row, limit = WORKFLOW_TOOL_STATUS_LIMIT)
                     if (stage == Stage.REPLY_HAPTIC && code in toolCardHapticCodes)
                         appendRetainedRow(TOOL_CARD_HAPTICS, row, limit = TOOL_CARD_HAPTIC_LIMIT)
                     if (stage == Stage.CONVERSATION_DELETE && code in setOf(
@@ -1033,6 +1049,7 @@ internal object RuntimeDiagnostics {
             val file = File(root, name)
             if (file.isFile && file.length() <= 128 * 1024) {
                 val limit = when (name) {
+                    WORKFLOW_TOOL_STATUS -> WORKFLOW_TOOL_STATUS_LIMIT
                     TOOL_CARD_HAPTICS -> TOOL_CARD_HAPTIC_LIMIT
                     ATTACHMENT_ENTRIES -> ATTACHMENT_ENTRY_LIMIT
                     HISTORY_SEARCH_JUMPS -> HISTORY_SEARCH_JUMP_LIMIT
@@ -1072,6 +1089,8 @@ internal object RuntimeDiagnostics {
     private const val SEND_CONTEXT_CANCELLATIONS = "send-context-cancellations.jsonl"
     private const val UI_OPERATION_FAILURES = "ui-operation-failures.jsonl"
     private const val IMAGE_SEND_TIMINGS = "image-send-timings.jsonl"
+    private const val WORKFLOW_TOOL_STATUS = "workflow-tool-status.jsonl"
+    private const val WORKFLOW_TOOL_STATUS_LIMIT = 32
     private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"
     private const val CHAT_RECOVERY = "chat-recovery.jsonl"
     private const val CONVERSATION_DELETE_FAILURES = "conversation-delete-failures.jsonl"
@@ -1086,7 +1105,7 @@ internal object RuntimeDiagnostics {
     private val toolCardHapticCodes = setOf(Code.TOOL_CARD_ARRIVAL, Code.TOOL_CARD_DRAW, Code.TOOL_CARD_MOTOR,
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
     private val retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
-        WORKFLOW_GEOMETRY, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
+        WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
         ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES)
     internal const val FILE_BYTES = 512 * 1024
 }

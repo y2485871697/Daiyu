@@ -345,6 +345,19 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
     visibility.targetState = expanded
     val disclosure = rememberWorkflowDisclosureMotion(step.renderKey, visibility)
     val activity = step.displayActivity
+    if (RuntimeDiagnostics.enabled && LocalChatPresentationActive.current) {
+        LocalWorkflowVisualScope.current?.let { scope ->
+            val mount = remember(scope, step.renderKey) { Any() }
+            val epoch = RuntimeDiagnostics.currentEpoch()
+            androidx.compose.runtime.SideEffect {
+                if (RuntimeDiagnostics.enabled && RuntimeDiagnostics.currentEpoch() == epoch) {
+                    scope.toolStatusWatch.observe(epoch, step.renderKey, mount, step.state, activity)?.let {
+                        RuntimeDiagnostics.workflowToolStatusChange(scope.diagnosticId, it, flowRunning, epoch)
+                    }
+                }
+            }
+        }
+    }
     val running = activity in setOf(ToolActivityUi.RUNNING, ToolActivityUi.PREPARING, ToolActivityUi.PAUSING, ToolActivityUi.PAUSED)
     val tint = when {
         step.state == WorkStepState.FAILED -> colors.error

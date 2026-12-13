@@ -269,7 +269,7 @@ jobs:
             classes=(ToolOutputPreviewTest)
           fi
           if [[ "$WORKFLOW_CHECK_SCOPE" == tool-receipts ]]; then
-            classes=(ToolActivityUiTest ChatTurnMapperTest ReasoningWorkflowMapperTest WorkProcessProgressTest)
+            classes=(ToolActivityUiTest ChatTurnMapperTest ReasoningWorkflowMapperTest WorkProcessProgressTest WorkflowToolStatusWatchTest)
             filters+=(--tests app.daiyu.android.ui.ToolReceiptSourceTest)
           fi
           if [[ "$WORKFLOW_CHECK_SCOPE" == rendering ]]; then

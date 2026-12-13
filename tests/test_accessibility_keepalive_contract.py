@@ -74,6 +74,25 @@ class AccessibilityKeepAliveContract(unittest.TestCase):
         self.assertIn("targetBinding = null; clearNodes(); service = null; generation++; gate.disconnect()", source)
         self.assertIn("if (!enabled) GuiRuntime.disconnected", source)
 
+    def test_connection_diagnostics_distinguish_query_failures_and_teardown(self):
+        service = (SRC / "gui/GuiAccessibilityService.kt").read_text()
+        panel = (SRC / "ui/screens/settings/GuiSettingsPanel.kt").read_text()
+        diagnostics = (SRC / "diagnostics/RuntimeDiagnostics.kt").read_text()
+        for suffix in ("INTERRUPTED", "UNBOUND", "DESTROYED", "OBSERVER_INIT_FAILED", "RECEIVER_INIT_FAILED",
+                       "SETTINGS_QUERY_FAILED", "SETTINGS_NOT_LISTED", "CHECK_QUERY_FAILED", "CHECK_NOT_LISTED"):
+            self.assertIn("Code.GUI_" + suffix, service)
+            self.assertIn("Code.GUI_" + suffix, panel)
+            self.assertIn("GUI_" + suffix, diagnostics)
+        loss = service[service.index("    fun disconnected("):service.index("    fun screenOff(")]
+        self.assertIn("val wasCurrent = service === value", loss)
+        self.assertIn("if (wasCurrent)", loss)
+        self.assertLess(loss.index("gate.disconnect()"), loss.index("connectionLoss = reason"))
+        self.assertNotIn("gate.connect()", loss)
+        self.assertIn("gate.connect()\n        connectionLoss = null", service)
+        self.assertIn("Code.GUI_STATUS_REFRESH", panel)
+        self.assertIn("enabled == null", panel)
+        self.assertIn("loss = GuiRuntime.lastConnectionLoss()", panel)
+
     def test_default_eligibility_requires_first_actual_system_grant(self):
         source = self.read("AccessibilityKeepAliveEnforcer.kt")
         self.assertIn('SETTING_NAME, -1)', source)

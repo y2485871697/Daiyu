@@ -8,7 +8,23 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.daiyu.android.domain.tools.WriteEffect
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.gui.*
+
+private fun connectionNote(reason: Code?): String = when (reason) {
+    Code.GUI_INTERRUPTED -> "收到中断回调，代鱼已清空连接。"
+    Code.GUI_SETTINGS_NOT_LISTED -> "设置变化时，系统服务列表中未找到代鱼。"
+    Code.GUI_SETTINGS_QUERY_FAILED -> "设置变化时，查询系统服务列表失败。"
+    Code.GUI_CHECK_NOT_LISTED -> "任务检查时，系统服务列表中未找到代鱼。"
+    Code.GUI_CHECK_QUERY_FAILED -> "任务检查时，查询系统服务列表失败。"
+    Code.GUI_OBSERVER_INIT_FAILED -> "注册权限监听失败。"
+    Code.GUI_RECEIVER_INIT_FAILED -> "注册息屏监听失败。"
+    Code.GUI_UNBOUND -> "系统已回调解绑。"
+    Code.GUI_DESTROYED -> "服务实例已销毁。"
+    null -> "本次进程尚未记录到成功连接。"
+    else -> "本次进程未记录具体断开原因。"
+}
 
 /** Independent settings/approval host. The default page grants nothing to any model.
  * An optional unbound session MUST come from a user-opened, reserved run owned by the parent.
@@ -29,14 +45,23 @@ internal fun GuiSettingsPanel(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val currentOwner by rememberUpdatedState(ownerCurrent)
     var connected by remember { mutableStateOf(GuiRuntime.isConnected()) }
-    var enabled by remember { mutableStateOf(GuiSystemSettings.enabledBySystem(context)) }
+    // Presentation only: a failed query is not evidence that the user disabled the service.
+    fun listed(): Boolean? = try { GuiSystemSettings.enabledBySystem(context) } catch (_: Exception) { null }
+    var enabled by remember { mutableStateOf(listed()) }
+    var loss by remember { mutableStateOf(GuiRuntime.lastConnectionLoss()) }
     var notice by remember(session) { mutableStateOf<String?>(null) }
     var frozen by remember(session) { mutableStateOf(false) }
     val page = remember(session) { GuiSettingsPage() }
     fun active() = page.active && currentOwner()
     fun refresh() {
+        val previous = connected
         connected = GuiRuntime.isConnected()
-        enabled = GuiSystemSettings.enabledBySystem(context)
+        enabled = listed()
+        loss = GuiRuntime.lastConnectionLoss()
+        // Bits 3/2/1/0: lookup failed, previous connection, runtime connection, system listing.
+        val flags = (if (previous) 4L else 0L) + (if (connected) 2L else 0L) +
+            when (enabled) { true -> 1L; false -> 0L; null -> 8L }
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.GUI_CONNECTION, Code.GUI_STATUS_REFRESH, count = flags)
     }
     fun describe(result: GuiResult<*>): String = when (result) {
         is GuiResult.Value -> "已记录本次明确选择；不代表已执行操作。"
@@ -63,7 +88,12 @@ internal fun GuiSettingsPanel(
             SettingsSectionTitle("系统服务（不是 Agent 授权）")
             SettingsCard {
                 SettingsRow(title = if (connected) "服务已连接" else "服务未连接 · 不执行任何操作",
-                    summary = if (enabled) "系统已启用；断开后旧会话和旧授权失效，不自动恢复任务。" else "系统尚未启用。请阅读风险并自行决定是否开启。",
+                    summary = when {
+                        enabled == null -> "未能查询系统服务列表。" + (if (connected) "" else connectionNote(loss))
+                        enabled == false -> "系统服务列表中未找到代鱼。" + (if (connected) "" else connectionNote(loss))
+                        !connected -> "系统已启用。${connectionNote(loss)}"
+                        else -> "系统已启用；断开后旧会话和旧授权失效，不自动恢复任务。"
+                    },
                     tag = "gui-status")
                 SettingsRow(title = "前往系统无障碍设置", summary = "可能读取个人信息、操作其他应用。首次开启必须由你在系统页面明确授权。",
                     tag = "gui-open-system", onClick = { if (active()) notice = describe(GuiSystemSettings.openFromUser(context)) })

@@ -1,6 +1,7 @@
 package app.daiyu.android.gui
 
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.app.KeyguardManager
@@ -36,12 +37,16 @@ class GuiAccessibilityService : AccessibilityService() {
     }
     private val permissionObserver = object : android.database.ContentObserver(GuiRuntime.main) {
         override fun onChange(selfChange: Boolean) {
-            val enabled = try { GuiSystemSettings.enabledBySystem(this@GuiAccessibilityService) } catch (_: Exception) { false }
-            if (!enabled) GuiRuntime.disconnected(this@GuiAccessibilityService)
+            val enabled = try { GuiSystemSettings.enabledBySystem(this@GuiAccessibilityService) } catch (_: Exception) {
+                GuiRuntime.disconnected(this@GuiAccessibilityService, Code.GUI_SETTINGS_QUERY_FAILED)
+                return
+            }
+            if (!enabled) GuiRuntime.disconnected(this@GuiAccessibilityService, Code.GUI_SETTINGS_NOT_LISTED)
         }
     }
     override fun onServiceConnected() {
         super.onServiceConnected()
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.GUI_CONNECTION, Code.GUI_BIND_CALLBACK)
         if (!watchingPermission) {
             try {
                 contentResolver.registerContentObserver(android.provider.Settings.Secure.getUriFor(
@@ -51,7 +56,7 @@ class GuiAccessibilityService : AccessibilityService() {
                 watchingPermission = true
             } catch (_: Exception) {
                 contentResolver.unregisterContentObserver(permissionObserver)
-                GuiRuntime.disconnected(this)
+                GuiRuntime.disconnected(this, Code.GUI_OBSERVER_INIT_FAILED)
                 return // unable to watch revocation: never advertise a connected host
             }
         }
@@ -61,7 +66,7 @@ class GuiAccessibilityService : AccessibilityService() {
                     android.content.IntentFilter(Intent.ACTION_SCREEN_OFF), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
                 watchingScreen = true
             } catch (_: Exception) {
-                GuiRuntime.disconnected(this)
+                GuiRuntime.disconnected(this, Code.GUI_RECEIVER_INIT_FAILED)
                 return // unable to observe lock/off revocation: never advertise a usable host
             }
         }
@@ -80,12 +85,12 @@ class GuiAccessibilityService : AccessibilityService() {
                 AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) != 0) GuiRuntime.changed(this, event)
         // Do not retain event text or continuously collect a UI tree.
     }
-    override fun onInterrupt() { GuiRuntime.disconnected(this) }
-    override fun onUnbind(intent: Intent?): Boolean { GuiRuntime.disconnected(this); return super.onUnbind(intent) }
+    override fun onInterrupt() { GuiRuntime.disconnected(this, Code.GUI_INTERRUPTED) }
+    override fun onUnbind(intent: Intent?): Boolean { GuiRuntime.disconnected(this, Code.GUI_UNBOUND); return super.onUnbind(intent) }
     override fun onDestroy() {
         if (watchingScreen) { unregisterReceiver(screenReceiver); watchingScreen = false }
         if (watchingPermission) { contentResolver.unregisterContentObserver(permissionObserver); watchingPermission = false }
-        GuiRuntime.disconnected(this); super.onDestroy()
+        GuiRuntime.disconnected(this, Code.GUI_DESTROYED); super.onDestroy()
     }
 }
 
@@ -279,13 +284,23 @@ internal object GuiRuntime {
     fun connected(value: GuiAccessibilityService) {
         onMain(); confirmation?.revoke()
         targetBinding = null; clearNodes(); service = value; generation++; gate.connect()
+        connectionLoss = null
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.GUI_CONNECTION, Code.GUI_CONNECTED)
     }
-    fun disconnected(value: GuiAccessibilityService) {
+    // Main-thread diagnostic only. A later teardown must not overwrite the first loss.
+    private var connectionLoss: Code? = null
+    fun lastConnectionLoss(): Code? { onMain(); return connectionLoss }
+    fun disconnected(value: GuiAccessibilityService, reason: Code = Code.SERVICE_DISCONNECTED_NOT_EXECUTED) {
         onMain()
-        if (service === value) {
+        val wasCurrent = service === value
+        if (wasCurrent) {
             confirmation?.revoke()
             targetBinding = null; clearNodes(); service = null; generation++; gate.disconnect()
+            connectionLoss = reason
+        } else if (service == null && (reason == Code.GUI_OBSERVER_INIT_FAILED || reason == Code.GUI_RECEIVER_INIT_FAILED)) {
+            connectionLoss = reason
         }
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.GUI_CONNECTION, reason, count = if (wasCurrent) 1L else 0L)
     }
     fun screenOff(value: GuiAccessibilityService) {
         onMain()
@@ -474,9 +489,12 @@ internal object GuiRuntime {
 
     private fun screenRejection(): GuiResult.Rejected? {
         val current = service ?: return GuiResult.Rejected("SERVICE_DISCONNECTED_NOT_EXECUTED")
-        val enabled = try { access.enabled(current) } catch (_: Exception) { false }
+        val enabled = try { access.enabled(current) } catch (_: Exception) {
+            disconnected(current, Code.GUI_CHECK_QUERY_FAILED)
+            return GuiResult.Rejected("SERVICE_PERMISSION_REVOKED_NOT_EXECUTED")
+        }
         if (!enabled) {
-            disconnected(current)
+            disconnected(current, Code.GUI_CHECK_NOT_LISTED)
             return GuiResult.Rejected("SERVICE_PERMISSION_REVOKED_NOT_EXECUTED")
         }
         if (!(try { access.unlocked(current) } catch (_: Exception) { false })) {

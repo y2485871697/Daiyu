@@ -397,7 +397,9 @@ internal class LeaseBrowserHost(
                 val diagnostic = when (reason) {
                     "BROWSER_OPENMINIS_EXECUTION_UNKNOWN", "BROWSER_OPENMINIS_RENDERER_FAILED",
                     "BROWSER_OPENMINIS_CANCELLED", "BROWSER_OPENMINIS_CLOSED",
-                    "BROWSER_LEASE_INVALIDATED" -> reason
+                    "BROWSER_LEASE_INVALIDATED", "BROWSER_OPENMINIS_NAVIGATION_URL_REUSE",
+                    "BROWSER_OPENMINIS_NAVIGATION_UNKNOWN", "BROWSER_OPENMINIS_NAVIGATION_TIMEOUT",
+                    "BROWSER_OPENMINIS_NAVIGATION_FAILED", "BROWSER_OPENMINIS_PAGE_URL_BLOCKED" -> reason
                     else -> "other"
                 }
                 android.util.Log.w("DaiyuBrowser", "lease:retire:reason=$diagnostic:operation=${slot.operation}")

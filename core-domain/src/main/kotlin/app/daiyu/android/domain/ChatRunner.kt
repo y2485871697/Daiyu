@@ -1747,6 +1747,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
 class PersistenceException(cause: Throwable) : RuntimeException("Conversation persistence failed", cause)
 
 private fun notExecutedToolResult(toolName: String, code: String): String {
+    ModelHistory.browserScopeNotExecutedResult(toolName, code)?.let { return it }
     val original = "{\"ok\":false,\"executed\":false,\"error\":" + jsonQuote(code) + "}"
     if (code == "batch_contains_unknown_replay" || code == "unknown_effect_no_replay" || code == "unknown_effect_protected")
         return original.dropLast(1) + ",\"message\":\"未执行本次调用。不要重放结果未知的操作；可将独立操作或只读核实另行提交。\"}"

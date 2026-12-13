@@ -339,6 +339,21 @@ class CatalogBrowserBindingAndroidTest : InstrumentationTestCase() {
             assertFalse(freshSession.controlState().requiresObservation)
             assertTrue(execute("browser_write", afterUrl) is app.daiyu.android.domain.tools.DispatchOutcome.Confirmed)
             assertEquals(2, requests.get())
+            // WebView cannot distinguish a fragment-only load from callbacks for the old document.
+            // Force a known native ambiguity without using external search engines or replaying an UNKNOWN.
+            val unknown = execute("browser_write",
+                """{"action":"navigate","url":"https://ordinary-fixture.invalid/after-return#ambiguous"}""")
+            assertEquals(app.daiyu.android.domain.tools.DispatchOutcome.Unknown(ModelHistory.BROWSER_SCOPE_UNKNOWN_CODE), unknown)
+            val modelReceipt = org.json.JSONObject(ModelHistory.unknownToolResult(ModelHistory.BROWSER_SCOPE_UNKNOWN_CODE))
+            assertFalse(modelReceipt.getBoolean("replay_allowed"))
+            assertTrue(modelReceipt.getString("message").contains("等待不会恢复"))
+            for (action in listOf("get_page_info", "list_tabs")) {
+                assertEquals(app.daiyu.android.domain.tools.DispatchOutcome.NotExecuted("run_tool_outcome_unknown_no_retry"),
+                    execute("browser_read", org.json.JSONObject().put("action", action).toString()))
+            }
+            assertEquals(2, requests.get())
+            assertEquals(2, bindings.size)
+            assertEquals(2L, freshSession.controlState().revision)
             closeLeaf(fresh)
         } finally {
             leaves.forEach(::closeLeaf)

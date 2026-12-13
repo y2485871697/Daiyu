@@ -22,6 +22,43 @@ class RunOrdinaryBrowserPreparationTest {
         liveOwners.issue(Message(MessageId("reply"), ConversationId("conversation"),
             RunId("run"), Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING))
 
+    @Test fun unknownOrdinaryBrowserFenceRejectsBothReadAndWriteWithoutReopeningOrSuggestingWait() {
+        val owner = owner()
+        val authorization = TaskAuthorization("run", "run")
+        RunOrdinaryBrowserTools(RuntimeEnvironment.getApplication(), owner,
+            authorization, AssistantProfile("profile", "Profile", ""), MessageId("reply"),
+            BrowserSettings(BrowserAccess.FULL), {}, { _, _, _, _ -> error("fenced browser must not open") }).use { leaf ->
+            val registry = ToolRegistry().apply { leaf.tools.forEach { register(it) } }.snapshot()
+            val dispatcher = ToolDispatcher(registry, SessionCapabilities("run",
+                setOf(RunBrowserTools.READ_CAPABILITY, RunBrowserTools.WRITE_CAPABILITY)),
+                ToolLedger(InMemoryToolLedgerStore()))
+            leaf.markUnknown()
+            for ((index, request) in listOf(
+                RunBrowserTools.READ_TOOL_NAME to """{"action":"list_tabs"}""",
+                RunBrowserTools.READ_TOOL_NAME to """{"action":"get_page_info"}""",
+                RunBrowserTools.WRITE_TOOL_NAME to """{"action":"navigate","url":"https://example.invalid/"}""",
+            ).withIndex()) {
+                val (name, json) = request
+                val result = dispatcher.dispatchOwned(authorization,
+                    listOf(ToolInvocation(ToolCallId("after-$index"), name, json)), owner).single().outcome
+                assertEquals(DispatchOutcome.NotExecuted("run_tool_outcome_unknown_no_retry"), result)
+                val receipt = org.json.JSONObject(requireNotNull(ModelHistory.browserScopeNotExecutedResult(name,
+                    (result as DispatchOutcome.NotExecuted).code)))
+                assertFalse(receipt.getBoolean("executed"))
+                assertTrue(receipt.getString("message").contains("等待不会恢复"))
+                assertFalse(ModelHistory.isUnknownToolResult(receipt.toString()))
+            }
+            val unknown = ModelHistory.unknownToolResult(ModelHistory.BROWSER_SCOPE_UNKNOWN_CODE)
+            assertTrue(ModelHistory.isUnknownToolResult(unknown))
+            val payload = org.json.JSONObject(unknown)
+            assertEquals("UNKNOWN", payload.getString("outcome"))
+            assertFalse(payload.getBoolean("replay_allowed"))
+            assertTrue(payload.getString("message").contains("读取和写入均已停用"))
+            assertTrue(payload.getString("message").contains("等待不会恢复"))
+            assertNull(ModelHistory.browserScopeNotExecutedResult("terminal_exec", "run_tool_outcome_unknown_no_retry"))
+        }
+    }
+
     @Test fun firstNavigationAndNewTabUrlPrepareThroughTheActualOrdinaryLeafWithoutOpeningHost() {
         var opened = 0
         val leaf = RunOrdinaryBrowserTools(RuntimeEnvironment.getApplication(), owner(),

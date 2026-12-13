@@ -11,6 +11,7 @@ import app.daiyu.android.browser.openminis.BrowserRunConstructionException
 import app.daiyu.android.browser.network.BrowserCloseResult
 import app.daiyu.android.browser.session.*
 import app.daiyu.android.domain.MessageId
+import app.daiyu.android.domain.ModelHistory
 import app.daiyu.android.domain.runtime.RunExecutionOwner
 import app.daiyu.android.domain.tools.*
 import java.util.concurrent.CompletableFuture
@@ -91,7 +92,13 @@ internal class RunOrdinaryBrowserTools private constructor(
                     if (host == null || !live() || invocation.cancelled()) ExecutionReceipt.NotExecuted("browser_run_unavailable")
                     else {
                         confirmed.checkInvocation(owner, assistant.id, host.session, definition.name, invocation.invocation.arguments)
-                        RunBrowserTools.executeBound(host.session, invocation, host.screenshotStore, write, navigationDefaults = true, control = control)
+                        val receipt = RunBrowserTools.executeBound(host.session, invocation, host.screenshotStore, write, navigationDefaults = true, control = control)
+                        // Fence before reporting that navigation/reads are disabled. Registry and
+                        // ledger still own cleanup and prohibit replay; nothing is reopened here.
+                        if (receipt is ExecutionReceipt.Unknown) {
+                            markUnknown()
+                            ExecutionReceipt.Unknown(ModelHistory.BROWSER_SCOPE_UNKNOWN_CODE)
+                        } else receipt
                     }
                 }
                 val admit: (ToolExecutionContext) -> ExecutionReceipt.NotExecuted? = { invocation ->

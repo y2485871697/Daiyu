@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.diagnostics.ChatPresentationPhase
 import app.daiyu.android.diagnostics.ChatPresentationSnapshot
 import app.daiyu.android.diagnostics.ChatPresentationTrace
@@ -2371,6 +2372,49 @@ internal fun ChatMessageList(
         noteNavigationScroll()
     }
 
+    // Keep source publication separate from actual draws so a stationary viewport can be diagnosed.
+    SideEffect {
+        if (ChatGeometryTrace.active && presentationActive && pageActive && scrollResumed) {
+            val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
+            if (tail != null) ChatGeometryTrace.record("chat_tail_follow_source",
+                "row" to ChatGeometryTrace.replayOwnerId(tail.listKey), "status" to tail.status.name,
+                "streaming" to tail.isStreaming, "parts" to tail.content.size,
+                "workflow_segments" to tail.workProcess?.segments?.size,
+                "workflow_steps" to tail.workProcess?.segments?.sumOf { it.steps.size },
+                "workflow_completed" to tail.workProcess?.completedStepCount,
+                "workflow_running" to tail.workProcess?.running)
+        }
+    }
+    fun traceTailFollowDraw() {
+        if (!ChatGeometryTrace.active) return
+        // The probe is passive: reading a gate must not itself schedule a new draw.
+        androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+            if (!pageActive || !scrollResumed || !presentationActive) return@withoutReadObservation
+            val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant ?: return@withoutReadObservation
+            val layout = listState.layoutInfo
+            val measured = layout.visibleItemsInfo.lastOrNull { it.key == tail.listKey }
+            val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
+            val pixels = measured?.let {
+                (minOf(it.offset + it.size, visibleBottom) - maxOf(it.offset, visibleTop(layout))).coerceAtLeast(0)
+            } ?: 0
+            val inner = currentNestedTail
+            ChatGeometryTrace.record("chat_tail_follow_draw",
+                "row" to ChatGeometryTrace.replayOwnerId(tail.listKey),
+                "follow" to followBottom, "can_follow" to canFollowBottom(),
+                "initial_pending" to initialPositionPending, "resume_pending" to resumeFollowPending,
+                "resume_sections_ready" to resumeSectionsLaidOut(tail),
+                "projected" to projectionReady(tail), "reveal_settled" to revealSettled(tail),
+                "typing_pending" to inner.textClearance.typingPending,
+                "scroll_request_pending" to (currentScrollSerial != null && currentScrollSerial != consumedScrollSerial),
+                "disclosure_owns_anchor" to (disclosureViewport.active != null),
+                "gesture" to touchEpoch, "dragging" to currentDragging, "draw_enabled" to !initialPositionPending,
+                "measured" to (measured != null), "visible" to (pixels > 0),
+                "tail_clipped_below" to measured?.let { it.offset + it.size > visibleBottom },
+                "outer_can_scroll" to listState.canScrollForward, "inner_bounded" to inner.bounded,
+                "inner_at_end" to (inner.scrollOffset >= inner.maxOffset - 0.5f))
+        }
+    }
+
     val viewportHeightPx = remember { mutableIntStateOf(0) }
     val exposeSemantics = rememberExposeChatSemantics()
     Box(modifier.fillMaxSize()) {
@@ -2488,8 +2532,9 @@ internal fun ChatMessageList(
                             "tail_bounded" to currentNestedTail.bounded, "tail_viewport_offset_px" to currentNestedTail.viewportOffset,
                             "tail_inner_scroll_px" to currentNestedTail.scrollOffset, "tail_max_offset_px" to currentNestedTail.maxOffset)
                     }
+                    if (!initialPositionPending) drawContent()
+                    traceTailFollowDraw()
                     if (!initialPositionPending) {
-                        drawContent()
                         if (presentationActive && pageActive && scrollResumed && !retainingRows &&
                             scrollRequest?.snapToTarget == true && scrollRequest.serial == consumedScrollSerial) {
                             val targetKey = if (liveTarget >= 0) turns.getOrNull(liveTarget - indexedPrefixSize)?.listKey
@@ -2568,6 +2613,10 @@ internal fun ChatMessageList(
                 }
                 // A downward disclosure stays detached; an upward one may restore this press's follow intent.
                 disclosureViewport.pointerDown(followBottom)
+                if (ChatGeometryTrace.active) ChatGeometryTrace.record("chat_tail_follow_press",
+                    "row" to ChatGeometryTrace.replayOwnerId(currentTurns.lastOrNull()?.listKey),
+                    "next_gesture" to (touchEpoch + 1), "follow_before" to followBottom,
+                    "outer_can_scroll" to listState.canScrollForward)
                 // A down over a child action also cancels follow and an in-flight user-message jump.
                 followBottom = false; wasDragged = false
                 consumedScrollSerial = currentScrollSerial
@@ -3102,7 +3151,8 @@ private fun AssistantTurnSection(
         kotlinx.coroutines.delay(2_000)
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
             app.daiyu.android.diagnostics.ChatGeometryTrace.sample("reply_body_blocked",
-                "owner" to reveal.diagnosticOwner, "stage" to blockedStage,
+                "owner" to reveal.diagnosticOwner, "row" to ChatGeometryTrace.replayOwnerId(actionTurn.listKey),
+                "stage" to blockedStage,
                 "wait_started_ns" to started, "elapsed_ms" to ((System.nanoTime() - started) / 1_000_000),
                 "withheld_chars" to waitingParts.sumOf { if (it is MessageContentUi.Text) it.text.length else 0 })
     }

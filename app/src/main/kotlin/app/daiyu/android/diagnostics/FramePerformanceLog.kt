@@ -166,6 +166,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     private val accessibilityFileBytes = minOf(maxFileBytes, 128L * 1024)
     private val selectionFileBytes = minOf(maxFileBytes, 32L * 1024)
     private val sidebarInputFileBytes = minOf(maxFileBytes, 32L * 1024)
+    private val chatTailFollowFileBytes = minOf(maxFileBytes, 64L * 1024)
     @Volatile private var enabled = false
     @Volatile private var epoch = 0L
     private var executor: ThreadPoolExecutor? = null
@@ -214,6 +215,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                     writeRow(bytes, "chat-text-selection", selectionFileBytes)
                                 if (row.optString("kind") == "chat_geometry" && row.optString("event") == SIDEBAR_INPUT_EVENT)
                                     writeRow(bytes, "sidebar-input", sidebarInputFileBytes)
+                                if (row.optString("kind") == "chat_geometry" && row.optString("event") in chatTailFollowEvents)
+                                    writeRow(bytes, "chat-tail-follow", chatTailFollowFileBytes)
                                 if (row.optLong("max_us") >= CHAT_SCROLL_STALL_US &&
                                     row.optString("page").contains("/chat-scroll=") && row.has("frames"))
                                     writeRow(bytes, "chat-scroll-stalls", motionFileBytes)
@@ -255,7 +258,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     }
     fun clear() = synchronized(fileLock) {
         synchronized(lock) { epoch++ } // Queued writes and in-progress callback windows belong to the old capture epoch.
-        for (prefix in listOf("frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input")) for (index in 0..2)
+        for (prefix in listOf("frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "chat-tail-follow")) for (index in 0..2)
             File(directory, "$prefix-$index.jsonl").let { check(!it.exists() || it.delete()) }
         queueDrops.set(0); writeFailures.set(0); captureFailures.set(0)
     }
@@ -313,6 +316,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("chat_scroll_stalls", scrollStalls).put("chat_scroll_stalls_max_retained_bytes", motionFileBytes * 3)
                 .put("chat_text_selection", textSelection)
                 .put("sidebar_input", sidebarInput)
+                .put("chat_tail_follow", exportRows("chat-tail-follow", chatTailFollowFileBytes))
                 .put("navigation_frames", navigation).put("navigation_frames_max_retained_bytes", motionFileBytes * 3)
                 .put("accessibility_activity", accessibility).put("accessibility_activity_max_retained_bytes", accessibilityFileBytes * 3)
                 .put("accessibility_activity_note", "Sampled app-side evidence on the frame monotonic clock. Dispatch intervals are not accessibility CPU time. Absence is not proof of no activity.")
@@ -323,6 +327,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
 
     private companion object {
         // Keep existing numeric geometry apart from noisy frame and text rows.
+        private val chatTailFollowEvents = setOf("chat_tail_follow_source", "chat_tail_follow_draw",
+            "chat_tail_follow_press", "reply_body_blocked")
         val workflowMotionEvents = setOf("workflow_extent_animation_start", "disclosure_draw", "tail", "restore",
             "follow", "list_anchor_correction", "workflow_terminal_tail", "reply_ink_wait", "reply_body_blocked")
     }

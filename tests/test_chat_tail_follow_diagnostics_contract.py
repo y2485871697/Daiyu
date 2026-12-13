@@ -1,0 +1,35 @@
+"""Check that passive reply-arrival, draw and press evidence has a dedicated export."""
+from pathlib import Path
+import unittest
+
+SRC = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/android'
+
+
+class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
+    def test_publication_paint_and_press_are_separate_and_passive(self):
+        chat = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        source = chat.split('// Keep source publication separate', 1)[1].split('fun traceTailFollowDraw()', 1)[0]
+        self.assertIn('SideEffect {', source)
+        self.assertIn('ChatGeometryTrace.active && presentationActive && pageActive && scrollResumed', source)
+        self.assertIn('"workflow_completed" to tail.workProcess?.completedStepCount', source)
+        draw = chat.split('fun traceTailFollowDraw()', 1)[1].split('val viewportHeightPx', 1)[0]
+        self.assertIn('if (!ChatGeometryTrace.active) return', draw)
+        self.assertIn('Snapshot.withoutReadObservation', draw)
+        for field in ('can_follow', 'draw_enabled', 'tail_clipped_below', 'outer_can_scroll', 'inner_at_end'):
+            self.assertIn(f'"{field}"', draw)
+        self.assertIn('if (!initialPositionPending) drawContent()\n                    traceTailFollowDraw()', chat)
+        press = chat.split('disclosureViewport.pointerDown(followBottom)', 1)[1].split('followBottom = false', 1)[0]
+        self.assertIn('"follow_before" to followBottom', press)
+        for block in (source, draw, press):
+            self.assertIn('ChatGeometryTrace.replayOwnerId', block)
+            for unrelated in ('.text', 'scrollBy(', 'requestScrollToItem(', 'consume('):
+                self.assertNotIn(unrelated, block.replace('.textClearance', ''))
+
+    def test_event_allowlist_retention_export_and_clear(self):
+        recorder = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()
+        self.assertIn('chatTailFollowFileBytes = minOf(maxFileBytes, 64L * 1024)', recorder)
+        for event in ('chat_tail_follow_source', 'chat_tail_follow_draw', 'chat_tail_follow_press', 'reply_body_blocked'):
+            self.assertIn(f'"{event}"', recorder.split('private val chatTailFollowEvents', 1)[1].split('val workflowMotionEvents')[0])
+        self.assertIn('writeRow(bytes, "chat-tail-follow", chatTailFollowFileBytes)', recorder)
+        self.assertIn('.put("chat_tail_follow", exportRows("chat-tail-follow", chatTailFollowFileBytes))', recorder)
+        self.assertIn('"chat-tail-follow"', recorder.split('fun clear() =', 1)[1].split('fun export()', 1)[0])

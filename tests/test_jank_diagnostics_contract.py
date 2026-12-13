@@ -77,6 +77,21 @@ class JankDiagnosticsContract(unittest.TestCase):
         self.assertIn('ChatGeometryTrace.sink = if (log.captureEpoch() == null) null else', window)
         self.assertIn('ChatGeometryTrace.sink = null', window)
 
+    def test_tail_edge_handoff_scroll_probe_preserves_signed_input_and_anchor(self):
+        chat = (APP / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        probe = chat.split('private fun traceHandoffScroll', 1)[1].split('override fun onPreScroll', 1)[0]
+        for token in ('ChatGeometryTrace.active', 'System.nanoTime() > handoff.edgeHandoffDrawUntilNs',
+                      'handoff.edgeHandoffScrollSamples >= 24', '"available_y_px" to available.y',
+                      '"consumed_y_px" to consumedY', 'handoff.edgeHandoffConsumedY += consumedY'):
+            self.assertIn(token, probe)
+        self.assertLess(probe.index('handoff.edgeHandoffConsumedY += consumedY'),
+                        probe.index('handoff.edgeHandoffScrollSamples >= 24'))
+        self.assertIn('traceHandoffScroll("pre", available, source, consumedY = null)', chat)
+        self.assertIn('traceHandoffScroll("post", available, source, consumedY = consumed.y)', chat)
+        draw = chat.split('sample("chat_tail_edge_handoff_draw"', 1)[1].split('userMessageEntrance?', 1)[0]
+        for field in ('total_consumed_y_px', 'anchor_index', 'anchor_offset_px', 'preceding_height_px'):
+            self.assertIn('"' + field + '"', draw)
+
     def test_main_looper_probe_is_capture_bounded(self):
         s = (APP/'diagnostics/WindowFramePerformance.kt').read_text()
         self.assertIn('looperProbe.update(handler.takeIf { log.captureEpoch() != null })', s)

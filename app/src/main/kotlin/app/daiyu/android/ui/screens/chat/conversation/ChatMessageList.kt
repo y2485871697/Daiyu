@@ -265,9 +265,11 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementM
     var viewportOffset by mutableIntStateOf(0)
     var itemOrigin by mutableStateOf<Float?>(null)
     val diagnosticOwner = app.daiyu.android.diagnostics.ChatGeometryTrace.newId()
-    // Diagnostic only: inspect a bounded number of actual draws on the same list after handoff.
+    // Diagnostic only: compare actual draws with signed nested-scroll input after handoff.
     var edgeHandoffDrawUntilNs = 0L
     var edgeHandoffDrawCount = 0
+    var edgeHandoffScrollSamples = 0
+    var edgeHandoffConsumedY = 0f
     var edgeHandoffExpectedOrigin: Int? = null
     // Coordinates are reused in place; publish only changes to the draw clip's geometry.
     var viewportCoordinates by mutableStateOf<LayoutCoordinates?>(null, neverEqualPolicy())
@@ -1339,6 +1341,8 @@ internal fun ChatMessageList(
                     val layout = listState.layoutInfo
                     viewport.edgeHandoffExpectedOrigin = originBefore?.plus(remainder)
                     viewport.edgeHandoffDrawCount = 0
+                    viewport.edgeHandoffScrollSamples = 0
+                    viewport.edgeHandoffConsumedY = 0f
                     viewport.edgeHandoffDrawUntilNs = System.nanoTime() + 200_000_000L
                     app.daiyu.android.diagnostics.ChatGeometryTrace.record("chat_tail_edge_handoff",
                         "owner" to viewport.diagnosticOwner, "touch_epoch" to epoch,
@@ -1602,7 +1606,26 @@ internal fun ChatMessageList(
                     "tail_max_offset_px" to tail.maxOffset)
             }
 
+            private fun traceHandoffScroll(stage: String, available: Offset, source: NestedScrollSource, consumedY: Float?) {
+                if (!app.daiyu.android.diagnostics.ChatGeometryTrace.active ||
+                    (available.y == 0f && (consumedY == null || consumedY == 0f))) return
+                val handoff = currentNestedTail
+                if (handoff.edgeHandoffDrawUntilNs == 0L || System.nanoTime() > handoff.edgeHandoffDrawUntilNs) return
+                if (consumedY != null) handoff.edgeHandoffConsumedY += consumedY
+                if (handoff.edgeHandoffScrollSamples >= 24) return
+                handoff.edgeHandoffScrollSamples++
+                val layout = listState.layoutInfo
+                val row = layout.visibleItemsInfo.firstOrNull { it.key == assistantOwnerKey }
+                app.daiyu.android.diagnostics.ChatGeometryTrace.sample("chat_tail_edge_handoff_scroll",
+                    "owner" to handoff.diagnosticOwner, "stage" to stage, "touch_epoch" to touchEpoch,
+                    "user_input" to (source == NestedScrollSource.UserInput), "available_y_px" to available.y,
+                    "consumed_y_px" to consumedY, "total_consumed_y_px" to handoff.edgeHandoffConsumedY,
+                    "anchor_index" to listState.firstVisibleItemIndex, "anchor_offset_px" to listState.firstVisibleItemScrollOffset,
+                    "row_offset_px" to row?.offset)
+            }
+
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                traceHandoffScroll("pre", available, source, consumedY = null)
                 traceBottomEdge("pre", available, source, consumedY = null)
                 // Even a swipe that the list cannot consume at its edge has a direction.
                 if (source == NestedScrollSource.UserInput && abs(available.y) > abs(available.x)) {
@@ -1615,6 +1638,7 @@ internal fun ChatMessageList(
             }
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                traceHandoffScroll("post", available, source, consumedY = consumed.y)
                 traceBottomEdge("post", available, source, consumedY = consumed.y)
                 return Offset.Zero
             }
@@ -2212,6 +2236,7 @@ internal fun ChatMessageList(
                         if (!initialPositionPending && handoff.edgeHandoffDrawCount < 6 &&
                             System.nanoTime() <= handoff.edgeHandoffDrawUntilNs) {
                             val row = layout.visibleItemsInfo.firstOrNull { it.key == assistantOwnerKey }
+                            val preceding = row?.let { tailRow -> layout.visibleItemsInfo.lastOrNull { it.index < tailRow.index } }
                             val viewport = handoff.viewportCoordinates?.takeIf { it.isAttached }
                             val paintedOrigin = if (coords != null && viewport != null)
                                 coords.localPositionOf(viewport, Offset.Zero).y - handoff.scrollOffset else null
@@ -2221,6 +2246,11 @@ internal fun ChatMessageList(
                                 "touch_epoch" to touchEpoch, "dragging" to currentDragging,
                                 "scrolling" to listState.isScrollInProgress, "follow" to followBottom,
                                 "expected_origin_px" to handoff.edgeHandoffExpectedOrigin,
+                                "total_consumed_y_px" to handoff.edgeHandoffConsumedY,
+                                "anchor_index" to listState.firstVisibleItemIndex,
+                                "anchor_offset_px" to listState.firstVisibleItemScrollOffset,
+                                "preceding_index" to preceding?.index, "preceding_offset_px" to preceding?.offset,
+                                "preceding_height_px" to preceding?.size,
                                 "row_offset_px" to row?.offset, "row_height_px" to row?.size,
                                 "placed_row_origin_px" to handoff.itemOrigin, "painted_origin_px" to paintedOrigin,
                                 "list_top_px" to coords?.positionInWindow()?.y,

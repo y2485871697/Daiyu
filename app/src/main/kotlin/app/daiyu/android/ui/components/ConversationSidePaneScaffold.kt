@@ -160,6 +160,8 @@ private object DrawerMetrics {
     val AssistantBarHeight @Composable get() = 48.dp * conversationPanePreviewScale()
 }
 
+internal val LocalConversationDrawerOpen = androidx.compose.runtime.compositionLocalOf { false }
+
 @Composable
 internal fun ConversationSidePaneScaffold(
     state: ConversationPaneUiState,
@@ -300,6 +302,7 @@ internal fun ConversationSidePaneScaffold(
         )
         CompositionLocalProvider(
             LocalConversationDrawerBlocksIme provides drawerBlocksIme,
+            LocalConversationDrawerOpen provides visible,
             LocalConversationDrawerSearchOwnsIme provides (drawerBlocksIme && searchImeClaimed),
         ) {
         ModalNavigationDrawer(

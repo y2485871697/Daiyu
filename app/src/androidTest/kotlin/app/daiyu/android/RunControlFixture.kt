@@ -90,7 +90,7 @@ internal class RunControlFixture(base:Context,
             shizukuAuthorizationOverride = shizukuAuthorization, contextPreparationFactory = contextPreparationFactory)
     }
     class Session(val text:String,held:Boolean,private val holdSeconds:Long=10,
-        private val releaseOnCancel:Boolean=true) : ModelSession {
+        private val releaseOnCancel:Boolean=true, private val failure: ModelFailure? = null) : ModelSession {
         val entered=CountDownLatch(1)
         val release=CountDownLatch(if(held) 1 else 0)
         val cancelled=CountDownLatch(1)
@@ -99,11 +99,12 @@ internal class RunControlFixture(base:Context,
             this.sink.set(sink);entered.countDown()
             check(release.await(holdSeconds,TimeUnit.SECONDS))
             sink(ModelEvent.TextDelta("body",text))
+            failure?.let { throw ModelRequestException(it) }
         }
         override fun cancel() {cancelled.countDown();if(releaseOnCancel) release.countDown()}
     }
     fun session(text:String="answer",held:Boolean=true,holdSeconds:Long=10,
-        releaseOnCancel:Boolean=true)=Session(text,held,holdSeconds,releaseOnCancel).also {
+        releaseOnCancel:Boolean=true, failure: ModelFailure? = null)=Session(text,held,holdSeconds,releaseOnCancel,failure).also {
         synchronized(queued) {sessions.add(it);queued.addLast(it)}
     }
     override fun close() {

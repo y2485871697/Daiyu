@@ -316,6 +316,36 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         }
     }
 
+    fun testRunningReplyShowsRequestFailureBeforeSidebarCloses() {
+        val (_, second) = prepareConversations()
+        val failure = ModelFailure.AUTHENTICATION
+        val session = fixture.session(text = "partial answer", holdSeconds = 120, failure = failure)
+        try {
+            assertEquals(second.id, fixture.controller.send(second, "fail while the sidebar is open")?.id)
+            assertTrue(session.entered.await(10, TimeUnit.SECONDS))
+            val owner = checkNotNull(fixture.controller.activeFor(second.id))
+            click(second)
+            awaitControl("drawer published an inert running row") {
+                selectedConversation()?.id == second.id && hostValue("getSidebarVisible") == true &&
+                    displayWindow()?.rows?.any { (_, row) -> row.id == owner.id && row.status == RunStatus.RUNNING } == true
+            }
+            ui.onNodeWithText("请求失败").assertDoesNotExist()
+            session.release.countDown()
+            awaitControl("snapshot shows the terminal error without authority hydration") {
+                hostValue("getSidebarVisible") == true && displayWindow() != null &&
+                    chatState().turns.filterIsInstance<ChatTurnUi.Assistant>().any {
+                        it.ownerMessageId == owner.id.value && it.status == RunStatus.FAILED &&
+                            it.error?.contains(failure.userMessage) == true
+                    }
+            }
+            val divider = ui.onNodeWithText("请求失败").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val drawer = node("conversation-drawer").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue("request failure label must be outside the drawer", divider.left >= drawer.right)
+            node("drawer-conversation:${second.id.value}").assertIsDisplayed().assertIsSelected()
+            ui.onNodeWithTag("chat-status").assertDoesNotExist()
+        } finally { session.release.countDown() }
+    }
+
     fun testCancelledPresentationPreparationCannotInstallItsCacheIntoLastSelection() {
         val (_, second, third) = prepareConversations()
         val entered = CountDownLatch(1)

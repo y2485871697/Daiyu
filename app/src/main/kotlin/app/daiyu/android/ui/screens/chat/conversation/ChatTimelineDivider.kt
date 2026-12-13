@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.timeline.CompressionActivity
+import app.daiyu.android.ui.components.LocalConversationDrawerOpen
 import app.daiyu.android.ui.haptics.clickable
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
@@ -135,12 +136,14 @@ internal fun ChatTimelineDivider(entry: ChatTimelineEntry, trailingGap: Dp = 0.d
 @Composable
 internal fun ChatFailureDivider(id: String, details: String) {
     TimelineNotice("request-error:$id", "请求失败", "错误详情", true, false,
-        { app.daiyu.android.model.reconnect.reconnectErrorDetailsForDisplay(details) })
+        { app.daiyu.android.model.reconnect.reconnectErrorDetailsForDisplay(details) },
+        labelAtEnd = LocalConversationDrawerOpen.current)
 }
 
 @Composable
 private fun TimelineNotice(id: String, label: String, title: String, hasDetails: Boolean,
-    compression: Boolean, summary: () -> String, compressorLabel: String = "", trailingGap: Dp = 0.dp) {
+    compression: Boolean, summary: () -> String, compressorLabel: String = "", trailingGap: Dp = 0.dp,
+    labelAtEnd: Boolean = false) {
     var showDetails by remember(id) { mutableStateOf(false) }
     val line = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .5f)
     val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
@@ -166,7 +169,7 @@ private fun TimelineNotice(id: String, label: String, title: String, hasDetails:
         Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-left:$id"))
         Row(Modifier.clip(RoundedCornerShape(8.dp)).then(if (!hasDetails) Modifier else Modifier.clickable(
             interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = hasDetails, onClick = { showDetails = true }))
-            .semantics { contentDescription = if (hasDetails) "$label. $title" else label }.padding(horizontal = 8.dp, vertical = 2.dp),
+            .semantics { contentDescription = if (hasDetails) "$label. $title" else label }.padding(horizontal = if (labelAtEnd) 2.dp else 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (compression) {
                 Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(12.dp), tint = color)
@@ -175,7 +178,9 @@ private fun TimelineNotice(id: String, label: String, title: String, hasDetails:
             Text(label, style = MiuixTheme.textStyles.footnote2, color = color, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         }
-        Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-right:$id"))
+        // A fully open drawer covers the middle of the chat, not its trailing strip.
+        Box((if (labelAtEnd) Modifier.width(4.dp) else Modifier.weight(1f))
+            .height(.5.dp).background(line).testTag("timeline-line-right:$id"))
     }
     if (showDetails && hasDetails) {
         TimelineDetailsSheet(summary(), { showDetails = false }, title, compressorLabel)

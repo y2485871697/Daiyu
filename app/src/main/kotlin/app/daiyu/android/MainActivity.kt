@@ -6624,6 +6624,69 @@ class MainActivity : ComponentActivity() {
         refresh()
     }
 
+    private data class DrawerRunSettlement(val generation: Long, val data: Long, val history: Long,
+        val first: Long, val end: Long, val pending: List<Pair<MessageId, RunId>>, val active: Pair<MessageId, RunStatus>?)
+    private var drawerRunSettlement: DrawerRunSettlement? = null
+    private var drawerRunSettlementJob: Job? = null
+
+    private fun refreshDrawerTerminalDisplay(id: ConversationId, active: Message?) {
+        val window = displayWindow ?: return
+        if (!sidebarVisible || retainedPage != "chat" || drawerRunSettlementJob != null ||
+            paneDisplayPreparationPending(id)) return
+        fun Message.owns(row: app.daiyu.android.storage.MessageDisplayRow) =
+            conversationId == row.conversationId && runId == row.runId && this.id == row.id
+        val pending = window.rows.filter { (_, row) ->
+            row.role == Message.ASSISTANT_ROLE && row.status == RunStatus.RUNNING &&
+                !(active?.status == RunStatus.RUNNING && active.owns(row))
+        }
+        if (pending.isEmpty()) return
+        val first = window.rows.first().first
+        val end = window.rows.last().first
+        val attempt = DrawerRunSettlement(editorGeneration, controller.dataRevision, historyRequestSerial, first, end,
+            pending.map { it.second.id to it.second.runId }, active?.let { it.id to it.status })
+        if (drawerRunSettlement == attempt) return
+        drawerRunSettlement = attempt
+        // The drawer still owns an inert display window. Refresh only that range, not message authority.
+        drawerRunSettlementJob = lifecycleScope.launch {
+            try {
+                val prepared = withContext(Dispatchers.IO) {
+                    val refreshed = runInterruptible { controller.database.displayMessages(id, before = end + 1,
+                        limit = window.rows.size) }
+                    val rows = refreshed.rows.filter { it.first >= first }
+                    val next = window.copy(rows = rows, deferredRows = window.deferredRows + refreshed.deferredRows)
+                    val context = coroutineContext
+                    val presentations = try { prepareHistoryPresentations(id.value, emptyList(), next,
+                        checkActive = { context.ensureActive() }) }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                    next to presentations
+                }
+                if (!sidebarVisible || retainedPage != "chat" || !paneRefreshAllowed() || selected?.id != id ||
+                    editorGeneration != attempt.generation || controller.dataRevision != attempt.data ||
+                    historyRequestSerial != attempt.history || displayWindow !== window) return@launch
+                val (next, presentations) = prepared
+                // A local save failure may be presented by the controller without changing the durable row.
+                val failure = controller.activeFor(id)?.takeIf { it.status != RunStatus.RUNNING && !it.error.isNullOrBlank() }
+                val settled = if (failure == null) next else next.copy(rows = next.rows.map { (seq, row) ->
+                    seq to if (row.status == RunStatus.RUNNING && failure.owns(row))
+                        row.copy(status = failure.status, error = failure.error) else row
+                })
+                if (settled != window) {
+                    displayWindow = settled
+                    if (presentations != null) toolPresentations = presentations
+                    publishChat()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Keep the last intact display; closing the drawer still hydrates history. */ }
+            finally {
+                drawerRunSettlementJob = null
+                if (paneRefreshAllowed()) selected?.id?.let {
+                    refreshDrawerTerminalDisplay(it, controller.activeFor(it))
+                }
+            }
+        }
+    }
+
     private fun loadRefreshedHistory(conversation: Conversation) {
         refreshHistoryPending = true
         if (refreshHistoryLoading || !activityUsable() || !controller.ready || controller.dataBusy ||
@@ -8760,6 +8823,7 @@ class MainActivity : ComponentActivity() {
             }
             publishChat()
             selected?.let { conversation ->
+                refreshDrawerTerminalDisplay(conversation.id, active)
                 val loaded = displayWindow == null && (active == null || shown.any { (_, message) ->
                     message.conversationId == active.conversationId && message.id == active.id && message.runId == active.runId
                 })

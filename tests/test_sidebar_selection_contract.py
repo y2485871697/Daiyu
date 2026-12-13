@@ -122,6 +122,20 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('assertEquals(4, builds.get())', test)
         self.assertIn('assertFalse(onMain.get())', test)
 
+    def test_drawer_settles_visible_reply_without_loading_message_authority(self):
+        host = (SRC / 'MainActivity.kt').read_text()
+        refresh = host.split('private fun refreshDrawerTerminalDisplay(', 1)[1].split('private fun loadRefreshedHistory(', 1)[0]
+        self.assertIn('row.status == RunStatus.RUNNING', refresh)
+        self.assertIn('active.owns(row)', refresh)
+        self.assertIn('controller.database.displayMessages', refresh)
+        self.assertNotIn('loadedWindowReader', refresh)
+        self.assertIn('displayWindow !== window', refresh)
+        self.assertIn('selected?.id != id', refresh)
+        self.assertIn('displayWindow = settled', refresh)
+        self.assertIn('refreshDrawerTerminalDisplay(conversation.id, active)', host)
+        divider = (SRC / 'ui/screens/chat/conversation/ChatTimelineDivider.kt').read_text()
+        self.assertIn('labelAtEnd = LocalConversationDrawerOpen.current', divider)
+
     def test_search_and_new_conversation_keep_explicit_chat_navigation(self):
         host = (SRC / 'MainActivity.kt').read_text()
         normalized = ' '.join(host.split())
@@ -131,7 +145,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('onNewConversation = { guard { createNewConversation(); dismissSidebar() } }', host)
         hit = host.split('private fun openHistoryHit(', 1)[1].split('private fun toast(', 1)[0]
         self.assertLess(hit.index('dismissSidebar(); returnToChat()'), hit.index('selectPaneConversation(hit.conversationId,'))
-        self.assertIn('hit.segmentIndex, ownerMessageId = hit.ownerMessageId', hit)
+        self.assertIn('hit.segmentIndex, ownerMessageId = hit.ownerMessageId', ' '.join(hit.split()))
         self.assertNotIn('shown =', hit)
 
     def test_drawer_back_scrim_gestures_and_management_are_unchanged(self):

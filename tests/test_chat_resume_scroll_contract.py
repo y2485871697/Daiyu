@@ -71,6 +71,23 @@ class ChatResumeScrollContract(unittest.TestCase):
         regression = (ROOT / 'app/src/test/kotlin/app/daiyu/android/diagnostics/RuntimeDiagnosticsTest.kt').read_text()
         self.assertIn('identicalLayerDrawIsRecordedAgainAfterARealResumeEpoch', regression)
 
+    def test_recovery_diagnostics_link_alignment_exit_to_the_measured_tail(self):
+        end = self.chat.split('fun finishResumeFollow(reason: String)', 1)[1].split('fun observeFollowViewport', 1)[0]
+        self.assertIn('resumeFollowPending && app.daiyu.android.diagnostics.ChatGeometryTrace.active', end)
+        self.assertIn('Snapshot.withoutReadObservation', end)
+        for token in ('"resume_follow_end"', '"tail_measured_px" to measured?.size',
+                      '"tail_content_px" to currentNestedTail.contentHeight', '"reopen_waiting_baseline"'):
+            self.assertIn(token, end)
+        self.assertEqual(1, end.count('resumeFollowPending = false'))
+        for reason in ('aligned', 'physical_end', 'alignment_scroll'):
+            self.assertIn(f'finishResumeFollow("{reason}")', self.chat)
+        draw = self.chat.split('val (geometryTail, recoveryFields)', 1)[1].split('if (!initialPositionPending) {', 1)[0]
+        for token in ('Snapshot.withoutReadObservation', '"resume_epoch"', '"resume_pending"',
+                      '"reopen_waiting_baseline"', '"tail_projected"', '"tail_measured_px"', '*recoveryFields'):
+            self.assertIn(token, draw)
+        self.assertNotIn('scrollBy(', end + draw)
+        self.assertNotIn('requestLayout(', end + draw)
+
     def test_pause_cancels_follow_without_erasing_scroll_ownership(self):
         self.assertIn('Lifecycle.Event.ON_PAUSE -> {', self.chat)
         pause = self.chat.split('Lifecycle.Event.ON_PAUSE -> {', 1)[1].split('Lifecycle.Event.ON_RESUME', 1)[0]

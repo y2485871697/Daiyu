@@ -1138,6 +1138,19 @@ internal fun ChatMessageList(
                 " motion=${state.followDiagnostic} sync=${state.clearanceDiagnostic} correction=${state.anchorCorrection}"
         }
     }
+    fun finishResumeFollow(reason: String) {
+        if (resumeFollowPending && app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
+            androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                val layout = listState.layoutInfo
+                val measured = layout.visibleItemsInfo.lastOrNull { it.key == currentTailKey }
+                app.daiyu.android.diagnostics.ChatGeometryTrace.sample("resume_follow_end",
+                    "reason" to reason, "epoch" to resumeFollowEpoch, "first_index" to listState.firstVisibleItemIndex,
+                    "tail_measured_px" to measured?.size, "tail_content_px" to currentNestedTail.contentHeight,
+                    "reopen_waiting_baseline" to (restoreOnEntry && !reopenBaselineApplied))
+            }
+        }
+        resumeFollowPending = false
+    }
     fun observeFollowViewport(layout: LazyListLayoutInfo) {
         val viewport = Triple(layout.viewportSize, layout.beforeContentPadding,
             currentOcclusionPx + currentFollowClearancePx)
@@ -1758,7 +1771,7 @@ internal fun ChatMessageList(
                             continue
                         }
                     }
-                    resumeFollowPending = false
+                    finishResumeFollow("aligned")
                     if (currentNestedTail.textClearance.typingPending) {
                         // There is no measured scroll debt; geometry or typing completion will wake us.
                         motion.pauseFrameClock()
@@ -1781,7 +1794,7 @@ internal fun ChatMessageList(
                 if (!listState.canScrollForward && (documentOverflow ||
                         tail != null && tail.status != RunStatus.RUNNING && revealSettled(tail) &&
                         !currentNestedTail.textClearance.typingPending)) {
-                    resumeFollowPending = false
+                    finishResumeFollow("physical_end")
                     currentNestedTail.textClearance.finishPacedFollow()
                     motion.reset()
                     return@collect
@@ -1835,7 +1848,7 @@ internal fun ChatMessageList(
                         continue
                     }
                     if (alignment) {
-                        resumeFollowPending = false
+                        finishResumeFollow("alignment_scroll")
                         motion.reset()
                     }
                 } else if (!canFollowBottom()) {
@@ -2254,6 +2267,15 @@ internal fun ChatMessageList(
                                     "touch_epoch" to touchEpoch)
                             }
                         }
+                        val (geometryTail, recoveryFields) = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                            val geometryTail = layout.visibleItemsInfo.lastOrNull { it.key == currentTailKey }
+                            geometryTail to arrayOf(
+                                "resume_epoch" to resumeFollowEpoch, "resume_pending" to resumeFollowPending,
+                                "reopen_waiting_baseline" to (restoreOnEntry && !reopenBaselineApplied),
+                                "reopen_baseline_applied" to reopenBaselineApplied,
+                                "tail_projected" to tail?.let(::projectionReady),
+                                "tail_content_px" to currentNestedTail.contentHeight)
+                        }
                         app.daiyu.android.diagnostics.ChatGeometryTrace.record("chat_list_draw",
                             "drawing" to !initialPositionPending, "retaining_rows" to currentRetainingRows,
                             "list_top_px" to coords?.positionInWindow()?.y, "list_height_px" to coords?.size?.height,
@@ -2268,6 +2290,8 @@ internal fun ChatMessageList(
                             "scroll_serial_pending" to (currentScrollSerial != null && currentScrollSerial != consumedScrollSerial),
                             "presentation_active" to presentationActive, "tail_run_status" to tail?.status?.name,
                             "tail_streaming" to tail?.isStreaming, "tail_content_count" to tail?.content?.size,
+                            "tail_measured_px" to geometryTail?.size, "tail_offset_px" to geometryTail?.offset,
+                            *recoveryFields,
                             "follow_clearance_px" to currentFollowClearancePx,
                             "replacement_clearance_px" to replacementClearancePx,
                             "revision_alpha" to currentRevisionExit?.alpha?.value,

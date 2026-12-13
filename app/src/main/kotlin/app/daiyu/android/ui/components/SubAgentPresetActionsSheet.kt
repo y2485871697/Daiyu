@@ -1,36 +1,49 @@
 package app.daiyu.android.ui.components
 
-import app.daiyu.android.ui.haptics.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material3.*
-
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.daiyu.android.delegation.SubAgentPreset
+import app.daiyu.android.ui.haptics.clickable
+import app.daiyu.android.ui.icons.DaiyuIcons
+import top.yukonga.miuix.kmp.basic.Text
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SubAgentPresetActionsSheet(preset: SubAgentPreset, onDismiss: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     val density = LocalDensity.current
+    val colors = usagePalette()
+    val shape = RoundedCornerShape(25.dp)
     // 从展开锚点开始，由 dialogEnterMotion 负责入场，避免叠加 Material 的位移动画。
-    
     val sheetState = remember(preset.id, density) {
         SheetState(
             skipPartiallyExpanded = true,
@@ -39,26 +52,47 @@ internal fun SubAgentPresetActionsSheet(preset: SubAgentPreset, onDismiss: () ->
             initialValue = SheetValue.Expanded,
         )
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState,
-        modifier = Modifier.dialogEnterMotion().testTag("subagent-preset-actions-sheet"),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), containerColor = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface, tonalElevation = 0.dp, dragHandle = { BottomSheetDefaults.DragHandle() }) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)
+    // 沿用附件面板的视觉样式，保留 Material 的下滑关闭和原有操作回调。
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        modifier = Modifier
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
+            .dialogEnterMotion()
+            .testTag("subagent-preset-actions-sheet")
+            .clip(shape)
+            .previewGlassBlur(shape, 28f, 1.3f)
+            .background(Brush.linearGradient(colors.sheet))
+            .border(1.dp, colors.edge, shape),
+        shape = shape,
+        containerColor = Color.Transparent,
+        contentColor = colors.text,
+        scrimColor = Color.Black.copy(alpha = .6f),
+        tonalElevation = 0.dp,
+        dragHandle = {
+            Box(Modifier.padding(top = 11.dp, bottom = 8.dp)
+                .size(29.dp, 3.dp).background(colors.toolbar.copy(alpha = .24f), CircleShape))
+        },
+    ) {
+        val chevron = colors.muted.copy(alpha = .4f)
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            .padding(start = 15.dp, end = 15.dp, bottom = 15.dp)
             .semantics { contentDescription = "子代理组操作面板" }) {
-            SubAgentPresetActionRow("重命名组", Icons.Rounded.Edit, MaterialTheme.colorScheme.onSurface, onRename)
-            SubAgentPresetActionRow("删除组", Icons.Rounded.DeleteOutline, MaterialTheme.colorScheme.error, onDelete)
+            SubAgentPresetActionRow("重命名组", Icons.Rounded.Edit, colors.text, chevron, onRename)
+            SubAgentPresetActionRow("删除组", Icons.Rounded.DeleteOutline, MaterialTheme.colorScheme.error, chevron, onDelete)
         }
     }
 }
 
 @Composable
-private fun SubAgentPresetActionRow(label: String, icon: ImageVector, tint: Color, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
-        .clickable(role = Role.Button, interactionSource = remember { MutableInteractionSource() }, indication = null) {
-            onClick()
-        }.padding(horizontal = 28.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+private fun SubAgentPresetActionRow(label: String, icon: ImageVector, tint: Color, chevron: Color, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
+        .clickable(role = Role.Button, interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+        .padding(horizontal = 12.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Icon(icon, null, Modifier.size(24.dp), tint = tint)
-        Text(label, style = MaterialTheme.typography.bodyLarge, color = tint)
+        Text(label, Modifier.weight(1f), fontSize = 16.sp, lineHeight = 24.sp, color = tint)
+        Icon(DaiyuIcons.ChevronRight, null, Modifier.size(18.dp), tint = chevron)
     }
 }

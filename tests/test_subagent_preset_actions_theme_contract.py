@@ -1,4 +1,4 @@
-"""Preset actions keep their plain rows without a decorative group header."""
+"""Preset actions use an inset attachment-style sheet without a decorative group header."""
 from pathlib import Path
 import unittest
 
@@ -14,22 +14,24 @@ class SubAgentPresetActionsThemeContractTest(unittest.TestCase):
                         'Icons.Rounded.AccountTree', 'HorizontalDivider(', 'assistantPreviewPalette'):
             self.assertNotIn(removed, source)
 
-    def test_drag_handle_and_original_panel_semantics_remain(self):
+    def test_sheet_uses_an_inset_glass_surface_and_preserves_material_dismissal(self):
         source = SHEET.read_text()
-        self.assertIn('dragHandle = { BottomSheetDefaults.DragHandle() }', source)
-        self.assertIn('contentDescription = "子代理组操作面板"', source)
-        self.assertIn('onDismissRequest = onDismiss', source)
-        self.assertIn('remember(preset.id, density)', source)
+        for token in ('ModalBottomSheet(', 'onDismissRequest = onDismiss', 'remember(preset.id, density)',
+                      'WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom',
+                      '.padding(start = 10.dp, end = 10.dp, bottom = 10.dp)', 'RoundedCornerShape(25.dp)',
+                      '.background(Brush.linearGradient(colors.sheet))', 'containerColor = Color.Transparent',
+                      'scrimColor = Color.Black.copy(alpha = .6f)', '.size(29.dp, 3.dp)',
+                      'contentDescription = "子代理组操作面板"'):
+            self.assertIn(token, source)
 
-    def test_rename_and_delete_keep_their_original_colors_and_plain_rows(self):
+    def test_rename_and_delete_keep_their_callbacks_and_delete_stays_red(self):
         actions = SHEET.read_text()
-        self.assertIn('"重命名组", Icons.Rounded.Edit, MaterialTheme.colorScheme.onSurface, onRename', actions)
-        self.assertIn('"删除组", Icons.Rounded.DeleteOutline, MaterialTheme.colorScheme.error, onDelete', actions)
-        self.assertIn('.heightIn(min = 64.dp)', actions)
+        self.assertIn('"重命名组", Icons.Rounded.Edit, colors.text, chevron, onRename', actions)
+        self.assertIn('"删除组", Icons.Rounded.DeleteOutline, MaterialTheme.colorScheme.error, chevron, onDelete', actions)
+        self.assertIn('.heightIn(min = 56.dp)', actions)
         self.assertIn('.clickable(role = Role.Button', actions)
-        self.assertIn('onClick()', actions)
-        for unexpected in ('colors.soft', 'palette.primary', 'Surface(', '.background('):
-            self.assertNotIn(unexpected, actions)
+        self.assertIn('onClick = onClick', actions)
+        self.assertIn('Icon(DaiyuIcons.ChevronRight, null', actions)
 
     def test_editor_omits_the_explanation_item_but_keeps_real_status_and_retry(self):
         source = SETTINGS.read_text()

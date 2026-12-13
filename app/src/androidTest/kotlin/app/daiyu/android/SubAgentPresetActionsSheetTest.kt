@@ -76,7 +76,7 @@ class SubAgentPresetActionsSheetTest : WiredActivityTestCase() {
         }
     }
 
-    private data class Geometry(val bounds: Rect, val windowHeight: Float)
+    private data class Geometry(val bounds: Rect, val windowHeight: Float, val windowWidth: Float)
 
     private fun geometry(): Geometry {
         val target = node(tag).fetchSemanticsNode()
@@ -84,7 +84,7 @@ class SubAgentPresetActionsSheetTest : WiredActivityTestCase() {
             val coordinates = target.layoutInfo.coordinates
             var root = coordinates
             while (root.parentLayoutCoordinates != null) root = checkNotNull(root.parentLayoutCoordinates)
-            Geometry(root.localBoundingBoxOf(coordinates, clipBounds = false), root.size.height.toFloat())
+            Geometry(root.localBoundingBoxOf(coordinates, clipBounds = false), root.size.height.toFloat(), root.size.width.toFloat())
         }
     }
 
@@ -200,11 +200,15 @@ class SubAgentPresetActionsSheetTest : WiredActivityTestCase() {
         ui.onNodeWithTag("subagent-preset-glyph", useUnmergedTree = true).assertDoesNotExist()
     }
 
-    fun testHeaderIsAbsentAndActionsKeepTheirTouchHeight() {
+    fun testFloatingSheetIsInsetAndKeepsBothActionsWithoutAHeader() {
         showSettled()
         assertHeaderAbsent()
+        val (bounds, windowHeight, windowWidth) = geometry()
+        val inset = with(ui.density) { 10.dp.toPx() } - 1f
+        assertTrue("Sheet must have floating side gaps: $bounds", bounds.left >= inset && windowWidth - bounds.right >= inset)
+        assertTrue("Sheet must have a floating bottom gap: $bounds", windowHeight - bounds.bottom >= inset)
         listOf("重命名组", "删除组").forEach { label ->
-            ui.onNodeWithText(label).assertIsDisplayed().assertHasClickAction().assertHeightIsAtLeast(64.dp)
+            ui.onNodeWithText(label).assertIsDisplayed().assertHasClickAction().assertHeightIsAtLeast(56.dp)
         }
         assertEquals(listOf(0, 0, 0), listOf(dismisses, renames, deletes))
     }

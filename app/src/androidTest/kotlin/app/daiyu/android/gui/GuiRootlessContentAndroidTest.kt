@@ -100,6 +100,18 @@ class GuiRootlessContentAndroidTest : InstrumentationTestCase() {
             assertTrue("interruption must not revoke the existing task lease", session.lease.valid)
         }
     }
+    fun testUnbindRevokesConnectionAndInterruptCannotRestoreIt() = fixture { service, session, _ ->
+        controlMain {
+            service.onUnbind(null)
+            assertFalse(GuiRuntime.isConnected())
+            assertFalse(session.lease.valid)
+            assertEquals(RuntimeDiagnostics.Code.GUI_UNBOUND, GuiRuntime.lastConnectionLoss())
+            service.onInterrupt()
+            assertFalse(GuiRuntime.isConnected())
+            assertFalse(session.lease.valid)
+            assertEquals(RuntimeDiagnostics.Code.GUI_UNBOUND, GuiRuntime.lastConnectionLoss())
+        }
+    }
     fun testCurrentWindowScreenshotWithoutNodesUsesOneCaptureAndPublishesNoObservation() = fixture { service, session, platform ->
         if (unsupported(session, platform)) return@fixture
         val image = capture(service, session, platform, direct = true)

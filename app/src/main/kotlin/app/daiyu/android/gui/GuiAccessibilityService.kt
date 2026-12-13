@@ -85,7 +85,10 @@ class GuiAccessibilityService : AccessibilityService() {
                 AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) != 0) GuiRuntime.changed(this, event)
         // Do not retain event text or continuously collect a UI tree.
     }
-    override fun onInterrupt() { GuiRuntime.disconnected(this, Code.GUI_INTERRUPTED) }
+    override fun onInterrupt() {
+        // Interrupting feedback is not a lifecycle or permission change. This service emits no feedback.
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.GUI_CONNECTION, Code.GUI_INTERRUPTED)
+    }
     override fun onUnbind(intent: Intent?): Boolean { GuiRuntime.disconnected(this, Code.GUI_UNBOUND); return super.onUnbind(intent) }
     override fun onDestroy() {
         if (watchingScreen) { unregisterReceiver(screenReceiver); watchingScreen = false }

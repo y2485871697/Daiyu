@@ -13,7 +13,6 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.gui.*
 
 private fun connectionNote(reason: Code?): String = when (reason) {
-    Code.GUI_INTERRUPTED -> "收到中断回调，代鱼已清空连接。"
     Code.GUI_SETTINGS_NOT_LISTED -> "设置变化时，系统服务列表中未找到代鱼。"
     Code.GUI_SETTINGS_QUERY_FAILED -> "设置变化时，查询系统服务列表失败。"
     Code.GUI_CHECK_NOT_LISTED -> "任务检查时，系统服务列表中未找到代鱼。"

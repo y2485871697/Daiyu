@@ -78,11 +78,15 @@ class AccessibilityKeepAliveContract(unittest.TestCase):
         service = (SRC / "gui/GuiAccessibilityService.kt").read_text()
         panel = (SRC / "ui/screens/settings/GuiSettingsPanel.kt").read_text()
         diagnostics = (SRC / "diagnostics/RuntimeDiagnostics.kt").read_text()
-        for suffix in ("INTERRUPTED", "UNBOUND", "DESTROYED", "OBSERVER_INIT_FAILED", "RECEIVER_INIT_FAILED",
+        for suffix in ("UNBOUND", "DESTROYED", "OBSERVER_INIT_FAILED", "RECEIVER_INIT_FAILED",
                        "SETTINGS_QUERY_FAILED", "SETTINGS_NOT_LISTED", "CHECK_QUERY_FAILED", "CHECK_NOT_LISTED"):
             self.assertIn("Code.GUI_" + suffix, service)
             self.assertIn("Code.GUI_" + suffix, panel)
             self.assertIn("GUI_" + suffix, diagnostics)
+        callback = service[service.index("override fun onInterrupt()"):service.index("override fun onUnbind(")]
+        self.assertIn("Code.GUI_INTERRUPTED", callback)
+        self.assertNotIn("GuiRuntime.", callback)
+        self.assertNotIn("Code.GUI_INTERRUPTED", panel)
         loss = service[service.index("    fun disconnected("):service.index("    fun screenOff(")]
         self.assertIn("val wasCurrent = service === value", loss)
         self.assertIn("if (wasCurrent)", loss)

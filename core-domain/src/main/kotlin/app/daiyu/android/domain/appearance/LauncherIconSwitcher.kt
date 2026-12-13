@@ -17,13 +17,13 @@ fun interface IconNotificationPort {
     /** 在调用线程同步刷新，失败抛错，通知 ID 和渠道由实现管理。
      * MainThreadIconNotifications 须在主线程调用，线程切换由调用方负责。
      */
-    fun refresh(entry: Task17IconCatalog.Entry)
+    fun refresh(entry: DaiyuIconCatalog.Entry)
 }
 
 /** Receipts distinguish launcher success from notification/persistence failure. */
 data class IconSyncResult(
     val launcherApplied: Boolean,
-    val selected: Task17IconCatalog.Entry,
+    val selected: DaiyuIconCatalog.Entry,
     val failures: List<IconSyncFailure> = emptyList(),
     val retainedComponents: List<String> = emptyList(),
 ) {
@@ -36,13 +36,13 @@ class LauncherIconSwitcher(
     private val components: LauncherComponentPort,
     private val notifications: IconNotificationPort,
     /** Persist current resource only after launcher success, before refreshing notifications. */
-    private val recordSelection: (Task17IconCatalog.Entry) -> Unit,
+    private val recordSelection: (DaiyuIconCatalog.Entry) -> Unit,
 ) {
     /** Only an explicit user choice may re-enable a DISABLED_USER target. */
     @Synchronized
-    fun apply(selected: Task17IconCatalog.Entry, userInitiated: Boolean = false): IconSyncResult {
-        require(selected in Task17IconCatalog.entries)
-        val names = Task17IconCatalog.entries.map { it.componentName(packageName) }
+    fun apply(selected: DaiyuIconCatalog.Entry, userInitiated: Boolean = false): IconSyncResult {
+        require(selected in DaiyuIconCatalog.entries)
+        val names = DaiyuIconCatalog.entries.map { it.componentName(packageName) }
         val target = selected.componentName(packageName)
         val before = linkedMapOf<String, IconComponentSnapshot>()
         val failures = mutableListOf<IconSyncFailure>()

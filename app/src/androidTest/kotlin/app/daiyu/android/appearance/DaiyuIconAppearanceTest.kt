@@ -13,7 +13,7 @@ import app.daiyu.android.domain.appearance.IconComponentState
 import app.daiyu.android.domain.appearance.LauncherComponentPort
 import app.daiyu.android.domain.appearance.IconThemeMode
 import app.daiyu.android.domain.appearance.IconNotificationPort
-import app.daiyu.android.domain.appearance.Task17IconCatalog
+import app.daiyu.android.domain.appearance.DaiyuIconCatalog
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -22,18 +22,18 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** 检查图标外观和协调器行为，启动器使用测试适配器。 */
 @Suppress("DEPRECATION")
-class Task17IconAppearanceTest : InstrumentationTestCase() {
+class DaiyuIconAppearanceTest : InstrumentationTestCase() {
     fun testAll64OriginalResourcesLoadAndHavePixels() {
         val context = instrumentation.targetContext
-        Task17IconCatalog.entries.forEach { entry ->
-            assertTrue(entry.resourceName, Task17IconResources.drawableId(context, entry) != 0)
+        DaiyuIconCatalog.entries.forEach { entry ->
+            assertTrue(entry.resourceName, DaiyuIconResources.drawableId(context, entry) != 0)
             val failures = mutableListOf<Exception>()
-            val bitmap = Task17IconResources.largeIcon(context, entry, failures::add)
+            val bitmap = DaiyuIconResources.largeIcon(context, entry, failures::add)
             assertNotNull(entry.resourceName, bitmap)
             assertTrue(failures.toString(), failures.isEmpty())
             assertTrue(bitmap!!.width > 0 && bitmap.height > 0)
         }
-        assertNull(Task17IconResources.largeIcon(context, null) { fail(it.message) })
+        assertNull(DaiyuIconResources.largeIcon(context, null) { fail(it.message) })
     }
 
     fun testStoreDefaultsRoundTripAndCurrentResource() {
@@ -49,10 +49,10 @@ class Task17IconAppearanceTest : InstrumentationTestCase() {
             assertNull(first.current())
             val custom = IconAppearance(IconThemeMode.SYSTEM, 0x00F27A1A, 0x001C1C1E, 0x007B61FF)
             first.save(custom)
-            first.recordCurrent(Task17IconCatalog.entries.last())
+            first.recordCurrent(DaiyuIconCatalog.entries.last())
             val reopened = IconAppearanceStore(context)
             assertEquals(custom.normalized(), reopened.load())
-            assertEquals(Task17IconCatalog.entries.last(), reopened.current())
+            assertEquals(DaiyuIconCatalog.entries.last(), reopened.current())
         } finally {
             base.deleteSharedPreferences(prefix + "task17_icon_appearance")
             base.deleteSharedPreferences(prefix + "launcher_icon")
@@ -105,8 +105,8 @@ class Task17IconAppearanceTest : InstrumentationTestCase() {
                 }
             }
         }
-        val defaultName = Task17IconCatalog.defaultEntry.componentName(base.packageName)
-        val states = Task17IconCatalog.entries.associate {
+        val defaultName = DaiyuIconCatalog.defaultEntry.componentName(base.packageName)
+        val states = DaiyuIconCatalog.entries.associate {
             it.componentName(base.packageName) to IconComponentState.DEFAULT
         }.toMutableMap()
         val components = object : LauncherComponentPort {
@@ -137,7 +137,7 @@ class Task17IconAppearanceTest : InstrumentationTestCase() {
                     repeat(2) {
                         assertWorkerRejected { coordinator.saveAndApply(IconAppearance()) }
                         assertWorkerRejected { coordinator.applyCurrent() }
-                        assertWorkerRejected { notifications.refresh(Task17IconCatalog.defaultEntry) }
+                        assertWorkerRejected { notifications.refresh(DaiyuIconCatalog.defaultEntry) }
                     }
                 }
                 assertEquals(0, storageCalls.get())
@@ -149,7 +149,7 @@ class Task17IconAppearanceTest : InstrumentationTestCase() {
                 assertEquals(1, refreshCalls.get())
                 assertTrue(coordinator.saveAndApply(IconAppearance()).complete)
                 assertEquals(2, refreshCalls.get())
-                assertEquals(Task17IconCatalog.defaultEntry, coordinator.store.current())
+                assertEquals(DaiyuIconCatalog.defaultEntry, coordinator.store.current())
                 // A previously recorded current alias can later be user-disabled externally.
                 states[defaultName] = IconComponentState.DISABLED_USER
                 val before = states.toMap()
@@ -162,7 +162,7 @@ class Task17IconAppearanceTest : InstrumentationTestCase() {
                 assertEquals(0, storageWrites.get())
                 assertEquals(0, componentWrites.get())
                 assertEquals(2, refreshCalls.get())
-                assertEquals(Task17IconCatalog.defaultEntry, coordinator.store.current())
+                assertEquals(DaiyuIconCatalog.defaultEntry, coordinator.store.current())
                 // Only a subsequent explicit user action is allowed to re-enable that target.
                 assertTrue(coordinator.saveAndApply(IconAppearance()).complete)
                 assertEquals(IconComponentState.ENABLED, states[defaultName])
@@ -254,7 +254,7 @@ class Task17IconAppearanceTest : InstrumentationTestCase() {
     private fun verifyMainThreadRefreshReceipt() {
         instrumentation.runOnMainSync {
             var called = false
-            MainThreadIconNotifications { called = true }.refresh(Task17IconCatalog.defaultEntry)
+            MainThreadIconNotifications { called = true }.refresh(DaiyuIconCatalog.defaultEntry)
             assertTrue(called)
         }
     }

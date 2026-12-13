@@ -38,10 +38,13 @@ jobs:
       - name: 执行应用图标与分享入口定向测试（不打包）
         run: |
           ./gradlew --no-daemon --console=plain -I scripts/cooperation/checks_only.init.gradle \
-            :app:testDebugUnitTest --tests 'app.daiyu.android.appearance.IconAppearanceWiringTest'
+            :core-domain:test --tests 'app.daiyu.android.domain.appearance.*' \
+            :app:testDebugUnitTest --tests 'app.daiyu.android.appearance.*'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: 代鱼图标定向测试报告
-          path: app/build/test-results/testDebugUnitTest/TEST-app.daiyu.android.appearance.IconAppearanceWiringTest.xml
+          path: |
+            app/build/test-results/testDebugUnitTest/TEST-app.daiyu.android.appearance.*.xml
+            core-domain/build/test-results/test/TEST-app.daiyu.android.domain.appearance.*.xml
           if-no-files-found: error

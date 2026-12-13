@@ -5,12 +5,12 @@ import org.junit.Test
 
 class LauncherIconSwitcherTest {
     private val pkg = "app.daiyu.android"
-    private val old = Task17IconCatalog.defaultEntry
-    private val target = Task17IconCatalog.entries.first()
-    private fun name(entry: Task17IconCatalog.Entry) = entry.componentName(pkg)
+    private val old = DaiyuIconCatalog.defaultEntry
+    private val target = DaiyuIconCatalog.entries.first()
+    private fun name(entry: DaiyuIconCatalog.Entry) = entry.componentName(pkg)
 
     private inner class Fake : LauncherComponentPort {
-        val states = Task17IconCatalog.entries.associate { name(it) to IconComponentState.DEFAULT }.toMutableMap()
+        val states = DaiyuIconCatalog.entries.associate { name(it) to IconComponentState.DEFAULT }.toMutableMap()
         val calls = mutableListOf<Pair<String, IconComponentState>>()
         var missing: String? = null
         var fail: (String, IconComponentState) -> Boolean = { _, _ -> false }
@@ -62,7 +62,7 @@ class LauncherIconSwitcherTest {
     }
 
     @Test fun validationOfAllComponentsPrecedesMutation() {
-        val fake = Fake().apply { missing = name(Task17IconCatalog.entries.last()) }
+        val fake = Fake().apply { missing = name(DaiyuIconCatalog.entries.last()) }
         val result = LauncherIconSwitcher(pkg, fake, IconNotificationPort { fail("must not notify") }, { fail("must not persist") }).apply(target)
         assertFalse(result.launcherApplied)
         assertEquals("validate", result.failures.single().stage)
@@ -88,7 +88,7 @@ class LauncherIconSwitcherTest {
     }
 
     @Test fun recoveryFailureKeepsNewLauncherInsteadOfRemovingLastEntrance() {
-        val other = Task17IconCatalog.entries[1]
+        val other = DaiyuIconCatalog.entries[1]
         val fake = Fake()
         fake.states[name(other)] = IconComponentState.ENABLED
         // order: other is disabled, then old disable fails; restoring former entrances also fails.
@@ -157,7 +157,7 @@ class LauncherIconSwitcherTest {
 
     @Test fun automaticApplyLeavesOtherUserDisabledAliasesAlone() {
         val fake = Fake()
-        val disabled = Task17IconCatalog.entries.last()
+        val disabled = DaiyuIconCatalog.entries.last()
         fake.states[name(disabled)] = IconComponentState.DISABLED_USER
         assertTrue(LauncherIconSwitcher(pkg, fake, IconNotificationPort {}, {}).apply(target).complete)
         assertEquals(IconComponentState.DISABLED_USER, fake.states[name(disabled)])

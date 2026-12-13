@@ -1,6 +1,6 @@
 package app.daiyu.android.domain.appearance
 
-/** Icon-only subset of the user's AppearanceSettings (source 3196270). */
+/** User preferences for Daiyu launcher icon colors and theme. */
 data class IconAppearance(
     val themeMode: IconThemeMode = IconThemeMode.LIGHT,
     val iconLightColor: Int = DEFAULT_ICON_LIGHT,
@@ -13,13 +13,13 @@ data class IconAppearance(
         iconCatColor = iconCatColor or 0xFF000000.toInt(),
     )
 
-    fun selectedIcon(systemNight: Boolean): Task17IconCatalog.Entry {
+    fun selectedIcon(systemNight: Boolean): DaiyuIconCatalog.Entry {
         val dark = when (themeMode) {
             IconThemeMode.LIGHT -> false
             IconThemeMode.DARK -> true
             IconThemeMode.SYSTEM -> systemNight
         }
-        return Task17IconCatalog.entry(if (dark) iconDarkColor else iconLightColor, iconCatColor)
+        return DaiyuIconCatalog.entry(if (dark) iconDarkColor else iconLightColor, iconCatColor)
     }
 
     companion object {

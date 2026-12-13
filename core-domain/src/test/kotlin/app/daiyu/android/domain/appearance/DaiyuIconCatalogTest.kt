@@ -4,33 +4,35 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.util.Locale
 
-class Task17IconCatalogTest {
-    @Test fun exactSourcePaletteAnd64UniqueMappings() {
+class DaiyuIconCatalogTest {
+    @Test fun daiyuPaletteAnd64UniqueMappings() {
         assertEquals(listOf(0xFFF27A1A.toInt(), 0xFF7B61FF.toInt(), 0xFFF26D9A.toInt(), 0xFF3DDC84.toInt(),
-            0xFFF5C542.toInt(), 0xFF2491FF.toInt(), 0xFFF6F7F9.toInt(), 0xFF1C1C1E.toInt()), Task17IconCatalog.swatches)
-        val entries = Task17IconCatalog.entries
+            0xFFF5C542.toInt(), 0xFF2491FF.toInt(), 0xFFF6F7F9.toInt(), 0xFF1C1C1E.toInt()), DaiyuIconCatalog.swatches)
+        val entries = DaiyuIconCatalog.entries
         assertEquals(64, entries.size)
         assertEquals(64, entries.map { it.resourceName }.toSet().size)
         assertEquals(64, entries.map { it.componentName("app.daiyu.android") }.toSet().size)
         entries.forEach { entry ->
-            assertEquals(entry, Task17IconCatalog.entry(entry.background, entry.cat))
-            assertEquals(entry, Task17IconCatalog.fromResourceName(entry.resourceName))
-            assertEquals(entry, Task17IconCatalog.fromResourceName(entry.sourceResourceName))
+            assertEquals(entry, DaiyuIconCatalog.entry(entry.background, entry.cat))
+            assertEquals(entry, DaiyuIconCatalog.fromResourceName(entry.resourceName))
+            assertEquals("ic_daiyu_${entry.persistedName}", entry.resourceName)
+            assertEquals(entry, DaiyuIconCatalog.fromResourceName(entry.persistedName))
+            assertEquals(entry, DaiyuIconCatalog.fromResourceName("task17_${entry.persistedName}"))
         }
-        assertNull(Task17IconCatalog.fromResourceName("../../other"))
-        assertNull(Task17IconCatalog.fromResourceName(null))
+        assertNull(DaiyuIconCatalog.fromResourceName("../../other"))
+        assertNull(DaiyuIconCatalog.fromResourceName(null))
     }
 
-    @Test fun defaultsAndNightSelectionExactlyMatchSource() {
+    @Test fun defaultsAndNightSelectionKeepExistingColors() {
         val defaults = IconAppearance()
         assertEquals(IconThemeMode.LIGHT, defaults.themeMode)
         assertEquals(0xFFFFFFFF.toInt(), defaults.iconLightColor)
         assertEquals(0xFF1C1C1E.toInt(), defaults.iconDarkColor)
         assertEquals(0xFF2491FF.toInt(), defaults.iconCatColor)
-        assertEquals("launcher_f6f7f9_2491ff", defaults.selectedIcon(false).sourceResourceName)
+        assertEquals("ic_daiyu_launcher_f6f7f9_2491ff", defaults.selectedIcon(false).resourceName)
         assertEquals(defaults.selectedIcon(false), defaults.selectedIcon(true))
         val system = defaults.copy(themeMode = IconThemeMode.SYSTEM)
-        assertEquals("launcher_1c1c1e_2491ff", system.selectedIcon(true).sourceResourceName)
+        assertEquals("ic_daiyu_launcher_1c1c1e_2491ff", system.selectedIcon(true).resourceName)
         assertEquals(defaults.selectedIcon(false), system.selectedIcon(false))
         assertEquals(system.selectedIcon(true), defaults.copy(themeMode = IconThemeMode.DARK).selectedIcon(false))
         assertEquals(IconThemeMode.LIGHT, IconThemeMode.fromPersistedValue("unknown"))
@@ -39,9 +41,9 @@ class Task17IconCatalogTest {
     }
 
     @Test fun nearestIgnoresAlphaAndHasSourceOrderTieBreak() {
-        assertEquals(0xFFF6F7F9.toInt(), Task17IconCatalog.nearest(0x00FFFFFF))
+        assertEquals(0xFFF6F7F9.toInt(), DaiyuIconCatalog.nearest(0x00FFFFFF))
         // Check midpoint candidates against the source RGB distance and palette-order rule.
-        val palette = Task17IconCatalog.swatches
+        val palette = DaiyuIconCatalog.swatches
         for (a in palette) for (b in palette) {
             val color = ((a and 0xFEFEFE) ushr 1) + ((b and 0xFEFEFE) ushr 1)
             val expected = palette.minBy { swatch ->
@@ -50,7 +52,7 @@ class Task17IconCatalogTest {
                 val db = (color and 255) - (swatch and 255)
                 dr * dr + dg * dg + db * db
             }
-            assertEquals(expected, Task17IconCatalog.nearest(color))
+            assertEquals(expected, DaiyuIconCatalog.nearest(color))
         }
     }
 
@@ -58,11 +60,11 @@ class Task17IconCatalogTest {
         val original = Locale.getDefault()
         try {
             Locale.setDefault(Locale.forLanguageTag("tr-TR"))
-            val fragment = Task17IconManifest.fragment("app.daiyu.android")
+            val fragment = DaiyuIconManifest.fragment("app.daiyu.android")
             assertEquals(64, Regex("<activity-alias ").findAll(fragment).count())
             assertEquals(1, Regex("android:enabled=\"true\"").findAll(fragment).count())
             assertEquals(64, Regex("android:exported=\"true\"").findAll(fragment).count())
-            Task17IconCatalog.entries.forEach {
+            DaiyuIconCatalog.entries.forEach {
                 assertTrue(fragment.contains("android:name=\"${it.componentName("app.daiyu.android")}\""))
                 assertTrue(fragment.contains("@drawable/${it.resourceName}"))
             }
@@ -71,5 +73,5 @@ class Task17IconCatalogTest {
     }
 
     @Test(expected = IllegalArgumentException::class)
-    fun manifestRejectsXmlInjection() { Task17IconManifest.fragment("app.\"evil") }
+    fun manifestRejectsXmlInjection() { DaiyuIconManifest.fragment("app.\"evil") }
 }

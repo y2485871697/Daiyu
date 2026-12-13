@@ -653,16 +653,6 @@
       "api": "37.2",
       "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
     },
-    "app.daiyu.android.appearance.Task17IconAppearanceTest": {
-      "tests": 6,
-      "milliseconds": 1998,
-      "source_path": "app/src/androidTest/kotlin/app/daiyu/android/appearance/Task17IconAppearanceTest.kt",
-      "source_sha256": "cf6d6569fad17ce9d8ea4fd3bd2a2bfbd01786fb79d99aa9b86481e1580dacab",
-      "run_id": 46184355149,
-      "attempt": 1,
-      "api": "26",
-      "build_sha": "383a30269194066db33bee64dc8a0aa8c79d3a5d"
-    },
     "app.daiyu.android.assistants.AssistantProfileCasDatabaseTest": {
       "tests": 2,
       "milliseconds": 365,

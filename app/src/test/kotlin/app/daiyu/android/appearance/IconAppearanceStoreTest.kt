@@ -3,7 +3,7 @@ package app.daiyu.android.appearance
 import android.content.SharedPreferences
 import app.daiyu.android.domain.appearance.IconAppearance
 import app.daiyu.android.domain.appearance.IconThemeMode
-import app.daiyu.android.domain.appearance.Task17IconCatalog
+import app.daiyu.android.domain.appearance.DaiyuIconCatalog
 import org.junit.Assert.*
 import org.junit.Test
 import java.lang.reflect.Proxy
@@ -19,9 +19,23 @@ class IconAppearanceStoreTest {
         first.save(desired)
         assertEquals(desired.normalized(), second.load())
         assertEquals(0, launcher.commits)
-        first.recordCurrent(Task17IconCatalog.defaultEntry)
-        assertEquals(Task17IconCatalog.defaultEntry, second.current())
+        first.recordCurrent(DaiyuIconCatalog.defaultEntry)
+        assertEquals(DaiyuIconCatalog.defaultEntry, second.current())
         assertEquals(desired.normalized(), first.load())
+    }
+
+    @Test fun upgradesReadExistingLauncherSelectionWithoutChangingItsStoredKey() {
+        val launcher = Preferences()
+        val store = IconAppearanceStore(Preferences().value, launcher.value)
+        val existing = "launcher_1c1c1e_2491ff"
+        for (stored in listOf(existing, "task17_$existing")) {
+            launcher.raw["res"] = stored
+            val entry = checkNotNull(store.current())
+            assertEquals("ic_daiyu_launcher_1c1c1e_2491ff", entry.resourceName)
+            assertEquals(0, launcher.commits) // Reading never rewrites the stored selection.
+        }
+        store.recordCurrent(checkNotNull(store.current()))
+        assertEquals(existing, launcher.raw["res"])
     }
 
     @Test fun failedCommitCannotBeConsumedByExistingOrRecreatedStore() {

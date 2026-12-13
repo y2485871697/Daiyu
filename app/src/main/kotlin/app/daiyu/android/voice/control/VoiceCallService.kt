@@ -53,7 +53,7 @@ internal class VoiceCallService : Service() {
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, (activeOwner?.id ?: 0).toInt(), Intent(this, VoiceCallService::class.java).setAction(STOP).putExtra("owner", activeOwner?.id ?: -1),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.task17_ic_stat_cat)
+        return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_daiyu_stat_cat)
             .setContentTitle("代鱼语音通话中").setContentText("点击返回通话")
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
             .addAction(Notification.Action.Builder(null, "挂断", stop).build()).build()

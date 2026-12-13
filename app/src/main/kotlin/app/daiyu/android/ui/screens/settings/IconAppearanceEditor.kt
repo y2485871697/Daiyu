@@ -36,7 +36,7 @@ import app.daiyu.android.appearance.IconAppearanceCoordinator
 import app.daiyu.android.appearance.iconSyncFailureMessage
 import app.daiyu.android.domain.appearance.IconAppearance
 import app.daiyu.android.domain.appearance.IconThemeMode
-import app.daiyu.android.domain.appearance.Task17IconCatalog
+import app.daiyu.android.domain.appearance.DaiyuIconCatalog
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.screens.assistants.AssistantPreviewButton
@@ -116,8 +116,8 @@ private fun IconSwatches(title: String, id: String, selected: Int, onSelect: (In
     Column {
         Text(title, color = colors.onSurfaceVariantSummary, style = MiuixTheme.textStyles.body2)
         Row(Modifier.fillMaxWidth().selectableGroup()) {
-            Task17IconCatalog.swatches.forEachIndexed { index, value ->
-                val checked = Task17IconCatalog.nearest(selected) == value
+            DaiyuIconCatalog.swatches.forEachIndexed { index, value ->
+                val checked = DaiyuIconCatalog.nearest(selected) == value
                 Box(Modifier.weight(1f).heightIn(min = 40.dp)
                     .selectable(checked, role = Role.RadioButton, onClick = { onSelect(value) })
                     .semantics { contentDescription = "$title：${names[index]}" }

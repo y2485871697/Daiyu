@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import app.daiyu.android.domain.appearance.IconAppearance
 import app.daiyu.android.domain.appearance.IconThemeMode
-import app.daiyu.android.domain.appearance.Task17IconCatalog
+import app.daiyu.android.domain.appearance.DaiyuIconCatalog
 import java.util.WeakHashMap
 
 /** Stores icon appearance preferences and the current launcher icon resource. */
@@ -12,6 +12,7 @@ class IconAppearanceStore internal constructor(
     private val appearance: SharedPreferences,
     private val launcher: SharedPreferences,
 ) {
+    // Keep the existing on-disk namespaces so upgrades retain the chosen colors.
     constructor(context: Context) : this(
         context.applicationContext.getSharedPreferences("task17_icon_appearance", Context.MODE_PRIVATE),
         context.applicationContext.getSharedPreferences("launcher_icon", Context.MODE_PRIVATE),
@@ -41,12 +42,12 @@ class IconAppearanceStore internal constructor(
         fenced.remove(appearance)
     }
 
-    // Preserve the original LauncherIconSync current-resource contract and key.
-    fun recordCurrent(entry: Task17IconCatalog.Entry) {
-        check(launcher.edit().putString("res", entry.sourceResourceName).commit()) { "Current icon could not be persisted" }
+    // Persist the stable value, not the Android resource name that can change between builds.
+    fun recordCurrent(entry: DaiyuIconCatalog.Entry) {
+        check(launcher.edit().putString("res", entry.persistedName).commit()) { "Current icon could not be persisted" }
     }
 
-    fun current(): Task17IconCatalog.Entry? = Task17IconCatalog.fromResourceName(launcher.getString("res", null))
+    fun current(): DaiyuIconCatalog.Entry? = DaiyuIconCatalog.fromResourceName(launcher.getString("res", null))
 
     companion object {
         private val lock = Any()

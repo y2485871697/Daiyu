@@ -81,7 +81,7 @@ internal class UserExecutionService : Service() {
             Intent(this, UserExecutionService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.task17_ic_stat_cat)
+            .setSmallIcon(R.drawable.ic_daiyu_stat_cat)
             .setContentTitle("代鱼任务运行中")
             .setContentText("任务运行或等待处理中")
             .setContentIntent(open)

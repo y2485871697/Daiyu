@@ -16,7 +16,7 @@ class AppCatIconView(context: Context) : View(context) {
         set(value) { field = value; invalidate() }
     var catColor: Int = IconAppearance.DEFAULT_ICON_CAT
         set(value) { field = value; invalidate() }
-    private val cat = checkNotNull(context.getDrawable(R.drawable.task17_ic_cat_mark)).mutate()
+    private val cat = checkNotNull(context.getDrawable(R.drawable.ic_daiyu_cat_mark)).mutate()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val clip = Path()
 

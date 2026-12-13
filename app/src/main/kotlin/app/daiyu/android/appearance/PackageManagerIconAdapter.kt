@@ -33,10 +33,10 @@ class PackageManagerIconAdapter(context: Context) : LauncherComponentPort {
         val launchers = launcherNames ?: pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             .setPackage(packageName), flags).mapTo(hashSetOf()) { it.activityInfo.name }.also { launcherNames = it }
         check(componentName in launchers) { "Alias has no MAIN/LAUNCHER filter: $componentName" }
-        val entry = app.daiyu.android.domain.appearance.Task17IconCatalog.entries.firstOrNull {
+        val entry = app.daiyu.android.domain.appearance.DaiyuIconCatalog.entries.firstOrNull {
             it.componentName(packageName) == componentName
         } ?: error("Alias is outside the icon catalog")
-        val iconId = Task17IconResources.drawableId(contextForResources, entry)
+        val iconId = DaiyuIconResources.drawableId(contextForResources, entry)
         check(iconId != 0 && info.icon == iconId) { "Alias icon is missing or does not match catalog: $componentName" }
         manifestEnabled[componentName] = info.enabled
     }

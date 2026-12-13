@@ -27,7 +27,7 @@ import app.daiyu.android.domain.appearance.IconComponentState
 import app.daiyu.android.domain.appearance.IconNotificationPort
 import app.daiyu.android.domain.appearance.IconThemeMode
 import app.daiyu.android.domain.appearance.LauncherComponentPort
-import app.daiyu.android.domain.appearance.Task17IconCatalog
+import app.daiyu.android.domain.appearance.DaiyuIconCatalog
 import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.screens.settings.AppearanceSettingsScreen
 import app.daiyu.android.ui.screens.settings.IconAppearanceEditor
@@ -49,7 +49,7 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
             val state = states[componentName] ?: IconComponentState.DEFAULT
             return IconComponentSnapshot(state, state == IconComponentState.ENABLED ||
                 state == IconComponentState.DEFAULT &&
-                componentName == Task17IconCatalog.defaultEntry.componentName(context.packageName))
+                componentName == DaiyuIconCatalog.defaultEntry.componentName(context.packageName))
         }
         override fun setState(componentName: String, state: IconComponentState) {
             check(!fail) { "injected launcher failure" }
@@ -116,7 +116,7 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         show(first)
         assertEquals(0, components.writes)
         reveal("icon-appearance-confirm", page).assertIsNotEnabled()
-        for (id in listOf("light", "dark", "cat")) for (index in Task17IconCatalog.swatches.indices) {
+        for (id in listOf("light", "dark", "cat")) for (index in DaiyuIconCatalog.swatches.indices) {
             node("icon-swatch:$id:$index").assertExists()
         }
         swatch("light", 0).performClick()
@@ -127,10 +127,10 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         mainThread {
             val previews = descendants(activity.window.decorView).filterIsInstance<AppCatIconView>()
             assertEquals(2, previews.size)
-            assertEquals(Task17IconCatalog.swatches[0], previews.single { it.contentDescription == "浅色图标预览" }.backgroundColorValue)
-            assertEquals(Task17IconCatalog.swatches[3], previews.single { it.contentDescription == "暗色图标预览" }.backgroundColorValue)
+            assertEquals(DaiyuIconCatalog.swatches[0], previews.single { it.contentDescription == "浅色图标预览" }.backgroundColorValue)
+            assertEquals(DaiyuIconCatalog.swatches[3], previews.single { it.contentDescription == "暗色图标预览" }.backgroundColorValue)
             previews.forEach { preview ->
-                assertEquals("${preview.contentDescription} catColor", Task17IconCatalog.swatches[1], preview.catColor)
+                assertEquals("${preview.contentDescription} catColor", DaiyuIconCatalog.swatches[1], preview.catColor)
             }
         }
         assertEquals(IconAppearance(themeMode = IconThemeMode.DARK), first.store.load())
@@ -138,9 +138,9 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         save()
         val saved = first.store.load()
         assertEquals(IconThemeMode.DARK, saved.themeMode)
-        assertEquals(Task17IconCatalog.swatches[0], saved.iconLightColor)
-        assertEquals(Task17IconCatalog.swatches[3], saved.iconDarkColor)
-        assertEquals(Task17IconCatalog.swatches[1], saved.iconCatColor)
+        assertEquals(DaiyuIconCatalog.swatches[0], saved.iconLightColor)
+        assertEquals(DaiyuIconCatalog.swatches[3], saved.iconDarkColor)
+        assertEquals(DaiyuIconCatalog.swatches[1], saved.iconCatColor)
         assertEquals(saved.selectedIcon(false), first.store.current())
         assertTrue(components.writes > 0)
         node("icon-appearance-confirm").assertIsNotEnabled()
@@ -178,7 +178,7 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         swatch("cat", 1).assertIsSelected()
         reveal("icon-appearance-confirm", page).assertIsEnabled()
         save()
-        assertEquals(Task17IconCatalog.swatches[1], first.store.load().iconCatColor)
+        assertEquals(DaiyuIconCatalog.swatches[1], first.store.load().iconCatColor)
         assertTrue(components.writes > 0)
     }
 
@@ -191,7 +191,7 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         assertEquals(0, components.writes)
         assertEquals(IconAppearance(), coordinator.store.load())
         save()
-        assertEquals(Task17IconCatalog.swatches[0], coordinator.store.load().iconCatColor)
+        assertEquals(DaiyuIconCatalog.swatches[0], coordinator.store.load().iconCatColor)
         assertTrue(components.writes > 0)
     }
 
@@ -204,7 +204,7 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         node("icon-appearance-error").assertExists()
         save()
         assertEquals(IconAppearance(), coordinator.store.load())
-        assertEquals(Task17IconCatalog.defaultEntry, coordinator.store.current())
+        assertEquals(DaiyuIconCatalog.defaultEntry, coordinator.store.current())
         assertTrue(components.writes > 0)
         node("icon-appearance-error").assertDoesNotExist()
     }
@@ -218,7 +218,7 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
         node("icon-appearance-error").assertExists()
         node("icon-appearance-confirm").assertIsEnabled()
         swatch("cat", 1).assertIsSelected()
-        assertEquals(Task17IconCatalog.swatches[1], coordinator.store.load().iconCatColor)
+        assertEquals(DaiyuIconCatalog.swatches[1], coordinator.store.load().iconCatColor)
         mainThread { components.fail = false }
         save()
         node("icon-appearance-error").assertDoesNotExist()
@@ -232,7 +232,7 @@ class IconAppearanceScreenTest : ComposeActivityTestCase() {
             val host = node("icon-test-host").fetchSemanticsNode().boundsInRoot
             for (id in listOf("light", "dark", "cat")) {
                 swatch(id, 0)
-                val bounds = Task17IconCatalog.swatches.indices.map { node("icon-swatch:$id:$it").fetchSemanticsNode().boundsInRoot }
+                val bounds = DaiyuIconCatalog.swatches.indices.map { node("icon-swatch:$id:$it").fetchSemanticsNode().boundsInRoot }
                 bounds.forEach { assertTrue(it.width > 0 && it.left >= host.left - 1 && it.right <= host.right + 1) }
                 bounds.zipWithNext().forEach { (left, right) -> assertTrue(left.right <= right.left + 1) }
             }

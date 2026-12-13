@@ -49,23 +49,26 @@ internal data class ImageSendIdentity(val userId: MessageId, val assistantId: Me
 internal data class FrozenImageSend(val owner: ImageAttachmentOwner, val revision: Long,
     val text: String, val parts: List<ImageSendPart>, val identity: ImageSendIdentity)
 
+internal enum class ImageSendCancellationSource { STOP_BUTTON, CHAT_HIDDEN, EDITOR_ENTER, HOST_CLOSED, CONTROLLER }
+
 /** cancel wins only before the DB acceptance gate. It never undoes an accepted send. */
 internal class ImageSendHandle internal constructor(val owner: ImageAttachmentOwner, val revision: Long,
     private val onCancel: () -> Unit = {}) {
-    private var cancelled = false
+    private var cancellationSource: ImageSendCancellationSource? = null
     private var committing = false
-    fun cancel(): Boolean {
+    fun cancel(source: ImageSendCancellationSource = ImageSendCancellationSource.CONTROLLER): Boolean {
         synchronized(this) {
             if (committing) return false
-            cancelled = true
+            if (cancellationSource == null) cancellationSource = source
         }
         // The callback can cancel active summary transport; never invoke it under this monitor.
         onCancel()
         return true
     }
-    @Synchronized internal fun isCancelled(): Boolean = cancelled
+    @Synchronized internal fun isCancelled(): Boolean = cancellationSource != null
+    @Synchronized internal fun firstCancellationSource(): ImageSendCancellationSource? = cancellationSource
     @Synchronized internal fun beginCommit(): Boolean {
-        if (cancelled || committing) return false
+        if (cancellationSource != null || committing) return false
         committing = true
         return true
     }

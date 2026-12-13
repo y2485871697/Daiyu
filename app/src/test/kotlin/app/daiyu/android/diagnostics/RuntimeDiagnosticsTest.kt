@@ -1,6 +1,11 @@
 package app.daiyu.android.diagnostics
 
+import app.daiyu.android.ChatController.PreparationRevocation
+import app.daiyu.android.ImageSendCancellationSource
+import app.daiyu.android.ImageSendHandle
 import app.daiyu.android.domain.*
+import app.daiyu.android.media.ImageAttachmentOwner
+import java.util.concurrent.CancellationException
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.file.Files
@@ -94,6 +99,49 @@ class RuntimeDiagnosticsTest {
             assertFalse(row.toString().contains("private payload"))
             RuntimeDiagnostics.clear()
             assertEquals(0, RuntimeDiagnostics.export().length())
+        } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
+    }
+
+    @Test fun contextCancellationDistinguishesImageRevocationAndWorkerInterruptAfterRingRotation() {
+        RuntimeDiagnostics.install(Files.createTempDirectory("send-context-cancellations").toFile())
+        val directory = installedTraceRoot()
+        val retained = directory.resolve("send-context-cancellations.jsonl")
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false
+        try {
+            val handle = ImageSendHandle(ImageAttachmentOwner("private-chat", "private-editor"), 1)
+            assertTrue(handle.cancel(ImageSendCancellationSource.CHAT_HIDDEN))
+            assertTrue(handle.cancel(ImageSendCancellationSource.HOST_CLOSED))
+            assertFalse(handle.beginCommit())
+            val failure = CancellationException("private payload").apply {
+                stackTrace = arrayOf(StackTraceElement("app.daiyu.android.context.ContextPreparationCoordinator", "freeze", "Source.kt", 117))
+            }
+            RuntimeDiagnostics.sendContextCancellation(failure, null, handle.firstCancellationSource(), true, false)
+            RuntimeDiagnostics.awaitWrites()
+            assertFalse(retained.exists())
+            RuntimeDiagnostics.enabled = true
+            RuntimeDiagnostics.sendContextCancellation(failure, null, handle.firstCancellationSource(), true, false)
+            RuntimeDiagnostics.sendContextCancellation(failure, PreparationRevocation.EXECUTION_LEASE, null, true, false)
+            RuntimeDiagnostics.sendContextCancellation(failure, null, null, false, true)
+            RuntimeDiagnostics.awaitWrites()
+            assertEquals(3, RuntimeDiagnostics.export().length()) // No duplicates between ring and retained rows.
+            for (index in 0..2) directory.resolve("trace-$index.jsonl").delete()
+            val rows = RuntimeDiagnostics.export()
+            assertEquals(3, rows.length())
+            val imageRow = rows.getJSONObject(0)
+            val image = imageRow.getJSONObject("send_cancellation")
+            assertEquals("SEND_CONTEXT_CANCELLATION", imageRow.getString("stage"))
+            assertEquals("CANCELLED", imageRow.getString("failure_kind"))
+            assertEquals("freeze", imageRow.getJSONArray("frames").getJSONObject(0).getString("method"))
+            assertEquals("CHAT_HIDDEN", image.getString("image_source"))
+            assertTrue(image.getBoolean("token_cancelled"))
+            assertFalse(image.getBoolean("worker_interrupted"))
+            assertEquals("EXECUTION_LEASE", rows.getJSONObject(1).getJSONObject("send_cancellation").getString("revocation"))
+            val interrupt = rows.getJSONObject(2).getJSONObject("send_cancellation")
+            assertTrue(interrupt.getBoolean("worker_interrupted"))
+            assertFalse(interrupt.getBoolean("token_cancelled"))
+            for (secret in listOf("private-chat", "private-editor", "private payload")) assertFalse(rows.toString().contains(secret))
+            RuntimeDiagnostics.clear()
+            assertFalse(retained.exists())
         } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
     }
 

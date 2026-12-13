@@ -69,8 +69,8 @@ internal class ImageChatHost private constructor(controller: ChatController) {
     internal class Attempt(val submission: ImageAttachmentSubmission, val text: String) {
         var handle: ImageSendHandle? = null
         var cancelled = false
-        fun cancel(): Boolean {
-            if (handle?.cancel() == false) return false
+        fun cancel(source: ImageSendCancellationSource): Boolean {
+            if (handle?.cancel(source) == false) return false
             cancelled = true
             return true
         }
@@ -157,7 +157,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
 
     fun enter(conversation: String?, prepared: QueuedThumbnails? = null) {
         visit++
-        abandon(session)
+        abandon(session, ImageSendCancellationSource.EDITOR_ENTER)
         session = sessions.getOrPut(conversation) { Session(conversation) }
         session.abandoned = false
         persist()
@@ -174,7 +174,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         if (interactionEnded) {
             visit++
             cancelTransient(session)
-            session.attempt?.cancel()
+            session.attempt?.cancel(ImageSendCancellationSource.CHAT_HIDDEN)
         }
         if (thumbnailsChanged && showThumbnails) {
             renewPreviews(conversation)
@@ -432,7 +432,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
      */
     fun cancelPreparation(expected: Session, attempt: Attempt): Boolean? {
         if (closed || !visible || session !== expected || expected.attempt !== attempt || expected.uncertain) return null
-        return attempt.cancel().also { won ->
+        return attempt.cancel(ImageSendCancellationSource.STOP_BUTTON).also { won ->
             notice(if (won) "已请求取消准备" else "已进入提交")
             changed()
         }
@@ -521,10 +521,10 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         target.attachments.state.value.preview?.let(target.attachments::closePreview)
     }
 
-    private fun abandon(target: Session) {
+    private fun abandon(target: Session, source: ImageSendCancellationSource) {
         target.abandoned = true
         cancelTransient(target)
-        target.attempt?.cancel()
+        target.attempt?.cancel(source)
         // Ready references (especially UNKNOWN) belong to this stable draft, not this visit.
         persist()
     }
@@ -539,7 +539,8 @@ internal class ImageChatHost private constructor(controller: ChatController) {
     fun close() {
         if (closed) return
         closed = true; visible = false; thumbnailsVisible = false; visit++
-        abandon(session); lease.close(); mediaPreviews?.close(); historyLoader = null; mediaPreviews = null
+        abandon(session, ImageSendCancellationSource.HOST_CLOSED)
+        lease.close(); mediaPreviews?.close(); historyLoader = null; mediaPreviews = null
         controller.revokeImageProvider()
         changed = {}; notice = {}; settled = { _, _ -> null }
     }

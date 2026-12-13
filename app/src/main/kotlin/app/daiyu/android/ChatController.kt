@@ -488,7 +488,7 @@ class ChatController internal constructor(private val application:Application,
     private val reasoningListeners=mutableMapOf<(Message, ModelEvent)->Unit,Any>()
     private val runRevocationListeners=mutableSetOf<(Message)->Unit>()
     private var closed=false
-    private enum class PreparationRevocation {
+    internal enum class PreparationRevocation {
         CONTEXT_VISIT, GLOBAL_STOP, CONTROLLER_CLOSE, VIDEO_ROUTE, EXECUTION_LEASE,
         VOICE_DISCARD, TEXT_CANCEL, TEXT_UI_DETACH, SHIZUKU, PLATFORM_ACTION,
         GUI, VIRTUAL_DISPLAY, TERMINAL_JOB, TERMINAL, MCP, BROWSER,
@@ -4559,6 +4559,12 @@ class ChatController internal constructor(private val application:Application,
                     app.daiyu.android.domain.context.ContextRevision.digest(regenerationCut ?: actionRevision.original))
             } else coordinator.prepare(frozen)
         } catch (failure: Exception) {
+            if (failure is java.util.concurrent.CancellationException || failure is InterruptedException) {
+                val interrupted = Thread.currentThread().isInterrupted || failure is InterruptedException
+                val (revocation, tokenCancelled) = synchronized(this) { token.revocation to token.cancellation.isCancelled }
+                RuntimeDiagnostics.sendContextCancellation(failure, revocation, imageAttempt?.handle?.firstCancellationSource(),
+                    tokenCancelled, interrupted)
+            }
             logSendModelPreparationFailure("context", failure)
             problem = when (failure) {
                 is java.util.concurrent.CancellationException ->

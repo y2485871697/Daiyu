@@ -183,7 +183,9 @@ private fun Document(document: ToolDisclosureUi, showTitle: Boolean = true) {
         } else SelectionContainer {
             if (code) Box(surface.testTag("tool-document-frame:${document.title}")) {
                 Column(Modifier.fillMaxWidth().padding(previewPadding), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(document.text, Modifier.fillMaxWidth().testTag("tool-document:${document.title}"), style = style, color = colors.text)
+                    Text(document.text, Modifier.fillMaxWidth().testTag("tool-document:${document.title}"), style = style,
+                        maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        onTextLayout = { if (it.hasVisualOverflow) overflows = true }, color = colors.text)
                     if (overflows) MoreContentHint(document.title)
                 }
             } else Text(document.text, surface.padding(vertical = 2.dp)

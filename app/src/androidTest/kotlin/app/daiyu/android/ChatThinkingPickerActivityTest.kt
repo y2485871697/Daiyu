@@ -28,9 +28,12 @@ class ChatThinkingPickerActivityTest : WiredActivityTestCase(object : MotionDura
         }
     }
 
-    private fun openPicker() {
+    private fun openPicker(manualClock: Boolean = false) {
         val reasoning = node("chat-reasoning")
         awaitNodeTouchReady(reasoning)
+        // Compose tests cancel infinite transitions that start with autoAdvance enabled.
+        // Take control before the picker (and its sky) first enters composition.
+        if (manualClock) ui.mainClock.autoAdvance = false
         reasoning.performClick()
         awaitUniqueTag("chat-thinking-title")
         awaitDialogEnter(node("chat-thinking-title"))
@@ -125,10 +128,9 @@ class ChatThinkingPickerActivityTest : WiredActivityTestCase(object : MotionDura
     }
 
     fun testIdleStarsMoveWithoutMovingThumbOrChangingTheSelection() {
-        openPicker()
-        val slider = node("thinking-depth-slider")
-        ui.mainClock.autoAdvance = false
         try {
+            openPicker(manualClock = true)
+            val slider = node("thinking-depth-slider")
             slider.performTouchInput { click(center) }
             ui.mainClock.advanceTimeBy(320)
             val first = sliderPixels()

@@ -1,6 +1,7 @@
 package app.daiyu.android.model
 
 import app.daiyu.android.domain.*
+import app.daiyu.android.diagnostics.ModelStreamProgress
 import java.io.BufferedReader
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -9,6 +10,7 @@ import java.io.InputStreamReader
 internal class ProviderRequestTrace(
     private val kind: ModelRequestKind = ModelRequestKind.POST,
     private val now: () -> Long = System::nanoTime,
+    private val progress: ModelStreamProgress.Request? = null,
 ) {
     private val redactions = mutableListOf<String>()
     val diagnosticRedactions: List<String> get() = redactions.toList()
@@ -52,6 +54,7 @@ internal class ProviderRequestTrace(
     }
     fun frameReceived() {
         frames++
+        progress?.frame()
         lastFrame = now()
         phase = ModelTransportPhase.DECODING
     }

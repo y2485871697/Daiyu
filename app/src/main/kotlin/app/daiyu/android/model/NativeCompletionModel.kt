@@ -1,6 +1,9 @@
 package app.daiyu.android.model
 
 import app.daiyu.android.domain.delegation.ChildModelPostObservation
+import app.daiyu.android.diagnostics.ModelStreamProgress.Outcome
+import app.daiyu.android.diagnostics.ModelStreamProgress.Point
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.model.images.FrozenMessageImagePlan
@@ -125,13 +128,27 @@ class NativeCompletionModel internal constructor(
             VoiceSearchRequestTrace.policy(settings.protocol, settings.requestOptions, request)
             var deliveryFailure: Exception? = null
             var voiceSearch: VoiceSearchRequestTrace? = null
+            val progress = RuntimeDiagnostics.beginNativeModelStream()
+            var requestCompleted = false
             val eventBuffer = StreamEventBuffer({ event ->
                 checkCancelled()
                 try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
+                if (event is ModelEvent.TextDelta) progress?.mark(Point.FIRST_TEXT_DELIVERED)
             }, immediateReasoning = summaryRequest)
-            val deliver: (ModelEvent) -> Unit = { event -> voiceSearch?.received(event); eventBuffer.accept(event) }
+            val deliver: (ModelEvent) -> Unit = { event ->
+                if (progress != null) when (event) {
+                    is ModelEvent.ReasoningDelta -> {
+                        progress.mark(Point.FIRST_REASONING)
+                        progress.mark(Point.LAST_REASONING)
+                    }
+                    is ModelEvent.TextDelta -> progress.mark(Point.FIRST_TEXT_DECODED)
+                    else -> Unit
+                }
+                voiceSearch?.received(event)
+                eventBuffer.accept(event)
+            }
             var owned: ModelHttpConnection? = null
-            val trace = ProviderRequestTrace().also { it.redactRequest(request) }
+            val trace = ProviderRequestTrace(progress = progress).also { it.redactRequest(request) }
             var configuringRequest = true
             try {
                 checkCancelled()
@@ -155,8 +172,10 @@ class NativeCompletionModel internal constructor(
                 val status = conn.responseCode {
                     ChildModelPostObservation.sent()
                     trace.phase = ModelTransportPhase.WAITING_HEADERS
+                    progress?.mark(Point.SENT)
                     voiceSearch?.sent()
                 }
+                progress?.mark(Point.HEADERS)
                 trace.headersReceived(); trace.responseHeaders(conn)
                 checkCancelled()
                 if (status !in 200..299) throw ProviderHttpFailure.from(conn, status, cancelled::get, request = request)
@@ -167,6 +186,7 @@ class NativeCompletionModel internal constructor(
                     val row = NativeCompletionStream.read(settings.protocol, reader, cancelled::get, deliver,
                         if (settings.requestOptions.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint, tools)) NativeSearchPolicy.family(endpoint) else null, summaryRequest)
                     trace.completionReceived()
+                    progress?.mark(Point.TERMINAL)
                     voiceSearch?.completed()
                     checkCancelled()
                     app.daiyu.android.model.images.FrozenMessageImagePlan.rejectRawImageNode(row)
@@ -176,6 +196,7 @@ class NativeCompletionModel internal constructor(
                     checkCancelled(); pending = calls
                 }
                 checkCancelled()
+                requestCompleted = true
             } catch (original: Exception) {
                 var failure = original
                 if (failure !== deliveryFailure && failure !is ModelDeliveryRejectedException && !cancelled.get()) {
@@ -192,6 +213,11 @@ class NativeCompletionModel internal constructor(
                 retry.failed(classified)
                 throw classified
             } finally {
+                progress?.end(when {
+                    requestCompleted -> Outcome.COMPLETED
+                    cancelled.get() || Thread.currentThread().isInterrupted -> Outcome.INTERRUPTED
+                    else -> Outcome.FAILED
+                })
                 voiceSearch?.close(cancelled.get() || Thread.currentThread().isInterrupted)
                 bytes.close()
                 try { owned?.errorStream?.close() } catch (_: Exception) {}

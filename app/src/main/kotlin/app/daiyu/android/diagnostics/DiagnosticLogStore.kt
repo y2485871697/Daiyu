@@ -137,6 +137,7 @@ internal class DiagnosticLogStore(
             .put("frame_performance", frames.export())
             .put("runtime_trace", RuntimeDiagnostics.export())
             .put("child_task_trace", RuntimeDiagnostics.exportChildTasks())
+            .put("native_model_streams", RuntimeDiagnostics.exportModelStreams())
             .put("privacy", "Fixed stages, outcomes, numeric timings/sizes/memory, code stack locations and child request routing identities; no chat, keys, endpoint, headers, tool arguments, paths or device identifiers.")
             .toString().toByteArray(Charsets.UTF_8)
     }

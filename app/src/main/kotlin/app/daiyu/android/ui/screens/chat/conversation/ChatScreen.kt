@@ -485,7 +485,7 @@ internal fun DaiyuChatScreen(
     }
     val headerGeometry = remember { ChatHeaderGeometry() }
     ChatMenuLayer(modifier.fillMaxSize()) {
-    Box(Modifier.fillMaxSize().onGloballyPositioned {
+    Box(Modifier.fillMaxSize().traceChatTextSelection(ChatSelectionSurface.CHAT).onGloballyPositioned {
         overlayOrigin = it.positionInRoot()
         callCoordinates.host = it
     }) {
@@ -528,6 +528,7 @@ internal fun DaiyuChatScreen(
             }, messages = { topInset, bottomInset ->
             androidx.compose.runtime.key(state.conversationKey) {
                 ChatMessageList(displayedTurns, actions, Modifier.fillMaxSize().then(dismissInputOnTap)
+                    .traceChatTextSelection(ChatSelectionSurface.LIST)
                     .onGloballyPositioned { headerGeometry.messages = it }
                     .drawWithContent { headerGeometry.trace(state.progressText != null); drawContent() },
                     state.scrollRequest, turnExtras, imageLoader, dedicatedTool, toolContent, bottomInset, state.timeline, state.compressionActivity,

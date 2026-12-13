@@ -54,8 +54,8 @@ class MarkdownTableStyleContract(unittest.TestCase):
     def test_existing_width_reveal_and_grouping_stay_in_place(self):
         for token in ["table.header.size > 32", "indices.chunked(32)", "MarkdownText.tableColumnWidthEms(table.widthHeader ?: table.header)",
                       "style.fontSize.toDp()", "derivedStateOf { visibility.value > offsets[0] }", "rememberMarkdownVisibility(visibility, offsets[column], lengths[column])",
-                      "MarkdownInlineText(cell, openLink", "SelectionContainer"]:
-            source = self.table if token != "SelectionContainer" else (ROOT / (BASE + "MessageMarkdown.kt")).read_text()
+                      "MarkdownInlineText(cell, openLink", "TracedMarkdownSelection"]:
+            source = self.table if token != "TracedMarkdownSelection" else (ROOT / (BASE + "MessageMarkdown.kt")).read_text()
             self.assertIn(token, source)
 
     def test_window_continuations_hide_only_the_header_and_keep_width_context(self):

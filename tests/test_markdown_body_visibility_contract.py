@@ -300,7 +300,9 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('inkHeight(actual) <= (available ?: clearance.availableHeight(frame.coordinates)) + .01f', clearance)
         self.assertIn('publication?.setPending(owner, false)', clearance)
         self.assertNotIn('drawText(', clearance)
-        self.assertIn('SelectionContainer {', ui)
+        self.assertIn('TracedMarkdownSelection {', ui)
+        self.assertIn('SelectionContainer(Modifier.traceChatTextSelection(',
+                      (BASE / 'ChatTextSelectionTrace.kt').read_text())
         helper = (BASE / 'MarkdownVisibility.kt').read_text()
         self.assertIn('derivedStateOf { (parent.value - start).coerceIn(0, length) }', helper)
 

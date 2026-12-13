@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -251,7 +250,7 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
     val clearance = LocalStreamingTextClearance.current
     val painted = if (clearance != null) remember(clearance) { mutableMapOf<Int, TextLayoutResult>() } else null
     CompositionLocalProvider(LocalMarkdownPaintedText provides painted) {
-      SelectionContainer {
+      TracedMarkdownSelection {
         if (visibility == null && visibleCharacters <= 0) Box(modifier)
         else if (blocks == null) ClearanceText(AnnotatedString(text), 0, modifier, messageBodyStyle())
         else if (blocks.singleOrNull() is MarkdownBlock.Paragraph) {

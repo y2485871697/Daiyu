@@ -1404,29 +1404,44 @@ class MessageMarkdownTest : WiredActivityTestCase() {
     }
 
     fun testBothAssistantBodiesStillOfferTextSelectionWithoutOpeningLinks() {
-        for (mixed in listOf(false, true)) {
-            show {
-                Column(Modifier.testTag("selectable")) {
-                    AssistantTurn(ChatTurnUi.Assistant("selection", status = RunStatus.RUNNING,
-                        finalText = if (mixed) "" else source,
-                        content = if (mixed) listOf(MessageContentUi.Text("body", source)) else emptyList(),
-                    ), ChatScreenActions())
+        val presses = CopyOnWriteArrayList<org.json.JSONObject>()
+        app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") == "chat_text_selection_press") presses += row
+        }.use {
+            for (mixed in listOf(false, true)) {
+                presses.clear()
+                show {
+                    Box(Modifier.traceChatTextSelection(ChatSelectionSurface.CHAT)) {
+                        Column(Modifier.traceChatTextSelection(ChatSelectionSurface.LIST).testTag("selectable")) {
+                            AssistantTurn(ChatTurnUi.Assistant("selection", status = RunStatus.RUNNING,
+                                finalText = if (mixed) "" else source,
+                                content = if (mixed) listOf(MessageContentUi.Text("body", source)) else emptyList(),
+                            ), ChatScreenActions())
+                        }
+                    }
                 }
+                val target = body("selectable")
+                val layouts = mutableListOf<TextLayoutResult>()
+                target.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+                val point = layouts.single().getBoundingBox(1).center
+                target.performTouchInput { click(point) }
+                ui.waitForIdle()
+                assertTrue("ordinary taps should not be retained", presses.isEmpty())
+                target.performTouchInput { longClick(point) }
+                // The standard SelectionContainer exposes two handle semantics in its popups.
+                val selectionHandle = SemanticsMatcher("selection handle") { node ->
+                    node.config.any { it.key.name == "SelectionHandleInfo" }
+                }
+                ui.waitUntil(timeoutMillis = 5_000) {
+                    ui.onAllNodes(selectionHandle, useUnmergedTree = true).fetchSemanticsNodes().size == 2
+                }
+                assertTrue("selection must not activate a link", opened.isEmpty())
+                assertEquals(setOf("CHAT", "LIST", "MARKDOWN"), presses.map { it.getString("surface") }.toSet())
+                assertEquals(1, presses.map { it.getLong("down_uptime_ms") }.distinct().size)
+                val markdown = presses.single { it.getString("surface") == "MARKDOWN" }
+                assertTrue(markdown.getBoolean("text_handle_feedback_requested"))
+                assertFalse(markdown.getBoolean("consumed_move_before_timeout"))
             }
-            val target = body("selectable")
-            val layouts = mutableListOf<TextLayoutResult>()
-            target.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
-            val point = layouts.single().getBoundingBox(1).center
-            target.performTouchInput { longClick(point) }
-            // The standard SelectionContainer exposes two handle semantics in its popups.
-            // Match by published semantics name rather than importing foundation internals.
-            val selectionHandle = SemanticsMatcher("selection handle") { node ->
-                node.config.any { it.key.name == "SelectionHandleInfo" }
-            }
-            ui.waitUntil(timeoutMillis = 5_000) {
-                ui.onAllNodes(selectionHandle, useUnmergedTree = true).fetchSemanticsNodes().size == 2
-            }
-            assertTrue("selection must not activate a link", opened.isEmpty())
         }
     }
 

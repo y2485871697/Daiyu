@@ -222,6 +222,25 @@ class FramePerformanceLogTest {
         assertFalse(File(dir, "chat-scroll-stalls-0.jsonl").exists())
     }
 
+    @Test fun selectionPressSurvivesOrdinaryRotationAndIsClearedWithOtherDiagnostics() = fixture { dir, log ->
+        log.setEnabled(true)
+        val epoch = log.captureEpoch()!!
+        val press = JSONObject().put("kind", "chat_geometry").put("event", "chat_text_selection_press")
+            .put("surface", "MARKDOWN").put("duration_ms", 612)
+        log.append(epoch, press)
+        log.export()
+        repeat(24) {
+            log.append(epoch, row(it).put("fixed", "x".repeat(500))); log.export()
+        }
+        val exported = log.export()
+        assertFalse(exported.getJSONArray("windows").toString().contains("chat_text_selection_press"))
+        assertEquals(1, exported.getJSONArray("chat_text_selection").length())
+        assertEquals(612, exported.getJSONArray("chat_text_selection").getJSONObject(0).getInt("duration_ms"))
+        log.clear()
+        assertEquals(0, log.export().getJSONArray("chat_text_selection").length())
+        assertFalse(File(dir, "chat-text-selection-0.jsonl").exists())
+    }
+
     @Test fun navigationPacingSurvivesRotationButDoesNotBridgeDifferentMotionOrLostCallbacks() = fixture { dir, log ->
         log.setEnabled(true)
         val epoch = log.captureEpoch()!!

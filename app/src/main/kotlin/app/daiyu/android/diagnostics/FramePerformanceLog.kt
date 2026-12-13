@@ -163,6 +163,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     private val lock = Any()
     private val fileLock = Any()
     private val motionFileBytes = minOf(maxFileBytes, 512L * 1024)
+    private val selectionFileBytes = minOf(maxFileBytes, 32L * 1024)
     @Volatile private var enabled = false
     @Volatile private var epoch = 0L
     private var executor: ThreadPoolExecutor? = null
@@ -207,6 +208,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                 catch (_: Exception) { writeFailures.incrementAndGet() }
                                 if (row.optString("kind") == "chat_geometry" && row.optString("event") in workflowMotionEvents)
                                     writeRow(bytes, "workflow-motion", motionFileBytes)
+                                if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_text_selection_press")
+                                    writeRow(bytes, "chat-text-selection", selectionFileBytes)
                                 if (row.optLong("max_us") >= CHAT_SCROLL_STALL_US &&
                                     row.optString("page").contains("/chat-scroll=") && row.has("frames"))
                                     writeRow(bytes, "chat-scroll-stalls", motionFileBytes)
@@ -244,7 +247,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     }
     fun clear() = synchronized(fileLock) {
         synchronized(lock) { epoch++ } // Queued writes and in-progress callback windows belong to the old capture epoch.
-        for (prefix in listOf("frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames")) for (index in 0..2)
+        for (prefix in listOf("frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection")) for (index in 0..2)
             File(directory, "$prefix-$index.jsonl").let { check(!it.exists() || it.delete()) }
         queueDrops.set(0); writeFailures.set(0); captureFailures.set(0)
     }
@@ -283,6 +286,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
             val workflowMotion = exportRows("workflow-motion", motionFileBytes)
             val scrollStalls = exportRows("chat-scroll-stalls", motionFileBytes)
             val navigation = exportRows("navigation-frames", motionFileBytes)
+            val textSelection = exportRows("chat-text-selection", selectionFileBytes)
             JSONObject().put("format", "daiyu-page-frames").put("version", 1)
                 .put("units", "microseconds unless named otherwise").put("max_retained_bytes", maxFileBytes * 3)
                 .put("queue_dropped_windows", queueDrops.get()).put("write_failures", writeFailures.get())
@@ -297,6 +301,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("windows", windows).put("workflow_motion", workflowMotion)
                 .put("workflow_motion_max_retained_bytes", motionFileBytes * 3)
                 .put("chat_scroll_stalls", scrollStalls).put("chat_scroll_stalls_max_retained_bytes", motionFileBytes * 3)
+                .put("chat_text_selection", textSelection)
                 .put("navigation_frames", navigation).put("navigation_frames_max_retained_bytes", motionFileBytes * 3)
                 .put("navigation_vsync_columns", JSONArray(listOf("frame_index", "actual_minus_intended_us", "since_previous_callback_vsync_us")))
                 .put("navigation_vsync_note", "App Choreographer vsync timestamps, not display presentation. -1 means unavailable or incomparable.")
@@ -306,6 +311,6 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     private companion object {
         // Keep existing numeric geometry apart from noisy frame and text rows.
         val workflowMotionEvents = setOf("workflow_extent_animation_start", "disclosure_draw", "tail", "restore",
-            "follow", "list_anchor_correction", "workflow_terminal_tail")
+            "follow", "list_anchor_correction", "workflow_terminal_tail", "reply_ink_wait", "reply_body_blocked")
     }
 }

@@ -5,6 +5,7 @@ import app.daiyu.android.workspace.PrivateWorkspacePaths
 import app.daiyu.android.workspace.WorkspaceRootfsRoot
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -12,6 +13,7 @@ import java.security.MessageDigest
 
 internal const val DELIVERY_TOOL = "deliver_files"
 internal const val MAX_FILES = 12
+internal const val MAX_BROWSER_HTML_BYTES = 2 * 1024 * 1024
 private const val MAX_BYTES = 512L * 1024 * 1024
 
 internal data class DeliveryRequest(val path: String, val description: String) {
@@ -29,8 +31,11 @@ internal data class DeliveryRequest(val path: String, val description: String) {
 internal data class DeliveryFile(val request: DeliveryRequest, val bytes: Long, val fingerprint: String) {
     val name get() = request.path.substringAfterLast('/')
     val extension get() = name.substringAfterLast('.', "").lowercase()
+    val html get() = extension == "html" || extension == "htm"
     init { require(bytes in 0..MAX_BYTES && fingerprint.matches(Regex("[a-f0-9]{64}"))) }
 }
+
+internal class DeliveryHtmlDocument(val name: String, val markup: String)
 
 /** Relative to the file browser's root, not to the conversation's working directory. */
 internal data class DeliveryWorkspaceLocation(val relative: String, val rootfs: WorkspaceRootfsRoot?)
@@ -62,6 +67,13 @@ internal class DeliveryFiles(private val filesDir: File, root: File) {
         check(inspect(file.request, file.bytes, null, cancelled) == file) { "delivery_file_changed" }
         val relative = (paths.rootParts.drop(prefix.size) + file.request.path).joinToString("/")
         return DeliveryWorkspaceLocation(relative, rootfs)
+    }
+
+    fun readHtml(file: DeliveryFile, cancelled: () -> Boolean): DeliveryHtmlDocument {
+        require(file.html && file.bytes <= MAX_BROWSER_HTML_BYTES)
+        val output = ByteArrayOutputStream(file.bytes.toInt())
+        check(inspect(file.request, file.bytes, output, cancelled) == file) { "delivery_file_changed" }
+        return DeliveryHtmlDocument(file.name, output.toString(Charsets.UTF_8.name()).removePrefix("\uFEFF"))
     }
 
     /** Write only into a private staging area, never directly into an external target. */

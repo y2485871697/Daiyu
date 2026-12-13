@@ -46,6 +46,9 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
 
+// Indexed history is already complete; live rows supply their exact reveal receipt.
+internal val LocalDeliveryPresentationReady = compositionLocalOf { true }
+
 internal fun hasDeliveries(turn: ChatTurnUi.Assistant): Boolean = turn.status == RunStatus.COMPLETED &&
     turn.workProcess?.segments?.any { segment -> segment.steps.any { it.deliveryReceipt != null } } == true
 
@@ -121,7 +124,7 @@ private suspend fun DeliveryActions.preview(context: Context, owner: String, fil
 
 @Composable
 internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: DeliveryActions, active: Boolean) {
-    if (owner == null || !hasDeliveries(turn)) return
+    if (owner == null || !hasDeliveries(turn) || !LocalDeliveryPresentationReady.current) return
     val files = remember(owner, turn.workProcess) { delivered(turn, owner) }
     if (files.isEmpty()) return
     key(owner, turn.listKey, files) {
@@ -155,7 +158,11 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
             }
         }
         fun open(file: DeliveryFile) {
-            if (file.previewable) preview = file else actions.run(owner, listOf(file), DeliveryAction.OPEN)
+            when {
+                file.html -> actions.run(owner, listOf(file), DeliveryAction.BROWSE_HTML)
+                file.previewable -> preview = file
+                else -> actions.run(owner, listOf(file), DeliveryAction.OPEN)
+            }
         }
         Column(Modifier.fillMaxWidth().padding(top = 8.dp)
             .streamingWorkflowSurface(colors.surface, colors.line, 12.dp,
@@ -235,7 +242,8 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                             run(if (context.packageManager.canRequestPackageInstalls()) DeliveryAction.INSTALL else DeliveryAction.SETTINGS)
                         })
                     } else {
-                        if (file.previewable) add(DeliveryMenuOption("预览文件", DaiyuIcons.File, DaiyuFeatureColor.AMBER) { preview = file })
+                        if (file.html) add(DeliveryMenuOption("在浏览器中打开", DaiyuIcons.Browser, DaiyuFeatureColor.TEAL) { open(file) })
+                        else if (file.previewable) add(DeliveryMenuOption("预览文件", DaiyuIcons.File, DaiyuFeatureColor.AMBER) { preview = file })
                         add(DeliveryMenuOption("用其他应用打开", DaiyuIcons.Export, DaiyuFeatureColor.VIOLET) { run(DeliveryAction.OPEN) })
                     }
                     add(DeliveryMenuOption("保存到手机", DaiyuIcons.Import, DaiyuFeatureColor.TEAL) { run(DeliveryAction.SAVE) })

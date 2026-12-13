@@ -2693,7 +2693,10 @@ internal fun ChatMessageList(
                                         else if (detachedControlsReady) playback?.control?.releaseDetachedControls(turn)
                                     }
                                 })
-                            turnExtras(turn)
+                            // Run completion can precede the last visible characters and workflow handoff.
+                            // Ask the same exact-turn receipts used by the reply rather than using a delay.
+                            val deliveryReady = !hasDeliveries(turn) || projectionReady(turn) && revealSettled(turn)
+                            CompositionLocalProvider(LocalDeliveryPresentationReady provides deliveryReady) { turnExtras(turn) }
                         } }
                         }
                     }

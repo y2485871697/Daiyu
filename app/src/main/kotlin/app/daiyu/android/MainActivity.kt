@@ -1468,12 +1468,16 @@ class MainActivity : ComponentActivity() {
     private var browserResumeTarget by mutableStateOf<BrowserResumeTarget?>(null)
     private var browserVisualEpoch by mutableStateOf(0L)
     private var browserVisualVisit by mutableStateOf<BrowserVisualVisit?>(null)
+    private var deliveryHtmlVisit by mutableStateOf<app.daiyu.android.delivery.DeliveryHtmlDocument?>(null)
     private val humanBrowsers = mutableMapOf<ConversationId?, LocalBrowserVisual>()
     private fun closeBrowserVisualVisit(clearTarget: Boolean = true) {
         browserVisualEpoch++
         val original = browserVisualVisit
         browserVisualVisit = null
-        if (clearTarget) browserResumeTarget = null
+        if (clearTarget) {
+            browserResumeTarget = null
+            deliveryHtmlVisit = null
+        }
         original?.close()
     }
     private fun browserVisualPageCurrent(original: BrowserVisualVisit): Boolean =
@@ -2338,7 +2342,12 @@ class MainActivity : ComponentActivity() {
     private fun workspaceCurrent(visit: WorkspaceVisit) = workspacePresented(visit) && voiceForeground
     private val deliveryActions = app.daiyu.android.delivery.DeliveryActions(this, { controller },
         current = { owner -> activityUsable() && selected?.id?.value == owner && retainedPage == "chat" && !sidebarVisible },
-        openLocation = { location -> openLinuxSettings(filesOnly = true, initialDelivery = location) })
+        openLocation = { location -> openLinuxSettings(filesOnly = true, initialDelivery = location) },
+        openHtml = { document ->
+            closeBrowserVisualVisit()
+            retainedPage = "browser"
+            deliveryHtmlVisit = document
+        })
 
     private fun openConversationWorkspace() {
         if (!activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible ||
@@ -3489,7 +3498,12 @@ class MainActivity : ComponentActivity() {
                 }
                 if (retainedPage == "browser") {
                     val original = browserVisualVisit
-                    if (original != null) key(original) {
+                    val document = deliveryHtmlVisit
+                    if (document != null) key(document) {
+                        app.daiyu.android.ui.screens.browser.DeliveryHtmlBrowser(document, onDismiss = {
+                            if (activityUsable() && retainedPage == "browser" && deliveryHtmlVisit === document) returnToChat()
+                        })
+                    } else if (original != null) key(original) {
                         app.daiyu.android.ui.screens.browser.BrowserVisualScreen(original,
                             ownerCurrent = { browserVisualPageCurrent(original) },
                             uiState = browserResumeTarget?.presentation,

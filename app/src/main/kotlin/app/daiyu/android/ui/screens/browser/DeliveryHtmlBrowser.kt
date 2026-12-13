@@ -1,0 +1,85 @@
+package app.daiyu.android.ui.screens.browser
+
+import android.annotation.SuppressLint
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.daiyu.android.R
+import app.daiyu.android.browser.ported.ui.chat.StandardChatSheet
+import app.daiyu.android.browser.ported.ui.theme.OpenMinisBrowserTheme
+import app.daiyu.android.delivery.DeliveryHtmlDocument
+import app.daiyu.android.ui.haptics.material.IconButton
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+// This preview uses the browser's sheet but never loads a delivered file into a task/network tab.
+private const val OFFLINE_HTML_PREFIX = "<!doctype html><meta charset=utf-8><meta http-equiv=\"Content-Security-Policy\" " +
+    "content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+    "img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'\">"
+
+@SuppressLint("SetJavaScriptEnabled") // Inline interactions run with no network, file access or native bridge.
+@Composable
+internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -> Unit) {
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    var revision by remember(document) { mutableIntStateOf(0) }
+    OpenMinisBrowserTheme(darkTheme = MiuixTheme.colorScheme.surface.luminance() < 0.5f) {
+        StandardChatSheet(title = stringResource(R.string.om_browser_title), onDismiss = onDismiss) {
+            Column(Modifier.fillMaxSize().testTag("delivery-html-browser")) {
+                Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).padding(start = 16.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(document.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium)
+                    IconButton(onClick = { revision++ }) { Icon(Icons.Default.Refresh, "刷新网页") }
+                }
+                if (lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) key(revision) {
+                    var failed by remember { mutableStateOf(false) }
+                    if (failed) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("网页无法显示，请尝试刷新")
+                    } else AndroidView(
+                        modifier = Modifier.fillMaxWidth().weight(1f).testTag("delivery-html-webview"),
+                        factory = { context -> WebView(context).apply {
+                            settings.apply {
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                blockNetworkLoads = true
+                                domStorageEnabled = false
+                                javaScriptCanOpenWindowsAutomatically = false
+                                setSupportMultipleWindows(false)
+                                javaScriptEnabled = true
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+                                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                    failed = true
+                                    return true
+                                }
+                            }
+                            // No trusted HTTP origin, file URL, workspace path or shared browser lease.
+                            loadDataWithBaseURL(null, OFFLINE_HTML_PREFIX + document.markup, "text/html", "UTF-8", null)
+                        } },
+                        onReset = null,
+                        onRelease = { it.destroy() },
+                    )
+                }
+            }
+        }
+    }
+}

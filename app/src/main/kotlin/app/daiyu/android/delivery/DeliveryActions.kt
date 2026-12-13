@@ -44,13 +44,14 @@ internal val DeliveryFile.mime: String get() = when (extension) {
     else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: if (textual) "text/plain" else "application/octet-stream"
 }
 
-internal enum class DeliveryAction { OPEN, SHARE, INSTALL, SAVE, COPY, LOCATE, SETTINGS }
+internal enum class DeliveryAction { OPEN, BROWSE_HTML, SHARE, INSTALL, SAVE, COPY, LOCATE, SETTINGS }
 
 internal class DeliveryActions(
     private val activity: ComponentActivity,
     private val controller: () -> ChatController,
     private val current: (String) -> Boolean,
     private val openLocation: (DeliveryWorkspaceLocation) -> Unit,
+    private val openHtml: (DeliveryHtmlDocument) -> Unit,
 ) {
     private data class Save(val owner: String, val items: List<DeliveryFile>)
     private var saving: Save? = null
@@ -84,11 +85,28 @@ internal class DeliveryActions(
                 DeliveryAction.COPY -> activity.getSystemService(ClipboardManager::class.java)
                     ?.setPrimaryClip(ClipData.newPlainText("工作区相对路径", file.request.path))
                 DeliveryAction.LOCATE -> locate(owner, file)
+                DeliveryAction.BROWSE_HTML -> browseHtml(owner, file)
                 else -> send(owner, file, action)
             }
         } catch (_: Exception) {
             saving = null
             notify("无法打开系统界面")
+        }
+    }
+
+    private fun browseHtml(owner: String, file: DeliveryFile) {
+        if (!file.html) return
+        if (file.bytes > MAX_BROWSER_HTML_BYTES) return notify("网页文件超过 2 MB，请选择用其他应用打开")
+        busy = true
+        activity.lifecycleScope.launch {
+            val job = currentCoroutineContext()[Job]
+            fun canNavigate() = current(owner) && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            try {
+                val document = read(owner) { it.readHtml(file) { job?.isActive != true } }
+                if (canNavigate()) openHtml(document)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { if (canNavigate()) notify("无法打开网页：文件已移动、更改或不可读") }
+            finally { busy = false }
         }
     }
 

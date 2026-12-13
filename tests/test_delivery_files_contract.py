@@ -113,3 +113,29 @@ class DeliveryFilesContract(unittest.TestCase):
         workspace = (settings / 'WorkspaceSettingsScreen.kt').read_text()
         self.assertIn('rootfs.generation == expectedRootfs.generation', workspace)
         self.assertIn('listState.requestScrollToItem', workspace)
+
+    def test_live_files_wait_for_the_exact_reply_projection_and_reveal(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        self.assertIn('!hasDeliveries(turn) || !LocalDeliveryPresentationReady.current) return', card)
+        row = (CHAT / 'ChatMessageList.kt').read_text()
+        self.assertIn('?.receipt?.ready == turn', row)
+        self.assertIn('?.receipt?.revealed == turn', row)
+        self.assertIn('!hasDeliveries(turn) || projectionReady(turn) && revealSettled(turn)', row)
+        self.assertIn('LocalDeliveryPresentationReady provides deliveryReady) { turnExtras(turn) }', row)
+
+    def test_html_opens_verified_offline_browser_not_source_or_task_tab(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        click = card.split('fun open(file: DeliveryFile)', 1)[1].split('Column(', 1)[0]
+        self.assertLess(click.index('file.html ->'), click.index('file.previewable ->'))
+        self.assertIn('DeliveryAction.BROWSE_HTML', click)
+        actions = (SRC / 'delivery/DeliveryActions.kt').read_text()
+        self.assertIn('if (canNavigate()) openHtml(document)', actions)
+        read = (SRC / 'delivery/DeliveryFiles.kt').read_text().split('fun readHtml(', 1)[1].split('fun stage(', 1)[0]
+        for token in ('file.html && file.bytes <= MAX_BROWSER_HTML_BYTES', 'inspect(file.request, file.bytes, output, cancelled) == file'):
+            self.assertIn(token, read)
+        browser = (SRC / 'ui/screens/browser/DeliveryHtmlBrowser.kt').read_text()
+        for token in ('StandardChatSheet', 'loadDataWithBaseURL(null, OFFLINE_HTML_PREFIX', 'blockNetworkLoads = true',
+                      'allowContentAccess = false', 'allowFileAccess = false', 'shouldOverrideUrlLoading', 'it.destroy()'):
+            self.assertIn(token, browser)
+        self.assertNotIn('BrowserUiPool', browser)
+        self.assertNotIn('addJavascriptInterface', browser)

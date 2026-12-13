@@ -242,9 +242,15 @@ class DisclosureEvidenceContract(unittest.TestCase):
         ink = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/MarkdownInk.kt').read_text()
         trace = ink.split('fun traceForegroundWait', 1)[1].split('fun canStep', 1)[0]
         for field in ('last_drawn_chars', 'admitted_chars', 'can_step', 'clearance_held', 'publication_ready',
-                      'receipt_start_chars', 'receipt_length_chars', 'previous_leaf_end_chars', 'next_leaf_end_chars'):
+                      'receipt_start_chars', 'receipt_length_chars', 'previous_leaf_end_chars', 'next_leaf_end_chars',
+                      'before_cursor_kind', 'at_cursor_kind'):
             self.assertIn(f'"{field}"', trace)
-        self.assertNotIn('text: String', trace)
+        self.assertNotRegex(trace, r'to displayText(?!\.length)')
+        self.assertIn('inkWaitSlotKind(displayText.getOrNull(cursor - 1))', trace)
+        self.assertIn('inkWaitSlotKind(displayText.getOrNull(cursor))', trace)
+        labels = ink.split('private fun inkWaitSlotKind', 1)[1].split('internal val LocalMarkdownInk', 1)[0]
+        self.assertEqual({'outside', 'object_placeholder', 'line_break', 'whitespace', 'text'},
+                         set(re.findall(r'-> "([a-z_]+)"', labels)))
         receipts = ink.split('fun acknowledgeDraw', 1)[1].split('fun paintPositionForWrap', 1)[0]
         self.assertIn('if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)', receipts)
         self.assertIn('lastReceiptStart = offset', receipts)

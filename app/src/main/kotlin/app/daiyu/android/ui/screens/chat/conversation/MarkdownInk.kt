@@ -113,7 +113,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     private var lastReceiptLength = -1
 
     fun traceForegroundWait(owner: Long, phase: String, elapsedNanos: Long, admitted: Int,
-        textLength: Int, canStep: Boolean, held: Boolean, paintReady: Boolean) {
+        displayText: String, canStep: Boolean, held: Boolean, paintReady: Boolean) {
         val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
         if (!trace.active) return
         val cursor = position.toInt()
@@ -121,7 +121,9 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         trace.record("reply_ink_wait", "owner" to owner, "phase" to phase,
             "elapsed_ms" to elapsedNanos / 1_000_000L, "cursor_chars" to position,
             "last_drawn_chars" to lastDrawnProgress, "admitted_chars" to admitted,
-            "text_chars" to textLength, "can_step" to canStep,
+            "text_chars" to displayText.length, "can_step" to canStep,
+            "before_cursor_kind" to inkWaitSlotKind(displayText.getOrNull(cursor - 1)),
+            "at_cursor_kind" to inkWaitSlotKind(displayText.getOrNull(cursor)),
             "receipt_start_chars" to lastReceiptStart, "receipt_length_chars" to lastReceiptLength,
             "previous_leaf_end_chars" to leafEnds.getOrNull(nextLeafIndex - 1),
             "next_leaf_end_chars" to leafEnds.getOrNull(nextLeafIndex),
@@ -206,6 +208,15 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     }
 }
 
+// Fixed diagnostic labels only: never export the character or its code point.
+private fun inkWaitSlotKind(unit: Char?): String = when {
+    unit == null -> "outside"
+    unit == '\uFFFC' -> "object_placeholder"
+    unit == '\n' || unit == '\r' -> "line_break"
+    unit.isWhitespace() -> "whitespace"
+    else -> "text"
+}
+
 internal val LocalMarkdownInk = staticCompositionLocalOf<MarkdownInk?> { null }
 internal val LocalInkOffset = staticCompositionLocalOf { -1 }
 
@@ -269,7 +280,7 @@ internal fun rememberPartInk(reveal: MarkdownReveal, id: String, bodyPaintFeedba
                         if (phase != null) {
                             ink.traceForegroundWait(reveal.diagnosticOwner, phase,
                                 now - if (phase == "frame_gap") before else stationarySince,
-                                admission.value, currentText.length, ink.canStep(currentText, admission.value),
+                                admission.value, currentText, ink.canStep(currentText, admission.value),
                                 clearance?.held == true, reveal.publication.ready)
                             if (phase == "stationary") stationaryReported = true
                         }

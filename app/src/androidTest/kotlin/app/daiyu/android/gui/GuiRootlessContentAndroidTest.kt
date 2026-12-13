@@ -92,6 +92,14 @@ class GuiRootlessContentAndroidTest : InstrumentationTestCase() {
         controlMain { event(service, pkg); platform.witness() }
         return (pending.get() as GuiResult.Value).value
     }
+    fun testInterruptDoesNotDropBoundAccessibilityConnection() = fixture { service, session, _ ->
+        controlMain {
+            assertTrue(GuiRuntime.isConnected())
+            service.onInterrupt()
+            assertTrue("onInterrupt must not clear an otherwise bound service", GuiRuntime.isConnected())
+            assertTrue("interruption must not revoke the existing task lease", session.lease.valid)
+        }
+    }
     fun testCurrentWindowScreenshotWithoutNodesUsesOneCaptureAndPublishesNoObservation() = fixture { service, session, platform ->
         if (unsupported(session, platform)) return@fixture
         val image = capture(service, session, platform, direct = true)

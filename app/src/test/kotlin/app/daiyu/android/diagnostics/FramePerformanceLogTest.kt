@@ -222,6 +222,55 @@ class FramePerformanceLogTest {
         assertFalse(File(dir, "chat-scroll-stalls-0.jsonl").exists())
     }
 
+    @Test fun accessibilitySamplesDistinguishNodeQueryFromComposeUpdatingItsTree() {
+        fun frame(cls: String, method: String) = StackTraceElement(cls, method, null, -1)
+        val semantics = frame("androidx.compose.ui.semantics.SemanticsOwnerKt", "getAllUncoveredSemanticsNodesToIntObjectMap")
+        val update = frame("androidx.compose.ui.platform.AndroidComposeViewAccessibilityDelegateCompat", "checkForSemanticsChanges")
+        val query = frame("android.view.AccessibilityInteractionController", "findAccessibilityNodeInfoByAccessibilityIdUiThread")
+        val send = frame("android.view.accessibility.AccessibilityManager", "sendAccessibilityEvent")
+        val other = frame("app.daiyu.android.ui.ChatComposerSurfaceKt", "ComposerWorkspaceAccessibilityStrip")
+        val classify = AccessibilityJankEvidence.Companion::classify
+        assertEquals(AccessibilityJankEvidence.SYSTEM_NODE_QUERY, classify(arrayOf(semantics, update, query)))
+        assertEquals(AccessibilityJankEvidence.COMPOSE_SEMANTICS_UPDATE, classify(arrayOf(semantics, update, send)))
+        assertEquals(AccessibilityJankEvidence.SEMANTICS_TREE, classify(arrayOf(semantics)))
+        assertEquals(AccessibilityJankEvidence.OTHER_ACCESSIBILITY, classify(arrayOf(send)))
+        assertNull(classify(arrayOf(other)))
+        assertEquals(AccessibilityJankEvidence.COMPOSE_SEMANTICS_UPDATE,
+            AccessibilityJankEvidence.strongest(AccessibilityJankEvidence.COMPOSE_SEMANTICS_UPDATE, AccessibilityJankEvidence.SEMANTICS_TREE))
+    }
+
+    @Test fun accessibilityEvidenceRetainsOnlyFixedLabelsAndTimesAfterFrameLogRotation() = fixture { dir, log ->
+        log.setEnabled(true)
+        val epoch = log.captureEpoch()!!
+        log.append(epoch, JSONObject().put("kind", "main_slow_stack").put("seq", 8)
+            .put("start_ns", 1).put("at_ns", 9).put("accessibility_evidence", "system_node_query").put("symbols", "not_retained"))
+        log.append(epoch, JSONObject().put("kind", "main_slow_message").put("seq", 8)
+            .put("start_ns", 1).put("end_ns", 20).put("accessibility_evidence", "system_node_query").put("dispatch", "not_retained"))
+        log.append(epoch, JSONObject().put("kind", "chat_scroll_stack").put("start_ns", 30).put("end_ns", 31)
+            .put("accessibility_evidence", "compose_semantics_update").put("phase", "drag")
+            .put("accessibility_enabled", true).put("touch_exploration", false))
+        log.append(epoch, JSONObject().put("kind", "main_slow_stack").put("accessibility_evidence", "bogus"))
+        log.export()
+        repeat(24) {
+            log.append(epoch, row(it).put("fixed", "x".repeat(500))); log.export()
+        }
+        val exported = log.export()
+        val evidence = exported.getJSONArray("accessibility_activity")
+        assertFalse(exported.getJSONArray("windows").toString().contains("system_node_query"))
+        assertEquals(3, evidence.length())
+        assertEquals(8L, evidence.getJSONObject(0).getLong("seq"))
+        assertEquals(9L, evidence.getJSONObject(0).getLong("at_ns"))
+        assertEquals(20L, evidence.getJSONObject(1).getLong("end_ns"))
+        assertEquals("compose_semantics_update", evidence.getJSONObject(2).getString("accessibility_evidence"))
+        assertEquals("drag", evidence.getJSONObject(2).getString("phase"))
+        assertTrue(evidence.getJSONObject(2).getBoolean("accessibility_enabled"))
+        assertFalse(evidence.getJSONObject(2).getBoolean("touch_exploration"))
+        assertFalse(evidence.toString().contains("not_retained"))
+        log.clear()
+        assertEquals(0, log.export().getJSONArray("accessibility_activity").length())
+        assertFalse(File(dir, "accessibility-activity-0.jsonl").exists())
+    }
+
     @Test fun selectionPressSurvivesOrdinaryRotationAndIsClearedWithOtherDiagnostics() = fixture { dir, log ->
         log.setEnabled(true)
         val epoch = log.captureEpoch()!!

@@ -24,6 +24,7 @@ internal class MainLooperProbe(private val append: (JSONObject) -> Unit) {
     private var budgetRows = 0
     private var sampledSequence = -1L
     private var samples = 0
+    private var sampledAccessibility: AccessibilityJankEvidence? = null
 
     /** Main thread. A null worker uninstalls the printer. */
     fun update(target: Handler?) {
@@ -62,7 +63,9 @@ internal class MainLooperProbe(private val append: (JSONObject) -> Unit) {
         worker?.post {
             if (!admit(end)) return@post
             append(JSONObject().put("kind", "main_slow_message").put("seq", id).put("start_ns", start)
-                .put("end_ns", end).put("dispatch", text.orEmpty().replace(HASH, "").take(240)))
+                .put("end_ns", end).put("dispatch", text.orEmpty().replace(HASH, "").take(240)).apply {
+                    if (sampledSequence == id) sampledAccessibility?.let { put("accessibility_evidence", it.label) }
+                })
         }
     }
 
@@ -79,17 +82,21 @@ internal class MainLooperProbe(private val append: (JSONObject) -> Unit) {
                     target.postDelayed(this, ((SLOW_MS * 1_000_000L - running) / 1_000_000L).coerceAtLeast(1L))
                 return
             }
-            if (sampledSequence != id) { sampledSequence = id; samples = 0 }
+            if (sampledSequence != id) { sampledSequence = id; samples = 0; sampledAccessibility = null }
             if (samples >= MAX_SAMPLES) return
             val at = System.nanoTime()
             val stack = Looper.getMainLooper().thread.stackTrace
             if (sequence != id || startedNs != start) return
             if (!admit(at)) return
             samples++
+            val accessibility = AccessibilityJankEvidence.classify(stack)
+            sampledAccessibility = AccessibilityJankEvidence.strongest(sampledAccessibility, accessibility)
             val symbols = JSONArray()
             stack.asSequence().take(40).forEach { symbols.put(it.className.take(180) + "#" + it.methodName.take(100)) }
             append(JSONObject().put("kind", "main_slow_stack").put("seq", id).put("start_ns", start)
-                .put("at_ns", at).put("symbols", symbols))
+                .put("at_ns", at).put("symbols", symbols).apply {
+                    accessibility?.let { put("accessibility_evidence", it.label) }
+                })
             if (samples < MAX_SAMPLES && armed.compareAndSet(false, true)) target.postDelayed(this, RESAMPLE_MS)
         }
     }

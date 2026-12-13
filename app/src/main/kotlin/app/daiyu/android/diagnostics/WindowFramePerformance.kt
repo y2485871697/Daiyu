@@ -87,15 +87,12 @@ internal class WindowFramePerformance private constructor(
                     it.className.startsWith("kotlinx.coroutines.") }.take(32).forEach {
                     symbols.put(it.className.take(180) + "#" + it.methodName.take(100))
                 }
+                val evidence = AccessibilityJankEvidence.classify(stack)
                 log.append(epoch, org.json.JSONObject().put("kind", "chat_scroll_stack")
                     .put("start_ns", start).put("end_ns", end)
                     .put("phase", if (scrollPhase == BackPerformanceRecorder.Scroll.DRAG) "drag" else "scroll")
                     .put("accessibility_enabled", accessibilityEnabled).put("touch_exploration", touchExploration)
-                    .put("accessibility_stack", stack.any {
-                        it.className.startsWith("androidx.compose.ui.semantics.") ||
-                            it.className.startsWith("androidx.compose.ui.platform.AndroidComposeViewAccessibilityDelegate") ||
-                            it.className.startsWith("android.view.accessibility.")
-                    })
+                    .put("accessibility_stack", evidence != null).put("accessibility_evidence", evidence?.label)
                     .put("symbols", symbols))
                 if (--remaining > 0 && end - start < 3_000_000L) worker.postDelayed(this, 83L)
             }

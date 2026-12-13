@@ -336,7 +336,7 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
                 hostValue("getSidebarVisible") == true && displayWindow() != null &&
                     chatState().turns.filterIsInstance<ChatTurnUi.Assistant>().any {
                         it.ownerMessageId == owner.id.value && it.status == RunStatus.FAILED &&
-                            it.error?.contains(failure.userMessage) == true
+                            it.error == ModelRequestException(failure).detailedMessage
                     }
             }
             lateinit var key: String

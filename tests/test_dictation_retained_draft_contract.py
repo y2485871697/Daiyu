@@ -47,7 +47,7 @@ class DictationRetainedDraftContractTest(unittest.TestCase):
 
     def test_repeat_click_stops_before_recapturing_the_current_text(self):
         main = (SRC / 'MainActivity.kt').read_text()
-        offline = region(main, 'private fun startOfflineDictation()', 'private val imageHost')
+        offline = region(main, 'private fun startOfflineDictation(', 'private val imageHost')
         self.assertIn('offlineHost.state.value.target', offline)
         self.assertLess(offline.index('offlineHost.state.value.target'), offline.index('captureDictationDraft(target)'))
         self.assertLess(offline.index('return'), offline.index('captureDictationDraft(target)'))

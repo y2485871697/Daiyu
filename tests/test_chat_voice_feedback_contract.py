@@ -40,7 +40,7 @@ class ChatVoiceFeedbackContractTest(unittest.TestCase):
         owner = action.index('if (!currentChat()) return@voice')
         preflight = action.index('chatVoiceConfigurationProblem(voiceEntryMode)?.let { voiceConfigurationToast(it); return@voice }')
         self.assertLess(owner, preflight)
-        for downstream in ('requestDictation()', 'stopCascadeVoice()', 'remoteVoice.startDuplex', 'startUniversalVoice('):
+        for downstream in ('requestDictation(dictationStartup)', 'stopCascadeVoice()', 'remoteVoice.startDuplex', 'startUniversalVoice('):
             self.assertLess(preflight, action.index(downstream))
         close = action.index('CallEntryAction.HANG_UP -> { closeDoubaoCall(shownCall!!.sessionKey); return@voice }')
         self.assertLess(close, action.index('VoiceSettingsPreferences(applicationContext).enabled(feature)'))
@@ -49,8 +49,29 @@ class ChatVoiceFeedbackContractTest(unittest.TestCase):
         self.assertNotIn('doubaoCallPresentation.expand(', action)
         self.assertNotIn('if (remoteVoice.duplexActive) remoteVoice.invalidate()', action)
 
+    def test_opt_in_dictation_timing_distinguishes_preflight_capture_and_first_text(self):
+        trace = (SRC / 'diagnostics' / 'DictationStartupTrace.kt').read_text()
+        self.assertIn('if (!RuntimeDiagnostics.enabled) return null', trace)
+        self.assertIn('SystemClock.elapsedRealtime() - startedAtMs, epoch', trace)
+        action = self.main.split('onVoice = voice@{', 1)[1].split('onRegenerate =', 1)[0]
+        self.assertLess(action.index('DictationStartupTrace.begin()'), action.index('chatVoiceConfigurationProblem('))
+        self.assertIn('remoteVoice.dictate(target, startupTrace)', self.main)
+        self.assertIn('offlineHost.start(target, projection.text, projection.toVisible(selectionStart), projection.toVisible(selectionEnd), startupTrace)', self.main)
+        offline = (SRC / 'voice' / 'offline' / 'OfflineComposerHost.kt').read_text()
+        self.assertIn('override val startup = startupTrace', offline)
+        for path, before, stage_start, stage_end in (
+            ('ActivityRemoteVoiceHost.kt', 'DoubaoAsrProtocol.open(', 'CONNECT_BEGIN', 'CONNECT_READY'),
+            ('voice/offline/OfflineSpeechSession.kt', 'device.load()', 'MODEL_LOAD_BEGIN', 'MODEL_READY'),
+        ):
+            source = (SRC / path).read_text()
+            self.assertLess(source.index(f'DICTATION_{stage_start}'), source.index(before))
+            self.assertLess(source.index(before), source.index(f'DICTATION_{stage_end}'))
+            self.assertLess(source.index(f'DICTATION_{stage_end}'), source.index('DICTATION_MIC_READY'))
+            self.assertIn('mark(Code.DICTATION_FIRST_PCM)', source)
+            self.assertIn('mark(Code.DICTATION_FIRST_TEXT)', source)
+
     def test_missing_offline_pack_stays_in_chat(self):
-        request = self.main.split('fun requestDictation()', 1)[1].split('fun openContextPage()', 1)[0]
+        request = self.main.split('fun requestDictation(', 1)[1].split('fun openContextPage()', 1)[0]
         self.assertIn('else voiceConfigurationToast("请先下载离线语音包")', request)
         self.assertNotRegex(request, r'retainedPage\s*=(?!=)')
 

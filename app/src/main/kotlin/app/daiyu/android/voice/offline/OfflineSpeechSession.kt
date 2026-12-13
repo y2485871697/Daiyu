@@ -8,6 +8,8 @@ import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import app.daiyu.android.diagnostics.DictationStartupTrace
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.voice.AudioOwnerGate
 import app.daiyu.android.voice.VoiceOwner
 import com.k2fsa.sherpa.ncnn.*
@@ -54,6 +56,7 @@ internal class OfflineSpeechSession(
     private val post: ((() -> Unit) -> Unit) = { callback -> Handler(Looper.getMainLooper()).post { callback() }; Unit },
 ) : OfflineSpeechAttempt {
     interface Events {
+        val startup: DictationStartupTrace? get() = null
         fun listening()
         fun speechStarted() {}
         /** Capture has released the microphone; decoder tail/final may still be running. */
@@ -100,9 +103,12 @@ internal class OfflineSpeechSession(
         var failed = false
         try {
             if (!active() || !gate.current(lease)) return
+            val startup = events.startup
+            startup?.mark(Code.DICTATION_MODEL_LOAD_BEGIN)
             val engine = device.load()
             decoder = engine
             if (!active() || !gate.current(lease)) return
+            startup?.mark(Code.DICTATION_MODEL_READY)
             synchronized(audioLock) {
                 if (!active() || !gate.current(lease)) return
                 val audio = device.microphone()
@@ -111,6 +117,8 @@ internal class OfflineSpeechSession(
                 captureStarted = true
             }
             post { if (active() && !captureStopped.get() && gate.current(lease)) events.listening() }
+            startup?.mark(Code.DICTATION_MIC_READY)
+            var firstPcm = true
             val samples = ShortArray(1600)
             val start = device.now()
             var lastText = ""
@@ -123,6 +131,10 @@ internal class OfflineSpeechSession(
                 }
                 check(count in 0..samples.size) { "Microphone read failed" }
                 if (count == 0) { device.idle(); continue }
+                if (firstPcm) {
+                    firstPcm = false
+                    startup?.mark(Code.DICTATION_FIRST_PCM)
+                }
                 if (activity.accept(samples, count)) post { if (active() && gate.current(lease)) events.speechStarted() }
                 engine.accept(FloatArray(count) { samples[it] / 32768f })
                 while (engine.ready()) {
@@ -131,6 +143,7 @@ internal class OfflineSpeechSession(
                 }
                 val text = engine.text().trim()
                 if (text.isNotEmpty() && text != lastText) {
+                    if (lastText.isEmpty()) startup?.mark(Code.DICTATION_FIRST_TEXT)
                     lastText = text
                     post { if (active() && gate.current(lease)) events.partial(text) }
                 }
@@ -149,6 +162,7 @@ internal class OfflineSpeechSession(
                 engine.decode()
             }
             result = engine.text().trim()
+            if (lastText.isEmpty() && result.isNotEmpty()) startup?.mark(Code.DICTATION_FIRST_TEXT)
         } catch (_: Throwable) {
             // Includes missing/incompatible native library; no fallback to SpeechRecognizer.
             failed = true

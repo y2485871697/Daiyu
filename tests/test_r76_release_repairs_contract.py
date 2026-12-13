@@ -12,7 +12,7 @@ class R76ReleaseRepairsContractTest(unittest.TestCase):
         host = (APP / 'voice/offline/OfflineComposerHost.kt').read_text()
         self.assertIn('ready = { offlineSpeechReady() }', main)
         self.assertIn('sessionFactory = { owner, allowed, events -> offlineSpeechSessionFactory(owner, allowed, events) }', main)
-        self.assertIn('if (offlineSpeechReady()) startOfflineDictation()', main)
+        self.assertIn('if (offlineSpeechReady()) startOfflineDictation(startupTrace)', main)
         self.assertIn('if (mode == ChatMenuAction.VOICE_INPUT) offlineSpeechReady()', main)
         self.assertIn('ready: () -> Boolean = { OfflineSpeechPack.state.value.ready }', host)
         self.assertIn('sessionFactory(owner, { inputEnabled() && ready() }, events)', host)

@@ -12,6 +12,7 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 
 import app.daiyu.android.ui.RetainedToolOutcomes.ReadKey as ToolReceiptKey
 
+import app.daiyu.android.diagnostics.DictationStartupTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.ui.components.materialImeCursorColor
 import app.daiyu.android.ui.components.managedInput
@@ -872,7 +873,7 @@ class MainActivity : ComponentActivity() {
                 publishChat()
             })
     }
-    private fun startOfflineDictation() {
+    private fun startOfflineDictation(startupTrace: DictationStartupTrace? = null) {
         if (offlineHost.state.value.target?.let(::voiceEditorCurrent) == true) {
             offlineHost.invalidate()
             invalidatePreparedSpeech()
@@ -883,7 +884,7 @@ class MainActivity : ComponentActivity() {
         val projection = ComposerReferences(draft)
         val target = DictationDraftTarget(selected?.id?.value, editorGeneration, draftRevision)
         captureDictationDraft(target)
-        offlineHost.start(target, projection.text, projection.toVisible(selectionStart), projection.toVisible(selectionEnd))
+        offlineHost.start(target, projection.text, projection.toVisible(selectionStart), projection.toVisible(selectionEnd), startupTrace)
     }
     private val imageHost by lazy { ImageChatHost.obtain(controller, { if (activityUsable()) publishChat() },
         { if (activityUsable()) toast(it) }, ::settleImageReceipt) }
@@ -3892,7 +3893,7 @@ class MainActivity : ComponentActivity() {
                 selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
                 draftRevision == renderedDraftRevision && inlineMessageEditor?.visit === renderedInlineVisit &&
                 messageActionVisit === renderedActionVisit)
-        fun requestDictation() {
+        fun requestDictation(startupTrace: DictationStartupTrace?) {
             if (!VoiceSettingsPreferences(applicationContext).enabled("input")) { toast("请先在语音设置中启用语音输入"); return }
             if (editorMatches() && terminalEditor == null && !videoSending &&
                 draftRevision == renderedDraftRevision && voiceForeground &&
@@ -3903,7 +3904,7 @@ class MainActivity : ComponentActivity() {
                     val config = try { voiceRuntime.snapshot() } catch (_: Exception) { null }
                     when (config?.dictation) {
                         "SYSTEM" -> {
-                            if (offlineSpeechReady()) startOfflineDictation()
+                            if (offlineSpeechReady()) startOfflineDictation(startupTrace)
                             else voiceConfigurationToast("请先下载离线语音包")
                         }
                         "DOUBAO" -> {
@@ -3911,7 +3912,7 @@ class MainActivity : ComponentActivity() {
                             if (ownedTarget != null) remoteVoice.dictate(ownedTarget)
                             else {
                                 revokeUniversalVoice(); invalidatePreparedSpeech(); dictationHost.invalidate(); offlineHost.invalidate()
-                                captureDictationDraft(target); remoteVoice.dictate(target)
+                                captureDictationDraft(target); remoteVoice.dictate(target, startupTrace)
                             }
                         }
                         else -> toast("听写未配置或凭据不可用，请打开语音设置")
@@ -4058,9 +4059,10 @@ class MainActivity : ComponentActivity() {
             if (!VoiceSettingsPreferences(applicationContext).enabled(feature)) return@voice
             if (!currentChat()) return@voice
             if (!admitVoiceModePicker()) return@voice
+            val dictationStartup = if (voiceEntryMode == ChatMenuAction.VOICE_INPUT) DictationStartupTrace.begin() else null
             chatVoiceConfigurationProblem(voiceEntryMode)?.let { voiceConfigurationToast(it); return@voice }
             when (voiceEntryMode) {
-                ChatMenuAction.VOICE_INPUT -> requestDictation()
+                ChatMenuAction.VOICE_INPUT -> requestDictation(dictationStartup)
                 ChatMenuAction.VOICE_DOUBAO -> if (currentChat() && requireCallOverlayPermission()) {
                     stopCascadeVoice(); invalidateConfiguredVoice(); dictationHost.invalidate(); offlineHost.invalidate()
                     speechHost.stop(speechHost.owner)

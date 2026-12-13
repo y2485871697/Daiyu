@@ -3,6 +3,8 @@ package app.daiyu.android.voice.offline
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import app.daiyu.android.diagnostics.DictationStartupTrace
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.voice.ActivityVoiceAudio
 import app.daiyu.android.voice.DictationDraftTarget
 import app.daiyu.android.voice.VoiceOwner
@@ -54,7 +56,8 @@ internal class OfflineComposerHost(
     private fun owns(target: DictationDraftTarget, serial: Long) = !closed && active == target && attemptSerial == serial
     private fun accepts(target: DictationDraftTarget, serial: Long) = owns(target, serial) && current(target) && enabled()
 
-    fun start(target: DictationDraftTarget, text: String, selectionStart: Int, selectionEnd: Int) {
+    fun start(target: DictationDraftTarget, text: String, selectionStart: Int, selectionEnd: Int,
+        startupTrace: DictationStartupTrace? = null) {
         if (closed) return
         if (pendingPermission != null) {
             invalidate() // Retire editor authority, keeping the outstanding request until its result.
@@ -81,7 +84,9 @@ internal class OfflineComposerHost(
         val serial = attemptSerial
         active = target
         mutable.value = State(target = target, status = "正在本机加载离线语音模型…")
+        startupTrace?.mark(Code.DICTATION_OFFLINE)
         val callbacks = object : OfflineSpeechSession.Events {
+            override val startup = startupTrace
             private var captureStopped = false
             override fun listening() {
                 if (accepts(target, serial) && !captureStopped) mutable.value = mutable.value.copy(listening = true,

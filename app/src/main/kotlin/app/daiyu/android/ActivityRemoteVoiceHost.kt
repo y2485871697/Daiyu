@@ -7,6 +7,8 @@ import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.StateFlow
 import app.daiyu.android.diagnostics.DiagnosticLogStore
+import app.daiyu.android.diagnostics.DictationStartupTrace
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.voice.*
 import app.daiyu.android.voice.duplex.*
 import app.daiyu.android.voice.network.VoiceNetworkAdapters
@@ -71,7 +73,7 @@ internal class ActivityRemoteVoiceHost(
         mutable.value = "需要麦克风权限；授权后请再次点击开始"
         requestPermission(); return false
     }
-    fun dictate(target: DictationDraftTarget) {
+    fun dictate(target: DictationDraftTarget, startupTrace: DictationStartupTrace? = null) {
         val prior = attempt
         if (prior != null) {
             try {
@@ -92,7 +94,7 @@ internal class ActivityRemoteVoiceHost(
             check(isEditorCurrent(target))
             if (!permission()) return
             invalidate()
-            val next = Attempt(target, config)
+            val next = Attempt(target, config, startupTrace)
             attempt = next
             next.start()
         } catch (_: Exception) {
@@ -181,7 +183,8 @@ internal class ActivityRemoteVoiceHost(
     }
     override fun close() = invalidate()
 
-    private inner class Attempt(val target: DictationDraftTarget, val config: VoiceConfiguration) {
+    private inner class Attempt(val target: DictationDraftTarget, val config: VoiceConfiguration,
+        private val startupTrace: DictationStartupTrace?) {
         val owner = VoiceOwner(target.conversationId ?: "unsaved-draft", UUID.randomUUID().toString())
         val audio = AndroidDuplexAudio()
         val frames = Channel<ByteArray>(64)
@@ -193,20 +196,29 @@ internal class ActivityRemoteVoiceHost(
             lease?.let(gate::current) == true
         fun start() {
             lease = gate.acquire(owner, { !ended && isEditorCurrent(target) && runtime.current(config) }) { cleanup() }
+            startupTrace?.mark(Code.DICTATION_REMOTE)
             mutable.value = "正在连接豆包听写…"
             job = scope.launch {
                 try {
                     withTimeout(120_000) {
                         withContext(Dispatchers.IO) {
+                            startupTrace?.mark(Code.DICTATION_CONNECT_BEGIN)
                             val connection = DoubaoAsrProtocol.open(DoubaoAsrConfig(config.asrKey, config.asrResource), VoiceNetworkAdapters.asr())
                             try {
+                                startupTrace?.mark(Code.DICTATION_CONNECT_READY)
                                 withContext(Dispatchers.Main.immediate) {
                                     check(current())
                                     audio.open { scope.launch { fail() } }
+                                    var firstPcm = true
                                     audio.startCapture { pcm ->
+                                        if (firstPcm) {
+                                            firstPcm = false
+                                            startupTrace?.mark(Code.DICTATION_FIRST_PCM)
+                                        }
                                         if (!frames.trySend(pcm).isSuccess && !ended)
                                             scope.launch { fail() }
                                     }
+                                    startupTrace?.mark(Code.DICTATION_MIC_READY)
                                     input.capturing()
                                     if (current()) mutableListeningTarget.value = target
                                     mutable.value = "正在豆包听写；再次点击停止，保留已识别文字"
@@ -217,11 +229,16 @@ internal class ActivityRemoteVoiceHost(
                                         connection.sendPcm(ByteArray(0), last = true)
                                     }
                                     try {
+                                        var firstText = true
                                         while (true) {
                                             val result = connection.receive() ?: error("asr_closed")
                                             check(result.text.length <= 100_000) { "asr_text_limit" }
                                             withContext(Dispatchers.Main.immediate) {
                                                 check(current())
+                                                if (firstText && result.text.isNotBlank()) {
+                                                    firstText = false
+                                                    startupTrace?.mark(Code.DICTATION_FIRST_TEXT)
+                                                }
                                                 mutable.value = "豆包听写：${result.text}"
                                                 if (!result.final && result.text.isNotBlank()) {
                                                     applyPartialDraft(target, result.text)

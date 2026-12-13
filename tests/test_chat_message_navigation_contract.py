@@ -15,6 +15,13 @@ class ChatMessageNavigationContract(unittest.TestCase):
         self.assertIn('import app.daiyu.android.ui.haptics.combinedClickable', (CHAT / 'ChatTopBar.kt').read_text())
         self.assertIn('AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft', listing)
 
+    def test_follow_uses_live_last_message_before_saved_or_visible_anchor(self):
+        listing = (CHAT / 'ChatMessageList.kt').read_text()
+        targets = listing.split('fun navigationTargets()', 1)[1].split('return MessageNavigationTargets', 1)[0]
+        self.assertIn('val anchor = if (followBottom) lastMessage else', targets)
+        self.assertLess(targets.index('if (followBottom)'), targets.index('navigationAnchor'))
+        self.assertLess(targets.index('navigationAnchor'), targets.index('listState.firstVisibleItemIndex'))
+
     def test_step_indexes_exclude_status_rows_and_only_bottom_restores_follow(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         nav = listing.split('fun navigationTargets()', 1)[1].split('val viewportHeightPx', 1)[0]

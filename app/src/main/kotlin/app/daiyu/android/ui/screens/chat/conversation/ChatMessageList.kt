@@ -2291,8 +2291,11 @@ internal fun ChatMessageList(
 
     fun navigationTargets(): MessageNavigationTargets {
         val lastMessage = currentHistoryPrefix + currentTurns.lastIndex
-        val anchor = navigationAnchor?.takeIf { (index, key) -> navigationKey(index) == key }?.first
-            ?: listState.firstVisibleItemIndex.coerceAtMost(lastMessage.coerceAtLeast(0))
+        // While following, older messages can still be visible above the latest turn.
+        val anchor = if (followBottom) lastMessage else {
+            navigationAnchor?.takeIf { (index, key) -> navigationKey(index) == key }?.first
+                ?: listState.firstVisibleItemIndex.coerceAtMost(lastMessage.coerceAtLeast(0))
+        }
         val inner = currentNestedTail
         return MessageNavigationTargets(lastMessage, anchor,
             canGoTop = listState.canScrollBackward || inner.bounded && inner.scrollOffset > 0f,

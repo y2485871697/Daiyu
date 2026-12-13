@@ -129,7 +129,7 @@ internal fun DeliveryCard(
     turn: ChatTurnUi.Assistant,
     owner: String?,
     actions: DeliveryActions,
-    checkFiles: Boolean,
+    loadFilePresentation: Boolean,
     active: Boolean,
 ) {
     if (owner == null || !hasDeliveries(turn) || !LocalDeliveryPresentationReady.current) return
@@ -152,14 +152,15 @@ internal fun DeliveryCard(
         var available by remember { mutableStateOf<List<DeliveryFile>?>(null) }
         val shown = if (expanded || files.size <= 4) files else files.take(3)
         // Checking availability is read-only; covering the current chat must not cancel it.
-        LaunchedEffect(checkFiles, revision) {
-            if (!checkFiles) return@LaunchedEffect
+        LaunchedEffect(loadFilePresentation, revision) {
+            if (!loadFilePresentation) return@LaunchedEffect
             available = try {
                 actions.read(owner) { source -> files.filter { runCatching { source.checkSize(it) }.getOrDefault(false) } }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
         }
-        LaunchedEffect(active, available, expanded) {
-            if (!active) return@LaunchedEffect
+        // APK labels/icons and image thumbnails describe the current card even under the drawer.
+        LaunchedEffect(loadFilePresentation, available, expanded) {
+            if (!loadFilePresentation) return@LaunchedEffect
             val checked = available ?: return@LaunchedEffect
             // Limit eager decoding and never load full-size bitmaps on the UI thread.
             for (file in shown) {

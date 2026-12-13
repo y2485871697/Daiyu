@@ -85,16 +85,29 @@ class DeliveryFilesContract(unittest.TestCase):
         host = (SRC / 'MainActivity.kt').read_text()
         call = host.split('val deliveryPresented =', 1)[1].split('hasTurnExtras', 1)[0]
         self.assertIn('routeActive && pageCurrent && presented', call)
-        self.assertIn('checkFiles = deliveryPresented', call)
+        self.assertIn('loadFilePresentation = deliveryPresented', call)
         self.assertIn('active = deliveryPresented && !sidebarVisible', call)
         card = (CHAT / 'DeliveryCard.kt').read_text()
-        check = card.split('LaunchedEffect(checkFiles, revision) {', 1)[1].split('LaunchedEffect(active,', 1)[0]
-        self.assertIn('if (!checkFiles) return@LaunchedEffect', check)
+        check = card.split('LaunchedEffect(loadFilePresentation, revision) {', 1)[1].split('LaunchedEffect(loadFilePresentation, available, expanded)', 1)[0]
+        self.assertIn('if (!loadFilePresentation) return@LaunchedEffect', check)
         self.assertIn('available = try', check)
         self.assertIn('source.checkSize(it)', check)
         self.assertNotIn('if (!active)', check)
         self.assertIn('key(owner, turn.listKey, files)', card)
-        self.assertIn('LaunchedEffect(active, available, expanded)', card)
+
+    def test_apk_metadata_and_image_thumbnails_do_not_require_interaction(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        loading = card.split('LaunchedEffect(loadFilePresentation, available, expanded) {', 1)[1].split('fun open(', 1)[0]
+        for token in ('if (!loadFilePresentation) return@LaunchedEffect', 'val checked = available ?: return@LaunchedEffect',
+                      'file !in checked || file in thumbnails', 'file.bytes > 96L * 1024 * 1024',
+                      'actions.preview(context, owner, file, true)'):
+            self.assertIn(token, loading)
+        self.assertNotIn('if (!active)', loading)
+        self.assertIn('val copy = stage(owner, file)', card)
+        self.assertIn('app.loadLabel(pm)', card)
+        self.assertIn('app.loadIcon(pm)', card)
+        self.assertIn('val description = sample?.appInfo ?: file.request.description', card)
+        self.assertIn('Image(sample.image.asImageBitmap()', card)
 
     def test_save_footer_reserves_its_button_while_checking_or_unavailable(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()

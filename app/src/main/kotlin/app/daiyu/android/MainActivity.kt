@@ -2917,7 +2917,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                         val deliveryPresented = routeActive && pageCurrent && presented
                                         DeliveryCard(turn, pageState.conversationKey, deliveryActions,
-                                            checkFiles = deliveryPresented,
+                                            loadFilePresentation = deliveryPresented,
                                             active = deliveryPresented && !sidebarVisible)
                                     }, hasTurnExtras = { turn ->
                                         hasDeliveries(turn) || (turn.segmentIndex == 0 && questionRows[turn.id]?.retryCleanup == true)

@@ -86,6 +86,8 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                                 javaScriptEnabled = true
                             }
                             webViewClient = object : WebViewClient() {
+                                private var visualStateRequested = false
+
                                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
                                 override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                                     htmlPreviewTrace(attempt, "page_started", view)
@@ -95,6 +97,15 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                                 }
                                 override fun onPageFinished(view: WebView, url: String?) {
                                     htmlPreviewTrace(attempt, "page_finished", view)
+                                    if (ChatGeometryTrace.active && !visualStateRequested) {
+                                        visualStateRequested = true
+                                        view.postVisualStateCallback(attempt, object : WebView.VisualStateCallback() {
+                                            override fun onComplete(requestId: Long) {
+                                                // Ready for the next draw; not proof of visible pixels on screen.
+                                                htmlPreviewTrace(requestId, "visual_state_ready", view)
+                                            }
+                                        })
+                                    }
                                 }
                                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                                     if (request.isForMainFrame) htmlPreviewTrace(attempt, "main_frame_error", view, error.errorCode)

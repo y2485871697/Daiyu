@@ -192,14 +192,28 @@ class DeliveryFilesContract(unittest.TestCase):
     def test_html_preview_diagnostics_distinguish_mount_load_and_renderer_without_recording_document(self):
         browser = (SRC / 'ui/screens/browser/DeliveryHtmlBrowser.kt').read_text()
         for phase in ('host_lifecycle', 'layout', 'created', 'load_requested', 'page_started',
-                      'page_commit_visible', 'page_finished', 'main_frame_error', 'renderer_crashed', 'released'):
+                      'page_commit_visible', 'page_finished', 'visual_state_ready', 'main_frame_error',
+                      'renderer_crashed', 'released'):
             self.assertIn(f'"{phase}"', browser)
         trace = browser.split('private fun htmlPreviewTrace', 1)[1].split('@SuppressLint', 1)[0]
         self.assertIn('if (!ChatGeometryTrace.active) return', trace)
         self.assertIn('request.isForMainFrame', browser)
         self.assertIn('error.errorCode', browser)
+        finished = browser.split('override fun onPageFinished', 1)[1].split('override fun onReceivedError', 1)[0]
+        self.assertIn('if (ChatGeometryTrace.active && !visualStateRequested)', finished)
+        self.assertLess(finished.index('visualStateRequested = true'), finished.index('view.postVisualStateCallback'))
+        self.assertIn('htmlPreviewTrace(requestId, "visual_state_ready", view)', finished)
         for sensitive in ('document', 'url', 'description', 'markup', 'exception'):
             self.assertNotIn(sensitive, trace.lower())
+
+    def test_html_preview_diagnostics_survive_general_frame_log_rotation(self):
+        log = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()
+        self.assertIn('deliveryHtmlFileBytes = minOf(maxFileBytes, 32L * 1024)', log)
+        self.assertRegex(log, r'row.optString\("event"\) == "delivery_html_preview"\)\s+'
+                             r'writeRow\(bytes, "delivery-html-preview", deliveryHtmlFileBytes\)')
+        clear = log.split('fun clear()', 1)[1].split('fun export()', 1)[0]
+        self.assertIn('"delivery-html-preview"', clear)
+        self.assertIn('.put("delivery_html_preview", exportRows("delivery-html-preview", deliveryHtmlFileBytes))', log)
 
     def test_first_card_waits_for_background_availability_and_initial_thumbnail_snapshot(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()

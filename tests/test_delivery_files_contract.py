@@ -167,17 +167,17 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertNotIn('BrowserUiPool', browser)
         self.assertNotIn('addJavascriptInterface', browser)
 
-    def test_apk_row_opens_the_system_installer_but_chevron_opens_original_menu(self):
+    def test_apk_tap_installs_while_long_press_and_chevron_open_the_same_menu(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         dispatch = card.split('fun open(file: DeliveryFile)', 1)[1].split('Column(', 1)[0]
         self.assertLess(dispatch.index('file.extension == "apk" -> actions.run(owner, listOf(file), DeliveryAction.INSTALL)'),
                         dispatch.index('file.previewable -> preview = file'))
         row = card.split('shown.forEach', 1)[1].split('if (files.size > 4)', 1)[0]
-        self.assertIn('Row(Modifier.weight(1f).conversationClickable(', row)
-        self.assertIn('if (missing) menu = file else open(file)', row)
+        self.assertIn('Row(Modifier.weight(1f).combinedClickable(', row)
+        self.assertIn('onClick = { if (missing) menu = file else open(file) }', row)
         self.assertIn('\n                    }\n                    ConversationIconButton(onClick = { menu = file }, enabled = active', row)
         self.assertIn('DaiyuIcons.ChevronDown', row)
-        self.assertNotIn('onLongClick', row)
+        self.assertIn('onLongClick = { menu = file }', row)
         menu = card.split('if (active) menu?.let', 1)[1].split('if (active) preview?', 1)[0]
         for label in ('分享文件', '在工作区中定位', '保存到手机'):
             self.assertIn(label, menu)

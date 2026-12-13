@@ -713,6 +713,10 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         assertSheetKeepsHistoryThumbnail(ChatMenuAction.SEARCH, "search-history-dialog")
     }
 
+    fun testBrowserSheetKeepsHistoryThumbnailWithoutOriginalPreviewLease() {
+        assertSheetKeepsHistoryThumbnail(ChatMenuAction.OPEN_BROWSER, "browser-visual-page", "browser-visual-back")
+    }
+
     private fun assertSheetKeepsHistoryThumbnail(action: ChatMenuAction, sheetTag: String, closeTag: String? = null) {
         sendImageToHistory()
         val loader = checkNotNull(host().historyLoader)

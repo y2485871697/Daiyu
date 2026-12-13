@@ -394,12 +394,19 @@ internal class LeaseBrowserHost(
             if (slot.retired) return
             slot.retired = true
             runCatching {
+                // Fixed codes only: never log a web URL, title, or raw exception message.
                 val diagnostic = when (reason) {
                     "BROWSER_OPENMINIS_EXECUTION_UNKNOWN", "BROWSER_OPENMINIS_RENDERER_FAILED",
                     "BROWSER_OPENMINIS_CANCELLED", "BROWSER_OPENMINIS_CLOSED",
                     "BROWSER_LEASE_INVALIDATED", "BROWSER_OPENMINIS_NAVIGATION_URL_REUSE",
                     "BROWSER_OPENMINIS_NAVIGATION_UNKNOWN", "BROWSER_OPENMINIS_NAVIGATION_TIMEOUT",
-                    "BROWSER_OPENMINIS_NAVIGATION_FAILED", "BROWSER_OPENMINIS_PAGE_URL_BLOCKED" -> reason
+                    "BROWSER_OPENMINIS_NAVIGATION_FAILED", "BROWSER_OPENMINIS_PAGE_URL_BLOCKED",
+                    "BROWSER_OPENMINIS_HTTP_FAILED", "BROWSER_OPENMINIS_SSL_FAILED",
+                    "BROWSER_OPENMINIS_CALLBACK_FAILED", "BROWSER_OPENMINIS_REQUEST_OVERRIDE_FAILED",
+                    "BROWSER_OPENMINIS_URL_BLOCKED", "BROWSER_OPENMINIS_DOWNLOAD_UNSUPPORTED",
+                    "BROWSER_OPENMINIS_PAGE_CLOSE_UNSUPPORTED", "BROWSER_OPENMINIS_DISPATCH_REJECTED",
+                    "BROWSER_OPENMINIS_CREATE_FAILED", "BROWSER_OPENMINIS_REBIND_UNKNOWN",
+                    "BROWSER_VISIBLE_ATTACH_FAILED", "BROWSER_VISIBLE_DETACH_UNKNOWN" -> reason
                     else -> "other"
                 }
                 android.util.Log.w("DaiyuBrowser", "lease:retire:reason=$diagnostic:operation=${slot.operation}")

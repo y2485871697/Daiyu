@@ -19,22 +19,27 @@ import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.delegation.SubAgentPreset
 import app.daiyu.android.ui.haptics.clickable
 import app.daiyu.android.ui.icons.DaiyuIcons
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -58,29 +63,46 @@ internal fun SubAgentPresetActionsSheet(preset: SubAgentPreset, onDismiss: () ->
         sheetState = sheetState,
         modifier = Modifier
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-            .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
-            .dialogEnterMotion()
-            .testTag("subagent-preset-actions-sheet")
-            .clip(shape)
-            .previewGlassBlur(shape, 28f, 1.3f)
-            .background(Brush.linearGradient(colors.sheet))
-            .border(1.dp, colors.edge, shape),
-        shape = shape,
+            .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+        shape = RectangleShape,
         containerColor = Color.Transparent,
         contentColor = colors.text,
         scrimColor = Color.Black.copy(alpha = .6f),
         tonalElevation = 0.dp,
-        dragHandle = {
-            Box(Modifier.padding(top = 11.dp, bottom = 8.dp)
-                .size(29.dp, 3.dp).background(colors.toolbar.copy(alpha = .24f), CircleShape))
-        },
+        dragHandle = null,
     ) {
+        val scope = rememberCoroutineScope()
+        val latestDismiss = rememberUpdatedState(onDismiss)
+        val dismissFromHandle: () -> Unit = {
+            scope.launch {
+                sheetState.hide()
+                if (!sheetState.isVisible) latestDismiss.value()
+            }
+        }
         val chevron = colors.muted.copy(alpha = .4f)
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-            .padding(start = 15.dp, end = 15.dp, bottom = 15.dp)
-            .semantics { contentDescription = "子代理组操作面板" }) {
-            SubAgentPresetActionRow("重命名组", Icons.Rounded.Edit, colors.text, chevron, onRename)
-            SubAgentPresetActionRow("删除组", Icons.Rounded.DeleteOutline, MaterialTheme.colorScheme.error, chevron, onDelete)
+        // The content is already placed at the Material anchor; clipping the outer modifier
+        // would clip the translated content at its original position.
+        Column(Modifier.fillMaxWidth().dialogEnterMotion()
+            .testTag("subagent-preset-actions-sheet").clip(shape)
+            .previewGlassBlur(shape, 28f, 1.3f)
+            .background(Brush.linearGradient(colors.sheet))
+            .border(1.dp, colors.edge, shape)
+            .padding(start = 15.dp, end = 15.dp, bottom = 15.dp)) {
+            Box(Modifier.align(Alignment.CenterHorizontally)
+                .clickable(role = Role.Button, interactionSource = remember { MutableInteractionSource() }, indication = null,
+                    clickFeedback = false, onClick = dismissFromHandle)
+                .semantics {
+                    contentDescription = "关闭操作面板"
+                    dismiss("关闭操作面板") { dismissFromHandle(); true }
+                }
+                .padding(top = 11.dp, bottom = 8.dp)) {
+                Box(Modifier.size(29.dp, 3.dp).background(colors.toolbar.copy(alpha = .24f), CircleShape))
+            }
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .semantics { contentDescription = "子代理组操作面板" }) {
+                SubAgentPresetActionRow("重命名组", Icons.Rounded.Edit, colors.text, chevron, onRename)
+                SubAgentPresetActionRow("删除组", Icons.Rounded.DeleteOutline, MaterialTheme.colorScheme.error, chevron, onDelete)
+            }
         }
     }
 }

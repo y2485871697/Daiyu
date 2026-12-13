@@ -185,13 +185,13 @@ class SubAgentPresetActionsSheetTest : WiredActivityTestCase() {
 
     fun testRenameDispatchesOnlyRenameOnce() {
         showSettled()
-        ui.onNodeWithText("重命名组").performClick()
+        ui.onNodeWithText("重命名组").assertIsDisplayed().performTouchInput { click() }
         assertClosed(0, 1, 0)
     }
 
     fun testDeleteDispatchesOnlyDeleteOnce() {
         showSettled()
-        ui.onNodeWithText("删除组").performClick()
+        ui.onNodeWithText("删除组").assertIsDisplayed().performTouchInput { click() }
         assertClosed(0, 0, 1)
     }
     private fun assertHeaderAbsent() {

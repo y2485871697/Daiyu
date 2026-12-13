@@ -50,18 +50,18 @@ internal fun ToolCategoryContent(category: String, details: ToolCategoryDetailsU
             body.prose?.let { if (category == "browser") BrowserToolText(it.copy(title = "浏览器回执")) else Document(it) }
             return@Column
         }
-        if (category !in setOf("terminal", "background_job", "device_read", "system_action", "generation")) Fields(body.fields)
+        if (category !in setOf("terminal", "background_job", "device_read", "system_action", "generation")) Fields(body.fields, framed = category in setOf("files", "apps"))
         body.inputs.forEach {
             if (category == "browser") BrowserToolText(if (it.title == "页面 · 已去除认证和查询参数") it.copy(title = "请求地址") else it)
-            else InputDocument(it)
+            else InputDocument(it, framed = category in setOf("files", "apps"))
         }
         body.browser?.let { BrowserToolReceiptContent(it) }
-        if (category == "generation") Fields(body.fields)
+        if (category == "generation") Fields(body.fields, framed = category in setOf("files", "apps"))
         if (category == "device_read") body.prose?.let { Document(it) }
         if (rich.entries.isEmpty()) details.items.forEachIndexed { index, item ->
             ToolCategoryDisclosure(item.title, "tool-task:$index") { Fields(item.fields) }
         }
-        EntryList(rich.entries, "返回条目", private = category in setOf("memory", "personal_search", "gui"))
+        EntryList(rich.entries, "返回条目", private = category in setOf("memory", "personal_search", "gui"), framed = category in setOf("files", "apps"))
         body.documents.forEach {
             if (category == "browser") BrowserToolText(it)
             else Document(it, showTitle = !body.plainDocuments || category == "workspace" && it.code)
@@ -69,12 +69,12 @@ internal fun ToolCategoryContent(category: String, details: ToolCategoryDetailsU
         if (category != "device_read") body.prose?.let {
             if (category == "browser") BrowserToolText(it.copy(title = "浏览器回执")) else Document(it)
         }
-        if (category in setOf("terminal", "background_job")) Fields(body.fields)
+        if (category in setOf("terminal", "background_job")) Fields(body.fields, framed = category in setOf("files", "apps"))
     }
 }
 
 @Composable
-private fun InputDocument(document: ToolDisclosureUi) {
+private fun InputDocument(document: ToolDisclosureUi, framed: Boolean) {
     if (document.title in setOf("路径", "范围", "来源", "目标", "读取来源", "外部链接 · 不自动打开", "应用查询", "检索条件", "搜索条件", "技能查询", "历史查询", "资源", "授权文件URI", "授权目录URI")) {
         val label = when (document.title) {
             "授权文件URI", "授权目录URI" -> "路径"
@@ -83,7 +83,7 @@ private fun InputDocument(document: ToolDisclosureUi) {
             "应用查询", "检索条件", "搜索条件", "历史查询" -> "查询"
             else -> document.title
         }
-        Fields(listOf(ToolFieldUi(label, document.text)))
+        Fields(listOf(ToolFieldUi(label, document.text)), framed = framed)
     } else Document(document, showTitle = document.title !in setOf("提示摘要", "文本摘要"))
 }
 
@@ -94,9 +94,14 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun Fields(fields: List<ToolFieldUi>) {
+private fun Fields(fields: List<ToolFieldUi>, framed: Boolean = false) {
     if (fields.isEmpty()) return
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    if (framed) {
+        Document(ToolDisclosureUi("", fields.distinct().joinToString("\n") { "${it.label}：${it.value}" }, code = true), showTitle = false)
+        return
+    }
+    Column(Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(3.dp)) {
         fields.distinct().forEach { field ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.Top) {
                 Text(if (field.label == "原工具") "工具" else field.label, Modifier.width(72.dp),
@@ -111,7 +116,7 @@ private fun Fields(fields: List<ToolFieldUi>) {
 }
 
 @Composable
-private fun EntryList(entries: List<ToolRichEntryUi>, title: String, private: Boolean = false) {
+private fun EntryList(entries: List<ToolRichEntryUi>, title: String, private: Boolean = false, framed: Boolean = false) {
     if (entries.isEmpty()) return
     entries.groupBy { if (it.group == "记忆命中") "找到的记忆" else it.group.ifBlank { title } }.forEach { (groupTitle, grouped) ->
         val content: @Composable (List<ToolRichEntryUi>) -> Unit = { visible ->
@@ -119,7 +124,7 @@ private fun EntryList(entries: List<ToolRichEntryUi>, title: String, private: Bo
                 key(index, entry.title) {
                     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         SectionTitle(entry.title)
-                        Fields(entry.fields)
+                        Fields(entry.fields, framed = framed)
                         entry.documents.forEach { CategoryDocument(it) }
                         if (index != visible.lastIndex) HorizontalDivider(thickness = 1.dp, color = conversationColors().line)
                     }
@@ -152,7 +157,8 @@ private fun Document(document: ToolDisclosureUi, showTitle: Boolean = true) {
     var opened by remember(document) { mutableStateOf(false) }
     val log = document.title in setOf("终端输出", "标准输出", "标准错误", "已收到输出", "任务日志", "守护日志", "运行回执")
     val preview = remember(document.text, log) { toolOutputPreview(document.text, tail = log) }
-    val tappable = preview.truncated
+    var overflows by remember(document.text, log) { mutableStateOf(false) }
+    val tappable = overflows
     val colors = conversationColors()
     val code = document.code || log || preview.truncated
     val style = MiuixTheme.textStyles.footnote1.copy(fontSize = if (code) 13.sp else 14.sp,
@@ -164,17 +170,24 @@ private fun Document(document: ToolDisclosureUi, showTitle: Boolean = true) {
         val surface = if (code) toolDocumentFrame() else Modifier.fillMaxWidth()
         val previewPadding = if (log) PaddingValues(horizontal = 8.dp, vertical = 6.dp)
             else PaddingValues(start = 9.dp, end = 9.dp, top = 8.dp, bottom = 12.dp)
-        if (tappable) Box(surface.testTag("tool-document:${document.title}")
-            .conversationClickable(onClickLabel = "查看${document.title}") { opened = true }) {
-            Text(preview.text, modifier = Modifier.fillMaxWidth()
-                .padding(previewPadding)
-                .testTag("tool-output-preview:${document.title}"), style = style, maxLines = 3,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, color = colors.text)
+        val content: @Composable () -> Unit = {
+            Column(Modifier.fillMaxWidth().padding(previewPadding), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(if (overflows) preview.text else document.text,
+                    modifier = Modifier.fillMaxWidth().testTag("tool-output-preview:${document.title}"),
+                    style = style, maxLines = 3,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    onTextLayout = { overflows = it.hasVisualOverflow }, color = colors.text)
+                if (overflows) Text("仍有后续内容",
+                    Modifier.testTag("tool-output-more:${document.title}"),
+                    style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                    color = colors.muted)
+            }
+        }
+        if (code) Box(Modifier.testTag("tool-document:${document.title}")
+            .then(if (tappable) Modifier.conversationClickable(onClickLabel = "查看${document.title}") { opened = true } else Modifier)) {
+            Box(surface.testTag("tool-document-frame:${document.title}")) { content() }
         } else SelectionContainer {
-            if (code) Box(surface.testTag("tool-document-frame:${document.title}")) {
-                Text(preview.text, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
-                    .testTag("tool-document:${document.title}"), style = style, color = colors.text)
-            } else Text(document.text, surface.padding(vertical = 2.dp)
+            Text(document.text, surface.padding(vertical = 2.dp)
                 .testTag("tool-document:${document.title}"), style = style, color = colors.text)
         }
     }

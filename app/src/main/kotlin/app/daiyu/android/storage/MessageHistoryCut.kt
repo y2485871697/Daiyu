@@ -38,8 +38,19 @@ internal object MessageHistoryCut {
     }
 }
 
+/** Payload-free topology and revision witnesses for destructive cuts. */
+internal data class StreamedMessageCut(val original: List<Message>, val retained: List<Message>,
+    val witnesses: Map<String, String>)
+
 /** An edit commits with send; explicit regeneration can commit its exact cut before preparing the send. */
 internal data class MessageRevision(val target: MessageActionTarget, val original: List<Message>,
     val prefix: List<Message>, val user: Message, val originalUser: Message,
     val videos: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList(),
-    val regenerationRetained: List<Message>? = null)
+    val regenerationRetained: List<Message>? = null, val streamedCut: StreamedMessageCut? = null) {
+    fun regenerationDiscardedRuns(): Set<String> {
+        val source = streamedCut?.original ?: original
+        val retained = (streamedCut?.retained ?: checkNotNull(regenerationRetained)).associateBy { it.id }
+        return source.asSequence().filter { it.role == Message.ASSISTANT_ROLE && it != retained[it.id] }
+            .map { it.runId.value }.toSet()
+    }
+}

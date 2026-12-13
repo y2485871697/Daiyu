@@ -86,6 +86,21 @@ class LargeHistoryStorageContractTest(unittest.TestCase):
         device = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ControllerMessageActionsTest.kt").read_text()
         self.assertIn("testStreamedDeleteChecksEveryRowWithABoundedDecodeAndKeepsOnlyMatchingSummaries", device)
 
+    def test_streamed_regeneration_budgets_retained_payload_and_verifies_full_original(self):
+        source = (DATABASE.parent / "MessageActionStore.kt").read_text()
+        plan = source.split("private fun prepareStreamedRegeneration", 1)[1].split("fun prepareRegeneration", 1)[0]
+        self.assertIn("readActionProjection(db, id, branchOnly = false, mutation = true)", plan)
+        self.assertIn("val retainedRows = retained.map", plan)
+        self.assertIn("remaining -= bytes", plan)
+        self.assertNotIn("requireMutationFits", plan)
+        commit = source.split("private fun commitStreamedCut", 1)[1].split("private fun prepareStreamedRegeneration", 1)[0]
+        self.assertIn("cut.original.all", commit)
+        self.assertIn("read(row.id.value) == preparedPrefix[index]", commit)
+        controller = (DATABASE.parent.parent / "ChatController.kt").read_text()
+        self.assertIn("val runs = revision.regenerationDiscardedRuns()", controller)
+        device = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ControllerMessageActionsTest.kt").read_text()
+        self.assertIn("testRegenerationRetainsOnlyPrefixUnderBudgetAndRollsBackAMutatedCut", device)
+
     def test_branch_failure_records_site_without_messages_or_retry(self):
         controller = (DATABASE.parent.parent / "ChatController.kt").read_text()
         logger = controller.split("private fun logBranchActionFailure(", 1)[1].split("internal data class RegenerationPreview", 1)[0]

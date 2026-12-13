@@ -836,6 +836,52 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(before.take(4), history(f, owner.id))
     }
 
+    fun testRegenerationRetainsOnlyPrefixUnderBudgetAndRollsBackAMutatedCut() {
+        val f = fresh(); val owner = seed(f, n = 2)
+        val db = f.db.writableDatabase
+        val seeded = history(f, owner.id)
+        seeded.filter { it.role == Message.ASSISTANT_ROLE }.forEach { row ->
+            val large = row.copy(blocks = listOf(MessageBlock.Text("large", "填".repeat(4_500))))
+            assertEquals(1, db.update("messages", ContextService.messageValues(large), "id=?", arrayOf(row.id.value)))
+        }
+        val prefixBudget = 17L * 1024
+        val before = history(f, owner.id)
+        db.rawQuery("SELECT id,${ChatHistoryPayload.RAW_BYTES_SQL} FROM messages WHERE conversation_id=? ORDER BY seq",
+            arrayOf(owner.id.value)).use { c ->
+            val sizes = buildList { while (c.moveToNext()) add(c.getLong(1)) }
+            assertEquals(4, sizes.size)
+            assertTrue(sizes.sum() > prefixBudget)
+            assertTrue(sizes.dropLast(1).sum() < prefixBudget)
+            assertTrue(sizes.max() < prefixBudget)
+        }
+        val store = MessageActionStore(f.db, ContextService(f.app, f.db),
+            MessageImageAssetStore(File(f.app.filesDir, "streamed-regeneration-images")),
+            actionRowBudget = { prefixBudget }, regenerationPrefixBudget = { prefixBudget })
+        val target = store.snapshot(owner.id).targets.getValue(before.last().id.value)
+        val plan = store.prepareRegeneration(target)
+        assertNotNull(plan.streamedCut)
+        assertEquals(before.dropLast(1), plan.regenerationRetained)
+        assertEquals(before[2], plan.user)
+        assertEquals(setOf(before.last().runId.value), plan.regenerationDiscardedRuns())
+        assertEquals(before, history(f, owner.id))
+
+        // Timestamp-only mutation is not in the legacy context digest. The row witness still rejects it.
+        val changed = before.last().copy(createdAt = 999L)
+        assertEquals(1, db.update("messages", ContextService.messageValues(changed), "id=?", arrayOf(changed.id.value)))
+        val updated = history(f, owner.id)
+        assertTrue(runCatching { store.commitRegenerationCut(plan) }.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(updated, history(f, owner.id))
+        val current = store.prepareRegeneration(target)
+        db.execSQL("CREATE TRIGGER mutate_regeneration_prefix AFTER DELETE ON messages " +
+            "BEGIN UPDATE messages SET created_at=999 WHERE id='${before.first().id.value}'; END")
+        try {
+            assertTrue(runCatching { store.commitRegenerationCut(current) }.exceptionOrNull() is IllegalStateException)
+            assertEquals(updated, history(f, owner.id))
+        } finally { db.execSQL("DROP TRIGGER mutate_regeneration_prefix") }
+        store.commitRegenerationCut(current)
+        assertEquals(before.dropLast(1), history(f, owner.id))
+    }
+
     fun testBranchCopiesPrefixLargerThanRowBudgetAndRejectsStaleOrMutatedSource() {
         val f = fresh(); val owner = seed(f, n = 4)
         val db = f.db.writableDatabase

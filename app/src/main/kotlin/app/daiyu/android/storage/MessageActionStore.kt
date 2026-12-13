@@ -47,7 +47,8 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     private val staticGeneration: app.daiyu.android.backup.StaticGenerationBranch? = null,
     private val cancelled: () -> Boolean = { false },
     private val draftImages: app.daiyu.android.media.ImageAttachmentStore? = null,
-    private val actionRowBudget: () -> Long = { HistoryMemoryBudget.current().actionRowBytes }) {
+    private val actionRowBudget: () -> Long = { HistoryMemoryBudget.current().actionRowBytes },
+    private val regenerationPrefixBudget: () -> Long = { HistoryMemoryBudget.current().mutationBytes }) {
     private val transactions = DatabaseTransactions { database.writableDatabase }
 
     fun snapshot(id: ConversationId, branchOnly: Boolean = false): MessageActionSnapshot = transactions.run { db ->
@@ -278,17 +279,34 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         val history = projection.rows
         validateIdentity(target, history)
         val retained = MessageHistoryCut.prefix(history, MessageHistoryCut.index(history, target))
+        commitStreamedCut(db, target, StreamedMessageCut(history, retained, projection.rowRevisions))
+    }
+
+    private fun readMutationRow(db: SQLiteDatabase, id: ConversationId, key: String, budget: Long,
+        admit: (Long) -> Unit = {}): Message {
+        if (cancelled() || Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+        val bytes = db.rawQuery("SELECT ${ChatHistoryPayload.RAW_BYTES_SQL} FROM messages WHERE conversation_id=? AND id=?",
+            arrayOf(id.value, key)).use { check(it.moveToFirst()) { "消息读回缺失" }; it.getLong(0) }
+        require(bytes <= budget) { "单条消息超出安全核对上限" }
+        admit(bytes)
+        return database.storedMessage(db, id, key, strictBlocks = true, compactRead = true)
+    }
+
+    private fun commitStreamedCut(db: SQLiteDatabase, target: MessageActionTarget, cut: StreamedMessageCut,
+        preparedPrefix: List<Message>? = null) {
+        val id = target.conversationId
+        val retained = cut.retained
         val byId = retained.associateBy { it.id }
-        val expected = projection.rowRevisions.toMutableMap()
+        val expected = cut.witnesses.toMutableMap()
         val rowBudget = mutationRowBudget()
-        fun read(key: String): Message {
-            if (cancelled() || Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
-            val bytes = db.rawQuery("SELECT ${ChatHistoryPayload.RAW_BYTES_SQL} FROM messages WHERE conversation_id=? AND id=?",
-                arrayOf(id.value, key)).use { check(it.moveToFirst()) { "消息读回缺失" }; it.getLong(0) }
-            require(bytes <= rowBudget) { "单条消息超出安全核对上限" }
-            return database.storedMessage(db, id, key, strictBlocks = true, compactRead = true)
+        fun read(key: String) = readMutationRow(db, id, key, rowBudget)
+        if (preparedPrefix != null) {
+            require(db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { c ->
+                cut.original.all { row -> c.moveToNext() && c.getString(0) == row.id.value &&
+                    mutationWitness(read(row.id.value)) == expected.getValue(row.id.value) } && !c.moveToNext()
+            }) { "消息或历史版本已变化；请刷新后重试" }
         }
-        for (before in history) {
+        for (before in cut.original) {
             val after = byId[before.id]
             if (after == before) continue
             val source = read(before.id.value)
@@ -309,9 +327,43 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         check(supportsStreamedCut(db, id)) { "截断期间出现新原件或存档" }
         check(binding(db, id) == target.assistantId) { "截断期间助手所有者已变化" }
         check(db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { c ->
-            retained.all { row -> c.moveToNext() && c.getString(0) == row.id.value &&
-                mutationWitness(read(row.id.value)) == expected.getValue(row.id.value) } && !c.moveToNext()
+            retained.withIndex().all { (index, row) ->
+                c.moveToNext() && c.getString(0) == row.id.value &&
+                    (if (preparedPrefix == null) mutationWitness(read(row.id.value)) == expected.getValue(row.id.value)
+                     else read(row.id.value) == preparedPrefix[index])
+            } && !c.moveToNext()
         }) { "修订后历史回执不一致" }
+    }
+
+    private fun prepareStreamedRegeneration(db: SQLiteDatabase, target: MessageActionTarget): MessageRevision {
+        require(target.role == Message.ASSISTANT_ROLE) { "请从助手答复重新生成" }
+        validateTargetBinding(db, target)
+        val id = target.conversationId
+        val rowBudget = mutationRowBudget()
+        var remaining = regenerationPrefixBudget()
+        val projection = readActionProjection(db, id, branchOnly = false, mutation = true)
+        require(projection.revision == target.revision) { "消息或历史版本已变化；请刷新后重试" }
+        val original = projection.rows
+        validateIdentity(target, original)
+        val index = MessageHistoryCut.index(original, target)
+        val retained = MessageHistoryCut.prefix(original, index)
+        val cut = StreamedMessageCut(original, retained, projection.rowRevisions)
+        // Only the prefix passed to send preparation has an aggregate payload budget.
+        val retainedRows = retained.map { projected ->
+            val source = readMutationRow(db, id, projected.id.value, rowBudget) { bytes ->
+                remaining -= bytes
+                require(remaining >= 0) { "重新生成需保留的上下文超出安全读取预算；原消息未变更" }
+            }
+            MessageHistoryCut.retainSegments(source, projected.historySegments.size)
+        }
+        val logical = MessageHistory.expand(retainedRows)
+        val userIndex = logical.indexOfLast { it.role == Message.USER_ROLE }
+        val selected = logical.getOrNull(userIndex) ?: error("原用户消息不存在")
+        require(selected.blocks.any { (it is MessageBlock.Text && it.text.isNotBlank()) ||
+            it is MessageBlock.Image || it is MessageBlock.Video }) { "消息内容不能为空" }
+        ModelHistory.requireResolvedTools(MessageHistoryCut.prefix(retainedRows, userIndex))
+        return MessageRevision(target, emptyList(), emptyList(), selected, selected, selected.inlineVideoInputs(),
+            regenerationRetained = retainedRows, streamedCut = cut)
     }
 
     fun prepareRegeneration(target: MessageActionTarget, replacementText: String? = null,
@@ -319,6 +371,9 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         retainedImages: List<MessageImageReference>? = null,
         retainedVideos: List<app.daiyu.android.media.video.MessageVideoReference>? = null): MessageRevision = transactions.run { db ->
         require(replacementText != null || addedImages.isEmpty() && retainedImages == null && retainedVideos == null) { "只能为编辑消息选择附件" }
+        if (replacementText == null && supportsStreamedCut(db, target.conversationId)) {
+            return@run prepareStreamedRegeneration(db, target)
+        }
         val history = authorize(db, target)
         val logical = MessageHistory.expand(history)
         val index = MessageHistoryCut.index(history, target)
@@ -413,9 +468,15 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         return edited.rebindVideoBlocks(rebound).also(MessageImages::validate)
     }
 
-    /** Called inside the existing send transaction after provider preflight and original-history CAS. */
+    /** Explicit regeneration cuts old history before sending the new request. */
     fun commitRegenerationCut(revision: MessageRevision) = transactions.run { db ->
         val retained = checkNotNull(revision.regenerationRetained)
+        revision.streamedCut?.let { cut ->
+            val target = revision.target
+            validateTargetBinding(db, target)
+            check(supportsStreamedCut(db, target.conversationId)) { "存档或生成原件已变化；请刷新后重试" }
+            return@run commitStreamedCut(db, target, cut, retained)
+        }
         val history = authorizeRevision(db, revision)
         context.validateActionArchives(db, revision.target.conversationId, history)
         commitPrefix(db, revision.target.conversationId, history, retained)

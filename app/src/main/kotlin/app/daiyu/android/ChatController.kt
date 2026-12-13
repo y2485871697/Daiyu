@@ -6127,8 +6127,7 @@ class ChatController internal constructor(private val application:Application,
                             if (action == MessageAction.SAVE_EDIT) retainedVideoSelection else null)
                         if (action == MessageAction.REGENERATE && !preparationCancelled(token)) {
                             // Cut before model/media preflight. A later failed send cannot restore this tail.
-                            val runs = (revision.original - checkNotNull(revision.regenerationRetained).toSet())
-                                .filter { it.role == Message.ASSISTANT_ROLE }.map { it.runId.value }.toSet()
+                            val runs = revision.regenerationDiscardedRuns()
                             val revocations = synchronized(this) {
                                 runs.mapNotNull { run ->
                                     generationRunPublicationSeals.add(target.conversationId.value to run)

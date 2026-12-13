@@ -7,6 +7,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import app.daiyu.android.WiredActivityTestCase
@@ -67,37 +70,46 @@ class TerminalCardHandoffDiagnosticTest : WiredActivityTestCase() {
                 } }
             }
             val tail = ui.onNodeWithTag("tool-step:tail", useUnmergedTree = true)
+            val header = ui.onNodeWithTag("tool-step-header:tail", useUnmergedTree = true)
+            fun assertHeader(label: String) {
+                header.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "$label · 已折叠"))
+            }
             tail.assertDoesNotExist()
             assertEquals(3, rows.last().getInt("visible_terminal_count"))
             assertTrue(rows.last().getBoolean("awaiting_dispatch"))
 
             mainThread { displayed.value = project(unresolved, active, displayed.value) }
             tail.assertIsDisplayed()
+            assertHeader("执行中")
             assertEquals(4, rows.last().getInt("visible_terminal_count"))
 
             // Clear the dispatch marker before publishing the result, as the receipt batch does.
             mainThread { displayed.value = project(unresolved, cleared, displayed.value) }
             tail.assertIsDisplayed()
             ui.onNodeWithTag("tool-step:previous-3", useUnmergedTree = true).assertIsDisplayed()
+            assertHeader("执行中")
             val gap = rows.last()
             assertEquals(4, gap.getInt("source_terminal_count"))
             assertEquals(4, gap.getInt("visible_terminal_count"))
             assertTrue(gap.getBoolean("has_target"))
             assertEquals("PENDING", gap.getString("state"))
-            assertEquals("UNKNOWN", gap.getString("activity"))
+            assertEquals("RUNNING", gap.getString("activity"))
 
             // A second rebuild with no result must not forget the admitted slot.
             mainThread { displayed.value = project(unresolved, cleared, displayed.value) }
             tail.assertIsDisplayed()
+            assertHeader("执行中")
             mainThread { displayed.value = project(completed, cleared, displayed.value) }
             tail.assertIsDisplayed()
+            assertHeader("成功")
             val final = rows.last()
             assertEquals("OK", final.getString("state"))
             val snapshots = rows.toList()
-            assertEquals(listOf(3, 4, 4, 4), snapshots.map { it.getInt("visible_terminal_count") })
+            // The identical running tail produces no extra trace during handoff.
+            assertEquals(listOf(3, 4, 4), snapshots.map { it.getInt("visible_terminal_count") })
             assertEquals(1, snapshots.map { it.getLong("row") }.distinct().size)
             assertEquals(1, snapshots.map { it.getLong("terminal") }.distinct().size)
-            android.util.Log.i("DaiyuTerminalHandoff", "source=4/4/4 visible=4/4/4 same_terminal=true gap_state=PENDING gap_activity=UNKNOWN")
+            android.util.Log.i("DaiyuTerminalHandoff", "source=4/4/4 visible=4/4/4 same_terminal=true gap_state=PENDING gap_activity=RUNNING")
         }
     }
 }

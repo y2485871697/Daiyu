@@ -73,9 +73,9 @@ internal object RunningTerminalTargets {
                 if (value.awaitingExecutionTarget == awaiting) value else value.copy(awaitingExecutionTarget = awaiting)
             } else value.copy(name = "${value.name} · $label", executionTargetLabel = label, awaitingExecutionTarget = false)
             // The batch can clear activeToolCalls before its durable result is published. Preserve
-            // only an already admitted card in that gap; do not assert it is executing or succeeded.
+            // the running label only on an already visible card. Its outcome stays pending.
             return if (label != null && resolved.awaitingDispatch && resolved.state == WorkStepState.PENDING &&
-                resolved.renderKey in admitted) resolved.copy(awaitingDispatch = false, activity = ToolActivityUi.UNKNOWN)
+                resolved.renderKey in admitted) resolved.copy(awaitingDispatch = false, activity = ToolActivityUi.RUNNING)
             else resolved
         }
         fun content(items: List<MessageContentUi>): List<MessageContentUi> = items.map { item ->

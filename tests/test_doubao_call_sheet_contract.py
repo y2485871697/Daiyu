@@ -158,7 +158,7 @@ class DoubaoCallSheetContractTest(unittest.TestCase):
         for value in ('audio.finishPlayback(audioEpoch)', 'generation == playbackGeneration',
                       'audioEpoch == epoch', '(id.isEmpty() || id == responseId) && tailRequested'):
             self.assertIn(value, session)
-        self.assertIn('check(turnBytes > 0) { "empty_audio" }; finishResponsePlayback()', session)
+        self.assertIn('diagnosed(DUPLEX_OUTPUT_DONE_WITHOUT_PCM) { check(turnBytes > 0) }', session)
         self.assertIn('"response.done" -> if (acceptResponse(e, false)) finishResponsePlayback()', session)
         self.assertIn('copy(reply = text.accept(e),', session)
         self.assertIn('replyTextComplete = e.optString("type") == "response.output_text.done"', session)

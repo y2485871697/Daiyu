@@ -1,5 +1,7 @@
 package app.daiyu.android.voice.duplex
 
+import app.daiyu.android.diagnostics.DiagnosticEvent
+import app.daiyu.android.diagnostics.DiagnosticEvent.*
 import app.daiyu.android.voice.AudioOwnerGate
 import app.daiyu.android.voice.VoiceOwner
 import org.json.JSONObject
@@ -62,11 +64,14 @@ class DoubaoDuplexFixtureTest {
             if (failDrain) error("fixture_release_failure")
         }
     }
-    private class Call(val gate: AudioOwnerGate = AudioOwnerGate()) : AutoCloseable {
+    private class Call(
+        val gate: AudioOwnerGate = AudioOwnerGate(),
+        recordDiagnostic: (DiagnosticEvent) -> Unit = {},
+    ) : AutoCloseable {
         val owner = VoiceOwner("conversation", "run")
         val wire = Wire()
         val audio = Audio()
-        val session = DoubaoDuplexSession(owner, DoubaoDuplexConfig("fixture-key"), wire, audio, gate)
+        val session = DoubaoDuplexSession(owner, DoubaoDuplexConfig("fixture-key"), wire, audio, gate, recordDiagnostic)
         init { session.start() }
         fun ready() { wire.listener.opened(); wire.receive("session.created") }
         override fun close() { session.close() }
@@ -480,6 +485,40 @@ class DoubaoDuplexFixtureTest {
             fail("failed release must remain poisoned")
         } catch (expected: IllegalStateException) { assertEquals("audio_release_pending", expected.message) }
         assertEquals(1, c.wire.drains)
+    }
+
+    @Test fun genericUiErrorRecordsSpecificFixedFailureOnce() {
+        val cases = listOf<Pair<DiagnosticEvent, (Call) -> Unit>>(
+            DUPLEX_EVENT_JSON_INVALID to { it.wire.listener.message("{PRIVATE_WIRE_PAYLOAD") },
+            DUPLEX_PROVIDER_ERROR to { it.wire.receive("error", "message", "PRIVATE_PROVIDER_DETAILS") },
+            DUPLEX_OUTPUT_BASE64_INVALID to { it.wire.receive("response.output_audio.delta", "audio", "??") },
+            DUPLEX_OUTPUT_PCM_UNALIGNED to { it.wire.receive("response.output_audio.delta", "audio", "AA==") },
+            DUPLEX_OUTPUT_DONE_WITHOUT_PCM to { it.wire.receive("response.output_audio.done") },
+            DUPLEX_INPUT_PCM_INVALID to { it.audio.capture!!(ByteArray(1)) },
+        )
+        for ((expected, trigger) in cases) {
+            val events = mutableListOf<DiagnosticEvent>()
+            Call(recordDiagnostic = { events.add(it) }).use { c ->
+                c.ready()
+                c.wire.receive("response.output_text.delta", "text", "reply preceding failure")
+                trigger(c)
+                c.wire.listener.failed() // A stale close callback must not overwrite the reason.
+                assertEquals(expected.name, "invalid_event_or_audio", c.session.state.value.reason)
+                assertEquals(expected.name, DuplexPhase.FAILED, c.session.state.value.phase)
+                assertEquals(listOf(DUPLEX_CONNECTING, DUPLEX_SESSION_CREATED, expected), events)
+            }
+        }
+    }
+
+    @Test fun diagnosticsFailureDoesNotStopHealthyCall() {
+        Call(recordDiagnostic = { error("unavailable diagnostics") }).use { c ->
+            c.ready()
+            c.wire.receive("response.output_audio.started", id = "r1")
+            c.wire.receive("response.output_audio.delta", "audio", "AAABAA==", "r1")
+            c.wire.receive("response.output_audio.done", id = "r1")
+            c.audio.playTail()
+            assertEquals(DuplexPhase.LISTENING, c.session.state.value.phase)
+        }
     }
 
     @Test fun wireErrorIsSanitizedAndPrematureSocketCloseIsUnknown() {

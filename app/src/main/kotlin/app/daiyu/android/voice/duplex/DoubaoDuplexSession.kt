@@ -1,5 +1,7 @@
 package app.daiyu.android.voice.duplex
 
+import app.daiyu.android.diagnostics.DiagnosticEvent
+import app.daiyu.android.diagnostics.DiagnosticEvent.*
 import app.daiyu.android.voice.ActivityVoiceAudio
 import app.daiyu.android.voice.AudioOwnerGate
 import app.daiyu.android.voice.VoiceOwner
@@ -26,12 +28,13 @@ data class DuplexState(
  * hidden preference lookup or secondary audio gate. Resources are torn down before
  * relinquishing the shared lease. Ports must obey the callback/teardown contracts.
  */
-class DoubaoDuplexSession(
+internal class DoubaoDuplexSession(
     private val owner: VoiceOwner,
     private val config: DoubaoDuplexConfig,
     private val transport: DuplexTransport,
     private val audio: DuplexAudio,
     private val gate: AudioOwnerGate = ActivityVoiceAudio.gate,
+    private val recordDiagnostic: (DiagnosticEvent) -> Unit = {},
 ) : AutoCloseable {
     private val lock = Any()
     private val mutableState = MutableStateFlow(DuplexState(owner))
@@ -86,6 +89,7 @@ class DoubaoDuplexSession(
             lease = token
             if (!ended && gate.current(token)) {
                 try {
+                    diagnose(DUPLEX_CONNECTING)
                     update(DuplexPhase.CONNECTING)
                     audio.open { finish(DuplexPhase.FAILED, "audio_failed") }
                     deadline = java.util.Timer("doubao-duplex-deadline", true).apply {
@@ -110,6 +114,15 @@ class DoubaoDuplexSession(
         mutableState.value = mutableState.value.copy(phase = phase, reason = reason)
     }
 
+    // Record only fixed events. Never pass the wire payload or exception to the diagnostics store.
+    private fun diagnose(event: DiagnosticEvent) {
+        try { recordDiagnostic(event) } catch (_: Exception) { /* Diagnostics must not affect the call. */ }
+    }
+
+    private class EventFailure(val diagnostic: DiagnosticEvent) : RuntimeException()
+    private inline fun <T> diagnosed(diagnostic: DiagnosticEvent, action: () -> T): T =
+        try { action() } catch (_: Exception) { throw EventFailure(diagnostic) }
+
     private class SendFailure(val result: DuplexSendResult) : RuntimeException()
     private fun send(json: String) {
         val result = try { transport.send(json) } catch (_: Exception) { DuplexSendResult.UNKNOWN }
@@ -119,6 +132,7 @@ class DoubaoDuplexSession(
     /** Serialize mutation, but never join audio/transport threads while holding the state lock. */
     private fun event(action: () -> Unit) {
         var terminal: Pair<DuplexPhase, String>? = null
+        var diagnostic: DiagnosticEvent? = null
         synchronized(lock) {
             if (!current()) return
             try { action() }
@@ -130,9 +144,12 @@ class DoubaoDuplexSession(
                     DuplexSendResult.BACKPRESSURE -> DuplexPhase.FAILED to "outbound_backpressure"
                     else -> DuplexPhase.FAILED to "send_rejected"
                 }
-            } catch (_: Exception) { terminal = DuplexPhase.FAILED to "invalid_event_or_audio" }
+            } catch (failure: Exception) {
+                diagnostic = (failure as? EventFailure)?.diagnostic ?: DUPLEX_EVENT_PROCESSING_FAILED
+                terminal = DuplexPhase.FAILED to "invalid_event_or_audio"
+            }
         }
-        terminal?.let { finish(it.first, it.second) }
+        terminal?.let { finish(it.first, it.second, diagnostic = diagnostic) }
     }
 
     private val listener = object : DuplexTransport.Listener {
@@ -143,19 +160,22 @@ class DoubaoDuplexSession(
             if (json.length > 2_000_000) { finish(DuplexPhase.FAILED, "event_limit"); return }
             var complete = false
             event {
-                val e = JSONObject(json)
+                val e = diagnosed(DUPLEX_EVENT_JSON_INVALID) { JSONObject(json) }
                 when (e.optString("type")) {
                     "session.created" -> if (opened && !created) {
                         created = true; deadline?.cancel(); deadline = null; update(DuplexPhase.LISTENING)
-                        audio.startCapture capture@ { pcm ->
-                            val frameEpoch = microphoneEpoch
-                            if (microphoneMuted) return@capture
-                            event {
-                                // A frame waiting for the event lock across a mute/unmute
-                                // boundary is stale too; muted audio is never buffered/replayed.
-                                if (created && !microphoneMuted && frameEpoch == microphoneEpoch && pcm.isNotEmpty()) {
-                                    check(pcm.size <= 64_000 && pcm.size % 2 == 0)
-                                    send(DoubaoDuplexProtocol.inputAudio(pcm))
+                        diagnose(DUPLEX_SESSION_CREATED)
+                        diagnosed(DUPLEX_CAPTURE_START_FAILED) {
+                            audio.startCapture capture@ { pcm ->
+                                val frameEpoch = microphoneEpoch
+                                if (microphoneMuted) return@capture
+                                event {
+                                    // A frame waiting for the event lock across a mute/unmute
+                                    // boundary is stale too; muted audio is never buffered/replayed.
+                                    if (created && !microphoneMuted && frameEpoch == microphoneEpoch && pcm.isNotEmpty()) {
+                                        diagnosed(DUPLEX_INPUT_PCM_INVALID) { check(pcm.size <= 64_000 && pcm.size % 2 == 0) }
+                                        send(DoubaoDuplexProtocol.inputAudio(pcm))
+                                    }
                                 }
                             }
                         }
@@ -168,7 +188,7 @@ class DoubaoDuplexSession(
                         interruption.transcript(DoubaoDuplexProtocol.eventText(e), done) {
                             retireCurrentResponse()
                             suppressOutput = true; playbackGeneration++; tailRequested = false
-                            epoch++; audio.flush(epoch); turnBytes = 0
+                            epoch++; flushPlayback(); turnBytes = 0
                             text.reset()
                             mutableState.value = mutableState.value.copy(transcript = "", reply = "", captionEpoch = state.value.captionEpoch + 1,
                                 replyTextComplete = false, transcriptTextComplete = false)
@@ -189,25 +209,28 @@ class DoubaoDuplexSession(
                             replyTextComplete = e.optString("type") == "response.output_text.done")
                     }
                     "response.output_audio.delta" -> if (acceptResponse(e, false)) {
-                        val bytes = java.util.Base64.getDecoder().decode(
-                            DoubaoDuplexProtocol.audioPayload(e).filterNot(Char::isWhitespace))
-                        check(bytes.size % 2 == 0)
+                        val bytes = diagnosed(DUPLEX_OUTPUT_BASE64_INVALID) {
+                            java.util.Base64.getDecoder().decode(DoubaoDuplexProtocol.audioPayload(e).filterNot(Char::isWhitespace))
+                        }
+                        diagnosed(DUPLEX_OUTPUT_PCM_UNALIGNED) { check(bytes.size % 2 == 0) }
                         if (bytes.isNotEmpty()) {
                             if (tailRequested) { playbackGeneration++; tailRequested = false }
-                            turnBytes += bytes.size; audio.enqueue(bytes, epoch)
+                            turnBytes += bytes.size
+                            diagnosed(DUPLEX_PLAYBACK_ENQUEUE_FAILED) { audio.enqueue(bytes, epoch) }
                             update(DuplexPhase.SPEAKING)
                         }
                     }
                     "response.output_audio.done" -> if (acceptResponse(e, false)) {
-                        check(turnBytes > 0) { "empty_audio" }; finishResponsePlayback()
+                        diagnosed(DUPLEX_OUTPUT_DONE_WITHOUT_PCM) { check(turnBytes > 0) }
+                        finishResponsePlayback()
                     }
                     "response.canceled" -> if (acceptResponse(e, false)) {
                         retireCurrentResponse()
                         playbackGeneration++; tailRequested = false
-                        epoch++; audio.flush(epoch); suppressOutput = true; update(DuplexPhase.LISTENING)
+                        epoch++; flushPlayback(); suppressOutput = true; update(DuplexPhase.LISTENING)
                     }
                     "response.done" -> if (acceptResponse(e, false)) finishResponsePlayback()
-                    "error" -> error("provider_error") // Never surface potentially sensitive server text.
+                    "error" -> throw EventFailure(DUPLEX_PROVIDER_ERROR) // Never surface server details.
                     "session.closed" -> complete = true
                     // Unknown extensions are ignored, never resent or translated into OpenAI events.
                 }
@@ -218,6 +241,8 @@ class DoubaoDuplexSession(
         override fun closed() = finish(DuplexPhase.UNKNOWN, "connection_closed_no_retry")
     }
 
+    private fun flushPlayback() = diagnosed(DUPLEX_PLAYBACK_FLUSH_FAILED) { audio.flush(epoch) }
+
     private fun finishResponsePlayback() {
         if (tailRequested) return
         if (turnBytes == 0L) { update(DuplexPhase.LISTENING); return }
@@ -225,10 +250,12 @@ class DoubaoDuplexSession(
         val generation = playbackGeneration
         val audioEpoch = epoch
         val id = responseId
-        audio.finishPlayback(audioEpoch) {
-            event {
-                if (generation == playbackGeneration && audioEpoch == epoch &&
-                    (id.isEmpty() || id == responseId) && tailRequested) update(DuplexPhase.LISTENING)
+        diagnosed(DUPLEX_PLAYBACK_TAIL_FAILED) {
+            audio.finishPlayback(audioEpoch) {
+                event {
+                    if (generation == playbackGeneration && audioEpoch == epoch &&
+                        (id.isEmpty() || id == responseId) && tailRequested) update(DuplexPhase.LISTENING)
+                }
             }
         }
     }
@@ -276,12 +303,29 @@ class DoubaoDuplexSession(
     /** Hangup fences callbacks and silences hardware/aborts I/O before returning; never joins. */
     fun stop() = finish(DuplexPhase.CANCELLED, "stopped", asynchronous = true)
 
-    private fun finish(phase: DuplexPhase, reason: String? = null, asynchronous: Boolean = false) {
+    private fun finish(
+        phase: DuplexPhase,
+        reason: String? = null,
+        asynchronous: Boolean = false,
+        diagnostic: DiagnosticEvent? = null,
+    ) {
         val token: AudioOwnerGate.Lease?
         val sendClose: Boolean
         synchronized(lock) {
             if (ended) return
             ended = true; epoch++; token = lease
+            (diagnostic ?: when (reason) {
+                "connect_failed" -> DUPLEX_CONNECT_FAILED
+                "connect_timeout_no_retry" -> DUPLEX_CONNECT_TIMEOUT
+                "connection_closed_no_retry" -> DUPLEX_SOCKET_CLOSED
+                "connection_lost_no_retry" -> DUPLEX_SOCKET_FAILED
+                "send_outcome_unknown_no_retry" -> DUPLEX_SEND_UNKNOWN
+                "send_rejected" -> DUPLEX_SEND_FAILED
+                "outbound_backpressure" -> DUPLEX_SEND_BACKPRESSURE
+                "audio_failed" -> DUPLEX_AUDIO_WORKER_FAILED
+                "event_limit" -> DUPLEX_EVENT_LIMIT
+                else -> null
+            })?.let(::diagnose)
             update(phase, reason)
             deadline?.cancel(); deadline = null
             sendClose = opened && !closeSent && phase != DuplexPhase.UNKNOWN && !asynchronous

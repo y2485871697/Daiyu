@@ -733,7 +733,8 @@ class MainActivity : ComponentActivity() {
     private val remoteVoice by lazy {
         ActivityRemoteVoiceHost(applicationContext, lifecycleScope, voiceRuntime, ::voiceEditorCurrent,
             applyDraft = ::applyRecognizedDraft, applyPartialDraft = ::applyRecognizedPartial,
-            requestPermission = { microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO) }).also { host ->
+            requestPermission = { microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO) },
+            diagnostics = controller.diagnostics).also { host ->
                 lifecycleScope.launch {
                     host.duplexSnapshot.collect { snapshot ->
                         doubaoCallPresentation.update(snapshot)

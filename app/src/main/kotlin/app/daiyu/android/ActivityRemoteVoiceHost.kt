@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.StateFlow
+import app.daiyu.android.diagnostics.DiagnosticLogStore
 import app.daiyu.android.voice.*
 import app.daiyu.android.voice.duplex.*
 import app.daiyu.android.voice.network.VoiceNetworkAdapters
@@ -47,6 +48,7 @@ internal class ActivityRemoteVoiceHost(
     private val applyDraft: (DictationDraftTarget, String) -> Unit,
     private val applyPartialDraft: (DictationDraftTarget, String) -> Unit,
     private val requestPermission: () -> Unit,
+    private val diagnostics: DiagnosticLogStore? = null,
 ) : AutoCloseable {
     private val gate = ActivityVoiceAudio.gate
     private val mutable = MutableStateFlow("")
@@ -110,7 +112,8 @@ internal class ActivityRemoteVoiceHost(
             val key = callKeys.incrementAndGet()
             val next = DoubaoDuplexSession(VoiceOwner(conversationId ?: "unsaved-call-$key", UUID.randomUUID().toString()),
                 runtime.prepareDuplex(config),
-                VoiceNetworkAdapters.duplex(), AndroidDuplexAudio(context), gate)
+                VoiceNetworkAdapters.duplex(), AndroidDuplexAudio(context), gate,
+                recordDiagnostic = { diagnostics?.recordAsync(it) })
             duplex = next
             mutableDuplexSnapshot.value = DuplexCallSnapshot(key, conversationId, next.state.value,
                 SystemClock.elapsedRealtime())

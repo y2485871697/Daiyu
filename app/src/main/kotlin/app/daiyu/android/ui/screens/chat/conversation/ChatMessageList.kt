@@ -522,6 +522,7 @@ internal val ChatListMeasurePosition = SemanticsPropertyKey<() -> ChatListReadin
 
 private const val MEDIA_LOOKAHEAD_ROWS = 20
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ChatMessageList(
     turns: List<ChatTurnUi>,
@@ -613,7 +614,17 @@ internal fun ChatMessageList(
     val initialIndex = synchronousTrace("daiyu.chat.position-seed") {
         initialChatListIndex(scrollRequest, requestedIndex, tailIndex)
     }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val tailAssistant = presentationReply(turns)
+    val liveReply by remember(tailAssistant, replyPlayback?.control) {
+        derivedStateOf {
+            tailAssistant?.let { tail ->
+                tail.status == RunStatus.RUNNING || replyPlayback?.control?.pending(tail) == true
+            } == true
+        }
+    }
+    val rowPrefetch = remember { ChatRowPrefetchStrategy() }
+    SideEffect { rowPrefetch.setLiveReply(liveReply) }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex, prefetchStrategy = rowPrefetch)
     val dragging by listState.interactionSource.collectIsDraggedAsState()
     val followIntentState = rememberSaveable { mutableStateOf(true) }
     var followBottom by followIntentState
@@ -706,7 +717,6 @@ internal fun ChatMessageList(
     val occlusionPx = with(density) { composerBottomInset.roundToPx() }
     val currentDensity by rememberUpdatedState(density.density)
     val currentOcclusionPx by rememberUpdatedState(occlusionPx)
-    val tailAssistant = presentationReply(turns)
     // Transport pauses do not change the displayed document's bottom clearance.
     val bodyDocumentOwner = tailAssistant?.takeIf { tail ->
         tailCompressions.isEmpty() && tail.status == RunStatus.RUNNING && !tail.stopRequested && !tail.reasoningStopped &&

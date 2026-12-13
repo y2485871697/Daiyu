@@ -5678,10 +5678,7 @@ class ChatController internal constructor(private val application:Application,
             lifetime.devicesClosing=true
             // Closing tools can reach a model/device transport. Fence under the monitor,
             // but invoke close and wait for its drain callback outside the monitor.
-            handler.post {
-                // Terminal worker/drain boundary, not the end of a WAITING_USER slice.
-                lifetime.auxiliary?.close()
-                closeSummaryPreparationSafely(lifetime.summaryPreparation)
+            val closeDevices = Runnable {
                 lifetime.tools.closeWithResult { result ->
                     handler.post {synchronized(this) {
                         if(installed(lifetime)) {
@@ -5698,6 +5695,17 @@ class ChatController internal constructor(private val application:Application,
                 }
                 synchronized(this) { virtualDisplayEntry?.takeIf { it.catalog === lifetime.tools } }
                     ?.let(::observeVirtualDisplayClose)
+            }
+            handler.post {
+                lifetime.auxiliary?.close()
+                val summary = lifetime.summaryPreparation
+                if (summary == null) closeDevices.run()
+                else lifetime.writer.execute {
+                    // Terminal only. Waiting for the SQLite lease must not hold up input/rendering.
+                    // Keep the run installed and the store alive until the existing device drain.
+                    closeSummaryPreparationSafely(summary)
+                    handler.post(closeDevices)
+                }
             }
         }
         if(!lifetime.deviceCleanup.drained) return

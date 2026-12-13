@@ -151,7 +151,7 @@ jobs:
                           'test_markdown_typing_contract.py', 'test_markdown_body_visibility_contract.py', 'test_chat_resume_scroll_contract.py',
                           'test_streaming_occlusion_contract.py',
                           'test_streaming_follow_contract.py', 'test_task_scroll_smoke_scope.py',
-                          'test_diagnostic_smoke_source.py')
+                          'test_chat_live_prefetch_contract.py', 'test_diagnostic_smoke_source.py')
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'page-performance':
               patterns = ('test_reasoning_stream_cost_contract.py', 'test_workflow_render_isolation_contract.py',
                           'test_markdown_typing_contract.py', 'test_chat_resume_scroll_contract.py',
@@ -252,7 +252,7 @@ jobs:
           if [[ "$WORKFLOW_CHECK_SCOPE" == task-scroll ]]; then
             classes=(MarkdownRevealTest MarkdownRevealInvalidationTest MarkdownRevealHapticsTest
                      AssistantWorkflowCompositionTest WorkflowNarrationCompositionTest ReasoningStreamCompositionTest
-                     MarkdownAdmissionCompositionTest PreparedHistoryTest)
+                     MarkdownAdmissionCompositionTest PreparedHistoryTest ChatRowPrefetchStrategyTest)
             filters+=(--tests app.daiyu.android.diagnostics.ScrollTextTimingTest
                       --tests app.daiyu.android.diagnostics.FramePerformanceLogTest)
           fi
@@ -379,7 +379,8 @@ jobs:
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'task-scroll':
               expected = {'MarkdownRevealTest', 'MarkdownRevealInvalidationTest', 'MarkdownRevealHapticsTest',
                           'AssistantWorkflowCompositionTest', 'WorkflowNarrationCompositionTest', 'ReasoningStreamCompositionTest',
-                          'MarkdownAdmissionCompositionTest', 'PreparedHistoryTest', 'ScrollTextTimingTest', 'FramePerformanceLogTest'}
+                          'MarkdownAdmissionCompositionTest', 'PreparedHistoryTest', 'ScrollTextTimingTest', 'FramePerformanceLogTest',
+                          'ChatRowPrefetchStrategyTest'}
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'page-performance':
               expected = {'MarkdownRevealTest', 'MarkdownRevealInvalidationTest', 'MarkdownRevealHapticsTest',
                           'AssistantWorkflowCompositionTest', 'WorkflowNarrationCompositionTest', 'ReasoningStreamCompositionTest',

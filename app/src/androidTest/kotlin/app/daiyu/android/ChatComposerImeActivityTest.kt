@@ -301,11 +301,19 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
             val shown = settledFrame(visible = true, before = before)
             node("chat-draft").assertIsFocused()
             val focusLossInsets = mutableListOf<Int>()
+            val textActionStages = mutableListOf<String>()
             val preDrawFrames = mutableListOf<DismissalSample>()
             val insetFrames = mutableListOf<DismissalSample>()
             var startedAt = 0L
             val lease = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
                 val frames = when (row.optString("event")) {
+                    "chat_text_action_ime", "chat_editor_ime_lifecycle" -> {
+                        if (startedAt != 0L) {
+                            if (row.optString("event") == "chat_text_action_ime") textActionStages += row.getString("stage")
+                            android.util.Log.i("DaiyuImeDismissal", "$path $row")
+                        }
+                        return@observe
+                    }
                     "chat_draft_ime_focus" -> {
                         if (startedAt != 0L && !row.getBoolean("focused")) {
                             focusLossInsets += maxOf(row.getInt("ime_inset_px"), row.getInt("ime_source_px"),
@@ -364,6 +372,7 @@ class ChatComposerImeActivityTest : WiredActivityTestCase() {
                     node("chat-draft").assertIsFocused()
                 }
                 DismissalPath.SEND -> {
+                    assertEquals(listOf("before_hide", "after_hide_request", "after_dispatch"), textActionStages)
                     awaitTextSendResult(activity)
                     assertTrue("The send must reach its wired model session",
                         checkNotNull(session).entered.await(5, java.util.concurrent.TimeUnit.SECONDS))

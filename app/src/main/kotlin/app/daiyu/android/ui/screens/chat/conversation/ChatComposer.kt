@@ -145,6 +145,16 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     val imeStillOnScreen by remember(ime, imeSource, imeTarget, density) {
         derivedStateOf { maxOf(ime.getBottom(density), imeSource.getBottom(density), imeTarget.getBottom(density)) > 0 }
     }
+    fun traceEditorIme(event: String, stage: String) {
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        if (!trace.active) return
+        val rootIme = androidx.core.view.ViewCompat.getRootWindowInsets(view)
+            ?.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime())?.bottom
+        trace.record(event, "stage" to stage, "ime_inset_px" to ime.getBottom(density),
+            "ime_source_px" to imeSource.getBottom(density), "ime_target_px" to imeTarget.getBottom(density),
+            "root_ime_inset_px" to rootIme, "editor_focused" to inputFocused,
+            "window_focused" to view.hasWindowFocus())
+    }
     // Retain only the already-served editor. Disabling it or making it read-only
     // would switch Gboard to a different layout in the middle of the hide.
     val holdClosingEditor = drawerBlocksInput && routeInputOwned && !drawerSearchOwnsIme &&
@@ -357,6 +367,16 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                         alignment = Alignment.BottomCenter,
                     )) {
                     key(state.editorGeneration, actions.editingMessageKey) {
+                        DisposableEffect(Unit) {
+                            if (app.daiyu.android.diagnostics.ChatGeometryTrace.active && imeStillOnScreen) {
+                                traceEditorIme("chat_editor_ime_lifecycle", "mounted")
+                            }
+                            onDispose {
+                                if (app.daiyu.android.diagnostics.ChatGeometryTrace.active && imeStillOnScreen) {
+                                    traceEditorIme("chat_editor_ime_lifecycle", "disposed")
+                                }
+                            }
+                        }
                         val mountedGeneration = state.editorGeneration
                         var editingValue by remember {
                             mutableStateOf(TextFieldValue(references.text).forComposer(references.text, references.toVisible(state.selectionStart), references.toVisible(state.selectionEnd)))
@@ -469,11 +489,15 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                 else if (compressionBlocked) actions.onCompressionSendBlocked()
                                 else if (!textAction) controlActions.onPrimaryTap()
                                 else {
+                                    val traceIme = app.daiyu.android.diagnostics.ChatGeometryTrace.active && imeStillOnScreen
+                                    if (traceIme) traceEditorIme("chat_text_action_ime", "before_hide")
                                     lifecycleDismissInProgress = true
                                     try { hideChatInputIme(focus, keyboard, view) }
                                     finally { lifecycleDismissInProgress = false }
+                                    if (traceIme) traceEditorIme("chat_text_action_ime", "after_hide_request")
                                     if (state.phase == ComposerPhase.IDLE || state.presentationOnly) actions.onSend(state.text)
                                     else actions.onSupplement(state.text)
+                                    if (traceIme) traceEditorIme("chat_text_action_ime", "after_dispatch")
                                 }
                             }, Modifier.size(32.dp).testTag(when {
                                 pendingSendControl -> "chat-control"

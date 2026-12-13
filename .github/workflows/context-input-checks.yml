@@ -70,6 +70,7 @@ jobs:
             --tests 'app.daiyu.android.model.ResponsesBoundaryRegressionTest' \
             --tests 'app.daiyu.android.model.ProviderRequestWireTest' \
             --tests 'app.daiyu.android.model.QuotedMessageMediaTest' \
+            --tests 'app.daiyu.android.delegation.SavedSubAgentRuntimeBindingsTest' \
             --tests 'app.daiyu.android.ui.screens.chat.conversation.ComposerReferencesTest' \
             --tests 'app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapperTest' \
             --tests 'app.daiyu.android.model.AllProtocolRequestRetryTest' \
@@ -84,7 +85,7 @@ jobs:
           python3 - <<'PYREPORT'
           import json, os, xml.etree.ElementTree as ET
           from pathlib import Path
-          expected = set(['app.daiyu.android.model.TerminalToolResultProjectionTest', 'app.daiyu.android.model.TerminalProjectionWireTest', 'app.daiyu.android.context.TokenTailBudgetTest', 'app.daiyu.android.context.TokenTailEstimateTest', 'app.daiyu.android.model.RequestInputEstimateTest', 'app.daiyu.android.model.MessagesHistoryContractTest', 'app.daiyu.android.model.ResponsesProtocolCompatibilityTest', 'app.daiyu.android.model.MessagesProtocolCompatibilityTest', 'app.daiyu.android.model.ResponsesBoundaryRegressionTest', 'app.daiyu.android.model.ProviderRequestWireTest', 'app.daiyu.android.model.QuotedMessageMediaTest', 'app.daiyu.android.ui.screens.chat.conversation.ComposerReferencesTest', 'app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapperTest', 'app.daiyu.android.model.AllProtocolRequestRetryTest', 'app.daiyu.android.model.PreparedRequestBodyTest', 'app.daiyu.android.model.videos.VideoPostApprovalTest', 'app.daiyu.android.model.ResponsesBackgroundResumeTest', 'app.daiyu.android.model.MessagesWebSearchTest', 'app.daiyu.android.model.ScreenToolImageInputTest'])
+          expected = set(['app.daiyu.android.model.TerminalToolResultProjectionTest', 'app.daiyu.android.model.TerminalProjectionWireTest', 'app.daiyu.android.context.TokenTailBudgetTest', 'app.daiyu.android.context.TokenTailEstimateTest', 'app.daiyu.android.model.RequestInputEstimateTest', 'app.daiyu.android.model.MessagesHistoryContractTest', 'app.daiyu.android.model.ResponsesProtocolCompatibilityTest', 'app.daiyu.android.model.MessagesProtocolCompatibilityTest', 'app.daiyu.android.model.ResponsesBoundaryRegressionTest', 'app.daiyu.android.model.ProviderRequestWireTest', 'app.daiyu.android.model.QuotedMessageMediaTest', 'app.daiyu.android.delegation.SavedSubAgentRuntimeBindingsTest', 'app.daiyu.android.ui.screens.chat.conversation.ComposerReferencesTest', 'app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapperTest', 'app.daiyu.android.model.AllProtocolRequestRetryTest', 'app.daiyu.android.model.PreparedRequestBodyTest', 'app.daiyu.android.model.videos.VideoPostApprovalTest', 'app.daiyu.android.model.ResponsesBackgroundResumeTest', 'app.daiyu.android.model.MessagesWebSearchTest', 'app.daiyu.android.model.ScreenToolImageInputTest'])
           files = list(Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'))
           actual = set()
           tests = 0

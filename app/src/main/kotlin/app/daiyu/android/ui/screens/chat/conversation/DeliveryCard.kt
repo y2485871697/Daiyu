@@ -171,127 +171,128 @@ internal fun DeliveryCard(
             val initialThumbnails = actions.cardThumbnails(context, owner, initialFiles.filter { it in checked })
             presentation = DeliveryCardPresentation(checked, initialThumbnails)
         }
-        val prepared = presentation ?: return@key
-        if (!LocalDeliveryPresentationReady.current) return@key
-        val ready = prepared.available
-        val shown = if (expanded) files else initialFiles
-        var extraThumbnails by remember(prepared) { mutableStateOf<Map<DeliveryFile, Sample>?>(null) }
-        LaunchedEffect(loadFilePresentation, prepared, expanded) {
-            if (!loadFilePresentation || !expanded || extraThumbnails != null) return@LaunchedEffect
-            extraThumbnails = actions.cardThumbnails(context, owner, ready.filter { it !in initialFiles })
-        }
-        fun open(file: DeliveryFile) {
-            when {
-                file.extension == "apk" -> actions.run(owner, listOf(file), DeliveryAction.INSTALL)
-                file.html -> actions.run(owner, listOf(file), DeliveryAction.BROWSE_HTML)
-                file.previewable -> preview = file
-                else -> actions.run(owner, listOf(file), DeliveryAction.OPEN)
+        val prepared = presentation
+        if (prepared != null && LocalDeliveryPresentationReady.current) {
+            val ready = prepared.available
+            val shown = if (expanded) files else initialFiles
+            var extraThumbnails by remember(prepared) { mutableStateOf<Map<DeliveryFile, Sample>?>(null) }
+            LaunchedEffect(loadFilePresentation, prepared, expanded) {
+                if (!loadFilePresentation || !expanded || extraThumbnails != null) return@LaunchedEffect
+                extraThumbnails = actions.cardThumbnails(context, owner, ready.filter { it !in initialFiles })
             }
-        }
-        Column(Modifier.fillMaxWidth().padding(top = 8.dp)
-            .streamingWorkflowSurface(colors.surface, colors.line, 12.dp,
-                if (colors.dark) androidx.compose.ui.graphics.Color(0x05FFFFFF)
-                else androidx.compose.ui.graphics.Color(0x40FFFFFF))
-            .testTag("delivery:${turn.listKey}")) {
-            Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 14.dp, vertical = 5.dp),
-                contentAlignment = Alignment.CenterStart) {
-                Text("交付了 ${files.size} 个文件", color = colors.text,
-                    style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium))
-            }
-            shown.forEach { file -> key(file) {
-                val missing = file !in ready
-                val sample = (prepared.thumbnails[file] ?: extraThumbnails?.get(file)).takeUnless { missing }
-                val ext = file.extension
-                val tint = when (ext) {
-                    "xlsx", "xls", "csv", "apk" -> colors.success
-                    "pdf" -> colors.error
-                    "zip", "7z", "json" -> colors.warning
-                    else -> colors.accent
+            fun open(file: DeliveryFile) {
+                when {
+                    file.extension == "apk" -> actions.run(owner, listOf(file), DeliveryAction.INSTALL)
+                    file.html -> actions.run(owner, listOf(file), DeliveryAction.BROWSE_HTML)
+                    file.previewable -> preview = file
+                    else -> actions.run(owner, listOf(file), DeliveryAction.OPEN)
                 }
-                Row(Modifier.fillMaxWidth().padding(end = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).combinedClickable(
-                        enabled = active, role = Role.Button, interactionSource = null, indication = null,
-                        onClickLabel = "安装应用".takeIf { ext == "apk" && !missing },
-                        onLongClickLabel = "打开文件操作菜单",
-                        onLongClick = { menu = file },
-                        onClick = { if (missing) menu = file else open(file) },
-                    )
-                        .padding(start = 10.dp, top = 7.dp, bottom = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                            if (sample?.image != null) Image(sample.image.asImageBitmap(), null, Modifier.size(34.dp), contentScale = ContentScale.Crop)
-                            else Icon(ToolOperationIcons.operation(when (ext) {
-                                "apk" -> "install"
-                                "pdf" -> "file"
-                                "xlsx", "xls", "csv" -> "panel"
-                                "zip", "7z", "rar" -> "folder"
-                                "json", "kt", "java", "js", "py", "html" -> "generic"
-                                else -> "file"
-                            }), null, Modifier.size(21.dp), tint = tint)
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(file.name, color = colors.text, fontWeight = FontWeight.Medium, fontSize = 14.sp,
-                                maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                            val description = sample?.appInfo ?: file.request.description.ifBlank { ext.uppercase().ifBlank { "文件" } }
-                            Text(if (missing) "文件已失效或工作区已切换" else "$description · ${Formatter.formatShortFileSize(context, file.bytes)}",
-                                color = if (missing) colors.error else colors.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    ConversationIconButton(onClick = { menu = file }, enabled = active, minWidth = 44.dp, minHeight = 44.dp) {
-                        Icon(DaiyuIcons.ChevronDown, "展开 ${file.name} 的操作菜单", Modifier.size(18.dp), tint = colors.muted)
-                    }
+            }
+            Column(Modifier.fillMaxWidth().padding(top = 8.dp)
+                .streamingWorkflowSurface(colors.surface, colors.line, 12.dp,
+                    if (colors.dark) androidx.compose.ui.graphics.Color(0x05FFFFFF)
+                    else androidx.compose.ui.graphics.Color(0x40FFFFFF))
+                .testTag("delivery:${turn.listKey}")) {
+                Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 14.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.CenterStart) {
+                    Text("交付了 ${files.size} 个文件", color = colors.text,
+                        style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium))
                 }
-            } }
-            if (files.size > 4) ConversationTextButton(if (expanded) "收起文件" else "展开其余 ${files.size - 3} 个文件",
-                { expanded = !expanded }, Modifier.align(Alignment.CenterHorizontally), enabled = active)
-            Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(when {
-                    ready.size != files.size -> "${ready.size} 个可用"
-                    else -> "共 ${Formatter.formatShortFileSize(context, ready.sumOf { it.bytes })}"
-                }, modifier = Modifier.weight(1f), color = colors.muted, fontSize = 12.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                // A recheck keeps the last complete presentation mounted until its replacement is ready.
-                ConversationTextButton(when {
-                    files.size == 1 -> "保存到手机"
-                    ready.isNotEmpty() && ready.size < files.size -> "保存可用文件"
-                    else -> "全部保存"
-                }, { actions.run(owner, ready, DeliveryAction.SAVE) }, enabled = active && ready.isNotEmpty())
-            }
-        }
-        if (active) menu?.let { file ->
-            fun run(action: DeliveryAction) = actions.run(owner, listOf(file), action)
-            val options = buildList {
-                if (file in ready) {
-                    if (file.extension != "apk") {
-                        if (file.html) add(DeliveryMenuOption("在浏览器中打开", DaiyuIcons.Browser, DaiyuFeatureColor.TEAL) { open(file) })
-                        else if (file.previewable) add(DeliveryMenuOption("预览文件", DaiyuIcons.File, DaiyuFeatureColor.AMBER) { preview = file })
-                        add(DeliveryMenuOption("用其他应用打开", DaiyuIcons.Export, DaiyuFeatureColor.VIOLET) { run(DeliveryAction.OPEN) })
+                shown.forEach { file -> key(file) {
+                    val missing = file !in ready
+                    val sample = (prepared.thumbnails[file] ?: extraThumbnails?.get(file)).takeUnless { missing }
+                    val ext = file.extension
+                    val tint = when (ext) {
+                        "xlsx", "xls", "csv", "apk" -> colors.success
+                        "pdf" -> colors.error
+                        "zip", "7z", "json" -> colors.warning
+                        else -> colors.accent
                     }
-                    add(DeliveryMenuOption("保存到手机", DaiyuIcons.Import, DaiyuFeatureColor.TEAL) { run(DeliveryAction.SAVE) })
-                    add(DeliveryMenuOption("分享文件", DaiyuIcons.Share, DaiyuFeatureColor.ROSE) { run(DeliveryAction.SHARE) })
-                    add(DeliveryMenuOption("在工作区中定位", DaiyuIcons.Folder, DaiyuFeatureColor.AMBER) { run(DeliveryAction.LOCATE) })
-                } else add(DeliveryMenuOption("重新检查文件", DaiyuIcons.Refresh, DaiyuFeatureColor.TEAL) { revision++ })
-                add(DeliveryMenuOption("复制工作区相对路径", DaiyuIcons.Copy, DaiyuFeatureColor.VIOLET) { run(DeliveryAction.COPY) })
+                    Row(Modifier.fillMaxWidth().padding(end = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).combinedClickable(
+                            enabled = active, role = Role.Button, interactionSource = null, indication = null,
+                            onClickLabel = "安装应用".takeIf { ext == "apk" && !missing },
+                            onLongClickLabel = "打开文件操作菜单",
+                            onLongClick = { menu = file },
+                            onClick = { if (missing) menu = file else open(file) },
+                        )
+                            .padding(start = 10.dp, top = 7.dp, bottom = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                                if (sample?.image != null) Image(sample.image.asImageBitmap(), null, Modifier.size(34.dp), contentScale = ContentScale.Crop)
+                                else Icon(ToolOperationIcons.operation(when (ext) {
+                                    "apk" -> "install"
+                                    "pdf" -> "file"
+                                    "xlsx", "xls", "csv" -> "panel"
+                                    "zip", "7z", "rar" -> "folder"
+                                    "json", "kt", "java", "js", "py", "html" -> "generic"
+                                    else -> "file"
+                                }), null, Modifier.size(21.dp), tint = tint)
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(file.name, color = colors.text, fontWeight = FontWeight.Medium, fontSize = 14.sp,
+                                    maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                                val description = sample?.appInfo ?: file.request.description.ifBlank { ext.uppercase().ifBlank { "文件" } }
+                                Text(if (missing) "文件已失效或工作区已切换" else "$description · ${Formatter.formatShortFileSize(context, file.bytes)}",
+                                    color = if (missing) colors.error else colors.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        ConversationIconButton(onClick = { menu = file }, enabled = active, minWidth = 44.dp, minHeight = 44.dp) {
+                            Icon(DaiyuIcons.ChevronDown, "展开 ${file.name} 的操作菜单", Modifier.size(18.dp), tint = colors.muted)
+                        }
+                    }
+                } }
+                if (files.size > 4) ConversationTextButton(if (expanded) "收起文件" else "展开其余 ${files.size - 3} 个文件",
+                    { expanded = !expanded }, Modifier.align(Alignment.CenterHorizontally), enabled = active)
+                Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(when {
+                        ready.size != files.size -> "${ready.size} 个可用"
+                        else -> "共 ${Formatter.formatShortFileSize(context, ready.sumOf { it.bytes })}"
+                    }, modifier = Modifier.weight(1f), color = colors.muted, fontSize = 12.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // A recheck keeps the last complete presentation mounted until its replacement is ready.
+                    ConversationTextButton(when {
+                        files.size == 1 -> "保存到手机"
+                        ready.isNotEmpty() && ready.size < files.size -> "保存可用文件"
+                        else -> "全部保存"
+                    }, { actions.run(owner, ready, DeliveryAction.SAVE) }, enabled = active && ready.isNotEmpty())
+                }
             }
-            DeliveryFileMenu(file.name, options, onDismiss = { menu = null })
-        }
-        if (active) preview?.takeIf { it.previewable && !it.html }?.let { file ->
-            val sample by produceState<Sample?>(null, file, revision) {
-                value = try { actions.preview(context, owner, file, false) }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { Sample(text = "文件已更改或无法预览，请检查原文件") }
+            if (active) menu?.let { file ->
+                fun run(action: DeliveryAction) = actions.run(owner, listOf(file), action)
+                val options = buildList {
+                    if (file in ready) {
+                        if (file.extension != "apk") {
+                            if (file.html) add(DeliveryMenuOption("在浏览器中打开", DaiyuIcons.Browser, DaiyuFeatureColor.TEAL) { open(file) })
+                            else if (file.previewable) add(DeliveryMenuOption("预览文件", DaiyuIcons.File, DaiyuFeatureColor.AMBER) { preview = file })
+                            add(DeliveryMenuOption("用其他应用打开", DaiyuIcons.Export, DaiyuFeatureColor.VIOLET) { run(DeliveryAction.OPEN) })
+                        }
+                        add(DeliveryMenuOption("保存到手机", DaiyuIcons.Import, DaiyuFeatureColor.TEAL) { run(DeliveryAction.SAVE) })
+                        add(DeliveryMenuOption("分享文件", DaiyuIcons.Share, DaiyuFeatureColor.ROSE) { run(DeliveryAction.SHARE) })
+                        add(DeliveryMenuOption("在工作区中定位", DaiyuIcons.Folder, DaiyuFeatureColor.AMBER) { run(DeliveryAction.LOCATE) })
+                    } else add(DeliveryMenuOption("重新检查文件", DaiyuIcons.Refresh, DaiyuFeatureColor.TEAL) { revision++ })
+                    add(DeliveryMenuOption("复制工作区相对路径", DaiyuIcons.Copy, DaiyuFeatureColor.VIOLET) { run(DeliveryAction.COPY) })
+                }
+                DeliveryFileMenu(file.name, options, onDismiss = { menu = null })
             }
-            AssistantPreviewDialog(show = true, title = file.name, onDismiss = { preview = null }, showCloseButton = false) {
-                app.daiyu.android.diagnostics.ObserveDialogFrames("dialog")
-                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (sample == null) Text("正在核验文件…")
-                    sample?.image?.let { image -> Image(image.asImageBitmap(), file.name,
-                        Modifier.fillMaxWidth().heightIn(max = 350.dp), contentScale = ContentScale.Fit) }
-                    sample?.text?.let { text -> SelectionContainer {
-                        Text(text, style = MiuixTheme.textStyles.footnote1.copy(fontFamily = FontFamily.Monospace))
-                    } }
+            if (active) preview?.takeIf { it.previewable && !it.html }?.let { file ->
+                val sample by produceState<Sample?>(null, file, revision) {
+                    value = try { actions.preview(context, owner, file, false) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { Sample(text = "文件已更改或无法预览，请检查原文件") }
+                }
+                AssistantPreviewDialog(show = true, title = file.name, onDismiss = { preview = null }, showCloseButton = false) {
+                    app.daiyu.android.diagnostics.ObserveDialogFrames("dialog")
+                    Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (sample == null) Text("正在核验文件…")
+                        sample?.image?.let { image -> Image(image.asImageBitmap(), file.name,
+                            Modifier.fillMaxWidth().heightIn(max = 350.dp), contentScale = ContentScale.Fit) }
+                        sample?.text?.let { text -> SelectionContainer {
+                            Text(text, style = MiuixTheme.textStyles.footnote1.copy(fontFamily = FontFamily.Monospace))
+                        } }
+                    }
                 }
             }
         }

@@ -88,7 +88,7 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('loadFilePresentation = deliveryPresented', call)
         self.assertIn('active = deliveryPresented && !sidebarVisible', call)
         card = (CHAT / 'DeliveryCard.kt').read_text()
-        check = card.split('LaunchedEffect(loadFilePresentation, revision) {', 1)[1].split('val prepared = presentation ?: return@key', 1)[0]
+        check = card.split('LaunchedEffect(loadFilePresentation, revision) {', 1)[1].split('val prepared = presentation', 1)[0]
         self.assertIn('if (!loadFilePresentation) return@LaunchedEffect', check)
         self.assertIn('val checked = try', check)
         self.assertIn('source.checkSize(it)', check)
@@ -110,7 +110,7 @@ class DeliveryFilesContract(unittest.TestCase):
     def test_checked_card_footer_has_save_button_even_when_files_are_unavailable(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         footer = card.split('if (files.size > 4) ConversationTextButton', 1)[1].split('if (active) menu?.let', 1)[0]
-        self.assertIn('\n                ConversationTextButton(when {', footer)
+        self.assertRegex(footer, r'\n +ConversationTextButton\(when \{')
         self.assertIn('files.size == 1 -> "保存到手机"', footer)
         self.assertIn('DeliveryAction.SAVE) }, enabled = active && ready.isNotEmpty())', footer)
         button = (CHAT / 'ConversationAppearance.kt').read_text().split('fun ConversationTextButton(', 1)[1]
@@ -141,7 +141,7 @@ class DeliveryFilesContract(unittest.TestCase):
     def test_live_files_wait_for_the_exact_reply_projection_and_reveal(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         self.assertIn('if (owner == null || !hasDeliveries(turn)) return', card)
-        self.assertIn('if (!LocalDeliveryPresentationReady.current) return@key', card)
+        self.assertIn('if (prepared != null && LocalDeliveryPresentationReady.current)', card)
         row = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertIn('?.receipt?.ready == turn', row)
         self.assertIn('?.receipt?.revealed == turn', row)
@@ -173,7 +173,7 @@ class DeliveryFilesContract(unittest.TestCase):
         row = card.split('shown.forEach', 1)[1].split('if (files.size > 4)', 1)[0]
         self.assertIn('Row(Modifier.weight(1f).combinedClickable(', row)
         self.assertIn('onClick = { if (missing) menu = file else open(file) }', row)
-        self.assertIn('\n                    }\n                    ConversationIconButton(onClick = { menu = file }, enabled = active', row)
+        self.assertRegex(row, r'\n( +)}\n\1ConversationIconButton\(onClick = \{ menu = file }, enabled = active')
         self.assertIn('DaiyuIcons.ChevronDown', row)
         self.assertIn('onLongClick = { menu = file }', row)
         menu = card.split('if (active) menu?.let', 1)[1].split('if (active) preview?', 1)[0]
@@ -206,11 +206,11 @@ class DeliveryFilesContract(unittest.TestCase):
         prep = card.split('LaunchedEffect(loadFilePresentation, revision) {', 1)[1]
         for before, after in zip(('actions.read(owner)', 'val initialThumbnails = actions.cardThumbnails',
                                  'presentation = DeliveryCardPresentation(checked, initialThumbnails)',
-                                 'val prepared = presentation ?: return@key', 'if (!LocalDeliveryPresentationReady.current) return@key'),
+                                 'val prepared = presentation', 'if (prepared != null && LocalDeliveryPresentationReady.current)'),
                                 ('val initialThumbnails = actions.cardThumbnails',
                                  'presentation = DeliveryCardPresentation(checked, initialThumbnails)',
-                                 'val prepared = presentation ?: return@key',
-                                 'if (!LocalDeliveryPresentationReady.current) return@key', '.testTag("delivery:${turn.listKey}"))')):
+                                 'val prepared = presentation',
+                                 'if (prepared != null && LocalDeliveryPresentationReady.current)', '.testTag("delivery:${turn.listKey}"))')):
             self.assertLess(prep.index(before), prep.index(after))
         self.assertNotIn('正在检查文件', card)
         self.assertNotIn('presentation = null', prep)

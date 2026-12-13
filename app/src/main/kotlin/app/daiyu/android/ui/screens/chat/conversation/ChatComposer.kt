@@ -114,6 +114,26 @@ internal val ComposerHeaderControlHeight = 26.dp
 
 private enum class ComposerHeaderAction { NONE, QUEUE, CANCEL_EDIT }
 
+private enum class ContextMode(val clickLabel: String) {
+    PERCENT("显示上下文实际用量"), TOKENS("显示主模型估算速度"), SPEED("显示上下文百分比");
+
+    fun next() = entries[(ordinal + 1) % entries.size]
+}
+
+// The ticker belongs to the visible speed label, not the entire chat or the mode animation.
+@Composable
+private fun mainSpeedLabel(read: (() -> Double)?): String {
+    if (read == null) return "0t/s"
+    var speed by remember(read) { mutableStateOf(read()) }
+    androidx.compose.runtime.LaunchedEffect(read) {
+        while (true) {
+            kotlinx.coroutines.delay(500L)
+            speed = read()
+        }
+    }
+    return if (speed > 0.0) String.format(java.util.Locale.ROOT, "≈%.1ft/s", speed) else "0t/s"
+}
+
 private class TextActionImeEditor(
     val generation: Long,
     val editingMessageKey: String?,
@@ -229,7 +249,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
         actions.onSelectionChange(start, end)
         return true
     }
-    var showContextTokens by rememberSaveable { mutableStateOf(false) }
+    var contextMode by rememberSaveable { mutableStateOf(ContextMode.PERCENT) }
     var attachments by remember(state.editorGeneration, actions.editingMessageKey, attachmentEnabled) { mutableStateOf(false) }
     var voiceModes by remember(state.editorGeneration, toolbarEnabled, state.voiceModes, callUi?.sessionKey) { mutableStateOf(false) }
     val voiceMenuEnabled = toolbarEnabled && state.voiceModes.isNotEmpty()
@@ -340,21 +360,29 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                 .border(1.dp, chrome.line, RoundedCornerShape(11.dp))
                 .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
                     role = Role.Button,
-                    onClickLabel = if (showContextTokens) "显示上下文百分比" else "显示上下文实际用量",
-                    onClick = { showContextTokens = !showContextTokens })
+                    onClickLabel = contextMode.clickLabel,
+                    onClick = { contextMode = contextMode.next() })
                 .padding(1.dp).padding(horizontal = 3.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 val fraction = state.contextFraction?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
                 ChatContextMark(fraction, contextColor, Modifier.size(15.dp).testTag("chat-context-icon"))
-                val contextText = if (showContextTokens) state.contextTokensText ?: "—/—" else state.contextUsageText
-                    ?: if (fraction == null) state.contextLabel else "${(fraction * 100).toInt()}% ${state.contextLabel}"
-                AnimatedContent(targetState = showContextTokens to contextText,
+                val contextText = when (contextMode) {
+                    ContextMode.PERCENT -> state.contextUsageText
+                        ?: if (fraction == null) state.contextLabel else "${(fraction * 100).toInt()}% ${state.contextLabel}"
+                    ContextMode.TOKENS -> state.contextTokensText ?: "—/—"
+                    ContextMode.SPEED -> null
+                }
+                val speedReader = if (pageActive && state.phase == ComposerPhase.RUNNING && !state.presentationOnly &&
+                    !state.mainContextCompressing) state.mainOutputRate else null
+                AnimatedContent(targetState = contextMode to contextText,
                     modifier = Modifier.weight(1f, fill = false), contentAlignment = Alignment.CenterEnd,
                     transitionSpec = {
                         ((fadeIn(tween(180)) + slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 3 })
                             togetherWith (fadeOut(tween(120)) + slideOutVertically(tween(180)) { -it / 3 }))
                             .using(SizeTransform { _, _ -> tween(220, easing = FastOutSlowInEasing) })
-                    }, label = "context-usage-mode") { (showTokens, text) ->
+                    }, label = "context-usage-mode") { (mode, snapshot) ->
+                    val showTokens = mode == ContextMode.TOKENS
+                    val text = snapshot ?: mainSpeedLabel(speedReader)
                     Text(text,
                         modifier = Modifier.testTag("chat-context-label"),
                         style = MiuixTheme.textStyles.footnote1.copy(fontSize = 10.sp, lineHeight = 14.sp,

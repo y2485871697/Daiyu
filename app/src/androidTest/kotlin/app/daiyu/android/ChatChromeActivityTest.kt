@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.daiyu.android.domain.ModelEvent
 import app.daiyu.android.balance.BalanceMoney
 import app.daiyu.android.balance.BalanceResult
 import app.daiyu.android.balance.BalanceState
@@ -439,6 +440,10 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
                 assertNoTextOverflow(tokenLayout)
                 node("chat-context").performClick()
                 ui.mainClock.advanceTimeBy(400)
+                ui.onNodeWithText("0t/s", useUnmergedTree = true).assertIsDisplayed()
+                assertNoTextOverflow(layout("0t/s"))
+                node("chat-context").performClick()
+                ui.mainClock.advanceTimeBy(400)
                 ui.onNodeWithText(percent, useUnmergedTree = true).assertIsDisplayed()
                 ui.onNodeWithText(tokens, useUnmergedTree = true).assertDoesNotExist()
                 assertEquals(percentLetterSpacing, layout(percent).layoutInput.style.letterSpacing)
@@ -446,6 +451,45 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
             assertTrue("display toggles do not navigate or launch model requests", events.isEmpty())
         }
         assertEquals(0, fixture.opens.get())
+    }
+
+    fun testContextSpeedTracksOnlyNewOutputAndStopsWhilePausedOrIdle() {
+        var now = 0L
+        val rate = MainOutputRate { now }
+        val current = mutableStateOf(composer().copy(mainOutputRate = rate::tokensPerSecond))
+        show(current.value, readComposer = { current.value })
+        val automatic = ui.mainClock.autoAdvance
+        try {
+            ui.mainClock.autoAdvance = false
+            repeat(2) { node("chat-context").performClick() }
+            ui.mainClock.advanceTimeBy(400)
+            ui.onNodeWithText("0t/s", useUnmergedTree = true).assertIsDisplayed()
+            rate.accept("one", ModelEvent.TextDelta("item", "abcd"))
+            rate.accept("one", ModelEvent.TextFinal("item", "abcd中文"))
+            rate.accept("one", ModelEvent.TextFinal("item", "abcd中文"))
+            rate.accept("one", ModelEvent.ReasoningDelta("item", "思", cumulative = true))
+            rate.accept("one", ModelEvent.ReasoningFinal("item", "思考"))
+            rate.accept("one", ModelEvent.Usage(100, 200))
+            ui.mainClock.advanceTimeBy(600)
+            ui.onNodeWithText("≈5.0t/s", useUnmergedTree = true).assertIsDisplayed()
+            assertNoTextOverflow(layout("≈5.0t/s"))
+            mainThread { current.value = current.value.copy(phase = ComposerPhase.PAUSED) }
+            ui.mainClock.advanceTimeBy(100)
+            ui.onNodeWithText("0t/s", useUnmergedTree = true).assertIsDisplayed()
+            rate.accept("two", ModelEvent.TextFinal("item", "中文"))
+            mainThread { current.value = current.value.copy(phase = ComposerPhase.RUNNING) }
+            ui.mainClock.advanceTimeBy(100)
+            ui.onNodeWithText("≈2.0t/s", useUnmergedTree = true).assertIsDisplayed()
+            now = 2_100L
+            ui.mainClock.advanceTimeBy(600)
+            ui.onNodeWithText("0t/s", useUnmergedTree = true).assertIsDisplayed()
+            rate.accept("two", ModelEvent.TextDelta("item", "恢复"))
+            ui.mainClock.advanceTimeBy(600)
+            ui.onNodeWithText("≈2.0t/s", useUnmergedTree = true).assertIsDisplayed()
+            mainThread { current.value = current.value.copy(phase = ComposerPhase.IDLE) }
+            ui.mainClock.advanceTimeBy(100)
+            ui.onNodeWithText("0t/s", useUnmergedTree = true).assertIsDisplayed()
+        } finally { ui.mainClock.autoAdvance = automatic }
     }
 
     fun testContextUsageUpdatesAnimateFromUnknownAndBetweenRealPercentagesWithoutClicking() {
@@ -517,6 +561,9 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
             val tokenLayout = layout(tokens)
             assertEquals(0.3.sp, tokenLayout.layoutInput.style.letterSpacing)
             assertNoTextOverflow(tokenLayout)
+            node("chat-context").performClick()
+            ui.mainClock.advanceTimeBy(400)
+            ui.onNodeWithText("0t/s", useUnmergedTree = true).assertIsDisplayed()
             node("chat-context").performClick()
             ui.mainClock.advanceTimeBy(400)
             ui.onNodeWithText(percent, useUnmergedTree = true).assertIsDisplayed()

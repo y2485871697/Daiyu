@@ -924,6 +924,13 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 contextState = contextState?.copy(input = null)
                 requestUnconfirmed = true
                 checkpoint()
+                fun notifyOutput(event: ModelEvent) {
+                    val observer = options.onStreamOutput ?: return
+                    if (event is ModelEvent.TextDelta || event is ModelEvent.TextFinal ||
+                        event is ModelEvent.ReasoningDelta || event is ModelEvent.ReasoningFinal) {
+                        try { observer(checkNotNull(request).requestId, event) } catch (_: Exception) { /* display only */ }
+                    }
+                }
                 val sink: (ModelEvent) -> Unit = { event ->
                     // Event callbacks are serialized independently of control calls. In particular,
                     // no persistence or observer callback below runs while terminalLock is held.
@@ -1060,6 +1067,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             }
                         }
                     }
+                    if (!stagingTransportBatch) notifyOutput(event)
                     if (effectiveOutput) requestDeliveredOutput = true
                     recovered()
                     } catch (failure: Exception) { if (failure !is TransportReconnectDeadlineException) sinkFailure = failure; throw failure }
@@ -1107,6 +1115,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                                 // Pause/stop/deadline may fence later deliveries, not undo this ACK.
                                 try { publish(current) } catch (_: Exception) {}
                                 batch.events.forEach { event ->
+                                    notifyOutput(event)
                                     try {
                                         if (event is ModelEvent.NativeSearch && currentAttempt()) options.onNativeSearch(event.copy(
                                             itemId = checkNotNull(request).requestId + ":" + event.itemId))

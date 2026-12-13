@@ -1890,7 +1890,7 @@ class ChatController internal constructor(private val application:Application,
         val summaryPreparation: app.daiyu.android.context.RuntimeSummaryPreparation? = null,
         val provider: ProviderSnapshot, val modelBinding: Pair<String, String>? = null,
         val supplementImageProvider: ProviderSnapshot = provider, val parallelText: Boolean = false,
-        val parallelToolRun: Boolean = false) {
+        val parallelToolRun: Boolean = false, val outputRate: MainOutputRate) {
         val allowsParallelConversations get() = parallelText || parallelToolRun
         var presented = initial
         var balanceRefreshRequested = false
@@ -4929,6 +4929,7 @@ class ChatController internal constructor(private val application:Application,
                 }
             } }
         }
+        val outputRate = MainOutputRate()
         val observedModel = frozenReconnect.observeFailures(app.daiyu.android.model.usage.UsageRecorder.wrap(preparedModel, requestProvider, conversationId.value), ::postReconnectNotice)
         var preparingTools: RunCatalogTools? = null
         var preparingDevices: RunDeviceResources? = null
@@ -5267,7 +5268,8 @@ class ChatController internal constructor(private val application:Application,
             checkNotNull(runtimeStore).bindCompressionModel(assistant, preparedContext.frozen.summaryIdentity)
             val owned = ChatRunner(observedModel, database, tools,
                 RunnerOptions(replyAdmission = replyAdmission,
-                    onRequestCompletedBoundary = { synchronized(this) { notifyChanged() } },
+                    onStreamOutput = outputRate::accept,
+                    onRequestCompletedBoundary = { outputRate.reset(); synchronized(this) { notifyChanged() } },
                     onWorkflowClosureRequested = { synchronized(this) { notifyChanged() } },
                     diagnostics = app.daiyu.android.diagnostics.RuntimeDiagnosticBridge, reconnect=frozenReconnect.runnerPolicyWithDiagnostics { event ->
                     // Capture before enqueueing UI work so a later fence cannot erase an emitted terminal.
@@ -5529,6 +5531,7 @@ class ChatController internal constructor(private val application:Application,
         generation?.session?.recordPersistence(generation.identity, GenerationPersistenceReceipt.Accepted(saved))
         val lifetime=RunResources(assistant,owned,tools,auxiliaryPort,token.summaryPreparation, requestProvider,
             frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it }, auxiliaryFrozen?.provider ?: provider, token.parallelText,
+            outputRate = outputRate,
             parallelToolRun = gui != null || browserPreparation != null || mcpPreparation != null ||
                 imageAttempt != null || videoAttempt != null || token.video != null || voiceConversation)
         if (browserBinding?.visibleSupported == true) {
@@ -7111,6 +7114,8 @@ class ChatController internal constructor(private val application:Application,
         !closed && ready && !it.fenced && it.presented.status == RunStatus.RUNNING
     }?.runner
     @Synchronized internal fun runState(owner:Message):ExecutionState? = ownedRunner(owner)?.state()
+    @Synchronized internal fun outputRateFor(owner: Message): MainOutputRate? =
+        runFor(owner)?.takeIf { ownedRunner(owner) === it.runner }?.outputRate
     @Synchronized internal fun committedToolReceipts(owner: Message) = ownedRunner(owner)?.committedToolReceipts()
     @Synchronized internal fun runStopping(owner: Message): Boolean = runFor(owner)?.let {
         it.fenced && it.initial.id == owner.id && it.initial.runId == owner.runId &&

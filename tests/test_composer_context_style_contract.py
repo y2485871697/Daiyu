@@ -37,7 +37,9 @@ class ComposerContextStyleContractTest(unittest.TestCase):
         self.assertIn('FontWeight.Normal', self.badge)
         self.assertIn('PlatformTextStyle(includeFontPadding = false)', self.badge)
         self.assertIn('LineHeightStyle.Alignment.Center', self.badge)
-        self.assertNotIn('LocalDensity', self.text)
+        # IME animation uses density outside the badge; the badge itself must not rescale.
+        self.assertNotIn('LocalDensity', self.badge)
+        self.assertNotIn('density', self.badge)
 
     def test_toolbar_graphics_are_optically_sized_inside_unchanged_touch_slots(self):
         attach = self.text.split('ChatIconButton(ChatPreviewIcons.Attach,', 1)[1].split('Box(Modifier.size(32.dp).testTag("chat-reasoning")', 1)[0]
@@ -97,10 +99,12 @@ class ComposerContextStyleContractTest(unittest.TestCase):
             self.assertIn(token, toggle)
 
     def test_live_usage_updates_share_the_mode_animation_and_snapshot_outgoing_text(self):
-        self.assertIn('val contextText = if (showContextTokens)', self.badge)
-        self.assertIn('AnimatedContent(targetState = showContextTokens to contextText,', self.badge)
+        self.assertIn('val contextText = when (contextMode)', self.badge)
+        self.assertIn('AnimatedContent(targetState = contextMode to contextText,', self.badge)
         content = self.badge.split('label = "context-usage-mode")', 1)[1]
-        self.assertIn('{ (showTokens, text) ->', content)
+        self.assertIn('{ (mode, snapshot) ->', content)
+        self.assertIn('val text = snapshot ?: mainSpeedLabel(speedReader)', content)
+        self.assertIn('ContextMode.SPEED -> null', self.badge)
         self.assertIn('Text(text,', content)
         self.assertNotIn('state.context', content)
         for animation in ('fadeIn(tween(180))', 'fadeOut(tween(120))',
@@ -115,10 +119,10 @@ class ComposerContextStyleContractTest(unittest.TestCase):
         self.assertEqual(2, model.count('?: return "上下文"'))
 
     def test_context_toggles_locally_with_animated_text_and_width(self):
-        self.assertIn('var showContextTokens by rememberSaveable { mutableStateOf(false) }', self.text)
-        self.assertIn('onClick = { showContextTokens = !showContextTokens }', self.badge)
+        self.assertIn('var contextMode by rememberSaveable { mutableStateOf(ContextMode.PERCENT) }', self.text)
+        self.assertIn('onClick = { contextMode = contextMode.next() }', self.badge)
         self.assertIn('role = Role.Button', self.badge)
-        self.assertIn('AnimatedContent(targetState = showContextTokens', self.badge)
+        self.assertIn('AnimatedContent(targetState = contextMode', self.badge)
         for animation in ('fadeIn(', 'fadeOut(', 'slideInVertically(', 'slideOutVertically(', 'SizeTransform'):
             self.assertIn(animation, self.badge)
         self.assertIn('state.contextTokensText ?: "—/—"', self.badge)

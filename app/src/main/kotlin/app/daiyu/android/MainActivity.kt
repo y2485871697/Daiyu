@@ -9440,6 +9440,10 @@ class MainActivity : ComponentActivity() {
                     editorGeneration = editorGeneration,
                     draftRevision = draftRevision, draftOwnerKey = selected?.id?.value ?: "new-draft",
                     phase = phase, controlOwnerKey = controlOwner?.id?.value,
+                    mainOutputRate = if (state?.phase == ExecutionPhase.STREAMING && !state.pauseRequested) {
+                        controlOwner?.takeIf { it.conversationId == selected?.id }
+                            ?.let(controller::outputRateFor)?.let { it::tokensPerSecond }
+                    } else null,
                     queuedMessages = selected?.id?.let { conversation -> controller.queuedSupplements(conversation).map { entry ->
                         val text = entry.message.blocks.filterIsInstance<app.daiyu.android.domain.MessageBlock.Text>()
                             .filterNot { it.itemId == "queued-video-attachments" }.joinToString("\n") { it.text }

@@ -149,7 +149,7 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
         self.assertLess(change.index('if (accepted) {'), change.index('editingValue = TextFieldValue('))
         self.assertNotIn('actions.onTextChange(', change)
         self.assertNotIn('actions.onSelectionChange(', change)
-        fallback = composer.split('fun editReferenceDraft(', 1)[1].split('var showContextTokens', 1)[0]
+        fallback = composer.split('fun editReferenceDraft(', 1)[1].split('var contextMode', 1)[0]
         self.assertLess(fallback.index('if (!pageActive) return false'), fallback.index('val edit ='))
         self.assertLess(fallback.index('return edit(references.source, next, start, end)'), fallback.index('actions.onTextChange(next)'))
         self.assertIn('actions.onSelectionChange(start, end)', fallback)

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -19,6 +20,7 @@ import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.ui.app.AgentAppTheme
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
+import kotlinx.coroutines.runBlocking
 
 class ChatRevisitedAvatarScrollTest : WiredActivityTestCase() {
     override val requiresWindowDraw = true
@@ -94,6 +96,43 @@ class ChatRevisitedAvatarScrollTest : WiredActivityTestCase() {
             // A fling may consume several input samples between draws. A near-screen jump is not scrolling continuity.
             assertTrue("Reply jumped $worstStep px while crossing the avatar after switching back: $aroundHandoff",
                 worstStep < listHeightPx * .27)
+        } finally {
+            trace.close()
+        }
+    }
+
+    fun testFinishedWorkflowMeasuresItsProseOnTheFirstMount() {
+        val firstText = "First archived workflow answer " + "alpha ".repeat(31)
+        val finalText = "Final archived workflow answer " + "beta ".repeat(43)
+        runBlocking {
+            listOf(firstText, finalText).forEach { projectMarkdown(listOf(it)) }
+        }
+        fun tool(id: String) = MessageContentUi.Tool(WorkStepUi(id, "Finished tool", "", WorkStepState.OK))
+        val turn = ChatTurnUi.Assistant("restored-workflow", status = RunStatus.COMPLETED,
+            content = listOf(tool("one"), MessageContentUi.Text("body-one", firstText),
+                tool("two"), MessageContentUi.Text("body-two", finalText)))
+        val expected = setOf(firstText.length, finalText.length)
+        val bodyAdmission = CopyOnWriteArrayList<Pair<Int, Boolean>>()
+        val trace = ChatGeometryTrace.observe { row ->
+            val count = row.optInt("body_chars")
+            if (row.optString("event") == "reply_body_state" && count in expected &&
+                row.optBoolean("content_ready")) bodyAdmission += count to row.optBoolean("body_visible")
+        }
+        try {
+            mainThread {
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        CompositionLocalProvider(LocalWorkflowVisualScope provides WorkflowVisualScope(baseline = true)) {
+                            Box(Modifier.size(320.dp, 500.dp)) { AssistantTurn(turn, ChatScreenActions()) }
+                        }
+                    }
+                }
+            }
+            ui.waitUntil(5_000) { expected.all { count -> bodyAdmission.any { it.first == count } } }
+            expected.forEach { count ->
+                assertTrue("Restored prose was initially omitted from layout: $bodyAdmission",
+                    bodyAdmission.first { it.first == count }.second)
+            }
         } finally {
             trace.close()
         }

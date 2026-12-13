@@ -2691,7 +2691,8 @@ internal fun AssistantTurn(
                     showActions = showActions && last, actionTurn = actionTurn,
                     onContentReady = { update(ready, it) }, sourceWorkflow = section, preparing = preparing,
                     actionSlotOwner = actionSlotOwner && last, onTerminalDrawn = { update(drawn, it) },
-                    sectionComplete = !last, observedLive = observedLive, imageOffset = sectionImageOffset)
+                    sectionComplete = !last, observedLive = observedLive, imageOffset = sectionImageOffset,
+                    settledHistory = historicalSections && turn.status == RunStatus.COMPLETED)
             }
         }
     }
@@ -2720,6 +2721,7 @@ private fun AssistantTurnSection(
     sectionComplete: Boolean,
     observedLive: Boolean,
     imageOffset: Int,
+    settledHistory: Boolean,
 ) = key(turn.listKey) {
     val requestComplete = sectionComplete || turn.workflowPrefixSealed || turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
     val requireWorkflowClose = turn.listKey in actions.workflowClosingKeys || actionTurn.listKey in actions.workflowClosingKeys
@@ -2756,7 +2758,12 @@ private fun AssistantTurnSection(
         mutableStateOf(ordered.work == null && reasoningReady && ordered.body.isNotEmpty())
     }
     val canReleaseWithoutWorkflow = ordered.work == null && reasoningReady
-    val bodyVisible = answerReleased || canReleaseWithoutWorkflow || visualScope?.bodyWasReleased(turn.listKey) == true
+    // A restored terminal section already owns its prose. Waiting for its closed card's
+    // callback measures a header-only lazy row, then inserts the body under the reader.
+    // This is initial layout admission only; the draw and typing receipts stay unchanged.
+    val showSettledHistory = settledHistory && ordered.work?.running != true && ordered.pending.isEmpty()
+    val bodyVisible = showSettledHistory || answerReleased || canReleaseWithoutWorkflow ||
+        visualScope?.bodyWasReleased(turn.listKey) == true
     val blockedSources = remember(ordered.body, bodyVisible) {
         if (bodyVisible) emptySet() else ordered.body.filterIsInstance<MessageContentUi.Text>().map { it.itemId }.toSet()
     }
@@ -2901,7 +2908,7 @@ private fun AssistantTurnSection(
             firstReplyPart = showIdentity, replyEntranceActive = replyEntranceActive,
             requestComplete = requestComplete, requireWorkflowClose = requireWorkflowClose,
             onWorkflowSettled = { workflowSettled.value = it }, streamingPart = streamingPart,
-            observedLive = observedLive, imageOffset = imageOffset)
+            observedLive = observedLive, imageOffset = imageOffset, settledHistory = showSettledHistory)
         if (!turn.error.isNullOrBlank()) {
             ChatFailureDivider(turn.listKey, turn.error)
         }
@@ -2920,7 +2927,7 @@ private fun AssistantTurnSection(
 @Composable
 private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantWorkflowContent, bodyVisible: Boolean, onAnswerReleased: () -> Unit, actions: ChatScreenActions, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownReveal, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, imageLoader: MessageImageLoader?, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
     toolContent: @Composable (WorkStepUi) -> Unit, firstReplyPart: Boolean, replyEntranceActive: Boolean,
-    requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit, streamingPart: String?, observedLive: Boolean, imageOffset: Int) {
+    requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit, streamingPart: String?, observedLive: Boolean, imageOffset: Int, settledHistory: Boolean) {
     val work = ordered.work
     val workReasoning = remember(ordered.steps) { ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported } }
     val reasoningReady = turn.workflowPrefixSealed || turn.reasoningStopped || handoff.ready(workReasoning)
@@ -2937,7 +2944,7 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
     val textBody = rememberAssistantTextBody(emptySet(), bodySources, projection, reveal, generationComplete,
         streamAnswer = true, reportNarrationDraw = leadingText.isNotEmpty(), streamingPart = streamingPart, traceRow = turn.listKey)
     val scope = LocalWorkflowVisualScope.current
-    val workflowVisible = scope == null || scope.leadingAlreadyReleased(turn.listKey) || turn.reasoningStopped ||
+    val workflowVisible = settledHistory || scope == null || scope.leadingAlreadyReleased(turn.listKey) || turn.reasoningStopped ||
         LocalReplyPlayback.current?.control?.finished == true ||
         leadingText.all { it.text.isBlank() || reveal.wasDrawn(it.itemId, it.text, it.markdownWindow) }
     SideEffect { if (workflowVisible && work != null) scope?.releaseLeading(turn.listKey) }

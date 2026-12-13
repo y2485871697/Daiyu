@@ -17,7 +17,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -50,9 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,7 +57,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.components.keepManagedInputOnTap
-import app.daiyu.android.ui.components.TopBarBackdrop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -71,20 +66,9 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun ChatTitleSurface(backdrop: LayerBackdrop?, content: @Composable () -> Unit) {
-    val background = MiuixTheme.colorScheme.background
-    val dark = background.luminance() < .3f
-    val neutral = if (dark) Color.White else Color.Black
-    val surface = neutral.copy(alpha = if (dark) .055f else .025f).compositeOver(background)
-    val outline = neutral.copy(alpha = if (dark) .11f else .075f).compositeOver(background)
-    val shape = RoundedCornerShape(20.dp)
-    TopBarBackdrop(
+    ChatGlassSurface(
         backdrop = backdrop,
-        surfaceColor = surface,
-        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-            .fillMaxWidth().clip(shape).border(1.dp, outline, shape)
-            // Block touches through the glass without consuming any of the header controls' gestures.
-            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
-        shape = shape,
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         content = content,
     )
 }

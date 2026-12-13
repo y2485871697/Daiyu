@@ -42,6 +42,14 @@ import kotlin.math.max
 @Composable
 internal fun ChatComposerSurface(backdrop: LayerBackdrop? = null, modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit) {
+    ChatGlassSurface(backdrop, modifier) {
+        Column(Modifier.fillMaxWidth().testTag("chat-composer-surface"), content = content)
+    }
+}
+
+/** Shared title/editor glass. Only the background layer samples the scrolling messages. */
+@Composable
+internal fun ChatGlassSurface(backdrop: LayerBackdrop?, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val background = MiuixTheme.colorScheme.background
     val dark = background.luminance() < 0.3f
     val shape = RoundedCornerShape(22.dp)
@@ -52,11 +60,11 @@ internal fun ChatComposerSurface(backdrop: LayerBackdrop? = null, modifier: Modi
         backdrop = backdrop, shape = shape, blurRadius = 24f,
         colors = BlurColors(blendColors = emptyList(), saturation = 1.35f),
     )
-    Box(modifier.fillMaxWidth()) {
-        Box(Modifier.matchParentSize().clip(shape).pointerInput(Unit) {
+    Box(modifier.fillMaxWidth().clip(shape)) {
+        Box(Modifier.matchParentSize().pointerInput(Unit) {
             awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
         }.then(blur).background(fill))
-        Column(Modifier.fillMaxWidth().testTag("chat-composer-surface").clip(shape), content = content)
+        content()
     }
 }
 

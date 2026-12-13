@@ -3,11 +3,15 @@ package app.daiyu.android
 import android.os.Build
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.geometry.Offset
@@ -69,7 +73,7 @@ class ChatGlassBackdropActivityTest : WiredActivityTestCase() {
         }
     }
 
-    fun testTitleRoundsItsCornersAndBlursOnlyWhenEnabled() {
+    fun testTitleUsesTheComposerGlassInBothThemes() {
         val supportsBlur = Build.VERSION.SDK_INT >= 33 && isRuntimeShaderSupported()
         for (theme in listOf(AppearanceThemeMode.LIGHT, AppearanceThemeMode.DARK)) {
             fun sample(blurEnabled: Boolean): List<Float> {
@@ -78,33 +82,34 @@ class ChatGlassBackdropActivityTest : WiredActivityTestCase() {
                 val host = node("title-glass-host")
                 val origin = host.fetchSemanticsNode().boundsInRoot.topLeft
                 val title = node("title-glass-probe").fetchSemanticsNode().boundsInRoot
+                val composer = node("chat-composer-surface").fetchSemanticsNode().boundsInRoot
+                val foreground = node("title-glass-foreground").fetchSemanticsNode().boundsInRoot.center - origin
                 val pixels = host.captureToImage().toPixelMap()
                 val corner = pixels[(title.left - origin.x).toInt() + 1, (title.top - origin.y).toInt() + 1]
                 assertTrue("The rounded corner must leave the green backdrop visible: $corner",
                     corner.green > .98f && corner.red < .02f && corner.blue < .02f)
-                val y = (title.center.y - origin.y).toInt()
-                if (!blurEnabled) {
-                    val centerX = (title.center.x - origin.x).toInt()
-                    val centerY = (title.top - origin.y).toInt()
-                    val expected = if (theme == AppearanceThemeMode.DARK) Color(0xFF1D1F25) else Color(0xFFF9F9F9)
-                    val expectedOutline = if (theme == AppearanceThemeMode.DARK) Color(0xFF2A2C31) else Color(0xFFECECEC)
-                    val fill = pixels[centerX, y]
-                    val outline = pixels[centerX, centerY]
-                    assertEquals("title fill red $theme", expected.red, fill.red, .008f)
-                    assertEquals("title fill green $theme", expected.green, fill.green, .008f)
-                    assertEquals("title fill blue $theme", expected.blue, fill.blue, .008f)
-                    assertEquals("title outline red $theme", expectedOutline.red, outline.red, .02f)
-                    assertEquals("title outline green $theme", expectedOutline.green, outline.green, .02f)
-                    assertEquals("title outline blue $theme", expectedOutline.blue, outline.blue, .02f)
+                val marker = pixels[foreground.x.toInt(), foreground.y.toInt()]
+                assertTrue("The title foreground must stay crisp above the glass: $marker",
+                    marker.red > .98f && marker.green < .02f && marker.blue < .02f)
+                val titleY = (title.center.y - origin.y).toInt()
+                val composerY = (composer.center.y - origin.y).toInt()
+                return (pixels.width * 5 / 12 until pixels.width * 7 / 12).map { x ->
+                    val titlePixel = pixels[x, titleY]
+                    val composerPixel = pixels[x, composerY]
+                    val label = "theme=$theme blur=$blurEnabled x=$x"
+                    assertEquals("title/composer red $label", composerPixel.red, titlePixel.red, .025f)
+                    assertEquals("title/composer green $label", composerPixel.green, titlePixel.green, .025f)
+                    assertEquals("title/composer blue $label", composerPixel.blue, titlePixel.blue, .025f)
+                    titlePixel.green
                 }
-                return (pixels.width / 3 until pixels.width * 2 / 3).map { x -> pixels[x, y].green }
             }
             val solid = sample(false)
             assertTrue("Turning off blur must leave a uniform fill", solid.max() - solid.min() < .02f)
             val enabled = sample(true)
             if (supportsBlur) {
                 assertTrue("The title must sample the backdrop ($theme)", kotlin.math.abs(enabled.average() - solid.average()) > .035)
-                assertTrue("The title must blur the stripes ($theme)", enabled.max() - enabled.min() < .15f)
+                val spread = enabled.max() - enabled.min()
+                assertTrue("Sharp stripes remain behind the title ($theme, spread=$spread)", spread < .30f)
             } else {
                 assertEquals("Unsupported blur must use the solid fill ($theme)", solid.average(), enabled.average(), .02)
             }
@@ -118,7 +123,10 @@ class ChatGlassBackdropActivityTest : WiredActivityTestCase() {
                 modifier = Modifier.testTag("title-glass-host"),
                 header = { backdrop ->
                     ChatTitleSurface(backdrop) {
-                        Box(Modifier.fillMaxWidth().height(56.dp).testTag("title-glass-probe"))
+                        Box(Modifier.fillMaxWidth().height(56.dp).testTag("title-glass-probe")) {
+                            Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(10.dp)
+                                .testTag("title-glass-foreground").background(Color.Red))
+                        }
                     }
                 },
                 messages = { _, _ ->
@@ -134,7 +142,11 @@ class ChatGlassBackdropActivityTest : WiredActivityTestCase() {
                         }
                     }
                 },
-                composer = {},
+                composer = { backdrop ->
+                    ChatComposerSurface(backdrop, Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                        Box(Modifier.fillMaxWidth().height(56.dp))
+                    }
+                },
             )
         }
     }

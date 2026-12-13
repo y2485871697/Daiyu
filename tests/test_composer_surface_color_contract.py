@@ -25,6 +25,14 @@ class ComposerSurfaceColorContractTest(unittest.TestCase):
         self.assertTrue(all(255 - channel <= 5 for channel in new))
         self.assertLessEqual(max(new) - min(new), 2)
 
+    def test_title_and_composer_use_one_glass_surface(self):
+        composer = (CHAT / 'ChatComposerSurface.kt').read_text()
+        title = (CHAT / 'ChatTopBar.kt').read_text().split('internal fun ChatTitleSurface', 1)[1].split('\n@Composable', 1)[0]
+        self.assertIn('ChatGlassSurface(backdrop, modifier)', composer)
+        self.assertIn('ChatGlassSurface(', title)
+        self.assertNotIn('TopBarBackdrop(', title)
+        self.assertNotIn('.border(', title)
+
     def test_idle_empty_is_neutral_and_all_active_actions_share_append_colors(self):
         appearance = (CHAT / 'ChatAppearance.kt').read_text()
         self.assertIn('sendContainer = if (filled) Color(0xFF33313A) else Color(0xFFE8E7EE)', appearance)
@@ -59,6 +67,7 @@ class ComposerSurfaceColorContractTest(unittest.TestCase):
         interaction = (ANDROID_TEST / 'ChatThemeInteractionActivityTest.kt').read_text()
         self.assertIn('fun testComposerKeepsItsSolidTintWhenBlurIsOffInBothThemes()', glass)
         self.assertIn('fun testComposerBlursTheMessagesBehindItInBothThemes()', glass)
+        self.assertIn('fun testTitleUsesTheComposerGlassInBothThemes()', glass)
         self.assertIn('fun testEmptySendKeepsItsCircularBackgroundWithoutBecomingClickable()', chrome)
         self.assertIn('send.assertIsNotEnabled()', chrome)
         self.assertIn('if (canSend) listOf(draft) else emptyList<String>()', chrome)

@@ -15,7 +15,8 @@ class WorkspacePickerContract(unittest.TestCase):
         gesture = 'workspacePullUpGesture(workspacePointers, workspaceGestureEnabled, openWorkspace)'
         self.assertEqual(1, composer.count(gesture))
         self.assertIn(f'ChatComposerSurface(backdrop, modifier = Modifier.{gesture})', composer)
-        self.assertIn('Box(modifier.fillMaxWidth())', surface)
+        self.assertIn('ChatGlassSurface(backdrop, modifier)', surface)
+        self.assertIn('Box(modifier.fillMaxWidth().clip(shape))', surface)
         self.assertIn('ComposerWorkspaceAccessibilityStrip(openWorkspace)', composer)
         self.assertIn('requireUnconsumed = true, pass = PointerEventPass.Initial', surface)
         self.assertIn('awaitPointerEvent(PointerEventPass.Initial)', surface)

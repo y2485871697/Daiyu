@@ -38,6 +38,7 @@ internal class DoubaoCallPresentationOwner {
             reply = app.daiyu.android.voice.VoiceCallOutput.text(snapshot.state.reply, snapshot.state.replyTextComplete),
             captionEpoch = snapshot.state.captionEpoch,
             replyTextComplete = snapshot.state.replyTextComplete,
+            replySpokenCharacters = snapshot.state.replySpokenCharacters,
             transcriptTextComplete = snapshot.state.transcriptTextComplete,
             errorTitle = if (playbackLimit) "语音播放缓冲已满" else "连接遇到问题",
             reason = if (playbackLimit) "可以重新通话，试着让豆包分段回答" else snapshot.state.reason,

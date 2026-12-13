@@ -32,6 +32,8 @@ interface DuplexTransport {
  * partly-written frames, pause/flush hardware and fence later writes of the old epoch.
  */
 interface DuplexAudio {
+    /** Register before open. Report actually played PCM frames since flush, outside audio locks. */
+    fun observePlayback(onPosition: (epoch: Long, playedPcmFrames: Long) -> Unit) {}
     fun open(onFailure: () -> Unit)
     fun startCapture(onPcm: (ByteArray) -> Unit)
     fun enqueue(pcm: ByteArray, epoch: Long)

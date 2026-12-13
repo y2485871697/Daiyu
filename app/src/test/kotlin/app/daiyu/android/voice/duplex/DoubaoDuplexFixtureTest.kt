@@ -31,6 +31,8 @@ class DoubaoDuplexFixtureTest {
         }
     }
     private class Audio : DuplexAudio {
+        lateinit var position: (Long, Long) -> Unit
+        override fun observePlayback(onPosition: (Long, Long) -> Unit) { position = onPosition }
         var capture: ((ByteArray) -> Unit)? = null
         var starts = 0
         var opens = 0
@@ -148,6 +150,7 @@ class DoubaoDuplexFixtureTest {
             c.wire.receive("response.done", id = "r1")
             assertEquals(DuplexPhase.LISTENING, c.session.state.value.phase)
             assertTrue(c.audio.playbackTails.isEmpty())
+            assertEquals("只有字幕".length, c.session.state.value.replySpokenCharacters)
         }
     }
 
@@ -492,6 +495,85 @@ class DoubaoDuplexFixtureTest {
             fail("failed release must remain poisoned")
         } catch (expected: IllegalStateException) { assertEquals("audio_release_pending", expected.message) }
         assertEquals(1, c.wire.drains)
+    }
+
+    @Test fun captionsFollowLocallyPlayedFramesInsteadOfReceivedPcmOrFinalText() {
+        Call().use { c ->
+            c.ready()
+            val reply = "甲乙𠮷丁戊己庚辛"
+            c.wire.receive("response.output_audio.started", id = "caption")
+            c.wire.receive("response.output_text.done", "text", reply, "caption")
+            val oneSecond = java.util.Base64.getEncoder().encodeToString(ByteArray(48_000))
+            repeat(2) { c.wire.receive("response.output_audio.delta", "audio", oneSecond, "caption") }
+            c.wire.receive("response.output_audio.done", id = "caption")
+            assertEquals(reply, c.session.state.value.reply)
+            assertEquals(0, c.session.state.value.replySpokenCharacters)
+            c.audio.position(0, 6_000)
+            assertEquals("甲", reply.take(c.session.state.value.replySpokenCharacters))
+            c.audio.position(0, 18_000)
+            assertEquals("甲乙𠮷", reply.take(c.session.state.value.replySpokenCharacters))
+            c.audio.position(0, 6_000) // out-of-order samples do not rewind
+            assertEquals("甲乙𠮷", reply.take(c.session.state.value.replySpokenCharacters))
+            c.audio.playTail()
+            assertEquals(reply.length, c.session.state.value.replySpokenCharacters)
+        }
+    }
+
+    @Test fun interruptionFencesOldPlaybackPositionAndLateTextWaitsForNewAudio() {
+        Call().use { c ->
+            c.ready()
+            val pcm = java.util.Base64.getEncoder().encodeToString(ByteArray(48_000))
+            c.wire.receive("response.output_text.delta", "text", "上一轮的话", "old")
+            c.wire.receive("response.output_audio.delta", "audio", pcm, "old")
+            c.audio.position(0, 12_000)
+            assertEquals(2, c.session.state.value.replySpokenCharacters)
+            c.wire.receive("conversation.item.input_audio_transcription.started")
+            c.wire.receive("conversation.item.input_audio_transcription.delta", "text", "等等")
+            c.wire.receive("response.output_text.delta", "text", "这是下一轮", "new")
+            c.wire.receive("response.output_audio.delta", "audio", pcm, "new")
+            c.audio.position(0, 24_000)
+            c.wire.receive("response.output_text.done", "text", "迟到旧字幕", "old")
+            assertEquals("这是下一轮", c.session.state.value.reply)
+            assertEquals(0, c.session.state.value.replySpokenCharacters)
+            c.audio.position(1, 12_000)
+            assertEquals(2, c.session.state.value.replySpokenCharacters)
+            c.session.stop()
+            c.audio.position(1, 24_000)
+            assertEquals(2, c.session.state.value.replySpokenCharacters)
+        }
+    }
+
+    @Test fun responseStartsAtItsOwnPcmOffsetWithinTheSameEpoch() {
+        Call().use { c ->
+            c.ready()
+            val pcm = java.util.Base64.getEncoder().encodeToString(ByteArray(48_000))
+            c.wire.receive("response.output_audio.delta", "audio", pcm, "first")
+            c.wire.receive("response.output_audio.done", id = "first")
+            c.wire.receive("response.output_text.delta", "text", "第二段内容", "second")
+            c.wire.receive("response.output_audio.delta", "audio", pcm, "second")
+            c.audio.position(0, 24_000)
+            assertEquals(0, c.session.state.value.replySpokenCharacters)
+            c.audio.position(0, 36_000)
+            assertEquals(2, c.session.state.value.replySpokenCharacters)
+            c.audio.playTail(0)
+            assertEquals(2, c.session.state.value.replySpokenCharacters)
+        }
+    }
+
+    @Test fun nativeCaptionPositionExcludesSilencePaddingAndHandlesUnsignedHeadWrap() {
+        val frames = DuplexCaptionFrames()
+        frames.addPadding(40, 5)
+        frames.addPadding(45, 5)
+        frames.addPadding(100, 10)
+        assertEquals(30L, frames.playedPcm(112, 30))
+        assertEquals(40L, frames.playedPcm(112, 46))
+        assertEquals(50L, frames.playedPcm(112, 60))
+        assertEquals(90L, frames.playedPcm(112, 107))
+        assertEquals(92L, frames.playedPcm(112, 112))
+        frames.clear()
+        val wrap = 1L shl 32
+        assertEquals(wrap - 1, frames.playedPcm(wrap + 10, -1))
+        assertEquals(wrap + 4, frames.playedPcm(wrap + 10, 4))
     }
 
     @Test fun longReplyCanBurstPastOldTwoMebibyteLimitAndKeepPlayingInOrder() {

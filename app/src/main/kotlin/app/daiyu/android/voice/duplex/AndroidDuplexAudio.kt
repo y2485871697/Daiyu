@@ -33,6 +33,11 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
     private val drained = CountDownLatch(1)
     private val queue = DuplexPlaybackQueue()
     private var writtenFrames = 0L
+    private val captionFrames = DuplexCaptionFrames()
+    private var captionObserver: ((Long, Long) -> Unit)? = null
+    private var reportedEpoch = -1L // playback worker only
+    private var reportedFrames = 0L
+    private var nextCaptionSampleNs = 0L
     private var startThresholdFrames = 1
     private var epoch = 0L
     @Volatile private var closing = false
@@ -45,6 +50,13 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
     private var playback: Thread? = null
     private var failure: (() -> Unit)? = null
     @Volatile private var closeFailure: Throwable? = null
+
+    override fun observePlayback(onPosition: (Long, Long) -> Unit) {
+        synchronized(lock) {
+            check(!opened && !closing)
+            captionObserver = onPosition
+        }
+    }
 
     @SuppressLint("MissingPermission")
     override fun open(onFailure: () -> Unit) {
@@ -120,7 +132,7 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
         synchronized(lock) {
             if (closing) return
             require(epoch >= this.epoch)
-            this.epoch = epoch; queue.clear(); writtenFrames = 0
+            this.epoch = epoch; queue.clear(); writtenFrames = 0; captionFrames.clear()
             // The writer uses this same lock for each small nonblocking write: no
             // in-flight old partial packet can be re-enqueued after hardware flush.
             player?.let { it.pause(); it.flush(); it.play() }
@@ -130,6 +142,7 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
     private fun playLoop() {
         try {
             while (!closing) {
+                reportCaptionPosition()
                 val packet = synchronized(lock) { queue.removeFirstOrNull() }
                 if (packet == null) { Thread.sleep(5); continue }
                 if (packet.onDrained != null) {
@@ -145,8 +158,9 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
                                 (startThresholdFrames - pending).toInt() else 0
                         }
                     }
-                    if (padding > 0) writePacket(DuplexPlaybackQueue.Packet(ByteArray(padding * 2), packet.epoch))
+                    if (padding > 0) writePacket(DuplexPlaybackQueue.Packet(ByteArray(padding * 2), packet.epoch), padding = true)
                     while (!closing) {
+                        reportCaptionPosition()
                         val complete = synchronized(lock) {
                             if (closing || packet.epoch != epoch) null else {
                                 val head = checkNotNull(player).playbackHeadPosition.toLong() and 0xffffffffL
@@ -165,14 +179,34 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
         } catch (_: Exception) { signalFailure() }
     }
 
-    private fun writePacket(packet: DuplexPlaybackQueue.Packet) {
+    private fun reportCaptionPosition() {
+        val now = System.nanoTime()
+        if (nextCaptionSampleNs != 0L && now - nextCaptionSampleNs < 0) return
+        nextCaptionSampleNs = now + 33_000_000L
+        val sample = synchronized(lock) {
+            val observer = captionObserver ?: return
+            val track = player ?: return
+            if (closing || writtenFrames == 0L) return
+            val head = try { track.playbackHeadPosition } catch (_: IllegalStateException) { return }
+            val played = captionFrames.playedPcm(writtenFrames, head)
+            if (reportedEpoch == epoch && played <= reportedFrames) return
+            reportedEpoch = epoch; reportedFrames = played
+            Triple(observer, epoch, played)
+        }
+        // Don't call the session with the audio lock held. It independently checks the epoch.
+        sample.first(sample.second, sample.third)
+    }
+
+    private fun writePacket(packet: DuplexPlaybackQueue.Packet, padding: Boolean = false) {
         var offset = 0
         while (!closing && offset < packet.bytes.size) {
+            reportCaptionPosition()
             val n = synchronized(lock) {
                 if (closing || packet.epoch != epoch) -1
                 else checkNotNull(player).write(packet.bytes, offset,
                     minOf(2048, packet.bytes.size - offset), AudioTrack.WRITE_NON_BLOCKING).also {
                     check(it >= 0 && it % 2 == 0) { "playback_write_failed" }
+                    if (padding && captionObserver != null) captionFrames.addPadding(writtenFrames, it / 2)
                     writtenFrames += it / 2
                 }
             }
@@ -196,6 +230,7 @@ class AndroidDuplexAudio(context: Context? = null) : DuplexAudio {
         synchronized(lock) {
             if (closing) return
             closing = true; epoch++; queue.clear(); failure = null
+            captionObserver = null; captionFrames.clear()
             fun attempt(action: () -> Unit) {
                 try { action() } catch (t: Throwable) { if (stopFailure == null) stopFailure = t }
             }

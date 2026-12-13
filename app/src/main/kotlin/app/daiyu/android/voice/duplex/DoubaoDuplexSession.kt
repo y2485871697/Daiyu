@@ -5,6 +5,7 @@ import app.daiyu.android.diagnostics.DiagnosticEvent.*
 import app.daiyu.android.voice.ActivityVoiceAudio
 import app.daiyu.android.voice.AudioOwnerGate
 import app.daiyu.android.voice.VoiceOwner
+import app.daiyu.android.voice.VoiceCallOutput
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +22,7 @@ data class DuplexState(
     val captionEpoch: Long = 0,
     val replyTextComplete: Boolean = false,
     val transcriptTextComplete: Boolean = false,
+    val replySpokenCharacters: Int = 0,
 )
 
 /**
@@ -66,6 +68,10 @@ internal class DoubaoDuplexSession(
     private var opened = false
     private var epoch = 0L
     private var turnBytes = 0L
+    private var submittedFrames = 0L // Audible PCM only, since the last audio flush.
+    private var responseStartFrame = 0L
+    private var captionResponseDone = false
+    private val replyClock = DuplexCaptionClock()
     private var playbackGeneration = 0L
     private var tailRequested = false
     private var responseId = ""
@@ -91,6 +97,7 @@ internal class DoubaoDuplexSession(
                 try {
                     diagnose(DUPLEX_CONNECTING)
                     update(DuplexPhase.CONNECTING)
+                    audio.observePlayback(::onPlaybackPosition)
                     audio.open { finish(DuplexPhase.FAILED, "audio_failed") }
                     deadline = java.util.Timer("doubao-duplex-deadline", true).apply {
                         schedule(object : java.util.TimerTask() {
@@ -194,9 +201,9 @@ internal class DoubaoDuplexSession(
                             retireCurrentResponse()
                             suppressOutput = true; playbackGeneration++; tailRequested = false
                             epoch++; flushPlayback(); turnBytes = 0
-                            text.reset()
+                            resetReplyClock()
                             mutableState.value = mutableState.value.copy(transcript = "", reply = "", captionEpoch = state.value.captionEpoch + 1,
-                                replyTextComplete = false, transcriptTextComplete = false)
+                                replyTextComplete = false, transcriptTextComplete = false, replySpokenCharacters = 0)
                         }?.let { recognized ->
                             check(recognized.length <= 100_000)
                             mutableState.value = mutableState.value.copy(
@@ -206,12 +213,19 @@ internal class DoubaoDuplexSession(
                         }
                     }
                     "response.output_audio.started" -> if (acceptResponse(e, true)) {
-                        playbackGeneration++; tailRequested = false; turnBytes = 0
+                        if (captionResponseDone && e.optString("response_id").isEmpty()) clearReplyForNextResponse()
+                        if (turnBytes == 0L) {
+                            playbackGeneration++; tailRequested = false
+                            responseStartFrame = submittedFrames
+                        }
                         update(DuplexPhase.SPEAKING)
                     }
                     "response.output_text.delta", "response.output_text.done" -> if (acceptResponse(e, false)) {
-                        mutableState.value = mutableState.value.copy(reply = text.accept(e),
-                            replyTextComplete = e.optString("type") == "response.output_text.done")
+                        val reply = text.accept(e)
+                        val completeText = e.optString("type") == "response.output_text.done"
+                        replyClock.updateText(VoiceCallOutput.text(reply, completeText), completeText)
+                        mutableState.value = mutableState.value.copy(reply = reply, replyTextComplete = completeText,
+                            replySpokenCharacters = replyClock.visible)
                     }
                     "response.output_audio.delta" -> if (acceptResponse(e, false)) {
                         val bytes = diagnosed(DUPLEX_OUTPUT_BASE64_INVALID) {
@@ -219,9 +233,14 @@ internal class DoubaoDuplexSession(
                         }
                         diagnosed(DUPLEX_OUTPUT_PCM_UNALIGNED) { check(bytes.size % 2 == 0) }
                         if (bytes.isNotEmpty()) {
-                            if (tailRequested) { playbackGeneration++; tailRequested = false }
+                            if (tailRequested) {
+                                playbackGeneration++; tailRequested = false
+                                replyClock.extendAudio()
+                            }
+                            if (turnBytes == 0L) responseStartFrame = submittedFrames
                             turnBytes += bytes.size
                             diagnosed(DUPLEX_PLAYBACK_ENQUEUE_FAILED) { audio.enqueue(bytes, epoch) }
+                            submittedFrames += bytes.size / 2
                             update(DuplexPhase.SPEAKING)
                         }
                     }
@@ -234,7 +253,10 @@ internal class DoubaoDuplexSession(
                         playbackGeneration++; tailRequested = false
                         epoch++; flushPlayback(); suppressOutput = true; update(DuplexPhase.LISTENING)
                     }
-                    "response.done" -> if (acceptResponse(e, false)) finishResponsePlayback()
+                    "response.done" -> if (acceptResponse(e, false)) {
+                        captionResponseDone = true
+                        finishResponsePlayback()
+                    }
                     "error" -> throw EventFailure(DUPLEX_PROVIDER_ERROR) // Never surface server details.
                     "session.closed" -> complete = true
                     // Unknown extensions are ignored, never resent or translated into OpenAI events.
@@ -246,11 +268,46 @@ internal class DoubaoDuplexSession(
         override fun closed() = finish(DuplexPhase.UNKNOWN, "connection_closed_no_retry")
     }
 
-    private fun flushPlayback() = diagnosed(DUPLEX_PLAYBACK_FLUSH_FAILED) { audio.flush(epoch) }
+    private fun flushPlayback() = diagnosed(DUPLEX_PLAYBACK_FLUSH_FAILED) {
+        audio.flush(epoch)
+        submittedFrames = 0L; responseStartFrame = 0L
+    }
+
+    private fun resetReplyClock() {
+        text.reset(); replyClock.reset(); captionResponseDone = false
+        responseStartFrame = submittedFrames
+    }
+
+    private fun clearReplyForNextResponse() {
+        resetReplyClock(); turnBytes = 0
+        playbackGeneration++; tailRequested = false
+        val previous = mutableState.value
+        if (previous.reply.isNotEmpty() || previous.replyTextComplete) {
+            mutableState.value = previous.copy(reply = "", replyTextComplete = false, replySpokenCharacters = 0)
+        }
+    }
+
+    private fun publishReplyPosition() {
+        val previous = mutableState.value
+        val position = replyClock.visible
+        if (position != previous.replySpokenCharacters) mutableState.value = previous.copy(replySpokenCharacters = position)
+    }
+
+    private fun onPlaybackPosition(audioEpoch: Long, frames: Long) = event {
+        if (audioEpoch == epoch && !suppressOutput && turnBytes > 0 && frames > responseStartFrame) {
+            replyClock.played((frames - responseStartFrame).coerceAtMost(turnBytes / 2))
+            publishReplyPosition()
+        }
+    }
 
     private fun finishResponsePlayback() {
         if (tailRequested) return
-        if (turnBytes == 0L) { update(DuplexPhase.LISTENING); return }
+        if (turnBytes == 0L) {
+            // Definitive text-only response has no audio timeline to follow.
+            replyClock.finish(); publishReplyPosition(); update(DuplexPhase.LISTENING)
+            return
+        }
+        replyClock.endAudio(turnBytes / 2); publishReplyPosition()
         tailRequested = true
         val generation = playbackGeneration
         val audioEpoch = epoch
@@ -259,7 +316,9 @@ internal class DoubaoDuplexSession(
             audio.finishPlayback(audioEpoch) {
                 event {
                     if (generation == playbackGeneration && audioEpoch == epoch &&
-                        (id.isEmpty() || id == responseId) && tailRequested) update(DuplexPhase.LISTENING)
+                        (id.isEmpty() || id == responseId) && tailRequested) {
+                        replyClock.finish(); publishReplyPosition(); update(DuplexPhase.LISTENING)
+                    }
                 }
             }
         }
@@ -280,12 +339,12 @@ internal class DoubaoDuplexSession(
         if (suppressOutput) {
             if (!boundary && (id.isEmpty() || id == responseId)) return false
             suppressOutput = false
+            clearReplyForNextResponse()
         }
         if (id.isNotEmpty()) {
             if (responseId.isNotEmpty() && id != responseId) {
-                mutableState.value = mutableState.value.copy(replyTextComplete = false)
                 retireCurrentResponse()
-                playbackGeneration++; tailRequested = false; turnBytes = 0
+                clearReplyForNextResponse()
             }
             responseId = id
         }

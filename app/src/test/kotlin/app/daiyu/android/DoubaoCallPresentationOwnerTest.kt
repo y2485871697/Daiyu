@@ -21,10 +21,12 @@ class DoubaoCallPresentationOwnerTest {
     @Test fun realtimeCaptionProjectionKeepsDoubaoIdentityAndNeverChangesTheSourceOrUserTranscript() {
         val owner = DoubaoCallPresentationOwner()
         val raw = "可以出门。\n\n来源：\n\n1. [天气](<https://example.org>)"
-        val source = snapshot(reply = raw, transcript = "用户网址https://user.example.org")
+        val body = snapshot(reply = raw, transcript = "用户网址https://user.example.org")
+        val source = body.copy(state = body.state.copy(replySpokenCharacters = 2))
         owner.update(source)
         assertEquals("可以出门。", owner.state!!.reply)
         assertEquals("豆包", owner.state!!.responseLabel)
+        assertEquals(2, owner.state!!.replySpokenCharacters)
         assertEquals(source.state.transcript, owner.state!!.transcript)
         assertEquals(raw, source.state.reply)
         assertEquals(source.state.captionEpoch, owner.state!!.captionEpoch)

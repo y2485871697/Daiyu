@@ -589,6 +589,7 @@ internal fun ChatMessageList(
     localSendFailure: LocalSendFailure? = null,
     onViewportCheckpoint: ((ChatViewportAnchor?) -> Unit)? = null,
     headerTopInset: Dp = 0.dp,
+    messageBackdrop: ChatMessageBackdrop? = null,
 ) {
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
@@ -2345,7 +2346,7 @@ internal fun ChatMessageList(
     val viewportHeightPx = remember { mutableIntStateOf(0) }
     val exposeSemantics = rememberExposeChatSemantics()
     Box(modifier.fillMaxSize()) {
-      Layout(modifier = Modifier.fillMaxSize(), content = {
+      Layout(modifier = Modifier.fillMaxSize().then(messageBackdrop?.capture ?: Modifier), content = {
         LazyColumn(state = listState, userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive,
             modifier = Modifier.testTag("chat-messages").fillMaxSize()
                 .nestedScroll(historyGestures)
@@ -2761,7 +2762,7 @@ internal fun ChatMessageList(
                   AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft
               ChatMessageNavigation(lastInteraction = { navigationInteraction },
                   userScrolling = { currentDragging || wasDragged }, targets = ::navigationTargets,
-                  onNavigate = ::navigateMessages, modifier = Modifier.align(side))
+                  onNavigate = ::navigateMessages, backdrop = messageBackdrop?.layer, modifier = Modifier.align(side))
           }
       }
     }

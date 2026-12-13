@@ -149,12 +149,27 @@ internal fun ChatConversationLayers(
     composer: @Composable (LayerBackdrop?) -> Unit,
 ) = ChatConversationLayers(modifier, header = null, messages = { _, bottom -> messages(bottom) }, composer = composer)
 
-/** Capture messages once for the two sharp overlays; reserve their height in the list in the same measure pass. */
+/** A single capture, attached to the scrolling content only. Never sample an ancestor of the rail. */
+internal class ChatMessageBackdrop(val layer: LayerBackdrop?, background: Color) {
+    val capture = Modifier.captureForTopBar(layer).background(background)
+}
+
 @Composable
 internal fun ChatConversationLayers(
     modifier: Modifier = Modifier,
     header: (@Composable (LayerBackdrop?) -> Unit)?,
     messages: @Composable (topInset: Dp, bottomInset: Dp) -> Unit,
+    composer: @Composable (LayerBackdrop?) -> Unit,
+) = ChatConversationLayers(modifier, header, messages = { top, bottom, source ->
+    Box(Modifier.fillMaxSize().then(source.capture)) { messages(top, bottom) }
+}, composer = composer)
+
+/** Measure both bars first, then share the message layer with them and the floating navigation. */
+@Composable
+internal fun ChatConversationLayers(
+    modifier: Modifier = Modifier,
+    header: (@Composable (LayerBackdrop?) -> Unit)?,
+    messages: @Composable (topInset: Dp, bottomInset: Dp, source: ChatMessageBackdrop) -> Unit,
     composer: @Composable (LayerBackdrop?) -> Unit,
 ) {
     val backdrop = rememberTopBarBackdrop()
@@ -166,11 +181,8 @@ internal fun ChatConversationLayers(
         { Box(Modifier.fillMaxWidth()) { composer(backdrop) } }
     }
     val messageContent = remember(messages, backdrop, background) {
-        MessageLayerContent { topInset, bottomInset ->
-            Box(Modifier.fillMaxSize().captureForTopBar(backdrop).background(background)) {
-                messages(topInset, bottomInset)
-            }
-        }
+        val source = ChatMessageBackdrop(backdrop, background)
+        MessageLayerContent { topInset, bottomInset -> messages(topInset, bottomInset, source) }
     }
     SubcomposeLayout(modifier.fillMaxSize()) { constraints ->
         val width = constraints.maxWidth

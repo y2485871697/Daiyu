@@ -525,7 +525,7 @@ internal fun DaiyuChatScreen(
                             style = MiuixTheme.textStyles.footnote1)
                     }
                 }
-            }, messages = { topInset, bottomInset ->
+            }, messages = { topInset, bottomInset, messageBackdrop ->
             androidx.compose.runtime.key(state.conversationKey) {
                 ChatMessageList(displayedTurns, actions, Modifier.fillMaxSize().then(dismissInputOnTap)
                     .traceChatTextSelection(ChatSelectionSurface.LIST)
@@ -539,7 +539,7 @@ internal fun DaiyuChatScreen(
                     hasTurnExtras = hasTurnExtras, replyPlayback = playback, submissionPreview = state.submissionPreview,
                     revisionExit = revisionExit, regeneration = revision?.takeIf { it.regeneration },
                     reopenedRunningReply = reopenedRunningReply, localSendFailure = state.localSendFailure,
-                    onViewportCheckpoint = onViewportCheckpoint, headerTopInset = topInset)
+                    onViewportCheckpoint = onViewportCheckpoint, headerTopInset = topInset, messageBackdrop = messageBackdrop)
             }
         }, composer = { backdrop ->
             ChatComposer(composer, composerActions, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,

@@ -15,6 +15,32 @@ class ChatMessageNavigationContract(unittest.TestCase):
         self.assertIn('import app.daiyu.android.ui.haptics.combinedClickable', (CHAT / 'ChatTopBar.kt').read_text())
         self.assertIn('AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft', listing)
 
+    def test_moon_rail_shares_the_message_capture_without_sampling_itself(self):
+        layers = (CHAT / 'ChatComposerSurface.kt').read_text()
+        screen = (CHAT / 'ChatScreen.kt').read_text()
+        listing = (CHAT / 'ChatMessageList.kt').read_text()
+        controls = (CHAT / 'ChatMessageNavigation.kt').read_text()
+        self.assertEqual(1, layers.count('rememberTopBarBackdrop()'))
+        self.assertIn('ChatMessageBackdrop(backdrop, background)', layers)
+        self.assertIn('messageBackdrop = messageBackdrop', screen)
+        self.assertIn('Layout(modifier = Modifier.fillMaxSize().then(messageBackdrop?.capture ?: Modifier)', listing)
+        self.assertIn('backdrop = messageBackdrop?.layer', listing)
+        self.assertNotIn('captureForTopBar(', controls)
+        self.assertNotIn('rememberTopBarBackdrop(', controls)
+        self.assertIn('if (backdrop == null) 1f', controls)
+        self.assertIn('if (backdrop == null) Modifier else Modifier.textureBlur(', controls)
+        self.assertLess(controls.index('MoonRailGlass(backdrop,'), controls.index('ChatIconButton(icon,'))
+
+    def test_moon_rail_shares_short_viewports_and_keeps_all_four_actions(self):
+        controls = (CHAT / 'ChatMessageNavigation.kt').read_text()
+        self.assertIn('RailKeySize = 48.dp', controls)
+        self.assertIn('RailGap = 14.dp', controls)
+        self.assertIn('RailKeySize * 4 + RailGap * 3 + RailInset * 2', controls)
+        self.assertIn('Arrangement.SpaceBetween', controls)
+        self.assertIn('weight(1f, fill = false)', controls)
+        for action in ('Top', 'Previous', 'Next', 'Bottom'):
+            self.assertIn(f'MessageNavigationAction.{action.upper()} -> ChatPreviewIcons.Navigation{action}', controls)
+
     def test_follow_uses_live_last_message_before_saved_or_visible_anchor(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         targets = listing.split('fun navigationTargets()', 1)[1].split('return MessageNavigationTargets', 1)[0]

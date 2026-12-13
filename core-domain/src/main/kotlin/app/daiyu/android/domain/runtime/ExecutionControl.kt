@@ -177,8 +177,8 @@ class RunnerOptions(
     val onWorkflowClosureRequested: () -> Unit = {},
     // A completed child has no future conversation that can reuse a terminal summary.
     val compactBeforeCompletion: Boolean = true,
-    /** Transient output only. A checkpointed batch must commit before notifying the observer. */
-    val onStreamOutput: ((String, ModelEvent) -> Unit)? = null,
+    /** Display-only stream, usage and tool markers, after commit. Interruptions invalidate timing. */
+    val onStreamOutput: ((requestId: String, event: ModelEvent, interrupted: Boolean) -> Unit)? = null,
 ) {
     init {
         require(batchExecutor == null || receiptBatchExecutor == null)

@@ -264,7 +264,7 @@ data class ComposerUi(
     /** Display-only submission ownership; does not grant cancellation or run control. */
     val mediaSubmissionKey: String? = null,
     val presentationOnly: Boolean = false,
-    val mainOutputRate: (() -> Double)? = null,
+    val mainOutputRate: (() -> String)? = null,
 )
 
 internal fun ComposerUi.textActionEnabled(): Boolean = enabled && !mainContextCompressing && preparingSendKey == null && mediaSubmissionKey == null && !editingMessageBlocked && !imageSendBlocked && !videoSendBlocked && !supplementPending && !dictationPreview && when {

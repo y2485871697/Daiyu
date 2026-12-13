@@ -456,7 +456,7 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
     fun testContextSpeedTracksOnlyNewOutputAndStopsWhilePausedOrIdle() {
         var now = 0L
         val rate = MainOutputRate { now }
-        val current = mutableStateOf(composer().copy(mainOutputRate = rate::tokensPerSecond))
+        val current = mutableStateOf(composer().copy(mainOutputRate = rate::label))
         show(current.value, readComposer = { current.value })
         val automatic = ui.mainClock.autoAdvance
         try {
@@ -486,10 +486,70 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
             rate.accept("two", ModelEvent.TextDelta("item", "恢复"))
             ui.mainClock.advanceTimeBy(600)
             ui.onNodeWithText("≈2.0t/s", useUnmergedTree = true).assertIsDisplayed()
+            // The mean covers the entire request, not just the rolling window. A delayed
+            // receipt (and its replacement) must not extend the decoding interval.
+            now = 3_000L
+            rate.accept("two", ModelEvent.TextDelta("item", "结束"))
+            now = 3_500L
+            rate.accept("two", ModelEvent.Usage(100, 12))
+            rate.accept("two", ModelEvent.Usage(100, 15))
+            ui.mainClock.advanceTimeBy(600)
+            ui.onNodeWithText("5.0t/s", useUnmergedTree = true).assertIsDisplayed()
+            assertNoTextOverflow(layout("5.0t/s"))
             mainThread { current.value = current.value.copy(phase = ComposerPhase.IDLE) }
             ui.mainClock.advanceTimeBy(100)
             ui.onNodeWithText("0t/s", useUnmergedTree = true).assertIsDisplayed()
         } finally { ui.mainClock.autoAdvance = automatic }
+    }
+
+    fun testContextSpeedCalibratesOnlyComparableCompletedRequestsOfTheSameModel() {
+        var now = 10_000L
+        val models = MainOutputCalibrations()
+        val key = MainOutputCalibrations.Key("provider", "model", "config", "high")
+        val scale = models.forModel(key)
+        val rate = MainOutputRate(scale) { now }
+        fun stream(id: String, duration: Long = 1_000L) {
+            rate.accept(id, ModelEvent.TextDelta("a", "测".repeat(10)))
+            now += duration
+            rate.accept(id, ModelEvent.TextFinal("a", "测".repeat(20)))
+        }
+        stream("ok")
+        assertEquals("≈20.0t/s", rate.label())
+        repeat(2) { rate.accept("ok", ModelEvent.Usage(9_000, 30)) }
+        assertEquals("30.0t/s", rate.label())
+        assertEquals(1.0, scale.factor, 0.0001)
+        rate.complete()
+        assertEquals("0t/s", rate.label())
+        // A new run reuses this model's smoothed scale; other models and providers don't.
+        val next = MainOutputRate(models.forModel(key)) { now }
+        next.accept("next", ModelEvent.TextDelta("b", "字".repeat(20)))
+        assertEquals("≈22.5t/s", next.label())
+        for (other in listOf(key.copy(provider = "other"), key.copy(model = "other"),
+            key.copy(configuration = "new"), key.copy(effort = "off"))) {
+            assertEquals(1.0, models.forModel(other).factor, 0.0001)
+        }
+        stream("abandoned")
+        rate.accept("abandoned", ModelEvent.Usage(100, 40))
+        stream("short", 199L)
+        rate.accept("short", ModelEvent.Usage(100, 40))
+        assertEquals("≈22.5t/s", rate.label())
+        rate.complete()
+        stream("missing")
+        rate.accept("missing", ModelEvent.Usage(100, 40))
+        rate.accept("missing", ModelEvent.Usage(100, null))
+        rate.complete()
+        stream("retry")
+        rate.accept("retry", ModelEvent.Usage(100, 40), interrupted = true)
+        rate.complete()
+        stream("tool")
+        rate.accept("tool", ModelEvent.ToolReady(app.daiyu.android.domain.ToolInvocation(
+            app.daiyu.android.domain.ToolCallId("tool-1"), "wait_seconds", "{}")))
+        rate.accept("tool", ModelEvent.Usage(100, 40))
+        rate.complete()
+        stream("outlier")
+        rate.accept("outlier", ModelEvent.Usage(100, 400))
+        rate.complete()
+        assertEquals(1.125, scale.factor, 0.0001)
     }
 
     fun testContextUsageUpdatesAnimateFromUnknownAndBetweenRealPercentagesWithoutClicking() {

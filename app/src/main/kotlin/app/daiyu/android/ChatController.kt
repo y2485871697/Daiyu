@@ -1917,6 +1917,7 @@ class ChatController internal constructor(private val application:Application,
     }
     // The controller monitor owns this registry. Preparation remains serialized; model slices do not.
     private val mainRuns = linkedMapOf<ConversationId, RunResources>()
+    private val outputCalibrations = MainOutputCalibrations()
     private fun runById(id: RunId): RunResources? = mainRuns.values.firstOrNull { it.initial.runId == id }
     private fun runFor(owner: Message): RunResources? = mainRuns[owner.conversationId]?.takeIf {
         owner.role == Message.ASSISTANT_ROLE && it.initial.id == owner.id && it.initial.runId == owner.runId
@@ -4716,7 +4717,10 @@ class ChatController internal constructor(private val application:Application,
                 }
             } }
         }
-        val outputRate = MainOutputRate()
+        val outputRate = MainOutputRate(outputCalibrations.forModel(MainOutputCalibrations.Key(
+            frozenProvider.editor.slotId, requestProvider.model,
+            frozenProvider.contextReceiptIdentity ?: "${frozenProvider.localModelIdentity}:${frozenProvider.configurationRevision}",
+            reasoningIntent.wireValue)))
         val observedModel = frozenReconnect.observeFailures(app.daiyu.android.model.usage.UsageRecorder.wrap(preparedModel, requestProvider, conversationId.value), ::postReconnectNotice)
         var preparingTools: RunCatalogTools? = null
         var preparingDevices: RunDeviceResources? = null
@@ -5053,7 +5057,7 @@ class ChatController internal constructor(private val application:Application,
             val owned = ChatRunner(observedModel, database, tools,
                 RunnerOptions(replyAdmission = replyAdmission,
                     onStreamOutput = outputRate::accept,
-                    onRequestCompletedBoundary = { outputRate.reset(); synchronized(this) { notifyChanged() } },
+                    onRequestCompletedBoundary = { outputRate.complete(); synchronized(this) { notifyChanged() } },
                     onWorkflowClosureRequested = { synchronized(this) { notifyChanged() } },
                     diagnostics = app.daiyu.android.diagnostics.RuntimeDiagnosticBridge, reconnect=frozenReconnect.runnerPolicyWithDiagnostics { event ->
                     // Capture before enqueueing UI work so a later fence cannot erase an emitted terminal.

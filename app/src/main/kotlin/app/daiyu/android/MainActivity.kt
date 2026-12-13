@@ -9040,7 +9040,7 @@ class MainActivity : ComponentActivity() {
                     phase = phase, controlOwnerKey = controlOwner?.id?.value,
                     mainOutputRate = if (state?.phase == ExecutionPhase.STREAMING && !state.pauseRequested) {
                         controlOwner?.takeIf { it.conversationId == selected?.id }
-                            ?.let(controller::outputRateFor)?.let { it::tokensPerSecond }
+                            ?.let(controller::outputRateFor)?.let { it::label }
                     } else null,
                     queuedMessages = selected?.id?.let { conversation -> controller.queuedSupplements(conversation).map { entry ->
                         val text = entry.message.blocks.filterIsInstance<app.daiyu.android.domain.MessageBlock.Text>()

@@ -927,8 +927,13 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 fun notifyOutput(event: ModelEvent) {
                     val observer = options.onStreamOutput ?: return
                     if (event is ModelEvent.TextDelta || event is ModelEvent.TextFinal ||
-                        event is ModelEvent.ReasoningDelta || event is ModelEvent.ReasoningFinal) {
-                        try { observer(checkNotNull(request).requestId, event) } catch (_: Exception) { /* display only */ }
+                        event is ModelEvent.ReasoningDelta || event is ModelEvent.ReasoningFinal ||
+                        event is ModelEvent.Usage || event is ModelEvent.ToolReady || event is ModelEvent.NativeSearch) {
+                        try {
+                            val currentRequest = checkNotNull(request)
+                            observer(currentRequest.requestId, event, currentRequest.operation == RequestOperation.RESUME ||
+                                pauseRequested || attemptFence != pauseEpoch)
+                        } catch (_: Exception) { /* display only */ }
                     }
                 }
                 val sink: (ModelEvent) -> Unit = { event ->

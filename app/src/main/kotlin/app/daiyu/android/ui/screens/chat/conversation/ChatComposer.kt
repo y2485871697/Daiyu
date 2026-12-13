@@ -115,14 +115,14 @@ internal val ComposerHeaderControlHeight = 26.dp
 private enum class ComposerHeaderAction { NONE, QUEUE, CANCEL_EDIT }
 
 private enum class ContextMode(val clickLabel: String) {
-    PERCENT("显示上下文实际用量"), TOKENS("显示主模型估算速度"), SPEED("显示上下文百分比");
+    PERCENT("显示上下文实际用量"), TOKENS("显示主模型输出速度"), SPEED("显示上下文百分比");
 
     fun next() = entries[(ordinal + 1) % entries.size]
 }
 
 // The ticker belongs to the visible speed label, not the entire chat or the mode animation.
 @Composable
-private fun mainSpeedLabel(read: (() -> Double)?): String {
+private fun mainSpeedLabel(read: (() -> String)?): String {
     if (read == null) return "0t/s"
     var speed by remember(read) { mutableStateOf(read()) }
     androidx.compose.runtime.LaunchedEffect(read) {
@@ -131,7 +131,7 @@ private fun mainSpeedLabel(read: (() -> Double)?): String {
             speed = read()
         }
     }
-    return if (speed > 0.0) String.format(java.util.Locale.ROOT, "≈%.1ft/s", speed) else "0t/s"
+    return speed
 }
 
 private class TextActionImeEditor(

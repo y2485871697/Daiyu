@@ -2,6 +2,7 @@ package app.daiyu.android.ui.screens.browser
 
 import android.annotation.SuppressLint
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -16,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -27,6 +29,7 @@ import app.daiyu.android.R
 import app.daiyu.android.browser.ported.ui.chat.StandardChatSheet
 import app.daiyu.android.browser.ported.ui.theme.OpenMinisBrowserTheme
 import app.daiyu.android.delivery.DeliveryHtmlDocument
+import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.ui.haptics.material.IconButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -35,11 +38,24 @@ private const val OFFLINE_HTML_PREFIX = "<!doctype html><meta charset=utf-8><met
     "content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
     "img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'\">"
 
+// Report only lifecycle, dimensions and numeric errors, never a filename, URL or page content.
+private fun htmlPreviewTrace(attempt: Long, phase: String, view: WebView? = null, error: Int? = null) {
+    if (!ChatGeometryTrace.active) return
+    ChatGeometryTrace.sample("delivery_html_preview", "attempt" to attempt, "phase" to phase,
+        "width_px" to view?.width, "height_px" to view?.height, "attached" to view?.isAttachedToWindow,
+        "error_code" to error)
+}
+
 @SuppressLint("SetJavaScriptEnabled") // Inline interactions run with no network, file access or native bridge.
 @Composable
 internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -> Unit) {
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     var revision by remember(document) { mutableIntStateOf(0) }
+    val attempt = remember(document, revision) { ChatGeometryTrace.newId() }
+    LaunchedEffect(attempt, lifecycleState) {
+        if (ChatGeometryTrace.active) ChatGeometryTrace.sample("delivery_html_preview", "attempt" to attempt,
+            "phase" to "host_lifecycle", "resumed" to lifecycleState.isAtLeast(Lifecycle.State.RESUMED))
+    }
     OpenMinisBrowserTheme(darkTheme = MiuixTheme.colorScheme.surface.luminance() < 0.5f) {
         StandardChatSheet(title = stringResource(R.string.om_browser_title), onDismiss = onDismiss) {
             Column(Modifier.fillMaxSize().testTag("delivery-html-browser")) {
@@ -54,8 +70,12 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                     if (failed) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("网页无法显示，请尝试刷新")
                     } else AndroidView(
-                        modifier = Modifier.fillMaxWidth().weight(1f).testTag("delivery-html-webview"),
+                        modifier = Modifier.fillMaxWidth().weight(1f).testTag("delivery-html-webview").onSizeChanged { size ->
+                            if (ChatGeometryTrace.active) ChatGeometryTrace.sample("delivery_html_preview", "attempt" to attempt,
+                                "phase" to "layout", "width_px" to size.width, "height_px" to size.height)
+                        },
                         factory = { context -> WebView(context).apply {
+                            htmlPreviewTrace(attempt, "created", this)
                             settings.apply {
                                 allowFileAccess = false
                                 allowContentAccess = false
@@ -67,16 +87,30 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                             }
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+                                override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                                    htmlPreviewTrace(attempt, "page_started", view)
+                                }
+                                override fun onPageCommitVisible(view: WebView, url: String?) {
+                                    htmlPreviewTrace(attempt, "page_commit_visible", view)
+                                }
+                                override fun onPageFinished(view: WebView, url: String?) {
+                                    htmlPreviewTrace(attempt, "page_finished", view)
+                                }
+                                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                                    if (request.isForMainFrame) htmlPreviewTrace(attempt, "main_frame_error", view, error.errorCode)
+                                }
                                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                    htmlPreviewTrace(attempt, if (detail.didCrash()) "renderer_crashed" else "renderer_gone")
                                     failed = true
                                     return true
                                 }
                             }
                             // No trusted HTTP origin, file URL, workspace path or shared browser lease.
+                            htmlPreviewTrace(attempt, "load_requested", this)
                             loadDataWithBaseURL(null, OFFLINE_HTML_PREFIX + document.markup, "text/html", "UTF-8", null)
                         } },
                         onReset = null,
-                        onRelease = { it.destroy() },
+                        onRelease = { htmlPreviewTrace(attempt, "released", it); it.destroy() },
                     )
                 }
             }

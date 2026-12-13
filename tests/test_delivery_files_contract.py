@@ -190,3 +190,15 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('DeliveryAction.INSTALL -> grant(Intent(Intent.ACTION_INSTALL_PACKAGE, uri))', actions)
         self.assertNotIn('canRequestPackageInstalls()', actions)
         self.assertNotIn('ACTION_MANAGE_UNKNOWN_APP_SOURCES', actions)
+
+    def test_html_preview_diagnostics_distinguish_mount_load_and_renderer_without_recording_document(self):
+        browser = (SRC / 'ui/screens/browser/DeliveryHtmlBrowser.kt').read_text()
+        for phase in ('host_lifecycle', 'layout', 'created', 'load_requested', 'page_started',
+                      'page_commit_visible', 'page_finished', 'main_frame_error', 'renderer_crashed', 'released'):
+            self.assertIn(f'"{phase}"', browser)
+        trace = browser.split('private fun htmlPreviewTrace', 1)[1].split('@SuppressLint', 1)[0]
+        self.assertIn('if (!ChatGeometryTrace.active) return', trace)
+        self.assertIn('request.isForMainFrame', browser)
+        self.assertIn('error.errorCode', browser)
+        for sensitive in ('document', 'url', 'description', 'markup', 'exception'):
+            self.assertNotIn(sensitive, trace.lower())

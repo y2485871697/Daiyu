@@ -9,13 +9,19 @@ SRC = ROOT / "app/src/main/kotlin/app/daiyu/android"
 class ChatSettingsFeedbackContractTest(unittest.TestCase):
     def test_busy_banner_uses_actual_progress_not_a_generic_backup_label(self):
         host = (SRC / "MainActivity.kt").read_text()
-        status = host.split("statusText = controller.problem ?: when {", 1)[1].split("composer = ComposerUi", 1)[0]
+        status = host.split("progressText = when {", 1)[1].split("composer = ComposerUi", 1)[0]
         self.assertIn("controller.dataBusy -> controller.dataStatus", status)
         self.assertNotIn('"处理备份中"', status)
-        for text in ('initialChatReadFailed && !selectionReady -> "会话恢复失败"', '!selectionReady -> null', 'messageEditBlocked -> when'):
-            self.assertIn(text, status)
+        self.assertIn('checkingMessageEdit -> "正在核对消息；未保存编辑已保留"', status)
+        for error in ('controller.problem', '会话恢复失败', '暂时无法核对消息', '原消息或会话结构已变化'):
+            self.assertNotIn(error, status)
+        notice = host.split('val problem = controller.problem ?: when {', 1)[1].split('val savedTimeline', 1)[0]
+        self.assertIn('initialChatReadFailed && !selectionReady -> "会话恢复失败"', notice)
+        self.assertIn('if (problem != lastChatProblemNotice)', notice)
+        self.assertIn('problem?.let(::toast)', notice)
         self.assertIn('preparingSendKey = pendingTextSend?.takeIf', host)
-        self.assertIn('mediaSubmissionKey = imageHost.submissionVisualKey', host)
+        media = host.split('mediaSubmissionKey =', 1)[1].split('editorGeneration =', 1)[0]
+        self.assertIn('imageHost.submissionVisualKey', media)
         controller = (SRC / "ChatController.kt").read_text()
         self.assertIn("initialStatus = null", controller)
         for text in ('initialStatus = "正在准备导出"', 'initialStatus="正在读取备份"'):

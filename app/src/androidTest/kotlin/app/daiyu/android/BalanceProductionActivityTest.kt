@@ -152,20 +152,25 @@ class BalanceProductionActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testFailureKeepsActualComposerAmountAndControllerErrorUsesSeparateStatus() {
+    fun testFailureKeepsActualComposerAmountAndControllerErrorDoesNotMoveChatHeader() {
         fail.set(true)
         runBlocking { withTimeout(5000) { runtime.manualRefresh() } }
         assertEquals(BalanceResult.Failed(BalanceFailure.NETWORK), runtime.state.value.result)
         assertComposerMoney()
+        val problem = "运行清理结果未确认"
+        val beforeHeader = node("chat-top-bar").fetchSemanticsNode().boundsInRoot
+        val beforeMessages = node("chat-messages").fetchSemanticsNode().boundsInRoot
         mainThread {
-            ChatController::class.java.getDeclaredField("problem").apply { isAccessible = true }
-                .set(fixture.controller, "余额槽之外的会话错误")
+            ChatController::class.java.getDeclaredMethod("setProblem", String::class.java)
+                .apply { isAccessible = true }.invoke(fixture.controller, problem)
             MainActivity::class.java.getDeclaredMethod("publishChat").apply { isAccessible = true }.invoke(activity)
+            assertEquals(problem, fixture.controller.problem)
         }
-        node("chat-status").assertTextEquals("余额槽之外的会话错误")
+        node("chat-status").assertDoesNotExist()
+        ui.onNodeWithText(problem).assertDoesNotExist()
+        assertEquals(beforeHeader, node("chat-top-bar").fetchSemanticsNode().boundsInRoot)
+        assertEquals(beforeMessages, node("chat-messages").fetchSemanticsNode().boundsInRoot)
         assertComposerMoney()
-        assertFalse(node("chat-composer-provider-balance").fetchSemanticsNode().config.toString()
-            .contains("余额槽之外的会话错误"))
     }
 
     fun testBackgroundWithoutPageDisposalCancelsManualAndForegroundCanQueryAgain() {

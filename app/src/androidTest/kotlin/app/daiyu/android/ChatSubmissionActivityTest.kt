@@ -85,7 +85,7 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         ui.onNodeWithTag("regeneration-pause").assertIsEnabled().assertContentDescriptionEquals("暂停")
         ui.onNodeWithTag("chat-send").assertDoesNotExist()
         repeat(4) { assertStableGeometry() }
-        mainThread { assertNull(state().statusText) }
+        mainThread { assertNull(state().progressText) }
         ui.onNodeWithText("正在准备重新生成…").assertDoesNotExist()
         ui.onNodeWithTag("chat-status").assertDoesNotExist()
         return conversation to original

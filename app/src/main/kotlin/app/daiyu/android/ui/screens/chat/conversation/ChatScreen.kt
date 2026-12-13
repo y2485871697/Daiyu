@@ -497,9 +497,8 @@ internal fun DaiyuChatScreen(
             interactiveModeChangeEnabled = state.interactiveModeChangeEnabled,
             automaticCompression = state.automaticCompression, automaticCompressionPending = state.automaticCompressionPending,
             readAutomaticCompression = readAutomaticCompression, menuAvailable = menuAvailable)
-        state.statusText?.let { status ->
-            // 错误、恢复和准备进度使用独立状态行，与金额展示分开。
-            top.yukonga.miuix.kmp.basic.Text(status,
+        state.progressText?.let { progress ->
+            top.yukonga.miuix.kmp.basic.Text(progress,
                 modifier = dismissInputOnTap.testTag("chat-status").fillMaxWidth()
                     .onGloballyPositioned { headerGeometry.status = it }.padding(horizontal = 16.dp, vertical = 4.dp)
                     .semantics { liveRegion = LiveRegionMode.Polite },
@@ -523,7 +522,7 @@ internal fun DaiyuChatScreen(
             androidx.compose.runtime.key(state.conversationKey) {
                 ChatMessageList(displayedTurns, actions, Modifier.fillMaxSize().then(dismissInputOnTap)
                     .onGloballyPositioned { headerGeometry.messages = it }
-                    .drawWithContent { headerGeometry.trace(state.statusText != null); drawContent() },
+                    .drawWithContent { headerGeometry.trace(state.progressText != null); drawContent() },
                     state.scrollRequest, turnExtras, imageLoader, dedicatedTool, toolContent, bottomInset, state.timeline, state.compressionActivity,
                     speechMessageId = speechMessageId, speechPreparingMessageId = speechPreparingMessageId, compressionActivities = state.compressionActivities,
                     onPresentationReady = onPresentationReady, onHistoryHitDraw = onHistoryHitDraw, historyReady = state.historyReady,

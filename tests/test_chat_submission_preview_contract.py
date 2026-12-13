@@ -75,7 +75,7 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertIn('it.ticket === pending.ticket', projection)
         self.assertIn('?.ticket?.previewKey', projection)
         self.assertNotIn('it.result', projection)
-        self.assertIn('statusText = controller.problem ?: when {', main)
+        self.assertIn('progressText = when {', main)
         composer = (CHAT / 'ChatComposer.kt').read_text()
         self.assertIn('if (regenerating) actions.onPauseRegeneration()', composer)
         self.assertIn('else if (preparingSend) actions.onCancelSend()', composer)

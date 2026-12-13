@@ -1671,6 +1671,7 @@ class MainActivity : ComponentActivity() {
     private var paneReadFailureReported = false
     private var chatState by mutableStateOf(ChatScreenState("代鱼", composer = ComposerUi(enabled = false), historyReady = false))
     private var initialChatReadFailed = false
+    private var lastChatProblemNotice: String? = null
     private var interactiveModeEnabled by mutableStateOf(false)
     private var interactiveModeObservation: AutoCloseable? = null
     @Volatile private var selected: Conversation? = null
@@ -8064,7 +8065,10 @@ class MainActivity : ComponentActivity() {
             landing.drawTraced = true
         }
     }
-    private fun toast(text: String) { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
+    private fun toast(text: String) {
+        if (controller.problem == text) lastChatProblemNotice = text
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+    }
     private fun guard(onDataBusy: (() -> Unit)? = null, action: () -> Unit) {
         try {
             requireActivityUsable()
@@ -9077,6 +9081,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val messageEditBlocked = inlineMessageEditor?.let { !messageEditTargetCurrent(it) } == true
+            val checkingMessageEdit = selectionReady && messageEditBlocked && messageActionLoading != null
+            if (voiceForeground && retainedPage == "chat") {
+                // Failures are transient feedback, not persistent chrome that moves the message list.
+                val problem = controller.problem ?: when {
+                    initialChatReadFailed && !selectionReady -> "会话恢复失败"
+                    !selectionReady || !messageEditBlocked || checkingMessageEdit -> null
+                    messageActionSnapshot == null -> "暂时无法核对消息；未保存编辑已保留"
+                    else -> "原消息或会话结构已变化；编辑已保留，请复制后重新编辑"
+                }
+                if (problem != lastChatProblemNotice) {
+                    lastChatProblemNotice = problem
+                    problem?.let(::toast)
+                }
+            }
             val savedTimeline = timelineEntries.takeIf { timelineConversation == selected?.id }.orEmpty()
             val visibleTimeline = displayWindow?.let {
                 app.daiyu.android.timeline.withStoppedDisplayRows(it, savedTimeline)
@@ -9285,16 +9303,11 @@ class MainActivity : ComponentActivity() {
                     acceptedMediaPreviews.values.filter { it.first == conversation }.map { it.second }
                 }.orEmpty(),
                 userMessageEntrance = userMessageEntrance,
-                statusText = controller.problem ?: when {
-                    controller.dataBusy -> controller.dataStatus;
-                    initialChatReadFailed && !selectionReady -> "会话恢复失败";
-                    !selectionReady -> null;
-                    messageEditBlocked -> when {
-                        messageActionLoading != null -> "正在核对消息；未保存编辑已保留"
-                        messageActionSnapshot == null -> "暂时无法核对消息；未保存编辑已保留"
-                        else -> "原消息或会话结构已变化；编辑已保留，请复制后重新编辑"
-                    };
-                    else -> null },
+                progressText = when {
+                    controller.dataBusy -> controller.dataStatus
+                    checkingMessageEdit -> "正在核对消息；未保存编辑已保留"
+                    else -> null
+                },
                 composer = ComposerUi(text = if (successor != null) successor.text.orEmpty()
                     else if (hideSubmittedDraft) "" else inlineMessageEditor?.text ?: draft,
                     selectionStart = if (successor?.text != null) selectionStart else if (hideSubmittedDraft || successor != null) 0

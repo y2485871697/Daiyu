@@ -29,16 +29,15 @@ class MessageConfirmationContractTest(unittest.TestCase):
         self.assertIn('onClick = { actions.onRegenerate(id) }, enabled = canRegenerate', bar)
 
     def test_regeneration_preparation_is_silent_without_hiding_other_status(self):
-        status = self.main.split("statusText = controller.problem ?: when {", 1)[1].split("composer = ComposerUi(", 1)[0]
+        status = self.main.split("progressText = when {", 1)[1].split("composer = ComposerUi(", 1)[0]
         self.assertNotIn("正在准备重新生成", self.main)
         self.assertNotIn("regeneration", status)
         self.assertNotIn("imageHost.sending ->", status)
-        for token in ("controller.dataBusy -> controller.dataStatus", 'initialChatReadFailed && !selectionReady -> "会话恢复失败"',
-                      '!selectionReady -> null', "messageEditBlocked ->"):
+        for token in ("controller.dataBusy -> controller.dataStatus", 'checkingMessageEdit -> "正在核对消息；未保存编辑已保留"'):
             self.assertIn(token, status)
         self.assertIn("else -> null", status)
         activity = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt").read_text()
-        self.assertIn("mainThread { assertNull(state().statusText) }", activity)
+        self.assertIn("mainThread { assertNull(state().progressText) }", activity)
         self.assertIn('ui.onNodeWithText("正在准备重新生成…").assertDoesNotExist()', activity)
         self.assertIn('ui.onNodeWithTag("chat-status").assertDoesNotExist()', activity)
         for token in ("testRegenerationKeepsDurableCutOnRejectedSend",

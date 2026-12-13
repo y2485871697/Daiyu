@@ -6,7 +6,7 @@ import app.daiyu.android.domain.RunStatus
 data class ChatScreenState(
     val title: String,
     val balanceState: app.daiyu.android.balance.BalanceState? = null,
-    val statusText: String? = null,
+    val progressText: String? = null,
     val turns: List<ChatTurnUi> = emptyList(),
     val composer: ComposerUi = ComposerUi(),
     val conversationKey: String? = null,

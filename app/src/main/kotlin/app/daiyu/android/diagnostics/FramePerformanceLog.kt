@@ -45,13 +45,25 @@ internal class PerformanceRouteTimeline {
         marks.addLast(PerformanceRouteMark(timeNs, page))
         while (marks.size > 64) marks.removeFirst()
     }
-    fun pageAt(timeNs: Long): String = marks.lastOrNull { it.timeNs <= timeNs }?.page ?: "transition"
+    fun markAt(timeNs: Long): PerformanceRouteMark? = marks.lastOrNull { it.timeNs <= timeNs }
+    fun pageAt(timeNs: Long): String = markAt(timeNs)?.page ?: "transition"
 }
+
+internal fun String.isNavigationMotionRoute(): Boolean =
+    contains("/navigation=") && substringAfter("/navigation=").substringBefore('/') in navigationMotionPhases
+
+private val navigationMotionPhases = setOf("drag", "predictive", "settle", "forward", "return")
 
 internal data class PerformanceFrame(
     val vsyncNs: Long, val totalNs: Long, val budgetNs: Long, val refreshHz: Double,
     val stagesNs: LongArray, val callbackDrops: Int, val firstDraw: Boolean,
-) { var scrollText: ScrollTextTiming.FrameSample? = null }
+) {
+    var scrollText: ScrollTextTiming.FrameSample? = null
+    var navigationMarkNs = -1L
+    var navigationVsyncNs = -1L
+    var navigationStartDelayUs = -1L
+    var navigationVsyncGapUs = -1L
+}
 
 /** Worker-confined one-second windows, split on page, refresh-rate and capture epoch changes. */
 internal class PerformanceFrameBatch(
@@ -63,13 +75,27 @@ internal class PerformanceFrameBatch(
     private var epoch = -1L
     private var startedNs = 0L
     private var startedWallMs = 0L
+    // Survive periodic flushes, but never bridge a different route, capture epoch or refresh rate.
+    private var previousNavigationMarkNs = -1L
+    private var previousNavigationVsyncNs = -1L
+    private var previousNavigationRefreshHz = 0.0
     fun add(captureEpoch: Long, route: String, frame: PerformanceFrame) {
+        val previousRoute = page
+        val previousEpoch = epoch
         if (frames.isNotEmpty() && (captureEpoch != epoch || page != route ||
                 frame.refreshHz != frames.first().refreshHz || frame.vsyncNs - startedNs >= 1_000_000_000L ||
                 frames.size >= 240)) flush("boundary")
         if (frames.isEmpty()) {
             epoch = captureEpoch; page = route; startedNs = frame.vsyncNs; startedWallMs = wallClock()
         }
+        if (frame.navigationVsyncNs > 0 && previousNavigationVsyncNs > 0 &&
+            frame.navigationMarkNs == previousNavigationMarkNs && route == previousRoute &&
+            captureEpoch == previousEpoch && frame.refreshHz == previousNavigationRefreshHz &&
+            frame.callbackDrops == 0 && frame.navigationVsyncNs > previousNavigationVsyncNs)
+            frame.navigationVsyncGapUs = (frame.navigationVsyncNs - previousNavigationVsyncNs) / 1_000
+        previousNavigationMarkNs = frame.navigationMarkNs
+        previousNavigationVsyncNs = frame.navigationVsyncNs
+        previousNavigationRefreshHz = frame.refreshHz
         frames.add(frame)
     }
     fun flush(reason: String) {
@@ -101,6 +127,13 @@ internal class PerformanceFrameBatch(
             .put("callback_drops", frames.sumOf { it.callbackDrops.toLong() })
             .put("first_draw_frames", frames.count { it.firstDraw }).put("end_reason", reason)
             .put("frames", raw)
+        if (page.isNavigationMotionRoute()) {
+            val pacing = JSONArray()
+            frames.forEachIndexed { index, f ->
+                pacing.put(JSONArray().put(index).put(f.navigationStartDelayUs).put(f.navigationVsyncGapUs))
+            }
+            summary.put("navigation_vsync_us_frame_start_delay_gap", pacing)
+        }
         if (frames.any { it.scrollText != null }) {
             val costs = JSONArray()
             val longest = JSONArray()
@@ -177,6 +210,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                 if (row.optLong("max_us") >= CHAT_SCROLL_STALL_US &&
                                     row.optString("page").contains("/chat-scroll=") && row.has("frames"))
                                     writeRow(bytes, "chat-scroll-stalls", motionFileBytes)
+                                if (row.has("navigation_vsync_us_frame_start_delay_gap") && row.optString("window") == "main")
+                                    writeRow(bytes, "navigation-frames", motionFileBytes)
                             } catch (_: Exception) { writeFailures.incrementAndGet() }
                         }
                     }
@@ -209,7 +244,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     }
     fun clear() = synchronized(fileLock) {
         synchronized(lock) { epoch++ } // Queued writes and in-progress callback windows belong to the old capture epoch.
-        for (prefix in listOf("frames", "workflow-motion", "chat-scroll-stalls")) for (index in 0..2)
+        for (prefix in listOf("frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames")) for (index in 0..2)
             File(directory, "$prefix-$index.jsonl").let { check(!it.exists() || it.delete()) }
         queueDrops.set(0); writeFailures.set(0); captureFailures.set(0)
     }
@@ -247,6 +282,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
             val windows = exportRows("frames", maxFileBytes)
             val workflowMotion = exportRows("workflow-motion", motionFileBytes)
             val scrollStalls = exportRows("chat-scroll-stalls", motionFileBytes)
+            val navigation = exportRows("navigation-frames", motionFileBytes)
             JSONObject().put("format", "daiyu-page-frames").put("version", 1)
                 .put("units", "microseconds unless named otherwise").put("max_retained_bytes", maxFileBytes * 3)
                 .put("queue_dropped_windows", queueDrops.get()).put("write_failures", writeFailures.get())
@@ -261,6 +297,9 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("windows", windows).put("workflow_motion", workflowMotion)
                 .put("workflow_motion_max_retained_bytes", motionFileBytes * 3)
                 .put("chat_scroll_stalls", scrollStalls).put("chat_scroll_stalls_max_retained_bytes", motionFileBytes * 3)
+                .put("navigation_frames", navigation).put("navigation_frames_max_retained_bytes", motionFileBytes * 3)
+                .put("navigation_vsync_columns", JSONArray(listOf("frame_index", "actual_minus_intended_us", "since_previous_callback_vsync_us")))
+                .put("navigation_vsync_note", "App Choreographer vsync timestamps, not display presentation. -1 means unavailable or incomparable.")
         }
     }
 

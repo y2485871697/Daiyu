@@ -33,7 +33,9 @@ class AutomaticBackPerformanceContractTest(unittest.TestCase):
         self.assertIn('host.enabled = true', window)
         self.assertIn('kind == "main" && BackPerformance.recorder.observing(this@WindowFramePerformance)', window)
         self.assertIn('if (epoch == null && !diagnostic && !automaticBack && !automaticPopup) return', window)
-        self.assertIn('if (epoch != null) batch.add(epoch, page, frame)', window)
+        self.assertRegex(window, r'if \(epoch != null\) \{\n\s+if \(kind == "main" && page\.isNavigationMotionRoute\(\)\)')
+        frame_callback = window.split('val listener = Window.OnFrameMetricsAvailableListener', 1)[1].split('private val heartbeat', 1)[0]
+        self.assertRegex(frame_callback, r'\n                    batch\.add\(epoch, page, frame\)\n                \}')
         self.assertIn('if (diagnostic) incident.add(page, frame)', window)
         self.assertIn('host::detach', window)
         for reason in ('PAUSED', 'DESTROYED'):

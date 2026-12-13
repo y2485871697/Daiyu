@@ -222,6 +222,44 @@ class FramePerformanceLogTest {
         assertFalse(File(dir, "chat-scroll-stalls-0.jsonl").exists())
     }
 
+    @Test fun navigationPacingSurvivesRotationButDoesNotBridgeDifferentMotionOrLostCallbacks() = fixture { dir, log ->
+        log.setEnabled(true)
+        val epoch = log.captureEpoch()!!
+        val batch = PerformanceFrameBatch({ e, row -> log.append(e, row.put("window", "main")) }, { 123L })
+        val route = "chat/chat-session=selected/navigation=return"
+        fun sample(intended: Long, actual: Long, mark: Long, drops: Int = 0) =
+            frame(intended).copy(callbackDrops = drops).apply {
+                navigationMarkNs = mark
+                navigationVsyncNs = actual
+                navigationStartDelayUs = if (actual > 0) (actual - intended) / 1_000 else -1L
+            }
+        batch.add(epoch, route, sample(1_000_000, 1_000_000, 1))
+        batch.flush("interval")
+        batch.add(epoch, route, sample(9_000_000, 17_000_000, 1))
+        batch.add(epoch, route, sample(23_000_000, 25_000_000, 23_000_000))
+        batch.add(epoch, route, sample(30_000_000, 33_000_000, 23_000_000, drops = 1))
+        batch.add(epoch, route, sample(41_000_000, -1, 23_000_000))
+        batch.add(epoch, route, sample(49_000_000, 49_000_000, 23_000_000))
+        batch.flush("test")
+        batch.add(epoch, "chat/navigation=idle", frame(66_000_000))
+        batch.flush("test")
+        log.export()
+        repeat(24) {
+            log.append(epoch, row(it).put("fixed", "x".repeat(500))); log.export()
+        }
+        val exported = log.export()
+        assertFalse(exported.getJSONArray("windows").toString().contains(route))
+        val motion = exported.getJSONArray("navigation_frames")
+        assertEquals(2, motion.length())
+        val column = "navigation_vsync_us_frame_start_delay_gap"
+        assertEquals("[[0,0,-1]]", motion.getJSONObject(0).getJSONArray(column).toString())
+        assertEquals("[[0,8000,16000],[1,2000,-1],[2,3000,-1],[3,-1,-1],[4,0,-1]]",
+            motion.getJSONObject(1).getJSONArray(column).toString())
+        log.clear()
+        assertEquals(0, log.export().getJSONArray("navigation_frames").length())
+        assertFalse(File(dir, "navigation-frames-0.jsonl").exists())
+    }
+
     @Test fun unavailableBudgetIsNotReportedAsSmooth() {
         var result: JSONObject? = null
         val batch = PerformanceFrameBatch({ _, row -> result = row })

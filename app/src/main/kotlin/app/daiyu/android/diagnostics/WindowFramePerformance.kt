@@ -167,11 +167,21 @@ internal class WindowFramePerformance private constructor(
                     frame.totalNs, budget, refreshHz.toFloat(), stages, scrollPhase)
             }
             if (epoch != null || diagnostic) {
-                val page = timeline.pageAt(vsync)
+                val mark = timeline.markAt(vsync)
+                val page = mark?.page ?: "transition"
                 if (epoch != null && kind == "main" && "chat-scroll=" in page &&
                     (frame.totalNs >= CHAT_SCROLL_STALL_US * 1_000 || (budget > 0 && frame.totalNs > budget)))
                     frame.scrollText = textTiming.sample(vsync, vsync + frame.totalNs)
-                if (epoch != null) batch.add(epoch, page, frame)
+                if (epoch != null) {
+                    if (kind == "main" && page.isNavigationMotionRoute()) {
+                        val actual = metrics.getMetric(FrameMetrics.VSYNC_TIMESTAMP)
+                        frame.navigationMarkNs = mark?.timeNs ?: -1L
+                        if (actual > 0) frame.navigationVsyncNs = actual
+                        if (intended > 0 && actual >= intended)
+                            frame.navigationStartDelayUs = (actual - intended) / 1_000
+                    }
+                    batch.add(epoch, page, frame)
+                }
                 if (diagnostic) incident.add(page, frame)
             }
             } catch (_: RuntimeException) { log.reportCaptureFailure() }

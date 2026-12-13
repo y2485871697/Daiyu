@@ -50,13 +50,13 @@ internal fun ToolCategoryContent(category: String, details: ToolCategoryDetailsU
             body.prose?.let { if (category == "browser") BrowserToolText(it.copy(title = "浏览器回执")) else Document(it) }
             return@Column
         }
-        if (category !in setOf("terminal", "background_job", "device_read", "system_action", "generation")) Fields(body.fields, framed = category in setOf("files", "apps"))
+        if (category !in setOf("terminal", "background_job", "device_read", "system_action", "generation")) Fields(body.fields)
         body.inputs.forEach {
             if (category == "browser") BrowserToolText(if (it.title == "页面 · 已去除认证和查询参数") it.copy(title = "请求地址") else it)
             else InputDocument(it, framed = category in setOf("files", "apps"))
         }
         body.browser?.let { BrowserToolReceiptContent(it) }
-        if (category == "generation") Fields(body.fields, framed = category in setOf("files", "apps"))
+        if (category == "generation") Fields(body.fields)
         if (category == "device_read") body.prose?.let { Document(it) }
         if (rich.entries.isEmpty()) details.items.forEachIndexed { index, item ->
             ToolCategoryDisclosure(item.title, "tool-task:$index") { Fields(item.fields) }
@@ -69,7 +69,7 @@ internal fun ToolCategoryContent(category: String, details: ToolCategoryDetailsU
         if (category != "device_read") body.prose?.let {
             if (category == "browser") BrowserToolText(it.copy(title = "浏览器回执")) else Document(it)
         }
-        if (category in setOf("terminal", "background_job")) Fields(body.fields, framed = category in setOf("files", "apps"))
+        if (category in setOf("terminal", "background_job")) Fields(body.fields)
     }
 }
 
@@ -97,7 +97,8 @@ private fun SectionTitle(text: String) {
 private fun Fields(fields: List<ToolFieldUi>, framed: Boolean = false) {
     if (fields.isEmpty()) return
     if (framed) {
-        Document(ToolDisclosureUi("", fields.distinct().joinToString("\n") { "${it.label}：${it.value}" }, code = true), showTitle = false)
+        val text = fields.distinct().joinToString("\n") { "${it.label}：${it.value}" }
+        Document(ToolDisclosureUi("", text, code = true), showTitle = false)
         return
     }
     Column(Modifier.fillMaxWidth(),
@@ -170,29 +171,34 @@ private fun Document(document: ToolDisclosureUi, showTitle: Boolean = true) {
         val surface = if (code) toolDocumentFrame() else Modifier.fillMaxWidth()
         val previewPadding = if (log) PaddingValues(horizontal = 8.dp, vertical = 6.dp)
             else PaddingValues(start = 9.dp, end = 9.dp, top = 8.dp, bottom = 12.dp)
-        val content: @Composable () -> Unit = {
+        if (tappable) Box(surface.testTag("tool-document:${document.title}")
+            .conversationClickable(onClickLabel = "查看${document.title}") { opened = true }) {
             Column(Modifier.fillMaxWidth().padding(previewPadding), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(if (overflows) preview.text else document.text,
-                    modifier = Modifier.fillMaxWidth().testTag("tool-output-preview:${document.title}"),
-                    style = style, maxLines = 3,
+                Text(preview.text, modifier = Modifier.fillMaxWidth()
+                    .testTag("tool-output-preview:${document.title}"), style = style, maxLines = 3,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    onTextLayout = { overflows = it.hasVisualOverflow }, color = colors.text)
-                if (overflows) Text("仍有后续内容",
-                    Modifier.testTag("tool-output-more:${document.title}"),
-                    style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 18.sp),
-                    color = colors.muted)
+                    onTextLayout = { if (it.hasVisualOverflow) overflows = true }, color = colors.text)
+                if (overflows) MoreContentHint(document.title)
             }
-        }
-        if (code) Box(Modifier.testTag("tool-document:${document.title}")
-            .then(if (tappable) Modifier.conversationClickable(onClickLabel = "查看${document.title}") { opened = true } else Modifier)) {
-            Box(surface.testTag("tool-document-frame:${document.title}")) { content() }
         } else SelectionContainer {
-            Text(document.text, surface.padding(vertical = 2.dp)
+            if (code) Box(surface.testTag("tool-document-frame:${document.title}")) {
+                Column(Modifier.fillMaxWidth().padding(previewPadding), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(document.text, Modifier.fillMaxWidth().testTag("tool-document:${document.title}"), style = style, color = colors.text)
+                    if (overflows) MoreContentHint(document.title)
+                }
+            } else Text(document.text, surface.padding(vertical = 2.dp)
                 .testTag("tool-document:${document.title}"), style = style, color = colors.text)
         }
     }
     if (opened) ToolOutputDialog(document, onDismiss = { opened = false })
 
+}
+
+@Composable
+private fun MoreContentHint(title: String) {
+    Text("仍有后续内容", Modifier.testTag("tool-output-more:$title"),
+        style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 18.sp),
+        color = conversationColors().muted)
 }
 
 @Composable

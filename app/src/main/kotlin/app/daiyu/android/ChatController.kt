@@ -76,6 +76,7 @@ import java.io.File
 import app.daiyu.android.storage.*
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 class ChatApplication:Application() {
     internal var engineeringUiForTests: Boolean = false
@@ -1914,6 +1915,7 @@ class ChatController internal constructor(private val application:Application,
         var screenImagesCleanupFailed=false
         val deviceCleanup=ControllerShizukuCleanup()
         var result:Message?=null
+        var replyStartRejected=false
     }
     // The controller monitor owns this registry. Preparation remains serialized; model slices do not.
     private val mainRuns = linkedMapOf<ConversationId, RunResources>()
@@ -5572,7 +5574,7 @@ class ChatController internal constructor(private val application:Application,
                 token.summaryTransferred = true
                 reconnectResources=lifetime
                 generation?.let { it.runner=owned; it.catalog=tools }
-                enqueueSlice(lifetime,allowStopped=true) {
+                enqueueSlice(lifetime,allowStopped=true,firstAfterCommit=true) {
                     val interruption = synchronized(this) {
                         when {
                             closed -> "controller_closed"
@@ -5605,10 +5607,10 @@ class ChatController internal constructor(private val application:Application,
         android.util.Log.w("DaiyuChatSend", "accepted_run_interrupted phase=$phase cause=$cause revocation_source=$source")
     }
 
-    private fun enqueueSlice(lifetime:RunResources,allowStopped:Boolean=false,work:()->RunSlice) {
+    private fun enqueueSlice(lifetime:RunResources,allowStopped:Boolean=false,firstAfterCommit:Boolean=false,work:()->RunSlice) {
         check(!lifetime.busy)
         lifetime.busy=true
-        runExecutor.execute {
+        val task = Runnable {
             val allowed=synchronized(this) {installed(lifetime) && (allowStopped || !lifetime.fenced)}
             if (allowed) diagnostics?.recordAsync(app.daiyu.android.diagnostics.DiagnosticEvent.RUN_SLICE_STARTED)
             val result=if(allowed) runCatching {
@@ -5627,38 +5629,53 @@ class ChatController internal constructor(private val application:Application,
                 RuntimeDiagnostics.runSliceFailure(failure)
                 diagnostics?.recordAsync(app.daiyu.android.diagnostics.DiagnosticEvent.RUN_FAILED)
             })
-            handler.post {synchronized(this) {
-                if(!installed(lifetime)) return@synchronized
-                lifetime.busy=false
-                // A fenced queued resume has not consumed the Runner continuation.
-                if(result==null && lifetime.offer!=null) lifetime.waiting=true
-                if(result!=null) result.fold(
-                    onSuccess={slice -> when(slice) {
-                        is RunSlice.Completed -> {lifetime.waiting=false;lifetime.offer=null;lifetime.result=slice.message}
-                        is RunSlice.Suspended -> {lifetime.offer=slice.offer;lifetime.waiting=true}
-                    }},
-                    onFailure={
-                        if(lifetime.fenced && lifetime.runner.state().phase==app.daiyu.android.domain.runtime.ExecutionPhase.WAITING_USER) {
-                            // stop may win after the queue gate but before resumeSlice takes its continuation.
-                            lifetime.waiting=true
-                        } else {
-                            lifetime.waiting=false
-                            // End the in-memory presentation, not the unconfirmed durable checkpoint.
-                            val interrupted = lifetime.presented.copy(status = RunStatus.INTERRUPTED,
-                                error = "保存失败，运行已停止；原检查点保留，重新打开后仅恢复历史")
-                            lifetime.result = interrupted
-                            if (!closed) lifetime.presented = interrupted
-                            problem = interrupted.error
-                            refreshBalancesAfterStreaming(lifetime)
-                            fenceRun(lifetime)
-                            handler.post {lifetime.runner.stop()}
-                            if (!closed) notifyChanged()
-                        }
-                    })
-                if(lifetime.result!=null || lifetime.fenced) cleanupRun(lifetime)
-                else if(lifetime.waiting) beginQuestion(lifetime,checkNotNull(lifetime.offer))
-            }}
+            postSliceResult(lifetime, result)
         }
+        try {
+            runExecutor.execute(task)
+        } catch (rejected: RejectedExecutionException) {
+            if (!firstAfterCommit) throw rejected
+            // The transaction is already authoritative. Fail this reply, not the send receipt.
+            RuntimeDiagnostics.runSliceFailure(rejected)
+            diagnostics?.recordAsync(DiagnosticEvent.RUN_FAILED)
+            postSliceResult(lifetime, Result.failure(rejected), startRejected = true)
+        }
+    }
+
+    private fun postSliceResult(lifetime: RunResources, result: Result<RunSlice>?, startRejected: Boolean = false) {
+        handler.post {synchronized(this) {
+            if(!installed(lifetime)) return@synchronized
+            lifetime.busy=false
+            // A fenced queued resume has not consumed the Runner continuation.
+            if(result==null && lifetime.offer!=null) lifetime.waiting=true
+            if(result!=null) result.fold(
+                onSuccess={slice -> when(slice) {
+                    is RunSlice.Completed -> {lifetime.waiting=false;lifetime.offer=null;lifetime.result=slice.message}
+                    is RunSlice.Suspended -> {lifetime.offer=slice.offer;lifetime.waiting=true}
+                }},
+                onFailure={
+                    if(lifetime.fenced && lifetime.runner.state().phase==app.daiyu.android.domain.runtime.ExecutionPhase.WAITING_USER) {
+                        // stop may win after the queue gate but before resumeSlice takes its continuation.
+                        lifetime.waiting=true
+                    } else {
+                        lifetime.waiting=false
+                        // End the presentation without rewriting the durable send/checkpoint.
+                        val error = if (startRejected) "回复未能启动；消息已保存，未自动重发"
+                            else "保存失败，运行已停止；原检查点保留，重新打开后仅恢复历史"
+                        val interrupted = lifetime.presented.copy(status = RunStatus.INTERRUPTED, error = error)
+                        lifetime.result = interrupted
+                        lifetime.replyStartRejected = startRejected
+                        if (!closed) lifetime.presented = interrupted
+                        problem = interrupted.error
+                        if (!startRejected) refreshBalancesAfterStreaming(lifetime)
+                        fenceRun(lifetime)
+                        handler.post {lifetime.runner.stop()}
+                        if (!closed) notifyChanged()
+                    }
+                })
+            if(lifetime.result!=null || lifetime.fenced) cleanupRun(lifetime)
+            else if(lifetime.waiting) beginQuestion(lifetime,checkNotNull(lifetime.offer))
+        }}
     }
     private fun beginQuestion(lifetime:RunResources,offer:BarrierOffer) {
         val original=offer.context.owner
@@ -5841,7 +5858,9 @@ class ChatController internal constructor(private val application:Application,
         }
         val result=checkNotNull(lifetime.result)
         if(!closed) {
-            if(result.error?.startsWith("保存失败")==true) {failedPresentation[result.conversationId] = result;problem=result.error}
+            if(lifetime.replyStartRejected || result.error?.startsWith("保存失败")==true) {
+                failedPresentation[result.conversationId] = result;problem=result.error
+            }
             else if (mainRuns.isEmpty() && problem?.startsWith("提问")==true) problem=null
             notifyChanged()
         }

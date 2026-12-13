@@ -1040,8 +1040,10 @@ SETTINGS_TOOL_VISUAL_MODULES = (
 
 
 def command_for(python, env):
-    if (env.get("SMOKE_MODE") == "smoke" and env.get("SMOKE_TEST_CLASSES") ==
-            "app.daiyu.android.ui.screens.chat.conversation.ChatViewportPersistenceTest"):
+    durability_classes = env.get("SMOKE_TEST_CLASSES", "").split(",")
+    if (env.get("SMOKE_MODE") == "smoke" and durability_classes and len(set(durability_classes)) == len(durability_classes)
+            and set(durability_classes) <= {"app.daiyu.android.ui.screens.chat.conversation.ChatViewportPersistenceTest",
+                                           "app.daiyu.android.ControllerReplyStartRejectionTest"}):
         return [python, "-B", "-m", "unittest", "test_chat_initial_position_contract",
                 "test_acceptance_tool_receipt", "-v"], "chat-viewport-persistence-targeted"
     if (env.get("SMOKE_MODE") == "smoke"

@@ -45,7 +45,7 @@ private data class WorkspaceDirectoryPosition(val tree: Uri, val index: Int, val
 internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier,
     suppliedAccess: WorkspaceFilesAccess? = null, engineeringUi: Boolean = false,
     section: WorkspaceSettingsSection = WorkspaceSettingsSection.ALL, pageTitle: String = "工作区",
-    integratedLinux: Boolean = false, rootfs: app.daiyu.android.terminal.LinuxInstallation? = null,
+    integratedLinux: Boolean = false, initialPrivatePath: String? = null, rootfs: app.daiyu.android.terminal.LinuxInstallation? = null,
     onOpenTerminal: (() -> Unit)? = null, createRootfsDirectory: RootfsDirectoryCreator? = null,
     ownerCurrent: () -> Boolean = { true }, onFileOccupied: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
@@ -197,7 +197,7 @@ internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Mo
         })
     val back: () -> Unit = { if (current()) { visit.set(false); revoking = null; invalidateRead(); onBack() } }
     BackHandler { back() }
-    val privatePanel = if (showPrivate) rememberPrivateWorkspacePanel(parentVisit = visit, compact = integratedLinux,
+    val privatePanel = if (showPrivate) rememberPrivateWorkspacePanel(parentVisit = visit, compact = integratedLinux, initialRelative = initialPrivatePath,
         onDirectoryChanged = { listState.requestScrollToItem(0) }, ownerCurrent = { ownerCurrent() && fileScope === renderedScope },
         sharedBusy = { busy || pendingTree != null }, onOccupied = {
             privateOccupied = it; onFileOccupied(it)

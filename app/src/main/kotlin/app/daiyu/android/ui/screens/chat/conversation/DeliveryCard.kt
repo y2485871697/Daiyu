@@ -8,19 +8,13 @@ import android.os.ParcelFileDescriptor
 import android.text.format.Formatter
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -36,7 +30,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.daiyu.android.delivery.*
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.ui.components.DaiyuChoiceSheet
-import app.daiyu.android.ui.haptics.miuix.TextButton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -44,7 +37,7 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.window.WindowDialog
+import app.daiyu.android.ui.screens.assistants.AssistantPreviewDialog
 import java.io.File
 
 internal fun hasDeliveries(turn: ChatTurnUi.Assistant): Boolean = turn.status == RunStatus.COMPLETED &&
@@ -158,13 +151,16 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
         fun open(file: DeliveryFile) {
             if (file.previewable) preview = file else actions.run(owner, listOf(file), DeliveryAction.OPEN)
         }
-        val shape = RoundedCornerShape(22.dp)
-        Column(Modifier.fillMaxWidth().padding(top = 10.dp).testTag("delivery:${turn.listKey}")
-            .clip(shape).background(colors.surface).border(1.dp, colors.line, shape)) {
-            Row(Modifier.fillMaxWidth().background(colors.soft).padding(horizontal = 15.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Icon(Icons.Rounded.Inventory2, null, Modifier.size(21.dp), tint = colors.accent)
-                Text("交付了 ${files.size} 个文件", color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        Column(Modifier.fillMaxWidth().padding(top = 8.dp)
+            .streamingWorkflowSurface(colors.surface, colors.line, 12.dp,
+                if (colors.dark) androidx.compose.ui.graphics.Color(0x05FFFFFF)
+                else androidx.compose.ui.graphics.Color(0x40FFFFFF))
+            .testTag("delivery:${turn.listKey}")) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(ToolOperationIcons.operation("receive"), null, Modifier.size(18.dp), tint = colors.accent)
+                Text("交付了 ${files.size} 个文件", color = colors.text,
+                    style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium))
             }
             shown.forEach { file -> key(file) {
                 val missing = available?.contains(file) == false
@@ -176,24 +172,23 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                     "zip", "7z", "json" -> colors.warning
                     else -> colors.accent
                 }
-                Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f).conversationClickable(enabled = active) { if (missing) menu = file else open(file) }
-                        .padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically,
+                        .padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                        Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(tint.copy(alpha = .12f)),
-                            contentAlignment = Alignment.Center) {
-                            if (sample?.image != null) Image(sample.image.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                            else Icon(when (ext) {
-                                "apk" -> Icons.Rounded.Android
-                                "pdf" -> Icons.Rounded.PictureAsPdf
-                                "xlsx", "xls", "csv" -> Icons.Rounded.TableChart
-                                "zip", "7z", "rar" -> Icons.Rounded.FolderZip
-                                "json", "kt", "java", "js", "py", "html" -> Icons.Rounded.Code
-                                else -> Icons.Rounded.InsertDriveFile
-                            }, null, Modifier.size(23.dp), tint = tint)
+                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                            if (sample?.image != null) Image(sample.image.asImageBitmap(), null, Modifier.size(34.dp), contentScale = ContentScale.Crop)
+                            else Icon(ToolOperationIcons.operation(when (ext) {
+                                "apk" -> "install"
+                                "pdf" -> "file"
+                                "xlsx", "xls", "csv" -> "panel"
+                                "zip", "7z", "rar" -> "folder"
+                                "json", "kt", "java", "js", "py", "html" -> "generic"
+                                else -> "file"
+                            }), null, Modifier.size(21.dp), tint = tint)
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(file.name, color = colors.text, fontWeight = FontWeight.Medium, fontSize = 15.sp,
+                            Text(file.name, color = colors.text, fontWeight = FontWeight.Medium, fontSize = 14.sp,
                                 maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                             val description = sample?.appInfo ?: file.request.description.ifBlank { ext.uppercase().ifBlank { "文件" } }
                             Text(if (missing) "文件已失效或工作区已切换" else "$description · ${Formatter.formatShortFileSize(context, file.bytes)}",
@@ -201,17 +196,17 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                         }
                     }
                     if (ext == "apk" && !missing) Text("安装", color = colors.accent, fontSize = 13.sp,
-                        modifier = Modifier.clip(RoundedCornerShape(18.dp)).background(colors.bubble)
-                            .conversationClickable(enabled = active) { preview = file }.padding(horizontal = 12.dp, vertical = 8.dp))
-                    ConversationIconButton(onClick = { menu = file }, enabled = active, minWidth = 42.dp, minHeight = 44.dp) {
-                        Icon(Icons.Rounded.MoreHoriz, "${file.name} 更多操作", Modifier.size(21.dp), tint = colors.muted)
+                        modifier = Modifier.conversationClickable(enabled = active) { preview = file }
+                            .padding(horizontal = 8.dp, vertical = 6.dp))
+                    ConversationIconButton(onClick = { menu = file }, enabled = active, minWidth = 36.dp, minHeight = 44.dp) {
+                        Icon(ToolOperationIcons.operation("generic"), "${file.name} 更多操作", Modifier.size(17.dp), tint = colors.muted)
                     }
                 }
             } }
             if (files.size > 4) ConversationTextButton(if (expanded) "收起文件" else "展开其余 ${files.size - 3} 个文件",
                 { expanded = !expanded }, Modifier.align(Alignment.CenterHorizontally))
             val ready = available.orEmpty()
-            Row(Modifier.fillMaxWidth().background(colors.soft).padding(horizontal = 14.dp, vertical = 6.dp),
+            Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(when {
                     available == null -> "正在检查文件…"
@@ -228,7 +223,8 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
         if (active) menu?.let { file ->
             val options = buildList<Pair<String, () -> Unit>> {
                 if (available?.contains(file) != false) {
-                    if (file.extension == "apk") add("安装应用" to { preview = file }) else {
+                    if (file.extension == "apk") add("安装应用" to { actions.run(owner, listOf(file),
+                        if (context.packageManager.canRequestPackageInstalls()) DeliveryAction.INSTALL else DeliveryAction.SETTINGS) }) else {
                         if (file.previewable) add("预览文件" to { preview = file })
                         add("用其他应用打开" to { actions.run(owner, listOf(file), DeliveryAction.OPEN) })
                     }
@@ -250,10 +246,10 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { Sample(text = "文件已更改或无法预览，请检查原文件") }
             }
-            WindowDialog(show = true, title = file.name, onDismissRequest = { preview = null }) {
+            AssistantPreviewDialog(show = true, title = file.name, onDismiss = { preview = null }, showCloseButton = false) {
                 app.daiyu.android.diagnostics.ObserveDialogFrames("dialog")
-                Column(Modifier.fillMaxWidth().heightIn(max = 510.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (sample == null) Text("正在核验文件…")
                     sample?.image?.let { image -> Image(image.asImageBitmap(), file.name,
                         if (apk) Modifier.size(64.dp) else Modifier.fillMaxWidth().heightIn(max = 350.dp), contentScale = ContentScale.Fit) }
@@ -263,16 +259,8 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                     } }
                     if (apk && sample?.appInfo != null) {
                         val allowed = context.packageManager.canRequestPackageInstalls()
-                        Text(if (allowed) "请确认来源可信。下一步由系统安装程序确认。" else "请在系统设置允许代鱼安装应用，返回后再次点击安装。")
-                        TextButton(text = if (allowed) "继续安装" else "前往设置", onClick = {
-                            preview = null
-                            actions.run(owner, listOf(file), if (allowed) DeliveryAction.INSTALL else DeliveryAction.SETTINGS)
-                        })
-                    } else if (!apk) TextButton(text = "用其他应用打开", onClick = {
-                        preview = null
-                        actions.run(owner, listOf(file), DeliveryAction.OPEN)
-                    })
-                    TextButton(text = "关闭", onClick = { preview = null })
+                        Text(if (allowed) "请确认来源可信；可在文件菜单中选择安装应用。" else "请在文件菜单中选择安装应用以打开系统授权设置。")
+                    }
                 }
             }
         }

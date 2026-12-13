@@ -166,6 +166,7 @@ class MainActivity : ComponentActivity() {
     private var terminalPageOwner by mutableStateOf<Any?>(null)
     private var terminalReturnPage = "settings"
     private var linuxSettingsReturnPage = "settings"
+    private var deliveryWorkspacePath: String? = null
     private val mcpSettings by lazy { app.daiyu.android.mcp.McpSettingsStore(applicationContext) }
     private var mcpSettingsPageOwner: app.daiyu.android.mcp.McpSettingsOwner? = null
     private val engineeringUi get() = (application as ChatApplication).engineeringUiForTests
@@ -2334,7 +2335,7 @@ class MainActivity : ComponentActivity() {
     private fun workspaceCurrent(visit: WorkspaceVisit) = workspacePresented(visit) && voiceForeground
     private val deliveryActions = app.daiyu.android.delivery.DeliveryActions(this, { controller },
         current = { owner -> activityUsable() && selected?.id?.value == owner && retainedPage == "chat" && !sidebarVisible },
-        locate = { relative -> openConversationWorkspace(relative) })
+        locate = { relative -> openLinuxSettings(filesOnly = true, initialWorkspacePath = relative.substringBeforeLast('/', "")) })
 
     private fun openConversationWorkspace(deliveryPath: String? = null) {
         if (!activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible ||
@@ -3179,7 +3180,7 @@ class MainActivity : ComponentActivity() {
                             title = if (route == "chat-workspace") "工作区" else "Linux 工具环境", compactTitle = true, settingsStyle = true)
                         else key(page) {
                             LinuxSettingsScreen(ready.application.settings, page, host = ready.application.terminalOwner.host,
-                                filesOnly = route == "chat-workspace", createRootfsDirectory = { installation, directory, name, cancelled ->
+                                filesOnly = route == "chat-workspace", initialWorkspacePath = deliveryWorkspacePath, createRootfsDirectory = { installation, directory, name, cancelled ->
                                     ready.application.createRootfsDirectoryOnWorker(filesDir, installation, directory, name) {
                                         page.state.value.revoked || cancelled()
                                     }
@@ -4423,7 +4424,7 @@ class MainActivity : ComponentActivity() {
             ChatMenuAction.GENERATION_SETTINGS -> if (currentChat()) openGenerationSettings()
             ChatMenuAction.OPEN_TERMINAL -> openTerminal()
             ChatMenuAction.OPEN_BROWSER -> if (currentChat() && renderedContextEntryEpoch == contextManagementEntryEpoch) openBrowserVisualPage()
-            ChatMenuAction.OPEN_WORKSPACE -> if (currentChat()) openLinuxSettings(filesOnly = true)
+            ChatMenuAction.OPEN_WORKSPACE -> if (currentChat()) openLinuxSettings(filesOnly = true, initialWorkspacePath = null)
             ChatMenuAction.CONVERSATION_ID -> selected?.let {
                 (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("会话 ID", it.id.value))
             }
@@ -7135,7 +7136,8 @@ class MainActivity : ComponentActivity() {
             title = title, onBack = onBack, compactTitle = compactTitle, content = content,
         )
     }
-    private fun openLinuxSettings(filesOnly: Boolean = false) {
+    private fun openLinuxSettings(filesOnly: Boolean = false, initialWorkspacePath: String? = null) {
+        deliveryWorkspacePath = initialWorkspacePath
         requireActivityUsable()
         val route = if (filesOnly) "chat-workspace" else "linux-settings"
         linuxSettingsReturnPage = app.daiyu.android.ui.navigation.linuxSettingsBackTarget(
@@ -7211,7 +7213,7 @@ class MainActivity : ComponentActivity() {
         when (terminalReturnPage) {
             "settings" -> retainedPage = "settings"
             "linux-settings" -> openLinuxSettings()
-            "chat-workspace" -> openLinuxSettings(filesOnly = true)
+            "chat-workspace" -> openLinuxSettings(filesOnly = true, initialWorkspacePath = null)
             else -> returnToChat()
         }
     }

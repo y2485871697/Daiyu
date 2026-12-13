@@ -42,7 +42,7 @@ private class WorkspaceNewFolder(val directory: PrivateWorkspaceFiles.Entry, val
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles? = null,
-    parentVisit: AtomicBoolean = remember { AtomicBoolean(true) },
+    parentVisit: AtomicBoolean = remember { AtomicBoolean(true) }, initialRelative: String? = null,
     sharedBusy: () -> Boolean = { false }, onOccupied: (Boolean) -> Unit = {}, compact: Boolean = false,
     ownerCurrent: () -> Boolean = { true }, onDirectoryChanged: () -> Unit = {}): LinuxFilePanel {
     val context = LocalContext.current
@@ -105,7 +105,14 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
         lifecycle.addObserver(observer)
         onDispose { visit.set(false); epoch.incrementAndGet(); readCancellation?.set(true); request = null; pending = null; actions = null; creating = null; onOccupied(false); lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(files) { load(null) }
+    LaunchedEffect(files, initialRelative) {
+        if (initialRelative.isNullOrEmpty()) load(null)
+        else {
+            val directory = withContext(Dispatchers.IO) { runCatching { files.directoryAt(initialRelative) }.getOrNull() }
+            if (current() && directory != null) load(directory)
+            else if (current()) { notice = "目标目录不可用，已打开工作区根目录"; load(null) }
+        }
+    }
     fun transfer(uri: Uri?, importing: Boolean) {
         val ticket = pending ?: return
         if ((ticket.directory != null) != importing) return

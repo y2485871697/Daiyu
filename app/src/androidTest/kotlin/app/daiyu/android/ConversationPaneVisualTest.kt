@@ -356,6 +356,9 @@ class ConversationPaneVisualTest : WiredActivityTestCase() {
         for (dark in listOf(false, true)) for (scale in listOf(1f, .8f)) {
             show(scale, dark)
             node("drawer-folder-new").scrollToVisible().performClick()
+            node("chat-selection-sheet").assertIsDisplayed()
+            ui.onNode(hasContentDescription("关闭") and
+                hasAnyAncestor(hasTestTag("chat-selection-sheet")), useUnmergedTree = true).assertDoesNotExist()
             val field = node("folder-name-input").assertHeightIsEqualTo(48.dp)
             val bounds = field.fetchSemanticsNode().boundsInRoot
             val cancel = node("folder-name-cancel").fetchSemanticsNode().boundsInRoot

@@ -832,6 +832,7 @@ private fun PaneFolderBar(
         FolderNameDialog(
             title = stringResource(R.string.drawer_create_folder_title),
             initialName = "",
+            showCloseButton = false,
             onDismiss = { createFolder = false },
             onConfirm = { name ->
                 onCreateFolder(name)
@@ -859,9 +860,15 @@ private fun PaneFolderBar(
 }
 
 @Composable
-private fun FolderNameDialog(title: String, initialName: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+private fun FolderNameDialog(
+    title: String,
+    initialName: String,
+    showCloseButton: Boolean = true,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
     var name by remember(initialName) { mutableStateOf(initialName) }
-    app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet(title, onDismiss, footer = {
+    app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet(title, onDismiss, showCloseButton = showCloseButton, footer = {
         app.daiyu.android.ui.screens.assistants.AssistantPreviewButton("取消", onDismiss, Modifier.weight(1f).testTag("folder-name-cancel"))
         app.daiyu.android.ui.screens.assistants.AssistantPreviewButton(stringResource(R.string.action_save),
             { onConfirm(name) }, Modifier.weight(1f).testTag("folder-name-save"), primary = true, enabled = name.isNotBlank())

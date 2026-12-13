@@ -12,7 +12,7 @@ class ManagedInputContractTest(unittest.TestCase):
     def test_all_censused_ordinary_fields_are_registered_and_cursor_aware(self):
         inventory = json.loads((ROOT / 'tests/fixtures/managed_input_fields.json').read_text())
         self.assertGreater(len(inventory), 25)
-        self.assertEqual(52, sum(row['calls'] for row in inventory))
+        self.assertEqual(51, sum(row['calls'] for row in inventory))
         for row in inventory:
             text = (ROOT / row['path']).read_text()
             with self.subTest(path=row['path']):
@@ -307,7 +307,7 @@ class ManagedInputContractTest(unittest.TestCase):
 
     def test_compose_regions_read_live_coordinates_and_window_origin_per_hit(self):
         text = SOURCE.read_text()
-        self.assertIn('InputEntry(view, { state.focused }, { state.bounds(view) })', text)
+        self.assertIn('InputEntry(view, { focusOwner && state.focused }, { state.bounds(view) })', text)
         self.assertIn('this.onGloballyPositioned { state.coordinates = it }', text)
         region = text.split('private class ComposeInputRegion {', 1)[1].split('/** Native', 1)[0]
         for token in ('var coordinates: LayoutCoordinates?', 'fun bounds(view: View): RectF?',

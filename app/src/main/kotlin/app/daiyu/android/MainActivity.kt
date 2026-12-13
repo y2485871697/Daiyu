@@ -13,7 +13,10 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 import app.daiyu.android.ui.RetainedToolOutcomes.ReadKey as ToolReceiptKey
 
 import app.daiyu.android.diagnostics.DictationStartupTrace
+import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.sidebarInputSample
+import android.view.MotionEvent
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.UiOperationStep
 import app.daiyu.android.ui.components.materialImeCursorColor
 import app.daiyu.android.ui.components.managedInput
@@ -6861,6 +6864,19 @@ class MainActivity : ComponentActivity() {
             consumeOpenedAttachments()
         }
     }
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ChatGeometryTrace.active && sidebarVisible) {
+            val phase = when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> "down"
+                MotionEvent.ACTION_UP -> "up"
+                MotionEvent.ACTION_CANCEL -> "cancel"
+                else -> null
+            }
+            if (phase != null) sidebarInputSample("window", phase, "down_uptime_ms" to ev.downTime)
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onPause() {
         controller.replyAdmission.detach(this)
         voiceForeground = false
@@ -7374,6 +7390,7 @@ class MainActivity : ComponentActivity() {
         val trace = sidebarSwitchTrace ?: return
         val drawerOpen = sidebarVisible
         if (trace.firstDraw(owner, generation, drawerOpen)) {
+            sidebarInputSample("selection", "first_draw", "drawer_open" to drawerOpen)
             if (drawerOpen) trace.observeWindowSubmission(window.decorView) {
                 chatState.conversationKey == owner && editorGeneration == generation && sidebarVisible
             }
@@ -7416,7 +7433,9 @@ class MainActivity : ComponentActivity() {
         val initial = !selectionReady
         val sidebarSwitch = !initial && sidebarVisible && target == null
         trace(HC.HISTORY_HIT_SELECT_BEGIN)
-        val switchTrace = if (sidebarSwitch) SidebarSwitchTrace(id, lifecycleTraceId) else null
+        val switchTrace = if (sidebarSwitch) SidebarSwitchTrace(id, lifecycleTraceId).also {
+            sidebarInputSample("selection", "accepted")
+        } else null
         sidebarSwitchTrace = switchTrace
         if (initial) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE, RuntimeDiagnostics.Code.BEGIN,
             count = lifecycleTraceId)
@@ -7530,7 +7549,10 @@ class MainActivity : ComponentActivity() {
                         trace(HC.HISTORY_HIT_PUBLISHED, serial)
                     }
                     published = true
-                    switchTrace?.published(editorGeneration, attempt)
+                    switchTrace?.let {
+                        it.published(editorGeneration, attempt)
+                        sidebarInputSample("selection", "published")
+                    }
                     if (initial) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE, RuntimeDiagnostics.Code.END,
                         count = lifecycleTraceId, size = snapshot.display?.rows?.size?.toLong() ?: snapshot.messages.size.toLong())
                     val firstWindow = snapshot.display
@@ -7608,6 +7630,7 @@ class MainActivity : ComponentActivity() {
                 }
             } finally {
                 if (!published) switchTrace?.finish("not_published", "retries=$revisionRetries")
+                if (!published && switchTrace != null) sidebarInputSample("selection", "not_published")
                 if (initial) logChatRestore("end",
                     "stage=$phase published=$published retries=$revisionRetries ms=${android.os.SystemClock.elapsedRealtime() - started}")
                 if (paneSelectionRequest === request) {

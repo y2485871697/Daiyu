@@ -165,6 +165,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     private val motionFileBytes = minOf(maxFileBytes, 512L * 1024)
     private val accessibilityFileBytes = minOf(maxFileBytes, 128L * 1024)
     private val selectionFileBytes = minOf(maxFileBytes, 32L * 1024)
+    private val sidebarInputFileBytes = minOf(maxFileBytes, 32L * 1024)
     @Volatile private var enabled = false
     @Volatile private var epoch = 0L
     private var executor: ThreadPoolExecutor? = null
@@ -211,6 +212,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                     writeRow(bytes, "workflow-motion", motionFileBytes)
                                 if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_text_selection_press")
                                     writeRow(bytes, "chat-text-selection", selectionFileBytes)
+                                if (row.optString("kind") == "chat_geometry" && row.optString("event") == SIDEBAR_INPUT_EVENT)
+                                    writeRow(bytes, "sidebar-input", sidebarInputFileBytes)
                                 if (row.optLong("max_us") >= CHAT_SCROLL_STALL_US &&
                                     row.optString("page").contains("/chat-scroll=") && row.has("frames"))
                                     writeRow(bytes, "chat-scroll-stalls", motionFileBytes)
@@ -252,7 +255,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     }
     fun clear() = synchronized(fileLock) {
         synchronized(lock) { epoch++ } // Queued writes and in-progress callback windows belong to the old capture epoch.
-        for (prefix in listOf("frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity")) for (index in 0..2)
+        for (prefix in listOf("frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input")) for (index in 0..2)
             File(directory, "$prefix-$index.jsonl").let { check(!it.exists() || it.delete()) }
         queueDrops.set(0); writeFailures.set(0); captureFailures.set(0)
     }
@@ -293,6 +296,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
             val navigation = exportRows("navigation-frames", motionFileBytes)
             val accessibility = exportRows("accessibility-activity", accessibilityFileBytes)
             val textSelection = exportRows("chat-text-selection", selectionFileBytes)
+            val sidebarInput = exportRows("sidebar-input", sidebarInputFileBytes)
             JSONObject().put("format", "daiyu-page-frames").put("version", 1)
                 .put("units", "microseconds unless named otherwise").put("max_retained_bytes", maxFileBytes * 3)
                 .put("queue_dropped_windows", queueDrops.get()).put("write_failures", writeFailures.get())
@@ -308,6 +312,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("workflow_motion_max_retained_bytes", motionFileBytes * 3)
                 .put("chat_scroll_stalls", scrollStalls).put("chat_scroll_stalls_max_retained_bytes", motionFileBytes * 3)
                 .put("chat_text_selection", textSelection)
+                .put("sidebar_input", sidebarInput)
                 .put("navigation_frames", navigation).put("navigation_frames_max_retained_bytes", motionFileBytes * 3)
                 .put("accessibility_activity", accessibility).put("accessibility_activity_max_retained_bytes", accessibilityFileBytes * 3)
                 .put("accessibility_activity_note", "Sampled app-side evidence on the frame monotonic clock. Dispatch intervals are not accessibility CPU time. Absence is not proof of no activity.")

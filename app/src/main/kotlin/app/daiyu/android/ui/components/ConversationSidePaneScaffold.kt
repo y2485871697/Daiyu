@@ -127,6 +127,7 @@ import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
+import app.daiyu.android.diagnostics.sidebarInputSample
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 private val DrawerMenuItemModifier = Modifier.height(40.dp)
@@ -507,6 +508,7 @@ private fun ConversationPanePanel(
                 modifier = Modifier
                     .weight(1f)
                     .testTag("drawer-list")
+                    .observeSidebarListInput(listState)
                     .scrollEndHaptic()
                     .overScrollVertical(),
                 // CSS adjoining chat margins collapse to 2dp; headers keep their own margins.
@@ -542,6 +544,7 @@ private fun ConversationPanePanel(
                                 managing = managing,
                                 checked = conversation.id in selectedIds,
                                 onClick = {
+                                    if (!managing) sidebarInputSample("selection", "row_click")
                                     if (managing) selectedIds = if (conversation.id in selectedIds)
                                         selectedIds - conversation.id else selectedIds + conversation.id
                                     else onConversationSelected(conversation.id)

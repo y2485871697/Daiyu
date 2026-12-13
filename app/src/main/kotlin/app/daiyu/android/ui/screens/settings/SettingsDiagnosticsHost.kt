@@ -12,10 +12,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.daiyu.android.diagnostics.DiagnosticLogState
 import app.daiyu.android.diagnostics.DiagnosticLogStore
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.ui.components.DaiyuConfirmDialog
-import app.daiyu.android.ui.components.hideManagedInputIme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -40,6 +41,7 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
     var pickerRetired by remember { mutableStateOf(false) }
     var pendingUri by remember { mutableStateOf<Uri?>(null) }
     var hidePickerImeOnReturn by remember { mutableStateOf(false) }
+    val imeObservation = remember { arrayOfNulls<Job>(1) }
     var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     fun admitted() = current() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     DisposableEffect(lifecycle) {
@@ -55,6 +57,8 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
         if (pickerPending && !pickerRetired && current()) {
             pendingUri = uri
             hidePickerImeOnReturn = uri?.scheme == "content"
+            if (hidePickerImeOnReturn) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.DIAGNOSTIC_PICKER_IME,
+                RuntimeDiagnostics.Code.PICKER_IME_SAVE_RETURN, size = diagnosticPickerImeFlags(view))
             if (uri == null) pickerPending = false
         } else { pendingUri = null; pickerPending = false }
     }
@@ -63,7 +67,10 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
     LaunchedEffect(hidePickerImeOnReturn, resumed, windowFocused, view) {
         if (hidePickerImeOnReturn && resumed && windowFocused && view.hasWindowFocus()) {
             hidePickerImeOnReturn = false
-            if (admitted()) hideManagedInputIme(view)
+            if (admitted()) {
+                imeObservation[0]?.cancel()
+                imeObservation[0] = requestDiagnosticPickerImeHide(view, scope) { admitted() }
+            }
         }
     }
     LaunchedEffect(pendingUri, resumed) {
@@ -113,6 +120,7 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
             mutate { checkNotNull(store).setEnabled(enabled) } },
         export = {
             if (admitted() && state.loaded && !state.unavailable && !busy && !pickerPending && store != null) {
+                imeObservation[0]?.cancel(); imeObservation[0] = null
                 pickerRetired = false; pickerPending = true; notice = null
                 try { picker.launch("daiyu-diagnostics.json") }
                 catch (_: Exception) { pickerPending = false; notice = "无法打开文件保存位置" }
@@ -123,6 +131,7 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
             pickerRetired = true
             confirming = false
             hidePickerImeOnReturn = false
+            imeObservation[0]?.cancel(); imeObservation[0] = null
             // Keep an outstanding launcher slot occupied until its original result drains.
             if (pendingUri != null) pickerPending = false
             pendingUri = null

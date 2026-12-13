@@ -98,9 +98,21 @@ class PageFrameLoggingContract(unittest.TestCase):
         hide = source.split('LaunchedEffect(hidePickerImeOnReturn, resumed, windowFocused, view)', 1)[1]
         hide, write = hide.split('LaunchedEffect(pendingUri, resumed)', 1)
         self.assertIn('resumed && windowFocused && view.hasWindowFocus()', hide)
-        self.assertLess(hide.index('hidePickerImeOnReturn = false'), hide.index('if (admitted()) hideManagedInputIme(view)'))
+        self.assertLess(hide.index('hidePickerImeOnReturn = false'), hide.index('requestDiagnosticPickerImeHide(view, scope)'))
         self.assertNotIn('windowFocused', write)
         self.assertIn('hidePickerImeOnReturn = false', write.split('retirePicker = {', 1)[1])
+
+    def test_diagnostic_picker_observation_is_bounded_and_retained(self):
+        trace = (APP / "ui/screens/settings/DiagnosticPickerImeTrace.kt").read_text()
+        before, after = trace.split('for (atMs in listOf(50L, 250L, 750L))', 1)
+        self.assertEqual(2, before.count('hideManagedInputIme(view)'))
+        self.assertNotIn('hideManagedInputIme', after)
+        self.assertIn('!stillCurrent()', after)
+        self.assertIn('currentEpoch() != epoch', after)
+        self.assertIn('finally {\n            controller?.removeOnControllableInsetsChangedListener(listener)', after)
+        runtime = (APP / "diagnostics/RuntimeDiagnostics.kt").read_text()
+        self.assertIn('appendRetainedRow(DIAGNOSTIC_PICKER_IME, row, limit = DIAGNOSTIC_PICKER_IME_LIMIT)', runtime)
+        self.assertIn('DIAGNOSTIC_PICKER_IME_LIMIT = 32', runtime)
 
     def test_login_and_attachment_have_independent_activity_capture(self):
         for path, page in (("model/oauth/CodexLoginActivity.kt", "oauth-login"),

@@ -31,8 +31,9 @@ internal object RuntimeDiagnostics {
         SPEECH_SYNTHESIS, VOICE_SEARCH, REPLY_HAPTIC, REPLY_WAIT_PROJECTION, REPLY_WAIT_REVEAL,
         REPLY_WAIT_DRAW, REPLY_PARSE, REPLY_PARSE_QUEUE, PROMPT_CACHE_WIRE, REPLY_WAIT_REASONING, REPLY_WAIT_ADMISSION, RUN_CLEANUP,
         TERMINAL_JOB_STOP, IMAGE_SEND_ROUTE, IMAGE_SEND_PREPARE, VIDEO_SEND_PREPARE, MIXED_SEND_PREPARE,
-        MEDIA_SEND_HISTORY_READ, MEDIA_SEND_HISTORY_APPLY, IMAGE_SEND_UI, ATTACHMENT_ENTRY, HISTORY_SEARCH_JUMP }
+        MEDIA_SEND_HISTORY_READ, MEDIA_SEND_HISTORY_APPLY, IMAGE_SEND_UI, ATTACHMENT_ENTRY, HISTORY_SEARCH_JUMP, DIAGNOSTIC_PICKER_IME }
     enum class Code {
+        PICKER_IME_SAVE_RETURN, PICKER_IME_HIDE_REQUEST, PICKER_IME_SAMPLE,
         INPUT_TEXT_DELTA, INPUT_TEXT_FINAL, INPUT_REASON_DELTA, INPUT_REASON_FINAL, INPUT_OTHER,
         BODY_NO_SOURCE, BODY_WAIT_WORK, BODY_WAIT_REASON, BODY_WAIT_PARSE, BODY_NO_CURSOR, BODY_NO_PAINT,
         BODY_SOURCE_CHANGED, BODY_TAKEOVER, BODY_CAUGHT_UP, DETACHED_REASON, DETACHED_BODY,
@@ -729,6 +730,8 @@ internal object RuntimeDiagnostics {
                         appendRetainedRow(ATTACHMENT_ENTRIES, row, limit = ATTACHMENT_ENTRY_LIMIT)
                     if (stage == Stage.HISTORY_SEARCH_JUMP)
                         appendRetainedRow(HISTORY_SEARCH_JUMPS, row, limit = HISTORY_SEARCH_JUMP_LIMIT)
+                    if (stage == Stage.DIAGNOSTIC_PICKER_IME)
+                        appendRetainedRow(DIAGNOSTIC_PICKER_IME, row, limit = DIAGNOSTIC_PICKER_IME_LIMIT)
                     if (imageSendTimings != null) appendRetainedRow(IMAGE_SEND_TIMINGS, row)
                     if (code == Code.WORKFLOW_SURFACE_GEOMETRY) appendRetainedRow(WORKFLOW_GEOMETRY, row)
                     if (stage == Stage.REPLY_HAPTIC && code in toolCardHapticCodes)
@@ -932,6 +935,7 @@ internal object RuntimeDiagnostics {
                     TOOL_CARD_HAPTICS -> TOOL_CARD_HAPTIC_LIMIT
                     ATTACHMENT_ENTRIES -> ATTACHMENT_ENTRY_LIMIT
                     HISTORY_SEARCH_JUMPS -> HISTORY_SEARCH_JUMP_LIMIT
+                    DIAGNOSTIC_PICKER_IME -> DIAGNOSTIC_PICKER_IME_LIMIT
                     else -> 8
                 }
                 file.readLines().takeLast(limit).mapNotNull { line ->
@@ -969,12 +973,14 @@ internal object RuntimeDiagnostics {
     private const val ATTACHMENT_ENTRIES = "attachment-entries.jsonl"
     private const val HISTORY_SEARCH_JUMP_LIMIT = 48
     private const val HISTORY_SEARCH_JUMPS = "history-search-jumps.jsonl"
+    private const val DIAGNOSTIC_PICKER_IME_LIMIT = 32
+    private const val DIAGNOSTIC_PICKER_IME = "diagnostic-picker-ime.jsonl"
     private const val TOOL_CARD_HAPTIC_LIMIT = 64
     private const val TOOL_CARD_HAPTICS = "tool-card-haptics.jsonl"
     private val toolCardHapticCodes = setOf(Code.TOOL_CARD_ARRIVAL, Code.TOOL_CARD_DRAW, Code.TOOL_CARD_MOTOR,
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
     private val retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, IMAGE_SEND_TIMINGS,
         WORKFLOW_GEOMETRY, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
-        ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS)
+        ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME)
     internal const val FILE_BYTES = 512 * 1024
 }

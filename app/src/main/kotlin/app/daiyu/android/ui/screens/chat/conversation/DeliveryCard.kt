@@ -22,6 +22,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -157,8 +159,14 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                 catch (e: CancellationException) { throw e } catch (_: Exception) { /* keep type glyph */ }
             }
         }
+        fun install(file: DeliveryFile) {
+            actions.run(owner, listOf(file), if (context.packageManager.canRequestPackageInstalls()) {
+                DeliveryAction.INSTALL
+            } else DeliveryAction.SETTINGS)
+        }
         fun open(file: DeliveryFile) {
             when {
+                file.extension == "apk" -> install(file)
                 file.html -> actions.run(owner, listOf(file), DeliveryAction.BROWSE_HTML)
                 file.previewable -> preview = file
                 else -> actions.run(owner, listOf(file), DeliveryAction.OPEN)
@@ -188,7 +196,11 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                     Row(Modifier.weight(1f).conversationClickable(enabled = active) { if (missing) menu = file else open(file) }
                         .padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                        val iconAction = if (ext == "apk" && !missing) Modifier
+                            .semantics { contentDescription = "查看 ${file.name} 的安装包信息" }
+                            .conversationClickable(enabled = active) { preview = file }
+                        else Modifier
+                        Box(Modifier.size(36.dp).then(iconAction), contentAlignment = Alignment.Center) {
                             if (sample?.image != null) Image(sample.image.asImageBitmap(), null, Modifier.size(34.dp), contentScale = ContentScale.Crop)
                             else Icon(ToolOperationIcons.operation(when (ext) {
                                 "apk" -> "install"
@@ -207,9 +219,6 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                                 color = if (missing) colors.error else colors.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    if (ext == "apk" && !missing) Text("安装", color = colors.accent, fontSize = 13.sp,
-                        modifier = Modifier.conversationClickable(enabled = active) { preview = file }
-                            .padding(horizontal = 8.dp, vertical = 6.dp))
                     ConversationIconButton(onClick = { menu = file }, enabled = active, minWidth = 44.dp, minHeight = 44.dp) {
                         Icon(DaiyuIcons.ChevronDown, "展开 ${file.name} 的操作菜单", Modifier.size(18.dp), tint = colors.muted)
                     }
@@ -239,7 +248,7 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                 if (available?.contains(file) != false) {
                     if (file.extension == "apk") {
                         add(DeliveryMenuOption("安装应用", ToolOperationIcons.operation("install"), DaiyuFeatureColor.TEAL) {
-                            run(if (context.packageManager.canRequestPackageInstalls()) DeliveryAction.INSTALL else DeliveryAction.SETTINGS)
+                            install(file)
                         })
                     } else {
                         if (file.html) add(DeliveryMenuOption("在浏览器中打开", DaiyuIcons.Browser, DaiyuFeatureColor.TEAL) { open(file) })
@@ -274,7 +283,8 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                     } }
                     if (apk && sample?.appInfo != null) {
                         val allowed = context.packageManager.canRequestPackageInstalls()
-                        Text(if (allowed) "请确认来源可信；可在文件菜单中选择安装应用。" else "请在文件菜单中选择安装应用以打开系统授权设置。")
+                        Text(if (allowed) "请确认来源可信。关闭此提示后，点击文件名即可安装。"
+                            else "请确认来源可信。关闭此提示后，点击文件名可打开系统授权设置。")
                     }
                 }
             }

@@ -139,3 +139,17 @@ class DeliveryFilesContract(unittest.TestCase):
             self.assertIn(token, browser)
         self.assertNotIn('BrowserUiPool', browser)
         self.assertNotIn('addJavascriptInterface', browser)
+
+    def test_apk_icon_previews_and_file_row_installs_without_inline_button(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        dispatch = card.split('fun open(file: DeliveryFile)', 1)[1].split('Column(', 1)[0]
+        self.assertLess(dispatch.index('file.extension == "apk" -> install(file)'), dispatch.index('file.previewable -> preview = file'))
+        install = card.split('fun install(file: DeliveryFile)', 1)[1].split('fun open(', 1)[0]
+        for token in ('canRequestPackageInstalls()', 'DeliveryAction.INSTALL', 'DeliveryAction.SETTINGS'):
+            self.assertIn(token, install)
+        row = card.split('shown.forEach', 1)[1].split('if (files.size > 4)', 1)[0]
+        self.assertIn('if (missing) menu = file else open(file)', row)
+        self.assertIn('if (ext == "apk" && !missing) Modifier', row)
+        self.assertIn('.conversationClickable(enabled = active) { preview = file }', row)
+        self.assertNotIn('Text("安装"', row)
+        self.assertIn('关闭此提示后，点击文件名即可安装', card)

@@ -103,7 +103,7 @@ internal class AuxiliaryVisionModelAdapter(
                     }
                     is ModelEvent.InputEstimate -> Unit
                     is ModelEvent.Usage -> synchronized(lifecycle) { checkCancelled(); activeUsage?.observe(event) }
-                    is ModelEvent.ReasoningDelta, is ModelEvent.ReasoningFinal -> Unit
+                    is ModelEvent.ReasoningDelta, is ModelEvent.ReasoningFinal, is ModelEvent.OutputDelta -> Unit
                 }
             }
             // A TextFinal can itself be a partial stream snapshot (notably Responses). Only a

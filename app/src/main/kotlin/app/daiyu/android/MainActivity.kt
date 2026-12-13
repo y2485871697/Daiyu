@@ -7068,6 +7068,7 @@ class MainActivity : ComponentActivity() {
         state.putInt("pending-backup-request", pendingBackupRequest?.takeUnless { it == 101 || it == 103 } ?: 0)
         state.putStringArrayList("pending-conversation-exports", conversationExport.pendingConversationIds?.let { ArrayList(it) })
         super.onSaveInstanceState(state)
+        ComposeSavedStateBudget.trim(state)
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent); setIntent(intent)

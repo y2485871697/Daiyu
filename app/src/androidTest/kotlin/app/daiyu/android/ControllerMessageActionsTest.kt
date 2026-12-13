@@ -10,7 +10,6 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import app.daiyu.android.backup.MessageVideoBackupAssets
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.context.ArchiveCodec
 import app.daiyu.android.media.video.*
@@ -392,7 +391,7 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         val imageOwner = app.daiyu.android.media.ImageAttachmentOwner(owner.id.value, "mixed-edit")
         val added = drafts.import(imageOwner, bytes.inputStream())
         val store = MessageActionStore(f.db, ContextService(f.app, f.db), images,
-            MessageVideoBackupAssets(videos), draftImages = drafts)
+            videos, draftImages = drafts)
         val before = ControllerVideoHistory(f.db).capture(owner.id)
         val target = store.snapshot(owner.id).targets.getValue(user.id.value)
         val revision = store.prepareRegeneration(target, "", listOf(added))
@@ -1139,7 +1138,8 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         val original = File(f.app.filesDir, "branch-source.mp4")
         encodeSmallMp4(original)
         val bytes = original.readBytes()
-        val assets = VideoAssetStore(File(f.app.filesDir, "branch-videos"))
+        val videoRoot = File(f.app.filesDir, "branch-videos")
+        val assets = VideoAssetStore(videoRoot)
         val draftOwner = VideoAttachmentOwner(owner.id.value, UUID.randomUUID().toString())
         val attachment = assets.import(draftOwner, bytes.inputStream())
         val user = Message(MessageId(UUID.randomUUID().toString()), owner.id, RunId(UUID.randomUUID().toString()),
@@ -1151,7 +1151,7 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         f.db.save(answer.copy(status = RunStatus.COMPLETED))
         val before = history(f, owner.id)
         val service = MessageActionStore(f.db, ContextService(f.app, f.db),
-            MessageImageAssetStore(File(f.app.filesDir, "branch-images")), MessageVideoBackupAssets(assets))
+            MessageImageAssetStore(File(f.app.filesDir, "branch-images")), assets)
         val target = service.snapshot(owner.id).targets.getValue(user.id.value)
         val edit = service.originalUserEdit(target)
         assertEquals("original video", edit.text)
@@ -1162,12 +1162,14 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(listOf(reference), editRevision.videos.single().references)
         assertEquals("edited video text", editRevision.user.blocks.filterIsInstance<MessageBlock.Text>().single().text)
         assertEquals(before, history(f, owner.id))
+        val beforeVideoFiles = videoRoot.walkTopDown().filter { it.isFile }.map { it.relativeTo(videoRoot) }.toSet()
         // No backup-style replace is allowed: an ignored real sidecar insert must roll back
         // conversation/messages/witnesses together, while leaving source originals readable.
         f.db.writableDatabase.execSQL("CREATE TRIGGER ignore_branch_video BEFORE INSERT ON messages WHEN NEW.blocks LIKE '%\"type\":\"video\"%' " +
             "BEGIN SELECT RAISE(IGNORE); END")
         assertTrue(runCatching { service.branch(target) }.isFailure)
         assertEquals(1, f.db.conversations().size); assertEquals(before, history(f, owner.id))
+        assertEquals(beforeVideoFiles, videoRoot.walkTopDown().filter { it.isFile }.map { it.relativeTo(videoRoot) }.toSet())
         assertTrue(bytes.contentEquals(assets.openOriginal(reference.owner, reference).use { it.readBytes() }))
         f.db.writableDatabase.execSQL("DROP TRIGGER ignore_branch_video")
         val copy = service.branch(target)
@@ -1185,6 +1187,62 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertEquals(0, f.opens.get())
     }
 
+    fun testStableBranchStreamsMoreThanBackupBudgetAndPreservesIndependentVideos() {
+        val f = fresh(); val owner = seed(f)
+        val assets = VideoAssetStore(File(f.app.filesDir, "large-branch-videos"), VideoAttachmentLimits(),
+            VideoInspector { _, _, _ -> VideoMetadata("video/mp4", 1000, 32, 24) })
+        fun appendVideoTurn(marker: Int): Pair<Message, MessageVideoReference> {
+            val draft = VideoAttachmentOwner(owner.id.value, UUID.randomUUID().toString())
+            val size = 33L * 1024 * 1024
+            val attachment = assets.import(draft, object : java.io.InputStream() {
+                private var left = size
+                override fun read(): Int = if (left == 0L) -1 else marker.also { left-- }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (length == 0) return 0
+                    if (left == 0L) return -1
+                    val count = minOf(left, length.toLong()).toInt()
+                    buffer.fill(marker.toByte(), offset, offset + count)
+                    left -= count
+                    return count
+                }
+            })
+            val user = Message(MessageId(UUID.randomUUID().toString()), owner.id, RunId(UUID.randomUUID().toString()),
+                Message.USER_ROLE, listOf(MessageBlock.Text("text", "video turn")), RunStatus.COMPLETED)
+            val reference = assets.prepare(MessageVideoOwner(owner.id.value, user.id.value), attachment)
+            assertTrue(assets.remove(draft, attachment))
+            val answer = user.copy(id = MessageId(UUID.randomUUID().toString()), role = Message.ASSISTANT_ROLE,
+                blocks = listOf(MessageBlock.Text("answer", "video answer")), status = RunStatus.RUNNING)
+            f.db.send(user, answer, videoInputs = listOf(MessageVideoInput(reference.owner, listOf(reference))))
+            return answer.copy(status = RunStatus.COMPLETED).also { f.db.save(it) } to reference
+        }
+        val (_, first) = appendVideoTurn(0x1a)
+        val (last, second) = appendVideoTurn(0x2b)
+        assertTrue(first.bytes + second.bytes > app.daiyu.android.backup.NeutralBackupService.MAX_BYTES)
+        assertFalse(first.sha256 == second.sha256)
+        val before = history(f, owner.id)
+        val service = MessageActionStore(f.db, ContextService(f.app, f.db),
+            MessageImageAssetStore(File(f.app.filesDir, "large-branch-images")), assets)
+        val target = service.snapshot(owner.id, branchOnly = true).targets.getValue(last.id.value)
+        assertNotNull(target.branchPrefixSize)
+        val copy = service.branch(target)
+        assertEquals(before, history(f, owner.id))
+        assertEquals(before.size, history(f, copy.id).size)
+        val refs = history(f, copy.id).flatMap { it.inlineVideoInputs() }.flatMap { it.references }
+        assertEquals(2, refs.size)
+        listOf(first to 0x1a, second to 0x2b).zip(refs).forEach { (source, copied) ->
+            val (original, marker) = source
+            assertEquals(copy.id.value, copied.owner.conversationId)
+            assertEquals(original.copy(owner = copied.owner), copied)
+            assets.openOriginal(original.owner, original).use { assertEquals(marker, it.read()) }
+            assets.openOriginal(copied.owner, copied).use {
+                // openOriginal also verifies the full SHA-256 and size against the source reference.
+                assertEquals(original.bytes, it.channel.size())
+                assertEquals(marker, it.read())
+            }
+        }
+        assertEquals(0, f.opens.get())
+    }
+
     fun testVideoBranchWithMissingPrivateOriginalRollsBackInsteadOfDroppingAttachment() {
         val f = fresh(); val owner = f.db.create("default")
         val user = Message(MessageId(UUID.randomUUID().toString()), owner.id, RunId(UUID.randomUUID().toString()),
@@ -1199,7 +1257,7 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         val before = history(f, owner.id)
         val service = MessageActionStore(f.db, ContextService(f.app, f.db),
             MessageImageAssetStore(File(f.app.filesDir, "missing-images")),
-            MessageVideoBackupAssets(VideoAssetStore(File(f.app.filesDir, "missing-videos"))))
+            VideoAssetStore(File(f.app.filesDir, "missing-videos")))
         val target = service.snapshot(owner.id).targets.getValue(user.id.value)
         assertTrue(runCatching { service.branch(target) }.isFailure)
         assertEquals(1, f.db.conversations().size); assertEquals(before, history(f, owner.id))
@@ -1243,7 +1301,7 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
             }
         }
         val service = MessageActionStore(f.db, ContextService(f.app, f.db),
-            MessageImageAssetStore(File(f.app.filesDir, "segment-images")), MessageVideoBackupAssets(assets))
+            MessageImageAssetStore(File(f.app.filesDir, "segment-images")), assets)
         val target = service.snapshot(owner.id).targets.getValue(supplement.id.value)
         assertEquals(answer.id, target.ownerId) // displayed supplement resolves to authoritative owner
         val copy = service.branch(target)

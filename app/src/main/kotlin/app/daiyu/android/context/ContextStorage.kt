@@ -115,6 +115,26 @@ class PrivateBlobs(context: Context, private val voiceOwner: String? = null) {
         val source = file(hash); require(source.isFile && source.length() <= MAX_BLOB) { "原文或附件缺档" }
         val bytes = source.readBytes(); require(digest(bytes) == hash) { "原文或附件损坏" }; return bytes
     }
+    internal fun verifyOriginal(hash: String, expectedBytes: Long, checkCancelled: () -> Unit) {
+        val source = file(hash)
+        require(expectedBytes in 0..MAX_BLOB && source.isFile && source.length() == expectedBytes) { "原文或附件缺档" }
+        val sha = MessageDigest.getInstance("SHA-256")
+        source.inputStream().use { input ->
+            val buffer = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                checkCancelled()
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count
+                require(total <= expectedBytes) { "原文或附件损坏" }
+                sha.update(buffer, 0, count)
+            }
+            require(total == expectedBytes) { "原文或附件损坏" }
+        }
+        require(sha.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == hash) { "原文或附件损坏" }
+    }
+
     internal fun readArchive(hash: String, current: List<Message>): ArchiveCodec.Document {
         val source = file(hash)
         val size = source.length()

@@ -5825,10 +5825,10 @@ class ChatController internal constructor(private val application:Application,
         lookup = { neutralBackup.findStaticGeneration(it) },
         cancelled = { synchronized(this) { closed } }) }
     private val runningBranchStore by lazy { MessageActionStore(database, contextService, messageImageAssets,
-        app.daiyu.android.backup.MessageVideoBackupAssets(videoAttachments.store), branchGenerationAssets,
+        videoAttachments.store, branchGenerationAssets,
         cancelled = { synchronized(this) { closed } }, draftImages = imageAttachments.store) }
     private val messageActionStore by lazy { MessageActionStore(database, contextService, messageImageAssets,
-        app.daiyu.android.backup.MessageVideoBackupAssets(videoAttachments.store), staticGenerationBranch,
+        videoAttachments.store, staticGenerationBranch,
         cancelled = { synchronized(this) { closed } }, draftImages = imageAttachments.store) }
 
     /** Capture on the same serialized worker as persistence. Main must bind this snapshot to the
@@ -6067,7 +6067,13 @@ class ChatController internal constructor(private val application:Application,
                 }
             } catch (failure: app.daiyu.android.context.BranchRolledBack) {
                 logBranchActionFailure("confirmed_rollback", stableBranch, failure)
-                MessageActionResult.Rejected("分支尚未创建")
+                val reason = (failure.cause as? app.daiyu.android.media.video.VideoAttachmentException)?.failure
+                MessageActionResult.Rejected(when (reason) {
+                    app.daiyu.android.media.video.VideoAttachmentFailure.STORAGE -> "无法保存分支视频原件，请检查存储空间。原会话未改动。"
+                    app.daiyu.android.media.video.VideoAttachmentFailure.MISSING,
+                    app.daiyu.android.media.video.VideoAttachmentFailure.CORRUPT -> "历史视频原件缺失或损坏，未创建分支。原会话未改动。"
+                    else -> "分支尚未创建"
+                })
             } catch (failure: app.daiyu.android.context.BranchOutcomeUnknown) {
                 logBranchActionFailure("publication_unknown", stableBranch, failure)
                 changed = true

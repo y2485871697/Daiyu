@@ -10,6 +10,8 @@ import app.daiyu.android.domain.context.ContextRevision
 import app.daiyu.android.domain.context.isHistoryClosedPrefix
 import app.daiyu.android.media.StaticGenerationPublicationUnknown
 import app.daiyu.android.media.StaticGenerationSettlement
+import app.daiyu.android.media.video.MessageVideoOwner
+import app.daiyu.android.media.video.VideoAssetStore
 import app.daiyu.android.model.videos.MessageVideoInput
 import app.daiyu.android.storage.*
 import org.json.JSONObject
@@ -29,7 +31,7 @@ internal class BranchOutcomeUnknown(val locator: BranchLocator, cause: Throwable
  * all original reads/copies occur after it ends; T2 does only CAS and inserts/readback. The caller
  * retains the Controller acceptance/deletion reservation, never its monitor or a reader fence. */
 internal class ProductionConversationBranch(private val store: ConversationDatabase, private val blobs: PrivateBlobs,
-    private val transactions: DatabaseTransactions, private val videos: BackupVideoAssets?,
+    private val transactions: DatabaseTransactions, private val videos: VideoAssetStore?,
     private val generation: StaticGenerationBranch?, private val cancelled: () -> Boolean) {
     private fun checkCancelled() { if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException() }
     private fun requireNoGenerationOriginals(sql: SQLiteDatabase, prefix: List<Message>) {
@@ -127,19 +129,10 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
         var attemptedT2 = false
         var rollbackConfirmed = false
         var committed = false
+        // Own only video batches successfully published by this attempt. If DB outcome is
+        // unknown, keep them: the destination may already refer to them.
+        val publishedVideos = linkedMapOf<MessageVideoOwner, Pair<MessageVideoInput, MessageVideoInput>>()
         try {
-            // Shared 64 MiB original budget, before any asset read. No per-kind extra allowance.
-            val sizes = mutableMapOf<String, Long>()
-            fun reserve(hash: String, bytes: Long) {
-                require(bytes in 0..NeutralBackupService.MAX_BYTES)
-                val old = sizes.put(hash, bytes); require(old == null || old == bytes)
-                require(sizes.values.sum() <= NeutralBackupService.MAX_BYTES)
-            }
-            snapshot.prefix.flatMap { it.blocks + it.historySegments.flatMap { s -> s.blocks } }
-                .filterIsInstance<MessageBlock.Image>().forEach { reserve(it.reference.sha256, it.reference.bytes.toLong()) }
-            selectedVideoInputs.flatten().flatMap { it.references }.forEach { reserve(it.sha256, it.bytes) }
-            snapshot.generation?.outputs?.forEach { reserve(it.source.sha256, it.source.bytes) }
-            copiedAssets.forEach { reserve(it.getString("blob_hash"), it.getLong("bytes")) }
             // Archives are not copied. Verify each independently, with the archive file's own bound.
             snapshot.archives.forEach { row ->
                 checkCancelled()
@@ -149,8 +142,7 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                 require(archived.all { it.conversationId == id } && ContextRevision.digest(archived) == row.getString("revision"))
             }
             copiedAssets.forEach { row ->
-                checkCancelled(); val bytes = blobs.read(row.getString("blob_hash"))
-                require(bytes.size.toLong() == row.getLong("bytes"))
+                blobs.verifyOriginal(row.getString("blob_hash"), row.getLong("bytes"), ::checkCancelled)
             }
             checkCancelled()
             val copiedImages = copyImages(snapshot.prefix, snapshot.mapped)
@@ -167,12 +159,16 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
             val copiedVideos = snapshot.prefix.indices.map { position ->
                 selectedVideoInputs[position].map { input ->
                     checkCancelled()
-                    val owner = app.daiyu.android.media.video.MessageVideoOwner(copy.value, ownerMap.getValue(input.owner.messageId))
-                    val references = input.references.map { it.copy(owner = owner) }
-                    val access = requireNotNull(videos) { "视频原件复制能力未接入" }
-                    val contents = input.references.map { access.read(input.owner, it) }
-                    access.restore(owner, references, contents)
-                    MessageVideoInput(owner, references)
+                    val owner = MessageVideoOwner(copy.value, ownerMap.getValue(input.owner.messageId))
+                    val previous = publishedVideos[owner]
+                    if (previous != null) {
+                        check(previous.first == input) { "分支视频来源记录不一致" }
+                        previous.second
+                    } else {
+                        val assets = checkNotNull(videos) { "视频原件复制能力未接入" }
+                        val references = assets.copyForBranch(input.owner, input.references, owner, cancelled)
+                        MessageVideoInput(owner, references).also { publishedVideos[owner] = input to it }
+                    }
                 }
             }
             val copied = copiedImages.zip(copiedVideos).map { (row, inputs) -> row.rebindVideoBlocks(inputs) }
@@ -303,6 +299,12 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
             }.getOrDefault(false)
             if (absent) {
                 settlement = StaticGenerationSettlement.ROLLED_BACK_UNREFERENCED
+                publishedVideos.values.toList().asReversed().forEach { (_, copied) ->
+                    copied.references.asReversed().forEach { ref ->
+                        try { videos?.discardUnreferenced(copied.owner, ref) }
+                        catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
+                    }
+                }
                 if (failure is IllegalArgumentException) throw failure
                 throw BranchRolledBack(failure)
             }

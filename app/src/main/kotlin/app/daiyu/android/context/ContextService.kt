@@ -517,7 +517,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
     }
     /** Production branch: authorization is repeated in T1 and after the last T2 write. */
     internal fun branchWithStatic(id: ConversationId, through: MessageId?,
-        videos: app.daiyu.android.backup.BackupVideoAssets?,
+        videos: app.daiyu.android.media.video.VideoAssetStore?,
         generation: app.daiyu.android.backup.StaticGenerationBranch?,
         authorize: (SQLiteDatabase) -> Unit,
         cancelled: () -> Boolean,

@@ -139,10 +139,9 @@ class VideoAssetStore internal constructor(
         references: List<MessageVideoReference>,
         contents: List<ByteArray>,
         isCancelled: () -> Boolean = { Thread.currentThread().isInterrupted },
-    ) = synchronized(gate) { videoIo {
+    ): Unit = synchronized(gate) { videoIo {
         checkVideoCancellation(isCancelled)
         require(references.size == contents.size)
-        require(references.map { it.id }.distinct().size == references.size)
         references.forEachIndexed { index, reference ->
             checkVideoCancellation(isCancelled)
             authorize(owner, reference)
@@ -150,7 +149,32 @@ class VideoAssetStore internal constructor(
                 videoFail(VideoAttachmentFailure.CORRUPT)
             }
         }
+        restoreFrom(owner, references, isCancelled, requireNew = false, sourceDraft = "restored-backup") {
+            contents[it].inputStream()
+        }
+    } }
+
+    /** Local history copy into a fresh owner, independent of backup serialization or its budget. */
+    internal fun copyForBranch(sourceOwner: MessageVideoOwner, references: List<MessageVideoReference>,
+        destination: MessageVideoOwner, isCancelled: () -> Boolean): List<MessageVideoReference> =
+        synchronized(gate) { videoIo {
+            require(sourceOwner.conversationId != destination.conversationId)
+            references.forEach { authorize(sourceOwner, it) }
+            val mapped = references.map { it.copy(owner = destination) }
+            restoreFrom(destination, mapped, isCancelled, requireNew = true, sourceDraft = "copied-branch") {
+                openOriginal(sourceOwner, references[it], isCancelled)
+            }
+            mapped
+        } }
+
+    // One bounded buffer per original. A fresh branch owner never adopts pre-existing files.
+    private fun restoreFrom(owner: MessageVideoOwner, references: List<MessageVideoReference>,
+        isCancelled: () -> Boolean, requireNew: Boolean, sourceDraft: String, openSource: (Int) -> InputStream) {
+        checkVideoCancellation(isCancelled)
+        require(references.map { it.id }.distinct().size == references.size)
+        references.forEach { authorize(owner, it) }
         val existing = listLocked(owner)
+        if (requireNew && existing.isNotEmpty()) videoFail(VideoAttachmentFailure.STORAGE)
         val additions = references.filter { wanted -> existing.none { it.id == wanted.id } }
         if (existing.size + additions.size > limits.maxVideos) videoFail(VideoAttachmentFailure.TOO_MANY)
         if (existing.sumOf { it.bytes } + additions.sumOf { it.bytes } > limits.maxOwnerBytes) {
@@ -164,6 +188,7 @@ class VideoAssetStore internal constructor(
                 val destination = assetDirectory(owner, reference.id)
                 if (exists(assetDirectory(owner, reference.id, ".deleting"))) videoFail(VideoAttachmentFailure.STORAGE)
                 if (exists(destination)) {
+                    if (requireNew) videoFail(VideoAttachmentFailure.STORAGE)
                     // A marker/metadata file is not proof that the original still exists.
                     openOriginal(owner, reference, isCancelled).use { }
                     val actual = inspector.inspect(checked(destination, ORIGINAL), limits, isCancelled)
@@ -173,15 +198,15 @@ class VideoAssetStore internal constructor(
                     val pending = assetDirectory(owner, reference.id, ".pending")
                     if (exists(pending) || !pending.mkdir()) videoFail(VideoAttachmentFailure.STORAGE)
                     staged.add(pending to destination)
-                    val copied = contents[index].inputStream().use {
-                        copy(it, checked(pending, ORIGINAL), limits.maxVideoBytes, isCancelled)
+                    val copied = openSource(index).use {
+                        copy(it, checked(pending, ORIGINAL), reference.bytes, isCancelled)
                     }
                     if (copied.first != reference.bytes || copied.second != reference.sha256) videoFail(VideoAttachmentFailure.CORRUPT)
                     val actual = inspector.inspect(checked(pending, ORIGINAL), limits, isCancelled)
                     validateVideo(actual, limits)
                     if (actual != reference.metadata()) videoFail(VideoAttachmentFailure.CORRUPT)
                     // Local recovery provenance only: this must never authorize a source draft.
-                    writeRecord(pending, reference, "restored-backup")
+                    writeRecord(pending, reference, sourceDraft)
                 }
             }
             staged.forEach { (pending, destination) ->
@@ -195,7 +220,7 @@ class VideoAssetStore internal constructor(
             staged.forEach { (pending, _) -> cleanupAfterFailure(pending, failure) }
             throw failure
         }
-    } }
+    }
 
     /** Exact owner AND complete immutable reference must match stored metadata. Caller closes it.
      * The same read-only descriptor is hashed, rewound and returned; no path/URI is exported.

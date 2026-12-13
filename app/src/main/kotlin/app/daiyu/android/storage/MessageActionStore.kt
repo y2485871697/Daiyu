@@ -43,7 +43,7 @@ internal data class MessageActionSnapshot(val conversationId: ConversationId, va
  */
 internal class MessageActionStore(private val database: ConversationDatabase,
     private val context: ContextService, private val images: MessageImageAssetStore,
-    private val videos: app.daiyu.android.backup.BackupVideoAssets? = null,
+    private val videos: app.daiyu.android.media.video.VideoAssetStore? = null,
     private val staticGeneration: app.daiyu.android.backup.StaticGenerationBranch? = null,
     private val cancelled: () -> Boolean = { false },
     private val draftImages: app.daiyu.android.media.ImageAttachmentStore? = null,
@@ -403,7 +403,8 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         }
         val edited = user.copy(id = id, blocks = newBlocks)
         val rebound = user.inlineVideoInputs().map { input ->
-            val assets = requireNotNull(videos) { "视频原件复制能力未接入" }
+            val assets = app.daiyu.android.backup.MessageVideoBackupAssets(
+                requireNotNull(videos) { "视频原件复制能力未接入" })
             val newOwner = input.owner.copy(messageId = id.value)
             val refs = input.references.map { it.copy(owner = newOwner) }
             assets.restore(newOwner, refs, input.references.map { assets.read(input.owner, it) })

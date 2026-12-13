@@ -261,6 +261,7 @@ internal fun DaiyuChatScreen(
     hasTurnExtras: (ChatTurnUi.Assistant) -> Boolean = { true },
     suppliedUserMessageEntrance: UserMessageEntranceMotion? = null,
     presentationRetention: ChatReplyPresentationRetention? = null,
+    onViewportCheckpoint: ((ChatViewportAnchor?) -> Unit)? = null,
 ) {
     val presentationActive = LocalChatPresentationActive.current &&
         app.daiyu.android.ui.navigation.LocalPageContentActive.current
@@ -530,7 +531,8 @@ internal fun DaiyuChatScreen(
                     retainUnconfirmedRows = !state.historyReady, userMessageEntrance = userMessageEntrance,
                     hasTurnExtras = hasTurnExtras, replyPlayback = playback, submissionPreview = state.submissionPreview,
                     revisionExit = revisionExit, regeneration = revision?.takeIf { it.regeneration },
-                    reopenedRunningReply = reopenedRunningReply, localSendFailure = state.localSendFailure)
+                    reopenedRunningReply = reopenedRunningReply, localSendFailure = state.localSendFailure,
+                    onViewportCheckpoint = onViewportCheckpoint)
             }
         }, composer = { backdrop ->
             ChatComposer(composer, composerActions, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,

@@ -33,7 +33,8 @@ class IndexedChatHistory internal constructor(
         if (request == null || request.messageId == null && request.listKey == null) return -1
         return index.rows.subList(0, minOf(prefix, prepared.size)).indexOfFirst {
             (request.ownerMessageId == null || request.ownerMessageId == it.id) &&
-                it.matches(request.messageId, request.segmentIndex, request.listKey, index.conversation)
+                (request.viewportOffsetPx != null && it.key == request.listKey ||
+                    it.matches(request.messageId, request.segmentIndex, request.listKey, index.conversation))
         }
     }
 

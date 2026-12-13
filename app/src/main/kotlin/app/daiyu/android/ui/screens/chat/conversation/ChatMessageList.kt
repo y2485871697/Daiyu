@@ -557,6 +557,7 @@ internal fun ChatMessageList(
     regeneration: MessageRevisionExit? = null,
     reopenedRunningReply: ChatTurnUi.Assistant? = null,
     localSendFailure: LocalSendFailure? = null,
+    onViewportCheckpoint: ((ChatViewportAnchor?) -> Unit)? = null,
 ) {
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
@@ -629,7 +630,13 @@ internal fun ChatMessageList(
     }
     val rowPrefetch = remember { ChatRowPrefetchStrategy() }
     SideEffect { rowPrefetch.setLiveReply(liveReply) }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex, prefetchStrategy = rowPrefetch)
+    val viewportRestore = scrollRequest?.viewportOffsetPx
+    // A live segment can have joined an archived row since the bookmark was written.
+    // Keep the owner in view in that case, but do not apply an offset from a different slot.
+    val restoreOffset = if (requestedIndex >= 0 && (liveTarget >= 0 ||
+        indexedHistory?.index?.rows?.getOrNull(archiveTarget)?.key == scrollRequest?.listKey)) viewportRestore ?: 0 else 0
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex,
+        initialFirstVisibleItemScrollOffset = restoreOffset, prefetchStrategy = rowPrefetch)
     val dragging by listState.interactionSource.collectIsDraggedAsState()
     val followIntentState = rememberSaveable { mutableStateOf(true) }
     var followBottom by followIntentState
@@ -1473,9 +1480,25 @@ internal fun ChatMessageList(
         if (followBottom && !currentDragging && currentTailIndex >= 0 && currentTailKey == localSendFailureKey)
             listState.requestScrollToItem(currentTailIndex, Int.MAX_VALUE / 4)
     }
-    LaunchedEffect(scrollRequest, requestedIndex, turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows) {
+    LaunchedEffect(scrollRequest, requestedIndex, turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows,
+        viewportRestore == null || historyReady) {
         if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
-        val request = scrollRequest?.takeIf { it.serial != consumedScrollSerial }
+        var request = scrollRequest?.takeIf { it.serial != consumedScrollSerial }
+        val passive = request?.takeIf { it.viewportOffsetPx != null }
+        if (passive != null) {
+            if (!currentHistoryReady) return@LaunchedEffect
+            if (requestedIndex >= 0) {
+                followBottom = false
+                withFrameNanos { }
+                if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
+                listState.scrollToItem(requestedIndex, restoreOffset)
+                consumedScrollSerial = passive.serial
+                initialPositionPending = false
+                return@LaunchedEffect
+            }
+            // Removed or replaced anchor. Reuse ordinary bottom landing, never jump to a different owner.
+            request = passive.copy(listKey = null, ownerMessageId = null, viewportOffsetPx = null, followBottom = true)
+        }
         if (request != null || initialPositionPending && scrollRequest == null) {
             if (request != null) {
                 followBottom = request.followBottom && request.messageId == null && request.listKey == null
@@ -2101,6 +2124,28 @@ internal fun ChatMessageList(
         }.collect { ready -> currentPresentationReady(ready) }
     }
 
+    val checkpoint by rememberUpdatedState(onViewportCheckpoint)
+    val checkpointTransient by rememberUpdatedState(submissionPreview != null || revisionExit != null)
+    LaunchedEffect(listState, onViewportCheckpoint != null) {
+        if (checkpoint == null) return@LaunchedEffect
+        snapshotFlow {
+            if (!presentationActive || !pageActive || !scrollResumed || !currentHistoryReady ||
+                initialPositionPending || currentRetainingRows || listState.isScrollInProgress ||
+                currentNestedTail.scroller?.isScrollInProgress == true || checkpointTransient ||
+                currentScrollSerial != null && currentScrollSerial != consumedScrollSerial) return@snapshotFlow null
+            if (followBottom) return@snapshotFlow ViewportCheckpoint(null)
+            val index = listState.firstVisibleItemIndex
+            val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } ?: return@snapshotFlow null
+            val key = row.key as? String ?: return@snapshotFlow null
+            val owner = if (index < currentHistoryPrefix) {
+                currentIndexedHistory?.index?.rows?.getOrNull(index)?.takeIf { it.key == key }?.id
+            } else currentTurns.getOrNull(index - currentHistoryPrefix)?.takeIf { it.listKey == key }?.ownerMessageId
+            if (owner.isNullOrBlank() || owner.length > 200 || key.isBlank() || key.length > 1024) return@snapshotFlow null
+            ViewportCheckpoint(ChatViewportAnchor(owner, key, listState.firstVisibleItemScrollOffset
+                .coerceIn(0, ChatViewportAnchor.MAX_OFFSET)))
+        }.collect { value -> if (value != null) checkpoint?.invoke(value.anchor) }
+    }
+
     DisposableEffect(userMessageEntrance, listState) {
         onDispose { userMessageEntrance?.updatePlacement(listState, false) }
     }
@@ -2432,7 +2477,8 @@ internal fun ChatMessageList(
             verticalArrangement = Arrangement.spacedBy(ChatTurnSpacing)) {
             if (indexedHistory != null && indexedPrefixSize > 0) {
                 items(indexedPrefixSize, key = { indexedHistory.index.rows[it].key }, contentType = { "indexed-history" }) { index ->
-                    val exact = scrollRequest?.takeIf { index == archiveTarget && it.serial != consumedScrollSerial && liveTarget < 0 }
+                    val exact = scrollRequest?.takeIf { it.viewportOffsetPx == null && index == archiveTarget &&
+                        it.serial != consumedScrollSerial && liveTarget < 0 }
                     IndexedHistoryRow(indexedHistory, index, actions, imageLoader, toolContent,
                         exact, speechMessageId, speechPreparingMessageId, onTurnComposed) {
                         if (scrollRequest != null && scrollRequest.serial == it) {
@@ -3287,3 +3333,5 @@ internal fun ChatTurnUi.Assistant.workflowDisclosureToolOutput(): List<Any?> {
         workProcess?.segments.orEmpty().flatMap { it.steps }.map { stepOutput(it) },
     )
 }
+
+private data class ViewportCheckpoint(val anchor: ChatViewportAnchor?)

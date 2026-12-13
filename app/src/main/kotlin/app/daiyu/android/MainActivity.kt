@@ -44,6 +44,7 @@ import app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentItem
 import app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentsUiState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import app.daiyu.android.ui.screens.chat.conversation.InMemoryChatVisitState
 import app.daiyu.android.ui.components.dialogEnterMotion
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -2668,7 +2669,7 @@ class MainActivity : ComponentActivity() {
                 decor.post { if (decor.viewTreeObserver.isAlive) decor.viewTreeObserver.removeOnDrawListener(this) }
             }
         })
-        setContent {
+        setContent { InMemoryChatVisitState { chatPageState ->
             app.daiyu.android.ui.screens.settings.ApplicationPetMount(pets, this@MainActivity, Modifier.fillMaxSize(), activityVisit = lifecycleTraceId) {
             AgentAppTheme(appearance, applyInterfaceScale = true, onResolvedDarkModeChange = ::updateSystemBars) {
                 val iconCoordinator = rememberIconAppearanceCoordinator(iconNotifications, ::reportAutomaticIconSync)
@@ -2678,7 +2679,6 @@ class MainActivity : ComponentActivity() {
                 val balanceState = balanceRuntime?.state?.collectAsStateWithLifecycle()?.value
                 if (retainedPage == "chat") app.daiyu.android.diagnostics.ObserveFrameContext(
                     "chat-session", if (chatState.conversationKey == null) "new" else "selected", chatState.conversationKey)
-                val chatPageState = rememberSaveableStateHolder()
                 val settingsPageState = rememberSaveableStateHolder()
                 val settingsScrollBehavior = top.yukonga.miuix.kmp.basic.MiuixScrollBehavior()
                 val assistantProfiles by assistantStore.assistants.collectAsState()
@@ -2912,6 +2912,13 @@ class MainActivity : ComponentActivity() {
                                         onHistoryHitDraw = ::reportHistoryHitDraw,
                                         suppliedUserMessageEntrance = pageUserMessageEntrance,
                                         presentationRetention = controller.replyPresentationRetention,
+                                        onViewportCheckpoint = { bookmark ->
+                                            val owner = pageState.conversationKey
+                                            if (owner != null && routeActive && presented && !sidebarVisible &&
+                                                retainedPage == "chat" && activityUsable() && voiceForeground &&
+                                                owner == chatState.conversationKey && pageGeneration == editorGeneration)
+                                                controller.viewportJournal.offer(owner, bookmark)
+                                        },
                                         callEntryMotion = floatingCallButtonMotion.takeIf {
                                             shownVoiceCall()?.let { call -> call.sessionKey == floatingCallMotionKey &&
                                                 (call.presentation == DoubaoCallPresentation.EXPANDED ||
@@ -3713,7 +3720,7 @@ class MainActivity : ComponentActivity() {
                 ChatThinkingPickerSurface()
             }
         }
-        }
+        } }
         controller.observe(listener)
         refresh()
         // Recreating an Activity never replays an external VIEW/import confirmation.
@@ -7753,15 +7760,29 @@ class MainActivity : ComponentActivity() {
                         val context = coroutineContext
                         // A normal sidebar selection or mount can present the recent window first.
                         // Exact navigation may need the archived position before handing off.
-                        val indexed = if ((initial || sidebarSwitch) && target == null && readSnapshot.display != null) null else {
+                        val bookmark = if (initial && target == null) controller.viewportJournal.read(id) else null
+                        val recentBookmark = bookmark != null &&
+                            (readSnapshot.display?.rows?.any { it.second.id.value == bookmark.ownerMessageId }
+                                ?: readSnapshot.messages.any { it.second.id.value == bookmark.ownerMessageId })
+                        val needsBookmarkIndex = bookmark != null && !recentBookmark
+                        val indexed = if ((initial || sidebarSwitch) && target == null &&
+                            !needsBookmarkIndex && readSnapshot.display != null) null else {
                             switchTrace?.stage("old_history_begin", attempt)
                             val before = (readSnapshot.display?.rows ?: readSnapshot.messages).firstOrNull()?.first
-                            runInterruptible { readHistoryIndex(readSnapshot.conversation.id, before, timestamps) }.also {
-                                trace(HC.HISTORY_HIT_INDEX_READY, it.index.rows.size.toLong())
-                                switchTrace?.stage("old_history_ready", attempt, "rows=${it.index.rows.size}")
+                            try {
+                                runInterruptible { readHistoryIndex(readSnapshot.conversation.id, before, timestamps) }.also {
+                                    trace(HC.HISTORY_HIT_INDEX_READY, it.index.rows.size.toLong())
+                                    switchTrace?.stage("old_history_ready", attempt, "rows=${it.index.rows.size}")
+                                }
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (failure: Exception) {
+                                // A missing optional bookmark must not prevent reopening recent history.
+                                if (!needsBookmarkIndex) throw failure
+                                null
                             }
                         }
-                        val snapshot = readSnapshot.copy(indexedHistory = indexed, scrollTarget = target, sidebarSwitch = sidebarSwitch)
+                        val snapshot = readSnapshot.copy(indexedHistory = indexed,
+                            scrollTarget = target ?: bookmark?.navigation(), sidebarSwitch = sidebarSwitch)
                         val prepared = preparePaneSnapshot(id, snapshot, prepare, revision.data) { context.ensureActive() }
                         switchTrace?.stage("recent_prepared", attempt)
                         if (!initial && prepared.display != null && !controller.isMainContextCompressing(prepared.conversation.id)) {

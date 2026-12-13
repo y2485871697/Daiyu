@@ -47,6 +47,8 @@ data class ChatScrollRequest(
     val snapToTarget: Boolean = false,
     /** Process-local diagnostics only; not a message or conversation identifier. */
     val historyTrace: Long = -1,
+    /** Passive restore of a measured list slot, not a search/highlight request. */
+    val viewportOffsetPx: Int? = null,
 )
 
 /** A missing exact target stays pending; it must never fall back to the owner's first segment. */

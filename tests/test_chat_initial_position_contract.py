@@ -134,7 +134,7 @@ class ChatInitialPositionContract(unittest.TestCase):
 
     def test_empty_snapshot_preserves_pending_and_first_measure_is_seeded(self):
         chat = CHAT.read_text()
-        self.assertIn('rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)', chat)
+        self.assertIn('rememberLazyListState(initialFirstVisibleItemIndex = initialIndex,', chat)
         self.assertIn('initialChatListIndex(scrollRequest, requestedIndex, tailIndex)', chat)
         self.assertIn('initialPositionPending = retainInitialChatPosition(initialPositionPending, followBottom)', chat)
         self.assertNotIn('if (!followBottom || tailIndex < 0)', chat)
@@ -180,9 +180,11 @@ class ChatInitialPositionContract(unittest.TestCase):
     def test_later_navigation_and_stream_motion_are_preserved(self):
         chat = CHAT.read_text()
         request = chat.split('LaunchedEffect(scrollRequest,', 1)[1].split('// Keep a single motion', 1)[0]
-        self.assertIn('turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows)', request)
+        self.assertIn('turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows,', request)
         self.assertGreaterEqual(request.count('if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect'), 2)
         self.assertIn('listState.animateScrollToItem(liveTarget)', request)
+        self.assertIn('listState.scrollToItem(requestedIndex, restoreOffset)', request)
+        self.assertIn('viewportOffsetPx = null, followBottom = true', request)
         follow = chat.split('// Keep a single motion', 1)[1].split('// Read confirmation', 1)[0]
         self.assertIn('snapshotFlow {', follow)
         self.assertIn('Triple(canFollowBottom(),', follow)

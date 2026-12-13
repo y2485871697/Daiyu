@@ -405,6 +405,8 @@ class ChatController internal constructor(private val application:Application,
     internal data class TextSendState(val ticket: TextSendTicket, val owner: TextSendOwner,
         val text: String, val result: TextSendResult? = null, val waitingForPresentation: Boolean = false,
         val survivesActivityDestroy: Boolean = false)
+    internal val viewportJournal = app.daiyu.android.ui.screens.chat.conversation.ChatViewportJournal(
+        java.io.File(application.filesDir, "chat-viewport-v1"))
     internal val replyPresentationRetention = app.daiyu.android.ui.screens.chat.conversation.ChatReplyPresentationRetention()
     internal val replyAdmission = app.daiyu.android.domain.runtime.ReplyAdmissionGate()
     private var pendingTextState: TextSendState? = null
@@ -7253,6 +7255,7 @@ class ChatController internal constructor(private val application:Application,
         }
     }
     internal fun close() {
+        viewportJournal.close()
         childConfigurationObserver.close()
         childConfigurationWorker.shutdown()
 

@@ -26,7 +26,7 @@ import kotlinx.coroutines.*
 class DeliveryProvider : FileProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         require(mode == "r")
-        return super.openFile(uri, mode)
+        return super.openFile(uri, mode) ?: throw java.io.FileNotFoundException("交付文件不可用")
     }
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
 }

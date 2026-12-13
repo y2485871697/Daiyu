@@ -143,7 +143,7 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
             assertEquals(name, copied.name)
             assertEquals("$afterPickers\n${copied.reference()}", draft)
             assertDraft(body)
-            node("chat-reference:2").assertIsDisplayed()
+            node("chat-reference:2").performScrollTo().assertIsDisplayed()
             assertEquals(listOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_OPEN_DOCUMENT_TREE), launches.toList())
             assertEquals(run.runId, fixture.controller.activeFor(running.id)?.runId)
             assertEquals(1L, model.cancelled.count)

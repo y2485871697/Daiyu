@@ -86,6 +86,7 @@ import app.daiyu.android.ui.icons.modelNameOpticalAlignment
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -218,6 +219,8 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     val references = remember(state.text, composingSource) {
         ComposerReferences(state.text, composingSource?.takeIf { it.first == state.text }?.second?.let { it.min until it.max })
     }
+    val textExit = remember { ComposerTextExit() }
+    val outgoingText = textExit.outgoing(state, pageActive && !editing)
     fun editReferenceDraft(next: String, start: Int, end: Int): Boolean {
         if (!pageActive) return false
         val edit = actions.onProjectedDraftEdit
@@ -413,6 +416,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                         SideEffect { if (editingValue != renderedValue) editingValue = renderedValue }
                         BasicTextField(
                             value = renderedValue,
+                            onTextLayout = { textExit.layout = it },
                             onValueChange = { value ->
                                 // Explicit dismissal and ON_STOP must not write back a collapsed selection.
                                 if (((!lifecycleDismissInProgress && !isInputDismissInProgress() && !app.daiyu.android.ui.components.InputDismissal.inProgress) || value.text != references.text) &&
@@ -461,14 +465,18 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                     inputFocused = it.isFocused
                                     onInputFocusChanged(it.isFocused)
                                 }.fillMaxWidth().heightIn(min = 53.dp, max = 176.dp)
-                                .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 7.dp),
+                                .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 7.dp)
+                                .onSizeChanged { textExit.viewportHeight = it.height }
+                                .then(outgoingText?.draw ?: Modifier),
                             maxLines = 6, textStyle = MiuixTheme.textStyles.body1.copy(color = chrome.text, fontSize = 16.sp, lineHeight = 24.sp),
                             cursorBrush = SolidColor(if (WindowInsets.isImeVisible) chrome.accent else Color.Unspecified),
                             decorationBox = { inner ->
                                 Box {
-                                    if (fieldReferences.text.isEmpty()) Text("给代鱼发消息，或使用 @ 和 / 引用", color = chrome.muted,
+                                    // Keep the served IME node alive, but don't draw or size from its old value.
+                                    val hideHeld = exitEditor != null && state.text.isEmpty()
+                                    if (hideHeld || fieldReferences.text.isEmpty()) Text("给代鱼发消息，或使用 @ 和 / 引用", color = chrome.muted,
                                         style = MiuixTheme.textStyles.body1.copy(fontSize = 16.sp, lineHeight = 24.sp))
-                                    inner()
+                                    Box(if (hideHeld) Modifier.matchParentSize().alpha(0f) else Modifier) { inner() }
                                 }
                             },
                         )
@@ -518,6 +526,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                 else if (!textAction) controlActions.onPrimaryTap()
                                 else {
                                     if (exitingTextEditor != null) return@ChatIconButton
+                                    if (!editing) textExit.submit(state, references)
                                     val traceIme = app.daiyu.android.diagnostics.ChatGeometryTrace.active && imeStillOnScreen
                                     if (traceIme) traceEditorIme("chat_text_action_ime", "before_hide")
                                     if (inputOwned && inputFocused && imeStillOnScreen && view.hasWindowFocus() &&

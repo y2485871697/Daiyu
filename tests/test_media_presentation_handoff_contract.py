@@ -101,7 +101,7 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         self.assertIn('selected.revision != request.revision || videos(selected) != request.videos', draft)
         activity = (SRC / 'MainActivity.kt').read_text()
         self.assertIn('submittedVideoCovers?.takeIf { it.first === request }', activity)
-        publish = activity.split('terminalTargets = state?.terminalTargets.orEmpty()).also', 1)[1].split('submissionPreview = submissionPreview', 1)[0]
+        publish = activity.split(').also { projected ->', 1)[1].split('submissionPreview = submissionPreview', 1)[0]
         self.assertIn('it.id == id && !it.pending', publish)
         self.assertIn('imageHost.installQueuedThumbnails(row, ImageChatHost.QueuedThumbnails(emptyMap(), covers))', publish)
         host = (SRC / 'ImageChatHost.kt').read_text()
@@ -125,7 +125,7 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         activity = (SRC / 'MainActivity.kt').read_text()
         submit = activity.split('private fun submitSupplement(', 1)[1].split('private fun currentControlOwner', 1)[0]
         self.assertLess(submit.index('prepareQueuedThumbnails('), submit.index('controller.queueSupplement('))
-        publish = activity.split('terminalTargets = state?.terminalTargets.orEmpty()).also', 1)[1]
+        publish = activity.split(').also { projected ->', 1)[1]
         self.assertLess(publish.index('imageHost.installQueuedThumbnails(row, thumbnails)'),
                         publish.index('userMessageEntrance = UserMessageEntrance(it.id)'))
         self.assertLess(publish.index('userMessageEntrance = UserMessageEntrance(it.id)'),
@@ -156,7 +156,29 @@ class MediaPresentationHandoffContract(unittest.TestCase):
             self.assertNotIn(forbidden, source)
         composer = (SRC / 'ui/screens/chat/conversation/ChatComposer.kt').read_text()
         self.assertLess(composer.index('ComposerAttachmentExit {'), composer.index('attachmentContent()'))
-        self.assertLess(composer.index('attachmentContent()'), composer.index('key(state.editorGeneration, actions.editingMessageKey) {'))
+        self.assertLess(composer.index('attachmentContent()'), composer.index('key(fieldGeneration, fieldEditingKey) {'))
+
+    def test_send_and_append_share_a_draw_only_draft_exit(self):
+        chat = SRC / 'ui/screens/chat/conversation'
+        composer = (chat / 'ChatComposer.kt').read_text()
+        click = composer.split('ChatIconButton(primaryIcon, primaryLabel, {', 1)[1].split('}, Modifier.size(32.dp)', 1)[0]
+        capture = click.index('if (!editing) textExit.submit(state, references)')
+        self.assertLess(click.index('else if (!textAction) controlActions.onPrimaryTap()'), capture)
+        for dispatch in ('actions.onSend(state.text)', 'actions.onSupplement(state.text)'):
+            self.assertLess(capture, click.index(dispatch))
+        self.assertLess(composer.index('textExit.outgoing('), composer.index('key(fieldGeneration, fieldEditingKey)'))
+        self.assertIn('val hideHeld = exitEditor != null && state.text.isEmpty()', composer)
+        self.assertIn('.then(outgoingText?.draw ?: Modifier)', composer)
+        text = (chat / 'ComposerTextExit.kt').read_text()
+        self.assertIn('state.draftOwnerKey == frame.owner', text)
+        self.assertLess(text.index('if (!current || state.text.isNotEmpty())'), text.index('LaunchedEffect(frame)'))
+        self.assertIn('drawText(layout,', text)
+        self.assertIn('alpha = 1f - fraction', text)
+        for source in (text, (chat / 'ComposerAttachmentExit.kt').read_text()):
+            self.assertIn('tween(180, easing = FastOutSlowInEasing)', source)
+            self.assertIn('ComposerExitLift.toPx()', source)
+            for forbidden in ('BasicTextField(', 'onTextChange(', 'delay('):
+                self.assertNotIn(forbidden, source)
 
     def test_software_attachment_raster_uses_shader_free_fallbacks(self):
         source = (SRC / 'ui/screens/chat/conversation/ComposerAttachmentExit.kt').read_text()

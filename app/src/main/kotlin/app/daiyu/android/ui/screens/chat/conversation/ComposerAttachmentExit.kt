@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.draw
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import top.yukonga.miuix.kmp.squircle.LocalSquircleEnabled
@@ -66,8 +67,11 @@ internal fun ComposerAttachmentExit(content: @Composable () -> Unit) {
             if (frame.targetHeight == 0 && pixels != null && size.height > 0f) {
                 if (frame.exitStartHeight == 0f) frame.exitStartHeight = size.height
                 // The measured height is the only exit clock, including interrupted entrances.
-                drawImage(pixels, topLeft = Offset(0f, size.height - pixels.height),
-                    alpha = (size.height / frame.exitStartHeight).coerceIn(0f, 1f))
+                val remaining = (size.height / frame.exitStartHeight).coerceIn(0f, 1f)
+                val lift = minOf(ComposerExitLift.toPx() * (1f - remaining), size.height / 2f)
+                translate(top = -lift) {
+                    drawImage(pixels, topLeft = Offset(0f, size.height - pixels.height), alpha = remaining)
+                }
             } else {
                 frame.exitStartHeight = 0f
                 if (frame.targetHeight == 0) {

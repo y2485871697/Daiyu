@@ -66,6 +66,27 @@ class FramePerformanceLogTest {
         assertEquals(0, log.export().getJSONArray("workflow_motion").length())
         assertFalse(File(dir, "workflow-motion-0.jsonl").exists())
     }
+    @Test fun chatScrollRetentionKeepsShortBudgetMissesAndLongStallsFromMainWindowOnly() = fixture { _, log ->
+        log.setEnabled(true)
+        val scrolling = "chat/chat-scroll=drag" + ChatScrollFrameContext(
+            ChatScrollFrameContext.Reply.RECEIVING, bounded = true, following = false).routeSuffix
+        fun window(n: Int, page: String, window: String, maxUs: Long, misses: Int): JSONObject =
+            row(n).put("page", page).put("window", window).put("max_us", maxUs)
+                .put("over_budget_frames", misses).put("frames", org.json.JSONArray().put(0))
+        log.appendRows(log.captureEpoch()!!, listOf(
+            window(1, scrolling, "main", 12_000L, 1),
+            window(2, scrolling, "main", 35_000L, 0),
+            window(3, scrolling, "main", 8_000L, 0),
+            window(4, "chat", "main", 40_000L, 1),
+            window(5, scrolling, "dialog", 40_000L, 1),
+        ))
+        val saved = log.export().getJSONArray("chat_scroll_stalls")
+        assertEquals(2, saved.length())
+        assertEquals(1, saved.getJSONObject(0).getInt("sample"))
+        assertEquals("chat/chat-scroll=drag/chat-reply=receiving/chat-tail=bounded/chat-follow=detached",
+            saved.getJSONObject(0).getString("page"))
+        assertEquals(2, saved.getJSONObject(1).getInt("sample"))
+    }
     @Test fun truncatedRecordDoesNotDestroyValidEventExport() = fixture { dir, log ->
         File(dir, "frames-0.jsonl").writeText("{\"page\":\"chat\"}\n{\"unfinished\"")
         val snapshot = log.export()

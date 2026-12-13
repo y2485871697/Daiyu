@@ -217,8 +217,9 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                     writeRow(bytes, "sidebar-input", sidebarInputFileBytes)
                                 if (row.optString("kind") == "chat_geometry" && row.optString("event") in chatTailFollowEvents)
                                     writeRow(bytes, "chat-tail-follow", chatTailFollowFileBytes)
-                                if (row.optLong("max_us") >= CHAT_SCROLL_STALL_US &&
-                                    row.optString("page").contains("/chat-scroll=") && row.has("frames"))
+                                if (row.optString("window") == "main" && row.optString("page").contains("/chat-scroll=") &&
+                                    (row.optLong("max_us") >= CHAT_SCROLL_STALL_US || row.optInt("over_budget_frames") > 0) &&
+                                    row.has("frames"))
                                     writeRow(bytes, "chat-scroll-stalls", motionFileBytes)
                                 if (row.has("navigation_vsync_us_frame_start_delay_gap") && row.optString("window") == "main")
                                     writeRow(bytes, "navigation-frames", motionFileBytes)

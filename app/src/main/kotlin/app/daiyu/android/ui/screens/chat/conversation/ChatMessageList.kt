@@ -1,6 +1,8 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.diagnostics.ChatScrollFrameContext
+import app.daiyu.android.diagnostics.chatScrollTrace
 import app.daiyu.android.diagnostics.ChatPresentationPhase
 import app.daiyu.android.diagnostics.ChatPresentationSnapshot
 import app.daiyu.android.diagnostics.ChatPresentationTrace
@@ -424,7 +426,9 @@ internal fun StreamingTailContainer(
                         "clip_bottom_px" to clipBottom, "list_visible_top_px" to list?.boundsInWindow()?.top,
                         "list_visible_bottom_px" to list?.boundsInWindow()?.bottom,
                         "viewport_offset_px" to state.viewportOffset, "inner_scroll_px" to state.scrollOffset)
-                clipRect(top = clipTop, bottom = clipBottom) { this@drawWithContent.drawContent() }
+                chatScrollTrace("daiyu.chat.tail.draw") {
+                    clipRect(top = clipTop, bottom = clipBottom) { this@drawWithContent.drawContent() }
+                }
             }
             )
             .then(if (!trackViewport) Modifier else Modifier
@@ -435,7 +439,9 @@ internal fun StreamingTailContainer(
                 })) { measurables, constraints ->
             onViewportMeasure?.invoke()
             val currentViewportHeight = viewportHeight().coerceAtLeast(1)
-            val body = measurables.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+            val body = chatScrollTrace("daiyu.chat.tail.measure") {
+                measurables.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+            }
             // Publish H without querying alignment lines: prefetch must measure, not place this subtree.
             state.paintHeight = body.height
             // A trailing blank line lets the ordinary follower prepare space before its first glyph.
@@ -523,7 +529,7 @@ internal fun StreamingTailContainer(
                 } else state.viewportOffset.coerceIn(0, state.maxOffset)
             }
             state.viewportOffset = q
-            viewport.placeRelative(0, q)
+            chatScrollTrace("daiyu.chat.tail.place") { viewport.placeRelative(0, q) }
         }
     }
 }
@@ -1630,7 +1636,17 @@ internal fun ChatMessageList(
             }
         }
     }
-    app.daiyu.android.diagnostics.ObserveDiagnosticInteraction("chat-scroll") {
+    app.daiyu.android.diagnostics.ObserveDiagnosticInteraction("chat-scroll", readChatScrollContext = {
+        val tail = tailAssistant
+        val reply = when {
+            tail == null -> ChatScrollFrameContext.Reply.NONE
+            tail.isStreaming -> ChatScrollFrameContext.Reply.RECEIVING
+            tail.status == RunStatus.RUNNING -> ChatScrollFrameContext.Reply.RUNNING
+            liveReply -> ChatScrollFrameContext.Reply.PRESENTATION_PENDING
+            else -> ChatScrollFrameContext.Reply.SETTLED
+        }
+        ChatScrollFrameContext(reply, bounded = currentNestedTail.bounded, following = followBottom)
+    }) {
         when {
             !pageActive || !scrollResumed -> "idle"
             currentNestedTail.bounded && currentNestedTail.scroller?.isScrollInProgress == true -> "inner-scroll"
@@ -2593,7 +2609,7 @@ internal fun ChatMessageList(
                             "tail_bounded" to currentNestedTail.bounded, "tail_viewport_offset_px" to currentNestedTail.viewportOffset,
                             "tail_inner_scroll_px" to currentNestedTail.scrollOffset, "tail_max_offset_px" to currentNestedTail.maxOffset)
                     }
-                    if (!initialPositionPending) drawContent()
+                    if (!initialPositionPending) chatScrollTrace("daiyu.chat.list.draw") { drawContent() }
                     traceTailFollowDraw()
                     if (!initialPositionPending) {
                         if (presentationActive && pageActive && scrollResumed && !retainingRows &&
@@ -2928,8 +2944,10 @@ internal fun ChatMessageList(
         }
       }) { measurables, constraints ->
           viewportHeightPx.intValue = constraints.maxHeight
-          val list = measurables.single().measure(constraints)
-          layout(list.width, list.height) { list.placeRelative(0, 0) }
+          val list = chatScrollTrace("daiyu.chat.list.measure") { measurables.single().measure(constraints) }
+          layout(list.width, list.height) {
+              chatScrollTrace("daiyu.chat.list.place") { list.placeRelative(0, 0) }
+          }
       }
 
       Box(Modifier.fillMaxSize().clipToBounds().padding(start = MessageNavigationEdgeInset,

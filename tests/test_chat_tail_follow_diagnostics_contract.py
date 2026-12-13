@@ -17,7 +17,7 @@ class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('Snapshot.withoutReadObservation', draw)
         for field in ('can_follow', 'draw_enabled', 'tail_clipped_below', 'outer_can_scroll', 'inner_at_end'):
             self.assertIn(f'"{field}"', draw)
-        self.assertIn('if (!initialPositionPending) drawContent()\n                    traceTailFollowDraw()', chat)
+        self.assertIn('if (!initialPositionPending) chatScrollTrace("daiyu.chat.list.draw") { drawContent() }\n                    traceTailFollowDraw()', chat)
         press = chat.split('disclosureViewport.pointerDown(followBottom)', 1)[1].split('followBottom = false', 1)[0]
         self.assertIn('"follow_before" to followBottom', press)
         for block in (source, draw, press):

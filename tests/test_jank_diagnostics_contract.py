@@ -52,7 +52,8 @@ class JankDiagnosticsContract(unittest.TestCase):
         for token in ('var remaining = 12', 'if (--remaining > 0', 'end - start < 3_000_000L',
                       '"start_ns", start', '"end_ns", end', 'log.append(epoch', '.take(32)'):
             self.assertIn(token, probe)
-        self.assertIn('host.context(window, token, if (safePhase == "idle") null else "chat-scroll=$safePhase")', s)
+        self.assertIn('host?.context(window, token, route)', s)
+        self.assertIn('if (safePhase == "idle") null else "chat-scroll=$safePhase${details?.routeSuffix.orEmpty()}"', s)
         chat = (APP/'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         self.assertIn('currentNestedTail.scroller?.isScrollInProgress == true -> "inner-scroll"', chat)
 
@@ -129,7 +130,8 @@ class JankDiagnosticsContract(unittest.TestCase):
 
     def test_interaction_observer_reads_only_discrete_phases(self):
         s=(APP/'diagnostics/WindowFramePerformance.kt').read_text().split('internal fun ObserveDiagnosticInteraction',1)[1]
-        self.assertIn('snapshotFlow { current.value() }',s)
+        self.assertIn('val phase = current.value()', s)
+        self.assertIn('phase to details', s)
         self.assertIn('val diagnostic = app.daiyu.android.BuildConfig.JANK_DIAGNOSTICS',s)
         self.assertIn('if (!diagnostic && kind != "chat-scroll") return',s)
         self.assertLess(s.index('if (!diagnostic) return@collect'), s.index('JankDiagnostics.beginPhase'))
@@ -139,13 +141,32 @@ class JankDiagnosticsContract(unittest.TestCase):
         self.assertIn('incident.checkpoint()', (APP/'diagnostics/WindowFramePerformance.kt').read_text())
         for path,kind in [('ui/screens/chat/conversation/ChatMenuLayer.kt','menu'),('ui/screens/chat/conversation/ChatMessageList.kt','chat-scroll'),('ui/navigation/PageBackGestures.kt','navigation'),('ui/components/DaiyuDropdownMenu.kt','popup'),('ui/components/ConversationSidePaneScaffold.kt','drawer')]:
             source=(APP/path).read_text()
-            self.assertIn('ObserveDiagnosticInteraction("'+kind+'")',source)
-            marker='ObserveDiagnosticInteraction("'+kind+'")'
+            marker='ObserveDiagnosticInteraction("'+kind+'"'
+            self.assertIn(marker, source)
             prefix,tail=source.split(marker,1)
             indent=re.match(r'[ \t]*',prefix.rsplit('\n',1)[-1]).group()
             block=re.split(r'(?m)^'+re.escape(indent)+r'\}',tail,maxsplit=1)[0]
             self.assertNotIn('fraction.value',block)
             self.assertNotIn('firstVisibleItemScrollOffset',block)
+
+    def test_chat_scroll_sections_use_only_tracing_and_discrete_reply_details(self):
+        helper = (APP / 'diagnostics/ChatScrollFrameContext.kt').read_text()
+        self.assertIn('if (!chatSystemTraceEnabled()) return block()', helper)
+        self.assertIn('try { block() } finally { Trace.endSection() }', helper)
+        self.assertNotIn('ChatGeometryTrace', helper)
+        chat = (APP / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        label = chat.split('readChatScrollContext = {', 1)[1].split('}) {', 1)[0]
+        for token in ('tail.isStreaming', 'PRESENTATION_PENDING', 'currentNestedTail.bounded', 'following = followBottom'):
+            self.assertIn(token, label)
+        for token in ('ScrollOffset', 'layoutInfo', 'contentHeight', 'listKey'):
+            self.assertNotIn(token, label)
+        for owner in ('list', 'tail'):
+            for stage in ('measure', 'place', 'draw'):
+                self.assertEqual(chat.count('chatScrollTrace("daiyu.chat.' + owner + '.' + stage + '")'), 1)
+        window = (APP / 'diagnostics/WindowFramePerformance.kt').read_text().split('internal fun ObserveDiagnosticInteraction', 1)[1]
+        self.assertLess(window.index('phase != "idle"'), window.index('chatContext.value?.invoke()'))
+        self.assertLess(window.index('Trace.beginAsyncSection(it, cookie)'), window.index('if (!diagnostic) return@collect'))
+        self.assertIn('chatSpan?.let { android.os.Trace.endAsyncSection(it, cookie) }', window.split('} finally {', 1)[1])
 
     def test_concrete_draw_and_freeze_spans_do_not_cross_suspension_as_sync_sections(self):
         helper = (APP/'diagnostics/JankDiagnostics.kt').read_text()

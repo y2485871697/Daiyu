@@ -449,7 +449,11 @@ private fun Context.findFrameActivity(): Activity? {
 
 /** Only discrete labels are observed; animated fractions/coordinates never enter composition. */
 @Composable
-internal fun ObserveDiagnosticInteraction(kind: String, readPhase: () -> String) {
+internal fun ObserveDiagnosticInteraction(
+    kind: String,
+    readChatScrollContext: (() -> ChatScrollFrameContext)? = null,
+    readPhase: () -> String,
+) {
     val diagnostic = app.daiyu.android.BuildConfig.JANK_DIAGNOSTICS
     val context = LocalContext.current
     val host = WindowFramePerformance.forContext(context)
@@ -460,25 +464,47 @@ internal fun ObserveDiagnosticInteraction(kind: String, readPhase: () -> String)
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: context.findFrameActivity()?.window
     val token = remember(host, window, kind) { Any() }
     val current = androidx.compose.runtime.rememberUpdatedState(readPhase)
+    val chatContext = androidx.compose.runtime.rememberUpdatedState(readChatScrollContext)
     val safeKind = kind.takeIf { it in setOf("menu", "popup", "navigation", "drawer", "chat-scroll") } ?: "interaction"
     androidx.compose.runtime.LaunchedEffect(host, window, token, recordNavigation) {
         val cookie = System.identityHashCode(token)
         var activeSpan: String? = null
+        var chatSpan: String? = null
+        var previousPhase: String? = null
         try {
-            androidx.compose.runtime.snapshotFlow { current.value() }.collect { phase ->
+            androidx.compose.runtime.snapshotFlow {
+                val phase = current.value()
+                val details = if (phase != "idle" && chatContext.value != null &&
+                    (diagnostic || host?.recordingPageFrames() == true || chatSystemTraceEnabled())) chatContext.value?.invoke() else null
+                phase to details
+            }.collect { (phase, details) ->
                 val safePhase = phase.takeIf { it in setOf("idle", "entering", "open", "exiting", "retained",
                     "drag", "scroll", "inner-scroll", "predictive", "settle", "forward", "return", "closed", "moving") } ?: "idle"
-                if (safeKind == "chat-scroll") host?.scroll(when (safePhase) {
+                val phaseChanged = previousPhase != safePhase
+                previousPhase = safePhase
+                if (phaseChanged && safeKind == "chat-scroll") host?.scroll(when (safePhase) {
                     "drag" -> BackPerformanceRecorder.Scroll.DRAG
                     "scroll", "inner-scroll" -> BackPerformanceRecorder.Scroll.NON_DRAG_SCROLL
                     else -> BackPerformanceRecorder.Scroll.IDLE
                 })
-                if (!diagnostic && safeKind == "chat-scroll" && window != null && host?.recordingPageFrames() == true)
-                    host.context(window, token, if (safePhase == "idle") null else "chat-scroll=$safePhase")
+                if (safeKind == "chat-scroll") {
+                    val route = if (safePhase == "idle") null else "chat-scroll=$safePhase${details?.routeSuffix.orEmpty()}"
+                    if (window != null && (diagnostic || host?.recordingPageFrames() == true))
+                        host?.context(window, token, route)
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        val nextSpan = route?.takeIf { details != null && chatSystemTraceEnabled() }?.let { "daiyu.$it" }
+                        if (chatSpan != nextSpan) {
+                            chatSpan?.let { android.os.Trace.endAsyncSection(it, cookie) }
+                            nextSpan?.let { android.os.Trace.beginAsyncSection(it, cookie) }
+                            chatSpan = nextSpan
+                        }
+                    }
+                }
                 if (!diagnostic && recordNavigation && window != null)
                     host?.context(window, token, if (safePhase == "idle") null else "navigation=$safePhase")
                 if (!diagnostic) return@collect
-                if (window != null) host?.context(window, token, "$safeKind=$safePhase")
+                if (!phaseChanged) return@collect
+                if (window != null && safeKind != "chat-scroll") host?.context(window, token, "$safeKind=$safePhase")
                 activeSpan?.let { JankDiagnostics.endPhase(it, cookie) }
                 activeSpan = "daiyu.$safeKind=$safePhase"
                 JankDiagnostics.beginPhase(checkNotNull(activeSpan), cookie)
@@ -489,6 +515,7 @@ internal fun ObserveDiagnosticInteraction(kind: String, readPhase: () -> String)
             }
         } finally {
             if (safeKind == "chat-scroll") host?.scroll(BackPerformanceRecorder.Scroll.IDLE)
+            if (Build.VERSION.SDK_INT >= 29) chatSpan?.let { android.os.Trace.endAsyncSection(it, cookie) }
             activeSpan?.let { JankDiagnostics.endPhase(it, cookie) }
             if ((diagnostic || recordNavigation || safeKind == "chat-scroll") && window != null) host?.context(window, token, null)
         }

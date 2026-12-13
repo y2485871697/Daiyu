@@ -1,6 +1,6 @@
 package app.daiyu.android.tasksurface
 
-/** A location preference is NOT a GUI permission, an R08 plan approval, or ask_user. */
+/** A location preference is NOT a GUI permission, a virtual screen grant, or ask_user. */
 internal enum class TaskSurfacePreference { FOREGROUND, BACKGROUND, ASK }
 internal enum class TaskSurface { FOREGROUND, BACKGROUND }
 

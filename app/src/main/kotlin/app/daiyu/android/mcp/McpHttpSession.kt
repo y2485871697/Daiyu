@@ -186,7 +186,7 @@ internal class McpHttpSession(
     }
     companion object {
         const val VERSION = "2025-03-26"
-        private fun createClient() = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        internal fun createClient() = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false)
             // OkHttp can otherwise follow a 503 Retry-After: 0 independently of connection retries.
             .addNetworkInterceptor { chain ->

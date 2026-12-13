@@ -77,7 +77,7 @@ class FeatureHubActivityTest : WiredActivityTestCase() {
         openHub()
         // Exercise a real swipe too, so a collapsed top bar is part of the restored viewport.
         node("page:设置").performTouchInput { swipeUp() }
-        for ((title, page) in listOf("用量统计" to "usage-stats-screen", "Agent任务偏好" to "page:Agent任务偏好")) {
+        for ((title, page) in listOf("用量统计" to "usage-stats-screen", "虚拟屏" to "page:虚拟屏")) {
             val tag = "settings-row:$title"
             reveal(tag, "设置").assertIsDisplayed()
             ui.waitForIdle()
@@ -274,14 +274,14 @@ class FeatureHubActivityTest : WiredActivityTestCase() {
         val catalogEntry = entries.single { it.id == "task_surface" }
         assertEquals(app.daiyu.android.ui.screens.settings.SettingsLocalPage.TASK_SURFACE, catalogEntry.localPage)
         openHub(); entry("task_surface").performClick()
-        node("page:Agent任务偏好").assertExists()
+        node("page:虚拟屏").assertExists()
         node("settings-radio:前台执行").assertExists()
         node("settings-radio:后台执行").assertExists()
         node("settings-radio:每次运行询问").assertExists()
         backToPage(activity, "page:设置"); node("page:设置").assertExists()
 
-        reveal("settings-row:Agent任务偏好", "设置").performClick()
-        node("page:Agent任务偏好").assertExists()
+        reveal("settings-row:虚拟屏", "设置").performClick()
+        node("page:虚拟屏").assertExists()
         backToPage(activity, "page:设置"); node("page:设置").assertExists()
         backToChat(activity); assertDraft("任务位置设置保留草稿")
         assertEquals(before, fixture.database.exportBackup())
@@ -345,7 +345,7 @@ class FeatureHubActivityTest : WiredActivityTestCase() {
             assertEquals(owner.id, fixture.controller.active!!.id)
             assertFalse(fixture.controller.runState(owner)!!.pauseRequested)
             assertEquals(1L, session.cancelled.count); assertEquals(1, fixture.opens.get())
-            entry("task_surface").performClick(); node("page:Agent任务偏好").assertExists()
+            entry("task_surface").performClick(); node("page:虚拟屏").assertExists()
             assertEquals(owner.id, fixture.controller.active!!.id)
             assertFalse(fixture.controller.runState(owner)!!.pauseRequested)
             assertEquals(1L, session.cancelled.count); assertEquals(1, fixture.opens.get())

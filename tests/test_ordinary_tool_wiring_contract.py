@@ -29,7 +29,8 @@ class OrdinaryToolWiringContract(unittest.TestCase):
         self.assertNotIn('requested == null || requested == target', gui)
         self.assertIn('current = null; observation = null', gui)
         self.assertIn('replacementRejection(owner, authorization)', gui)
-        self.assertIn('backgroundSupported = false', gui)
+        self.assertIn('backgroundSupported = virtual != null', gui)
+        self.assertLess(gui.index('return screen.execute('), gui.index('when (foregroundOccupancy())'))
         self.assertIn('TASK_SURFACE_BACKGROUND_UNSUPPORTED', gui)
 
     def test_job_prepare_has_no_backend_open_and_retains_workspace(self):

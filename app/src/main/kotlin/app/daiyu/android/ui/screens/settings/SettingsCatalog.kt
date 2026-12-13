@@ -47,8 +47,8 @@ internal object SettingsCatalog {
             SettingsEntry("platform_tools", "平台只读工具与私密出站", DaiyuIcons.Shield, SettingControl.PAGE),
             SettingsEntry("browser", "浏览器", DaiyuIcons.Browser, SettingControl.PAGE, FeatureRoute.BROWSER_SETTINGS),
             SettingsEntry("linux", "Linux 工具环境", DaiyuIcons.Terminal, SettingControl.PAGE, FeatureRoute.LINUX_SETTINGS, summary = "运行环境与可选工具"),
-            SettingsEntry("task_surface", "Agent任务偏好", DaiyuIcons.VirtualScreen, SettingControl.PAGE,
-                localPage = SettingsLocalPage.TASK_SURFACE, summary = "前台、后台或每次询问"),
+            SettingsEntry("task_surface", "虚拟屏", DaiyuIcons.VirtualScreen, SettingControl.PAGE,
+                localPage = SettingsLocalPage.TASK_SURFACE, summary = "后台连接与任务执行位置"),
         )),
         SettingsGroup("data", "数据与记录", "用量、备份与诊断日志", listOf(
             SettingsEntry("usage", "用量统计", DaiyuIcons.Chart, SettingControl.PAGE, FeatureRoute.USAGE_STATS, summary = "对话、Token 与模型用量"),

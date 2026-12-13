@@ -46,7 +46,7 @@ class MessageEditRevalidationContract(unittest.TestCase):
         receipt_owner = source.split('fun messageActionOwnerCurrent() =', 1)[1].split('val messageCallbacks', 1)[0]
         for required in ('displayWindow == null', 'editorOwnerMatches()', 'draftRevision == renderedDraftRevision',
                          'retainedPage == "chat"', '!sidebarVisible', 'terminalEditor == null',
-                         'virtualDisplayEditor == null', '!videoSending', '!imageHost.sending', '!shizukuWritesBlocked'):
+                         '!videoSending', '!imageHost.sending', '!shizukuWritesBlocked'):
             self.assertIn(required, receipt_owner)
         host = (SRC / 'ControllerMessageActions.kt').read_text()
         self.assertIn('if (lease !== token || !isCurrent()) {', host)

@@ -23,7 +23,7 @@ class BackgroundExecutionContract(unittest.TestCase):
         self.assertLess(send.index("!beginExecution(token)"), send.index("val frozenDraft"))
         self.assertIn("retainExecution(token, assistant)", send)
         begin = controller.split("private fun beginExecution(", 1)[1].split("private fun retainExecution", 1)[0]
-        for token in ["acquireExecution {", "token.revoked = true", "token.cancellation.cancel()", "stop(owner)", "backgroundRuns[owner.runId]"]:
+        for token in ["acquireExecution {", "token.revoke(PreparationRevocation.EXECUTION_LEASE)", "token.cancellation.cancel()", "stop(owner)", "backgroundRuns[owner.runId]"]:
             self.assertIn(token, begin)
         self.assertIn("app.daiyu.android.execution.UserExecutionService.acquire(application, onStop)", controller)
         service = (APP / "execution/UserExecutionService.kt").read_text()
@@ -50,16 +50,6 @@ class BackgroundExecutionContract(unittest.TestCase):
             main = (APP / "MainActivity.kt").read_text()
             self.assertNotIn(forbidden, main)
 
-    def test_unknown_cleanup_fixture_keeps_local_lease_without_poisoning_process_service(self):
-        fixture = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ControllerVirtualDisplayParentTest.kt").read_text()
-        self.assertIn("import app.daiyu.android.execution.UserExecutionLeases", fixture)
-        self.assertNotIn("val execution = app.daiyu.android.execution", fixture)
-        self.assertIn("UserExecutionLeases().apply { started(attach()) }", fixture)
-        self.assertIn("acquireExecution = { onStop -> execution.acquire(onStop) }", fixture)
-        unknown = fixture.split("fun testReleaseReceiptUnknownRetainsSameSessionRunIdentityAndExclusiveLease()", 1)[1].split("fun testProductionCleanup", 1)[0]
-        self.assertEqual(2, unknown.count("assertEquals(1, f.execution.count())"))
-        self.assertNotIn("execution.revoke", fixture)
-        self.assertNotIn("execution.retireIfIdle", fixture)
 
     def test_foreground_and_background_share_touch_usage_and_tick_rate(self):
         engine = (ROOT / "core-domain/src/main/kotlin/app/daiyu/android/domain/haptics/HapticEngine.kt").read_text()

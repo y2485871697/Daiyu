@@ -2,8 +2,6 @@ package app.daiyu.android.integration.tools
 
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as TraceCode
-import app.daiyu.android.ControllerVirtualDisplaySession
-import app.daiyu.android.vdapproval.R08CleanupApprovalRequest
 import app.daiyu.android.gui.GuiRunSession
 import app.daiyu.android.gui.GuiScreenToolFactory
 import app.daiyu.android.domain.*
@@ -58,11 +56,6 @@ internal class RunCatalogTools(
     // Host factories run only after Runner supplies its actual opaque execution owner.
     private val authorizationFactory: ((RunExecutionOwner) -> TaskAuthorization)? = null,
     private val generationFactory: ((RunExecutionOwner, SessionCapabilities, TaskAuthorization) -> RunGenerationTools)? = null,
-    private val virtualDisplayFactory: ((RunExecutionOwner, SessionCapabilities, TaskAuthorization) -> R08VirtualDisplayCatalogLeaf)? = null,
-    // Return an UNBOUND session; this catalog invokes its authorizationFactory with Runner's token.
-    // Session owns authorization and its leaf; never also supply authorizationFactory or a leaf factory.
-    virtualDisplaySession: ControllerVirtualDisplaySession? = null,
-    private val virtualDisplaySessionFactory: ((RunExecutionOwner, SessionCapabilities) -> ControllerVirtualDisplaySession)? = null,
     private val memoryContext: app.daiyu.android.assistants.AssistantRunContext? = null,
     // Explicit trusted child admission only. Runs at worker schema setup, NOT in bindOwner,
     // and only after the parent Runner's durable admission. Text-only tools are unchanged.
@@ -83,10 +76,7 @@ internal class RunCatalogTools(
 ) : CatalogTool, ReceiptBatchToolExecutor, AutoCloseable {
     // No temporary owner or authorization for generation. Legacy read-only callers retain
     // their empty authorization; a host factory never falls back to one if binding fails.
-    private val usesVirtualDisplaySession = virtualDisplaySession != null || virtualDisplaySessionFactory != null
-    @Volatile private var retainedVirtualDisplaySession = virtualDisplaySession
-    private var virtualDisplaySessionDrained = false
-    private val initialAuthorization: TaskAuthorization? = authorization ?: if (authorizationFactory != null || usesVirtualDisplaySession) {
+    private val initialAuthorization: TaskAuthorization? = authorization ?: if (authorizationFactory != null) {
         terminal?.authorization ?: terminalJobs?.authorization // Pre-approved terminal pins the exact object.
     } else run {
         require(shizuku == null) { "shizuku_task_authorization_required" }
@@ -94,7 +84,6 @@ internal class RunCatalogTools(
         require(browser == null) { "browser_task_authorization_required" }
         require(gui == null) { "gui_task_authorization_required" }
         require(generationFactory == null) { "generation_task_authorization_required" }
-        require(virtualDisplayFactory == null) { "virtual_display_task_authorization_required" }
         TaskAuthorization(capabilities.sessionId, runId.value)
     }
     @Volatile private var boundAuthorization: TaskAuthorization? = null
@@ -108,16 +97,12 @@ internal class RunCatalogTools(
             require(it.authorization === initialAuthorization && it.plan.conversationId == conversationId &&
                 it.plan.runId == runId && it.plan.sessionId == capabilities.sessionId) { "terminal_job_approval_mismatch" }
         }
-        require(virtualDisplaySession == null || virtualDisplaySessionFactory == null) { "virtual_display_session_ambiguous" }
-        require(!usesVirtualDisplaySession || (virtualDisplayFactory == null && authorizationFactory == null)) {
-            "virtual_display_session_factory_conflict"
-        }
         require(mcp == null || liveMcp == null) { "mcp_modes_conflict" }
-        require(mcp == null || (authorization === mcp.authorization && authorizationFactory == null && !usesVirtualDisplaySession)) {
+        require(mcp == null || (authorization === mcp.authorization && authorizationFactory == null)) {
             "mcp_task_authorization_required"
         }
         require(platformAction == null || (authorization === platformAction.authorization &&
-            authorizationFactory == null && !usesVirtualDisplaySession &&
+            authorizationFactory == null &&
             platformAction.conversationId == conversationId && platformAction.runId == runId)) {
             "platform_task_authorization_required"
         }
@@ -156,7 +141,6 @@ internal class RunCatalogTools(
 
     @Volatile private var background: RunChildTasks? = null
     @Volatile private var generation: GenerationCatalogLeaf? = null
-    @Volatile private var virtualDisplay: R08VirtualDisplayCatalogLeaf? = null
     private var browserTools: List<RegisteredTool> = emptyList()
     @Volatile private var commands: RunCommandTools? = null
     @Volatile private var ordinary: List<RunOwnedToolScope> = emptyList()
@@ -177,22 +161,10 @@ internal class RunCatalogTools(
         }
         var createdBackground: RunChildTasks? = null
         var createdGeneration: GenerationCatalogLeaf? = null
-        var createdVirtualDisplay: R08VirtualDisplayCatalogLeaf? = null
         var createdCommands: RunCommandTools? = null
         try {
             // No catalog lifecycle/setup lock is held across host code or external open.
-            val session = retainedVirtualDisplaySession ?: virtualDisplaySessionFactory?.let { factory ->
-                createResource(TraceCode.CLEANUP_VIRTUAL_DISPLAY) { factory(owner, capabilities) }.also { created ->
-                    // Keep the returned session even if close won while its factory was running.
-                    synchronized(closeLock) { retainedVirtualDisplaySession = created }
-                }
-            }
-            if (closed.get()) {
-                session?.let { stopResources(listOf(it)) }
-                error("run_closed")
-            }
             val authorization = when {
-                session != null -> session.authorizationFactory(owner)
                 authorizationFactory != null -> authorizationFactory.invoke(owner)
                 else -> checkNotNull(initialAuthorization)
             }
@@ -217,11 +189,6 @@ internal class RunCatalogTools(
                 createResource(TraceCode.CLEANUP_GENERATION) { GenerationCatalogLeaf(factory(owner, capabilities, authorization)) }
             }
             check(!closed.get()) { "run_closed" }
-            createdVirtualDisplay = virtualDisplayFactory?.let { factory ->
-                createResource(TraceCode.CLEANUP_VIRTUAL_DISPLAY) { factory(owner, capabilities, authorization) }
-            }
-            // Retain the returned handle even if bind throws or close wins the race.
-            createdVirtualDisplay?.bind(owner, capabilities, authorization)
             createdCommands = commandFactory?.let { factory ->
                 createResource(TraceCode.CLEANUP_FIXED_COMMAND) { factory(owner, authorization) }
             }
@@ -233,7 +200,6 @@ internal class RunCatalogTools(
                 // Retain late resources even after close so their physical drain is observed.
                 background = createdBackground
                 generation = createdGeneration
-                virtualDisplay = createdVirtualDisplay
                 if (closed.get()) false else {
                     browserTools = boundBrowserTools
                     boundAuthorization = authorization
@@ -246,7 +212,6 @@ internal class RunCatalogTools(
             synchronized(closeLock) {
                 background = createdBackground
                 generation = createdGeneration
-                virtualDisplay = createdVirtualDisplay
                 commands = createdCommands
             }
             close()
@@ -303,8 +268,6 @@ internal class RunCatalogTools(
                 gui?.let { GuiScreenToolFactory.create(it, screenImages).forEach { tool -> registry.register(tool) } }
                 mcp?.registeredTools()?.forEach { registry.register(it) }
                 generation?.registeredTools?.forEach { registry.register(it) }
-                virtualDisplay?.registeredTools?.forEach { registry.register(it) }
-                retainedVirtualDisplaySession?.registeredTools(bound, capabilities, authorization)?.forEach { registry.register(it) }
                 val snapshot = registry.snapshot().let { catalog -> allowedToolNames?.let(catalog::restrictedTo) ?: catalog }
                 // Exact, short-lived screen confirmations never suspend through a user barrier.
                 // A suspended receipt completes outside this catalog's final-result boundary.
@@ -362,7 +325,6 @@ internal class RunCatalogTools(
         // A closed catalog cannot open a leaf ticket: leaf revocation is already final.
         if (!beginDispatch()) return batch.invocations.map { ToolDispatchResult(it.id, DispatchOutcome.NotExecuted("run_closed")) }
         try {
-            batch.begin()
             return checkNotNull(bridge) { "catalog_not_prepared" }.execute(message, batch.invocations) { closed.get() || cancelled() }
                 .also(batch::finish)
         } catch (failure: Throwable) {
@@ -380,16 +342,12 @@ internal class RunCatalogTools(
         if (!beginDispatch()) return ReceiptBatchStart.Completed(
             batch.invocations.map { ToolDispatchResult(it.id, DispatchOutcome.NotExecuted("run_closed")) })
         try {
-            batch.begin()
             return checkNotNull(bridge) { "catalog_not_prepared" }.start(message, batch.invocations) { closed.get() || cancelled() }
                 .also { result ->
                     when (result) {
                         is ReceiptBatchStart.Completed -> batch.finish(result.receipts)
                         // The central dispatcher only suspends a singleton USER_BARRIER.
-                        // Any R08 + barrier batch is rejected whole before execution.
-                        // An unexpected suspension must leave its ticket pending/Unknown,
-                        // never masquerade as a final result or an empty successful batch.
-                        is ReceiptBatchStart.Suspended -> check(!batch.hasTicket) { "virtual_display_unexpected_suspension" }
+                        is ReceiptBatchStart.Suspended -> Unit
                     }
                 }
         } catch (failure: Throwable) {
@@ -398,39 +356,15 @@ internal class RunCatalogTools(
         } finally { endDispatch() }
     }
 
-    /** A relevant batch holds the immutable ORIGINAL WHOLE batch, not a filtered R08 subset.
-     * Pure ask_user can suspend/resume independently: it owns no virtual-display operations.
-     * All leaf/journal calls run outside closeLock. Missing/throwing feedback is never success. */
     private inner class CatalogBatch(val invocations: List<ToolInvocation>) {
-        private val relevant = invocations.any {
-            it.name == R08VirtualDisplayCatalogLeaf.WRITE_TOOL || it.name == R08VirtualDisplayCatalogLeaf.READ_TOOL
-        }
-        private val leaf = virtualDisplay?.takeIf { relevant }
-        private val session = retainedVirtualDisplaySession?.takeIf { relevant }
-        private var ticket: R08VirtualDisplayCatalogLeaf.BatchTicket? = null
-        private var sessionTicket: ControllerVirtualDisplaySession.BatchTicket? = null
         private var finalForwarded = false
-        val hasTicket: Boolean get() = ticket != null || sessionTicket != null
-        fun begin() {
-            // Mutually exclusive routes. The Session already owns its leaf: never bind another.
-            if (session != null) sessionTicket = session.beginBatch(invocations)
-            else ticket = leaf?.beginBatch(invocations)
-        }
         fun finish(results: List<ToolDispatchResult>) {
             check(!finalForwarded) { "catalog_batch_already_finished" }
             finalForwarded = true // Consume before external feedback, even if feedback throws.
-            try { observeOutcomes(invocations, results) }
-            finally {
-                if (session != null) sessionTicket?.let { session.finishBatch(it, results) }
-                else ticket?.let { checkNotNull(leaf).finishBatch(it, results) }
-            }
+            observeOutcomes(invocations, results)
         }
         fun unconfirmed() {
             fenceUncertainTools(invocations.map { it.name }.toSet())
-            if (leaf != null || session != null) synchronized(closeLock) {
-                recordCloseFailure(TraceCode.CLEANUP_VIRTUAL_DISPLAY, CleanupPhase.BATCH, "virtual_display_batch_unconfirmed")
-            }
-            // Do not invent results or finish a ticket when no final central result exists.
         }
     }
     private fun observeOutcomes(invocations: List<ToolInvocation>, results: List<ToolDispatchResult>) {
@@ -483,8 +417,7 @@ internal class RunCatalogTools(
             closed.set(true)
             generation?.revokeAdmission()
             // Fence the terminal before stopping other resources; join is observed separately.
-            // R08 close is revocation only. Never synthesize a release/shutdown operation.
-            claimStops(listOfNotNull(mcp, liveMcp, gui, browser, generation, virtualDisplay, retainedVirtualDisplaySession, terminalLeaf, terminalJobs, commands, shizuku, platformAction, background, children, deviceResources, skills, referenceReader) + ordinary)
+            claimStops(listOfNotNull(mcp, liveMcp, gui, browser, generation, terminalLeaf, terminalJobs, commands, shizuku, platformAction, background, children, deviceResources, skills, referenceReader) + ordinary)
         }
         browser?.revoke()
         stopClaimed(resources)
@@ -524,7 +457,6 @@ internal class RunCatalogTools(
         resource is RunCommandTools -> TraceCode.CLEANUP_FIXED_COMMAND
         resource is GenerationCatalogLeaf -> TraceCode.CLEANUP_GENERATION
         resource is RunChildTasks -> TraceCode.CLEANUP_BACKGROUND
-        resource is R08VirtualDisplayCatalogLeaf || resource is ControllerVirtualDisplaySession -> TraceCode.CLEANUP_VIRTUAL_DISPLAY
         resource is RunOwnedToolScope -> TraceCode.CLEANUP_ORDINARY
         else -> TraceCode.CLEANUP_OTHER
     }
@@ -537,98 +469,10 @@ internal class RunCatalogTools(
     }
     internal fun revokeChildren() { background?.revoke() }
 
-    /** Same retained object for the accepted-run record/UI/explicit maintenance; never a new owner.
-     * Factories MUST retain it in that record before returning (including failed/late binding).
-     * Do not clear that record on close, cancellation, Unknown or a Runner stop request. */
-    internal fun virtualDisplaySessionForRetention(): ControllerVirtualDisplaySession? = retainedVirtualDisplaySession
-
-    /** Caller holds closeLock. This is LOCAL drain, not physical owner exit and not the final
-     * catalog Drained callback (which deliberately waits for this session). Never observe the
-     * session to probe this gate: cleanup must be possible while its initialized owner is alive.
-     * Closed admission + zero creations/dispatches includes final whole-batch forwarding.
-     */
     private fun localDrainReadyLocked(): Boolean =
         closed.get() && observingClose && observationsStarted && !registeringObservations &&
             activeCreations == 0 && activeDispatches == 0 && pendingStops == 0 &&
             remainingObservations == 0 && closeFailure == null
-
-    /** Pure identity/local-state check. Parent Runner/retention/UI evidence is ADDITIONAL;
-     * passing that evidence never bypasses the catalog's private lifecycle accounting. */
-    internal fun virtualDisplayCleanupLocallyDrained(original: ControllerVirtualDisplaySession): Boolean =
-        synchronized(closeLock) { retainedVirtualDisplaySession === original && localDrainReadyLocked() }
-
-    /** Explicit non-releasing preparation. No observe, lease release or owner I/O. */
-    internal fun prepareVirtualDisplayCleanupOnWorker(original: ControllerVirtualDisplaySession,
-        parentDrained: Boolean): R08CleanupApprovalRequest? {
-        check(android.os.Looper.getMainLooper()?.thread !== Thread.currentThread()) { "virtual_display_worker_required" }
-        if (!parentDrained || !virtualDisplayCleanupLocallyDrained(original)) return null
-        return original.prepareInitializedCleanupOnWorker(parentDrained = true)
-    }
-
-    internal fun shutdownVirtualDisplayUninitializedOnWorker(original: ControllerVirtualDisplaySession,
-        parentDrained: Boolean, admissionStillValid: () -> Boolean = { true }): Boolean {
-        check(android.os.Looper.getMainLooper()?.thread !== Thread.currentThread()) { "virtual_display_worker_required" }
-        if (!parentDrained || !virtualDisplayCleanupLocallyDrained(original)) return false
-        return original.shutdownUninitializedOnceOnWorker(parentDrained = true,
-            admissionStillValid = admissionStillValid)
-    }
-
-    internal fun observeVirtualDisplayTasksOnWorker(original: ControllerVirtualDisplaySession,
-        parentDrained: Boolean): ControllerVirtualDisplaySession.TasksResult {
-        check(android.os.Looper.getMainLooper()?.thread !== Thread.currentThread()) { "virtual_display_worker_required" }
-        if (!parentDrained || !virtualDisplayCleanupLocallyDrained(original))
-            return ControllerVirtualDisplaySession.TasksResult.Unavailable
-        return original.observeTasksOnceOnWorker(true)
-    }
-
-    internal fun prepareVirtualDisplayTaskHandoffOnWorker(original: ControllerVirtualDisplaySession,
-        tasks: ControllerVirtualDisplaySession.RetainedTasks, selected: List<Int>, parentDrained: Boolean,
-        admissionStillValid: () -> Boolean): R08CleanupApprovalRequest? {
-        check(android.os.Looper.getMainLooper()?.thread !== Thread.currentThread()) { "virtual_display_worker_required" }
-        if (!parentDrained || !virtualDisplayCleanupLocallyDrained(original)) return null
-        return original.prepareTaskHandoffOnWorker(tasks, selected, true, admissionStillValid)
-    }
-
-    /** Recheck the SAME gate at send admission; an earlier preparation/approval is not drain
-     * evidence. The session still owns approval, fixed journal intent and one-attempt semantics.
-     * No external/session code runs under closeLock. Closed local admission cannot reopen.
-     */
-    internal fun releaseVirtualDisplayCleanupOnWorker(original: ControllerVirtualDisplaySession,
-        request: R08CleanupApprovalRequest, parentDrained: Boolean,
-        admissionStillValid: () -> Boolean = { true }): ControllerVirtualDisplaySession.CleanupResult {
-        check(android.os.Looper.getMainLooper()?.thread !== Thread.currentThread()) { "virtual_display_worker_required" }
-        if (!parentDrained || !virtualDisplayCleanupLocallyDrained(original))
-            return ControllerVirtualDisplaySession.CleanupResult.UNAVAILABLE
-        return original.releaseInitializedOnceOnWorker(request, parentDrained = true,
-            admissionStillValid = admissionStillValid)
-    }
-
-    /** Explicit WORKER maintenance after closeWithResult has begun and the parent's Runner has
-     * actually returned/joined. A stop request is not parentDrained. Local creation, dispatch,
-     * final forwarding, stop actions and other resource observations must also have finished.
-     * No owner I/O or lease release runs on the UI/control lane or under closeLock.
-     * Unknown is an observation, not a retry of any write: retain and observe physical exit later.
-     * Only Drained permits removing the accepted-run/session retention record.
-     * Uninitialized shutdown, if needed, remains a separate explicit session worker operation. */
-    internal fun observeVirtualDisplayCloseOnWorker(parentDrained: Boolean): RunCatalogCloseResult {
-        check(android.os.Looper.getMainLooper()?.thread !== Thread.currentThread()) { "virtual_display_worker_required" }
-        val session = synchronized(closeLock) {
-            if (!parentDrained || !localDrainReadyLocked())
-                return RunCatalogCloseResult.Unknown("virtual_display_parent_pending")
-            // Read the retained handle atomically with creation-drain evidence: a late factory
-            // must not be mistaken for the never-created case.
-            retainedVirtualDisplaySession
-        }
-        // No session after a successful local drain means its factory was never entered.
-        // A throwing/unfinished factory cannot pass localDrained (failure/creation accounting).
-        val result = session?.observeCloseOnWorker(parentDrained = true)
-        if (result != null && result != ControllerVirtualDisplaySession.CloseResult.Drained) {
-            return RunCatalogCloseResult.Unknown("virtual_display_close_unconfirmed")
-        }
-        synchronized(closeLock) { virtualDisplaySessionDrained = true }
-        notifyClosed()
-        return RunCatalogCloseResult.Drained
-    }
 
     /** Legacy callback means DRAINED only. External bindings must use closeWithResult instead. */
     internal fun closeWhenIdle(onClosed: () -> Unit) = closeWithResult {
@@ -652,7 +496,7 @@ internal class RunCatalogTools(
             else {
                 observationsStarted = true
                 registeringObservations = true
-                remainingObservations = 13 + ordinary.size
+                remainingObservations = 12 + ordinary.size
                 true
             }
         }
@@ -712,16 +556,6 @@ internal class RunCatalogTools(
                 if (generation == null) done(RunCatalogCloseResult.Drained)
                 else generation!!.observeClose(done)
             }
-            observeResourceClose(virtualDisplay) { done ->
-                val leaf = virtualDisplay
-                if (leaf == null) done(RunCatalogCloseResult.Drained)
-                else leaf.observeClose { result ->
-                    done(when (result) {
-                        R08VirtualDisplayCloseResult.Drained -> RunCatalogCloseResult.Drained
-                        is R08VirtualDisplayCloseResult.Unknown -> RunCatalogCloseResult.Unknown(result.code)
-                    })
-                }
-            }
             synchronized(closeLock) { registeringObservations = false }
         }
         notifyClosed()
@@ -753,7 +587,7 @@ internal class RunCatalogTools(
     private var workspaceReleaseFinished = false
     private fun notifyClosed() {
         val release = synchronized(closeLock) {
-            if (localDrainReadyLocked() && (!usesVirtualDisplaySession || virtualDisplaySessionDrained) &&
+            if (localDrainReadyLocked() &&
                 workspacePin != null && !workspaceReleaseStarted) {
                 workspaceReleaseStarted = true
                 true
@@ -770,7 +604,6 @@ internal class RunCatalogTools(
             if (closeResult == null && observationsStarted && !registeringObservations &&
                 activeCreations == 0 && pendingStops == 0 && activeDispatches == 0 &&
                 (closeFailure != null || (remainingObservations == 0 &&
-                    (!usesVirtualDisplaySession || virtualDisplaySessionDrained) &&
                     (workspacePin == null || workspaceReleaseFinished)))) {
                 closeResult = closeFailure ?: RunCatalogCloseResult.Drained
             }

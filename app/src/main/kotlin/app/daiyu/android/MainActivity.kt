@@ -146,11 +146,6 @@ import app.daiyu.android.ui.screens.search.ConversationSearchScreen
 import app.daiyu.android.ui.app.SearchHistoryDialog
 import app.daiyu.android.ui.screens.search.MessageSearchScreen
 import app.daiyu.android.ui.screens.stats.UsageStatsScreen
-import app.daiyu.android.vdapproval.R08PlanEditorHost
-import app.daiyu.android.vdapproval.R08PlanEditor
-import app.daiyu.android.vdapproval.R08FrozenPlan
-import app.daiyu.android.vdapproval.R08CleanupUiOwner
-import app.daiyu.android.vdapproval.R08CleanupApprovalRequest
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.ui.graphics.asImageBitmap
@@ -667,7 +662,7 @@ class MainActivity : ComponentActivity() {
         activityUsable() && voiceForeground &&
             selectionReady && controller.ready && !controller.dataBusy &&
             !imageHost.sending && !shizukuWritesBlocked && terminalEditor == null &&
-            virtualDisplayEditor == null && virtualDisplayPlanVisit == null && !videoSending && pendingTextSend == null &&
+            !videoSending && pendingTextSend == null &&
             controller.textSendState() == null &&
             target.conversationId == selected?.id?.value &&
             target.editorGeneration == editorGeneration &&
@@ -996,7 +991,7 @@ class MainActivity : ComponentActivity() {
         videoDialog?.dismiss(); videoDialog = null
         if (detachHost && controller.ownsVideoUi(videoUi)) videoHost.detach()
     }
-    private fun videoComposerAvailable(mixedHandoff: Boolean = false) = terminalEditor == null && virtualDisplayEditor == null && virtualDisplayPlanVisit == null &&
+    private fun videoComposerAvailable(mixedHandoff: Boolean = false) = terminalEditor == null &&
         shizukuEditor == null && mcpApproval == null && !mcpPreparing && browserApproval == null && generationApproval == null &&
         pendingTextSend == null && controller.textSendState() == null &&
         (mixedHandoff || !imageHost.busy) && !imageHost.selecting && !shizukuWritesBlocked &&
@@ -1143,7 +1138,7 @@ class MainActivity : ComponentActivity() {
     private var shizukuInFlight by mutableStateOf<ControllerShizukuPreparation?>(null)
     private val shizukuWritesBlocked: Boolean get() = shizukuInFlight != null ||
         controller.shizukuPreparation()?.isSubmitted() == true || controller.generationSubmissionPending() ||
-        controller.virtualDisplayEntry() != null || virtualDisplayPlanVisit != null || controller.guiBlocksConversation(selected?.id)
+        controller.guiBlocksConversation(selected?.id)
     private val imagePicker = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         imageHost.picked(if (videoSending || videoHost.state.fenced) emptyList() else uris)
     }
@@ -1196,7 +1191,7 @@ class MainActivity : ComponentActivity() {
     private fun composerShortcutAvailable() = activityUsable() && selectionReady && retainedPage == "chat" &&
         !sidebarVisible && inlineMessageEditor == null && controller.ready && !controller.dataBusy && chatState.composer.enabled &&
         pendingTextSend == null && controller.textSendState() == null && !imageHost.sending && !videoSending &&
-        !shizukuWritesBlocked && terminalEditor == null && virtualDisplayEditor == null && guiEditor == null
+        !shizukuWritesBlocked && terminalEditor == null && guiEditor == null
     private fun shortcutPickPresented(pick: ComposerShortcutPick) = composerShortcutPick === pick &&
         composerShortcutAvailable() && selected?.id == pick.owner.conversationId &&
         editorGeneration == pick.owner.editorGeneration && draftRevision == pick.owner.draftRevision && draft == pick.text
@@ -1311,7 +1306,7 @@ class MainActivity : ComponentActivity() {
         pendingTextSend != null || controller.textSendState() != null -> EntryReason.TEXT_SEND_PENDING
         (inlineMessageEditor?.uncertain ?: composerMediaOwnsDraft()) -> EntryReason.EDITOR_OR_MEDIA_BUSY
         videoSending || shizukuWritesBlocked -> EntryReason.WRITE_IN_PROGRESS
-        terminalEditor != null || virtualDisplayEditor != null || virtualDisplayPlanVisit != null ||
+        terminalEditor != null ||
             guiEditor != null || shizukuEditor != null || browserApproval != null || browserPreparing ||
             generationApproval != null || generationRequest != null || mcpApproval != null || mcpPreparing || prompt != null -> EntryReason.ANOTHER_ENTRY_PENDING
         else -> null
@@ -1440,7 +1435,7 @@ class MainActivity : ComponentActivity() {
             // Opening revokes even without a visit; closing cannot revive clicks rendered behind it.
             if (value != sidebarVisibleState) revokeContextManagementEntry()
             if (value && !sidebarVisibleState) revokeCommandApproval()
-            if (value && !sidebarVisibleState) { revokeChatReferencePick(); voiceConversationDialogOwner = null; revokePlatformActionVisit(); cancelBrowserDownloadVisit(); revokeTerminalJobsVisit(); stopCascadeVoice(); pauseNonCallVoice(keepDictation = true); fenceVideoRoute(VideoRouteInvalidation.SIDEBAR); cancelGenerationEditor(); cancelGenerationOutputs(); cancelTerminalEditor(); cancelVirtualDisplayEditor(); leaveGuiEditor(); cancelMcpEditor() }
+            if (value && !sidebarVisibleState) { revokeChatReferencePick(); voiceConversationDialogOwner = null; revokePlatformActionVisit(); cancelBrowserDownloadVisit(); revokeTerminalJobsVisit(); stopCascadeVoice(); pauseNonCallVoice(keepDictation = true); fenceVideoRoute(VideoRouteInvalidation.SIDEBAR); cancelGenerationEditor(); cancelGenerationOutputs(); cancelTerminalEditor(); leaveGuiEditor(); cancelMcpEditor() }
             sidebarVisibleState = value
             refreshFloatingCall()
         }
@@ -1575,7 +1570,7 @@ class MainActivity : ComponentActivity() {
                 reconnectSettingsPageOwner?.revoke()
                 reconnectSettingsPageOwner = null
             }
-            if (value != retainedPageState) { stopCascadeVoice(); pauseNonCallVoice(keepDictation = true); fenceVideoRoute(VideoRouteInvalidation.PAGE_CHANGE); cancelGenerationOutputs(); cancelVirtualDisplayEditor(); leaveGuiEditor() }
+            if (value != retainedPageState) { stopCascadeVoice(); pauseNonCallVoice(keepDictation = true); fenceVideoRoute(VideoRouteInvalidation.PAGE_CHANGE); cancelGenerationOutputs(); leaveGuiEditor() }
             if (value != "models") { modelSaveOwner?.revoke(); modelSaveOwner = null }
             if (value != "session-gateway") {
                 gatewayOwner?.revoke(); gatewayOwner = null
@@ -1872,25 +1867,6 @@ class MainActivity : ComponentActivity() {
         var jobPreparation by mutableStateOf<ControllerTerminalJobPreparation?>(null)
     }
     private var terminalEditor by mutableStateOf<TerminalEditor?>(null)
-    private class VirtualDisplayPlanVisit(val conversation: Conversation?,
-        val editor: ChatController.TextSendOwner, val text: String) {
-        val host = R08PlanEditorHost()
-    }
-    private var virtualDisplayPlanVisit by mutableStateOf<VirtualDisplayPlanVisit?>(null)
-    private class VirtualDisplayCleanupVisit(val entry: ControllerVirtualDisplayEntry,
-        val owner: R08CleanupUiOwner, val adapter: ControllerVirtualCleanupAdapter) {
-        var request by mutableStateOf<R08CleanupApprovalRequest?>(null)
-        var decided by mutableStateOf(false)
-        var status by mutableStateOf("请选择显式观察任务或仅申请 Release；打开页面不执行 owner 操作。")
-        var tasks by mutableStateOf<ControllerVirtualDisplaySession.RetainedTasks?>(null)
-        var selectedTaskIds by mutableStateOf<Set<Int>>(emptySet())
-        var busy by mutableStateOf(false)
-        var observationStarted by mutableStateOf(false)
-        var shutdownStarted by mutableStateOf(false)
-    }
-    // Workers read only this atomic owner, never Compose state or the current text editor.
-    private val currentCleanupOwner = AtomicReference<R08CleanupUiOwner?>(null)
-    private var virtualDisplayCleanupVisit by mutableStateOf<VirtualDisplayCleanupVisit?>(null)
     private class TaskLocationVisit(val owner: Any, val surface: ControllerTaskSurface,
         val current: () -> Boolean, val proceed: () -> Unit, val cancel: () -> Unit) {
         // These closures retain the exact leaf question identity, not a lookup of the latest one.
@@ -1899,8 +1875,6 @@ class MainActivity : ComponentActivity() {
     }
     private var taskLocationVisit by mutableStateOf<TaskLocationVisit?>(null)
     private var guiEditor by mutableStateOf<ControllerGuiEntry?>(null)
-    private var virtualDisplayEditor by mutableStateOf<ControllerVirtualDisplayEntry?>(null)
-    private var virtualDisplayRequest by mutableStateOf<app.daiyu.android.vdapproval.VirtualDisplayApprovalRequest?>(null)
     private var mcpApproval by mutableStateOf<ControllerMcpPreparation?>(null)
     private var mcpPreparing by mutableStateOf(false)
     private var mcpRequest: Any? = null
@@ -2622,7 +2596,6 @@ class MainActivity : ComponentActivity() {
         nextBrowserSaveRequestCode = state?.getInt("browser-save-next", 14000) ?: 14000
         if (state?.getBoolean("balance-page", false) == true) retainedPageState = "balance-settings"
         // An Activity mount never inherits an approval capability from an older mount.
-        controller.virtualDisplayEntry()?.let(controller::cancelVirtualDisplay)
         controller.guiEntry()?.let(controller::cancelGui)
         app.daiyu.android.voice.offline.OfflineSpeechPack.initialize(applicationContext)
         val voiceController = controller
@@ -2974,7 +2947,7 @@ class MainActivity : ComponentActivity() {
                                                         messageEditTargetCurrent(editor) &&
                                                         pendingTextSend == null && controller.textSendState() == null &&
                                                         !controller.dataBusy && controller.active == null &&
-                                                        terminalEditor == null && virtualDisplayEditor == null &&
+                                                        terminalEditor == null &&
                                                         !videoSending && !imageHost.sending && !shizukuWritesBlocked &&
                                                         chatState.composer.enabled
                                                 val videoOwner = app.daiyu.android.media.video.MessageVideoOwner(
@@ -3532,24 +3505,7 @@ class MainActivity : ComponentActivity() {
                 PromptSurface()
                 UnknownBranchSurface()
                 ChildStopChoiceSurface()
-                VirtualDisplayR08Surfaces()
                 taskLocationVisit?.let { visit -> key(visit) { visit.questionUi?.invoke() } }
-                val vdEntry = virtualDisplayEditor
-                val vdRequest = virtualDisplayRequest
-                if (vdEntry != null && vdRequest != null) {
-                    app.daiyu.android.ui.components.DaiyuDialog(onDismissRequest = virtualDisplayCancelAction(vdEntry, vdRequest),
-                        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-                        androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
-                            app.daiyu.android.vdapproval.VirtualDisplayApprovalScreen(vdRequest,
-                                onDecision = { original, approved ->
-                                    val current = activityUsable() && virtualDisplayEditor === vdEntry &&
-                                        virtualDisplayRequest === original && retainedPage == "chat" && !sidebarVisible
-                                    if (!current) false else controller.answerVirtualDisplay(vdEntry, original, approved)
-                                        .also { if (it) { virtualDisplayRequest = null; refresh() } }
-                                })
-                        }
-                    }
-                }
                 generationReceiptNotice?.let { notice ->
                     androidx.compose.ui.window.Popup(alignment = androidx.compose.ui.Alignment.TopCenter) {
                         androidx.compose.material3.Surface(modifier = Modifier.dialogEnterMotion(), tonalElevation = 8.dp) {
@@ -3829,7 +3785,7 @@ class MainActivity : ComponentActivity() {
         }
         fun messageActionOwnerCurrent() = displayWindow == null && editorOwnerMatches() && draftRevision == renderedDraftRevision &&
             voiceForeground && retainedPage == "chat" && !sidebarVisible &&
-            terminalEditor == null && virtualDisplayEditor == null && !videoSending &&
+            terminalEditor == null && !videoSending &&
             !imageHost.sending && !shizukuWritesBlocked
         val messageCallbacks = messageActionHost.bind(actionSnapshot, owner = renderedMessageOwner,
             isCurrent = { messageActionOwnerCurrent() && dataRevision == controller.dataRevision },
@@ -3922,7 +3878,7 @@ class MainActivity : ComponentActivity() {
                 messageActionVisit === renderedActionVisit)
         fun requestDictation() {
             if (!VoiceSettingsPreferences(applicationContext).enabled("input")) { toast("请先在语音设置中启用语音输入"); return }
-            if (editorMatches() && terminalEditor == null && virtualDisplayEditor == null && virtualDisplayPlanVisit == null && !videoSending &&
+            if (editorMatches() && terminalEditor == null && !videoSending &&
                 draftRevision == renderedDraftRevision && voiceForeground &&
                 retainedPage == "chat" && !sidebarVisible &&
                 controller.ready && !controller.dataBusy && !imageHost.sending && !shizukuWritesBlocked) {
@@ -4826,30 +4782,6 @@ class MainActivity : ComponentActivity() {
                 app.daiyu.android.ui.haptics.miuix.TextButton(text = "撤销 GUI 准备 / 停止原任务",
                     modifier = Modifier.testTag("gui-cancel"), onClick = { cancelGuiEditor(entry); publishChat() })
             }
-            if (engineeringUi) app.daiyu.android.ui.haptics.miuix.TextButton(text = "副屏运行准备（需单独批准）",
-                enabled = available && pendingTextSend == null && virtualDisplayEditor == null && virtualDisplayPlanVisit == null &&
-                    controller.virtualDisplayEntry() == null,
-                modifier = Modifier.testTag("vd-prepare-entry").heightIn(min = 48.dp),
-                onClick = ::openVirtualDisplayPreparation)
-            virtualDisplayEditor?.let { entry ->
-                androidx.compose.material3.Text("已冻结 ${entry.writes.size} 项写步骤、${entry.reads.size} 项读取；消息受理后仍须审阅完整副屏授权。")
-                app.daiyu.android.ui.haptics.miuix.TextButton(text = "接受消息并审阅完整副屏授权",
-                    enabled = !entry.submitted && entry.taskSurface.ready(TaskSurface.BACKGROUND)?.selfTarget == null &&
-                        entry.taskSurface.ready(TaskSurface.BACKGROUND) != null,
-                    modifier = Modifier.testTag("vd-submit"),
-                    onClick = { submitVirtualDisplay(entry) })
-                app.daiyu.android.ui.haptics.miuix.TextButton(text = "停止副屏运行 / 取消准备",
-                    modifier = Modifier.testTag("vd-cancel"), onClick = virtualDisplayCancelAction(entry, null))
-            }
-            controller.virtualDisplayEntry()?.let { originalEntry ->
-                app.daiyu.android.ui.haptics.miuix.TextButton(text = "原副屏任务交付 / Release 收尾",
-                    enabled = originalEntry.revoked && selected?.id == originalEntry.conversationId,
-                    modifier = Modifier.testTag("vd-cleanup-entry"),
-                    onClick = { openVirtualDisplayCleanup(originalEntry) })
-                app.daiyu.android.ui.haptics.miuix.TextButton(text = "核实副屏停止（UNKNOWN 继续保留）",
-                    modifier = Modifier.testTag("vd-observe-close"),
-                    onClick = { controller.observeVirtualDisplayClose(originalEntry) })
-            }
             if (engineeringUi) app.daiyu.android.ui.haptics.miuix.TextButton(text = "读取本会话生成资产",
                 modifier = Modifier.testTag("generation-output-entry").heightIn(min = 48.dp),
                 onClick = ::openGenerationOutputs)
@@ -4928,7 +4860,7 @@ class MainActivity : ComponentActivity() {
             draft == text && !imageHost.hasAttachments && videoHost.state.items.isEmpty() &&
             !videoSending && pendingTextSend == null && shizukuEditor == null &&
             browserApproval == null && generationApproval == null && terminalEditor == null &&
-            mcpApproval == null && !mcpPreparing && guiEditor == null && virtualDisplayEditor == null
+            mcpApproval == null && !mcpPreparing && guiEditor == null
 
     @Composable private fun PlatformActionComposerEntry(available: Boolean) {
         val visit = platformActionVisit
@@ -5747,9 +5679,7 @@ class MainActivity : ComponentActivity() {
         if (!taskLocationCurrent(visit)) { cancelTaskLocation(visit); return }
         when (val decision = visit.surface.decision()) {
             is TaskSurfaceDecision.Ready -> {
-                val expected = if (visit.owner is ControllerVirtualDisplayEntry) TaskSurface.BACKGROUND else TaskSurface.FOREGROUND
-                if (decision.surface != expected ||
-                    (visit.owner is ControllerVirtualDisplayEntry && decision.selfTarget != null)) {
+                if (decision.surface != TaskSurface.FOREGROUND) {
                     toast("所选执行位置不支持此任务")
                     cancelTaskLocation(visit)
                     return
@@ -5869,329 +5799,6 @@ class MainActivity : ComponentActivity() {
         } else cancelGuiEditor(entry)
     }
 
-    private fun openVirtualDisplayPreparation() {
-        if (videoHost.state.items.isNotEmpty() || videoSending) return
-        if (!activityUsable() || retainedPage != "chat" || sidebarVisible || !selectionReady ||
-            !controller.ready || controller.dataBusy || controller.active != null ||
-            controller.virtualDisplayEntry() != null || controller.textSendState() != null ||
-            pendingTextSend != null || imageHost.busy || imageHost.hasAttachments || draft.isBlank()) return
-        cancelBrowserEditor(); cancelShizukuEditor()
-        virtualDisplayPlanVisit = VirtualDisplayPlanVisit(selected,
-            ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision), draft)
-        publishChat()
-    }
-
-    private fun cancelVirtualDisplayPlan(original: VirtualDisplayPlanVisit) {
-        original.host.cancel()
-        if (virtualDisplayPlanVisit === original) {
-            virtualDisplayPlanVisit = null
-            publishChat(rowsChanged = false)
-        }
-    }
-
-    private fun freezeVirtualDisplayPlan(original: VirtualDisplayPlanVisit, frozen: R08FrozenPlan) {
-        val current = activityUsable() && virtualDisplayPlanVisit === original && retainedPage == "chat" &&
-            !sidebarVisible && selectionReady && selected === original.conversation &&
-            original.editor == ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision) &&
-            draft == original.text && !imageHost.busy && !imageHost.hasAttachments &&
-            videoHost.state.items.isEmpty() && !videoSending && pendingTextSend == null &&
-            controller.textSendState() == null && controller.ready && !controller.dataBusy &&
-            controller.active == null && controller.virtualDisplayEntry() == null && virtualDisplayEditor == null
-        if (!current) { cancelVirtualDisplayPlan(original); return }
-        // Freeze is not acceptance or authorization. Reuse the original prepare/submit/SQLite gate.
-        virtualDisplayEditor = controller.prepareVirtualDisplaySend(original.conversation, original.editor,
-            original.text, frozen.writes, frozen.reads)
-        virtualDisplayPlanVisit = null
-        val entry = virtualDisplayEditor
-        if (entry == null) toast("副屏计划未受理")
-        else startTaskLocation(entry, entry.taskSurface, current = { virtualDisplayOwnerCurrent(entry) },
-            proceed = { publishChat() }, cancel = {
-                if (virtualDisplayEditor === entry) cancelVirtualDisplayEditor(entry) else controller.cancelVirtualDisplay(entry)
-            })
-        publishChat()
-    }
-
-    private fun cleanupVisitCurrent(original: VirtualDisplayCleanupVisit): Boolean = activityUsable() &&
-        virtualDisplayCleanupVisit === original && currentCleanupOwner.get() === original.owner &&
-        original.owner.isActive && retainedPage == "chat" && !sidebarVisible &&
-        selected?.id == original.entry.conversationId && controller.virtualDisplayEntry() === original.entry
-
-    private fun closeVirtualDisplayCleanup(original: VirtualDisplayCleanupVisit) {
-        // MUST finish denial of the old published request before any new owner is visible.
-        // A lone owner.close() is only an admission fence, not a synchronous adapter close.
-        original.adapter.close()
-        currentCleanupOwner.compareAndSet(original.owner, null)
-        if (virtualDisplayCleanupVisit === original) virtualDisplayCleanupVisit = null
-    }
-
-    private fun openVirtualDisplayCleanup(originalEntry: ControllerVirtualDisplayEntry) {
-        if (!activityUsable() || retainedPage != "chat" || sidebarVisible ||
-            selected?.id != originalEntry.conversationId || controller.virtualDisplayEntry() !== originalEntry) return
-        virtualDisplayCleanupVisit?.let(::closeVirtualDisplayCleanup)
-        val owner = R08CleanupUiOwner()
-        currentCleanupOwner.set(owner)
-        val adapter = controller.openVirtualDisplayCleanup(originalEntry, owner) { currentCleanupOwner.get() }
-            ?: run { owner.close(); currentCleanupOwner.compareAndSet(owner, null); return }
-        val visit = VirtualDisplayCleanupVisit(originalEntry, owner, adapter)
-        virtualDisplayCleanupVisit = visit
-    }
-
-    private fun prepareVirtualDisplayCleanup(visit: VirtualDisplayCleanupVisit) {
-        if (!cleanupVisitCurrent(visit) || visit.busy || visit.request != null) return
-        visit.busy = true
-        lifecycleScope.launch {
-            val request = try {
-                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { visit.adapter.prepareOnWorker() }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { null }
-            if (cleanupVisitCurrent(visit)) {
-                visit.busy = false
-                if (request != null && visit.adapter.canPublish(request)) {
-                    visit.request = request
-                    answerVirtualDisplayCleanup(visit, request, true)
-                } else visit.status = "暂不可释放：排空未完成、仍持有任务或请求已处理。未发送，不自动重试。"
-            } else closeVirtualDisplayCleanup(visit)
-        }
-    }
-
-    private fun observeVirtualDisplayTasks(visit: VirtualDisplayCleanupVisit) {
-        if (!cleanupVisitCurrent(visit) || visit.busy || visit.observationStarted || visit.request != null) return
-        visit.busy = true; visit.observationStarted = true
-        lifecycleScope.launch {
-            val result = try {
-                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { visit.adapter.observeTasksOnWorker() }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { ControllerVirtualDisplaySession.TasksResult.Unknown }
-            if (cleanupVisitCurrent(visit)) {
-                visit.busy = false
-                visit.status = when (result) {
-                    is ControllerVirtualDisplaySession.TasksResult.Observed -> {
-                        if (visit.adapter.canPublishTasks(result.tasks)) {
-                            visit.tasks = result.tasks
-                            if (result.tasks.candidateTaskIds.isEmpty()) "原 owner 没有可交付的 live owned task。"
-                            else "请明确选择原副屏 ${result.tasks.displayId} 的任务；未选任务可能被清理。默认不选。"
-                        } else "原访问已失效；不发布任务候选。"
-                    }
-                    ControllerVirtualDisplaySession.TasksResult.Unknown -> "任务观察 UNKNOWN；保留原身份，不重试、不交付。"
-                    ControllerVirtualDisplaySession.TasksResult.Unavailable -> "任务观察未执行或已处理；请检查原运行是否排空。"
-                }
-            } else closeVirtualDisplayCleanup(visit)
-        }
-    }
-
-    private fun prepareVirtualDisplayTaskHandoff(visit: VirtualDisplayCleanupVisit, keepNone: Boolean = false) {
-        val tasks = visit.tasks ?: return
-        if (!cleanupVisitCurrent(visit) || visit.busy || visit.request != null || (!keepNone && visit.selectedTaskIds.isEmpty())) return
-        val selected = if (keepNone) emptyList() else tasks.candidateTaskIds.filter { it in visit.selectedTaskIds }
-        visit.busy = true
-        lifecycleScope.launch {
-            val request = try {
-                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
-                    visit.adapter.prepareTaskHandoffOnWorker(tasks, selected)
-                }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { null }
-            if (cleanupVisitCurrent(visit)) {
-                visit.busy = false
-                if (request != null && visit.adapter.canPublish(request)) {
-                    visit.request = request
-                    answerVirtualDisplayCleanup(visit, request, true)
-                } else visit.status = "交付请求未受理；原状态已改变或选择不可用，不自动重试。"
-            } else closeVirtualDisplayCleanup(visit)
-        }
-    }
-
-    private fun shutdownVirtualDisplayUninitialized(visit: VirtualDisplayCleanupVisit) {
-        if (!cleanupVisitCurrent(visit) || visit.busy || visit.shutdownStarted || visit.request != null) return
-        visit.shutdownStarted = true
-        visit.busy = true
-        lifecycleScope.launch {
-            val confirmed = try {
-                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { visit.adapter.shutdownUninitializedOnWorker() }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { false }
-            if (cleanupVisitCurrent(visit)) {
-                visit.busy = false
-                visit.status = if (confirmed) "未初始化 owner 的关闭请求已确认；尚未证明物理退出，请单独核实副屏停止。"
-                    else "未执行或结果未确认，保留原记录，不自动重试。"
-            } else closeVirtualDisplayCleanup(visit)
-        }
-    }
-
-    private fun answerVirtualDisplayCleanup(visit: VirtualDisplayCleanupVisit,
-        request: R08CleanupApprovalRequest, accepted: Boolean): Boolean {
-        if (!cleanupVisitCurrent(visit) || visit.request !== request || visit.decided) return false
-        val answered = if (accepted) visit.adapter.authorizeWithProductDefaults(request)
-            else visit.adapter.answerFromUi(request, false)
-        if (!accepted) { closeVirtualDisplayCleanup(visit); return answered }
-        if (!answered) return false
-        visit.decided = true
-        visit.status = "请求已受理；排队 worker 将再次检查原父记录、本地 drain 和当前访问。"
-        lifecycleScope.launch {
-            val result = try {
-                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { visit.adapter.releaseOnWorker(request) }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { ControllerVirtualDisplaySession.CleanupResult.UNKNOWN }
-            if (cleanupVisitCurrent(visit)) visit.status = when (result) {
-                ControllerVirtualDisplaySession.CleanupResult.CONFIRMED ->
-                    "Release 已确认；本次不代表交付任务。保留原记录，请单独核实物理退出。"
-                ControllerVirtualDisplaySession.CleanupResult.DELIVERED_AND_RELEASED ->
-                    "所选非空任务已确认交付，Release 已确认；请单独核实 owner 物理退出。"
-                ControllerVirtualDisplaySession.CleanupResult.DELIVERED_RETAINED ->
-                    "所选任务已确认交付；Release 未确认或未发送，保留原 owner、journal 和 lease，不补发。"
-                ControllerVirtualDisplaySession.CleanupResult.CLEANED_AND_RELEASED ->
-                    "未交付任务；清理与 Release 已确认，请单独核实 owner 物理退出。"
-                ControllerVirtualDisplaySession.CleanupResult.CLEANED_RETAINED ->
-                    "未交付任务；清理已确认，Release 未确认或未发送，保留原记录，不补发。"
-                ControllerVirtualDisplaySession.CleanupResult.UNKNOWN ->
-                    "收尾 UNKNOWN；保留原身份、journal 和 lease，不重发、不重连。"
-                ControllerVirtualDisplaySession.CleanupResult.UNAVAILABLE,
-                ControllerVirtualDisplaySession.CleanupResult.NOT_APPROVED ->
-                    "Release 未发送或已处理；不自动重试，保留原记录。"
-            }
-        }
-        return true
-    }
-
-    @Composable private fun VirtualDisplayR08Surfaces() {
-        virtualDisplayPlanVisit?.let { visit -> key(visit.host) {
-            app.daiyu.android.ui.components.DaiyuDialog(onDismissRequest = { cancelVirtualDisplayPlan(visit) },
-                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-                androidx.compose.material3.Surface {
-                    R08PlanEditor(visit.host, onFrozen = { freezeVirtualDisplayPlan(visit, it) },
-                        onCancel = { cancelVirtualDisplayPlan(visit) })
-                }
-            }
-        } }
-        virtualDisplayCleanupVisit?.let { visit -> key(visit.owner) {
-            DisposableEffect(visit.adapter) { onDispose { visit.adapter.close() } }
-            app.daiyu.android.ui.components.DaiyuDialog(onDismissRequest = { closeVirtualDisplayCleanup(visit) },
-                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-                androidx.compose.material3.Surface {
-                    Column(Modifier.fillMaxSize().padding(16.dp)) {
-                        if (visit.request == null) {
-                            app.daiyu.android.ui.haptics.material.TextButton(onClick = { prepareVirtualDisplayCleanup(visit) },
-                                enabled = !visit.busy, modifier = Modifier.testTag("vd-cleanup-release-only")) {
-                                androidx.compose.material3.Text("执行一次 Release 收尾（不交付任务）")
-                            }
-                            app.daiyu.android.ui.haptics.material.TextButton(onClick = { observeVirtualDisplayTasks(visit) },
-                                enabled = !visit.busy && !visit.observationStarted,
-                                modifier = Modifier.testTag("vd-cleanup-observe-tasks")) {
-                                androidx.compose.material3.Text("显式观察原副屏可交付任务（只读）")
-                            }
-                            app.daiyu.android.ui.haptics.material.TextButton(onClick = { shutdownVirtualDisplayUninitialized(visit) },
-                                enabled = !visit.busy && !visit.shutdownStarted,
-                                modifier = Modifier.testTag("vd-cleanup-shutdown-uninitialized")) {
-                                androidx.compose.material3.Text("查证未初始化并仅关闭原 owner 进程")
-                            }
-                            androidx.compose.material3.Text("仅适用于从未尝试初始化的原 owner：认证查询后关闭，不初始化、不 Release、不 kill；UNKNOWN 不重发。")
-                            visit.tasks?.let { tasks ->
-                                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                                    tasks.candidateTaskIds.forEach { id ->
-                                        app.daiyu.android.ui.haptics.material.Checkbox(checked = id in visit.selectedTaskIds,
-                                            onCheckedChange = { checked -> if (!visit.busy) {
-                                                visit.selectedTaskIds = if (checked) visit.selectedTaskIds + id else visit.selectedTaskIds - id
-                                            } }, enabled = !visit.busy,
-                                            modifier = Modifier.testTag("vd-delivery-task-$id"))
-                                        androidx.compose.material3.Text("原副屏 ${tasks.displayId} · owned task $id")
-                                    }
-                                }
-                                app.daiyu.android.ui.haptics.material.Button(onClick = { prepareVirtualDisplayTaskHandoff(visit) },
-                                    enabled = !visit.busy && visit.selectedTaskIds.isNotEmpty(),
-                                    modifier = Modifier.testTag("vd-cleanup-freeze-delivery")) {
-                                    androidx.compose.material3.Text("交付所选任务 → 条件 Release")
-                                }
-                                app.daiyu.android.ui.haptics.material.TextButton(onClick = { prepareVirtualDisplayTaskHandoff(visit, keepNone = true) },
-                                    enabled = !visit.busy, modifier = Modifier.testTag("vd-cleanup-freeze-empty")) {
-                                    androidx.compose.material3.Text("清理 owned 任务 → 条件 Release（不交付任何任务）")
-                                }
-                            }
-                        }
-                        visit.request?.let { request ->
-                            val plan = request.review.plan
-                            val binding = remember(request) { plan.binding.json() }
-                            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                                androidx.compose.material3.Text("已请求本次收尾；实际结果以下方状态为准。")
-                                androidx.compose.material3.Text(request.warning)
-                                listOf("session", "task", "conversation", "run", "assistantMessage", "runOwner").forEach {
-                                    androidx.compose.material3.Text("$it: ${binding.getString(it)}")
-                                }
-                                androidx.compose.material3.Text("bindingKey: ${plan.bindingKey}")
-                                androidx.compose.material3.Text("generation: ${plan.generation}")
-                                request.review.rows.forEach { row ->
-                                    androidx.compose.material3.Text("WRITE ${row.stepId} · ${row.operation}")
-                                    androidx.compose.material3.Text("规范生效参数: ${row.effectiveParameters}")
-                                    androidx.compose.material3.Text("namespace: ${row.exactEffect.namespace}")
-                                    androidx.compose.material3.Text("operation: ${row.exactEffect.operation}")
-                                    androidx.compose.material3.Text("target: ${row.exactEffect.target}")
-                                    androidx.compose.material3.Text("change: ${row.exactEffect.change}")
-                                }
-                            }
-                        }
-                        androidx.compose.material3.Text(visit.status, Modifier.testTag("vd-cleanup-status"))
-                        app.daiyu.android.ui.haptics.material.TextButton(onClick = { closeVirtualDisplayCleanup(visit) },
-                            modifier = Modifier.testTag("vd-cleanup-close")) {
-                            androidx.compose.material3.Text("关闭此次收尾访问（不撤回在途操作，不释放 lease）")
-                        }
-                    }
-                }
-            }
-        } }
-    }
-
-    private fun virtualDisplayOwnerCurrent(entry: ControllerVirtualDisplayEntry): Boolean = activityUsable() &&
-        virtualDisplayEditor === entry && controller.virtualDisplayEntry() === entry && !entry.revoked && !entry.submitted &&
-        retainedPage == "chat" && !sidebarVisible && selectionReady && controller.ready && !controller.dataBusy &&
-        selected?.id == entry.conversation?.id &&
-        entry.editor == ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision) &&
-        entry.text == draft && !imageHost.busy && !imageHost.hasAttachments && videoHost.state.items.isEmpty() && !videoSending
-
-    private fun submitVirtualDisplay(entry: ControllerVirtualDisplayEntry) {
-        if (entry.taskSurface.ready(TaskSurface.BACKGROUND)?.let { it.selfTarget == null } != true) return
-        if (!virtualDisplayOwnerCurrent(entry)) return
-        if (videoHost.state.items.isNotEmpty() || videoSending) return
-        if (!activityUsable() || virtualDisplayEditor !== entry || retainedPage != "chat" || sidebarVisible ||
-            pendingTextSend != null || imageHost.hasAttachments || entry.text != draft ||
-            entry.editor != ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision)) return
-        guard {
-            if (selected == null) controller.database.draft(entry.text)
-            else controller.database.draft(checkNotNull(selected).id, entry.text)
-            val pending = PendingTextSend(entry.editor, entry.text)
-            pendingTextSend = pending
-            if (!controller.sendVirtualDisplay(entry, pending.ticket) { result -> completeTextSend(pending, result) }) {
-                pendingTextSend = null
-                cancelVirtualDisplayEditor(entry)
-                toast("副屏运行未受理")
-            }
-            publishChat()
-        }
-    }
-
-    // Retain the host callback, not a callback that looks up whichever editor is current later.
-    // A Dialog additionally belongs to its exact request (even if its entry has not changed).
-    private fun virtualDisplayCancelAction(entry: ControllerVirtualDisplayEntry,
-        request: app.daiyu.android.vdapproval.VirtualDisplayApprovalRequest?): () -> Unit = {
-        if (request == null || virtualDisplayRequest === request) cancelVirtualDisplayEditor(entry)
-    }
-
-    private fun cancelVirtualDisplayEditor(original: ControllerVirtualDisplayEntry) {
-        if (virtualDisplayEditor !== original) return
-        // Fence BEFORE hiding the approval; disposal of an old screen cannot affect a later run.
-        controller.cancelVirtualDisplay(original)
-        clearTaskLocation(original)
-        virtualDisplayRequest = null
-        virtualDisplayEditor = null
-    }
-
-    // Navigation intentionally cancels the current editor rather than a retained UI capability.
-    private fun cancelVirtualDisplayEditor() {
-        virtualDisplayPlanVisit?.let(::cancelVirtualDisplayPlan)
-        virtualDisplayCleanupVisit?.let(::closeVirtualDisplayCleanup)
-        val original = virtualDisplayEditor
-        if (original != null) cancelVirtualDisplayEditor(original)
-        else virtualDisplayRequest = null
-    }
-
     private fun mcpVisitCurrent(visit: Any?): Boolean = visit != null && mcpVisit === visit &&
         activityUsable() && voiceForeground && retainedPage == "chat" && !sidebarVisible
 
@@ -6278,7 +5885,6 @@ class MainActivity : ComponentActivity() {
         preserveMediaSelection: Boolean = false, preserveOutputPresentation: Boolean = false) {
         cancelMcpEditor()
         cancelTerminalEditor()
-        cancelVirtualDisplayEditor()
         if (!preserveGenerationSelection) cancelGenerationEditor()
         clearGenerationOutputs(preserveStaticSelection, preserveMediaSelection, preservePresentation = preserveOutputPresentation)
         browserRequest = null
@@ -8758,14 +8364,6 @@ class MainActivity : ComponentActivity() {
         refreshUnknownBranchOutcome()
         offerDeferredOpenedBackup()
         settleGenerationReceipt()
-        virtualDisplayCleanupVisit?.let { visit ->
-            if (!cleanupVisitCurrent(visit)) closeVirtualDisplayCleanup(visit)
-        }
-        virtualDisplayEditor?.let { entry ->
-            if (controller.virtualDisplayEntry() !== entry) {
-                virtualDisplayEditor = null; virtualDisplayRequest = null
-            } else virtualDisplayRequest = controller.virtualDisplayApproval(entry)
-        }
         trackShizukuPreparation()
         backupBusy = controller.dataBusy
         backupStatus = controller.dataStatus

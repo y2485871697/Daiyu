@@ -13,7 +13,7 @@ class TaskConfigurationAdmissionContractTest(unittest.TestCase):
         text = (SRC / 'ChatController.kt').read_text()
         gate = text.split('@Synchronized internal fun taskConfigurationBusy()', 1)[1].split('@Synchronized internal fun setChatReasoning', 1)[0]
         for required in ('preparing', 'active != null', 'mainRuns.isNotEmpty()', 'generationEntry != null',
-                         'virtualDisplayEntry != null', 'guiEntry != null', 'generationReaders > 0',
+                         'guiEntry != null', 'generationReaders > 0',
                          'pendingShizuku != null', 'pendingPlatformAction != null', 'unacceptedTools.isNotEmpty()',
                          'hasLiveChildTasks()'):
             self.assertIn(required, gate)

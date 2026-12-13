@@ -127,7 +127,7 @@ class SettingsChromeActivityTest : WiredActivityTestCase() {
             node("settings-row:搜索服务").assertDoesNotExist()
             val host = node("settings-host").fetchSemanticsNode().boundsInRoot
             for ((group, title) in listOf("general" to "外观与主题", "models" to "模型提供商",
-                    "extensions" to "Skills", "tools" to "Agent任务偏好", "data" to "数据备份", "about" to "APP 信息与更新")) {
+                    "extensions" to "Skills", "tools" to "虚拟屏", "data" to "数据备份", "about" to "APP 信息与更新")) {
                 val row = reveal("settings-row:$title", "设置").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
                 val bounds = row.fetchSemanticsNode().boundsInRoot
                 val card = node("settings-card:$group").fetchSemanticsNode().boundsInRoot
@@ -389,7 +389,7 @@ class SettingsChromeActivityTest : WiredActivityTestCase() {
     fun testToolsKeepOnlyRequestedEntriesAndSkillsLivesInExtensions() {
         val events = mutableListOf<String>()
         showHome(events)
-        for (title in listOf("Linux 工具环境", "Agent任务偏好")) {
+        for (title in listOf("Linux 工具环境", "虚拟屏")) {
             reveal("settings-row:$title", "设置").assertHasClickAction().assertIsEnabled()
         }
         for (title in listOf("工作区与文件", "终端", "浏览器", "平台只读工具与私密出站", "Root 与系统增强", "悬浮窗权限")) {

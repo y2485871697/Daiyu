@@ -160,7 +160,6 @@ class ChatController internal constructor(private val application:Application,
     val assistantAssets: AssistantAssets = FileAssistantAssets(application),
     private val contextPreparationFactory: (android.content.Context, ContextService) -> ContextPreparationCoordinator =
         ProductionContextPreparation::create,
-    private val virtualDisplayFactory: ControllerVirtualDisplayFactory = ControllerVirtualDisplayFactory.REAL,
     // Optional so existing injected one/two-argument factories remain genuine test seams.
     private val sessionModel: ((ProviderSnapshot, AssistantRunContext, SessionGatewayContext)->ModelPort)? = null,
     private val titleModelFactory: (ProviderSnapshot) -> ModelPort = {
@@ -495,7 +494,7 @@ class ChatController internal constructor(private val application:Application,
     internal enum class PreparationRevocation {
         CONTEXT_VISIT, GLOBAL_STOP, CONTROLLER_CLOSE, VIDEO_ROUTE, EXECUTION_LEASE,
         VOICE_DISCARD, TEXT_CANCEL, TEXT_UI_DETACH, SHIZUKU, PLATFORM_ACTION,
-        GUI, VIRTUAL_DISPLAY, TERMINAL_JOB, TERMINAL, MCP, BROWSER,
+        GUI, TERMINAL_JOB, TERMINAL, MCP, BROWSER,
     }
 
     // The existing preparation lane is retained until the worker (and device cleanup) exits.
@@ -813,7 +812,6 @@ class ChatController internal constructor(private val application:Application,
     private fun cancelPreparation(source: PreparationRevocation) {
         val token = synchronized(this) {
             guiEntry?.let { it.revoked = true; it.session?.close() }
-            virtualDisplayEntry?.let { it.revoked = true; it.session?.close() }
             preparation?.also { token ->
                 token.revoke(source); token.video?.revoke()
                 compressionActivitiesById.entries.removeAll {
@@ -828,7 +826,7 @@ class ChatController internal constructor(private val application:Application,
         token?.browser?.cancel()
         token?.mcp?.cancel()
         if (token != null && !token.submitted && (token.browser != null || token.mcp != null || token.terminal != null || token.terminalJob != null ||
-            synchronized(this) { virtualDisplayEntry?.submitted == false || guiEntry?.submitted == false })) finishPreparation(token)
+            synchronized(this) { guiEntry?.submitted == false })) finishPreparation(token)
     }
     internal fun bindConversationAssistant(owner: ConversationId, expected: String?, replacement: String): Boolean {
         val operation = synchronized(this) { reserveConversationConfiguration(owner) } ?: return false
@@ -1995,23 +1993,10 @@ class ChatController internal constructor(private val application:Application,
                 clearCleanupProblem(tools)
                 guiEntry?.takeIf { it.catalog === tools && !it.persistenceUnknown && it.session?.releaseConfirmed == true }
                     ?.let { it.taskSurface.end(); guiEntry = null }
-                virtualDisplayEntry?.takeIf { it.catalog === tools && !it.persistenceUnknown }?.let {
-                    it.taskSurface.end()
-                    virtualDisplayEntry = null
-                }
             }
             else reportCleanupProblem(tools, "运行准备资源清理结果未确认")
             if(closed) closeStorageWhenIdle() else notifyChanged()
         }}}
-        if (synchronized(this) { virtualDisplayEntry?.catalog === tools }) executor.execute {
-            val result = tools.observeVirtualDisplayCloseOnWorker(parentDrained = true)
-            if (result is RunCatalogCloseResult.Unknown) handler.post { synchronized(this) {
-                if (unacceptedTools.containsKey(tools)) {
-                    reportCleanupProblem(tools, "副屏清理结果未确认")
-                    notifyChanged()
-                }
-            } }
-        }
     }
     internal data class QuestionProjection(val identity:QuestionIdentity,val record:QuestionRecord,
         val binding:QuestionCardBinding?,val canAnswer:Boolean) {
@@ -2464,7 +2449,7 @@ class ChatController internal constructor(private val application:Application,
 
     private fun idleAvailable(behindCompressionDialog: Boolean = false) =
         !closed && ready && !conversationConfigurations.occupied && !messageActionPreparationBusy(behindCompressionDialog) && !dataBusy && catalogDeletionReaders == 0 && active==null &&
-        mainRuns.isEmpty() && generationEntry==null && virtualDisplayEntry==null && guiEntry==null && generationReaders==0 && pendingShizuku==null && pendingPlatformAction==null && unacceptedTools.isEmpty() &&
+        mainRuns.isEmpty() && generationEntry==null && guiEntry==null && generationReaders==0 && pendingShizuku==null && pendingPlatformAction==null && unacceptedTools.isEmpty() &&
         !recoveryFailed && problem?.startsWith("会话恢复失败")!=true
     // Preparation and draft acknowledgements remain serial; installed runs can overlap.
     @Synchronized internal fun parallelTextAvailable(conversation: ConversationId?): Boolean =
@@ -2473,7 +2458,7 @@ class ChatController internal constructor(private val application:Application,
             pendingVideoState?.let { it.editor.conversation == conversation?.value ||
                 (it.conversation != null && it.conversation.id == conversation) } != true &&
             mainRuns.values.all { it.allowsParallelConversations } &&
-            generationEntry == null && virtualDisplayEntry == null && !guiBlocksConversation(conversation) && generationReaders == 0 &&
+            generationEntry == null && !guiBlocksConversation(conversation) && generationReaders == 0 &&
             pendingShizuku == null && pendingPlatformAction == null && unacceptedTools.isEmpty() &&
             problem?.startsWith("会话恢复失败") != true
 
@@ -2483,13 +2468,13 @@ class ChatController internal constructor(private val application:Application,
         behindCompressionDialog: Boolean = false): Boolean =
         conversation != null && messageBranchAvailable(behindCompressionDialog) &&
             activeFor(conversation) == null && !hasLiveChildTasks(conversation) &&
-            generationEntry == null && virtualDisplayEntry == null && !guiBlocksConversation(conversation) &&
+            generationEntry == null && !guiBlocksConversation(conversation) &&
             generationReaders == 0 && pendingShizuku == null && pendingPlatformAction == null && unacceptedTools.isEmpty()
     @Synchronized internal fun messageBranchAvailable(behindCompressionDialog: Boolean = false): Boolean = !closed && ready && !recoveryFailed &&
         !dataBusy && !messageActionPreparationBusy(behindCompressionDialog) && !conversationConfigurations.occupied && catalogDeletionReaders == 0 &&
         problem?.startsWith("会话恢复失败") != true
     @Synchronized internal fun taskConfigurationBusy(): Boolean = preparing || active != null ||
-        mainRuns.isNotEmpty() || generationEntry != null || virtualDisplayEntry != null || guiEntry != null ||
+        mainRuns.isNotEmpty() || generationEntry != null || guiEntry != null ||
         generationReaders > 0 || pendingShizuku != null || pendingPlatformAction != null ||
         unacceptedTools.isNotEmpty() || hasLiveChildTasks() || conversationConfigurations.occupied
 
@@ -2500,7 +2485,6 @@ class ChatController internal constructor(private val application:Application,
         mainRuns.keys.forEach { add(it.value) }
         generationEntry?.let { add(it.conversation?.id?.value); add(it.identity.conversationId.value) }
         guiEntry?.let { add(it.conversation?.id?.value); add(it.conversationId.value) }
-        virtualDisplayEntry?.let { add(it.conversation?.id?.value); add(it.conversationId.value) }
         pendingShizuku?.let { add(it.conversation?.id?.value); add(it.conversationId.value) }
         pendingPlatformAction?.let { add(it.conversation?.id?.value); add(it.conversationId.value) }
         unacceptedTools.values.forEach { add(it.source?.value); add(it.conversation.value) }
@@ -2748,8 +2732,6 @@ class ChatController internal constructor(private val application:Application,
         commandApprovals.revokeRun(lifetime.initial)
         lifetime.browserVisual?.revoke()
         guiEntry?.takeIf { it.assistantId == lifetime.initial.id && it.runId == lifetime.initial.runId &&
-            it.conversationId == lifetime.initial.conversationId }?.let { it.revoked = true; it.session?.close() }
-        virtualDisplayEntry?.takeIf { it.assistantId == lifetime.initial.id && it.runId == lifetime.initial.runId &&
             it.conversationId == lifetime.initial.conversationId }?.let { it.revoked = true; it.session?.close() }
         videoSessions[lifetime.initial.runId]?.revoke()
         generationEntry?.takeIf { it.runner === lifetime.runner }?.session?.revokeAdmission()
@@ -3008,8 +2990,6 @@ class ChatController internal constructor(private val application:Application,
 
     private fun cancelTextSend(ticket: TextSendTicket, source: PreparationRevocation): Boolean {
         synchronized(this) { guiEntry?.takeIf { it.textTicket === ticket } }?.let { return cancelGui(it) }
-        synchronized(this) { virtualDisplayEntry?.takeIf { it.textTicket === ticket } }
-            ?.let { return cancelVirtualDisplay(it) }
         val token = synchronized(this) {
             preparation?.takeIf { it.textTicket === ticket }?.also { it.revoke(source); it.video?.revoke() }
         } ?: return false
@@ -3337,8 +3317,6 @@ class ChatController internal constructor(private val application:Application,
             if (preparation !== token) return
             releaseExecutionPreparation(token)
             preparation = null
-            virtualDisplayEntry?.takeIf { !it.accepted && !token.persistenceUnconfirmed && !it.factoryEntered && it.catalog == null }
-                ?.let { it.taskSurface.end(); virtualDisplayEntry = null }
             pendingImage = null
             if (closed) closeStorageWhenIdle() else notifyChanged()
         }
@@ -3453,192 +3431,6 @@ class ChatController internal constructor(private val application:Application,
             cancelGui(entry); finishPreparation(token); return false
         }
         return true
-    }
-
-    private var virtualDisplayEntry: ControllerVirtualDisplayEntry? = null
-    @Synchronized internal fun virtualDisplayEntry(): ControllerVirtualDisplayEntry? = virtualDisplayEntry
-    @Synchronized internal fun virtualDisplayApproval(entry: ControllerVirtualDisplayEntry) =
-        if (virtualDisplayEntry === entry && !entry.revoked) entry.session?.pendingApproval() else null
-
-    /** Explicit text-only mode. Preparation is in-memory; durable lease reservation occurs only
-     * after database acceptance when the ONE Runner binds its opaque owner to the catalog. */
-    @Synchronized internal fun prepareVirtualDisplaySend(conversation: Conversation?, editor: TextSendOwner,
-        text: String, writes: List<R08VirtualDisplayWrite>, reads: List<R08VirtualDisplayRead>): ControllerVirtualDisplayEntry? {
-        if (!idleAvailable() || pendingTextState != null) return null
-        return runCatching { ControllerVirtualDisplayEntry(conversation, editor, text, writes, reads) }
-            .getOrNull()?.also { entry ->
-                val targets = entry.writes.mapNotNull { (it.action as? R08VirtualDisplayAction.Launch)?.packageName }
-                val containsSelf = application.packageName in targets
-                entry.taskSurface = ControllerTaskSurface(entry, taskSurfaceStore, application.packageName,
-                    targets.firstOrNull(), backgroundSupported = !containsSelf, unsupportedPlan = containsSelf) {
-                    synchronized(this) { !closed && virtualDisplayEntry === entry && !entry.revoked }
-                }
-                virtualDisplayEntry = entry; reservePreparation(conversation?.id); notifyChanged()
-            }
-    }
-
-    /** Identity fence is synchronous, including while a factory or DB receipt is in flight.
-     * Session.close is revocation only; runner/transport work is posted outside this monitor. */
-    internal fun cancelVirtualDisplay(entry: ControllerVirtualDisplayEntry): Boolean {
-        val (lifetime, token, submitted) = synchronized(this) {
-            if (virtualDisplayEntry !== entry) return false
-            entry.revoked = true
-            entry.session?.close()
-            val pending = preparation?.also { it.revoke(PreparationRevocation.VIRTUAL_DISPLAY) }
-            val running = mainRuns[entry.conversationId]?.takeIf { it.initial.id == entry.assistantId && it.initial.runId == entry.runId &&
-                it.initial.conversationId == entry.conversationId }?.also { fenceRun(it) }
-            Triple(running, pending, entry.submitted)
-        }
-        token?.cancellation?.cancel() // can invoke transports; never under the Controller monitor
-        if (lifetime != null) stopRun(lifetime)
-        else if (!submitted && token != null) finishPreparation(token)
-        return true // acknowledgement of this identity, not proof of drain or DB rejection
-    }
-
-    /** Original physical-observation outer gate. Caller holds this Controller's monitor.
-     * This does NOT prove the catalog's local drain; cleanup independently rechecks that gate. */
-    private fun virtualDisplayParentDrainedLocked(entry: ControllerVirtualDisplayEntry,
-        catalog: RunCatalogTools): Boolean {
-        if (virtualDisplayEntry !== entry || !entry.revoked || entry.catalog !== catalog) return false
-        val lifetime = mainRuns[entry.conversationId]
-        return if (lifetime != null) {
-            lifetime.tools === catalog && !lifetime.busy && !lifetime.waiting &&
-                lifetime.result != null && lifetime.devicesClosing
-        } else preparation == null && catalog in unacceptedTools
-    }
-
-    /** Explicit cleanup visit, never a physical-observation probe or fallback session.
-     * Keep ORIGINAL entry/catalog/session even if later UI callbacks arrive after replacement. */
-    internal fun openVirtualDisplayCleanup(entry: ControllerVirtualDisplayEntry,
-        uiOwner: app.daiyu.android.vdapproval.R08CleanupUiOwner,
-        currentUiOwner: () -> app.daiyu.android.vdapproval.R08CleanupUiOwner?
-    ): ControllerVirtualCleanupAdapter? = synchronized(this) {
-        if (closingStorage || virtualDisplayEntry !== entry || !entry.revoked) return@synchronized null
-        val originalCatalog = entry.catalog ?: return@synchronized null
-        val originalSession = entry.session ?: return@synchronized null
-        ControllerVirtualCleanupAdapter(originalCatalog, originalSession, uiOwner,
-            parentIsRetainedAndDrained = {
-                synchronized(this@ChatController) {
-                    !closingStorage && entry.session === originalSession &&
-                        virtualDisplayParentDrainedLocked(entry, originalCatalog)
-                }
-            }, currentUiOwner = currentUiOwner)
-    }
-
-    /** Explicit physical observation, never cancellation-as-exit or an automatic release write.
-     * A pending/UNKNOWN result retains the entry and all handles; the user may observe again. */
-    internal fun observeVirtualDisplayClose(entry: ControllerVirtualDisplayEntry): Boolean {
-        val tools = synchronized(this) {
-            val catalog = entry.catalog ?: return false
-            if (!virtualDisplayParentDrainedLocked(entry, catalog)) return false
-            catalog
-        }
-        executor.execute {
-            val result = tools.observeVirtualDisplayCloseOnWorker(parentDrained = true)
-            if (result is RunCatalogCloseResult.Unknown) handler.post { synchronized(this) {
-                if (virtualDisplayEntry === entry) {
-                    reportCleanupProblem(tools, "副屏清理结果未确认")
-                    notifyChanged()
-                }
-            } }
-        }
-        return true
-    }
-
-    internal fun answerVirtualDisplay(entry: ControllerVirtualDisplayEntry,
-        request: app.daiyu.android.vdapproval.VirtualDisplayApprovalRequest, approved: Boolean): Boolean {
-        val answered = synchronized(this) {
-            if (closed || virtualDisplayEntry !== entry || entry.revoked) return false
-            entry.session?.answerFromUi(request, approved) == true
-        }
-        if (answered && !approved) cancelVirtualDisplay(entry)
-        if (answered) notifyChanged()
-        return answered
-    }
-
-    internal fun sendVirtualDisplay(entry: ControllerVirtualDisplayEntry, ticket: TextSendTicket,
-        complete: (TextSendResult) -> Unit): Boolean {
-        val token = synchronized(this) {
-            val current = preparation ?: return false
-            if (closed || virtualDisplayEntry !== entry || entry.revoked || entry.submitted ||
-                entry.taskSurface.ready(TaskSurface.BACKGROUND)?.selfTarget != null ||
-                entry.taskSurface.ready(TaskSurface.BACKGROUND) == null ||
-                current.revoked || pendingTextState != null) return false
-            entry.submitted = true
-            entry.textTicket = ticket
-            current.submitted = true
-            current.textTicket = ticket
-            pendingTextState = TextSendState(ticket, entry.editor, entry.text, waitingForPresentation = entry.editor.conversationId?.let(replyAdmission::pending) == true)
-            current
-        }
-        try { executor.execute {
-            val saved = try { sendPrepared(token, entry.conversation, entry.text,
-                expectedDraftText = entry.text, virtualDisplay = entry) } catch (_: Exception) { null }
-            val result = when {
-                saved != null -> TextSendResult.Accepted(entry.editor, saved)
-                token.persistenceUnconfirmed -> TextSendResult.Unknown(entry.editor)
-                else -> TextSendResult.Rejected(entry.editor)
-            }
-            synchronized(this) {
-                if (pendingTextState?.ticket === ticket) pendingTextState = pendingTextState?.copy(result = result)
-            }
-            finishPreparation(token)
-            handler.post { try { complete(result) } catch (_: Exception) {} }
-        } } catch (_: java.util.concurrent.RejectedExecutionException) {
-            synchronized(this) { if (pendingTextState?.ticket === ticket) pendingTextState = null }
-            cancelVirtualDisplay(entry); finishPreparation(token); return false
-        }
-        return true
-    }
-
-    /** Adapter to THIS controller's accepted run, actual authorization and central batch feedback.
-     * It owns neither a second catalog nor a second dispatcher/ledger. */
-    private fun bindVirtualDisplay(entry: ControllerVirtualDisplayEntry,
-        realOwner: app.daiyu.android.domain.runtime.RunExecutionOwner,
-        caps: SessionCapabilities): ControllerVirtualDisplaySession {
-        synchronized(this) {
-            check(virtualDisplayEntry === entry && entry.accepted && !entry.revoked && !entry.factoryEntered)
-            check(entry.taskSurface.ready(TaskSurface.BACKGROUND)?.let { it.selfTarget == null } == true)
-            check(realOwner.conversationId == entry.conversationId && realOwner.runId == entry.runId &&
-                realOwner.assistantMessageId == entry.assistantId)
-            entry.factoryEntered = true
-            entry.owner = realOwner; entry.capabilities = caps
-        }
-        val parent = object : ControllerVirtualDisplayRuntime.Parent {
-            override fun showApproval(request: app.daiyu.android.vdapproval.VirtualDisplayApprovalRequest) {
-                val current = synchronized(this@ChatController) {
-                    virtualDisplayEntry === entry && !closed && !entry.revoked && entry.owner === realOwner &&
-                        mainRuns[realOwner.conversationId]?.let { !it.fenced && realOwner.owns(it.initial) } == true
-                }
-                if (!current) { synchronized(this@ChatController) { entry.session?.close() }; return }
-                notifyChanged() // asynchronous UI publication, never wait for Main
-            }
-            override fun combinedAuthorization(owner: app.daiyu.android.domain.runtime.RunExecutionOwner,
-                capabilities: SessionCapabilities, approvedEffects: Set<app.daiyu.android.domain.tools.WriteEffect>) =
-                synchronized(this@ChatController) {
-                    check(virtualDisplayEntry === entry && !closed && !entry.revoked &&
-                        entry.owner === owner && entry.capabilities === capabilities)
-                    check(entry.authorization == null)
-                    app.daiyu.android.domain.tools.TaskAuthorization(capabilities.sessionId, owner.runId.value,
-                        approvedEffects).also { entry.authorization = it }
-                }
-            override fun stopAcceptedRun(owner: app.daiyu.android.domain.runtime.RunExecutionOwner) {
-                if (synchronized(this@ChatController) { entry.owner === owner }) cancelVirtualDisplay(entry)
-            }
-            override fun beginBatch(leaf: R08VirtualDisplayCatalogLeaf, originalWholeBatch: List<ToolInvocation>):
-                ControllerVirtualDisplaySession.BatchCompletion {
-                val ticket = leaf.beginBatch(originalWholeBatch)
-                return ControllerVirtualDisplaySession.BatchCompletion { results -> leaf.finishBatch(ticket, results) }
-            }
-        }
-        return virtualDisplayFactory.create(application, realOwner, caps, entry.writes, entry.reads, parent,
-            ControllerVirtualDisplayRuntime.Retention { session ->
-                synchronized(this) {
-                    check(virtualDisplayEntry === entry && entry.session == null && entry.owner === realOwner)
-                    entry.session = session // retain even a late factory; never resurrect admission
-                    if (closed || entry.revoked) session.close()
-                }
-            })
     }
 
     private fun committedScreenshotOnWorker(owner: app.daiyu.android.ui.screens.chat.conversation.WorkStepOwnerUi,
@@ -4421,7 +4213,6 @@ class ChatController internal constructor(private val application:Application,
         terminalRun:TerminalConfirmedRun?=null,
         terminalJobPreparation:ControllerTerminalJobPreparation?=null,
         terminalJobRun:TerminalJobSession?=null,
-        virtualDisplay:ControllerVirtualDisplayEntry?=null,
         gui:ControllerGuiEntry?=null,
         videoAttempt:ControllerVideoAttempt?=null,
         platformAction:ControllerPlatformActionPreparation?=null,
@@ -4441,33 +4232,31 @@ class ChatController internal constructor(private val application:Application,
             platformAction.scope != null && imageAttempt == null && shizukuPreparation == null &&
             shizukuAuthorization == null && mcpPreparation == null && browserPreparation == null &&
             browserBinding == null && generation == null && terminalRun == null && terminalJobRun == null &&
-            virtualDisplay == null && gui == null && videoAttempt == null && !withChildren))
-        require(gui == null || (mcpPreparation == null && virtualDisplay == null && generation == null && shizukuPreparation == null &&
+            gui == null && videoAttempt == null && !withChildren))
+        require(gui == null || (mcpPreparation == null && generation == null && shizukuPreparation == null &&
             shizukuAuthorization == null && browserPreparation == null && browserBinding == null &&
             imageAttempt == null && terminalRun == null && terminalJobRun == null && videoAttempt == null && !withChildren &&
             gui.session != null && gui.delivery?.session === gui.session && !gui.revoked))
         require(mcpPreparation == null || (imageAttempt == null && shizukuPreparation == null &&
             browserPreparation == null && browserBinding == null && generation == null &&
-            gui == null && terminalJobRun == null && shizukuAuthorization == null && terminalRun == null && virtualDisplay == null && videoAttempt == null && !withChildren && mcpPreparation.confirmed))
+            gui == null && terminalJobRun == null && shizukuAuthorization == null && terminalRun == null && videoAttempt == null && !withChildren && mcpPreparation.confirmed))
         require((terminalPreparation == null) == (terminalRun == null))
         require((terminalJobPreparation == null) == (terminalJobRun == null))
         require(terminalJobRun == null || (mcpPreparation == null && terminalRun == null && imageAttempt == null &&
             shizukuPreparation == null && shizukuAuthorization == null && browserPreparation == null &&
-            browserBinding == null && generation == null && virtualDisplay == null && gui == null && videoAttempt == null && !withChildren &&
+            browserBinding == null && generation == null && gui == null && videoAttempt == null && !withChildren &&
             terminalJobRun.plan === terminalJobPreparation?.plan))
         if (terminalJobPreparation != null && runCatching { terminalConfiguration(conversation) }.getOrNull() !=
             (terminalJobPreparation.assistant to terminalJobPreparation.provider)) return null
         require(terminalRun == null || (imageAttempt == null && shizukuPreparation == null &&
-            browserPreparation == null && generation == null && virtualDisplay == null && videoAttempt == null && !withChildren &&
+            browserPreparation == null && generation == null && videoAttempt == null && !withChildren &&
             terminalRun.preview === terminalPreparation?.preview &&
             terminalRun.authorization === terminalRun.binding.authorization))
         if (terminalPreparation != null && runCatching { terminalConfiguration(conversation) }.getOrNull() !=
             (terminalPreparation.assistant to terminalPreparation.provider)) return null
-        require(virtualDisplay == null || (generation == null && shizukuPreparation == null &&
-            browserBinding == null && imageAttempt == null && terminalRun == null && terminalJobRun == null && videoAttempt == null && !withChildren))
         require(videoAttempt == null || (generation == null && shizukuPreparation == null && shizukuAuthorization == null &&
             browserPreparation == null && browserBinding == null && imageAttempt == null &&
-            terminalRun == null && virtualDisplay == null && !withChildren))
+            terminalRun == null && !withChildren))
         require(shizukuPreparation==null || (imageAttempt==null && shizukuAuthorization!=null))
         require(generation == null || (shizukuPreparation == null && browserBinding == null && imageAttempt == null))
         val regenerationCut = actionRevision?.regenerationRetained
@@ -4485,8 +4274,6 @@ class ChatController internal constructor(private val application:Application,
         // All callers, including direct Controller sends, recheck the ORIGINAL location run
         // before draft/history/model preparation or SQLite acceptance. No preference reload here.
         if (gui != null && gui.taskSurface.ready(TaskSurface.FOREGROUND) == null) return null
-        if (virtualDisplay != null && virtualDisplay.taskSurface.ready(TaskSurface.BACKGROUND)
-                ?.let { it.selfTarget == null } != true) return null
         imageSendTimings?.reached(ImageSendMilestone.ADMISSION_END)
         // Independent platform capability and destination consents are frozen once for this run.
         // The exact policy and selection below reach the same catalog/resource owner and drain.
@@ -4519,7 +4306,7 @@ class ChatController internal constructor(private val application:Application,
         val replyIdentity = try { AssistantReplyIdentity.capture(assistantContext, assistantAssets).also { token.replyIdentity = it } } catch (_: Exception) {
             localProblem("助手头像读取失败");notifyChanged();return null
         }
-        val conversationId=platformAction?.conversationId ?: mcpPreparation?.scope?.conversationId ?: gui?.conversationId ?: terminalJobPreparation?.identity?.conversationId ?: virtualDisplay?.conversationId ?: terminalRun?.preview?.identity?.conversationId ?: videoAttempt?.conversationId ?: generation?.identity?.conversationId ?: browserPreparation?.identity?.conversationId ?: shizukuPreparation?.conversationId ?: conversation?.id ?: imageAttempt?.let {ConversationId(it.owner.conversationId)}
+        val conversationId=platformAction?.conversationId ?: mcpPreparation?.scope?.conversationId ?: gui?.conversationId ?: terminalJobPreparation?.identity?.conversationId ?: terminalRun?.preview?.identity?.conversationId ?: videoAttempt?.conversationId ?: generation?.identity?.conversationId ?: browserPreparation?.identity?.conversationId ?: shizukuPreparation?.conversationId ?: conversation?.id ?: imageAttempt?.let {ConversationId(it.owner.conversationId)}
             ?: ConversationId(UUID.randomUUID().toString())
         val childRunFactory = ChildRunModelFactory(assistantContext.systemPrompt) { provider ->
             val delegate = sessionModel?.invoke(provider, assistantContext, screenSessionContext(conversationId))
@@ -4581,7 +4368,7 @@ class ChatController internal constructor(private val application:Application,
             localProblem("重连配置无效或保存未确认，请重新保存")
             notifyChanged(); return null
         }
-        val run=platformAction?.runId ?: mcpPreparation?.scope?.runId ?: gui?.runId ?: terminalJobPreparation?.identity?.runId ?: virtualDisplay?.runId ?: terminalRun?.preview?.identity?.runId ?: videoAttempt?.runId ?: generation?.identity?.runId ?: browserPreparation?.identity?.runId ?: shizukuPreparation?.runId ?: imageAttempt?.runId ?: RunId(UUID.randomUUID().toString())
+        val run=platformAction?.runId ?: mcpPreparation?.scope?.runId ?: gui?.runId ?: terminalJobPreparation?.identity?.runId ?: terminalRun?.preview?.identity?.runId ?: videoAttempt?.runId ?: generation?.identity?.runId ?: browserPreparation?.identity?.runId ?: shizukuPreparation?.runId ?: imageAttempt?.runId ?: RunId(UUID.randomUUID().toString())
         if (conversation == null) try { reasoningPreference.retainAccepted(conversationId.value, reasoningIntent) }
         catch (_: Exception) { localProblem("会话思考偏好保存未确认");notifyChanged();return null }
         imageSendTimings?.reached(ImageSendMilestone.SETTINGS_END)
@@ -4594,7 +4381,7 @@ class ChatController internal constructor(private val application:Application,
             Message(videoAttempt?.userId ?: MessageId(UUID.randomUUID().toString()),conversationId,run,"user",listOf(MessageBlock.Text("user",text)),RunStatus.COMPLETED,createdAt=acceptedAt)
         } catch (_:Exception) {localProblem("图片冻结失败或模型不支持");notifyChanged();return null}
         if (actionRevision != null) user = if (reuseStoredUser) actionRevision.user else actionRevision.user.copy(runId = run)
-        val assistant=Message(mcpPreparation?.assistantMessageId ?: gui?.assistantId ?: terminalJobPreparation?.identity?.assistantMessageId ?: virtualDisplay?.assistantId ?: terminalRun?.preview?.identity?.assistantMessageId ?: videoAttempt?.assistantId ?: generation?.identity?.assistantMessageId ?: browserPreparation?.identity?.assistantMessageId ?: imageAttempt?.assistantId ?: MessageId(UUID.randomUUID().toString()),conversationId,run,"assistant",emptyList(),RunStatus.RUNNING,createdAt=acceptedAt)
+        val assistant=Message(mcpPreparation?.assistantMessageId ?: gui?.assistantId ?: terminalJobPreparation?.identity?.assistantMessageId ?: terminalRun?.preview?.identity?.assistantMessageId ?: videoAttempt?.assistantId ?: generation?.identity?.assistantMessageId ?: browserPreparation?.identity?.assistantMessageId ?: imageAttempt?.assistantId ?: MessageId(UUID.randomUUID().toString()),conversationId,run,"assistant",emptyList(),RunStatus.RUNNING,createdAt=acceptedAt)
         imageSendTimings?.reached(ImageSendMilestone.ATTACHMENTS_READY)
         val editedUserPreflight = actionRevision?.originalUser?.takeIf { !reuseStoredUser && it.id == user.id }
             ?.let { EditedUserPreflight(it, user) }
@@ -4667,7 +4454,7 @@ class ChatController internal constructor(private val application:Application,
         val nativeVideoEligible = hasVideoFiles && token.videoEditor != null && videoUi != null &&
             canProbeNativeVideo(requestProvider, videoInventory) && frozenReconnect.responsesBackground == null &&
             !withChildren && imageAttempt == null && generation == null && terminalRun == null && terminalJobRun == null &&
-            virtualDisplay == null && gui == null && shizukuPreparation == null && shizukuAuthorization == null &&
+            gui == null && shizukuPreparation == null && shizukuAuthorization == null &&
             mcpPreparation == null && browserPreparation == null && browserBinding == null
         val nativeVideo = if (nativeVideoEligible) try {
             token.videoRequired = true
@@ -4937,7 +4724,7 @@ class ChatController internal constructor(private val application:Application,
         var preparingLiveMcp: app.daiyu.android.mcp.McpLiveScope? = null
         val ordinaryRun = !voiceConversation && platformAction == null && mcpPreparation == null && browserBinding == null &&
             browserPreparation == null && terminalRun == null && terminalJobRun == null && generation == null &&
-            shizukuPreparation == null && shizukuAuthorization == null && virtualDisplay == null && gui == null
+            shizukuPreparation == null && shizukuAuthorization == null && gui == null
         val prepared = try {
             val ordinaryBrowserSettings = if (ordinaryRun || voiceConversation) browserSettings.snapshot() else null
             val ordinaryAssistant = if (ordinaryRun || voiceConversation) checkNotNull(assistantStore.read(assistantContext.assistantId)).let {
@@ -4968,7 +4755,7 @@ class ChatController internal constructor(private val application:Application,
             }
             val ordinaryShizuku = if (ordinaryRun && androidCommands.backend == "shizuku" && application is ChatApplication) shizukuAccess.refresh() else null
             var ordinaryShizukuScope: RunOrdinaryShizukuTools? = null
-            val liveMcp = if (!voiceConversation && mcpPreparation == null && virtualDisplay == null && gui == null &&
+            val liveMcp = if (!voiceConversation && mcpPreparation == null && gui == null &&
                 browserBinding == null && terminalRun == null && terminalJobRun == null && generation == null &&
                 shizukuPreparation == null && shizukuAuthorization == null && platformAction == null) {
                 val store = app.daiyu.android.mcp.McpSettingsStore(application)
@@ -5013,8 +4800,8 @@ class ChatController internal constructor(private val application:Application,
             preparingDevices = devices
             val registry = AndroidToolRegistry.create(devices, contextTools, enableUserBarrier=!voiceConversation && interactiveSnapshot.enabled && gui == null)
             val capabilities = SessionCapabilities(gui?.sessionId ?: terminalJobPreparation?.identity?.sessionId ?: terminalRun?.preview?.identity?.sessionId ?: run.value,
-                (if (virtualDisplay == null) AndroidToolRegistry.capabilitiesFor(if (platformSnapshot.allDeviceTools) ReadOnlyTool.entries.toSet() else config.enabledTools(),
-                    platformAllowed = platformSnapshot.platformAllowed) else emptySet()) + contextTools.map { it.definition.capability } +
+                AndroidToolRegistry.capabilitiesFor(if (platformSnapshot.allDeviceTools) ReadOnlyTool.entries.toSet() else config.enabledTools(),
+                    platformAllowed = platformSnapshot.platformAllowed) + contextTools.map { it.definition.capability } +
                     setOf(SkillRunSession.READ, SkillRunSession.RESOURCE,
                         app.daiyu.android.integration.tools.RunChildTaskAccess.CAPABILITY) +
                     (if (voiceConversation) emptySet() else setOf(app.daiyu.android.integration.tools.WaitSecondsTool.CAPABILITY)) +
@@ -5030,9 +4817,8 @@ class ChatController internal constructor(private val application:Application,
                     (if (generation == null) emptySet() else setOf(RunGenerationTools.CAPABILITY)) +
                     (if (terminalRun == null) emptySet() else setOf(RunTerminalTools.CAPABILITY)) +
                     (if (terminalJobRun == null) emptySet() else setOf(TerminalJobSession.CAPABILITY)) +
-                    (if (!voiceConversation && terminalRun == null && terminalJobRun == null && gui == null && virtualDisplay == null &&
+                    (if (!voiceConversation && terminalRun == null && terminalJobRun == null && gui == null &&
                         generation == null) setOf(RunCommandTools.CAPABILITY) else emptySet()) +
-                    (if (virtualDisplay == null) emptySet() else setOf(R08VirtualDisplayCatalogLeaf.CAPABILITY)) +
                     (if (gui == null) emptySet() else setOf(app.daiyu.android.gui.GuiScreenToolFactory.CAPABILITY)) +
                     (if (ordinaryBrowserSettings == null || ordinaryBrowserSettings.access == app.daiyu.android.browser.session.BrowserAccess.DISABLED)
                         emptySet() else setOf(RunBrowserTools.READ_CAPABILITY, RunBrowserTools.WRITE_CAPABILITY)) +
@@ -5106,7 +4892,8 @@ class ChatController internal constructor(private val application:Application,
                         scopes.add(RunOrdinaryPlatformTools(realOwner, task,
                             app.daiyu.android.platform.actions.AndroidPlatformActionBackend(application)))
                         ordinaryBrowserScope(realOwner, task)?.let(scopes::add)
-                        scopes.add(RunOrdinaryGuiTools(realOwner, task, location, screenToolImages))
+                        scopes.add(RunOrdinaryGuiTools(realOwner, task, location, screenToolImages,
+                            app.daiyu.android.virtualscreen.VirtualScreenSession.configured(application)))
                         ordinaryShizuku?.uid?.let { uid ->
                             val scope = RunOrdinaryShizukuTools(realOwner, task, grants, shizukuAccess, uid, runMode)
                             ordinaryShizukuScope = scope
@@ -5237,9 +5024,6 @@ class ChatController internal constructor(private val application:Application,
                             capabilities.sessionId).also { notifyChanged() }
                     }
                 },
-                virtualDisplaySessionFactory = if (virtualDisplay == null) null else { realOwner, grants ->
-                    bindVirtualDisplay(virtualDisplay, realOwner, grants)
-                },
                 generationFactory = if (generation == null) null else { realOwner, grants, task ->
                     val retained = synchronized(this) {
                         check(generationEntry === generation && !closed)
@@ -5258,7 +5042,7 @@ class ChatController internal constructor(private val application:Application,
             preparingTools = tools
             if (mcpPreparation != null) token.mcpCatalog = tools
             if (terminalRun != null || terminalJobRun != null) token.terminalCatalog = tools
-            synchronized(this) { virtualDisplay?.catalog = tools; gui?.catalog = tools }
+            synchronized(this) { gui?.catalog = tools }
             generation?.catalog = tools
             // GUI evidence is already frozen in preparedContext.messages; do not append it again.
             checkNotNull(runtimeStore).bindContextUsage(assistant, app.daiyu.android.ui.model.ContextUsageModel(
@@ -5484,7 +5268,6 @@ class ChatController internal constructor(private val application:Application,
             if (actionRevision != null) logRevisionPreparationFailure("acceptance", failure)
             token.persistenceUnconfirmed=databaseSendEntered || token.videoReceipt?.outcome == VideoDraftOutcome.UNKNOWN
             synchronized(this) {
-                virtualDisplay?.persistenceUnknown = token.persistenceUnconfirmed
                 gui?.persistenceUnknown = token.persistenceUnconfirmed
             }
             val storageFailure = failure is android.database.sqlite.SQLiteException
@@ -5527,7 +5310,7 @@ class ChatController internal constructor(private val application:Application,
         imageSendTimings?.reached(ImageSendMilestone.RECEIPT_READY)
         nativeVideo?.first?.accepted(user.takeUnless { reuseStoredUser },
             if (reuseStoredUser) emptyList() else videoPrepared?.inputs ?: revisionVideos)
-        synchronized(this) { virtualDisplay?.accepted = true; gui?.accepted = true }
+        synchronized(this) { gui?.accepted = true }
         generation?.session?.recordPersistence(generation.identity, GenerationPersistenceReceipt.Accepted(saved))
         val lifetime=RunResources(assistant,owned,tools,auxiliaryPort,token.summaryPreparation, requestProvider,
             frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it }, auxiliaryFrozen?.provider ?: provider, token.parallelText,
@@ -5800,8 +5583,6 @@ class ChatController internal constructor(private val application:Application,
                         }
                     }}
                 }
-                synchronized(this) { virtualDisplayEntry?.takeIf { it.catalog === lifetime.tools } }
-                    ?.let(::observeVirtualDisplayClose)
             }
             handler.post {
                 lifetime.auxiliary?.close()
@@ -5852,10 +5633,6 @@ class ChatController internal constructor(private val application:Application,
         clearCleanupProblem(lifetime.tools)
         guiEntry?.takeIf { it.catalog === lifetime.tools && !it.persistenceUnknown && it.session?.releaseConfirmed == true }
             ?.let { it.taskSurface.end(); guiEntry = null }
-        virtualDisplayEntry?.takeIf { it.catalog === lifetime.tools }?.let {
-            it.taskSurface.end()
-            virtualDisplayEntry = null
-        }
         generationEntry?.takeIf { it.runner === lifetime.runner }?.let {
             // Slice completion + receipt persistence + catalog physical drain, not HTTP cancel.
             it.runnerDone.countDown()
@@ -5880,7 +5657,7 @@ class ChatController internal constructor(private val application:Application,
         browserChildren.removeAll { it.drained }
         if (browserChildren.isNotEmpty()) return // Child workers/UNKNOWN still own the DB and ledger.
         pruneBackgroundRuns()
-        if(providerConfigurationWrite != null || conversationConfigurations.occupied || mainRuns.isNotEmpty() || preparing || generationEntry!=null || virtualDisplayEntry!=null || guiEntry!=null || generationReaders!=0 ||
+        if(providerConfigurationWrite != null || conversationConfigurations.occupied || mainRuns.isNotEmpty() || preparing || generationEntry!=null || guiEntry!=null || generationReaders!=0 ||
             supplementReaders!=0 || catalogDeletionReaders!=0 || unacceptedTools.isNotEmpty() || messageActionReaders!=0 || imageReaders!=0 || videoReaders!=0 || childCommandReaders!=0 || titleReaders!=0 || timelineWriters!=0 || contextManagementReaders!=0 || closingStorage) return
         if(!childrenClosed) {
             if(!childrenClosing) {
@@ -6845,7 +6622,6 @@ class ChatController internal constructor(private val application:Application,
             catalogDeletionReaders != 0 -> DeleteBlock.CATALOG_READERS
             generationReaders != 0 -> DeleteBlock.GENERATION_READERS
             generationEntry != null -> DeleteBlock.GENERATION_ENTRY
-            virtualDisplayEntry != null -> DeleteBlock.VIRTUAL_DISPLAY_ENTRY
             guiEntry != null -> DeleteBlock.GUI_ENTRY
             pendingShizuku != null -> DeleteBlock.PENDING_SHIZUKU
             pendingPlatformAction != null -> DeleteBlock.PENDING_PLATFORM_ACTION

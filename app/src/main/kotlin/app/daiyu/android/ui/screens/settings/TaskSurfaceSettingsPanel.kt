@@ -51,7 +51,9 @@ internal fun TaskSurfaceSettingsPanel(
     }
     val back = { if (visit.active) onBack() }
     BackHandler { back() }
-    SettingsScaffoldPage(title = "Agent任务偏好", onBack = back, modifier = modifier) {
+    val connection = rememberScreenConnection()
+    SettingsScaffoldPage(title = "虚拟屏", onBack = back, modifier = modifier) {
+        item { SettingsSectionTitle("任务执行位置") }
         item {
             SettingsCard {
                 TaskSurfacePreference.entries.forEach { value ->
@@ -79,6 +81,7 @@ internal fun TaskSurfaceSettingsPanel(
                 SettingsRow("重试保存", onClick = { draft?.let(::saveSelection) })
             }
         }
+        item { ScreenConnectionPanel(connection) }
     }
 }
 

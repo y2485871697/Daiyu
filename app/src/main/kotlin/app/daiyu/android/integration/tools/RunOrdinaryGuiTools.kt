@@ -1,6 +1,7 @@
 package app.daiyu.android.integration.tools
 
 import android.os.Looper
+import app.daiyu.android.virtualscreen.VirtualScreenSession
 import app.daiyu.android.RunScreenLocation
 import app.daiyu.android.domain.runtime.RunExecutionOwner
 import app.daiyu.android.domain.tools.*
@@ -11,17 +12,22 @@ import java.util.concurrent.CompletableFuture
 
 internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: TaskAuthorization,
     private val location: RunScreenLocation,
-    private val screenImages: app.daiyu.android.media.ScreenToolImageStore? = null) : RunOwnedToolScope(owner, authorization) {
+    private val screenImages: app.daiyu.android.media.ScreenToolImageStore? = null,
+    private val virtual: VirtualScreenSession? = null) : RunOwnedToolScope(owner, authorization) {
     @Volatile private var current: GuiRunSession? = null
     private var observation: GuiObservation? = null
     private var target: String? = null
     private var capture: Pair<String, String>? = null
-    init { retain(location) }
+    init {
+        retain(location)
+        if (virtual != null) retain(virtual, virtual::observeClose)
+    }
     private val targetField = ArgumentField("target_package", ArgumentType.Text(256, minimumLength = 1), required = false)
     // Definitions stay identical to the finite GUI leaf, plus an explicit target routing parameter.
     override val tools: List<RegisteredTool> = listOf(false, true).map { action -> object : RegisteredTool {
         override val definition = (if (action) GuiScreenToolFactory.actionDefinition(allowVisualCapture = true) else GuiScreenToolFactory.readDefinition(allowImplicitObservation = true))
-            .let { original -> ToolDefinition(original.name, original.version, original.description,
+            .let { original -> ToolDefinition(original.name, original.version, original.description +
+                (if (virtual == null) "" else " 后台仅操作虚拟屏。先 launch_app，再 observe；截图始终生成新的 capture_id，旧观察失效。后台不支持全局按键和 ime_submit，禁止改用主屏。"),
                 original.capability, original.effect, ToolSchema(original.schema.fields + targetField)) }
         override fun prepare(arguments: ToolArguments): PreparedTool {
             val requestedTarget = if (arguments.contains("target_package")) arguments.text("target_package") else null
@@ -35,7 +41,8 @@ internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: Task
                 val screenshot = operation == "screenshot"
                 require((screenshot || !arguments.contains("observation_id")) && (!screenshot || !arguments.contains("max_nodes"))) { "observation_id_not_allowed_for_observe" }
                 val observationId = if (arguments.contains("observation_id")) arguments.text("observation_id") else null
-                return read { context -> withSession(if (screenshot && observationId == null) requestedTarget ?: target else requestedTarget, context, observationId) { session ->
+                return read { context -> withSession(if (screenshot && observationId == null) requestedTarget ?: target else requestedTarget, context, observationId,
+                    background = { observe(requestedTarget, observationId, screenshot, GuiScreenToolFactory.maxNodes(arguments), context, screenImages) }) { session ->
                     if (observationId == null) { observation = null; capture = null }
                     if (screenshot) encode(session.dynamicScreenshot(observationId, context.cancelled)) { image ->
                         capture = image.visualPackage?.let { image.observationId to it }
@@ -57,7 +64,8 @@ internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: Task
             }
             val command = GuiScreenToolFactory.parseAction(arguments)
             val effect = command.effect(GuiOwner(authorization.sessionId, owner.runId.value))
-            return this@RunOrdinaryGuiTools.write(effect) { context -> withSession(requestedTarget, context, command.observationId, command.visual) { session ->
+            return this@RunOrdinaryGuiTools.write(effect) { context -> withSession(requestedTarget, context, command.observationId, command.visual,
+                background = { this.action(requestedTarget, command) }) { session ->
                 encode(session.dynamicAction(command, context.authorization, context.cancelled)) { status ->
                     JSONObject().put(if (command.visual) "capture_id" else "observation_id", command.observationId).put("status", status).put("verified_ui_result", false).toString()
                 }
@@ -74,7 +82,7 @@ internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: Task
         override fun prepare(arguments: ToolArguments): PreparedTool {
             val request = GuiAppLaunch(arguments.text("package_name"))
             return write(request.effect(GuiOwner(authorization.sessionId, owner.runId.value)), repeatConfirmed = true) { context ->
-                withSession(request.packageName, context) { session ->
+                withSession(request.packageName, context, background = { launch(request.packageName) }) { session ->
                     observation = null; capture = null
                     encode(session.dynamicLaunch(request, context.authorization, context.cancelled)) { status ->
                         JSONObject().put("package_name", request.packageName).put("status", status)
@@ -108,8 +116,18 @@ internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: Task
     }
 
     private fun withSession(requested: String?, context: ToolExecutionContext, observationId: String? = null, visual: Boolean = false,
+        background: VirtualScreenSession.() -> String,
         execute: (GuiRunSession) -> ExecutionReceipt): ExecutionReceipt {
         denial(context, original = false)?.let { return it }
+        val routeTarget = if (observationId != null && (observation?.observationId == observationId ||
+            capture?.first == observationId)) target else requested
+        val route = location.route(routeTarget, backgroundSupported = virtual != null) { !live() || context.cancelled() }
+        if (route !is TaskSurfaceDecision.Ready) return ExecutionReceipt.NotExecuted(
+            (route as? TaskSurfaceDecision.NotExecuted)?.code ?: "TASK_SURFACE_NOT_READY")
+        if (route.surface == TaskSurface.BACKGROUND) {
+            val screen = virtual ?: return ExecutionReceipt.NotExecuted("TASK_SURFACE_BACKGROUND_UNSUPPORTED")
+            return screen.execute({ live() && !context.cancelled() }, background)
+        }
         current?.replacementRejection(owner, authorization)?.let { return ExecutionReceipt.NotExecuted(it.code) }
         val selectedTarget = if (observationId != null) {
             val observed = observation
@@ -132,10 +150,6 @@ internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: Task
                 return ExecutionReceipt.NotExecuted("FOREGROUND_DRAIN_PENDING_NOT_EXECUTED")
             else -> Unit
         }
-        val route = location.route(selectedTarget, backgroundSupported = false) { !live() || context.cancelled() }
-        if (route !is TaskSurfaceDecision.Ready) return ExecutionReceipt.NotExecuted(
-            (route as? TaskSurfaceDecision.NotExecuted)?.code ?: "TASK_SURFACE_NOT_READY")
-        if (route.surface != TaskSurface.FOREGROUND) return ExecutionReceipt.NotExecuted("TASK_SURFACE_BACKGROUND_UNSUPPORTED")
         val future = CompletableFuture<GuiResult<GuiRunSession>>()
         val abandoned = java.util.concurrent.atomic.AtomicBoolean(false)
         beginCreation()

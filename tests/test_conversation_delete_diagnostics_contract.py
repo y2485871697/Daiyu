@@ -17,7 +17,7 @@ class ConversationDeleteDiagnosticsContractTest(unittest.TestCase):
             ("dataBusy", "DATA_OPERATION"), ("preparing", "PREPARATION"),
             ("conversationConfigurations.occupied", "CONVERSATION_CONFIGURATION"),
             ("catalogDeletionReaders != 0", "CATALOG_READERS"), ("generationReaders != 0", "GENERATION_READERS"),
-            ("generationEntry != null", "GENERATION_ENTRY"), ("virtualDisplayEntry != null", "VIRTUAL_DISPLAY_ENTRY"),
+            ("generationEntry != null", "GENERATION_ENTRY"),
             ("guiEntry != null", "GUI_ENTRY"), ("pendingShizuku != null", "PENDING_SHIZUKU"),
             ("pendingPlatformAction != null", "PENDING_PLATFORM_ACTION"),
             ("unacceptedTools.isNotEmpty()", "UNACCEPTED_TOOLS"),

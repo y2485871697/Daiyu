@@ -49,8 +49,7 @@ class PageBackGestureContractTest(unittest.TestCase):
 
     def test_dialog_and_menu_callbacks_keep_their_own_dispatch(self):
         for file in ('ui/screens/assistants/AvatarCropDialog.kt',
-                     'ui/screens/chat/conversation/ChatMenuLayer.kt',
-                     'vdapproval/VirtualDisplayApprovalScreen.kt'):
+                     'ui/screens/chat/conversation/ChatMenuLayer.kt'):
             self.assertIn('import androidx.activity.compose.BackHandler',
                           (APP / file).read_text(encoding='utf-8'))
 

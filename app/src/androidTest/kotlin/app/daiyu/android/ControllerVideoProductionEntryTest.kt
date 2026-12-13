@@ -255,7 +255,7 @@ class ControllerVideoProductionEntryTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
-    fun testVideoSubmissionDisablesTerminalAndRejectsStaleVirtualDisplayEntry() {
+    fun testVideoSubmissionDisablesTerminal() {
         setDraft("keep video caption")
         mainThread {
             @Suppress("UNCHECKED_CAST")
@@ -265,16 +265,6 @@ class ControllerVideoProductionEntryTest : WiredActivityTestCase() {
         }
         ui.waitForIdle()
         node("terminal-chat-entry").assertIsNotEnabled()
-        mainThread {
-            MainActivity::class.java.getDeclaredMethod("openVirtualDisplayPreparation").apply { isAccessible = true }
-                .invoke(activity)
-            for (name in listOf("virtualDisplayEditor", "virtualDisplayPlanVisit")) {
-                val state = MainActivity::class.java.getDeclaredField("${name}\$delegate")
-                    .apply { isAccessible = true }.get(activity) as androidx.compose.runtime.State<*>
-                assertNull(state.value)
-            }
-            assertNull(fixture.controller.virtualDisplayEntry())
-        }
         assertDraft("keep video caption")
         assertEquals(0, fixture.opens.get())
     }

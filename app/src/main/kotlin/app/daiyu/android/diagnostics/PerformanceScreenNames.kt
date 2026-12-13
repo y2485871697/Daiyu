@@ -4,7 +4,7 @@ package app.daiyu.android.diagnostics
 internal object PerformanceScreenNames {
     private val names = setOf(
         "APP 信息与更新",
-        "Agent任务偏好",
+        "虚拟屏",
         "Linux 工具环境",
         "上下文压缩",
         "保留会话网关",

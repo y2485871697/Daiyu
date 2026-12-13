@@ -33,7 +33,7 @@ class TaskSurfaceSettingsActivityTest : WiredActivityTestCase() {
             val gate = CountDownLatch(1)
             entered.set(CountDownLatch(1)); release.set(gate)
             try {
-                reveal("settings-radio:后台执行", "Agent任务偏好").assertIsEnabled().performClick()
+                reveal("settings-radio:后台执行", "虚拟屏").assertIsEnabled().performClick()
                 awaitControl("preference persistence entered") { entered.get().count == 0L }
                 node("settings-radio:后台执行").assertIsNotEnabled()
             } finally { gate.countDown() }
@@ -62,7 +62,7 @@ class TaskSurfaceSettingsActivityTest : WiredActivityTestCase() {
             ui.onAllNodes(hasTestTag("settings-radio:后台执行") and isEnabled())
                 .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
         }
-        node("page:Agent任务偏好").scrollToDescendant(hasText(failure))
+        node("page:虚拟屏").scrollToDescendant(hasText(failure))
         ui.onNodeWithText(failure).assertIsDisplayed()
         assertEquals("task-surface-v1\nASK\n", record)
         assertSame(TaskSurfaceSettings.Unavailable, store.load())
@@ -76,7 +76,7 @@ class TaskSurfaceSettingsActivityTest : WiredActivityTestCase() {
             ui.onAllNodes(hasTestTag("settings-radio:后台执行") and isEnabled())
                 .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
         }
-        node("page:Agent任务偏好").scrollToDescendant(hasText(success))
+        node("page:虚拟屏").scrollToDescendant(hasText(success))
         ui.onNodeWithText(success).assertIsDisplayed()
         assertEquals(TaskSurfaceSettings.Available(TaskSurfacePreference.BACKGROUND), store.load())
         assertEquals(before, fixture.database.exportBackup())

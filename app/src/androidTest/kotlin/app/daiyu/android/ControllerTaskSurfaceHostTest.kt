@@ -17,17 +17,6 @@ class ControllerTaskSurfaceHostTest : InstrumentationTestCase() {
         }
         return entry
     }
-    private fun vd(f: RunControlFixture, targets: List<String> = emptyList()): ControllerVirtualDisplayEntry {
-        lateinit var entry: ControllerVirtualDisplayEntry
-        val writes = listOf(R08VirtualDisplayWrite("start", R08VirtualDisplayAction.Start)) +
-            targets.mapIndexed { index, target -> R08VirtualDisplayWrite("launch-$index",
-                R08VirtualDisplayAction.Launch(target, "$target/.MainActivity")) }
-        controlMain {
-            entry = checkNotNull(f.controller.prepareVirtualDisplaySend(null, ChatController.TextSendOwner(null, 3, 5),
-                "unchanged location draft", writes, listOf(R08VirtualDisplayRead("status"))))
-        }
-        return entry
-    }
     private fun assertNoAcceptance(f: RunControlFixture) {
         assertEquals(0, f.opens.get())
         assertTrue(f.database.conversations().isEmpty())
@@ -139,7 +128,6 @@ class ControllerTaskSurfaceHostTest : InstrumentationTestCase() {
             val adapter = checkNotNull(self.taskSurface.adapter)
             assertNull(adapter.askFromUser(self.taskSurface.request))
             assertNull(self.session)
-            assertNull(f.controller.virtualDisplayEntry())
             controlMain { f.controller.cancelGui(self) }
             // A subsequent ordinary external run still asks; self did not write the base setting.
             val external = gui(f)
@@ -157,64 +145,4 @@ class ControllerTaskSurfaceHostTest : InstrumentationTestCase() {
         } finally { f.close() }
     }
 
-    fun testVdDirectSendRequiresOriginalBackgroundDecisionAndNeverConvertsForeground() {
-        val allocations = AtomicInteger()
-        val f = RunControlFixture(instrumentation.targetContext,
-            virtualDisplayFactory = ControllerVirtualDisplayFactory { _, _, _, _, _, _, _ ->
-                allocations.incrementAndGet(); error("location rejection must precede factory")
-            })
-        try {
-            awaitControl("controller ready") { f.controller.ready }
-            val foreground = vd(f, listOf("example.external"))
-            controlMain {
-                assertFalse(f.controller.sendVirtualDisplay(foreground, ChatController.TextSendTicket()) { error("not accepted") })
-            }
-            assertEquals(TaskSurface.FOREGROUND, (foreground.taskSurface.freezeOnWorker() as TaskSurfaceDecision.Ready).surface)
-            controlMain {
-                assertFalse(f.controller.sendVirtualDisplay(foreground, ChatController.TextSendTicket()) { error("not accepted") })
-                f.controller.cancelVirtualDisplay(foreground)
-            }
-            check(f.taskSurfaces.save(TaskSurfacePreference.ASK))
-            val asked = vd(f)
-            assertSame(TaskSurfaceDecision.AskRequired, asked.taskSurface.freezeOnWorker())
-            val route = checkNotNull(asked.taskSurface.adapter)
-            val question = checkNotNull(route.askFromUser(asked.taskSurface.request))
-            controlMain {
-                assertFalse(f.controller.sendVirtualDisplay(asked, ChatController.TextSendTicket()) { error("not accepted") })
-            }
-            assertTrue(route.answerFromUser(asked.taskSurface.request, question, null))
-            check(f.taskSurfaces.save(TaskSurfacePreference.BACKGROUND))
-            assertTrue(asked.taskSurface.decision() is TaskSurfaceDecision.NotExecuted)
-            controlMain {
-                assertFalse(f.controller.sendVirtualDisplay(asked, ChatController.TextSendTicket()) { error("cancelled") })
-                f.controller.cancelVirtualDisplay(asked)
-            }
-            assertEquals(0, allocations.get())
-            assertNoAcceptance(f)
-        } finally { f.close() }
-    }
-
-    fun testVdWholeSelfOrMixedPlanRejectsWithoutAskFactoryModelOrAcceptance() {
-        val allocations = AtomicInteger()
-        val f = RunControlFixture(instrumentation.targetContext,
-            virtualDisplayFactory = ControllerVirtualDisplayFactory { _, _, _, _, _, _, _ ->
-                allocations.incrementAndGet(); error("self plan has no VD backend")
-            })
-        try {
-            awaitControl("controller ready") { f.controller.ready }
-            check(f.taskSurfaces.save(TaskSurfacePreference.ASK))
-            for (targets in listOf(listOf(f.application.packageName), listOf("example.external", f.application.packageName))) {
-                val entry = vd(f, targets)
-                assertTrue(entry.taskSurface.freezeOnWorker() is TaskSurfaceDecision.NotExecuted)
-                assertNull(entry.taskSurface.ready(TaskSurface.BACKGROUND))
-                controlMain {
-                    assertFalse(f.controller.sendVirtualDisplay(entry, ChatController.TextSendTicket()) { error("not accepted") })
-                    assertNull(entry.owner); assertNull(entry.session)
-                    f.controller.cancelVirtualDisplay(entry)
-                }
-            }
-            assertEquals(0, allocations.get())
-            assertNoAcceptance(f)
-        } finally { f.close() }
-    }
 }

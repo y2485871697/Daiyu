@@ -18,6 +18,7 @@ import app.daiyu.android.domain.runtime.RunnerOptions
 import app.daiyu.android.domain.tools.*
 import app.daiyu.android.integration.tools.RunOrdinaryGuiTools
 import app.daiyu.android.tasksurface.*
+import app.daiyu.android.virtualscreen.*
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -150,7 +151,7 @@ class GuiAppLaunchTest {
         liveOwners.issue(Message(MessageId("a"), ConversationId("c"),
             RunId("r"), Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING))
     private inner class Fixture(preference: TaskSurfacePreference = TaskSurfacePreference.FOREGROUND,
-        answer: TaskSurface? = TaskSurface.FOREGROUND) {
+        answer: TaskSurface? = TaskSurface.FOREGROUND, screen: VirtualScreenSession? = null) {
         val owner = owner()
         val auth = TaskAuthorization("s", "r", emptySet())
         var questions = 0
@@ -158,7 +159,7 @@ class GuiAppLaunchTest {
             override fun read() = "task-surface-v1\n${preference.name}\n"
             override fun write(record: String) = error("launch must not change the saved preference")
         }), service.packageName, { true }) { questions++; it.answer(answer) }
-        val scope = RunOrdinaryGuiTools(owner, auth, location).also { scopes += it }
+        val scope = RunOrdinaryGuiTools(owner, auth, location, virtual = screen).also { scopes += it }
         val dispatcher = ToolDispatcher(ToolRegistry().apply { scope.tools.forEach(::register) }.snapshot(),
             SessionCapabilities("s", setOf(GuiScreenToolFactory.CAPABILITY)), ToolLedger(InMemoryToolLedgerStore()))
         fun callTool(name: String, arguments: String, id: String): DispatchOutcome = worker {
@@ -169,6 +170,71 @@ class GuiAppLaunchTest {
             dispatcher.dispatchOwned(task, listOf(ToolInvocation(ToolCallId(id), "launch_app",
                 "{\"package_name\":\"$target\"}")), token, cancelled).single().outcome
         }
+    }
+    private inner class External : ScreenBackend {
+        val calls = mutableListOf<String>()
+        var active = false
+        var taken = false
+        var lost = false
+        var node: String? = null
+        val closed = java.util.concurrent.CountDownLatch(1)
+        override fun connect() { calls += "connect" }
+        override fun abort() {}
+        override fun cleanup() {}
+        override fun redact(text: String) = text
+        override fun close() { closed.countDown() }
+        override fun call(name: String, args: JSONObject, purpose: String, mutation: Boolean): ScreenReply {
+            calls += name
+            val result = JSONObject().put("ok", true)
+            if (name !in listOf("get_status", "acquire_control")) assertEquals("private", args.getString("lease_token"))
+            when (name) {
+                "acquire_control" -> result.put("lease_token", "private")
+                "list_apps" -> result.put("applications", org.json.JSONArray().put(JSONObject()
+                    .put("package", target).put("component", "$target/.Main")))
+                "create_screen" -> { active = true; result.put("display_id", 7).put("session_id", "own") }
+                "get_status" -> if (active) result.put("display_id", 7).put("session_id", "own")
+                "observe" -> if (taken) result.put("ok", false).put("code", "LEASE_REQUIRED") else
+                    result.put("session_id", "own").put("observation_id", "upstream").put("package", target)
+                        .put("width", 1080).put("height", 2400).put("nodes", org.json.JSONArray().put(JSONObject().put("id", "remote:123")))
+                "node_action" -> { node = args.getString("node_id"); assertEquals("upstream", args.getString("observation_id")) }
+                "launch_app" -> if (lost) throw java.io.IOException()
+            }
+            return ScreenReply(result)
+        }
+        fun session() = VirtualScreenSession(this, ScreenOptions(), { true }, service.packageName)
+    }
+    @Test fun externalScreenRoutesOneRunAndConsumesNodeIdentityWithoutPhysicalAccess() {
+        val external = External()
+        val f = Fixture(TaskSurfacePreference.ASK, TaskSurface.BACKGROUND, external.session())
+        assertTrue(f.call() is DispatchOutcome.Confirmed)
+        val result = f.callTool("screen", """{"operation":"observe"}""", "obs") as DispatchOutcome.Confirmed
+        assertFalse(result.payload.contains("private")); assertFalse(result.payload.contains("remote:123"))
+        val id = JSONObject(result.payload).getString("observation_id")
+        assertTrue(f.callTool("screen_action", """{"operation":"tap","node_id":0,"observation_id":"$id"}""", "tap") is DispatchOutcome.Confirmed)
+        assertEquals("remote:123", external.node)
+        assertTrue(f.callTool("screen_action", """{"operation":"back","observation_id":"$id"}""", "old") is DispatchOutcome.NotExecuted)
+        assertEquals(1, f.questions); assertEquals(0, platform.launches); assertEquals(0, platform.rootReads)
+        f.scope.close()
+        assertTrue(external.closed.await(5, TimeUnit.SECONDS))
+        assertEquals("release_control", external.calls.last()); assertFalse("close_screen" in external.calls)
+    }
+    @Test fun externalScreenNeverStealsExistingDisplayOrReacquiresOnTakeover() {
+        val external = External().apply { active = true }
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertTrue(f.call() is DispatchOutcome.NotExecuted)
+        assertFalse("launch_app" in external.calls)
+        external.active = false
+        assertTrue(f.call("second") is DispatchOutcome.Confirmed)
+        external.taken = true
+        repeat(2) { assertTrue(f.callTool("screen", """{"operation":"observe"}""", "obs$it") is DispatchOutcome.NotExecuted) }
+        assertEquals(1, external.calls.count { it == "acquire_control" }); assertEquals(0, platform.launches)
+    }
+    @Test fun externalScreenLostLaunchNeverFallsBackOrReplays() {
+        val external = External().apply { lost = true }
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertTrue(f.call() is DispatchOutcome.Unknown)
+        f.call("second")
+        assertEquals(1, external.calls.count { it == "launch_app" }); assertEquals(0, platform.launches)
     }
     private fun <T> worker(block: () -> T): T {
         val future = FutureTask(block)

@@ -175,11 +175,11 @@ class SidebarShortcutNavigationTest : WiredActivityTestCase() {
             mainThread { invokeHost(activity, "saveAppearance", originalAppearance.copy(predictiveBackEnabled = true)) }
             assertTrue(appearanceStore.load().predictiveBackEnabled)
             openSettings()
-            val row = reveal("settings-row:Agent任务偏好", "设置")
+            val row = reveal("settings-row:虚拟屏", "设置")
             val before = row.fetchSemanticsNode().boundsInRoot
             captureScreenNode(node("page-back-surface"))
             row.performClick()
-            awaitUniqueTag("page:Agent任务偏好")
+            awaitUniqueTag("page:虚拟屏")
             ui.mainClock.autoAdvance = false
             if (Build.VERSION.SDK_INT >= 34) {
                 val initial = node("page-back-surface").fetchSemanticsNode().boundsInRoot
@@ -193,7 +193,7 @@ class SidebarShortcutNavigationTest : WiredActivityTestCase() {
                     mainThread { assertEquals("settings", invokeHost(activity, "getRetainedPage")) }
                     mainThread { activity.onBackPressedDispatcher.dispatchOnBackCancelled() }
                     ui.mainClock.advanceTimeBy(1000)
-                    node("page:Agent任务偏好").assertIsDisplayed()
+                    node("page:虚拟屏").assertIsDisplayed()
                 }
             }
             node("page-back-host").performTouchInput {
@@ -208,9 +208,9 @@ class SidebarShortcutNavigationTest : WiredActivityTestCase() {
             node("page-back-host").performTouchInput { up() }
             ui.mainClock.advanceTimeBy(1000)
             ui.mainClock.autoAdvance = true
-            node("page:Agent任务偏好").assertDoesNotExist()
+            node("page:虚拟屏").assertDoesNotExist()
             node("page:设置").assertIsDisplayed()
-            assertEquals(before.top, node("settings-row:Agent任务偏好").fetchSemanticsNode().boundsInRoot.top, 2f)
+            assertEquals(before.top, node("settings-row:虚拟屏").fetchSemanticsNode().boundsInRoot.top, 2f)
             mainThread { assertEquals("settings", invokeHost(activity, "getRetainedPage")) }
             backOnce(system = true)
             assertChat()

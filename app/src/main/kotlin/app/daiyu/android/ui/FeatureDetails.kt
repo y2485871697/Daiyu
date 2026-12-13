@@ -449,10 +449,10 @@ internal object FeatureDetails {
         "R08" to listOf(
             FeatureSection("content", "设置与内容", listOf(
                 FeatureControl("display", "虚拟屏", FeatureControlKind.INFO),
-                FeatureControl("owner", "所有者与代次", FeatureControlKind.INFO),
-                FeatureControl("authorization", "授权快照", FeatureControlKind.INFO),
-                FeatureControl("isolation", "主子代理隔离", FeatureControlKind.INFO),
-                FeatureControl("cleanup", "生命周期收尾", FeatureControlKind.INFO),
+                FeatureControl("owner", "本机 MCP 连接", FeatureControlKind.INFO),
+                FeatureControl("authorization", "独占控制与人工接管", FeatureControlKind.INFO),
+                FeatureControl("isolation", "任务隔离", FeatureControlKind.INFO),
+                FeatureControl("cleanup", "结束后释放控制权", FeatureControlKind.INFO),
             )),
         ),
         "R09" to listOf(

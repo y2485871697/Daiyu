@@ -20,10 +20,6 @@
     "calls": 6
   },
   {
-    "path": "app/src/main/kotlin/app/daiyu/android/vdapproval/R08PlanEditor.kt",
-    "calls": 1
-  },
-  {
     "path": "app/src/main/kotlin/app/daiyu/android/balance/ui/BalanceSettingsScreen.kt",
     "calls": 8
   },

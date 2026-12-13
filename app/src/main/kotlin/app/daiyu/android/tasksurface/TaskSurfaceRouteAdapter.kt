@@ -2,8 +2,7 @@ package app.daiyu.android.tasksurface
 
 /** Small admission-before-allocation adapter shared by GUI and VD preparation.
  * It allocates NO lease/session, asks NO question, and performs NO Android I/O itself.
- * Background support must mean the EXACT already-supported operation (e.g. the explicit R08
- * plan), not merely that a virtual display can exist. R08 approval remains independently required. */
+ * Only a supported operation may route to the external virtual screen. */
 internal class TaskSurfaceRouteAdapter(
     private val run: TaskSurfaceRunDecision,
     private val ownerCurrentAndAdmissionOpen: () -> Boolean,

@@ -282,7 +282,7 @@ import kotlinx.coroutines.withContext
 }
 
 @Composable
-private fun McpConnectionField(value: String, onValueChange: (String) -> Unit, hint: String,
+internal fun McpConnectionField(value: String, onValueChange: (String) -> Unit, hint: String,
     enabled: Boolean, modifier: Modifier, cursorBrush: Brush,
     visualTransformation: VisualTransformation = VisualTransformation.None) {
     val colors = MiuixTheme.colorScheme

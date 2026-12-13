@@ -44,7 +44,7 @@ internal class McpServer(val id: String, val label: String, val endpoint: String
     }
     override fun toString() = "McpServer(redacted)"
 }
-internal class McpSettings(val revision: String, servers: List<McpServer>, internal val stamp: Any = Any()) {
+internal class McpSettings(val revision: String, servers: List<McpServer>, internal val stamp: Any = Any(), internal val options: String? = null) {
     val servers = java.util.Collections.unmodifiableList(servers.toList())
     init { require(servers.size <= 8 && servers.map { it.id }.distinct().size == servers.size) }
     override fun toString() = "McpSettings(redacted)"
@@ -69,8 +69,11 @@ internal class McpSettingsOwner {
  * A settings revision is NOT a task token. Saving, restoring history or listing never executes
  * a tool; the original exact task submission still supplies the single-use scope.
  */
-internal class McpSettingsStore(context: Context, private val testKey: (() -> SecretKey)? = null) {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "mcp-private-v1.bin"))
+internal class McpSettingsStore private constructor(context: Context, private val screen: Boolean, private val testKey: (() -> SecretKey)?) {
+    constructor(context: Context, testKey: (() -> SecretKey)? = null) : this(context, false, testKey)
+    private val alias = if (screen) "daiyu_virtual_screen_private_v1" else "daiyu_mcp_private_v1"
+    private val aad = (if (screen) "daiyu:virtual-screen:v1" else "daiyu:mcp:private-settings:v1").toByteArray(Charsets.UTF_8)
+    private val file = AtomicFile(File(context.noBackupFilesDir, if (screen) "virtual-screen-private-v1.bin" else "mcp-private-v1.bin"))
     private val path = file.baseFile.absolutePath
     private data class Observer(val expected: McpSettings, val invalidate: () -> Unit)
     private fun <T> access(action: () -> T): T {
@@ -113,7 +116,7 @@ internal class McpSettingsStore(context: Context, private val testKey: (() -> Se
             val value = read()
             if (revisions[path] != value.revision || stamps[path] == null) stamps[path] = Any()
             revisions[path] = value.revision
-            McpSettings(value.revision, value.servers, checkNotNull(stamps[path])).also { snapshots[path] = it }
+            McpSettings(value.revision, value.servers, checkNotNull(stamps[path]), value.options).also { snapshots[path] = it }
         } catch (failure: Exception) {
             revisions[path] = UUID.randomUUID().toString(); stamps[path] = Any(); throw failure
         }
@@ -122,16 +125,17 @@ internal class McpSettingsStore(context: Context, private val testKey: (() -> Se
     fun isCurrent(snapshot: McpSettings): Boolean = synchronized(lock) {
         revisions[path] == snapshot.revision && stamps[path] === snapshot.stamp
     }
-    fun save(servers: List<McpServer>, owner: McpSettingsOwner, expected: McpSettings): McpSettings = access {
+    fun save(servers: List<McpServer>, owner: McpSettingsOwner, expected: McpSettings, options: String? = null): McpSettings = access {
         check(owner.current() && isCurrent(expected) && read().revision == expected.revision) { "mcp_settings_stale" }
-        val value = McpSettings(UUID.randomUUID().toString(), servers)
+        require(screen || options == null)
+        val value = McpSettings(UUID.randomUUID().toString(), servers, options = options)
         val array = JSONArray()
         value.servers.forEach { array.put(JSONObject().put("id", it.id).put("label", it.label)
             .put("endpoint", it.endpoint).put("bearer", it.bearer).put("enabled", it.enabled)
             .put("catalog", JSONArray().also { tools -> it.catalog.forEach { tool -> tools.put(tool.json()) } })
             .put("allowed_tools", JSONArray(it.allowedTools.sorted()))
             .put("disabled_tools", JSONArray(it.disabledTools.sorted()))) }
-        val bytes = JSONObject().put("revision", value.revision).put("servers", array).toString().toByteArray(Charsets.UTF_8)
+        val bytes = JSONObject().put("revision", value.revision).put("servers", array).put("options", options).toString().toByteArray(Charsets.UTF_8)
         require(bytes.size <= McpJson.Limit.SETTINGS.bytes)
         McpJson.objectValue(bytes.toString(Charsets.UTF_8), McpJson.Limit.SETTINGS)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -192,7 +196,7 @@ internal class McpSettingsStore(context: Context, private val testKey: (() -> Se
                 require(!hasPolicy || item.get("enabled") is Boolean)
                 McpServer(McpJson.text(item, "id"), McpJson.text(item, "label"), McpJson.text(item, "endpoint"), McpJson.text(item, "bearer"),
                     hasPolicy && item.getBoolean("enabled"), tools, allowed, disabled)
-            })
+            }, options = if (screen && json.has("options")) json.getString("options") else null)
         } catch (_: Exception) { throw IllegalStateException("MCP 私有配置不可读；未执行，请修复服务器配置") }
     }
     private fun key(): SecretKey {
@@ -212,7 +216,6 @@ internal class McpSettingsStore(context: Context, private val testKey: (() -> Se
         private val observers = mutableMapOf<String, MutableSet<Observer>>()
         private val snapshots = mutableMapOf<String, McpSettings>()
         private val changeObservers = mutableMapOf<String, MutableSet<() -> Unit>>()
-        private const val alias = "daiyu_mcp_private_v1"
-        private val aad = "daiyu:mcp:private-settings:v1".toByteArray(Charsets.UTF_8)
+        fun virtualScreen(context: Context) = McpSettingsStore(context, true, null)
     }
 }

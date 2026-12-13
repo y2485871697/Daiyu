@@ -253,8 +253,7 @@ class ReleasePackageTests(unittest.TestCase):
         sources = list((ROOT / 'app/src/androidTest').rglob('*.kt'))
         for path in sources:
             self.assertNotIn('ComponentActivity::class.java', path.read_text(), str(path))
-        fixtures = ('R08PlanEditorScreenTest', 'R08CleanupApprovalScreenTest',
-                    'VirtualDisplayApprovalScreenTest', 'ImageAttachmentsUiTest',
+        fixtures = ( 'ImageAttachmentsUiTest',
                     'VideoAttachmentsUiTest', 'MessageMarkdownTest', 'ReportedReasoningCardTest',
                     'ToolOperationCardTest', 'SubAgentStatusDialogTest', 'ChatMessageListMeasurePhaseTest')
         for name in fixtures:

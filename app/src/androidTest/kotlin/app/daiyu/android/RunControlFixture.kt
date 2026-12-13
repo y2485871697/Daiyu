@@ -16,7 +16,6 @@ import java.util.concurrent.atomic.AtomicReference
 
 @Suppress("DEPRECATION")
 internal class RunControlFixture(base:Context,
-    virtualDisplayFactory: ControllerVirtualDisplayFactory = ControllerVirtualDisplayFactory.REAL,
     onSession: ((app.daiyu.android.model.ProviderSnapshot, app.daiyu.android.assistants.AssistantRunContext,
         app.daiyu.android.model.sessiongateway.SessionGatewayContext) -> Unit)? = null,
     mcpTransport: (app.daiyu.android.mcp.McpServer) -> app.daiyu.android.mcp.McpHttpSession = { app.daiyu.android.mcp.McpHttpSession(it) },
@@ -82,7 +81,7 @@ internal class RunControlFixture(base:Context,
         }
         beforeController(database, application.getSharedPreferences("conversation-ui", 0))
         controller=ChatController(application,database,settings,application.getSharedPreferences("conversation-ui",0),factory,
-            virtualDisplayFactory = virtualDisplayFactory, mcpTransport = mcpTransport, taskSurfaceStore = taskSurfaces,
+            mcpTransport = mcpTransport, taskSurfaceStore = taskSurfaces,
             // Native image sends otherwise select the controller's real image transport, not model(...).
             sessionModel = if (onSession == null && !acceptFixtureImages) null else { provider, assistant, session ->
                 onSession?.invoke(provider, assistant, session); factory(provider.asModelSettings())

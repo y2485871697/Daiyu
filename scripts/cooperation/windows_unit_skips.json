@@ -3,24 +3,6 @@
     "linuxUnclaimedCancelReleasesButConfirmedCancelWaitsForBindingDrain",
     "ambiguousApprovalRetainsClaimedLinuxResourceAndNeverReapprovesOrGuessesDrain"
   ],
-  "app.daiyu.android.integration.tools.R08PersistentJournalTest": [
-    "rejectsSymlinkRootsFilesAndAncestorsAndNonPrivatePermissions",
-    "centralSemanticReplayWithoutClaimCreatesOnlyFinalObservation",
-    "completeWithoutClaimCannotInventAnExecution",
-    "changedBindingGenerationOperationAndParametersFailClosed",
-    "firstClaimIsDurableAndRepeatAndReopenOnlyLookup",
-    "observationWriteFailuresAreNotSilentlySuccessfulAndKeepClaim",
-    "everyWriteInterruptionRetainsEvidenceAndNeverGrantsAgain",
-    "independentInvocationsAndAllPreparedWriteKindsRemainDistinct",
-    "observationsAppendAndFinalUnknownCannotRestorePermissionOrEraseHistory",
-    "inputBoundsRejectBeforeWritingAndDiagnosticsAreRedacted",
-    "explicitCleanupReleaseKeepsDeterministicIntentAndEvidenceAcrossReopen",
-    "unexpectedFilesAndSequenceGapsFailClosed",
-    "corruptAndTruncatedAndOversizedRecordsAreNotEmptyJournals",
-    "manyThreadsAndInstancesProduceExactlyOnePermission",
-    "crashAfterClaimBeforeExecutionIsLookupOnly",
-    "independentJvmProcessesSerializeAndRestartDoesNotReexecute"
-  ],
   "app.daiyu.android.integration.tools.RunCommandToolsTest": [
     "preFactoryLinuxClaimFailureCanDrainItsUnstartedMetadataLease",
     "fileImagesReuseTheFrozenLinuxTransportAndCancellationPreventsReceiptPublication"

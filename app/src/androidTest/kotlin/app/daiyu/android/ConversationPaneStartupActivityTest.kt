@@ -24,6 +24,8 @@ class ConversationPaneStartupActivityTest : WiredActivityTestCase() {
         .apply { isAccessible = true }.get(activity) as MutableState<ConversationPaneUiState>
     private fun refresh() = MainActivity::class.java.getDeclaredMethod("refresh")
         .apply { isAccessible = true }.invoke(activity)
+    private fun updatePane() = MainActivity::class.java.getDeclaredMethod("updatePane")
+        .apply { isAccessible = true }.invoke(activity)
     private fun readerRunning() = MainActivity::class.java.getDeclaredField("paneRefreshRunning")
         .apply { isAccessible = true }.getBoolean(activity)
 
@@ -60,6 +62,55 @@ class ConversationPaneStartupActivityTest : WiredActivityTestCase() {
         awaitControl("pane reader drained") { !readerRunning() }
         assertEquals(before, fixture.database.exportBackup())
         assertEquals(0, fixture.opens.get())
+    }
+
+    fun testSwitchingFoldersUsesLoadedRowsWhileSnapshotReaderIsBlocked() {
+        var filed by kotlin.properties.Delegates.notNull<ConversationId>()
+        mainThread {
+            filed = fixture.database.create().id
+            fixture.database.rename(filed, "Cached folder row")
+            fixture.database.organize(filed, "项目", false)
+            updatePane()
+        }
+        awaitControl("both folder rows are in the cached snapshot") {
+            val pane = pane().value
+            pane.folders.any { it.id == "项目" } && pane.historyConversations.any { it.id == filed.value } &&
+                pane.conversations.any { it.id == conversation.value } && !readerRunning()
+        }
+        ui.onNodeWithContentDescription("打开侧边栏").performClick()
+        awaitControl("opening refresh drained") { !readerRunning() }
+        val releaseRead = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        val reads = AtomicInteger()
+        mainThread {
+            fixture.database.rename(filed, "Refreshed folder row")
+            val read = activity.paneSnapshotReader
+            activity.paneSnapshotReader = { active ->
+                reads.incrementAndGet()
+                entered.countDown()
+                check(releaseRead.await(60, TimeUnit.SECONDS))
+                read(active)
+            }
+            updatePane()
+        }
+        try {
+            assertTrue("The independent refresh should be blocked", entered.await(5, TimeUnit.SECONDS))
+            node("drawer-conversation:${conversation.value}").assertIsDisplayed()
+            node("drawer-folder:项目").performTouchInput { click() }
+            node("drawer-conversation:${filed.value}").assertIsDisplayed()
+            node("drawer-conversation:${conversation.value}").assertDoesNotExist()
+            node("drawer-folder-unfiled").performTouchInput { click() }
+            node("drawer-conversation:${conversation.value}").assertIsDisplayed()
+            node("drawer-folder:项目").performTouchInput { click() }
+            ui.onNodeWithText("Cached folder row").assertIsDisplayed()
+        } finally { releaseRead.countDown() }
+        awaitControl("refresh updates the current folder without overwriting the selection") {
+            val pane = pane().value
+            !readerRunning() && pane.selectedFolderId == "项目" &&
+                pane.conversations.singleOrNull()?.let { it.id == filed.value && it.title == "Refreshed folder row" } == true
+        }
+        ui.onNodeWithText("Refreshed folder row").assertIsDisplayed()
+        assertEquals("Folder taps must not invalidate the in-flight read or queue extra reads", 1, reads.get())
     }
 
     fun testClosedPaneWarmsChangedTitleAndDoesNotReadAgainForUnchangedRevision() {

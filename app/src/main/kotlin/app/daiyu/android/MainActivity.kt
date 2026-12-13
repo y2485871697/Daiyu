@@ -1639,6 +1639,7 @@ class MainActivity : ComponentActivity() {
             }
         }
     private var paneState by mutableStateOf(ConversationPaneUiState(emptyList(), null, "", conversationsLoaded = false))
+    private var paneConversationsByFolder: Map<String?, List<ConversationSummaryUi>> = emptyMap()
     private data class PaneRevision(val data: Long, val title: Long,
         val active: Set<Triple<ConversationId, MessageId, RunId>>)
     private var paneSnapshotRevision: PaneRevision? = null
@@ -2757,7 +2758,7 @@ class MainActivity : ComponentActivity() {
                         exportEnabled = sidebarVisible && retainedPage == "chat" && controller.ready && controller.active == null && !controller.hasLiveChildTasks() &&
                             controller.problem?.startsWith("会话恢复失败") != true && !backupBusy && !exportPickerPending && pendingBackupRequest == null,
                         onNewConversation = { guard { createNewConversation(); dismissSidebar() } },
-                        onSelectFolder = { id -> paneState = paneState.copy(selectedFolderId = id); updatePane() },
+                        onSelectFolder = ::selectPaneFolder,
                         onCreateFolder = { name -> guard { retainedData.createFolder(name); updatePane() } },
                         onRenameFolder = { old, name -> guard {
                             retainedData.changeFolder(old, name)
@@ -7329,6 +7330,13 @@ class MainActivity : ComponentActivity() {
         controller.ready && !controller.dataBusy &&
         controller.problem?.startsWith("会话恢复失败") != true
 
+    private fun selectPaneFolder(id: String?) {
+        val currentPane = paneState
+        if (currentPane.selectedFolderId == id) return
+        // A folder tap changes the view, not the data revision or in-flight refresh.
+        paneState = currentPane.copy(selectedFolderId = id, conversations = paneConversationsByFolder[id].orEmpty())
+    }
+
     private fun updatePane() = requestPaneRefresh(invalidate = true)
 
     private fun requestPaneRefresh(invalidate: Boolean) {
@@ -7345,8 +7353,16 @@ class MainActivity : ComponentActivity() {
                     val title = controller.titleRevision
                     val active = controller.activeRunOwners()
                     val read = paneSnapshotReader
-                    val snapshot = try {
-                        withContext(Dispatchers.IO) { read(active.lastOrNull()?.first) }
+                    val projection = try {
+                        withContext(Dispatchers.IO) {
+                            val snapshot = read(active.lastOrNull()?.first)
+                            val activeIds = active.mapTo(hashSetOf()) { it.first.value }
+                            val rows = snapshot.conversations.map { row ->
+                                val isActiveRun = row.id in activeIds
+                                if (row.isActiveRun == isActiveRun) row else row.copy(isActiveRun = isActiveRun)
+                            }
+                            snapshot.copy(conversations = rows) to rows.groupBy { it.folderId }
+                        }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -7359,7 +7375,7 @@ class MainActivity : ComponentActivity() {
                         paneRefreshPending = true
                         continue
                     }
-                    if (snapshot == null) {
+                    if (projection == null) {
                         if (!paneReadFailureReported) {
                             paneReadFailureReported = true
                             toast("会话列表读取失败")
@@ -7367,12 +7383,12 @@ class MainActivity : ComponentActivity() {
                         continue
                     }
                     paneReadFailureReported = false
+                    val (snapshot, byFolder) = projection
+                    paneConversationsByFolder = byFolder
                     val currentPane = paneState
-                    val activeIds = active.mapTo(hashSetOf()) { it.first.value }
-                    val all = snapshot.conversations.map { it.copy(isActiveRun = it.id in activeIds) }
                     paneState = currentPane.copy(
-                        conversations = all.filter { it.folderId == currentPane.selectedFolderId },
-                        historyConversations = all,
+                        conversations = byFolder[currentPane.selectedFolderId].orEmpty(),
+                        historyConversations = snapshot.conversations,
                         selectedConversationId = pendingPaneConversationId ?: selected?.id?.value,
                         folders = snapshot.folders,
                         conversationsLoaded = true,

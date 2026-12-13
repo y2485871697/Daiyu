@@ -162,9 +162,8 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                 if (colors.dark) androidx.compose.ui.graphics.Color(0x05FFFFFF)
                 else androidx.compose.ui.graphics.Color(0x40FFFFFF))
             .testTag("delivery:${turn.listKey}")) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(ToolOperationIcons.operation("receive"), null, Modifier.size(18.dp), tint = colors.accent)
+            Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 14.dp, vertical = 5.dp),
+                contentAlignment = Alignment.CenterStart) {
                 Text("交付了 ${files.size} 个文件", color = colors.text,
                     style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium))
             }
@@ -204,8 +203,8 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                     if (ext == "apk" && !missing) Text("安装", color = colors.accent, fontSize = 13.sp,
                         modifier = Modifier.conversationClickable(enabled = active) { preview = file }
                             .padding(horizontal = 8.dp, vertical = 6.dp))
-                    ConversationIconButton(onClick = { menu = file }, enabled = active, minWidth = 36.dp, minHeight = 44.dp) {
-                        Icon(DaiyuIcons.More, "${file.name} 更多操作", Modifier.size(17.dp), tint = colors.muted)
+                    ConversationIconButton(onClick = { menu = file }, enabled = active, minWidth = 44.dp, minHeight = 44.dp) {
+                        Icon(DaiyuIcons.ChevronDown, "展开 ${file.name} 的操作菜单", Modifier.size(18.dp), tint = colors.muted)
                     }
                 }
             } }

@@ -71,3 +71,12 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertNotIn('取消', menu)
         for token in ('Icon(option.icon', 'DaiyuIcons.ChevronRight', 'verticalScroll', 'finishSelection', 'option.onSelect()'):
             self.assertIn(token, menu)
+
+    def test_card_header_is_text_only_and_file_menu_has_expand_affordance(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        header = card.split('.testTag("delivery:${turn.listKey}")) {', 1)[1].split('shown.forEach', 1)[0]
+        self.assertIn('Text("交付了 ${files.size} 个文件"', header)
+        self.assertNotIn('Icon(', header)
+        trigger = card.split('ConversationIconButton(onClick = { menu = file }', 1)[1].split('}', 1)[0]
+        self.assertIn('minWidth = 44.dp, minHeight = 44.dp', trigger)
+        self.assertIn('Icon(DaiyuIcons.ChevronDown, "展开 ${file.name} 的操作菜单"', card)

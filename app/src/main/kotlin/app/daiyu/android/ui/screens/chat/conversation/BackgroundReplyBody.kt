@@ -264,7 +264,10 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                                 if (part == null && sections.size == 1 && content.work == null && content.pending.isEmpty() && bodySources.isNotEmpty() &&
                                     (content.leading + content.body).all { it is MessageContentUi.Text })
                                     playback.control.settleBackgroundBody(turn, bodyLane)
-                                if (released && content.pending.isEmpty()) return true
+                                if (released && content.pending.isEmpty()) {
+                                    if (index < sections.lastIndex) visualScope.finishBackgroundSection(displayKey, section)
+                                    return true
+                                }
                                 break
                             }
                             // A replaced network snapshot preserves sub-frame phase, not parse or scheduling debt.

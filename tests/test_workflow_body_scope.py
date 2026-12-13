@@ -32,11 +32,15 @@ class WorkflowBodySmokeScopeTests(unittest.TestCase):
         background = (chat_dir / 'BackgroundReplyBody.kt').read_text()
         self.assertIn('sectionComplete = !last', chat)
         self.assertIn('if (it && !last && index > passedThrough) passedThrough = index', chat)
-        self.assertIn('if (historicalSections || index < reopenedSections || index <= passedThrough + 1) key(sectionKey)', chat)
+        self.assertIn('if (historicalSections || index < reopenedSections || index < backgroundSections || index <= passedThrough + 1) key(sectionKey)', chat)
         self.assertIn('var passedThrough by rememberSaveable(turn.listKey, revealResetEpoch)', chat)
         self.assertIn('workflowSectionKey(turn.listKey, index)', chat)
         self.assertIn('workflowSectionKey(rowKey, index)', background)
         self.assertIn('if (!advanceSection(index, section)) break', background)
+        self.assertIn('scope?.backgroundSectionCount(turn.listKey, sections)', chat)
+        self.assertIn('backgroundBodyComplete = index + 1 < backgroundSections', chat)
+        self.assertIn('if (released && content.pending.isEmpty()) { if (index < sections.lastIndex) '
+                      'visualScope.finishBackgroundSection(displayKey, section) return true', ' '.join(background.split()))
         self.assertIn('showActions = showActions && last, actionTurn = actionTurn', chat)
 
     def test_each_assistant_row_can_render_its_own_actions(self):

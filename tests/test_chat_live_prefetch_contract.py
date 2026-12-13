@@ -12,7 +12,9 @@ class ChatLivePrefetchContract(unittest.TestCase):
         self.assertIn('tail.status == RunStatus.RUNNING || replyPlayback?.control?.pending(tail) == true', chat)
         self.assertIn('val rowPrefetch = remember { ChatRowPrefetchStrategy() }', chat)
         self.assertIn('SideEffect { rowPrefetch.setLiveReply(liveReply) }', chat)
-        self.assertIn('rememberLazyListState(initialFirstVisibleItemIndex = initialIndex, prefetchStrategy = rowPrefetch)', chat)
+        self.assertIn('rememberLazyListState(initialFirstVisibleItemIndex = initialIndex, '
+                      'initialFirstVisibleItemScrollOffset = restoreOffset, prefetchStrategy = rowPrefetch)',
+                      ' '.join(chat.split()))
         strategy = (CHAT / 'ChatRowPrefetchStrategy.kt').read_text()
         self.assertIn('if (value) cancel()', strategy)
         self.assertIn('request?.cancel()', strategy)

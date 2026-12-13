@@ -133,6 +133,57 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         } finally { settled.close() }
     }
 
+    fun testResumeMountsRunningSecondCardWithoutTouchOrAnotherUpdate() {
+        fun tool(id: String) = MessageContentUi.Tool(WorkStepUi(id, "测试工具", "", WorkStepState.OK))
+        val first = tool("before-pause")
+        val prose = MessageContentUi.Text("between", "这段正文在后台完成。".repeat(5))
+        val initial = ChatTurnUi.Assistant("resume-running", status = RunStatus.RUNNING,
+            isStreaming = false, content = listOf(first))
+        val resumed = initial.copy(content = listOf(first, prose, tool("after-pause")))
+        var shown by mutableStateOf<ChatTurnUi.Assistant?>(null)
+        var background by mutableStateOf(initial)
+        val control = ReplyPresentationControl(initial.listKey, initiallyLive = true)
+        val playback = ReplyPlayback(control, runtimePaused = false)
+        val ready = java.util.concurrent.atomic.AtomicBoolean()
+        val reached = java.util.concurrent.atomic.AtomicBoolean()
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") == "background_reply_handoff" && row.optString("phase") == "release" &&
+                row.optLong("reply") == control.diagnosticId && row.optBoolean("background") &&
+                row.optBoolean("running") && row.optBoolean("workflow_closed") &&
+                row.optInt("body_display_chars") == prose.text.length && row.optInt("body_remaining_chars", -1) == 0)
+                reached.set(true)
+        }
+        try {
+            mainThread {
+                owner = Owner().apply { registry.currentState = Lifecycle.State.RESUMED }
+                activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                            Box(Modifier.size(320.dp, 310.dp)) {
+                                ChatMessageList(List(5) { ChatTurnUi.User("old-$it", "历史消息") } + listOfNotNull(shown),
+                                    ChatScreenActions(readBackgroundReply = { key -> background.takeIf { it.listKey == key } }),
+                                    composerBottomInset = 90.dp, scrollRequest = request, replyPlayback = playback,
+                                    onPresentationReady = { ready.set(it) })
+                            }
+                        }
+                    }
+                }
+            }
+            ui.waitUntil(5_000) { ready.get() }
+            mainThread { shown = initial; request = ChatScrollRequest(2) }
+            ui.onNodeWithTag("tool-step:before-pause").assertIsDisplayed()
+            mainThread { owner.registry.currentState = Lifecycle.State.CREATED; background = resumed }
+            ui.waitUntil(12_000) { reached.get() }
+            mainThread {
+                assertFalse(control.hasTerminalDrawReceipt(resumed))
+                shown = resumed
+                owner.registry.currentState = Lifecycle.State.RESUMED
+            }
+            ui.onNodeWithText(prose.text, substring = true).assertExists()
+            ui.onNodeWithTag("tool-step:after-pause").assertIsDisplayed()
+        } finally { trace.close() }
+    }
+
     fun testReopenRunningConversationDoesNotReplayReceivedBodyOrWorkflow() = assertReopenRunningReply(replacedRow = false)
 
     fun testReopenOnCacheRowMismatchRestoresBodyCardsAndEndedThought() = assertReopenRunningReply(replacedRow = true)

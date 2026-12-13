@@ -46,6 +46,20 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
     fun backgroundClosed(owner: String, steps: List<MessageContentUi>) = backgroundClosures[owner] == steps
     fun closeInBackground(owner: String, steps: List<MessageContentUi>) { backgroundClosures[owner] = steps }
 
+    // Closing a card precedes typing its body. Only a completed boundary may admit
+    // the next card, and only while the exact ordered prefix still matches.
+    private val backgroundBoundaries = mutableStateMapOf<String, AssistantWorkflowContent>()
+    fun finishBackgroundSection(key: String, section: AssistantWorkflowContent) {
+        backgroundBoundaries[key] = section
+    }
+    fun backgroundSectionCount(row: String, sections: List<AssistantWorkflowContent>): Int {
+        var count = 1
+        while (count < sections.size && backgroundBoundaries[workflowSectionKey(row, count - 1)] == sections[count - 1]) {
+            count++
+        }
+        return count
+    }
+
     // This is a presentation baseline, never a visible tool-card receipt.
     fun advanceBackgroundEntry(ownerKey: String, steps: List<MessageContentUi>, through: Int) {
         val prefix = steps.take(through)

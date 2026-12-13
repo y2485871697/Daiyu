@@ -2870,6 +2870,7 @@ internal fun AssistantTurn(
     val scope = LocalWorkflowVisualScope.current
     val playbackControl = LocalReplyPlayback.current?.control
     val reopenedSections = scope?.reopenedSectionCount(turn.listKey) ?: 0
+    val backgroundSections = scope?.backgroundSectionCount(turn.listKey, sections) ?: 1
     val historicalSections = !observedLive && !turn.reasoningStopped &&
         (turn.workflowPrefixSealed || turn.status != RunStatus.RUNNING && scope?.historicalBaseline == true) &&
         (playbackControl == null || playbackControl.finished && !playbackControl.stopped)
@@ -2879,7 +2880,7 @@ internal fun AssistantTurn(
                 "scope" to scope?.diagnosticId, "sections" to sections.size,
                 "source_segments" to turn.sourceListKeys.size,
                 "historical" to historicalSections, "passed_through" to passedThrough,
-                "reopened_sections" to reopenedSections,
+                "reopened_sections" to reopenedSections, "background_sections" to backgroundSections,
                 "source_body_boundaries" to sections.dropLast(1).count { section ->
                     section.body.any { it !is MessageContentUi.Text || it.text.isNotBlank() }
                 })
@@ -2907,11 +2908,10 @@ internal fun AssistantTurn(
             val sectionKey = workflowSectionKey(turn.listKey, index)
             val sectionImageOffset = imageOffset
             imageOffset += (section.leading + section.steps + section.body + section.pending).count { it is MessageContentUi.Image }
-            // Keep earlier sections mounted. A completed body hands off to the next card only
-            // after its glyphs were drawn; reopening an older card does not revoke that handoff.
-            // Received sections are already ordered in the reopen snapshot. Mount them without
-            // replaying earlier section handoffs; newly received sections still wait for real receipts.
-            if (historicalSections || index < reopenedSections || index <= passedThrough + 1) key(sectionKey) {
+            // The foreground cannot wait for a clipped glyph to mount a card already
+            // reached offscreen: resume alignment itself waits for all cards to mount.
+            // This grants layout only. Draw, reveal and action receipts stay independent.
+            if (historicalSections || index < reopenedSections || index < backgroundSections || index <= passedThrough + 1) key(sectionKey) {
                 val sectionTurn = remember(turn, sectionKey, last) {
                     if (index == 0 && last) turn else turn.copy(listKey = sectionKey, error = turn.error.takeIf { last })
                 }
@@ -2930,7 +2930,8 @@ internal fun AssistantTurn(
                     onContentReady = { update(ready, it) }, sourceWorkflow = section, preparing = preparing,
                     actionSlotOwner = actionSlotOwner && last, onTerminalDrawn = { update(drawn, it) },
                     sectionComplete = !last, observedLive = observedLive, imageOffset = sectionImageOffset,
-                    settledHistory = historicalSections && turn.status == RunStatus.COMPLETED)
+                    settledHistory = historicalSections && turn.status == RunStatus.COMPLETED,
+                    backgroundBodyComplete = index + 1 < backgroundSections)
             }
         }
     }
@@ -2960,6 +2961,7 @@ private fun AssistantTurnSection(
     observedLive: Boolean,
     imageOffset: Int,
     settledHistory: Boolean,
+    backgroundBodyComplete: Boolean,
 ) = key(turn.listKey) {
     val requestComplete = sectionComplete || turn.workflowPrefixSealed || turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
     val requireWorkflowClose = turn.listKey in actions.workflowClosingKeys || actionTurn.listKey in actions.workflowClosingKeys
@@ -3009,7 +3011,7 @@ private fun AssistantTurnSection(
     // This is initial layout admission only; the draw and typing receipts stay unchanged.
     val showSettledHistory = settledHistory && ordered.work?.running != true && ordered.pending.isEmpty()
     val bodyVisible = showSettledHistory || answerReleased || canReleaseWithoutWorkflow ||
-        visualScope?.bodyWasReleased(turn.listKey) == true
+        backgroundBodyComplete || visualScope?.bodyWasReleased(turn.listKey) == true
     val blockedSources = remember(ordered.body, bodyVisible) {
         if (bodyVisible) emptySet() else ordered.body.filterIsInstance<MessageContentUi.Text>().map { it.itemId }.toSet()
     }

@@ -64,6 +64,26 @@ class WorkflowNarrationCompositionTest {
         assertNull(retention.find("conversation", "other-reply"))
     }
 
+    @Test fun onlyMatchingCompletedBackgroundBoundariesAdmitTheNextRunningCard() {
+        fun tool(id: String) = MessageContentUi.Tool(WorkStepUi(id, id, "", WorkStepState.OK))
+        val row = "background"
+        val turn = ChatTurnUi.Assistant(row, status = app.daiyu.android.domain.RunStatus.RUNNING,
+            content = listOf(tool("one"), MessageContentUi.Text("a", "first"), tool("two"),
+                MessageContentUi.Text("b", "second"), tool("three")))
+        val sections = turn.workflowContent().presentationSections()
+        val scope = WorkflowVisualScope(false)
+        scope.closeInBackground(row, sections.first().steps)
+        assertEquals(1, scope.backgroundSectionCount(row, sections))
+        scope.finishBackgroundSection(row, sections.first())
+        assertEquals(2, scope.backgroundSectionCount(row, sections))
+        scope.finishBackgroundSection(workflowSectionKey(row, 1), sections[1])
+        assertEquals(3, scope.backgroundSectionCount(row, sections))
+        assertFalse(scope.backgroundClosed(workflowSectionKey(row, 2), sections.last().steps))
+        assertEquals(1, scope.backgroundSectionCount("other", sections))
+        val changed = sections.first().copy(body = listOf(MessageContentUi.Text("a", "changed")))
+        assertEquals(1, scope.backgroundSectionCount(row, listOf(changed) + sections.drop(1)))
+    }
+
     @Test fun reopenedWorkflowAdmitsOnlyTheReceivedSnapshotAcrossSections() {
         fun tool(id: String, state: WorkStepState) = MessageContentUi.Tool(WorkStepUi(id, id, "", state))
         val first = tool("first", WorkStepState.OK)

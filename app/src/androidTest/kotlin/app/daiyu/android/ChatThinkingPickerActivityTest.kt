@@ -1,6 +1,9 @@
 package app.daiyu.android
 
 import android.view.KeyEvent
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -9,7 +12,11 @@ import app.daiyu.android.model.catalog.CatalogLocalEditResult
 import app.daiyu.android.model.catalog.selectionFor
 import app.daiyu.android.storage.ModelSettings
 
-class ChatThinkingPickerActivityTest : WiredActivityTestCase() {
+class ChatThinkingPickerActivityTest : WiredActivityTestCase(object : MotionDurationScale {
+    override val scaleFactor = 1f
+}) {
+    override val requiresWindowDraw = true
+
     override fun createFixture(): RunControlFixture {
         val model = "gpt-6.1-sol"
         return RunControlFixture(instrumentation.targetContext,
@@ -86,6 +93,51 @@ class ChatThinkingPickerActivityTest : WiredActivityTestCase() {
         ui.onNodeWithText("调整思考深度").assertIsDisplayed()
         closePicker()
         assertEquals(0, fixture.opens.get())
+    }
+
+    fun testTapGlidesThumbAndFillWithoutDelayingTheSelection() {
+        openPicker()
+        val slider = node("thinking-depth-slider")
+        fun trackPositions(): Pair<Int, Int> {
+            val pixels = slider.captureToImage().toPixelMap()
+            // Sample above the stop dots, where the thumb and the rounded fill edge are both visible.
+            val y = pixels.height / 3
+            val thumb = (0 until pixels.width).last { x ->
+                val color = pixels[x, y]
+                color.red > .97f && color.green > .96f
+            }
+            val fill = (0 until pixels.width).last { x ->
+                val color = pixels[x, y]
+                color == Color(0xffa38db9) || color == Color(0xffb2a0c9)
+            }
+            return thumb to fill
+        }
+        val (startThumb, startFill) = trackPositions()
+        ui.mainClock.autoAdvance = false
+        try {
+            slider.performTouchInput { click(centerRight) }
+            ui.mainClock.advanceTimeBy(80)
+            val (movingThumb, movingFill) = trackPositions()
+            node("chat-thinking-value").assertTextEquals(ReasoningEffort.MAX.displayName)
+            assertEquals(ReasoningEffort.MAX, fixture.controller.reasoningPreference.snapshot(null))
+            assertEquals(6f, slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current)
+
+            ui.mainClock.advanceTimeBy(250)
+            val (endThumb, endFill) = trackPositions()
+            assertTrue("Thumb must pass through an intermediate position", movingThumb in (startThumb + 1) until endThumb)
+            assertTrue("Fill must pass through an intermediate position", movingFill in (startFill + 1) until endFill)
+            assertEquals("Fill and thumb must move together", (endFill - endThumb).toFloat(), (movingFill - movingThumb).toFloat(), 2f)
+
+            slider.performTouchInput { click(centerLeft) }
+            ui.mainClock.advanceTimeBy(80)
+            val (returningThumb, returningFill) = trackPositions()
+            assertTrue(returningThumb in (startThumb + 1) until endThumb)
+            assertTrue(returningFill in (startFill + 1) until endFill)
+            ui.mainClock.advanceTimeBy(250)
+            assertEquals(startThumb to startFill, trackPositions())
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
     }
 
     fun testSevenExplicitStopsPersistWithoutClosingOrSending() {

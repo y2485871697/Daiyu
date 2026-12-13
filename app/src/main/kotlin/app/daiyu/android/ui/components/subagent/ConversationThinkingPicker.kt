@@ -1,5 +1,8 @@
 package app.daiyu.android.ui.components.subagent
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import app.daiyu.android.ui.haptics.clickable
@@ -89,6 +92,12 @@ import kotlin.math.roundToInt
     val view = LocalView.current
     val preview by rememberUpdatedState(onPreview)
     val commit by rememberUpdatedState(onCommit)
+    // Only the drawing lags behind: the confirmed stop and accessibility state update immediately.
+    val position by animateFloatAsState(
+        targetValue = selected.coerceAtLeast(0).toFloat(),
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "thinking-depth-position",
+    )
     Canvas(Modifier.testTag("thinking-depth-slider").fillMaxWidth().height(28.dp).semantics {
         contentDescription = "思考深度"
         if (selected >= 0) progressBarRangeInfo = ProgressBarRangeInfo(selected.toFloat(), 0f..maximum.toFloat(), (maximum - 1).coerceAtLeast(0))
@@ -117,7 +126,8 @@ import kotlin.math.roundToInt
         }
     }) {
         val radius = 14.dp.toPx()
-        val thumbX = radius + (size.width - 2 * radius) * selected.coerceAtLeast(0) / maximum.coerceAtLeast(1)
+        val drawnPosition = position
+        val thumbX = radius + (size.width - 2 * radius) * drawnPosition / maximum.coerceAtLeast(1)
         val active = Color(if (colors.dark) 0xffb2a0c9 else 0xffa38db9)
         drawRoundRect(Color(if (colors.dark) 0xff332f3d else 0xffeee9f3), cornerRadius = CornerRadius(radius))
         if (selected >= 0) drawRoundRect(active, size = Size((thumbX + radius).coerceAtMost(size.width), size.height), cornerRadius = CornerRadius(radius))
@@ -126,7 +136,7 @@ import kotlin.math.roundToInt
             drawCircle(Color.White.copy(alpha = .6f), .7.dp.toPx(), Offset(size.width*x,size.height*y))
         }
         for (i in 0..maximum) {
-            drawCircle(if (i <= selected) Color(0xe6ffffff) else Color(if (colors.dark) 0xff8b8199 else 0xffb6adbf), 3.5.dp.toPx(),
+            drawCircle(if (selected >= 0 && i <= drawnPosition) Color(0xe6ffffff) else Color(if (colors.dark) 0xff8b8199 else 0xffb6adbf), 3.5.dp.toPx(),
                 Offset(radius + (size.width - 2 * radius)*i/maximum.coerceAtLeast(1), size.height/2))
         }
         if (selected >= 0) drawCircle(Color(if (colors.dark) 0xfffcfaff else 0xffffffff), 11.dp.toPx(), Offset(thumbX,size.height/2))

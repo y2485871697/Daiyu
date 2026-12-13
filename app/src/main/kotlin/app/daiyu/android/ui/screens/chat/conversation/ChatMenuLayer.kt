@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -243,6 +244,7 @@ internal fun ChatAnchoredMenu(
     preferAbove: Boolean = false,
     minWidth: Dp = 156.dp,
     alignStart: Boolean = false,
+    onExitFinished: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val layer = LocalMenuLayer.current
@@ -258,6 +260,15 @@ internal fun ChatAnchoredMenu(
         else if (mounted) {
             delay(PopupExitRetentionMillis)
             mounted = false
+        }
+    }
+    if (!expanded && !mounted && onExitFinished != null) {
+        val latestOnExitFinished by rememberUpdatedState(onExitFinished)
+        LaunchedEffect(Unit) {
+            // Disposal unregisters the overlay. Let the activity draw a clean backdrop
+            // before a new, independently composited dialog window can sample it.
+            repeat(2) { withFrameNanos {} }
+            latestOnExitFinished()
         }
     }
     if ((expanded || mounted) && layer != null) {

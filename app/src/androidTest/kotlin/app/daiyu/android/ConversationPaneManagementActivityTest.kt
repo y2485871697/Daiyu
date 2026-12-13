@@ -181,8 +181,19 @@ class ConversationPaneManagementActivityTest : WiredActivityTestCase() {
             awaitNodeWindowFocus(node("conversation-drawer"))
             awaitUniqueTag(tag)
             node(tag).performTouchInput { longClick() }
-            ui.onNodeWithText(instrumentation.targetContext.getString(R.string.action_delete)).performClick()
+            val exitingMenu = ui.onNodeWithTag("chat-menu-exiting", useUnmergedTree = true)
+            val rowMenu = ui.onNodeWithTag("drawer-conversation-menu:${conversation.id.value}", useUnmergedTree = true)
+            rowMenu.assertIsDisplayed()
+            ui.mainClock.autoAdvance = false
+            try {
+                ui.onNodeWithText(instrumentation.targetContext.getString(R.string.action_delete)).performClick()
+                repeat(2) { ui.mainClock.advanceTimeByFrame() }
+                exitingMenu.assertExists()
+                node("delete-confirm-dialog").assertDoesNotExist()
+            } finally { ui.mainClock.autoAdvance = true }
             awaitUniqueTag("dialog-confirm")
+            exitingMenu.assertDoesNotExist()
+            rowMenu.assertDoesNotExist()
             awaitNodeTouchReady(node("dialog-confirm"))
             ui.onNodeWithText("删除这个会话？").assertIsDisplayed()
             ui.onNodeWithText("确认删除此会话及其消息？").assertDoesNotExist()
@@ -201,6 +212,7 @@ class ConversationPaneManagementActivityTest : WiredActivityTestCase() {
                 ui.onAllNodesWithTag("dialog-confirm").fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
             }
             if (action != "confirm") {
+                rowMenu.assertDoesNotExist()
                 assertEquals(before, fixture.database.exportBackup())
                 assertEquals(true, mainThreadValue { hostValue("getSidebarVisible") })
             }

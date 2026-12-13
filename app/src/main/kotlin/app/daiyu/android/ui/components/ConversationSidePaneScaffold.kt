@@ -979,6 +979,7 @@ private fun ConversationTextRow(
     modifier: Modifier = Modifier,
 ) {
     var showActionMenu by remember(managing, conversation.id) { mutableStateOf(false) }
+    var pendingDelete by remember(managing, conversation.id) { mutableStateOf<(() -> Unit)?>(null) }
     var rowCoordinates by remember(conversation.id) { mutableStateOf<LayoutCoordinates?>(null) }
     var pressedPosition by remember(conversation.id) { mutableStateOf<Offset?>(null) }
     var actionMenuAnchor by remember(conversation.id) { mutableStateOf<Rect?>(null) }
@@ -1025,7 +1026,8 @@ private fun ConversationTextRow(
                         TouchHaptics.click(view)
                         onClick()
                     },
-                    onLongClick = {
+                    onLongClick = longPress@{
+                        if (pendingDelete != null) return@longPress
                         TouchHaptics.longPress(view)
                         actionMenuAnchor = rowCoordinates?.takeIf { it.isAttached }?.let { coordinates ->
                             val point = pressedPosition?.let { coordinates.localToRoot(it) }
@@ -1093,6 +1095,12 @@ private fun ConversationTextRow(
             onDismissRequest = { showActionMenu = false },
             anchorBounds = actionMenuAnchor,
             modifier = Modifier.testTag("drawer-conversation-menu:${conversation.id}"),
+            onExitFinished = pendingDelete?.let { delete ->
+                {
+                    pendingDelete = null
+                    delete()
+                }
+            },
         ) {
             DropdownMenuItem(
                 modifier = DrawerMenuItemModifier,
@@ -1181,8 +1189,8 @@ private fun ConversationTextRow(
                     )
                 },
                 onClick = {
+                    pendingDelete = onDelete
                     showActionMenu = false
-                    onDelete()
                 },
             )
         }
@@ -1385,10 +1393,11 @@ private fun DrawerGlassMenu(
     onDismissRequest: () -> Unit,
     anchorBounds: Rect? = null,
     modifier: Modifier = Modifier,
+    onExitFinished: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     ChatAnchoredMenu(expanded = expanded, onDismiss = onDismissRequest,
-        anchorBounds = anchorBounds, modifier = modifier) {
+        anchorBounds = anchorBounds, modifier = modifier, onExitFinished = onExitFinished) {
         Column(content = content)
     }
 }

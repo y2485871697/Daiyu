@@ -2870,7 +2870,6 @@ internal fun AssistantTurn(
     val displayed = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     val settled = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     val drawn = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
-    val laidOutSections = remember(turn.listKey, sections.size, backgroundSections) { mutableStateMapOf<Int, androidx.compose.ui.unit.IntSize>() }
     // Lazy eviction must not revoke section handoffs that already happened in this reply.
     var passedThrough by rememberSaveable(turn.listKey, revealResetEpoch) { mutableIntStateOf(-1) }
     val observedLive = remember(turn.listKey, turn.workflowPrefixSealed) { !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING }
@@ -2878,6 +2877,7 @@ internal fun AssistantTurn(
     val playbackControl = LocalReplyPlayback.current?.control
     val reopenedSections = scope?.reopenedSectionCount(turn.listKey) ?: 0
     val backgroundSections = scope?.backgroundSectionCount(turn.listKey, sections) ?: 1
+    val laidOutSections = remember(turn.listKey, sections.size, backgroundSections) { mutableStateMapOf<Int, androidx.compose.ui.unit.IntSize>() }
     val historicalSections = !observedLive && !turn.reasoningStopped &&
         (turn.workflowPrefixSealed || turn.status != RunStatus.RUNNING && scope?.historicalBaseline == true) &&
         (playbackControl == null || playbackControl.finished && !playbackControl.stopped)

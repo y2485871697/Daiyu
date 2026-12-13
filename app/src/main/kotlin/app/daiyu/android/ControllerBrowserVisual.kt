@@ -29,8 +29,12 @@ internal class ControllerBrowserVisual(
         val unknown: Boolean = false, val notice: String = "",
         val tabs: List<BrowserTabLease> = emptyList(),
         val page: app.daiyu.android.browser.openminis.BrowserVisiblePage? = null,
+        val modelPages: Map<Int, app.daiyu.android.browser.openminis.BrowserVisiblePage> = emptyMap(),
     )
-    internal class Visit internal constructor(private val controller: ControllerBrowserVisual) : BrowserVisualVisit {
+    internal class Visit internal constructor(
+        private val controller: ControllerBrowserVisual,
+        internal val onTakeoverConfirmed: () -> Unit,
+    ) : BrowserVisualVisit {
         internal val active = AtomicBoolean(true)
         val owner: Message get() = controller.owner
         override val conversationId get() = owner.conversationId
@@ -79,10 +83,10 @@ internal class ControllerBrowserVisual(
 
     private fun requireMain() = check(Looper.myLooper() == Looper.getMainLooper()) { "browser_visible_main_required" }
     private fun current(visit: Visit) = !revoked.get() && visit.active.get() && currentVisit.get() === visit && ownerCurrent()
-    fun openVisit(): Visit? {
+    fun openVisit(onTakeoverConfirmed: () -> Unit = {}): Visit? {
         requireMain()
         if (revoked.get() || !ownerCurrent()) return null
-        val opened = Visit(this)
+        val opened = Visit(this, onTakeoverConfirmed)
         currentVisit.getAndSet(opened)?.close()
         return if (current(opened)) opened else { opened.close(); null }
     }
@@ -95,9 +99,13 @@ internal class ControllerBrowserVisual(
         val page = if (!unknown && mount?.visit === visit && !mount.closeStarted) try {
             mount.attachment?.page()
         } catch (_: Exception) { markUnknown("页面状态读取未确认，请停止原任务后检查。"); null } else null
+        val tabs = binding.session.visibleTabs
+        val modelPages = if (unknown) emptyMap() else tabs.mapNotNull { lease ->
+            if (lease == held?.lease) null else binding.modelPage(lease)?.let { lease.tabId to it }
+        }.toMap()
         return State(true, held?.lease ?: binding.session.currentTab, held != null, pending.get()?.visit === visit,
             mount?.visit === visit && mount.token === held && mount.attachment != null && !mount.closeStarted,
-            unknown, notice, binding.session.visibleTabs, page)
+            unknown, notice, tabs, page, modelPages)
     }
     private fun takeover(visit: Visit, lease: BrowserTabLease) {
         requireMain()
@@ -153,7 +161,10 @@ internal class ControllerBrowserVisual(
                 val acquired = binding.session.takeover(created)
                 token = acquired
                 if (acquired.cleanupFailure != null) markUnknown("新标签接管 UNKNOWN；保留原会话清理链，不重试。")
-                else notice = "已在本会话新建空白标签；旧标签保留，任务未自动继续。"
+                else {
+                    notice = "已在本会话新建空白标签；旧标签保留，任务未自动继续。"
+                    if (old == null) notifyTakeover(visit)
+                }
             }
         }
     }
@@ -202,7 +213,10 @@ internal class ControllerBrowserVisual(
             val acquired = binding.session.takeover(requireNotNull(request.lease), selectOnSuccess = true)
             token = acquired
             if (acquired.cleanupFailure != null) markUnknown("接管失效处理 UNKNOWN；保留原资源，请停止原任务核实。")
-            else notice = "已接管原标签。归还后自动继续；主代理将先重新观察页面。"
+            else {
+                notice = "已接管原标签。归还后自动继续；主代理将先重新观察页面。"
+                if (old == null) notifyTakeover(visit)
+            }
         } catch (failure: Exception) {
             if (!request.create && failure is IllegalStateException && failure.message in setOf(
                     "BROWSER_TAB_ACTIVE", "BROWSER_OPENMINIS_NATIVE_ACTIVE", "BROWSER_STALE_TAB",
@@ -211,6 +225,10 @@ internal class ControllerBrowserVisual(
             } else markUnknown("接管结果 UNKNOWN；保留原绑定，不重试或创建替代标签。")
         } finally { pending.compareAndSet(request, null) }
     }
+    private fun notifyTakeover(visit: Visit) {
+        if (current(visit)) runCatching { visit.onTakeoverConfirmed() } // Feedback cannot change control state.
+    }
+
     private fun mount(visit: Visit, parent: ViewGroup) {
         requireMain()
         val held = token ?: return

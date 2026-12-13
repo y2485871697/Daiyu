@@ -132,7 +132,14 @@ internal object ToolCardPresentations {
                 else -> emptyList()
             }))
         }.filter { it.isNotBlank() }.joinToString(" · ")
+        val closedTabId = if (toolName == "browser_write" && args?.opt("action") == "close_tab" &&
+            output?.optJSONObject("browser_control") != null && output.opt("ok") != false && !output.has("error")) {
+            (output.opt("text") as? String)?.takeIf { it.length <= 128 }?.let { text ->
+                ToolPresentationJson(text).read(128)?.opt("closedTabId")?.strictWholeLong()?.takeIf { it in 0L..2L }
+            }
+        } else null
         val summary = when {
+            closedTabId != null -> "已关闭标签页 · Tab $closedTabId"
             toolName in setOf("launch_app", "platform_permissions") && returned.isNotBlank() -> returned
             kind.first in setOf("delegation", "child_control") -> ""
             kind.first == "personal_search" -> "仅显示检索范围与数量，私密正文已隐藏"

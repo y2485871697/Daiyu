@@ -633,6 +633,8 @@ class BrowserToolSessionTest {
         val token = f.session.takeover(requireNotNull(f.session.currentTab))
         assertTrue(f.session.controlState().userControlled)
         assertTrue(confirmed(call(f.session, "list_tabs")).contains("\"takenOver\":true"))
+        rejected(f.session.execute(mapOf("action" to "close_tab", "tabId" to 0),
+            preparedControl = f.session.controlState()), "BROWSER_TAKEN_OVER")
         f.session.releaseTakeover(token)
         val returned = f.session.controlState()
         assertTrue(returned.revision > before.revision)
@@ -641,6 +643,7 @@ class BrowserToolSessionTest {
             f.session.execute(mapOf("action" to action, *args), preparedControl = control)
         rejected(model("click", before, "selector" to "#old"), "BROWSER_REOBSERVATION_REQUIRED")
         rejected(model("click", returned, "selector" to "#old"), "BROWSER_REOBSERVATION_REQUIRED")
+        rejected(model("close_tab", returned, "tabId" to 0), "BROWSER_REOBSERVATION_REQUIRED")
         confirmed(model("list_tabs"))
         assertTrue(f.session.controlState().requiresObservation)
         confirmed(model("get_page_info"))
@@ -654,6 +657,8 @@ class BrowserToolSessionTest {
         val beforeFresh = f.port.calls.size
         confirmed(model("click", f.session.controlState(), "selector" to "#fresh"))
         assertEquals(beforeFresh + 1, f.port.calls.size)
+        assertEquals(0, org.json.JSONObject(confirmed(model("close_tab", f.session.controlState(), "tabId" to 0))).getInt("closedTabId"))
+        assertTrue(f.session.visibleTabs.isEmpty())
     }
 
     @Test fun failedObservationNeverUnlocksPostHandbackWritesAndOtherOwnerStaysIndependent() {

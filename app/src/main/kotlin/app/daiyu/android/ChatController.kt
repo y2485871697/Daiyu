@@ -3770,7 +3770,9 @@ class ChatController internal constructor(private val application:Application,
             it.initial.runId.value == owner.runId } == true
 
     internal fun openBrowserVisual(conversation: ConversationId,
-        expectedOwner: app.daiyu.android.ui.screens.chat.conversation.WorkStepOwnerUi? = null): ControllerBrowserVisual.Visit? {
+        expectedOwner: app.daiyu.android.ui.screens.chat.conversation.WorkStepOwnerUi? = null,
+        onTakeoverConfirmed: () -> Unit = {},
+    ): ControllerBrowserVisual.Visit? {
         check(Looper.myLooper() == Looper.getMainLooper())
         val original = synchronized(this) {
             mainRuns[conversation]?.takeIf { !closed && ready && !dataBusy && !it.fenced &&
@@ -3778,7 +3780,7 @@ class ChatController internal constructor(private val application:Application,
                     (it.initial.id.value == expectedOwner.messageId && it.initial.runId.value == expectedOwner.runId &&
                         it.initial.conversationId.value == expectedOwner.conversationId)) }?.browserVisual
         } ?: return null
-        return original.openVisit()
+        return original.openVisit(onTakeoverConfirmed)
     }
 
     @Synchronized internal fun browserPreparation(): ControllerBrowserPreparation? = preparation?.browser

@@ -133,12 +133,14 @@ class ControllerBrowserVisualTest : InstrumentationTestCase() {
                 val target = requireNotNull(f.session.currentTab)
                 assertTrue(f.session.execute(mapOf("action" to "new_tab")) is BrowserOutcome.Confirmed)
                 val original = requireNotNull(f.session.currentTab)
-                val visit = requireNotNull(f.controller.openVisit())
+                var takeoverNotices = 0
+                val visit = requireNotNull(f.controller.openVisit { takeoverNotices++ })
                 if (direct) visit.takeover(target) else visit.selectTab(target)
                 repeat(3) {
                     val waiting = visit.snapshot()
                     assertTrue(waiting.waiting)
                     assertFalse(waiting.takenOver)
+                    assertEquals(0, takeoverNotices)
                     assertEquals(original, f.session.currentTab)
                     f.registry.assertCurrent(target)
                 }
@@ -150,6 +152,8 @@ class ControllerBrowserVisualTest : InstrumentationTestCase() {
                 val acquired = visit.snapshot()
                 assertFalse(acquired.waiting)
                 assertTrue(acquired.takenOver)
+                repeat(3) { assertTrue(visit.snapshot().takenOver) }
+                assertEquals(1, takeoverNotices)
                 assertFalse(acquired.unknown)
                 val held = requireNotNull(f.session.currentTab)
                 assertEquals(target.tabId, held.tabId)

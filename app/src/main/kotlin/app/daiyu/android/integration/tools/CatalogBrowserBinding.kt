@@ -83,6 +83,12 @@ internal class CatalogBrowserBinding private constructor(
         }
     }
 
+    /** Read-only metadata for tabs that still belong to this exact run. Never mounts a WebView. */
+    internal fun modelPage(lease: app.daiyu.android.browser.session.BrowserTabLease): app.daiyu.android.browser.openminis.BrowserVisiblePage? {
+        val webHost = synchronized(lock) { if (closed || owner == null) null else host.webHost } ?: return null
+        return webHost.modelPage(lease)
+    }
+
     internal fun attachVisible(token: BrowserToolTakeoverToken, parent: ViewGroup): VisibleAttachment {
         val originalWebHost = synchronized(lock) {
             check(!closed && owner != null) { "browser_visible_owner_unavailable" }

@@ -254,10 +254,20 @@ class BrowserProductionCompositionTest : InstrumentationTestCase() {
         confirmed(host, "action" to "new_tab")
         confirmed(host, "action" to "navigate", "url" to "https://browser-fixture.invalid/model-original")
         val original = requireNotNull(host.currentTab)
+        main {
+            val page = requireNotNull(host.webHost.modelPage(original))
+            assertEquals("https://browser-fixture.invalid/model-original", page.url)
+            assertTrue(page.history.isEmpty())
+            assertEquals(original, host.currentTab)
+            assertFalse(host.session.controlState().userControlled)
+        }
         val before = main { historyApprovals.size }
         val token = main { host.session.takeover(original) }
         val parent = main { android.widget.FrameLayout(instrumentation.targetContext) }
-        val attachment = main { host.webHost.attach(token, parent) }
+        val attachment = main {
+            assertNull(host.webHost.modelPage(original))
+            host.webHost.attach(token, parent)
+        }
         val view = main { parent.getChildAt(0) as android.webkit.WebView }
         main {
             assertEquals("https://browser-fixture.invalid/model-original", view.url)
@@ -277,6 +287,8 @@ class BrowserProductionCompositionTest : InstrumentationTestCase() {
             attachment.close()
             assertEquals(0, parent.childCount)
             val resumed = host.session.releaseTakeover(token)
+            assertNull(host.webHost.modelPage(original))
+            assertEquals("https://browser-fixture.invalid/manual-original", host.webHost.modelPage(resumed)?.url)
             val secondToken = host.session.takeover(resumed)
             val secondParent = android.widget.FrameLayout(instrumentation.targetContext)
             val second = host.webHost.attach(secondToken, secondParent)

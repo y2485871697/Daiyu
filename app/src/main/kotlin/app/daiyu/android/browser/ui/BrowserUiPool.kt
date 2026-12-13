@@ -119,13 +119,16 @@ internal class BrowserUiPool(private val context: Context, val visit: BrowserVis
         models.keys.retainAll(liveIds)
         tabs.value = state.tabs.map { models.getOrPut(it.tabId) { Tab(it.tabId) } }
         selectedTabId.value = state.lease?.tabId
-        val page = state.page ?: visit.memory.pages[state.lease?.tabId]
-        models[selectedTabId.value]?.manager?.let { target ->
-            if (page != null) {
-                visit.memory.pages[checkNotNull(state.lease).tabId] = page
-                target.currentURL.value = page.url; target.pageTitle.value = page.title
-                target.isLoading.value = page.loading; target.canGoBack.value = page.canGoBack
-                target.canGoForward.value = page.canGoForward
+        for ((id, model) in models) {
+            val attached = state.page.takeIf { id == state.lease?.tabId }
+            val page = attached ?: if (visit.taskOwned) state.modelPages[id] else visit.memory.pages[id]
+            if (!visit.taskOwned && attached != null) visit.memory.pages[id] = attached
+            model.manager.apply {
+                currentURL.value = page?.url.orEmpty()
+                pageTitle.value = page?.title.orEmpty()
+                isLoading.value = page?.loading == true
+                canGoBack.value = page?.canGoBack == true
+                canGoForward.value = page?.canGoForward == true
             }
         }
         if (state.mounted) deferredNavigation?.let { deferredNavigation = null; visit.navigate(it) }

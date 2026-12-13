@@ -1483,12 +1483,16 @@ class MainActivity : ComponentActivity() {
         activityUsable() && voiceForeground && generationResumed() && retainedPage == "browser" &&
             !sidebarVisible && browserVisualVisit === original && selected?.id == original.conversationId
 
+    private fun showBrowserTakeoverToast() {
+        Toast.makeText(this, R.string.browser_takeover_confirmed, Toast.LENGTH_SHORT).show()
+    }
+
     private fun openBrowserVisualPage(expectedOwner: WorkStepOwnerUi? = null) {
         if (!activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible ||
             !selectionReady || !controller.ready || controller.dataBusy || pendingTextSend != null ||
             controller.textSendState() != null) return
         closeBrowserVisualVisit()
-        val original = selected?.id?.let { controller.openBrowserVisual(it, expectedOwner) }
+        val original = selected?.id?.let { controller.openBrowserVisual(it, expectedOwner, ::showBrowserTakeoverToast) }
         if (expectedOwner != null && original == null) return
         retainedPage = "browser"
         browserResumeTarget = BrowserResumeTarget(selected?.id, original?.owner?.let {
@@ -1516,7 +1520,7 @@ class MainActivity : ComponentActivity() {
             !controller.ready || controller.dataBusy || pendingTextSend != null ||
             controller.textSendState() != null || browserVisualVisit != null) return
         val next = if (target.owner != null) {
-            controller.openBrowserVisual(checkNotNull(target.conversationId), target.owner)
+            controller.openBrowserVisual(checkNotNull(target.conversationId), target.owner, ::showBrowserTakeoverToast)
         } else openHumanBrowserVisit()
         if (next == null) toast("原浏览器任务已结束或不可用；请返回会话后重新打开")
         else { browserVisualEpoch++; browserVisualVisit = next }

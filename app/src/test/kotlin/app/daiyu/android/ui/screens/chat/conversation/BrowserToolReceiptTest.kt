@@ -5,6 +5,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BrowserToolReceiptTest {
+    @Test fun browserCloseCardShowsOnlyTheConfirmedClosedTab() {
+        val args = """{"action":"close_tab"}"""
+        fun card(result: String?) = ToolCardPresentations.presentForChat("browser_write", args, result)
+        val result = JSONObject()
+            .put("text", """{"closedTabId":1,"currentTabId":0}""")
+            .put("browser_control", JSONObject().put("revision", 2)).toString()
+        assertEquals("关闭标签页", card(result).title)
+        assertEquals("已关闭标签页 · Tab 1", card(result).summary)
+        assertFalse(card(null).summary.contains("已关闭标签页"))
+        assertFalse(card("""{"error":"BROWSER_TAKEN_OVER"}""").summary.contains("已关闭标签页"))
+        assertFalse(card(JSONObject(result).put("ok", false).toString()).summary.contains("已关闭标签页"))
+    }
+
     @Test fun browserNavigationShowsTheLandedAddressAndKeepsRedirectDetailsRedacted() {
         val requested = "https://user:password@start.invalid/find?token=request-secret#start"
         val landed = "https://end.invalid/very/long/article/path?auth=result-secret#end"

@@ -324,7 +324,7 @@ internal fun BrowserSheet(
                     )
                     }
                 }
-                if (selectedTab == null || currentURL.isEmpty()) {
+                if (!isAgentBrowsing && (selectedTab == null || currentURL.isEmpty())) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(if (selectedTab == null) stringResource(R.string.om_browser_no_tab_open)
                             else stringResource(R.string.om_browser_enter_url_hint),

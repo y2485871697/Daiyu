@@ -177,10 +177,15 @@ class AndroidOpenMinisBrowserHost(
     fun closeWithResult() = delegate.closeWithResult()
     fun closeStatus() = delegate.closeStatus()
     /** Trusted UI-side cookie composition lookup; delegate fences the complete execution lease. */
-    fun currentUrl(lease: BrowserTabLease): String? {
+    fun currentUrl(lease: BrowserTabLease): String? = withReadableResource(lease, AndroidBlankResource::currentUrl)
+
+    /** Bounded UI metadata only; does not navigate, attach, or interfere with an active command. */
+    fun modelPage(lease: BrowserTabLease): BrowserVisiblePage? = withReadableResource(lease, AndroidBlankResource::modelPage)
+
+    private fun <T> withReadableResource(lease: BrowserTabLease, read: (AndroidBlankResource) -> T): T? {
         check(ui.isUiThread()) { "BROWSER_DISPATCH_NOT_UI" }
         return try {
-            delegate.withResource(lease) { (it as AndroidBlankResource).currentUrl() }
+            delegate.withResource(lease) { read(it as AndroidBlankResource) }
         } catch (failure: IllegalStateException) {
             if (failure.message in setOf(
                     "BROWSER_SESSION_MISSING", "BROWSER_SESSION_CLOSED", "BROWSER_STALE_SESSION",
@@ -262,6 +267,11 @@ private class AndroidBlankResource(
         check(!destroyed && live()) { "BROWSER_OPENMINIS_RESOURCE_RETIRED" }
         return view.url
     }
+
+    fun modelPage(): BrowserVisiblePage = BrowserVisiblePage(
+        currentUrl().orEmpty().take(4096), view.title.orEmpty().take(256), emptyList(),
+        loading = navigation.phase != NavigationCallbacks.Phase.IDLE,
+    )
 
     fun attach(identity: Any, parent: ViewGroup, takenOver: BrowserTabLease) {
         check(!destroyed && visibleIdentity == null && view.parent == null && parent.childCount == 0) {

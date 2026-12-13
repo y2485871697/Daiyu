@@ -241,9 +241,16 @@ class DisclosureEvidenceContract(unittest.TestCase):
     def test_foreground_ink_wait_trace_distinguishes_frame_gap_and_unadvanced_cursor(self):
         ink = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/MarkdownInk.kt').read_text()
         trace = ink.split('fun traceForegroundWait', 1)[1].split('fun canStep', 1)[0]
-        for field in ('last_drawn_chars', 'admitted_chars', 'can_step', 'clearance_held', 'publication_ready'):
+        for field in ('last_drawn_chars', 'admitted_chars', 'can_step', 'clearance_held', 'publication_ready',
+                      'receipt_start_chars', 'receipt_length_chars', 'previous_leaf_end_chars', 'next_leaf_end_chars'):
             self.assertIn(f'"{field}"', trace)
         self.assertNotIn('text: String', trace)
+        receipts = ink.split('fun acknowledgeDraw', 1)[1].split('fun paintPositionForWrap', 1)[0]
+        self.assertIn('if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)', receipts)
+        self.assertIn('lastReceiptStart = offset', receipts)
+        self.assertIn('lastReceiptLength = length', receipts)
+        retained = (ROOT / 'app/src/main/kotlin/app/daiyu/android/diagnostics/FramePerformanceLog.kt').read_text()
+        self.assertIn('"reply_ink_wait", "reply_body_blocked"', retained.split('val workflowMotionEvents = setOf(', 1)[1])
         for phase in ('frame_gap', 'stationary', 'resumed'):
             self.assertIn(f'"{phase}"', ink)
         self.assertIn('now - stationarySince >= 750_000_000L', ink)

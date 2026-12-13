@@ -48,7 +48,13 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         return visible
     }
     fun acknowledgeDraw(offset: Int, length: Int) {
-        if (position >= offset && position <= offset.toDouble() + length) lastDrawnProgress = position
+        if (position >= offset && position <= offset.toDouble() + length) {
+            if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
+                lastReceiptStart = offset
+                lastReceiptLength = length
+            }
+            lastDrawnProgress = position
+        }
     }
     fun paintPositionForWrap(offset: Int): Double = paintedEnds[offset] ?: 0.0
     fun paintedLength(offset: Int): Int = (paintedEnds[offset] ?: 0.0).toInt()
@@ -103,15 +109,22 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         if (count > 0) { HapticTrace.mark(HC.INK_DRAW, count); notify(count) }
     }
     private var lastDrawnProgress by mutableDoubleStateOf(-1.0)
+    private var lastReceiptStart = -1
+    private var lastReceiptLength = -1
 
     fun traceForegroundWait(owner: Long, phase: String, elapsedNanos: Long, admitted: Int,
         textLength: Int, canStep: Boolean, held: Boolean, paintReady: Boolean) {
         val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
         if (!trace.active) return
+        val cursor = position.toInt()
+        val nextLeafIndex = leafEnds.binarySearch(cursor).let { if (it >= 0) it + 1 else -it - 1 }
         trace.record("reply_ink_wait", "owner" to owner, "phase" to phase,
             "elapsed_ms" to elapsedNanos / 1_000_000L, "cursor_chars" to position,
             "last_drawn_chars" to lastDrawnProgress, "admitted_chars" to admitted,
             "text_chars" to textLength, "can_step" to canStep,
+            "receipt_start_chars" to lastReceiptStart, "receipt_length_chars" to lastReceiptLength,
+            "previous_leaf_end_chars" to leafEnds.getOrNull(nextLeafIndex - 1),
+            "next_leaf_end_chars" to leafEnds.getOrNull(nextLeafIndex),
             "clearance_held" to held, "publication_ready" to paintReady)
     }
 

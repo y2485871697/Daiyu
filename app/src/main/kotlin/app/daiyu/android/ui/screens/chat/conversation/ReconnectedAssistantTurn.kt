@@ -32,12 +32,14 @@ internal fun ReconnectedAssistantTurn(
     onRevealSettled: (Boolean) -> Unit = {},
     onContentDisplayed: (Boolean) -> Unit = {},
     onContentReady: (Boolean) -> Unit = {},
+    onResumeSectionsLaidOut: (Boolean) -> Unit = {},
     preparing: Boolean = false,
     onTerminalDrawn: (Boolean) -> Unit = {},
 ) {
     if (parts.parts.isEmpty()) {
         AssistantTurn(turn, actions, imageLoader, dedicatedTool, toolContent, speaking, revealResetEpoch,
             onVisibleAdvance, onRevealSettled, onContentDisplayed, onContentReady = onContentReady,
+            onResumeSectionsLaidOut = onResumeSectionsLaidOut,
             preparing = preparing, onTerminalDrawn = onTerminalDrawn)
         return
     }
@@ -45,16 +47,19 @@ internal fun ReconnectedAssistantTurn(
     val displayed = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
     val settled = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
     val terminalDrawn = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
+    val resumeSections = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
     // Read the snapshot receipts in composition, not in the post-apply callback.
     val allReady = parts.parts.all { ready[it.turn.listKey] == it }
     val allDisplayed = parts.parts.all { displayed[it.turn.listKey] == it }
     val allSettled = parts.parts.all { settled[it.turn.listKey] == it }
     val allDrawn = turn.status == RunStatus.COMPLETED && parts.parts.all { terminalDrawn[it.turn.listKey] == it }
+    val allResumeSectionsLaidOut = parts.parts.all { resumeSections[it.turn.listKey] == it }
     SideEffect {
         onContentReady(allReady)
         onContentDisplayed(allDisplayed)
         onRevealSettled(allSettled)
         onTerminalDrawn(allDrawn)
+        onResumeSectionsLaidOut(allResumeSectionsLaidOut)
     }
     val actionsReady = turn.status != RunStatus.RUNNING && !turn.stopRequested && (
         turn.status == RunStatus.STOPPED ||
@@ -89,6 +94,7 @@ internal fun ReconnectedAssistantTurn(
                     onRevealSettled = { if (it) settled[part.turn.listKey] = part else settled.remove(part.turn.listKey) },
                     onContentDisplayed = { if (it) displayed[part.turn.listKey] = part else displayed.remove(part.turn.listKey) },
                     onContentReady = { if (it) ready[part.turn.listKey] = part else ready.remove(part.turn.listKey) },
+                    onResumeSectionsLaidOut = { if (it) resumeSections[part.turn.listKey] = part else resumeSections.remove(part.turn.listKey) },
                     showIdentity = index == identityIndex, showActions = index == parts.parts.lastIndex && actionsReady, actionTurn = turn,
                     actionSlotOwner = index == parts.parts.lastIndex,
                     workflowContent = part.workflow, preparing = preparing,

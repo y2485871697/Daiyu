@@ -146,7 +146,10 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         val playback = ReplyPlayback(control, runtimePaused = false)
         val ready = java.util.concurrent.atomic.AtomicBoolean()
         val reached = java.util.concurrent.atomic.AtomicBoolean()
+        val resumeAlignedAfterSections = java.util.concurrent.atomic.AtomicBoolean()
         val trace = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") == "resume_follow_end")
+                resumeAlignedAfterSections.set(row.optBoolean("resume_sections_laid_out"))
             if (row.optString("event") == "background_reply_handoff" && row.optString("phase") == "release" &&
                 row.optLong("reply") == control.diagnosticId && row.optBoolean("background") &&
                 row.optBoolean("running") && row.optBoolean("workflow_closed") &&
@@ -181,6 +184,9 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             }
             ui.onNodeWithText(prose.text, substring = true).assertExists()
             ui.onNodeWithTag("tool-step:after-pause").assertIsDisplayed()
+            ui.waitUntil(5_000) { resumeAlignedAfterSections.get() }
+            assertTrue("Resume alignment must wait until all background-admitted sections are laid out",
+                resumeAlignedAfterSections.get())
         } finally { trace.close() }
     }
 

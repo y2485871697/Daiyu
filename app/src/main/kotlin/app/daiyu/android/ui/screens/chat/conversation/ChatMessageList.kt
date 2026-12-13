@@ -905,6 +905,7 @@ internal fun ChatMessageList(
     val currentWorkflowTailOwner by rememberUpdatedState(workflowTailOwner)
     val nestedStates = remember { mutableMapOf<String, StreamingTailViewport>() }
     fun projectionReady(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.ready == turn
+    fun resumeSectionsLaidOut(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.resumeSectionsLaidOut == turn
     fun revealSettled(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.revealed == turn
     val initialQuestionContent = initialPositionPending || resumeFollowPending || !pageActive || !scrollResumed ||
         !presentationActive || retainingRows
@@ -1195,6 +1196,7 @@ internal fun ChatMessageList(
                 app.daiyu.android.diagnostics.ChatGeometryTrace.sample("resume_follow_end",
                     "reason" to reason, "epoch" to resumeFollowEpoch, "first_index" to listState.firstVisibleItemIndex,
                     "tail_measured_px" to measured?.size, "tail_content_px" to currentNestedTail.contentHeight,
+                    "resume_sections_laid_out" to currentTurns.lastOrNull()?.let { it as? ChatTurnUi.Assistant }?.let(::resumeSectionsLaidOut),
                     "reopen_waiting_baseline" to (restoreOnEntry && !reopenBaselineApplied))
             }
         }
@@ -1782,9 +1784,9 @@ internal fun ChatMessageList(
             val index = currentTailIndex
             val last = layout.visibleItemsInfo.lastOrNull { it.index == index }
             val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
-            val resumeReady = !resumeFollowPending || tail == null || tail.isStreaming ||
+            val resumeReady = !resumeFollowPending || tail == null ||
                 layout.visibleItemsInfo.none { it.key == tail.listKey } ||
-                projectionReady(tail)
+                (tail.isStreaming && resumeSectionsLaidOut(tail) || !tail.isStreaming && projectionReady(tail))
             Triple(canFollowBottom(), Triple(index, last?.offset ?: Int.MIN_VALUE, last?.size ?: 0),
                 Triple(layout.viewportSize, Triple(layout.beforeContentPadding, layout.afterContentPadding,
                     currentOcclusionPx + currentFollowClearancePx),
@@ -1841,9 +1843,8 @@ internal fun ChatMessageList(
                     } ?: return@collect
                 }
                 val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
-                if (resumeFollowPending && tail != null && !tail.isStreaming &&
-                    layout.visibleItemsInfo.any { it.key == tail.listKey } &&
-                    !projectionReady(tail)) {
+                if (resumeFollowPending && tail != null && layout.visibleItemsInfo.any { it.key == tail.listKey } &&
+                    (if (tail.isStreaming) !resumeSectionsLaidOut(tail) else !projectionReady(tail))) {
                     currentNestedTail.followDiagnostic = "wait-resume-format"
                     motion.reset()
                     return@collect
@@ -2431,6 +2432,7 @@ internal fun ChatMessageList(
                             val geometryTail = layout.visibleItemsInfo.lastOrNull { it.key == currentTailKey }
                             geometryTail to arrayOf(
                                 "resume_epoch" to resumeFollowEpoch, "resume_pending" to resumeFollowPending,
+                                "resume_sections_laid_out" to tail?.let(::resumeSectionsLaidOut),
                                 "reopen_waiting_baseline" to (restoreOnEntry && !reopenBaselineApplied),
                                 "reopen_baseline_applied" to reopenBaselineApplied,
                                 "tail_projected" to tail?.let(::projectionReady),
@@ -2653,6 +2655,9 @@ internal fun ChatMessageList(
                                 onContentReady = { ready ->
                                     viewportState?.receipt?.ready = turn.takeIf { ready }
                                 },
+                                onResumeSectionsLaidOut = { laidOut ->
+                                    viewportState?.receipt?.resumeSectionsLaidOut = turn.takeIf { laidOut }
+                                },
                                 onTerminalDrawn = { drawn ->
                                     val currentTurn = currentAssistants[turn.listKey] == turn
                                     val detached = turn.listKey == tailAssistant?.listKey && detachedBody.value
@@ -2853,6 +2858,7 @@ internal fun AssistantTurn(
     showActions: Boolean = true,
     actionTurn: ChatTurnUi.Assistant = turn,
     onContentReady: (Boolean) -> Unit = {},
+    onResumeSectionsLaidOut: (Boolean) -> Unit = {},
     workflowContent: AssistantWorkflowContent? = null,
     preparing: Boolean = false,
     actionSlotOwner: Boolean = showActions,
@@ -2864,6 +2870,7 @@ internal fun AssistantTurn(
     val displayed = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     val settled = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     val drawn = remember(turn.listKey) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
+    val laidOutSections = remember(turn.listKey, sections.size, backgroundSections) { mutableStateMapOf<Int, androidx.compose.ui.unit.IntSize>() }
     // Lazy eviction must not revoke section handoffs that already happened in this reply.
     var passedThrough by rememberSaveable(turn.listKey, revealResetEpoch) { mutableIntStateOf(-1) }
     val observedLive = remember(turn.listKey, turn.workflowPrefixSealed) { !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING }
@@ -2892,14 +2899,16 @@ internal fun AssistantTurn(
     val allDisplayed = sections.indices.all { displayed[it] == sections[it] }
     val allSettled = sections.indices.all { settled[it] == sections[it] }
     val allDrawn = sections.indices.all { drawn[it] == sections[it] }
+    val allBackgroundSectionsLaidOut = (0 until backgroundSections).all { laidOutSections.containsKey(it) }
     SideEffect {
         onContentReady(allReady)
         onContentDisplayed(allDisplayed)
         onRevealSettled(allSettled)
         onTerminalDrawn(allDrawn)
+        onResumeSectionsLaidOut(allBackgroundSectionsLaidOut)
     }
     DisposableEffect(turn.listKey) {
-        onDispose { onContentReady(false); onRevealSettled(false); onContentDisplayed(false); onTerminalDrawn(false) }
+        onDispose { onContentReady(false); onRevealSettled(false); onContentDisplayed(false); onTerminalDrawn(false); onResumeSectionsLaidOut(false) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         var imageOffset = 0
@@ -2912,6 +2921,9 @@ internal fun AssistantTurn(
             // reached offscreen: resume alignment itself waits for all cards to mount.
             // This grants layout only. Draw, reveal and action receipts stay independent.
             if (historicalSections || index < reopenedSections || index < backgroundSections || index <= passedThrough + 1) key(sectionKey) {
+                Box(Modifier.onGloballyPositioned { coordinates ->
+                    if (coordinates.isAttached) laidOutSections[index] = coordinates.size
+                }) {
                 val sectionTurn = remember(turn, sectionKey, last) {
                     if (index == 0 && last) turn else turn.copy(listKey = sectionKey, error = turn.error.takeIf { last })
                 }
@@ -2932,6 +2944,7 @@ internal fun AssistantTurn(
                     sectionComplete = !last, observedLive = observedLive, imageOffset = sectionImageOffset,
                     settledHistory = historicalSections && turn.status == RunStatus.COMPLETED,
                     backgroundBodyComplete = index + 1 < backgroundSections)
+                }
             }
         }
     }
@@ -3173,7 +3186,7 @@ private fun AssistantTurnSection(
                         layout(footer.width, footer.height) { /* Do not place the unreleased controls. */ }
                     }),
                 messageActionsEnabled = !actionRunning, branchEnabled = !actionRunning,
-                allowSpeech = hasTextActions, showCopyAction = hasTextActions, speaking = speaking, preparing = preparing,
+                allowSpeech = hasTextActions, showCopyAction = hasTextActions && actionsVisible, speaking = speaking, preparing = preparing,
                 interactionEnabled = actionsVisible)
         } else if (holdActionSlot) {
             Box(Modifier.fillMaxWidth().height(

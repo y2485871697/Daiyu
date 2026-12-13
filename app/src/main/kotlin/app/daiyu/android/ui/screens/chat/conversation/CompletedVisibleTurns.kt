@@ -8,6 +8,7 @@ import app.daiyu.android.domain.RunStatus
 /** Reading one row's receipt must not subscribe its layout to every other row. */
 internal class ReplyRowReceipt {
     var ready by mutableStateOf<ChatTurnUi.Assistant?>(null)
+    var resumeSectionsLaidOut by mutableStateOf<ChatTurnUi.Assistant?>(null)
     var revealed by mutableStateOf<ChatTurnUi.Assistant?>(null)
     var admissionRevision by mutableStateOf<Long?>(null)
 }

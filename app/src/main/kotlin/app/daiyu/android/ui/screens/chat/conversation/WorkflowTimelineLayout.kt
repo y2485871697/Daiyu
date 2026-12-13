@@ -228,7 +228,8 @@ private class WorkflowSurfaceOutline {
 @Composable
 internal fun Modifier.streamingWorkflowSurface(background: Color, border: Color, radius: Dp,
     highlight: Color? = null, headerHeight: (() -> Int)? = null, diagnosticMotion: WorkflowDisclosureMotion? = null,
-    surfaceDiagnostic: ((Int, Int, Int, Int, Int) -> Unit)? = null): Modifier {
+    surfaceDiagnostic: ((Int, Int, Int, Int, Int) -> Unit)? = null,
+    observeOrdinarySurface: (() -> Boolean)? = null): Modifier {
     val clearance = LocalStreamingTextClearance.current
     val frame = remember(clearance) { WorkflowPaintFrame() }
     val outline = remember { WorkflowSurfaceOutline() }
@@ -254,7 +255,7 @@ internal fun Modifier.streamingWorkflowSurface(background: Color, border: Color,
                 paint && height < minDetailBottom -> 3 // The measured card itself has little or no detail.
                 else -> 0
             }
-            if (kind != 0) {
+            if (kind != 0 || observeOrdinarySurface?.invoke() == true) {
                 val observed = surfaceDiagnostic
                 androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
                     observed(kind, size.height.toInt(), header,

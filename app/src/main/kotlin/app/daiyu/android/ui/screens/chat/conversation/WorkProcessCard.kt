@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,6 +38,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,12 +60,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private class WorkflowSurfaceTrace {
     val id = app.daiyu.android.diagnostics.ChatGeometryTrace.newId()
     var kinds = 0
+    var coordinates: LayoutCoordinates? = null
 }
 
 @Composable
@@ -142,11 +146,23 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     val title = work.title
     val progressSummary = displayedWork.progressSummary
     val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+    val diagnosticsEnabled = RuntimeDiagnostics.enabled
+    val presentationActive = (diagnosticsEnabled || trace.active) && LocalChatPresentationActive.current
+    val replyTraceId = if (diagnosticsEnabled) LocalReplyPlayback.current?.control?.diagnosticId else null
+    val detailWatch = if (diagnosticsEnabled && presentationActive && expanded &&
+        !paused && !stopped && contentMounted && items.isNotEmpty()) {
+        val watchScope = rememberCoroutineScope()
+        remember(surfaceTrace, watchScope) {
+            WorkflowDetailWatch(watchScope) {
+                RuntimeDiagnostics.enabled && surfaceTrace.coordinates?.takeIf { it.isAttached }
+                    ?.boundsInWindow()?.let { it.width > 0f && it.height >= headerHeight.intValue } == true
+            }
+        }
+    } else null
     if (trace.active) {
         val completedSteps = displayedWork.completedStepCount
         val totalSteps = segments.sumOf { it.steps.size }
         val admitted = motionItems?.let { visualScope?.admittedWorkflowSteps(ownerKey, it) }
-        val presentationActive = LocalChatPresentationActive.current
         // Counts change with source updates and visual gates independently. No trace per draw.
         DisposableEffect(ownerKey, visualScope, presentationActive, completedSteps, totalSteps, admitted,
             reasoningReady, workflowTextSettled, expanded, work.running) {
@@ -166,25 +182,37 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
         LocalReasoningPaused provides (work.controlActivity == ToolActivityUi.PAUSED || work.controlActivity == ToolActivityUi.PAUSING)) {
     Column(modifier.fillMaxWidth().then(disclosure.containerModifier)
         .onGloballyPositioned {
+            surfaceTrace.coordinates = it
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) app.daiyu.android.diagnostics.ChatGeometryTrace.record("card",
                 "bottom" to (it.positionInWindow().y + it.size.height), "height" to it.size.height)
         }
         .streamingWorkflowSurface(colors.surface, colors.line, 12.dp,
             if (colors.dark) Color(0x05FFFFFF) else Color(0x40FFFFFF), headerHeight = { headerHeight.intValue },
             diagnosticMotion = disclosure,
+            observeOrdinarySurface = detailWatch?.let { { it.watching } },
             surfaceDiagnostic = { kind, layout, header, painted, available ->
                 val idle = detailExtent.idle(expanded)
-                // A normal closed card or a short opening extent is not an anomaly. A detail
-                // that already exists in layout but is clipped is useful even during an animation.
-                if (kind <= 2 || expanded && items.isNotEmpty() && (idle || kind == 4)) {
+                val fullDetail = detailExtent.fullHeight
+                val mounted = contentMounted
+                val measured = timelineGeometry.measuredItems
+                val allocated = timelineGeometry.fullyAllocatedItems
+                val natural = timelineGeometry.naturalHeight
+                val extent = timelineGeometry.railExtent
+                fun report(phase: String?) = RuntimeDiagnostics.workflowSurfaceGeometry(surfaceTrace.id,
+                    kind, layout, header, painted, available, fullDetail, expanded, stopped, idle,
+                    items.size, mounted, work.running, measured, allocated, natural, extent,
+                    trace.replayOwnerId(ownerKey), replyTraceId, phase)
+                // Keep the first observation, but don't mistake a single entrance frame for a stall.
+                if (kind > 0 && (kind <= 2 || expanded && items.isNotEmpty() && (idle || kind == 4))) {
                     val token = 1 shl ((kind - 1) + if (stopped) 4 else 0)
                     if ((surfaceTrace.kinds and token) == 0) {
                         surfaceTrace.kinds = surfaceTrace.kinds or token
-                        app.daiyu.android.diagnostics.RuntimeDiagnostics.workflowSurfaceGeometry(surfaceTrace.id,
-                            kind, layout, header, painted, available, detailExtent.fullHeight, expanded, stopped, idle,
-                            items.size, contentMounted, work.running, timelineGeometry.measuredItems,
-                            timelineGeometry.fullyAllocatedItems, timelineGeometry.naturalHeight, timelineGeometry.railExtent)
+                        report(null)
                     }
+                }
+                if (detailWatch != null) {
+                    if (kind in 3..4 && measured > 0) detailWatch.blank { report(it) }
+                    else if (detailWatch.watching) detailWatch.end(visible = kind == 0 && painted > header) { report(it) }
                 }
             })
         .testTag("work-process-surface")) {

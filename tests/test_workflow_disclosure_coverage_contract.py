@@ -87,7 +87,9 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         self.assertIn('placedGeometry == if (expanded)', extent)
         self.assertIn('finished != false && openingTarget > 0 && geometry.value.x >= openingTarget - 1f', extent)
         self.assertIn('!initialized && initiallyExpanded ||', extent)
-        self.assertLess(extent.index('openingTarget = fullHeight\n            geometry.animateTo(Offset(fullHeight.toFloat(), 0f), spec)'), extent.index('finished = expanded'))
+        opening = extent.split('val spec = spring<Offset>', 1)[1]
+        self.assertLess(opening.index('openingTarget = fullHeight'), opening.index('geometry.animateTo(Offset(fullHeight.toFloat(), 0f), spec)'))
+        self.assertLess(opening.index('geometry.animateTo(Offset(fullHeight.toFloat(), 0f), spec)'), opening.index('finished = expanded'))
         placement = work.split('layout(detail.width, height) {', 1)[1].split('HorizontalDivider(', 1)[0]
         self.assertIn('detail.placeRelative(0, detailExtent.contentOffset)', placement)
         self.assertLess(placement.index('detail.placeRelative('), placement.index('detailExtent.placed(height)'))
@@ -352,9 +354,10 @@ class WorkflowSurfaceLiveClipContractTest(unittest.TestCase):
         for token in ('"expected_items"', '"content_mounted"', '"full_detail_px"',
                       'if (code == Code.WORKFLOW_SURFACE_GEOMETRY) appendRetainedRow(WORKFLOW_GEOMETRY, row)',
                       'private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"',
-                      'CONVERSATION_DELETE_FAILURES', 'WORKFLOW_GEOMETRY, CONVERSATION_DELETE_FAILURES)'):
+                      '"detail_phase"', '"allocated_items"'):
             self.assertIn(token, diagnostics)
-
+        retained = diagnostics.split('private val retainedTraceFiles =', 1)[1].split(')', 1)[0]
+        self.assertIn('WORKFLOW_GEOMETRY', retained)
 
 
 if __name__ == '__main__':

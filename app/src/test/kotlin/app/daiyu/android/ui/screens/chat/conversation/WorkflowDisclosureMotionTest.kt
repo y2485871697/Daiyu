@@ -6,11 +6,57 @@ import org.junit.Test
 import androidx.compose.runtime.BroadcastFrameClock
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 class WorkflowDisclosureMotionTest {
     private val viewport = Rect(20f, 100f, 340f, 500f)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun normalEntranceOrCollapseBeforeTheThresholdIsNotAStall() = runTest {
+        val phases = mutableListOf<String>()
+        val watch = WorkflowDetailWatch(this) { true }
+        watch.blank { phases += it }
+        advanceTimeBy(499)
+        watch.end(visible = true) { phases += it }
+        watch.blank { phases += it }
+        advanceTimeBy(100)
+        watch.end()
+        advanceTimeBy(500)
+        assertTrue(phases.isEmpty())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun sustainedBlankRecordsTheLatestFrameOnceWithoutRequiringAnotherDraw() = runTest {
+        val phases = mutableListOf<String>()
+        val watch = WorkflowDetailWatch(this) { true }
+        watch.blank { phases += "old:$it" }
+        advanceTimeBy(100)
+        watch.blank { phases += "latest:$it" }
+        advanceTimeBy(400); runCurrent()
+        assertEquals(listOf("latest:sustained_blank"), phases)
+        watch.blank { phases += "extra:$it" }
+        advanceTimeBy(1000)
+        watch.end(visible = true) { phases += it }
+        assertEquals(listOf("latest:sustained_blank", "detail_visible_again"), phases)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun leavingTheViewportDoesNotReportAStallAndReturningCanStartANewWatch() = runTest {
+        val phases = mutableListOf<String>()
+        var inView = false
+        val watch = WorkflowDetailWatch(this) { inView }
+        watch.blank { phases += it }
+        advanceTimeBy(500); runCurrent()
+        assertFalse(watch.watching)
+        assertTrue(phases.isEmpty())
+        inView = true
+        watch.blank { phases += it }
+        advanceTimeBy(500); runCurrent()
+        watch.end()
+        assertEquals(listOf("sustained_blank"), phases)
+    }
 
     @Test fun upperAndLowerHeadersUseTheSafeViewportMidpoint() {
         assertFalse(workflowDisclosureExpandsUp(120f, viewport))

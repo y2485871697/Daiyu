@@ -616,7 +616,8 @@ internal object RuntimeDiagnostics {
     internal fun workflowSurfaceGeometry(card: Long, kind: Int, layout: Int, header: Int, painted: Int,
         available: Int, detail: Int, expanded: Boolean, stopped: Boolean, idle: Boolean,
         expectedItems: Int, contentMounted: Boolean, running: Boolean,
-        timelineItems: Int = -1, allocatedItems: Int = -1, timelineNatural: Int = -1, timelineExtent: Int = -1) {
+        timelineItems: Int = -1, allocatedItems: Int = -1, timelineNatural: Int = -1, timelineExtent: Int = -1,
+        row: Long? = null, reply: Long? = null, detailPhase: String? = null) {
         if (!enabled) return
         try {
             val metrics = JSONObject().put("card", card).put("kind", kind).put("layout_px", layout)
@@ -625,6 +626,7 @@ internal object RuntimeDiagnostics {
                 .put("expected_items", expectedItems).put("content_mounted", contentMounted).put("running", running)
                 .put("timeline_items", timelineItems).put("allocated_items", allocatedItems)
                 .put("timeline_natural_px", timelineNatural).put("timeline_extent_px", timelineExtent)
+                .put("row", row).put("reply", reply).put("detail_phase", detailPhase)
             emit(Stage.CHAT_PRESENTATION, Code.WORKFLOW_SURFACE_GEOMETRY, 0, 0, card, painted.toLong(), presentation = metrics)
         } catch (_: Throwable) { dropped.incrementAndGet() }
     }

@@ -81,7 +81,7 @@ internal fun ConversationDrawerControls(
         if (!lifecycleState.isAtLeast(Lifecycle.State.STARTED)) menu = null
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        DrawerControlButton("筛选", DrawerControlIcons.Filter, "filter", running || completed,
+        DrawerControlButton("筛选", DrawerControlIcons.Filter, "filter",
             { if (canOpen()) menu = if (menu == "filter") null else "filter" }) { anchorBounds ->
             DrawerControlsMenu(menu == "filter", { menu = null }, "filter", anchorBounds) {
                 DrawerControlChoice("正在运行", running, "running", checkbox = true) { onRunningChange(!running) }
@@ -97,7 +97,7 @@ internal fun ConversationDrawerControls(
                         .heightIn(min = 40.dp).padding(horizontal = 12.dp, vertical = 10.dp))
             }
         }
-        DrawerControlButton("排序", DrawerControlIcons.Sort, "sort", sortByLastOutput || reverse,
+        DrawerControlButton("排序", DrawerControlIcons.Sort, "sort",
             { if (canOpen()) menu = if (menu == "sort") null else "sort" }) { anchorBounds ->
             DrawerControlsMenu(menu == "sort", { menu = null }, "sort", anchorBounds) {
                 DrawerControlChoice("按日期", !sortByLastOutput, "date") { onSortChange(false) }
@@ -115,11 +115,10 @@ private fun DrawerControlButton(
     title: String,
     icon: ImageVector,
     tag: String,
-    active: Boolean,
     onClick: () -> Unit,
     menu: @Composable (Rect?) -> Unit,
 ) {
-    val colors = conversationPanePreviewPalette()
+    val tint = conversationPanePreviewPalette().accent
     val scale = conversationPanePreviewScale()
     var anchorBounds by remember { mutableStateOf<Rect?>(null) }
     Box {
@@ -129,7 +128,6 @@ private fun DrawerControlButton(
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
             .heightIn(min = 38.dp * scale).padding(horizontal = 6.dp * scale),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp * scale)) {
-            val tint = if (active) colors.accent else colors.muted
             Icon(icon, null, Modifier.size(15.dp * scale), tint = tint)
             Text(title, color = tint, fontSize = (13f * scale).sp, lineHeight = (19f * scale).sp, maxLines = 1)
         }

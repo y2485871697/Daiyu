@@ -406,7 +406,7 @@ internal object ResponsesStream {
                 "response.output_item.added" -> {
                     val item = event.getJSONObject("item")
                     if (item.optString("type") == "function_call") {
-                        val callId = item.optString("call_id").ifBlank { item.optString("id") }
+                        val callId = item.optString("id").ifBlank { item.optString("call_id") }
                         val name = item.optString("name")
                         if (callId.isNotBlank() && name.isNotEmpty()) sink(ModelEvent.OutputDelta("responses:$callId:name", name))
                         val initial = item.optString("arguments")
@@ -454,7 +454,7 @@ internal object ResponsesStream {
                 "response.output_item.done" -> {
                     val item=event.getJSONObject("item")
                     if (item.optString("type") == "function_call") {
-                        val callId = item.optString("call_id").ifBlank { item.optString("id") }
+                        val callId = item.optString("id").ifBlank { item.optString("call_id") }
                         val arguments = item.optString("arguments")
                         if (callId.isNotBlank() && arguments.isNotEmpty())
                             sink(ModelEvent.OutputDelta("responses:$callId:arguments", arguments, cumulative = true))

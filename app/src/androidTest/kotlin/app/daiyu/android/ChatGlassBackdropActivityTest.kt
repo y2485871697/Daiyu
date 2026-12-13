@@ -83,6 +83,20 @@ class ChatGlassBackdropActivityTest : WiredActivityTestCase() {
                 assertTrue("The rounded corner must leave the green backdrop visible: $corner",
                     corner.green > .98f && corner.red < .02f && corner.blue < .02f)
                 val y = (title.center.y - origin.y).toInt()
+                if (!blurEnabled) {
+                    val centerX = (title.center.x - origin.x).toInt()
+                    val centerY = (title.top - origin.y).toInt()
+                    val expected = if (theme == AppearanceThemeMode.DARK) Color(0xFF1D1F25) else Color(0xFFF9F9F9)
+                    val expectedOutline = if (theme == AppearanceThemeMode.DARK) Color(0xFF2A2C31) else Color(0xFFECECEC)
+                    val fill = pixels[centerX, y]
+                    val outline = pixels[centerX, centerY]
+                    assertEquals("title fill red $theme", expected.red, fill.red, .008f)
+                    assertEquals("title fill green $theme", expected.green, fill.green, .008f)
+                    assertEquals("title fill blue $theme", expected.blue, fill.blue, .008f)
+                    assertEquals("title outline red $theme", expectedOutline.red, outline.red, .02f)
+                    assertEquals("title outline green $theme", expectedOutline.green, outline.green, .02f)
+                    assertEquals("title outline blue $theme", expectedOutline.blue, outline.blue, .02f)
+                }
                 return (pixels.width / 3 until pixels.width * 2 / 3).map { x -> pixels[x, y].green }
             }
             val solid = sample(false)

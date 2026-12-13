@@ -50,7 +50,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -71,11 +72,14 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 internal fun ChatTitleSurface(backdrop: LayerBackdrop?, content: @Composable () -> Unit) {
     val background = MiuixTheme.colorScheme.background
-    val outline = chatChromeColors().line
+    val dark = background.luminance() < .3f
+    val neutral = if (dark) Color.White else Color.Black
+    val surface = neutral.copy(alpha = if (dark) .055f else .025f).compositeOver(background)
+    val outline = neutral.copy(alpha = if (dark) .11f else .075f).compositeOver(background)
     val shape = RoundedCornerShape(20.dp)
     TopBarBackdrop(
         backdrop = backdrop,
-        surfaceColor = lerp(background, outline, .28f),
+        surfaceColor = surface,
         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
             .fillMaxWidth().clip(shape).border(1.dp, outline, shape)
             // Block touches through the glass without consuming any of the header controls' gestures.

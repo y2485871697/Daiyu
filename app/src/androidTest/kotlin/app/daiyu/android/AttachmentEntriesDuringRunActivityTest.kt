@@ -62,8 +62,11 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
         // A synthetic picker result cannot create an Android system grant; substitute only the grant backend.
         // MainActivity still launches/settles the real contracts and persists the normal draft references.
         val grantsField = MainActivity::class.java.getDeclaredField("platformSaf\$delegate").apply { isAccessible = true }
-        val oldGrantDelegate = mainThreadValue { grantsField.get(activity) }
-        mainThread { grantsField.set(activity, lazyOf(fixtureGrants)) }
+        lateinit var oldGrantDelegate: Any
+        mainThread {
+            oldGrantDelegate = checkNotNull(grantsField.get(activity))
+            grantsField.set(activity, lazyOf(fixtureGrants))
+        }
         val launches = CopyOnWriteArrayList<String>()
         val picker = object : Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {

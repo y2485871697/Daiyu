@@ -2283,12 +2283,22 @@ internal fun ChatMessageList(
         currentIndexedHistory?.index?.rows?.getOrNull(index)?.key
     } else currentTurns.getOrNull(index - currentHistoryPrefix)?.listKey
 
+    fun visibleMessageEnd(index: Int): Boolean {
+        val key = navigationKey(index) ?: return false
+        val layout = listState.layoutInfo
+        val bottom = layout.viewportEndOffset - currentOcclusionPx
+        val item = layout.visibleItemsInfo.firstOrNull { it.index == index && it.key == key } ?: return false
+        val end = item.offset + item.size
+        return item.size > 0 && item.offset < bottom && end > visibleTop(layout) && end <= bottom + 1
+    }
+
     fun navigationTargets(): MessageNavigationTargets {
         val lastMessage = currentHistoryPrefix + currentTurns.lastIndex
-        // While following, older messages can still be visible above the latest turn.
+        // Older rows may still be visible above the latest message, even when it has reached its end.
         val anchor = if (followBottom) lastMessage else {
             navigationAnchor?.takeIf { (index, key) -> navigationKey(index) == key }?.first
-                ?: listState.firstVisibleItemIndex.coerceAtMost(lastMessage.coerceAtLeast(0))
+                ?: if (visibleMessageEnd(lastMessage)) lastMessage
+                else listState.firstVisibleItemIndex.coerceAtMost(lastMessage.coerceAtLeast(0))
         }
         val inner = currentNestedTail
         // Streaming can briefly leave room below the viewport while the active follower catches up.

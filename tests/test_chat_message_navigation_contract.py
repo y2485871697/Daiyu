@@ -90,6 +90,19 @@ class ChatMessageNavigationContract(unittest.TestCase):
         self.assertLess(targets.index('if (followBottom)'), targets.index('navigationAnchor'))
         self.assertLess(targets.index('navigationAnchor'), targets.index('listState.firstVisibleItemIndex'))
 
+    def test_next_is_disabled_when_latest_message_end_is_readable_without_a_pinned_step(self):
+        listing = (CHAT / 'ChatMessageList.kt').read_text()
+        geometry, targets = listing.split('fun visibleMessageEnd(index: Int)', 1)[1].split('fun navigationTargets()', 1)
+        targets = targets.split('fun navigateMessages(', 1)[0]
+        self.assertIn('val bottom = layout.viewportEndOffset - currentOcclusionPx', geometry)
+        self.assertIn('it.index == index && it.key == key', geometry)
+        self.assertIn('item.size > 0 && item.offset < bottom && end > visibleTop(layout) && end <= bottom + 1', geometry)
+        self.assertIn('?: if (visibleMessageEnd(lastMessage)) lastMessage', targets)
+        self.assertLess(targets.index('navigationAnchor?.takeIf'), targets.index('visibleMessageEnd(lastMessage)'))
+        self.assertLess(targets.index('visibleMessageEnd(lastMessage)'), targets.index('listState.firstVisibleItemIndex'))
+        controls = (CHAT / 'ChatMessageNavigation.kt').read_text()
+        self.assertIn('MessageNavigationAction.NEXT -> anchor < lastMessageIndex', controls)
+
     def test_bottom_navigation_requires_detached_follow_even_with_outer_or_inner_scroll_room(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         targets = listing.split('fun navigationTargets()', 1)[1].split('fun navigateMessages(', 1)[0]

@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
@@ -48,14 +49,16 @@ internal fun rememberTopBarBackdrop(surfaceColor: Color = MiuixTheme.colorScheme
 internal fun TopBarBackdrop(
     backdrop: LayerBackdrop?,
     surfaceColor: Color = MiuixTheme.colorScheme.surface,
+    modifier: Modifier = Modifier,
+    shape: Shape = RectangleShape,
     content: @Composable () -> Unit,
 ) {
-    val modifier = when {
-        Build.VERSION.SDK_INT < 33 || backdrop == null -> Modifier.background(surfaceColor)
+    val effect = when {
+        Build.VERSION.SDK_INT < 33 || backdrop == null -> Modifier.background(surfaceColor, shape)
         LocalTopBarBlurStyle.current == AppearanceTopBarBlurStyle.PROGRESSIVE -> {
             Modifier.progressiveTextureBlur(
                 backdrop = backdrop,
-                shape = RectangleShape,
+                shape = shape,
                 gradient = ProgressiveBlur.Top.copy(curve = 2.2f),
                 blurRadius = ProgressiveTopBarBlurRadius,
                 colors = BlurColors(
@@ -68,7 +71,7 @@ internal fun TopBarBackdrop(
         else -> {
             Modifier.textureBlur(
                 backdrop = backdrop,
-                shape = RectangleShape,
+                shape = shape,
                 blurRadius = TopBarBlurRadius,
                 colors = BlurColors(
                     blendColors = listOf(
@@ -78,7 +81,7 @@ internal fun TopBarBackdrop(
             )
         }
     }
-    Box(modifier = modifier) { content() }
+    Box(modifier.then(effect)) { content() }
 }
 
 internal fun Modifier.captureForTopBar(backdrop: LayerBackdrop?): Modifier =

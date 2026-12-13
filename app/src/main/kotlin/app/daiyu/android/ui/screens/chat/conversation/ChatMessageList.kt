@@ -558,6 +558,7 @@ internal fun ChatMessageList(
     reopenedRunningReply: ChatTurnUi.Assistant? = null,
     localSendFailure: LocalSendFailure? = null,
     onViewportCheckpoint: ((ChatViewportAnchor?) -> Unit)? = null,
+    headerTopInset: Dp = 0.dp,
 ) {
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
@@ -688,13 +689,18 @@ internal fun ChatMessageList(
         onDispose { }
     }
     val density = LocalDensity.current
+    val headerInsetPx = with(density) { headerTopInset.roundToPx() }
+    val currentHeaderInsetPx by rememberUpdatedState(headerInsetPx)
+    // Rows behind the title supply its backdrop but do not count as readable messages.
+    fun visibleTop(layout: LazyListLayoutInfo): Int = layout.viewportStartOffset + currentHeaderInsetPx
     val turnHeights = remember { mutableStateMapOf<String, Int>() }
     val replacementSpace = remember { RegenerationTailSpace() }
     val bottomRegeneration = submissionPreview?.takeIf { it.replaceFromKey != null && it.text == null }
     val anchoredReplacement = submissionPreview.takeUnless { it === bottomRegeneration }
     val replacementViewportHeight by remember(listState, anchoredReplacement?.replaceFromKey) {
         derivedStateOf {
-            if (anchoredReplacement?.replaceFromKey == null) 0 else listState.layoutInfo.viewportSize.height
+            if (anchoredReplacement?.replaceFromKey == null) 0
+            else (listState.layoutInfo.viewportSize.height - currentHeaderInsetPx).coerceAtLeast(0)
         }
     }
     val replacementAnchor = remember(anchoredReplacement?.key) {
@@ -702,10 +708,10 @@ internal fun ChatMessageList(
             val retained = replacementSpace.retainedBefore(anchoredReplacement.replaceFromKey)
             val layout = listState.layoutInfo
             val visible = layout.visibleItemsInfo.firstOrNull { row ->
-                retained.any { it.listKey == row.key } && row.offset + row.size > layout.viewportStartOffset
+                retained.any { it.listKey == row.key } && row.offset + row.size > visibleTop(layout)
             }
             visible?.let { it.key.toString() to it.offset }
-                ?: retained.lastOrNull()?.let { it.listKey to layout.viewportStartOffset }
+                ?: retained.lastOrNull()?.let { it.listKey to visibleTop(layout) }
         }
     }
     if (anchoredReplacement?.replaceFromKey != null && replacementSpace.anchorKey == null &&
@@ -1201,7 +1207,7 @@ internal fun ChatMessageList(
             if (!viewportCorrection && !sameFrameReasoning && !workflowTextGrowth &&
                 (pacedLiveBody || nestedTail.textClearance.pacedFollowing)) return
             val shortBoundedTail = nestedTail.bounded && currentTailKey == assistantOwnerKey &&
-                nestedTail.contentHeight > 0 && nestedTail.contentHeight <= layout.viewportSize.height -
+                nestedTail.contentHeight > 0 && nestedTail.contentHeight <= layout.viewportSize.height - currentHeaderInsetPx -
                 currentOcclusionPx - with(density) { 11.dp.roundToPx() + currentFollowClearancePx }
             val boundedTerminalReveal = nestedTail.bounded && currentTailKey == assistantOwnerKey &&
                 activeTail != null && activeTail.status != RunStatus.RUNNING && !activeTail.isStreaming &&
@@ -1300,7 +1306,7 @@ internal fun ChatMessageList(
                 if (item == null) key else {
                     val top = item.offset + viewport.viewportOffset
                     val bottom = top + viewport.contentHeight - viewport.maxOffset
-                    key.takeIf { bottom <= layout.viewportStartOffset || top >= layout.viewportEndOffset }
+                    key.takeIf { bottom <= visibleTop(layout) || top >= layout.viewportEndOffset }
                 }
             }
         }.collect { offscreen ->
@@ -1685,7 +1691,7 @@ internal fun ChatMessageList(
                 var plain = 0
                 for (item in layout.visibleItemsInfo) {
                     if (visible == 24) break
-                    if (item.size <= 0 || item.offset >= bottom || item.offset + item.size <= layout.viewportStartOffset) continue
+                    if (item.size <= 0 || item.offset >= bottom || item.offset + item.size <= visibleTop(layout)) continue
                     val prefix = currentHistoryPrefix
                     val history = currentIndexedHistory
                     val turn = if (item.index < prefix) {
@@ -1837,7 +1843,7 @@ internal fun ChatMessageList(
                 val documentOverflow = tail?.listKey == currentTailKey && tail?.isStreaming == true &&
                     currentPacedDocumentOwner != currentTailKey &&
                     (tail.hasBodyTextActions() && tail.workProcess?.running != true || tail.hasLiveWorkflowReasoning()) &&
-                    last.size >= layout.viewportSize.height - currentOcclusionPx
+                    last.size >= layout.viewportSize.height - currentHeaderInsetPx - currentOcclusionPx
                 // At the physical end, settled output has no further scroll to pay. A viewport
                 // or reveal change will wake the follower; repeatedly scrolling here cannot help.
                 if (!listState.canScrollForward && (documentOverflow ||
@@ -1921,7 +1927,7 @@ internal fun ChatMessageList(
             val item = layout.visibleItemsInfo.firstOrNull { it.index == replyIndex }
             val visiblePixels = item?.let {
                 (minOf(it.offset + it.size, layout.viewportEndOffset - currentOcclusionPx) -
-                    maxOf(it.offset, layout.viewportStartOffset)).coerceAtLeast(0)
+                    maxOf(it.offset, visibleTop(layout))).coerceAtLeast(0)
             } ?: 0
             app.daiyu.android.diagnostics.ChatRecoveryGeometry.Reply(
                 app.daiyu.android.diagnostics.ChatGeometryTrace.replayOwnerId(turn.listKey),
@@ -1965,7 +1971,7 @@ internal fun ChatMessageList(
             if (presentationActive && pageActive && scrollResumed && !initialPositionPending && !currentRetainingRows) {
                 val bottom = layout.viewportEndOffset - currentOcclusionPx
                 for (item in layout.visibleItemsInfo) {
-                    if (item.size <= 0 || item.offset >= bottom || item.offset + item.size <= layout.viewportStartOffset ||
+                    if (item.size <= 0 || item.offset >= bottom || item.offset + item.size <= visibleTop(layout) ||
                         current.getOrNull(item.index - currentHistoryPrefix)?.listKey != item.key) continue
                     if (first == -1) first = item.index - currentHistoryPrefix
                     last = item.index - currentHistoryPrefix
@@ -2033,7 +2039,7 @@ internal fun ChatMessageList(
         if (layout.visibleItemsInfo.isEmpty()) return null
         val bottom = layout.viewportEndOffset - currentOcclusionPx
         val visible = layout.visibleItemsInfo.filter { it.size > 0 && it.offset < bottom &&
-            it.offset + it.size > layout.viewportStartOffset }.map { it.key }.toSet()
+            it.offset + it.size > visibleTop(layout) }.map { it.key }.toSet()
         val targets = keys.map { currentAssistants[it] ?: return null }
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
             val visibleTargets = targets.filter { it.listKey in visible }
@@ -2062,7 +2068,7 @@ internal fun ChatMessageList(
             val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
             val visibleKeys = layout.visibleItemsInfo.filter {
                 it.size > 0 && it.offset < visibleBottom &&
-                    it.offset + it.size in (layout.viewportStartOffset + 1)..visibleBottom
+                    it.offset + it.size in (visibleTop(layout) + 1)..visibleBottom
             }.map { it.key }.toSet()
             val completed = if (!presentationActive || !scrollResumed || initialPositionPending || !pageActive || currentRetainingRows) emptyList() else
                 completedVisibleTurns(visibleKeys, currentAssistants, ::projectionReady, ::revealSettled)
@@ -2076,7 +2082,7 @@ internal fun ChatMessageList(
                 val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
                 val stillVisible = layout.visibleItemsInfo.filter {
                     it.size > 0 && it.offset < visibleBottom &&
-                    it.offset + it.size in (layout.viewportStartOffset + 1)..visibleBottom
+                    it.offset + it.size in (visibleTop(layout) + 1)..visibleBottom
                 }.map { it.key }.toSet()
                 val current = currentAssistants
                 actions.onVisibleCompleted(completed.filter {
@@ -2164,7 +2170,7 @@ internal fun ChatMessageList(
             initialPositionPending || currentRetainingRows -> "initial_layout"
             currentScrollSerial != null && currentScrollSerial != consumedScrollSerial -> "pending_scroll"
             item == null -> "row_not_measured"
-            item.size <= 0 || item.offset >= visibleBottom || item.offset + item.size <= layout.viewportStartOffset -> "row_outside_viewport"
+            item.size <= 0 || item.offset >= visibleBottom || item.offset + item.size <= visibleTop(layout) -> "row_outside_viewport"
             followBottom && listState.canScrollForward -> "tail_not_aligned"
             item.offset + item.size > visibleBottom - currentFollowClearancePx + 1 -> "row_below_clearance"
             else -> "ready"
@@ -2199,7 +2205,7 @@ internal fun ChatMessageList(
             val layout = listState.layoutInfo
             if (layout.visibleItemsInfo.none { it.key == placeholder &&
                     it.offset < layout.viewportEndOffset - currentOcclusionPx &&
-                    it.offset + it.size > layout.viewportStartOffset }) return@snapshotFlow null
+                    it.offset + it.size > visibleTop(layout) }) return@snapshotFlow null
             currentTurns.indexOfLast { it is ChatTurnUi.User &&
                 (it.matchesKey(entrance.request.key) || it.matchesKey(entrance.request.messageId)) }
                 .takeIf { it >= 0 }?.plus(currentHistoryPrefix)
@@ -2306,7 +2312,7 @@ internal fun ChatMessageList(
                     if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
                         val coords = clearanceLayout.coordinates?.takeIf { it.isAttached }
                         val layout = listState.layoutInfo
-                        val first = layout.visibleItemsInfo.firstOrNull { it.size > 0 && it.offset + it.size > layout.viewportStartOffset }
+                        val first = layout.visibleItemsInfo.firstOrNull { it.size > 0 && it.offset + it.size > visibleTop(layout) }
                         val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
                         val handoff = currentNestedTail
                         if (!initialPositionPending && handoff.edgeHandoffDrawCount < 6 &&
@@ -2345,7 +2351,7 @@ internal fun ChatMessageList(
                             request.traceEditDraw("row_projected" to (row != null), "preview" to row?.pending,
                                 "row_measured" to (measured != null), "row_size_px" to measured?.size,
                                 "visible" to (measured != null && measured.size > 0 && measured.offset < visibleBottom &&
-                                    measured.offset + measured.size > layout.viewportStartOffset),
+                                    measured.offset + measured.size > visibleTop(layout)),
                                 "old_suffix_fading" to (revision != null), "old_suffix_hidden" to (revision?.alpha?.value == 0f),
                                 "list_draw_enabled" to !initialPositionPending, "replacement_space" to holdingReplacement,
                                 "entrance_placed" to motion.positioned, "revision_ready" to request.revisionReady,
@@ -2413,7 +2419,7 @@ internal fun ChatMessageList(
                                 else indexedHistory?.index?.rows?.getOrNull(archiveTarget)?.key
                             val layout = listState.layoutInfo
                             val visible = layout.visibleItemsInfo.firstOrNull { it.key == targetKey && it.size > 0 }
-                            if (visible != null && visible.offset + visible.size > layout.viewportStartOffset &&
+                            if (visible != null && visible.offset + visible.size > visibleTop(layout) &&
                                 visible.offset < layout.viewportEndOffset - currentOcclusionPx) {
                                 onHistoryHitDraw(scrollRequest.serial)
                             }
@@ -2504,7 +2510,7 @@ internal fun ChatMessageList(
                 disclosureViewport.pointerUp()
             }
         },
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 11.dp, bottom = composerBottomInset + tailClearance + pendingReplyGap),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerTopInset + 11.dp, bottom = composerBottomInset + tailClearance + pendingReplyGap),
             verticalArrangement = Arrangement.spacedBy(ChatTurnSpacing)) {
             if (indexedHistory != null && indexedPrefixSize > 0) {
                 items(indexedPrefixSize, key = { indexedHistory.index.rows[it].key }, contentType = { "indexed-history" }) { index ->
@@ -2571,7 +2577,7 @@ internal fun ChatMessageList(
                                     val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
                                     if (!turn.workflowPrefixSealed && presentationActive && pageActive && !currentRetainingRows && !initialPositionPending && scrollResumed && turn.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) &&
                                         !(turn.listKey == tailAssistant?.listKey && detachedBody.value) && layout.visibleItemsInfo.any { it.key == turn.listKey && it.size > 0 &&
-                                            it.offset < visibleBottom && it.offset + it.size > layout.viewportStartOffset }) {
+                                            it.offset < visibleBottom && it.offset + it.size > visibleTop(layout) }) {
                                         if (turn.status == RunStatus.RUNNING) {
                                             HapticTrace.mark(HC.ROW_FORWARD)
                                             actions.onVisibleTextAdvance(turn.listKey)
@@ -2638,7 +2644,7 @@ internal fun ChatMessageList(
                         if (terminalRevealSettled) releasedClearanceTurn = turn
                     }
                     val tailViewportHeight = {
-                        viewportHeightPx.intValue - currentOcclusionPx - with(density) { 11.dp.roundToPx() + currentFollowClearancePx }
+                        viewportHeightPx.intValue - currentHeaderInsetPx - currentOcclusionPx - with(density) { 11.dp.roundToPx() + currentFollowClearancePx }
                     }
                     StreamingTailContainer(viewportState, { clearanceLayout.coordinates }, turn.listKey,
                         userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive,
@@ -2694,7 +2700,7 @@ internal fun ChatMessageList(
       }
 
       if (navigationAvailable) {
-          Box(Modifier.fillMaxSize().padding(start = 12.dp, end = 12.dp, bottom = composerBottomInset)) {
+          Box(Modifier.fillMaxSize().padding(start = 12.dp, end = 12.dp, top = headerTopInset, bottom = composerBottomInset)) {
               val side = if (appearance.messageNavigationSide == AppearanceMessageNavigationSide.RIGHT)
                   AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft
               ChatMessageNavigation(lastInteraction = { navigationInteraction },

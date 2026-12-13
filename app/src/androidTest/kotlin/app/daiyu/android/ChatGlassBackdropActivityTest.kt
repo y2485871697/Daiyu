@@ -24,6 +24,7 @@ import app.daiyu.android.data.model.AppearanceThemeMode
 import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.screens.chat.conversation.ChatComposerSurface
 import app.daiyu.android.ui.screens.chat.conversation.ChatConversationLayers
+import app.daiyu.android.ui.screens.chat.conversation.ChatTitleSurface
 import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
 
 /** Pixel evidence: translucent tint alone leaves these stripes sharply visible. */
@@ -67,6 +68,62 @@ class ChatGlassBackdropActivityTest : WiredActivityTestCase() {
             assertEquals("composer red dark=$dark", expected.red, actual.red, .015f)
             assertEquals("composer green dark=$dark", expected.green, actual.green, .015f)
             assertEquals("composer blue dark=$dark", expected.blue, actual.blue, .015f)
+        }
+    }
+
+    fun testTitleRoundsItsCornersAndBlursOnlyWhenEnabled() {
+        val supportsBlur = Build.VERSION.SDK_INT >= 33 && isRuntimeShaderSupported()
+        for (theme in listOf(AppearanceThemeMode.LIGHT, AppearanceThemeMode.DARK)) {
+            fun sample(blurEnabled: Boolean): List<Float> {
+                mainThread { activity.setContent { TitleFixture(theme, blurEnabled) } }
+                awaitVisualIdle()
+                val host = node("title-glass-host")
+                val origin = host.fetchSemanticsNode().boundsInRoot.topLeft
+                val title = node("title-glass-probe").fetchSemanticsNode().boundsInRoot
+                val pixels = host.captureToImage().toPixelMap()
+                val corner = pixels[(title.left - origin.x).toInt() + 1, (title.top - origin.y).toInt() + 1]
+                assertTrue("The rounded corner must leave the green backdrop visible: $corner",
+                    corner.green > .98f && corner.red < .02f && corner.blue < .02f)
+                val y = (title.center.y - origin.y).toInt()
+                return (pixels.width / 3 until pixels.width * 2 / 3).map { x -> pixels[x, y].green }
+            }
+            val solid = sample(false)
+            assertTrue("Turning off blur must leave a uniform fill", solid.max() - solid.min() < .02f)
+            val enabled = sample(true)
+            if (supportsBlur) {
+                assertTrue("The title must sample the backdrop ($theme)", kotlin.math.abs(enabled.average() - solid.average()) > .035)
+                assertTrue("The title must blur the stripes ($theme)", enabled.max() - enabled.min() < .15f)
+            } else {
+                assertEquals("Unsupported blur must use the solid fill ($theme)", solid.average(), enabled.average(), .02)
+            }
+        }
+    }
+
+    @Composable
+    private fun TitleFixture(theme: AppearanceThemeMode, blurEnabled: Boolean) {
+        AgentAppTheme(AppearanceSettings(themeMode = theme, blurEnabled = blurEnabled), false) {
+            ChatConversationLayers(
+                modifier = Modifier.testTag("title-glass-host"),
+                header = { backdrop ->
+                    ChatTitleSurface(backdrop) {
+                        Box(Modifier.fillMaxWidth().height(56.dp).testTag("title-glass-probe"))
+                    }
+                },
+                messages = { _, _ ->
+                    Canvas(Modifier.fillMaxSize()) {
+                        val stripe = 4.dp.toPx()
+                        var x = 32.dp.toPx()
+                        drawRect(Color.Green, size = Size(x, size.height))
+                        var index = 0
+                        while (x < size.width) {
+                            drawRect(if (index++ % 2 == 0) Color.Black else Color.White,
+                                topLeft = Offset(x, 0f), size = Size(stripe, size.height))
+                            x += stripe
+                        }
+                    }
+                },
+                composer = {},
+            )
         }
     }
 

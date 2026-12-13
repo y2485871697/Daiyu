@@ -123,48 +123,64 @@ internal fun Modifier.workspacePullUpGesture(
     }
 }
 
-private class MessageLayerContent(private val messages: @Composable (Dp) -> Unit) {
-    private var inset = Dp.Unspecified
+private class MessageLayerContent(private val messages: @Composable (Dp, Dp) -> Unit) {
+    private var top = Dp.Unspecified
+    private var bottom = Dp.Unspecified
     private var content: (@Composable () -> Unit)? = null
 
-    fun forInset(bottomInset: Dp): @Composable () -> Unit {
-        content?.let { if (inset == bottomInset) return it }
-        val next: @Composable () -> Unit = { messages(bottomInset) }
-        inset = bottomInset
+    fun forInsets(topInset: Dp, bottomInset: Dp): @Composable () -> Unit {
+        content?.let { if (top == topInset && bottom == bottomInset) return it }
+        val next: @Composable () -> Unit = { messages(topInset, bottomInset) }
+        top = topInset
+        bottom = bottomInset
         content = next
         return next
     }
 }
 
-/** Capture messages only; the editor is a separate, sharp overlay above the shared backdrop. */
 @Composable
 internal fun ChatConversationLayers(
     modifier: Modifier = Modifier,
     messages: @Composable (Dp) -> Unit,
     composer: @Composable (LayerBackdrop?) -> Unit,
+) = ChatConversationLayers(modifier, header = null, messages = { _, bottom -> messages(bottom) }, composer = composer)
+
+/** Capture messages once for the two sharp overlays; reserve their height in the list in the same measure pass. */
+@Composable
+internal fun ChatConversationLayers(
+    modifier: Modifier = Modifier,
+    header: (@Composable (LayerBackdrop?) -> Unit)?,
+    messages: @Composable (topInset: Dp, bottomInset: Dp) -> Unit,
+    composer: @Composable (LayerBackdrop?) -> Unit,
 ) {
     val backdrop = rememberTopBarBackdrop()
     val background = MiuixTheme.colorScheme.background
+    val headerContent: @Composable () -> Unit = remember(header, backdrop) {
+        { Box(Modifier.fillMaxWidth()) { header?.invoke(backdrop) } }
+    }
     val editorContent: @Composable () -> Unit = remember(composer, backdrop) {
         { Box(Modifier.fillMaxWidth()) { composer(backdrop) } }
     }
     val messageContent = remember(messages, backdrop, background) {
-        MessageLayerContent { bottomInset ->
+        MessageLayerContent { topInset, bottomInset ->
             Box(Modifier.fillMaxSize().captureForTopBar(backdrop).background(background)) {
-                messages(bottomInset)
+                messages(topInset, bottomInset)
             }
         }
     }
     SubcomposeLayout(modifier.fillMaxSize()) { constraints ->
         val width = constraints.maxWidth
         val height = constraints.maxHeight
-        val editor = subcompose("composer", editorContent).single()
-            .measure(constraints.copy(minWidth = width, minHeight = 0))
+        val overlayConstraints = constraints.copy(minWidth = width, minHeight = 0)
+        val bar = if (header == null) null else subcompose("header", headerContent).single().measure(overlayConstraints)
+        val editor = subcompose("composer", editorContent).single().measure(overlayConstraints)
+        val topInset = (bar?.height ?: 0).toDp()
         val bottomInset = editor.height.toDp()
-        val content = subcompose("messages", messageContent.forInset(bottomInset))
+        val content = subcompose("messages", messageContent.forInsets(topInset, bottomInset))
             .single().measure(Constraints.fixed(width, height))
         layout(width, height) {
             content.placeRelative(0, 0)
+            bar?.placeRelative(0, 0)
             editor.placeRelative(0, height - editor.height)
         }
     }

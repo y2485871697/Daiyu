@@ -76,8 +76,9 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
         layers = self.read(CHAT / 'ChatComposerSurface.kt').split('internal fun ChatConversationLayers', 1)[1]
         self.assertIn('SubcomposeLayout', layers)
         self.assertLess(layers.index('subcompose("composer", editorContent)'), layers.index('val bottomInset = editor.height.toDp()'))
-        self.assertLess(layers.index('val bottomInset = editor.height.toDp()'), layers.index('subcompose("messages", messageContent.forInset(bottomInset))'))
-        self.assertIn('messageContent.forInset(bottomInset)', layers)
+        self.assertLess(layers.index('val bottomInset = editor.height.toDp()'), layers.index('subcompose("messages", messageContent.forInsets(topInset, bottomInset))'))
+        self.assertLess(layers.index('subcompose("header", headerContent)'), layers.index('val topInset = (bar?.height ?: 0).toDp()'))
+        self.assertLess(layers.index('val topInset = (bar?.height ?: 0).toDp()'), layers.index('messageContent.forInsets(topInset, bottomInset)'))
         self.assertIn('remember(messages, backdrop, background)', layers)
         self.assertLess(layers.index('content.placeRelative(0, 0)'), layers.index('editor.placeRelative(0, height - editor.height)'))
         for forbidden in ('onSizeChanged', 'mutableIntStateOf', 'mutableStateOf'):

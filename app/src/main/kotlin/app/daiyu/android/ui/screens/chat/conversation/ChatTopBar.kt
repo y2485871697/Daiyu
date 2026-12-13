@@ -17,6 +17,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -49,6 +50,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,48 +60,69 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.components.keepManagedInputOnTap
+import app.daiyu.android.ui.components.TopBarBackdrop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+@Composable
+internal fun ChatTitleSurface(backdrop: LayerBackdrop?, content: @Composable () -> Unit) {
+    val background = MiuixTheme.colorScheme.background
+    val outline = chatChromeColors().line
+    val shape = RoundedCornerShape(20.dp)
+    TopBarBackdrop(
+        backdrop = backdrop,
+        surfaceColor = lerp(background, outline, .28f),
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            .fillMaxWidth().clip(shape).border(1.dp, outline, shape)
+            // Block touches through the glass without consuming any of the header controls' gestures.
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
+        shape = shape,
+        content = content,
+    )
+}
 
 @Composable
 internal fun ChatTopBar(title: String, actions: ChatScreenActions, modifier: Modifier = Modifier, assistantLabel: String = "助手",
     interactiveModeEnabled: Boolean = false, interactiveModeChangeEnabled: Boolean = true,
     automaticCompression: Boolean? = null, automaticCompressionPending: Boolean = false, modelLabel: String = "",
     readAutomaticCompression: (() -> ChatAutomaticCompressionState)? = null, menuAvailable: Boolean = true,
-    dismissImeOnTap: Modifier = Modifier) {
+    dismissImeOnTap: Modifier = Modifier, backdrop: LayerBackdrop? = null) {
     var expanded by remember { mutableStateOf(false) }
     val menuExpanded = expanded && menuAvailable
     SideEffect { if (!menuAvailable && expanded) expanded = false }
     val chrome = chatChromeColors()
-    Row(modifier.testTag("chat-top-bar").fillMaxWidth().heightIn(min = 56.dp).padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        ChatIconButton(ChatPreviewIcons.Menu, "打开侧边栏", { expanded = false; actions.onOpenSidebar() },
-            Modifier.size(40.dp).keepManagedInputOnTap(), tint = chrome.text, iconSize = 22.dp)
-        Column(Modifier.weight(1f).then(dismissImeOnTap)) {
-            Text(title.ifBlank { "新会话" }, Modifier.testTag("chat-title"),
-                color = chrome.text,
-                style = MiuixTheme.textStyles.title3.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight(650)),
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(listOf(assistantLabel, modelLabel).filter { it.isNotBlank() }.joinToString(" · "),
-                    modifier = Modifier.weight(1f, fill = false).testTag("chat-subtitle"), color = chrome.muted,
-                    style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp),
+    ChatTitleSurface(backdrop) {
+        Row(modifier.testTag("chat-top-bar").fillMaxWidth().heightIn(min = 56.dp).padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            ChatIconButton(ChatPreviewIcons.Menu, "打开侧边栏", { expanded = false; actions.onOpenSidebar() },
+                Modifier.size(40.dp).keepManagedInputOnTap(), tint = chrome.text, iconSize = 22.dp)
+            Column(Modifier.weight(1f).then(dismissImeOnTap)) {
+                Text(title.ifBlank { "新会话" }, Modifier.testTag("chat-title"),
+                    color = chrome.text,
+                    style = MiuixTheme.textStyles.title3.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight(650)),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(listOf(assistantLabel, modelLabel).filter { it.isNotBlank() }.joinToString(" · "),
+                        modifier = Modifier.weight(1f, fill = false).testTag("chat-subtitle"), color = chrome.muted,
+                        style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
-        }
-        ChatIconButton(ChatPreviewIcons.SubAgents, "本会话协作", { expanded = false; actions.onMenuAction(ChatMenuAction.COLLABORATION) }, modifier = dismissImeOnTap.size(40.dp), tint = assistantPreviewPalette().primary, iconSize = 22.dp)
-        Box {
-            val moreShape = RoundedCornerShape(10.dp)
-            ChatIconButton(ChatPreviewIcons.More, "更多", { actions.onMore(); expanded = true },
-                dismissImeOnTap.size(40.dp).semantics { selected = menuExpanded },
-                tint = if (menuExpanded) chrome.accent else chrome.text, iconSize = 22.dp, shape = moreShape, indication = null, enabled = menuAvailable, visualEnabled = true)
-            ChatOverflowMenu(menuExpanded, { expanded = false }, actions.onMenuAction,
-                interactiveModeEnabled, interactiveModeChangeEnabled, automaticCompression, automaticCompressionPending,
-                readAutomaticCompression = readAutomaticCompression)
+            ChatIconButton(ChatPreviewIcons.SubAgents, "本会话协作", { expanded = false; actions.onMenuAction(ChatMenuAction.COLLABORATION) }, modifier = dismissImeOnTap.size(40.dp), tint = assistantPreviewPalette().primary, iconSize = 22.dp)
+            Box {
+                val moreShape = RoundedCornerShape(10.dp)
+                ChatIconButton(ChatPreviewIcons.More, "更多", { actions.onMore(); expanded = true },
+                    dismissImeOnTap.size(40.dp).semantics { selected = menuExpanded },
+                    tint = if (menuExpanded) chrome.accent else chrome.text, iconSize = 22.dp, shape = moreShape, indication = null, enabled = menuAvailable, visualEnabled = true)
+                ChatOverflowMenu(menuExpanded, { expanded = false }, actions.onMenuAction,
+                    interactiveModeEnabled, interactiveModeChangeEnabled, automaticCompression, automaticCompressionPending,
+                    readAutomaticCompression = readAutomaticCompression)
+            }
         }
     }
 }

@@ -35,7 +35,9 @@ class ChatImeHotpathContractTest(unittest.TestCase):
         self.assertIn('onTurnComposed = observe', tests)
         replacement = body.split('val replacementViewportHeight by', 1)[1].split('val replacementAnchor =', 1)[0]
         self.assertIn('remember(listState, anchoredReplacement?.replaceFromKey)', replacement)
-        self.assertIn('if (anchoredReplacement?.replaceFromKey == null) 0 else listState.layoutInfo.viewportSize.height', replacement)
+        self.assertIn('if (anchoredReplacement?.replaceFromKey == null) 0', replacement)
+        self.assertIn('listState.layoutInfo.viewportSize.height - currentHeaderInsetPx', replacement)
+        self.assertIn('viewportHeightPx.intValue - currentHeaderInsetPx - currentOcclusionPx', body)
 
     def test_navigation_observes_ime_visibility_not_every_pixel(self):
         source = (MAIN / 'ui/navigation/PageBackGestures.kt').read_text()

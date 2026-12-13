@@ -144,7 +144,7 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertNotIn('revealSettled(', resume)
         self.assertIn('if (followDistance <= 0f)', follow)
         self.assertIn('val alignment = sidebarLandingOwnsFollow() || resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing', ' '.join(follow.split()))
-        self.assertIn("last.size >= layout.viewportSize.height - currentOcclusionPx", follow)
+        self.assertIn("last.size >= layout.viewportSize.height - currentHeaderInsetPx - currentOcclusionPx", follow)
         self.assertIn("if (!alignment && !documentOverflow)", follow)
         self.assertIn('var delta = if (alignment || documentOverflow) followDistance else 0f', follow)
         self.assertIn('val frameFollowDistance = maxOf(frameOverflow.toFloat(), frameObscuredTail.toFloat())', follow)

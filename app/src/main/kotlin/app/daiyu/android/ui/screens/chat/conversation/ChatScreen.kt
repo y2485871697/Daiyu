@@ -493,19 +493,6 @@ internal fun DaiyuChatScreen(
         Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)
             .windowInsetsPadding(stableStatusBars),
     ) {
-        ChatTopBar(state.title, actions, dismissImeOnTap = dismissInputOnTap, modifier = Modifier.onGloballyPositioned { headerGeometry.title = it }, assistantLabel = state.composer.assistantLabel, modelLabel = state.composer.modelLabel,
-            interactiveModeEnabled = state.interactiveModeEnabled,
-            interactiveModeChangeEnabled = state.interactiveModeChangeEnabled,
-            automaticCompression = state.automaticCompression, automaticCompressionPending = state.automaticCompressionPending,
-            readAutomaticCompression = readAutomaticCompression, menuAvailable = menuAvailable)
-        state.progressText?.let { progress ->
-            top.yukonga.miuix.kmp.basic.Text(progress,
-                modifier = dismissInputOnTap.testTag("chat-status").fillMaxWidth()
-                    .onGloballyPositioned { headerGeometry.status = it }.padding(horizontal = 16.dp, vertical = 4.dp)
-                    .semantics { liveRegion = LiveRegionMode.Polite },
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                style = MiuixTheme.textStyles.footnote1)
-        }
         ChatConversationLayers(Modifier.weight(1f)
             .windowInsetsPadding(conversationInsets)
             .drawWithContent {
@@ -519,7 +506,26 @@ internal fun DaiyuChatScreen(
                 }
                 traceDrawerIme(drawnDrawerImeTrace)
                 drawContent()
-            }, messages = { bottomInset ->
+            }, header = { backdrop ->
+                Column {
+                    ChatTopBar(state.title, actions, dismissImeOnTap = dismissInputOnTap, backdrop = backdrop,
+                        modifier = Modifier.onGloballyPositioned { headerGeometry.title = it },
+                        assistantLabel = state.composer.assistantLabel, modelLabel = state.composer.modelLabel,
+                        interactiveModeEnabled = state.interactiveModeEnabled,
+                        interactiveModeChangeEnabled = state.interactiveModeChangeEnabled,
+                        automaticCompression = state.automaticCompression, automaticCompressionPending = state.automaticCompressionPending,
+                        readAutomaticCompression = readAutomaticCompression, menuAvailable = menuAvailable)
+                    state.progressText?.let { progress ->
+                        top.yukonga.miuix.kmp.basic.Text(progress,
+                            modifier = dismissInputOnTap.testTag("chat-status").fillMaxWidth()
+                                .onGloballyPositioned { headerGeometry.status = it }
+                                .background(MiuixTheme.colorScheme.background).padding(horizontal = 16.dp, vertical = 4.dp)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            style = MiuixTheme.textStyles.footnote1)
+                    }
+                }
+            }, messages = { topInset, bottomInset ->
             androidx.compose.runtime.key(state.conversationKey) {
                 ChatMessageList(displayedTurns, actions, Modifier.fillMaxSize().then(dismissInputOnTap)
                     .onGloballyPositioned { headerGeometry.messages = it }
@@ -532,7 +538,7 @@ internal fun DaiyuChatScreen(
                     hasTurnExtras = hasTurnExtras, replyPlayback = playback, submissionPreview = state.submissionPreview,
                     revisionExit = revisionExit, regeneration = revision?.takeIf { it.regeneration },
                     reopenedRunningReply = reopenedRunningReply, localSendFailure = state.localSendFailure,
-                    onViewportCheckpoint = onViewportCheckpoint)
+                    onViewportCheckpoint = onViewportCheckpoint, headerTopInset = topInset)
             }
         }, composer = { backdrop ->
             ChatComposer(composer, composerActions, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,

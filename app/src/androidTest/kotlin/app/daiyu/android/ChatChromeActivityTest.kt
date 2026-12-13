@@ -242,7 +242,10 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
         val state = composer().copy(modelLabel = "gpt-6.1-sol")
         show(state, fontScale = .9f, interfaceScale = .8f)
         val bar = node("chat-top-bar").fetchSemanticsNode().boundsInRoot
-        val density = bar.width / 320f
+        val host = node("chrome-host").fetchSemanticsNode().boundsInRoot
+        val density = host.width / 320f
+        assertEquals(10f, (bar.left - host.left) / density, .5f)
+        assertEquals(10f, (host.right - bar.right) / density, .5f)
         val title = layout("测试会话")
         assertEquals(18.sp, title.layoutInput.style.fontSize)
         assertEquals(FontWeight(650), title.layoutInput.style.fontWeight)
@@ -252,9 +255,9 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
         val more = button("更多").fetchSemanticsNode().boundsInRoot
         val agents = button("本会话协作").fetchSemanticsNode().boundsInRoot
         val titleBounds = node("chat-title").fetchSemanticsNode().boundsInRoot
-        assertEquals(12f, (drawer.left - bar.left) / density, 1f)
-        assertEquals(60f, (titleBounds.left - bar.left) / density, 1f)
-        assertEquals(12f, (bar.right - more.right) / density, 1f)
+        assertEquals(8f, (drawer.left - bar.left) / density, 1f)
+        assertEquals(56f, (titleBounds.left - bar.left) / density, 1f)
+        assertEquals(8f, (bar.right - more.right) / density, 1f)
         assertEquals(40f, more.width / density, .5f)
         assertEquals(8f, (more.left - agents.right) / density, .5f)
         val subtitle = node("chat-subtitle").fetchSemanticsNode().boundsInRoot

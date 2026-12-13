@@ -4666,6 +4666,21 @@ class ChatController internal constructor(private val application:Application,
                     preparationCancelled(token) || !auxiliaryCurrent() ||
                         imageAttempt?.handle?.isCancelled()==true || shizukuPreparation?.isCancelled()==true
                 }
+                if (auxiliaryFrozen == null && frozenReconnect.responsesBackground == null && sessionModel != null) {
+                    val sourceRows = app.daiyu.android.model.QuotedMessageMedia.imageSourcesBeforeFreeze(
+                        imageHistory, messageReferences, requestProvider.protocol, requestProvider.imageInputSupported)
+                    for (source in sourceRows) {
+                        try {
+                            val verified = messageImages.freeze(listOf(source), requestProvider,
+                                cancelled = { preparationCancelled(token) })
+                            messageReferences.rememberImages(source, requestProvider.protocol, verified)
+                        } catch (failure: Exception) {
+                            if (failure is java.util.concurrent.CancellationException || failure is InterruptedException ||
+                                preparationCancelled(token)) throw failure
+                            // Optional historical media: unavailable without changing the accepted message or regular image plan.
+                        }
+                    }
+                }
                 modelPreparationStage = "model_factory"
                 val assembledDelegate=sessionModel?.invoke(requestProvider,assistantContext,mainSessionContext)
                     ?: assistantModel?.invoke(requestProvider,assistantContext)

@@ -46,6 +46,7 @@ class NativeCompletionModel internal constructor(
         private val imagePlan = ImageRequestPreflight.history(
             settings, settings.protocol, imageInputSupported, historySnapshot, images)
         private var rows = NativeCompletionRequest.history(settings.protocol, historySnapshot, images = imagePlan, references = sessionContext?.messageReferences)
+        private val quotedStreams = sessionContext?.messageReferences?.restoredStreams(rows).orEmpty()
         private val showMessageReader = sessionContext?.messageReferences?.available == true
         private fun visibleTools(definitions: List<ToolDefinition>) = if (showMessageReader) definitions else
             definitions.filterNot { it.name == app.daiyu.android.references.MessageReferenceReader.NAME }
@@ -120,7 +121,7 @@ class NativeCompletionModel internal constructor(
             var request = settings.requestOptions.apply(NativeCompletionRequest.body(settings, rows, tools, instructions), settings.protocol,
                 settings.requestOptions.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint, tools))
             val screenInput = ScreenToolImageInput.prepare(request, rows, settings, imageInputSupported,
-                imagePlan?.media.orEmpty().map { it.bytes.toInt() }, cancelled::get, sessionContext?.screenImageReader, outputs.map { it.callId.value }.toSet())
+                (imagePlan?.media.orEmpty() + quotedStreams).map { it.bytes.toInt() }, cancelled::get, sessionContext?.screenImageReader, outputs.map { it.callId.value }.toSet())
             request = TerminalToolResultProjection.request(screenInput.request, settings.protocol)
             if (settings.protocol == ProviderProtocol.CHAT_COMPLETIONS) require(request.opt("model") == settings.model) { "自定义请求体不能替换所选模型" }
             settings.requestOptions.sessionGateway.requireExecutable()
@@ -131,7 +132,7 @@ class NativeCompletionModel internal constructor(
             ReasoningRequestPolicy.validate(request, settings.protocol, if (summaryRequest) null else settings.reasoningOverride,
                 if (summaryRequest) null else if (settings.protocol == ProviderProtocol.GEMINI) settings.model else request.opt("model") as? String)
             val headers = SessionGateway.headers(endpoint, sessionContext, settings.requestOptions.sessionGateway)
-            val bytes = ImageRequestPreflight.prepare(request, settings, imagePlan, cancelled::get)
+            val bytes = ImageRequestPreflight.prepare(request, settings, imagePlan, cancelled::get, quoted = quotedStreams)
             VoiceSearchRequestTrace.policy(settings.protocol, settings.requestOptions, request)
             var deliveryFailure: Exception? = null
             var voiceSearch: VoiceSearchRequestTrace? = null

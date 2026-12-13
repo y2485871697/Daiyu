@@ -239,6 +239,7 @@ class ResponsesModel internal constructor(
         private val imagePlan = ImageRequestPreflight.history(settings, ProviderProtocol.RESPONSES, capability, historySnapshot, images)
         private val videoPlan = videos?.also { it.validate(settings, videoCapability, historySnapshot) }
         private var input = ResponsesRequest.history(historySnapshot, imagePlan, videoPlan, references = sessionContext?.messageReferences)
+        private val quotedStreams = sessionContext?.messageReferences?.restoredStreams(input).orEmpty()
         private val showMessageReader = sessionContext?.messageReferences?.available == true
         private fun visibleTools(definitions: List<ToolDefinition>) = if (showMessageReader) definitions else
             definitions.filterNot { it.name == app.daiyu.android.references.MessageReferenceReader.NAME }
@@ -364,7 +365,7 @@ class ResponsesModel internal constructor(
             // Validate custom-body history before trusted tool-image projection changes it.
             videoPlan?.validateRequest(settings, request, input)
             val screenInput = ScreenToolImageInput.prepare(request, input, settings, capability,
-                imagePlan?.media.orEmpty().map { it.bytes.toInt() }, cancelled::get, sessionContext?.screenImageReader, outputs.map { it.callId.value }.toSet())
+                (imagePlan?.media.orEmpty() + quotedStreams).map { it.bytes.toInt() }, cancelled::get, sessionContext?.screenImageReader, outputs.map { it.callId.value }.toSet())
             request = screenInput.request
             val videoWireInput = if (videoPlan == null) input else
                 org.json.JSONArray(request.getJSONArray("input").toString())
@@ -387,10 +388,10 @@ class ResponsesModel internal constructor(
                 TerminalToolResultProjection.request(request, settings.protocol), excludedReasoning)
             val wireRequest = JSONObject(projectedRequest.toString())
             if (imagePlan != null && OfficialImageFiles.supported(settings) && backgroundResume == null) {
-                ImageRequestPreflight.prepare(projectedRequest, settings, imagePlan, cancelled::get, videoPlan).use { }
+                ImageRequestPreflight.prepare(projectedRequest, settings, imagePlan, cancelled::get, videoPlan, quoted = quotedStreams).use { }
             }
             val uploaded = if (backgroundResume == null) imageFiles.resolve(wireRequest, imagePlan) else emptySet()
-            val requestBytes = ImageRequestPreflight.prepare(wireRequest, settings, imagePlan, cancelled::get, videoPlan, uploaded)
+            val requestBytes = ImageRequestPreflight.prepare(wireRequest, settings, imagePlan, cancelled::get, videoPlan, uploaded, quoted = quotedStreams)
             VoiceSearchRequestTrace.policy(settings.protocol, settings.requestOptions, wireRequest)
             var deliveryFailure: Exception? = null
             var voiceSearch: VoiceSearchRequestTrace? = null

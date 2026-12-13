@@ -15,6 +15,7 @@ import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -25,6 +26,7 @@ import top.yukonga.miuix.kmp.basic.Text
 @Composable
 internal fun ComposerReferenceChips(references: List<ComposerReferences.Reference>, enabled: Boolean, visualEnabled: Boolean = enabled,
     owner: String = "reference-chips", revision: Long = 0,
+    imageLoader: MessageImageLoader? = null, quoteImage: (String) -> MessageImageUi? = { null },
     onRemove: (ComposerReferences.Reference) -> Unit) {
     ObserveComposerAttachmentVisual(references)
     val published = remember(owner) { arrayOf<List<ComposerReferences.Reference>?>(null) }
@@ -52,7 +54,13 @@ internal fun ComposerReferenceChips(references: List<ComposerReferences.Referenc
                     .background(colors.accent.copy(alpha = .08f), RoundedCornerShape(10.dp))
                     .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Icon(when (reference.kind) {
+                    val quote = reference.quote
+                    val image = if (quote != null && 'i' in quote.extras) quote.source?.let(quoteImage) else null
+                    if (image != null && imageLoader != null) {
+                        Box(Modifier.size(24.dp).clip(RoundedCornerShape(4.dp)).testTag("chat-quote-image:$index")) {
+                            ComposerEditImageThumbnail(image, 1, imageLoader)
+                        }
+                    } else Icon(when (reference.kind) {
                         "消息" -> Icons.Rounded.FormatQuote
                         "目录" -> DaiyuIcons.Folder
                         "会话" -> DaiyuIcons.Context

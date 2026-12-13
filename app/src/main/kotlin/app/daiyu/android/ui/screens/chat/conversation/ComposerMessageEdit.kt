@@ -74,7 +74,7 @@ internal fun ComposerHeaderButton(label: String, tag: String, enabled: Boolean, 
 
 /** A bounded, read-only historical thumbnail, not a draft asset or a message bubble. */
 @Composable
-private fun ComposerEditImageThumbnail(image: MessageImageUi, number: Int, loader: MessageImageLoader?) {
+internal fun ComposerEditImageThumbnail(image: MessageImageUi, number: Int, loader: MessageImageLoader?) {
     val result by produceState<MessageImageLoadResult>(MessageImageLoadResult.Loading, image, loader) {
         value = MessageImageLoadResult.Loading
         value = withContext(Dispatchers.IO) { loadMessageImage(image, loader, 256) }

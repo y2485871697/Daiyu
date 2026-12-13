@@ -32,13 +32,10 @@ internal class ComposerReferences(val source: String, composing: IntRange? = nul
         }
         val conversation = PromptReferences.conversation(line)
         if (conversation != null) return@mapIndexedNotNull Reference(index, "会话", conversation.id, line)
-        val kind = listOf("文件", "目录", "路径").firstOrNull { line.startsWith("${it}引用（未读取）：") }
-            ?: return@mapIndexedNotNull null
-        val value = line.substringAfter('：')
-        if (value.isBlank() || value.any { it.isISOControl() }) null else {
-            val metadata = lines.getOrNull(index + 1)?.takeIf { it.startsWith("附件信息（按需读取）：") }
-            Reference(index, kind, value, if (metadata == null) line else "$line\n$metadata",
-                metadata?.substringAfter('：'))
+        val next = lines.getOrNull(index + 1)
+        PromptReferences.attachment(line, next)?.let { attachment ->
+            Reference(index, attachment.kind, attachment.value, if (attachment.details == null) line else "$line\n$next",
+                attachment.details)
         }
     }
     private val referenceLines = references.flatMap { if (it.details == null) listOf(it.line) else listOf(it.line, it.line + 1) }.toSet()
@@ -81,7 +78,8 @@ internal class ComposerReferences(val source: String, composing: IntRange? = nul
             (if (body.isEmpty()) "" else "$body\n") + references.joinToString("\n") { it.serialized }
 
     fun withQuote(quote: MessageQuote): String {
-        if (references.any { it.quote == quote }) return source
+        if (references.any { it.quote == quote || (quote.source != null && it.quote?.source == quote.source &&
+                it.quote?.author == quote.author) }) return source
         return (if (source.isEmpty()) "" else "$source\n") + quote.serialize()
     }
 

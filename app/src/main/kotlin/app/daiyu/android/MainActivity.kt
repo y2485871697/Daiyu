@@ -4145,7 +4145,7 @@ class MainActivity : ComponentActivity() {
                 ?: return@quote
             val snapshot = turn.locatedMessageQuote()
             if (snapshot == null) {
-                toast("这条消息没有可引用的正文")
+                toast("这条消息没有可引用的内容")
                 return@quote
             }
             val next = ComposerReferences(draft).withQuote(snapshot)

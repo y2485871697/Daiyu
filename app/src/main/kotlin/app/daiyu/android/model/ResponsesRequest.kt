@@ -80,7 +80,8 @@ internal object ResponsesRequest {
                 }
             }
         }
-        app.daiyu.android.references.MessageQuoteProjection.wire(expanded, positions, input, references)
+        app.daiyu.android.references.MessageQuoteProjection.wire(expanded, positions, input, references,
+            mediaStatus = QuotedMessageMedia.restoreAndDescribe(expanded, positions, input, references, ProviderProtocol.RESPONSES, images, videos))
         return input
     }
 

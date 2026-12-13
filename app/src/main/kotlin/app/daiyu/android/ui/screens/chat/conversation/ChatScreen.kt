@@ -558,7 +558,12 @@ internal fun DaiyuChatScreen(
                     draftFocused = focused
                     if (presentationActive && focused && callUi?.presentation == DoubaoCallPresentation.EXPANDED) callActions.onMinimize()
                 }, isInputDismissInProgress = { inputDismissInProgress },
-                hideSubmittedEditAttachments = submittedEdit, attachmentContent = composerAttachments)
+                hideSubmittedEditAttachments = submittedEdit, quoteImageLoader = imageLoader,
+                quoteImage = { source ->
+                    state.turns.firstNotNullOfOrNull { turn ->
+                        turn.firstQuotedImage()?.takeIf { turn.messageQuoteLocator() == source }
+                    } ?: state.indexedHistory?.quoteImage(source)
+                }, attachmentContent = composerAttachments)
         })
     }
     if (callUi != null && voiceAnchor.width > 0f) {

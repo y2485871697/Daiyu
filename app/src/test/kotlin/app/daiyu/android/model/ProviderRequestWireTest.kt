@@ -117,6 +117,50 @@ class ProviderRequestWireTest {
         assertTrue(ResponsesRequest.history(listOf(changed, q)).getJSONObject(1).toString().contains("可见正文"))
     }
 
+    @Test fun wholeMessageQuoteRecoversFilesAndNestedLinksWithoutFollowingThemAutomatically() {
+        val original = row("first", "原始正文")
+        val nested = quoteLine(original, "原始正文")
+        val file = "content://fixture/document/a%2Bb"
+        val directory = "content://fixture/tree/other%3Araw"
+        val conversationRef = app.daiyu.android.references.PromptReferences.encode("secret-conversation-id", "另一个会话")
+        val outer = row("middle", "$nested\n文件引用（未读取）：$file\n附件信息（按需读取）：报告.txt（12 字节）\n目录引用（未读取）：$directory\n$conversationRef")
+        val source = MessageQuote.turnKey(outer.conversationId.value, outer.runId.value, outer.id.value, 0)
+        val q = MessageQuote("用户", "", extras = "fdqc").located(source, 1)
+        val question = row("question", "继续\n${q.serialize()}")
+        MessageReferenceReader(quoteOwner, listOf(original, outer, question)) { error("read only frozen history") }.use { refs ->
+            val wire = ResponsesRequest.history(listOf(question), references = refs).toString()
+            assertTrue(wire.contains("无正文")); assertTrue(wire.contains("文件／目录／路径引用2"))
+            for (raw in listOf(file, directory, "原始正文", "secret-conversation-id")) assertFalse(wire.contains(raw))
+            fun detail(key: String, view: String, index: Int = 0) = JSONObject(refs.read(key, view, index, 0, 16000).getString("content"))
+            val index = detail(q.wireKey(), "index")
+            assertEquals(2, index.getJSONArray("attachments").length())
+            assertFalse(index.toString().contains(file))
+            assertEquals(file, detail(q.wireKey(), "attachment").getString("locator"))
+            assertFalse(detail(q.wireKey(), "attachment", 1).getBoolean("access_granted_by_reference"))
+            assertEquals(directory, detail(q.wireKey(), "attachment", 1).getString("locator"))
+            assertFalse(index.toString().contains("secret-conversation-id"))
+            val child = detail(q.wireKey(), "nested").getString("ref")
+            assertEquals("原始正文", refs.read(child, "text", 0, 0, 100).getString("content"))
+            ResponsesRequest.history(listOf(original), references = refs)
+            assertTrue(runCatching { refs.read(child, "text", 0, 0, 100) }.isFailure)
+        }
+    }
+
+    @Test fun assistantToolOnlyQuoteContainsNoToolOrReasoningInAutomaticPayload() {
+        val evidence = row("tool-only", "", Message.ASSISTANT_ROLE).copy(
+            blocks = listOf(MessageBlock.Tool(ToolInvocation(ToolCallId("t"), "fixture", "{}"), "PRIVATE_TOOL_RESULT")),
+            reportedReasoning = listOf(ReportedReasoning("thought", "PRIVATE_REPORTED_THOUGHT")))
+        val source = MessageQuote.turnKey(quoteOwner.value, evidence.runId.value, evidence.id.value, 0)
+        val quote = MessageQuote("助手", "", extras = "tr").located(source, 1)
+        val q = row("tool-citing", quote.serialize())
+        MessageReferenceReader(quoteOwner, listOf(evidence, q)) { error("no lookup") }.use { refs ->
+            val wire = ResponsesRequest.history(listOf(q), references = refs).toString()
+            assertTrue(wire.contains("工具1，公开思考1"))
+            assertFalse(wire.contains("PRIVATE_"))
+            assertTrue(refs.available)
+        }
+    }
+
     private val settings = ModelSettings("https://example.invalid/v1/responses", "gpt-5", "synthetic-key", false, customHeaders = ProviderHeaders.parse("""{"x-tenant":"private-tenant"}"""))
     private class Connection(body: String, private val status: Int = 200) : HttpsURLConnection(URL("https://example.invalid/fixture")) {
         val sent = ByteArrayOutputStream()

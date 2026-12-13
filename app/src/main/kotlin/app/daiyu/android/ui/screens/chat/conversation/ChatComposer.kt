@@ -156,6 +156,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     callMotion: DoubaoCallMotionState? = null,
     callEntryMotion: DoubaoCallMotionState? = null,
     hideSubmittedEditAttachments: Boolean = false,
+    quoteImageLoader: MessageImageLoader? = null, quoteImage: (String) -> MessageImageUi? = { null },
     attachmentContent: @Composable () -> Unit = {}) {
     var lifecycleDismissInProgress by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
@@ -410,7 +411,8 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                 Column(Modifier.fillMaxWidth()) {
                     if (!hideSubmittedEditAttachments) ComposerAttachmentExit {
                     ComposerReferenceChips(references.references, pageActive && state.enabled, visualEnabled,
-                        owner = state.draftOwnerKey ?: state.editorGeneration.toString(), revision = state.draftRevision) { reference ->
+                        owner = state.draftOwnerKey ?: state.editorGeneration.toString(), revision = state.draftRevision,
+                        imageLoader = quoteImageLoader, quoteImage = quoteImage) { reference ->
                         val before = references.references.map { it.serialized }
                         RuntimeDiagnostics.composerAttachments(AttachmentKind.REFERENCE,
                             AttachmentPhase.REMOVE_REQUEST, state.draftOwnerKey ?: state.editorGeneration.toString(), state.draftRevision,

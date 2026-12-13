@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.ui.screens.assistants.AssistantPreviewButton
@@ -28,8 +29,10 @@ internal fun QueuedMessagesDialog(messages: List<QueuedMessageUi>, onCancel: (St
         LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("queued-messages-list"),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (messages.isEmpty()) item {
-                Text("暂无排队消息", Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                    color = colors.onSurfaceVariantSummary, style = MiuixTheme.textStyles.body2)
+                Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("暂无排队消息", color = colors.onSurfaceVariantSummary,
+                        style = MiuixTheme.textStyles.body2, textAlign = TextAlign.Center)
+                }
             }
             items(messages, key = { it.id }) { message ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))

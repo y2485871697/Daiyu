@@ -197,7 +197,8 @@ internal object NativeCompletionRequest {
             groupResults(protocol, missingResults).forEach { rows.put(it) }
             require(allowPending || results == pending.keys) { "历史工具结果缺失" }
         }
-        app.daiyu.android.references.MessageQuoteProjection.wire(expanded, positions, rows, references)
+        app.daiyu.android.references.MessageQuoteProjection.wire(expanded, positions, rows, references,
+            mediaStatus = QuotedMessageMedia.restoreAndDescribe(expanded, positions, rows, references, protocol, images))
         return rows
     }
 

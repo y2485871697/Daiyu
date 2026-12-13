@@ -44,8 +44,17 @@ class QueuedMessagesDialogTest : WiredActivityTestCase() {
             assertTrue(button.right <= context.left)
         }
         ui.onNodeWithTag("queued-messages-open").performClick()
+        val list = ui.onNodeWithTag("queued-messages-list")
+        val populatedBounds = list.fetchSemanticsNode().boundsInRoot
+        val emptyHint = ui.onNodeWithText("暂无排队消息")
+        emptyHint.assertDoesNotExist()
         ui.onNodeWithTag("queued-message-cancel:one").performClick()
         ui.onNodeWithTag("queued-message:one").assertDoesNotExist()
+        val emptyBounds = list.fetchSemanticsNode().boundsInRoot
+        val hintBounds = emptyHint.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals("Clearing the queue must not move or shrink the list area", populatedBounds, emptyBounds)
+        assertEquals("Empty hint centered horizontally", emptyBounds.center.x, hintBounds.center.x, 1f)
+        assertEquals("Empty hint centered vertically", emptyBounds.center.y, hintBounds.center.y, 1f)
         ui.onNodeWithTag("queued-messages-done").performClick()
         ui.onNodeWithTag("queued-messages-open").assertDoesNotExist()
         assertEquals(listOf("one"), cancelled)

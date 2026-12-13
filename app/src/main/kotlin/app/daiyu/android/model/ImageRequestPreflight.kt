@@ -47,15 +47,15 @@ internal object ImageRequestPreflight {
 
     internal fun prepare(request: JSONObject, settings: ModelSettings, plan: FrozenMessageImagePlan?,
         isCancelled: () -> Boolean, videos: app.daiyu.android.model.videos.FrozenMessageVideoPlan? = null,
-        uploaded: Set<String> = emptySet()): PreparedRequestBody {
+        uploaded: Set<String> = emptySet(), quoted: List<StreamingMedia> = emptyList()): PreparedRequestBody {
         checkCancelled(isCancelled)
-        if (plan?.hasImages == true || settings.hasModelOverrides) {
+        if (plan?.hasImages == true || quoted.isNotEmpty() || settings.hasModelOverrides) {
             if (settings.protocol != ProviderProtocol.GEMINI || request.has("model")) {
                 require(request.opt("model") == settings.model) { "Custom body cannot change the model bound to attachments" }
             }
         }
         MessagesRequest.validateObject(request, MessagesRequest.MAX_JSON_CONTAINER_DEPTH)
-        return PreparedRequestBody.prepare(request, plan?.media.orEmpty().filterNot { it.token in uploaded } + videos?.media.orEmpty(), isCancelled)
+        return PreparedRequestBody.prepare(request, plan?.media.orEmpty().filterNot { it.token in uploaded } + videos?.media.orEmpty() + quoted, isCancelled)
     }
 
     private fun checkCancelled(isCancelled: () -> Boolean) {

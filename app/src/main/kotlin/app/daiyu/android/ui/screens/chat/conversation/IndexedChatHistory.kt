@@ -28,6 +28,8 @@ class IndexedChatHistory internal constructor(
     internal fun findTurn(key: String): ChatTurnUi? = prepared.firstNotNullOfOrNull { item ->
         item.turns.firstOrNull { it.matchesKey(key) }
     }
+    internal fun quoteImage(source: String): MessageImageUi? = prepared.asSequence().flatMap { it.turns.asSequence() }
+        .mapNotNull { turn -> turn.firstQuotedImage()?.takeIf { turn.messageQuoteLocator() == source } }.firstOrNull()
     internal fun copyText(key: String): String? = prepared.firstNotNullOfOrNull { it.copyText[key] }
     internal fun target(request: ChatScrollRequest?, prefix: Int): Int {
         if (request == null || request.messageId == null && request.listKey == null) return -1

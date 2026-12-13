@@ -57,6 +57,7 @@ class MessagesModel internal constructor(
         private val historySnapshot = app.daiyu.android.model.images.FrozenMessageImagePlan.snapshot(history)
         private val imagePlan = ImageRequestPreflight.history(settings, ProviderProtocol.MESSAGES, capability, historySnapshot, images)
         private var messages = MessagesRequest.history(historySnapshot, imagePlan, references = sessionContext?.messageReferences)
+        private val quotedStreams = sessionContext?.messageReferences?.restoredStreams(messages).orEmpty()
         private val showMessageReader = sessionContext?.messageReferences?.available == true
         private fun visibleTools(definitions: List<ToolDefinition>) = if (showMessageReader) definitions else
             definitions.filterNot { it.name == app.daiyu.android.references.MessageReferenceReader.NAME }
@@ -148,7 +149,7 @@ class MessagesModel internal constructor(
                 assistantInstructions,
             )
             val screenInput = ScreenToolImageInput.prepare(request, messages, settings, capability,
-                imagePlan?.media.orEmpty().map { it.bytes.toInt() }, cancelled::get, sessionContext?.screenImageReader, outputs.map { it.callId.value }.toSet())
+                (imagePlan?.media.orEmpty() + quotedStreams).map { it.bytes.toInt() }, cancelled::get, sessionContext?.screenImageReader, outputs.map { it.callId.value }.toSet())
             request = TerminalToolResultProjection.request(screenInput.request, settings.protocol)
             ReasoningRequestPolicy.validate(request, ProviderProtocol.MESSAGES, if (summaryRequest) null else settings.reasoningOverride,
                 if (summaryRequest) null else request.opt("model") as? String)
@@ -156,7 +157,7 @@ class MessagesModel internal constructor(
             SessionGateway.applyAnthropic(request, sessionContext, settings.requestOptions.sessionGateway)
             val sessionHeaders = SessionGateway.headers(endpoint, sessionContext, settings.requestOptions.sessionGateway)
             request = DaiyuPromptCaching.apply(request, settings.requestOptions.promptCacheRetention)
-            val requestBytes = ImageRequestPreflight.prepare(request, settings, imagePlan, cancelled::get)
+            val requestBytes = ImageRequestPreflight.prepare(request, settings, imagePlan, cancelled::get, quoted = quotedStreams)
             var deliveryFailure: Exception? = null
             val eventBuffer = StreamEventBuffer({ event ->
                 checkCancelled()

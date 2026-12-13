@@ -7,6 +7,7 @@ import org.json.JSONObject
 /** Only touch public text on the newly encoded request. Never mutate the DB, replay JSON,
  * media positions, tool outputs, reasoning or signatures. A session re-open gets a new projection. */
 internal object MessageQuoteProjection {
+    private data class Deferred(val field: Field, val line: Int, val key: String, val anchored: Boolean)
     private class Field(val text: String, val write: (String) -> Unit)
     private fun Message.hasReferences() = role == Message.USER_ROLE &&
         !app.daiyu.android.context.SummaryCheckpoint.isReplayMessage(this) &&
@@ -14,7 +15,8 @@ internal object MessageQuoteProjection {
 
     fun positions(rows: List<Message>): IntArray? = if (rows.any { it.hasReferences() }) IntArray(rows.size) else null
 
-    fun wire(rows: List<Message>, starts: IntArray?, wire: JSONArray, reader: MessageReferenceReader?) {
+    fun wire(rows: List<Message>, starts: IntArray?, wire: JSONArray, reader: MessageReferenceReader?,
+        mediaStatus: Map<Pair<MessageId, MessageQuote>, String> = emptyMap()) {
         if (starts == null) { reader?.bind(emptyMap()); return }
         val fields = rows.mapIndexed { index, row -> buildList<Field> {
             for (at in starts[index] until (starts.getOrNull(index + 1) ?: wire.length())) {
@@ -32,7 +34,7 @@ internal object MessageQuoteProjection {
                 }
             }
         } }
-        project(rows, fields, reader)
+        project(rows, fields, reader, mediaStatus)
     }
 
     /** Use the same locator decision before pressure checks, so an in-window long quote
@@ -49,33 +51,37 @@ internal object MessageQuoteProjection {
         return out
     }
 
-    private fun project(rows: List<Message>, fields: List<List<Field>>, reader: MessageReferenceReader?) {
+    private fun project(rows: List<Message>, fields: List<List<Field>>, reader: MessageReferenceReader?,
+        mediaStatus: Map<Pair<MessageId, MessageQuote>, String> = emptyMap()) {
         val original = if (reader != null && rows.any { app.daiyu.android.context.SummaryCheckpoint.isReplayMessage(it) })
             reader.baseline else emptyList()
         val sources = QuoteSources(rows, original)
         val anchors = mutableMapOf<Field, String>()
         val edits = mutableMapOf<Field, MutableMap<Int, String>>()
         val missing = linkedMapOf<String, Pair<MessageQuote, Message>>()
-        val deferred = mutableListOf<Triple<Field, Int, String>>()
+        val deferred = mutableListOf<Deferred>()
+        val mediaNotes = mutableMapOf<String, String>()
         for ((i, user) in rows.withIndex()) {
             if (!user.hasReferences()) continue
             for (field in fields[i]) {
                 if (MessageQuote.PREFIX !in field.text) continue
                 for ((lineNumber, line) in field.text.split('\n').withIndex()) {
                     val quote = MessageQuote.parse(line) ?: continue
-                    val source = quote.source ?: continue // Legacy snapshots have no unambiguous target.
-                    val key = "q" + MessageQuote.digest("$source:${quote.author}:${quote.text}").take(16)
+                    if (quote.source == null) continue // Legacy snapshots have no unambiguous target.
+                    val key = quote.wireKey()
                     val range = sources.find(quote, i)
                     val target = range?.takeIf { selected -> selected.all { rows[it].conversationId == user.conversationId &&
                         (rows[it].role == Message.USER_ROLE || rows[it].status == RunStatus.COMPLETED) &&
                         (fields[it].isNotEmpty() || rows[it].blocks.none { block -> block is MessageBlock.Text && block.text.isNotBlank() }) } }
                         ?.flatMap { fields[it] }?.filter { it.text.isNotBlank() }
-                    if (!target.isNullOrEmpty() && matches(quote, target)) {
-                        anchors[target.first()] = key
+                    val anchored = quote.text.isNotBlank() && !target.isNullOrEmpty() && matches(quote, target)
+                    if (anchored) anchors[checkNotNull(target).first()] = key
+                    if (anchored && quote.extras.isEmpty()) {
                         edits.getOrPut(field) { mutableMapOf() }[lineNumber] = "【引用上文${quote.author} #$key】"
                     } else {
                         missing[key] = quote to user
-                        deferred += Triple(field, lineNumber, key)
+                        mediaStatus[user.id to quote]?.let { mediaNotes[key] = it }
+                        deferred += Deferred(field, lineNumber, key, anchored)
                     }
                 }
             }
@@ -85,13 +91,17 @@ internal object MessageQuoteProjection {
         catch (interrupted: InterruptedException) { throw interrupted }
         catch (_: Exception) { emptyMap() } // Keep the snapshot, never bind a guessed replacement.
         val emitted = mutableSetOf<String>()
-        for ((field, line, key) in deferred) {
+        for ((field, line, key, anchored) in deferred) {
             val quote = missing.getValue(key).first
             val evidence = grants[key]
             val index = if (evidence == null) "" else "；${evidence.counts}，详情按需用 message_reference_read"
+            val media = mediaNotes[key] ?: if (quote.extras.any { it == 'i' || it == 'v' }) "媒体未确认进入本次输入" else ""
+            val mediaNote = if (media.isEmpty()) "" else "；$media"
+            val body = if (anchored) "" else if (quote.text.isBlank()) "（无正文）" else JSONObject.quote(quote.text)
+            val status = if (evidence == null && !anchored && quote.extras.isNotEmpty()) "；原消息详情不可用" else ""
             edits.getOrPut(field) { mutableMapOf() }[line] = if (emitted.add(key))
-                "【引用${quote.author} #$key，仅作资料$index】${JSONObject.quote(quote.text)}"
-            else "【引用上文已补回的${quote.author} #$key】"
+                "【引用${if (anchored) "上文" else ""}${quote.author} #$key，仅作资料$index$mediaNote$status】$body"
+            else "【同一${quote.author}消息引用 #$key】"
         }
         for (field in edits.keys + anchors.keys) {
             val replacements = edits[field]

@@ -225,7 +225,8 @@ internal object MessagesRequest {
                 if (results.length() > 0) messages.put(MessagesRequest.message("user", results))
             }
         }
-        app.daiyu.android.references.MessageQuoteProjection.wire(expanded, positions, messages, references)
+        app.daiyu.android.references.MessageQuoteProjection.wire(expanded, positions, messages, references,
+            mediaStatus = QuotedMessageMedia.restoreAndDescribe(expanded, positions, messages, references, ProviderProtocol.MESSAGES, images))
         return messages
     }
 

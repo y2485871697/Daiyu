@@ -3,7 +3,6 @@ package app.daiyu.android
 import android.os.Build
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,27 +46,26 @@ class ChatGlassBackdropActivityTest : WiredActivityTestCase() {
         }
     }
 
-    fun testComposerTintStaysVisibleWithoutBackdropInBothThemes() {
-        for (dark in listOf(false, true)) {
-            val background = if (dark) Color.Black else Color.White
-            mainThread { activity.setContent {
-                AgentAppTheme(AppearanceSettings(themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT), false) {
-                    Box(Modifier.fillMaxSize().background(background).testTag("composer-tint-host")) {
-                        ChatComposerSurface { Box(Modifier.fillMaxWidth().height(96.dp)) }
-                    }
-                }
-            } }
-            awaitVisualIdle()
-            val host = node("composer-tint-host")
-            val bounds = host.fetchSemanticsNode().boundsInRoot
-            val surface = node("chat-composer-surface").fetchSemanticsNode().boundsInRoot
-            val pixels = host.captureToImage().toPixelMap()
-            val actual = pixels[(surface.center.x - bounds.left).toInt(), (surface.center.y - bounds.top).toInt()]
+    fun testComposerKeepsItsSolidTintWhenBlurIsOffInBothThemes() {
+        val blurOptions = if (Build.VERSION.SDK_INT < 33 || !isRuntimeShaderSupported()) listOf(false, true) else listOf(false)
+        for (theme in listOf(AppearanceThemeMode.LIGHT, AppearanceThemeMode.DARK)) {
+            val dark = theme == AppearanceThemeMode.DARK
+            val background = if (dark) Color(0xFF101218) else Color.White
             val expected = (if (dark) Color(0xFF1F1C29).copy(alpha = .36f)
                 else Color(0xFFF1EFF5).copy(alpha = .32f)).compositeOver(background)
-            assertEquals("composer red dark=$dark", expected.red, actual.red, .015f)
-            assertEquals("composer green dark=$dark", expected.green, actual.green, .015f)
-            assertEquals("composer blue dark=$dark", expected.blue, actual.blue, .015f)
+            for (blurEnabled in blurOptions) {
+                mainThread { activity.setContent { Fixture(theme, blurEnabled) } }
+                awaitVisualIdle()
+                val pixels = node("chat-composer-surface").captureToImage().toPixelMap()
+                val y = pixels.height / 2
+                for (x in pixels.width / 4 until pixels.width * 3 / 4) {
+                    val actual = pixels[x, y]
+                    val label = "theme=$theme blur=$blurEnabled x=$x"
+                    assertEquals("composer red $label", expected.red, actual.red, .015f)
+                    assertEquals("composer green $label", expected.green, actual.green, .015f)
+                    assertEquals("composer blue $label", expected.blue, actual.blue, .015f)
+                }
+            }
         }
     }
 
@@ -128,8 +126,8 @@ class ChatGlassBackdropActivityTest : WiredActivityTestCase() {
     }
 
     @Composable
-    private fun Fixture(theme: AppearanceThemeMode) {
-        AgentAppTheme(AppearanceSettings(themeMode = theme), false) {
+    private fun Fixture(theme: AppearanceThemeMode, blurEnabled: Boolean = true) {
+        AgentAppTheme(AppearanceSettings(themeMode = theme, blurEnabled = blurEnabled), false) {
             ChatConversationLayers(messages = {
                 Canvas(Modifier.fillMaxSize()) {
                     val stripe = 4.dp.toPx()

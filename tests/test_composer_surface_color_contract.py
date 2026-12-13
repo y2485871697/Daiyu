@@ -10,8 +10,9 @@ ANDROID_TEST = ROOT / 'app/src/androidTest/kotlin/app/daiyu/android'
 class ComposerSurfaceColorContractTest(unittest.TestCase):
     def test_light_card_adds_only_a_trace_of_color_to_the_original_white_glass(self):
         surface = (CHAT / 'ChatComposerSurface.kt').read_text()
-        self.assertIn('val tint = if (dark) Color(0xFF1F1C29) else Color(0xFFF1EFF5)', surface)
-        self.assertIn('background(tint.copy(alpha = if (dark) .36f else .32f))', surface)
+        self.assertIn('(if (dark) Color(0xFF1F1C29) else Color(0xFFF1EFF5)).copy(alpha = if (dark) .36f else .32f)', surface)
+        self.assertIn('val fill = if (backdrop == null) tint.compositeOver(background) else tint', surface)
+        self.assertIn('.then(blur).background(fill)', surface)
         self.assertIn('background.luminance() < 0.3f', surface)
         self.assertIn('RoundedCornerShape(22.dp)', surface)
         self.assertIn('blurRadius = 24f', surface)
@@ -56,7 +57,7 @@ class ComposerSurfaceColorContractTest(unittest.TestCase):
         glass = (ANDROID_TEST / 'ChatGlassBackdropActivityTest.kt').read_text()
         chrome = (ANDROID_TEST / 'ChatChromeActivityTest.kt').read_text()
         interaction = (ANDROID_TEST / 'ChatThemeInteractionActivityTest.kt').read_text()
-        self.assertIn('fun testComposerTintStaysVisibleWithoutBackdropInBothThemes()', glass)
+        self.assertIn('fun testComposerKeepsItsSolidTintWhenBlurIsOffInBothThemes()', glass)
         self.assertIn('fun testComposerBlursTheMessagesBehindItInBothThemes()', glass)
         self.assertIn('fun testEmptySendKeepsItsCircularBackgroundWithoutBecomingClickable()', chrome)
         self.assertIn('send.assertIsNotEnabled()', chrome)

@@ -24,6 +24,7 @@ import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.unit.Constraints
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -41,9 +42,12 @@ import kotlin.math.max
 @Composable
 internal fun ChatComposerSurface(backdrop: LayerBackdrop? = null, modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit) {
-    val dark = MiuixTheme.colorScheme.background.luminance() < 0.3f
+    val background = MiuixTheme.colorScheme.background
+    val dark = background.luminance() < 0.3f
     val shape = RoundedCornerShape(22.dp)
-    val tint = if (dark) Color(0xFF1F1C29) else Color(0xFFF1EFF5)
+    val tint = (if (dark) Color(0xFF1F1C29) else Color(0xFFF1EFF5)).copy(alpha = if (dark) .36f else .32f)
+    // Keep the appearance of tinted glass over an empty chat without exposing unblurred text.
+    val fill = if (backdrop == null) tint.compositeOver(background) else tint
     val blur = if (backdrop == null) Modifier else Modifier.textureBlur(
         backdrop = backdrop, shape = shape, blurRadius = 24f,
         colors = BlurColors(blendColors = emptyList(), saturation = 1.35f),
@@ -51,7 +55,7 @@ internal fun ChatComposerSurface(backdrop: LayerBackdrop? = null, modifier: Modi
     Box(modifier.fillMaxWidth()) {
         Box(Modifier.matchParentSize().clip(shape).pointerInput(Unit) {
             awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
-        }.then(blur).background(tint.copy(alpha = if (dark) .36f else .32f)))
+        }.then(blur).background(fill))
         Column(Modifier.fillMaxWidth().testTag("chat-composer-surface").clip(shape), content = content)
     }
 }

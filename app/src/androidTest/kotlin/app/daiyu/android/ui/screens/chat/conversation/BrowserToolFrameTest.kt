@@ -37,7 +37,7 @@ class BrowserToolFrameTest : WiredActivityTestCase() {
         show("get_text", "网页正文很短\n[body offset=0 returned=6 total=20 next_offset=6; UTF-16 chars]")
         frame("网页正文").assertIsDisplayed().assertHasNoClickAction().performTouchInput { click() }
         preview("网页正文").assertTextEquals("网页正文很短")
-        ui.onNodeWithText("仍有后续内容", useUnmergedTree = true).assertIsDisplayed().assertHasNoClickAction()
+        ui.onNodeWithText("仍有后续内容", useUnmergedTree = true).assertDoesNotExist()
         ui.onNodeWithTag("tool-output-dialog").assertDoesNotExist()
     }
 

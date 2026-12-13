@@ -19,7 +19,8 @@ SPEC.loader.exec_module(recorder)
 class SettingsToolVisualScopeTest(unittest.TestCase):
     def test_only_combined_settings_and_browser_classes_select_visual_contracts(self):
         classes = ("app.daiyu.android.UsageTabColorActivityTest",
-                   "app.daiyu.android.ui.screens.chat.conversation.BrowserToolFrameTest")
+                   "app.daiyu.android.ui.screens.chat.conversation.BrowserToolFrameTest",
+                   "app.daiyu.android.ui.screens.chat.conversation.FileToolSimpleCardTest")
         for selected in itertools.permutations(classes):
             command, scope = recorder.command_for("python3", dict(
                 SMOKE_MODE="smoke", SMOKE_TEST_CLASSES=",".join(selected)))
@@ -28,7 +29,7 @@ class SettingsToolVisualScopeTest(unittest.TestCase):
             self.assertIn("test_usage_tab_retention_contract", command)
             self.assertIn("test_browser_navigation_defaults_contract", command)
             self.assertNotIn("discover", command)
-        for selected in (classes[:1], classes + classes[:1]):
+        for selected in (classes[:1], classes[:2], classes + classes[:1]):
             _, scope = recorder.command_for("python3", dict(
                 SMOKE_MODE="smoke", SMOKE_TEST_CLASSES=",".join(selected)))
             self.assertEqual("full", scope)

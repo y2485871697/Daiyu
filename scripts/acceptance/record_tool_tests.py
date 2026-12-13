@@ -1033,6 +1033,7 @@ CHAT_REGRESSION_MODULES = (
 SETTINGS_TOOL_VISUAL_PLATFORM_CLASSES = (
     "app.daiyu.android.UsageTabColorActivityTest",
     "app.daiyu.android.ui.screens.chat.conversation.BrowserToolFrameTest",
+    "app.daiyu.android.ui.screens.chat.conversation.FileToolSimpleCardTest",
 )
 SETTINGS_TOOL_VISUAL_MODULES = (
     "test_provider_visual_contract",

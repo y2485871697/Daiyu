@@ -47,9 +47,6 @@ internal fun BrowserToolText(document: ToolDisclosureUi, moreAvailable: Boolean 
                 maxLines = 3, overflow = TextOverflow.Ellipsis,
                 onTextLayout = { overflows = it.hasVisualOverflow || (it.lineCount > 0 && it.isLineEllipsized(it.lineCount - 1)) },
                 color = if (text.isBlank()) colors.muted else colors.text)
-            if (moreAvailable) {
-                Text("仍有后续内容", style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 18.sp), color = colors.muted)
-            }
         }
     }
     if (opened) ToolOutputDialog(document, onDismiss = { opened = false },

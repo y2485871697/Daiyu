@@ -46,6 +46,10 @@ internal fun ToolCategoryContent(category: String, details: ToolCategoryDetailsU
             ChildTaskReceiptContent(details)
             return@Column
         }
+        if (category == "files") {
+            FileToolContent(details)
+            return@Column
+        }
         if (rich.bodyRestricted) {
             body.prose?.let { if (category == "browser") BrowserToolText(it.copy(title = "浏览器回执")) else Document(it) }
             return@Column
@@ -71,6 +75,39 @@ internal fun ToolCategoryContent(category: String, details: ToolCategoryDetailsU
         }
         if (category in setOf("terminal", "background_job")) Fields(body.fields)
     }
+}
+
+@Composable
+private fun FileToolContent(details: ToolCategoryDetailsUi) {
+    val rich = details.rich
+    if (rich.bodyRestricted) {
+        rich.prose?.let { Document(it) }
+        return
+    }
+    val name = rich.fields.firstOrNull { it.label == "文件名" }?.value
+        ?: details.fields.firstOrNull { it.label == "文件名" }?.value
+        ?: rich.documents.firstOrNull { it.title in setOf("授权文件URI", "路径") }?.text?.let(::fileDisplayName)
+    val bytes = (rich.fields + details.fields).firstOrNull { it.label in setOf("字节", "大小") }?.value
+        ?.toLongOrNull()?.takeIf { it >= 0 }?.let(::humanFileSize)
+    val content = rich.documents.firstOrNull { it.title in setOf("文件内容", "读取内容") }
+    val summary = buildList {
+        name?.takeIf { it.isNotBlank() }?.let(::add)
+        if (content != null) add(content.text.ifBlank { "文件内容为空" })
+        else bytes?.let { add(it) }
+    }.joinToString("\n")
+    if (summary.isNotBlank()) Document(ToolDisclosureUi("", summary, code = true), showTitle = false)
+}
+
+private fun fileDisplayName(raw: String): String? {
+    val decoded = runCatching { java.net.URLDecoder.decode(raw.substringAfterLast('/'), "UTF-8") }.getOrDefault(raw.substringAfterLast('/'))
+    return decoded.substringAfterLast(':').substringAfterLast('/').takeIf { it.isNotBlank() && !it.startsWith("content:") }
+}
+
+private fun humanFileSize(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024L * 1024 -> "%.1f KB".format(java.util.Locale.ROOT, bytes / 1024.0)
+    bytes < 1024L * 1024 * 1024 -> "%.1f MB".format(java.util.Locale.ROOT, bytes / (1024.0 * 1024))
+    else -> "%.1f GB".format(java.util.Locale.ROOT, bytes / (1024.0 * 1024 * 1024))
 }
 
 @Composable
@@ -159,7 +196,7 @@ private fun Document(document: ToolDisclosureUi, showTitle: Boolean = true) {
     val log = document.title in setOf("终端输出", "标准输出", "标准错误", "已收到输出", "任务日志", "守护日志", "运行回执")
     val preview = remember(document.text, log) { toolOutputPreview(document.text, tail = log) }
     var overflows by remember(document.text, log) { mutableStateOf(false) }
-    val tappable = overflows
+    val tappable = preview.truncated || overflows
     val colors = conversationColors()
     val code = document.code || log || preview.truncated
     val style = MiuixTheme.textStyles.footnote1.copy(fontSize = if (code) 13.sp else 14.sp,
@@ -178,7 +215,6 @@ private fun Document(document: ToolDisclosureUi, showTitle: Boolean = true) {
                     .testTag("tool-output-preview:${document.title}"), style = style, maxLines = 3,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     onTextLayout = { if (it.hasVisualOverflow) overflows = true }, color = colors.text)
-                if (overflows) MoreContentHint(document.title)
             }
         } else SelectionContainer {
             if (code) Box(surface.testTag("tool-document-frame:${document.title}")) {
@@ -186,7 +222,6 @@ private fun Document(document: ToolDisclosureUi, showTitle: Boolean = true) {
                     Text(document.text, Modifier.fillMaxWidth().testTag("tool-document:${document.title}"), style = style,
                         maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         onTextLayout = { if (it.hasVisualOverflow) overflows = true }, color = colors.text)
-                    if (overflows) MoreContentHint(document.title)
                 }
             } else Text(document.text, surface.padding(vertical = 2.dp)
                 .testTag("tool-document:${document.title}"), style = style, color = colors.text)
@@ -194,13 +229,6 @@ private fun Document(document: ToolDisclosureUi, showTitle: Boolean = true) {
     }
     if (opened) ToolOutputDialog(document, onDismiss = { opened = false })
 
-}
-
-@Composable
-private fun MoreContentHint(title: String) {
-    Text("仍有后续内容", Modifier.testTag("tool-output-more:$title"),
-        style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 18.sp),
-        color = conversationColors().muted)
 }
 
 @Composable

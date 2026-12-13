@@ -1296,6 +1296,12 @@ class MainActivity : ComponentActivity() {
         RuntimeDiagnostics.attachmentEntry(route, phase, reason)
         android.util.Log.i("DaiyuReference", "${route.name} ${phase.name}${reason?.let { " reason=${it.name}" }.orEmpty()}")
     }
+    // Draft references and media can coexist; only a media submission or an unresolved receipt owns the draft.
+    private fun composerMediaOwnsDraft(): Boolean {
+        val videos = videoHost.state
+        return pendingComposerMedia != null || imageHost.busy || videos.submitting || videos.fenced || videos.recovering
+    }
+
     // A picker writes only to the draft, even while that conversation has a live reply.
     private fun chatReferenceBlocker(): EntryReason? = when {
         !activityUsable() -> EntryReason.ACTIVITY_UNUSABLE
@@ -1303,8 +1309,7 @@ class MainActivity : ComponentActivity() {
         retainedPage != "chat" || sidebarVisible -> EntryReason.CHAT_NOT_VISIBLE
         !controller.ready || controller.dataBusy -> EntryReason.CONTROLLER_BUSY
         pendingTextSend != null || controller.textSendState() != null -> EntryReason.TEXT_SEND_PENDING
-        !(inlineMessageEditor?.let { !it.uncertain } ?:
-            (!imageHost.busy && !imageHost.hasAttachments && videoHost.state.items.isEmpty())) -> EntryReason.EDITOR_OR_MEDIA_BUSY
+        (inlineMessageEditor?.uncertain ?: composerMediaOwnsDraft()) -> EntryReason.EDITOR_OR_MEDIA_BUSY
         videoSending || shizukuWritesBlocked -> EntryReason.WRITE_IN_PROGRESS
         terminalEditor != null || virtualDisplayEditor != null || virtualDisplayPlanVisit != null ||
             guiEditor != null || shizukuEditor != null || browserApproval != null || browserPreparing ||
@@ -8866,7 +8871,7 @@ class MainActivity : ComponentActivity() {
                 batch.conversation != selected?.id?.value -> EntryReason.OWNER_CHANGED
                 controller.dataBusy -> EntryReason.CONTROLLER_BUSY
                 pendingTextSend != null || controller.textSendState() != null -> EntryReason.TEXT_SEND_PENDING
-                imageHost.busy || imageHost.hasAttachments || videoHost.state.items.isNotEmpty() -> EntryReason.EDITOR_OR_MEDIA_BUSY
+                composerMediaOwnsDraft() -> EntryReason.EDITOR_OR_MEDIA_BUSY
                 videoSending || shizukuWritesBlocked -> EntryReason.WRITE_IN_PROGRESS
                 else -> null
             }

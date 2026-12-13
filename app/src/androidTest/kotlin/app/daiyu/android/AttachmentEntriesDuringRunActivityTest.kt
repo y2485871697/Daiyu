@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.ClipData
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.ui.test.*
 import app.daiyu.android.attachments.OpenAttachmentActivity
@@ -25,7 +26,10 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
     fun testNonParallelReplyElsewhereDoesNotBlockAnotherChatAttachments() = verifyEntries(parallel = false, standalone = false)
     fun testCurrentReplyAllowsAllThreeEntriesAndKeepsItsNextDraft() = verifyEntries(parallel = true, standalone = false, sameOwner = true)
 
-    private fun verifyEntries(parallel: Boolean, standalone: Boolean, sameOwner: Boolean = false) {
+    fun testReferencesAndMediaStayInTheSameComposerDraft() = verifyEntries(parallel = true, standalone = false,
+        sameOwner = true, mixedMedia = true)
+
+    private fun verifyEntries(parallel: Boolean, standalone: Boolean, sameOwner: Boolean = false, mixedMedia: Boolean = false) {
         val context = instrumentation.targetContext
         val running = fixture.database.create("default")
         val target = when {
@@ -112,6 +116,15 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
                     .flatMap { it.blocks.filterIsInstance<MessageBlock.Text>().map { block -> block.text } })
             }
 
+            // Image -> file reference -> video -> directory reference -> external share.
+            val image = if (mixedMedia) {
+                importDraftMedia(root, "image.png", "image/png") { content ->
+                    val bitmap = Bitmap.createBitmap(4, 3, Bitmap.Config.ARGB_8888)
+                    try { content.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
+                    finally { bitmap.recycle() }
+                }
+                draftImageHost().session.attachments.state.value.ready.single()
+            } else null
             for ((index, pair) in pickerRoutes.withIndex()) {
                 val (tag, route) = pair
                 openPicker(tag)
@@ -120,7 +133,14 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
                 awaitEntry(since, route, "DRAFT_ADDED")
                 node("chat-reference:$index").assertIsDisplayed()
                 assertEquals(run.runId, fixture.controller.activeFor(running.id)?.runId)
+                if (mixedMedia && index == 0) {
+                    val withFileReference = draftOf(target)
+                    importDraftMedia(root, "clip.mp4", "video/mp4") { encodeOfflineBackupMp4(it) }
+                    assertEquals(withFileReference, draftOf(target))
+                    node("chat-reference:0").assertExists()
+                }
             }
+            val video = if (mixedMedia) fixture.controller.videoHost.state.items.single() as VideoChatHost.Item.Ready else null
             assertEquals(listOf(uri, tree), persisted.toList())
             assertEquals(setOf(uri, tree), fixtureGrants.grants().toSet())
             val afterPickers = draftOf(target)
@@ -148,6 +168,15 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
             // The last chip can be outside the horizontal viewport. Scrolling invokes an animation
             // and can wait for live-reply UI idling past the model fixture's deadline.
             node("chat-reference:2").assertExists()
+            fun assertMediaIntact() {
+                if (image != null && video != null) {
+                    assertEquals(listOf(image), draftImageHost().session.attachments.state.value.ready)
+                    assertEquals(listOf(video), fixture.controller.videoHost.state.items)
+                    node("image_attachments_item:${image.key.id}").assertExists()
+                    node("video_attachments_item:${video.key}").assertExists()
+                }
+            }
+            assertMediaIntact()
             assertEquals(listOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_OPEN_DOCUMENT_TREE), launches.toList())
             assertEquals(run.runId, fixture.controller.activeFor(running.id)?.runId)
             assertEquals(1L, model.cancelled.count)
@@ -158,10 +187,11 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
                 model.release.countDown()
                 awaitControl("same reply finished without consuming the draft") { fixture.controller.activeFor(running.id) == null }
                 assertEquals(draft, draftOf(target))
+                assertMediaIntact()
                 assertEquals(sent, userMessages(running))
                 assertEquals(1, fixture.opens.get())
             }
-            android.util.Log.i("AttachmentRunRepro", "All three added to draft: parallel=$parallel standalone=$standalone sameOwner=$sameOwner")
+            android.util.Log.i("AttachmentRunRepro", "All three added to draft: parallel=$parallel standalone=$standalone sameOwner=$sameOwner mixedMedia=$mixedMedia")
         } finally {
             model.release.countDown()
             instrumentation.removeMonitor(picker)
@@ -171,6 +201,35 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
             acceptedCopy?.let(store::remove)
             directory.deleteRecursively()
         }
+    }
+
+    private fun draftImageHost(): ImageChatHost = MainActivity::class.java.getDeclaredMethod("getImageHost")
+        .apply { isAccessible = true }.invoke(activity) as ImageChatHost
+
+    // Bypass only the system pickers for media; both hosts still copy, validate and publish real media.
+    private fun importDraftMedia(root: File, name: String, mime: String, write: (File) -> Unit) {
+        val directory = File(root, UUID.randomUUID().toString()).apply { check(mkdirs()) }
+        try {
+            val content = File(directory, "content").also(write)
+            File(directory, "metadata.json").writeText(JSONObject().put("name", name).put("mime", mime)
+                .put("size", content.length()).toString())
+            val uri = Uri.Builder().scheme("content").authority("${activity.packageName}.opened.attachments")
+                .appendPath(directory.name).build()
+            val images = draftImageHost()
+            val videos = fixture.controller.videoHost
+            val image = mime.startsWith("image/")
+            mainThread {
+                if (image) {
+                    images.requestSelection(images.session.attachments.state.value.draft) { }
+                    assertTrue(images.selecting)
+                    images.picked(listOf(uri))
+                } else assertTrue(videos.picked(checkNotNull(videos.requestSelection()), listOf(uri)))
+            }
+            awaitControl("$mime imported into the draft") {
+                if (image) images.session.attachments.state.value.ready.size == 1
+                else videos.state.items.singleOrNull() is VideoChatHost.Item.Ready
+            }
+        } finally { directory.deleteRecursively() }
     }
 
     private fun draftOf(target: Conversation?): String = if (target == null) fixture.database.draft()

@@ -81,17 +81,31 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('minWidth = 44.dp, minHeight = 44.dp', trigger)
         self.assertIn('Icon(DaiyuIcons.ChevronDown, "展开 ${file.name} 的操作菜单"', card)
 
-    def test_save_footer_keeps_its_button_and_style_when_drawer_covers_chat(self):
+    def test_file_check_runs_on_presented_chat_without_owning_sidebar_input(self):
+        host = (SRC / 'MainActivity.kt').read_text()
+        call = host.split('val deliveryPresented =', 1)[1].split('hasTurnExtras', 1)[0]
+        self.assertIn('routeActive && pageCurrent && presented', call)
+        self.assertIn('checkFiles = deliveryPresented', call)
+        self.assertIn('active = deliveryPresented && !sidebarVisible', call)
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        check = card.split('LaunchedEffect(checkFiles, revision) {', 1)[1].split('LaunchedEffect(active,', 1)[0]
+        self.assertIn('if (!checkFiles) return@LaunchedEffect', check)
+        self.assertIn('available = try', check)
+        self.assertIn('source.checkSize(it)', check)
+        self.assertNotIn('if (!active)', check)
+        self.assertIn('key(owner, turn.listKey, files)', card)
+        self.assertIn('LaunchedEffect(active, available, expanded)', card)
+
+    def test_save_footer_reserves_its_button_while_checking_or_unavailable(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         footer = card.split('val ready = available.orEmpty()', 1)[1].split('if (active) menu?.let', 1)[0]
-        self.assertIn('if (ready.isNotEmpty()) ConversationTextButton', footer)
-        self.assertIn('DeliveryAction.SAVE) }, enabled = active)', footer)
-        self.assertEqual(1, footer.count('active'))
+        self.assertIn('available == null -> "正在检查文件…"', footer)
+        self.assertIn('\n                ConversationTextButton(when {', footer)
+        self.assertIn('files.size == 1 -> "保存到手机"', footer)
+        self.assertIn('DeliveryAction.SAVE) }, enabled = active && ready.isNotEmpty())', footer)
         button = (CHAT / 'ConversationAppearance.kt').read_text().split('fun ConversationTextButton(', 1)[1]
         self.assertIn('conversationClickable(enabled = enabled, onClick = onClick)', button)
         self.assertIn('color = conversationColors().accent', button)
-        host = (SRC / 'MainActivity.kt').read_text().split('DeliveryCard(turn, pageState.conversationKey', 1)[1]
-        self.assertIn('active = routeActive && pageCurrent && presented && !sidebarVisible', host.split('hasTurnExtras', 1)[0])
 
     def test_locate_rebases_verified_receipt_and_targets_the_file_in_the_browser(self):
         actions = (SRC / 'delivery/DeliveryActions.kt').read_text()

@@ -125,7 +125,13 @@ private suspend fun DeliveryActions.preview(context: Context, owner: String, fil
 }
 
 @Composable
-internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: DeliveryActions, active: Boolean) {
+internal fun DeliveryCard(
+    turn: ChatTurnUi.Assistant,
+    owner: String?,
+    actions: DeliveryActions,
+    checkFiles: Boolean,
+    active: Boolean,
+) {
     if (owner == null || !hasDeliveries(turn) || !LocalDeliveryPresentationReady.current) return
     val files = remember(owner, turn.workProcess) { delivered(turn, owner) }
     if (files.isEmpty()) return
@@ -145,12 +151,16 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
         val thumbnails = remember { mutableStateMapOf<DeliveryFile, Sample>() }
         var available by remember { mutableStateOf<List<DeliveryFile>?>(null) }
         val shown = if (expanded || files.size <= 4) files else files.take(3)
-        LaunchedEffect(active, revision, expanded) {
-            if (!active) return@LaunchedEffect
-            val checked = try {
+        // Checking availability is read-only; covering the current chat must not cancel it.
+        LaunchedEffect(checkFiles, revision) {
+            if (!checkFiles) return@LaunchedEffect
+            available = try {
                 actions.read(owner) { source -> files.filter { runCatching { source.checkSize(it) }.getOrDefault(false) } }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
-            available = checked
+        }
+        LaunchedEffect(active, available, expanded) {
+            if (!active) return@LaunchedEffect
+            val checked = available ?: return@LaunchedEffect
             // Limit eager decoding and never load full-size bitmaps on the UI thread.
             for (file in shown) {
                 if (file !in checked || file in thumbnails || file.bytes > 96L * 1024 * 1024 ||
@@ -233,13 +243,14 @@ internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: D
                     available == null -> "正在检查文件…"
                     ready.size != files.size -> "${ready.size} 个可用"
                     else -> "共 ${Formatter.formatShortFileSize(context, ready.sumOf { it.bytes })}"
-                }, color = colors.muted, fontSize = 12.sp)
-                // A covering drawer disables taps without removing the footer's tallest child.
-                if (ready.isNotEmpty()) ConversationTextButton(when {
+                }, modifier = Modifier.weight(1f), color = colors.muted, fontSize = 12.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // Reserve the same footer before, during, and after the availability check.
+                ConversationTextButton(when {
                     files.size == 1 -> "保存到手机"
-                    ready.size < files.size -> "保存可用文件"
+                    ready.isNotEmpty() && ready.size < files.size -> "保存可用文件"
                     else -> "全部保存"
-                }, { actions.run(owner, ready, DeliveryAction.SAVE) }, enabled = active)
+                }, { actions.run(owner, ready, DeliveryAction.SAVE) }, enabled = active && ready.isNotEmpty())
             }
         }
         if (active) menu?.let { file ->

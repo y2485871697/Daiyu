@@ -45,6 +45,8 @@ class RunOrdinaryBrowserPreparationTest {
                 val receipt = org.json.JSONObject(requireNotNull(ModelHistory.browserScopeNotExecutedResult(name,
                     (result as DispatchOutcome.NotExecuted).code)))
                 assertFalse(receipt.getBoolean("executed"))
+                assertFalse(receipt.getBoolean("replay_allowed"))
+                assertFalse(receipt.getBoolean("browser_available"))
                 assertTrue(receipt.getString("message").contains("等待不会恢复"))
                 assertFalse(ModelHistory.isUnknownToolResult(receipt.toString()))
             }
@@ -53,6 +55,8 @@ class RunOrdinaryBrowserPreparationTest {
             val payload = org.json.JSONObject(unknown)
             assertEquals("UNKNOWN", payload.getString("outcome"))
             assertFalse(payload.getBoolean("replay_allowed"))
+            assertFalse(payload.getBoolean("browser_available"))
+            assertFalse(payload.getBoolean("verification_available"))
             assertTrue(payload.getString("message").contains("读取和写入均已停用"))
             assertTrue(payload.getString("message").contains("等待不会恢复"))
             assertNull(ModelHistory.browserScopeNotExecutedResult("terminal_exec", "run_tool_outcome_unknown_no_retry"))

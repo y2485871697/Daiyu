@@ -69,7 +69,7 @@ class BrowserProductionCompositionTest : InstrumentationTestCase() {
         return outcome as BrowserOutcome.Confirmed
     }
 
-    fun testDistinctHttpRedirectsToPreviouslyLoadedPageReproduceNavigationUnknown() {
+    fun testDistinctHttpRedirectsToPreviouslyLoadedPageBothConfirm() {
         val context = instrumentation.targetContext
         val root = Files.createTempDirectory(context.cacheDir.toPath(), "browser-redirect-")
         roots.add(root)
@@ -87,9 +87,10 @@ class BrowserProductionCompositionTest : InstrumentationTestCase() {
                             val path = input.readLine()?.split(' ')?.getOrNull(1) ?: return@use
                             while (input.readLine()?.isNotEmpty() == true) Unit
                             requests.add(path)
+                            val visit = requests.count { it == "/" }
                             val redirect = path == "/news/filtered" || path == "/news/alternate"
                             val body = when {
-                                path == "/" -> "<html><title>Landing</title><body>Landing fixture</body></html>"
+                                path == "/" -> "<html><title>Landing</title><body>Landing fixture $visit</body></html>"
                                 path == "/search" -> "<html><title>Search</title><body>Search fixture</body></html>"
                                 else -> ""
                             }
@@ -115,12 +116,46 @@ class BrowserProductionCompositionTest : InstrumentationTestCase() {
                 assertTrue(confirmed(host, "action" to "get_text").result.text.contains("Search fixture"))
                 val first = confirmed(host, "action" to "navigate", "url" to "$base/news/filtered")
                 assertTrue(first.result.text.contains("Navigated to $base/\n"))
-                assertTrue(confirmed(host, "action" to "get_text").result.text.contains("Landing fixture"))
-                // Diagnostic baseline: the requests differ; only the redirect destination repeats.
-                // Do not retry the second request if the browser cannot confirm it.
-                assertEquals(BrowserOutcome.Unknown,
-                    host.execute(mapOf("action" to "navigate", "url" to "$base/news/alternate")))
-                assertEquals(listOf("/search", "/news/filtered", "/", "/news/alternate"),
+                assertTrue(confirmed(host, "action" to "get_text").result.text.contains("Landing fixture 1"))
+                val parent = main { android.widget.FrameLayout(context) }
+                val lease = requireNotNull(host.currentTab)
+                val oldView = main {
+                    val token = host.session.takeover(lease)
+                    val old = host.webHost.attach(token, parent)
+                    val view = parent.getChildAt(0) as android.webkit.WebView
+                    old.close()
+                    host.session.releaseTakeover(token)
+                    view
+                }
+                confirmed(host, "action" to "get_readable")
+                val second = confirmed(host, "action" to "navigate", "url" to "$base/news/alternate")
+                assertTrue(second.result.text.contains("Navigated to $base/\n"))
+                // A late callback on the old view must not poison the selected page.
+                main {
+                    oldView.webViewClient.onPageFinished(oldView, "$base/")
+                    @Suppress("DEPRECATION")
+                    oldView.webViewClient.onReceivedError(oldView, -2, "stale fixture callback", "$base/")
+                }
+                assertTrue(confirmed(host, "action" to "get_text").result.text.contains("Landing fixture 2"))
+                confirmed(host, "action" to "go_back")
+                assertTrue(confirmed(host, "action" to "get_text").result.text.contains("Landing fixture 1"))
+                confirmed(host, "action" to "go_forward")
+                assertTrue(confirmed(host, "action" to "get_text").result.text.contains("Landing fixture 2"))
+                main {
+                    val token = host.session.takeover(requireNotNull(host.currentTab))
+                    val visible = host.webHost.attach(token, parent)
+                    try {
+                        val newView = parent.getChildAt(0)
+                        assertNotSame(oldView, newView)
+                        assertTrue(visible.page().canGoBack)
+                        visible.control(app.daiyu.android.browser.openminis.BrowserVisibleAction.BACK)
+                        assertSame(oldView, parent.getChildAt(0))
+                        assertTrue(visible.page().canGoForward)
+                        visible.control(app.daiyu.android.browser.openminis.BrowserVisibleAction.FORWARD)
+                        assertSame(newView, parent.getChildAt(0))
+                    } finally { visible.close(); host.session.releaseTakeover(token) }
+                }
+                assertEquals(listOf("/search", "/news/filtered", "/", "/news/alternate", "/"),
                     requests.filter { it != "/favicon.ico" })
             } finally {
                 server.close()

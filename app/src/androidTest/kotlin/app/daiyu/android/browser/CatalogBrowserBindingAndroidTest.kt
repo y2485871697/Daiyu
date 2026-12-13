@@ -272,7 +272,10 @@ class CatalogBrowserBindingAndroidTest : InstrumentationTestCase() {
                         requestOverride = { request ->
                             check(request.url.host == "ordinary-fixture.invalid")
                             if (request.isForMainFrame) requests.incrementAndGet()
-                            android.webkit.WebResourceResponse("text/html", "UTF-8",
+                            if (request.url.path == "/unavailable") {
+                                android.webkit.WebResourceResponse("text/plain", "UTF-8", 503, "Service Unavailable",
+                                    emptyMap(), java.io.ByteArrayInputStream("unavailable".toByteArray()))
+                            } else android.webkit.WebResourceResponse("text/html", "UTF-8",
                                 java.io.ByteArrayInputStream("<html><body>Fresh ordinary browser</body></html>".toByteArray()))
                         })
                     CatalogBrowserBinding.attach(host, assistant, confirmed)
@@ -339,10 +342,9 @@ class CatalogBrowserBindingAndroidTest : InstrumentationTestCase() {
             assertFalse(freshSession.controlState().requiresObservation)
             assertTrue(execute("browser_write", afterUrl) is app.daiyu.android.domain.tools.DispatchOutcome.Confirmed)
             assertEquals(2, requests.get())
-            // WebView cannot distinguish a fragment-only load from callbacks for the old document.
-            // Force a known native ambiguity without using external search engines or replaying an UNKNOWN.
+            // Unlike the redirect regression, this main-frame request really fails after dispatch.
             val unknown = execute("browser_write",
-                """{"action":"navigate","url":"https://ordinary-fixture.invalid/after-return#ambiguous"}""")
+                """{"action":"navigate","url":"https://ordinary-fixture.invalid/unavailable"}""")
             assertEquals(app.daiyu.android.domain.tools.DispatchOutcome.Unknown(ModelHistory.BROWSER_SCOPE_UNKNOWN_CODE), unknown)
             val modelReceipt = org.json.JSONObject(ModelHistory.unknownToolResult(ModelHistory.BROWSER_SCOPE_UNKNOWN_CODE))
             assertFalse(modelReceipt.getBoolean("replay_allowed"))
@@ -351,7 +353,12 @@ class CatalogBrowserBindingAndroidTest : InstrumentationTestCase() {
                 assertEquals(app.daiyu.android.domain.tools.DispatchOutcome.NotExecuted("run_tool_outcome_unknown_no_retry"),
                     execute("browser_read", org.json.JSONObject().put("action", action).toString()))
             }
-            assertEquals(2, requests.get())
+            assertEquals(app.daiyu.android.domain.tools.DispatchOutcome.NotExecuted("run_tool_outcome_unknown_no_retry"),
+                execute("browser_write", """{"action":"navigate","url":"https://ordinary-fixture.invalid/never-dispatched"}"""))
+            assertFalse(modelReceipt.getBoolean("browser_available"))
+            assertFalse(modelReceipt.getBoolean("verification_available"))
+            assertTrue(freshSession.visibleTabs.isEmpty())
+            assertEquals(3, requests.get())
             assertEquals(2, bindings.size)
             assertEquals(2L, freshSession.controlState().revision)
             closeLeaf(fresh)

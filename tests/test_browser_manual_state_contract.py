@@ -51,7 +51,9 @@ class BrowserManualStateContractTest(unittest.TestCase):
         self.assertIn('if (requestBlocked(url, false)) denied()', host)
         self.assertIn('ByteArrayInputStream("BROWSER_OPENMINIS_URL_BLOCKED"', host)
         # Renderer failure still quarantines; no blanket swallowing of real unknown outcomes.
-        self.assertIn('navigation.failed("BROWSER_OPENMINIS_RENDERER_FAILED")', host)
+        renderer = host.split('override fun onRenderProcessGone(', 1)[1].split('private fun denied()', 1)[0]
+        self.assertIn('rendererGone()', renderer)
+        self.assertIn('rendererGone = { if (!revoked) reject("BROWSER_OPENMINIS_RENDERER_FAILED") }', host)
 
     def test_navigation_confirmation_does_not_wait_for_optional_metadata_js(self):
         host = (HOST / 'AndroidOpenMinisBrowserHost.kt').read_text()
@@ -129,7 +131,8 @@ class BrowserManualStateContractTest(unittest.TestCase):
 
     def test_control_waits_for_matched_navigation_but_only_screenshot_needs_visual_receipt(self):
         host = (HOST / 'AndroidOpenMinisBrowserHost.kt').read_text()
-        command = host.split('override suspend fun executeCommand(', 1)[1].split('override suspend fun execute(input:', 1)[0]
+        native = host.split('private class AndroidPageResource(', 1)[1]
+        command = native.split('override suspend fun executeCommand(', 1)[1].split('override suspend fun execute(input:', 1)[0]
         self.assertIn('navigation.manualSequence == sequence || navigation.phase != NavigationCallbacks.Phase.IDLE', command)
         self.assertLess(command.index('while (navigation.manualSequence'), command.index('appliedVisibleConfiguration = null'))
         self.assertNotIn('awaitVisualState()', command)

@@ -10,12 +10,13 @@ object ModelHistory {
 
     // An ordinary browser scope revokes both admission paths on UNKNOWN, not just the write.
     const val BROWSER_SCOPE_UNKNOWN_CODE = "browser_run_outcome_unknown_no_retry"
-    private const val BROWSER_SCOPE_UNKNOWN_RESULT = "{\"ok\":false,\"outcome\":\"UNKNOWN\",\"replay_allowed\":false,\"reason\":\"browser_run_outcome_unknown_no_retry\",\"message\":\"浏览器操作结果未确认。本次任务的浏览器读取和写入均已停用，等待不会恢复。不要重试、换工具重放或调用浏览器核实；用已确认的信息继续其余独立步骤，或说明无法继续浏览。\"}"
+    private const val BROWSER_SCOPE_UNKNOWN_RESULT = "{\"ok\":false,\"outcome\":\"UNKNOWN\",\"replay_allowed\":false,\"browser_available\":false,\"verification_available\":false,\"reason\":\"browser_run_outcome_unknown_no_retry\",\"message\":\"浏览器操作结果未确认。本次任务的浏览器读取和写入均已停用，等待不会恢复。不要重试、换工具重放或调用浏览器核实；仅汇报已确认的信息，并向用户说明哪些浏览步骤无法确认；仍可执行与该操作无关的步骤。\"}"
+    private const val LEGACY_BROWSER_SCOPE_UNKNOWN_RESULT = "{\"ok\":false,\"outcome\":\"UNKNOWN\",\"replay_allowed\":false,\"reason\":\"browser_run_outcome_unknown_no_retry\",\"message\":\"浏览器操作结果未确认。本次任务的浏览器读取和写入均已停用，等待不会恢复。不要重试、换工具重放或调用浏览器核实；用已确认的信息继续其余独立步骤，或说明无法继续浏览。\"}"
 
     fun browserScopeNotExecutedResult(toolName: String, code: String): String? =
         if (toolName in setOf("browser_read", "browser_write") &&
             code == "run_tool_outcome_unknown_no_retry")
-            "{\"ok\":false,\"executed\":false,\"error\":\"browser_run_outcome_unknown_no_retry\",\"message\":\"本次任务的浏览器读取和写入均已停用，等待不会恢复。不要继续调用浏览器；请继续不依赖该页面的步骤，或说明浏览器受阻。\"}"
+            "{\"ok\":false,\"executed\":false,\"replay_allowed\":false,\"browser_available\":false,\"error\":\"browser_run_outcome_unknown_no_retry\",\"message\":\"本次任务的浏览器读取和写入均已停用，等待不会恢复。不要继续调用浏览器；请继续不依赖该页面的步骤，或说明浏览器受阻。\"}"
         else null
 
     private val reasonPrefix = UNKNOWN_TOOL_RESULT.dropLast(1) + ",\"reason\":\""
@@ -30,7 +31,8 @@ object ModelHistory {
     }
 
     fun isUnknownToolResult(result: String?): Boolean {
-        if (result == UNKNOWN_TOOL_RESULT || result == LEGACY_UNKNOWN_TOOL_RESULT || result == BROWSER_SCOPE_UNKNOWN_RESULT) return true
+        if (result == UNKNOWN_TOOL_RESULT || result == LEGACY_UNKNOWN_TOOL_RESULT || result == BROWSER_SCOPE_UNKNOWN_RESULT ||
+            result == LEGACY_BROWSER_SCOPE_UNKNOWN_RESULT) return true
         if (result == null || !result.endsWith("\"}")) return false
         if (result.startsWith(reasonPrefix)) {
             val reason = result.substring(reasonPrefix.length, result.length - 2)

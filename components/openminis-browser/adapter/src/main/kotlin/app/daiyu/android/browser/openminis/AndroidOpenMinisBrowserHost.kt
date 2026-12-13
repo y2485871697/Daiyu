@@ -200,6 +200,10 @@ class AndroidOpenMinisBrowserHost(
         delegate.execute(command, lease)
 }
 
+/** One logical tab. Each model navigation gets a WebView that has never loaded a
+ * document. A WebViewClient callback has no navigation ID; changing clients on the
+ * same WebView (or just clearing the URL set) would still admit stale finishes.
+ * Keep a bounded native back/forward stack without navigating or replaying URLs. */
 private class AndroidBlankResource(
     private val context: Context,
     private val sessions: BrowserSessionRegistry,
@@ -211,13 +215,173 @@ private class AndroidBlankResource(
     private val requestOverride: ((WebResourceRequest) -> WebResourceResponse?)?,
     private val operationTimeoutMillis: Long,
 ) : BlankBrowserResource {
+    private data class Attachment(
+        val identity: Any, val parent: ViewGroup, val lease: BrowserTabLease,
+        var download: BrowserVisibleDownload? = null,
+    )
+    @Volatile private var revoked = false
+    @Volatile private var selected = Any()
+    private val pages = mutableListOf<AndroidPageResource>()
+    private var index = 0
+    private var attachment: Attachment? = null
+    private var cleanupFailure: Exception? = null
+    @Volatile private var active = newPage(selected).also { pages.add(it) }
+
+    private fun newPage(identity: Any) = AndroidPageResource(context, sessions, ui, lease, reject, live,
+        history, requestOverride, operationTimeoutMillis, identity, selected = { !revoked && selected === identity },
+        rendererGone = { if (!revoked) reject("BROWSER_OPENMINIS_RENDERER_FAILED") })
+
+    override fun initialize() = active.initialize()
+    override val isIdle: Boolean get() = !revoked && active.isIdle
+    override fun rebind(lease: BrowserTabLease) {
+        active.rebind(lease)
+        this.lease = lease
+    }
+    override fun beforeReleaseTakeover() = active.beforeReleaseTakeover()
+    override fun revokeAdmission() { revoked = true }
+    override fun destroy() {
+        revoked = true
+        attachment = null
+        pages.toList().forEach(::dispose)
+        pages.clear()
+        cleanupFailure?.let { throw it }
+    }
+
+    private fun dispose(page: AndroidPageResource) {
+        try { page.destroy() } catch (failure: Exception) {
+            cleanupFailure?.addSuppressed(failure) ?: run { cleanupFailure = failure }
+        }
+    }
+
+    private fun dropForward() {
+        while (pages.lastIndex > index) dispose(pages.removeAt(pages.lastIndex))
+        cleanupFailure?.let { throw it }
+    }
+
+    private fun isolateNavigation() {
+        if (active.acceptsFirstModelNavigation()) return
+        val previous = active
+        dropForward()
+        val configuration = previous.configuration()
+        val identity = Any()
+        val page = newPage(identity)
+        pages.add(page) // Keep cleanup ownership even if configuration or layout throws.
+        previous.limitNativeForward()
+        selected = identity
+        previous.pause()
+        index = pages.lastIndex
+        active = page
+        page.initialize()
+        page.applyConfiguration(configuration)
+        if (pages.size > MAX_LIVE_PAGES_PER_TAB) {
+            dispose(pages.removeAt(0))
+            index--
+            cleanupFailure?.let { throw it }
+        }
+    }
+
+    private fun traverse(step: Int): Boolean {
+        if (active.hasNativeHistory(step) || index + step !in pages.indices) return false
+        val previous = active
+        val next = pages[index + step]
+        val visible = attachment
+        val configuration = previous.configuration()
+        try {
+            if (visible != null) {
+                previous.detach(visible.identity)
+                previous.beforeReleaseTakeover()
+            }
+            next.rebind(lease)
+            selected = next.identity
+            previous.pause()
+            index += step
+            active = next
+            next.resume()
+            next.applyConfiguration(configuration)
+            if (visible != null) {
+                next.attach(visible.identity, visible.parent, visible.lease)
+                next.downloadVisible(visible.identity, visible.download)
+            }
+        } catch (failure: Exception) {
+            reject("BROWSER_OPENMINIS_EXECUTION_UNKNOWN")
+            throw failure
+        }
+        return true
+    }
+
+    override suspend fun execute(input: BrowserActionInput): BrowserActionResult {
+        if (input.action == BrowserAction.NAVIGATE) isolateNavigation()
+        return active.execute(input)
+    }
+    override suspend fun executeCommand(command: BrowserCommand): BrowserActionResult {
+        if (command.action !in OpenMinisCommandMapper.hostActions) return execute(OpenMinisCommandMapper.map(command))
+        val step = when (command.action) { "go_back" -> -1; "go_forward" -> 1; else -> 0 }
+        if (step != 0 && traverse(step)) return BrowserActionResult(text = "${command.action} completed")
+        return active.executeCommand(command)
+    }
+
+    fun currentUrl() = active.currentUrl()
+    fun modelPage() = active.modelPage()
+    fun attach(identity: Any, parent: ViewGroup, takenOver: BrowserTabLease) {
+        active.attach(identity, parent, takenOver)
+        attachment = Attachment(identity, parent, takenOver)
+    }
+    fun navigateVisible(identity: Any, url: String) {
+        check(OpenMinisNavigationPolicy.permits(url)) { "BROWSER_OPENMINIS_PAGE_URL_BLOCKED" }
+        try {
+            dropForward()
+            active.clearNativeForwardLimit()
+            active.navigateVisible(identity, url)
+        } catch (failure: Exception) {
+            reject("BROWSER_OPENMINIS_EXECUTION_UNKNOWN")
+            throw failure
+        }
+    }
+    fun controlVisible(identity: Any, action: BrowserVisibleAction) {
+        check(attachment?.identity === identity) { "BROWSER_VISIBLE_EXPIRED" }
+        val step = when (action) { BrowserVisibleAction.BACK -> -1; BrowserVisibleAction.FORWARD -> 1; else -> 0 }
+        if (step == 0 || !traverse(step)) active.controlVisible(identity, action)
+    }
+    fun configureVisible(identity: Any, configuration: BrowserVisibleConfiguration) = active.configureVisible(identity, configuration)
+    fun downloadVisible(identity: Any, listener: BrowserVisibleDownload?) {
+        active.downloadVisible(identity, listener)
+        attachment?.download = listener
+    }
+    fun visiblePage(identity: Any): BrowserVisiblePage = active.visiblePage(identity).let { page ->
+        page.copy(history = pages.flatMap { it.historyEntries() }.takeLast(100),
+            canGoBack = page.canGoBack || index > 0, canGoForward = page.canGoForward || index < pages.lastIndex)
+    }
+    fun visibleLoading(identity: Any) = active.visibleLoading(identity)
+    fun detach(identity: Any) {
+        if (attachment?.identity === identity) attachment = null
+        active.detach(identity)
+    }
+
+    private companion object { const val MAX_LIVE_PAGES_PER_TAB = 4 }
+}
+
+private class AndroidPageResource(
+    private val context: Context,
+    private val sessions: BrowserSessionRegistry,
+    private val ui: UiDispatcher,
+    private var lease: BrowserTabLease,
+    private val reject: (String) -> Unit,
+    private val live: () -> Boolean,
+    private val history: OpenMinisHistoryApproval,
+    private val requestOverride: ((WebResourceRequest) -> WebResourceResponse?)?,
+    private val operationTimeoutMillis: Long,
+    val identity: Any,
+    private val selected: () -> Boolean,
+    private val rendererGone: () -> Unit,
+) : BlankBrowserResource {
+    private var forwardLimit: Int? = null
     @Volatile private var destroyed = false
     @Volatile private var admissionRevoked = false
     @Volatile private var visibleIdentity: Any? = null
     @Volatile private var visibleLease: BrowserTabLease? = null
     private var visibleParent: ViewGroup? = null
     private fun resourceLive(): Boolean {
-        if (destroyed || admissionRevoked) return false
+        if (destroyed || admissionRevoked || !selected()) return false
         if (live()) return true
         val original = visibleLease ?: return false
         return try {
@@ -262,6 +426,23 @@ private class AndroidBlankResource(
 
     override val isIdle: Boolean
         get() = !destroyed && !admissionRevoked && navigation.phase == NavigationCallbacks.Phase.IDLE
+
+    fun acceptsFirstModelNavigation() = view.url == null && !navigation.hasObservedNavigation()
+    fun pause() { view.stopLoading(); view.onPause() }
+    fun resume() { view.onResume() }
+    fun limitNativeForward() { forwardLimit = view.copyBackForwardList().currentIndex }
+    fun clearNativeForwardLimit() { forwardLimit = null }
+    fun hasNativeHistory(step: Int): Boolean = if (step < 0) view.canGoBack() else
+        view.canGoForward() && (forwardLimit?.let { view.copyBackForwardList().currentIndex < it } ?: true)
+
+    fun historyEntries(): List<Pair<String, String>> {
+        val history = view.copyBackForwardList()
+        val end = minOf(history.size, forwardLimit?.plus(1) ?: history.size)
+        return (maxOf(0, end - 100) until end).map { index ->
+            val item = history.getItemAtIndex(index)
+            item.url.orEmpty() to item.title.orEmpty()
+        }
+    }
 
     fun currentUrl(): String? {
         check(!destroyed && live()) { "BROWSER_OPENMINIS_RESOURCE_RETIRED" }
@@ -319,12 +500,12 @@ private class AndroidBlankResource(
         check(visibleIdentity === identity && resourceLive()) { "BROWSER_VISIBLE_EXPIRED" }
         when (action) {
             BrowserVisibleAction.STOP -> { view.stopLoading(); navigation.cancelManualLoad() }
-            BrowserVisibleAction.BACK -> if (view.canGoBack()) {
+            BrowserVisibleAction.BACK -> if (hasNativeHistory(-1)) {
                 val list = view.copyBackForwardList()
                 check(navigation.manualOverride(list.getItemAtIndex(list.currentIndex - 1).url, true))
                 view.goBackOrForward(-1)
             }
-            BrowserVisibleAction.FORWARD -> if (view.canGoForward()) {
+            BrowserVisibleAction.FORWARD -> if (hasNativeHistory(1)) {
                 val list = view.copyBackForwardList()
                 check(navigation.manualOverride(list.getItemAtIndex(list.currentIndex + 1).url, true))
                 view.goBackOrForward(1)
@@ -344,6 +525,7 @@ private class AndroidBlankResource(
         navigation.cancelManualLoad()
         val active = ensureManager()
         nativeProfile = configuration.profile
+        customUserAgent = configuration.customUserAgent?.takeIf { nativeProfile == com.openminis.app.browser.UserAgentProfile.CUSTOM }
         nativeViewport = if (configuration.width > 0) configuration.width to configuration.height else null
         val dimensions = nativeViewport ?: configuration.profile.viewportSize
         (configuration.customUserAgent?.takeIf { configuration.profile == com.openminis.app.browser.UserAgentProfile.CUSTOM }
@@ -362,13 +544,8 @@ private class AndroidBlankResource(
 
     fun visiblePage(identity: Any): BrowserVisiblePage {
         check(visibleIdentity === identity && resourceLive()) { "BROWSER_VISIBLE_EXPIRED" }
-        val history = view.copyBackForwardList()
-        val url = view.url.orEmpty()
-        return BrowserVisiblePage(url, view.title.orEmpty(),
-            (maxOf(0, history.size - 100) until history.size).map { index ->
-                val item = history.getItemAtIndex(index)
-                item.url.orEmpty() to item.title.orEmpty()
-            }, view.canGoBack(), view.canGoForward(), navigation.phase != NavigationCallbacks.Phase.IDLE)
+        return BrowserVisiblePage(view.url.orEmpty(), view.title.orEmpty(), emptyList(),
+            hasNativeHistory(-1), hasNativeHistory(1), navigation.phase != NavigationCallbacks.Phase.IDLE)
     }
 
     fun visibleLoading(identity: Any): Boolean {
@@ -425,7 +602,7 @@ private class AndroidBlankResource(
             mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
         view.webViewClient = GuardedClient(view.webViewClient, ui, ::resourceLive, reject, navigation, requestOverride, ::callbackFence,
-            humanControl = { visibleLease != null },
+            humanControl = { visibleLease != null }, rendererGone = { if (!destroyed) rendererGone() },
             manualFinished = { url, title ->
                 if (lastVisibleHistory != url) {
                     lastVisibleHistory = url
@@ -449,6 +626,22 @@ private class AndroidBlankResource(
 
     private var nativeProfile = com.openminis.app.browser.UserAgentProfile.MOBILE_CHROME
     private var nativeViewport: Pair<Int, Int>? = null
+    private var customUserAgent: String? = null
+
+    fun configuration() = BrowserVisibleConfiguration(nativeProfile, customUserAgent,
+        nativeViewport?.first ?: 0, nativeViewport?.second ?: 0)
+
+    fun applyConfiguration(configuration: BrowserVisibleConfiguration) {
+        if (this.configuration() == configuration) return
+        val manager = ensureManager()
+        nativeProfile = configuration.profile
+        customUserAgent = configuration.customUserAgent
+        nativeViewport = if (configuration.width > 0) configuration.width to configuration.height else null
+        val dimensions = nativeViewport ?: nativeProfile.viewportSize
+        view.settings.userAgentString = customUserAgent ?: nativeProfile.userAgentString
+        manager.applyViewport(dimensions.first, dimensions.second)
+        appliedVisibleConfiguration = null
+    }
 
     override suspend fun executeCommand(command: BrowserCommand): BrowserActionResult {
         if (command.action !in OpenMinisCommandMapper.hostActions) return execute(OpenMinisCommandMapper.map(command))
@@ -458,7 +651,7 @@ private class AndroidBlankResource(
         val args = command.arguments
         val sequence = navigation.manualSequence
         val hasPage = !view.url.isNullOrBlank()
-        if (command.action == "go_back" && !view.canGoBack() || command.action == "go_forward" && !view.canGoForward())
+        if (command.action == "go_back" && !hasNativeHistory(-1) || command.action == "go_forward" && !hasNativeHistory(1))
             return BrowserActionResult(text = "No further history entry")
         navigation.enterManual()
         val started = System.nanoTime()
@@ -486,6 +679,7 @@ private class AndroidBlankResource(
                 "reload" -> if (hasPage) { check(navigation.manualOverride(checkNotNull(view.url), true)); view.reload() }
                 "set_user_agent" -> {
                     nativeProfile = checkNotNull(com.openminis.app.browser.UserAgentProfile.fromString(args["user_agent"] as String))
+                    customUserAgent = null
                     view.settings.userAgentString = nativeProfile.userAgentString
                     val dimensions = nativeViewport ?: nativeProfile.viewportSize
                     active.applyViewport(dimensions.first, dimensions.second)
@@ -692,6 +886,7 @@ private class GuardedClient(
     private val requestOverride: ((WebResourceRequest) -> WebResourceResponse?)?,
     private val callbackFence: (() -> Unit) -> Unit,
     private val humanControl: () -> Boolean,
+    private val rendererGone: () -> Unit,
     private val manualFinished: (String, String) -> Unit,
 ) : WebViewClient() {
     private fun blocked(url: String?, mainFrame: Boolean = false): Boolean {
@@ -743,7 +938,7 @@ private class GuardedClient(
             if (!humanControl()) postRequestFailure(reason)
         }
     private fun postRequestFailure(reason: String) {
-        try { ui.post { fenced { navigation.failed(reason) } } } catch (_: Exception) { reject(reason) }
+        try { ui.post { fenced { navigation.failed(reason) } } } catch (_: Exception) { if (live()) reject(reason) }
     }
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -805,7 +1000,7 @@ private class GuardedClient(
     }
 
     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-        if (live()) navigation.failed("BROWSER_OPENMINIS_RENDERER_FAILED")
+        rendererGone()
         return true
     }
 

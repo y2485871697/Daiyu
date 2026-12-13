@@ -39,6 +39,8 @@ internal class NavigationCallbacks(
     @Volatile var isManual: Boolean = false
         private set
 
+    @Synchronized fun hasObservedNavigation(): Boolean = used.isNotEmpty()
+
     @Synchronized fun enterManual() {
         check(phase == Phase.IDLE) { "BROWSER_OPENMINIS_NATIVE_ACTIVE" }
         isManual = true

@@ -147,7 +147,13 @@ internal class RunOrdinaryBrowserTools private constructor(
         opened(host)
         return host
     }
-    override fun markUnknown() { super.markUnknown(); confirmed.revoke() }
+    override fun markUnknown() {
+        super.markUnknown()
+        confirmed.revoke()
+        // Request teardown for this browser only, including any visual attachment. Keep the
+        // binding for the existing drain observer; teardown is not an execution receipt.
+        binding?.close()
+    }
     private fun observeDrain(done: (RunCatalogCloseResult) -> Unit) {
         val deadline = SystemClock.uptimeMillis() + 30_000L
         val poll = object : Runnable {

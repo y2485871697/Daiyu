@@ -101,7 +101,8 @@ private fun MoonRail(targets: MessageNavigationTargets, onNavigate: (MessageNavi
     val shade = if (dark) Color.Black else Color(0xFF493563)
     val rim = accent.copy(alpha = if (dark) .32f else .21f)
     val keyFill = accent.copy(alpha = if (dark) .25f else .14f).compositeOver(colors.surfaceVariant)
-    val keyInk = colors.onSurface.copy(alpha = if (dark) .75f else .25f).compositeOver(accent)
+    val keyInk = accent.copy(alpha = if (dark) .92f else .82f)
+    val disabledInk = colors.onSurface.copy(alpha = if (dark) .36f else .30f)
     Box(modifier.size(RailKeySize, RailHeight).testTag("chat-message-navigation")
         .shadow(7.dp, CircleShape, clip = false, ambientColor = shade.copy(alpha = .24f),
             spotColor = shade.copy(alpha = .30f))
@@ -128,7 +129,10 @@ private fun MoonRail(targets: MessageNavigationTargets, onNavigate: (MessageNavi
                         enabled -> keyFill
                         else -> colors.onSurface.copy(alpha = .045f)
                     },
-                    containerSize = 38.dp, tint = if (step) keyInk else colors.onSurfaceVariantSummary,
+                    containerSize = 38.dp,
+                    tint = if (enabled) {
+                        if (step) keyInk else accent.copy(alpha = if (dark) .86f else .72f)
+                    } else disabledInk,
                     iconSize = if (step) 23.dp else 21.dp, animateChanges = true)
             }
         }

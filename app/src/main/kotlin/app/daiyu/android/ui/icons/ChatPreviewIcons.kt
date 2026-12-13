@@ -125,19 +125,27 @@ internal object ChatPreviewIcons {
     }
 
     val NavigationTop: ImageVector by lazy {
-        previewIcon("NavigationTop") { outline("M5 5.5h14M5.5 17l6.5-6.5 6.5 6.5", 1.85f) }
+        previewIcon("NavigationTop") {
+            outline("M5.5 14.2 12 7.7l6.5 6.5M7.5 19 12 14.5l4.5 4.5", 1.65f)
+        }
     }
 
     val NavigationPrevious: ImageVector by lazy {
-        previewIcon("NavigationPrevious") { outline("M5.5 15 12 8.5 18.5 15", 2.4f) }
+        previewIcon("NavigationPrevious") {
+            outline("M5.5 15.4C8.1 12.1 10.2 9.3 12 9.3s3.9 2.8 6.5 6.1", 1.9f)
+        }
     }
 
     val NavigationNext: ImageVector by lazy {
-        previewIcon("NavigationNext") { outline("M5.5 9 12 15.5 18.5 9", 2.4f) }
+        previewIcon("NavigationNext") {
+            outline("M5.5 8.6C8.1 11.9 10.2 14.7 12 14.7s3.9-2.8 6.5-6.1", 1.9f)
+        }
     }
 
     val NavigationBottom: ImageVector by lazy {
-        previewIcon("NavigationBottom") { outline("M5 18.5h14M5.5 7l6.5 6.5 6.5-6.5", 1.85f) }
+        previewIcon("NavigationBottom") {
+            outline("M5.5 9.8 12 16.3l6.5-6.5M7.5 5 12 9.5 16.5 5", 1.65f)
+        }
     }
 
     val Send: ImageVector by lazy {

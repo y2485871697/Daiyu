@@ -31,6 +31,18 @@ class ChatMessageNavigationContract(unittest.TestCase):
         self.assertIn('if (backdrop == null) Modifier else Modifier.textureBlur(', controls)
         self.assertLess(controls.index('MoonRailGlass(backdrop,'), controls.index('ChatIconButton(icon,'))
 
+    def test_navigation_keeps_rail_surface_and_uses_soft_themed_linework(self):
+        icons = (CHAT.parent.parent.parent / 'icons' / 'ChatPreviewIcons.kt').read_text()
+        controls = (CHAT / 'ChatMessageNavigation.kt').read_text()
+        self.assertIn('M5.5 14.2 12 7.7l6.5 6.5', icons)
+        self.assertIn('C8.1 12.1 10.2 9.3 12 9.3s3.9 2.8 6.5 6.1', icons)
+        self.assertIn('C8.1 11.9 10.2 14.7 12 14.7s3.9-2.8 6.5-6.1', icons)
+        self.assertIn('val keyInk = accent.copy', controls)
+        self.assertIn('val disabledInk = colors.onSurface.copy', controls)
+        self.assertIn('tint = if (enabled)', controls)
+        self.assertIn('Box(modifier.size(RailKeySize, RailHeight)', controls)
+        self.assertIn('.clip(CircleShape)', controls)
+
     def test_moon_rail_shares_short_viewports_and_keeps_all_four_actions(self):
         controls = (CHAT / 'ChatMessageNavigation.kt').read_text()
         self.assertIn('RailKeySize = 48.dp', controls)

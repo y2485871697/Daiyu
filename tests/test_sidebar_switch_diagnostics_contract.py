@@ -13,13 +13,46 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('val sidebarSwitch = !initial && sidebarVisible && target == null', switch)
         self.assertIn('if (sidebarSwitch) SidebarSwitchTrace', switch)
         stages = ['SidebarSwitchTrace(id, lifecycleTraceId)', 'paneState = paneState.copy(selectedConversationId = id)',
-                  'read(id)', 'stage("recent_read"',
+                  'stage("read"', 'stage("recent_read_begin"', 'read(id)', 'stage("recent_read"',
                   'preparePaneSnapshot(', 'stage("recent_prepared"', 'prepareHistoryThumbnails(',
                   'stage("publish_begin"', 'select(snapshot.conversation, snapshot)', 'published(editorGeneration, attempt)',
                   'val asyncIndex', 'runInterruptible(Dispatchers.IO) { readHistoryIndex(snapshot.conversation.id, before, timestamps) }']
         offsets = [switch.index(stage) for stage in stages]
         self.assertEqual(offsets, sorted(offsets))
         self.assertIn('if (!published) switchTrace?.finish("not_published"', switch)
+
+    def test_recent_preparation_phases_are_observed_in_execution_order(self):
+        activity = (SRC / 'MainActivity.kt').read_text()
+        switch = activity.split('private fun selectPaneConversation(id: String, target:', 1)[1]
+        switch = switch.split('private fun prepareHistoryThumbnails', 1)[0]
+        self.assertIn('onStage = switchTrace?.let { timing -> { stage: String -> timing.stage(stage, attempt) } }', switch)
+        self.assertIn('stage("revision_retry", attempt, "reason=pane")', switch)
+        self.assertIn('stage("revision_retry", attempt, "reason=timeline")', switch)
+        self.assertLess(switch.index('stage("thumbnails_begin"'), switch.index('stage("thumbnails_ready"'))
+        prepare = activity.split('private fun preparePaneSnapshot(', 1)[1].split('private fun retainedConversation(', 1)[0]
+        events = ['onStage?.invoke("timeline_begin")', 'controller.timelineHistory(',
+                  'onStage?.invoke("markdown_begin")', 'prepareRestoredMarkdown(',
+                  'onStage?.invoke("tool_presentation_begin")', 'prepare(id, snapshot, checkActive)',
+                  'onStage?.invoke("tool_receipts_begin")', 'toolReceiptReader(',
+                  'onStage?.invoke("model_selection_begin")', 'controller.conversationModelEditing(',
+                  'onStage?.invoke("snapshot_finalize_begin")', 'return snapshot.copy(']
+        offsets = [prepare.index(event) for event in events]
+        self.assertEqual(sorted(offsets), offsets)
+
+    def test_projection_readiness_is_bounded_and_can_follow_the_first_draw(self):
+        trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
+        progress = trace.split('fun presentation(', 1)[1].split('fun listDraw(', 1)[0]
+        self.assertLess(progress.index('if (drawnOwner != owner || shownGeneration != generation) return'),
+                        progress.index('log("visible_projection_ready"'))
+        self.assertIn('closed.get() && !firstDrawObserved', progress)
+        self.assertIn('!closedBeforeDraw && !projectionReadyObserved', progress)
+        self.assertIn('SystemClock.uptimeMillis() - started < LIMIT_MS', progress)
+        self.assertIn('bit(1) && !bit(2) && !bit(4) && bit(8) && bit(16) && bit(32) && bit(128)', progress)
+        self.assertIn('(bit(64) || bit(512)) && snapshot.missing == 0', progress)
+        self.assertLess(progress.index('projectionReadyObserved = true'), progress.index('log("visible_projection_ready"'))
+        self.assertLess(progress.index('log("visible_projection_ready"'), progress.index('if (closed.get()) return'))
+        self.assertIn('firstDrawObserved = finish("first_draw"', trace)
+        self.assertNotIn('invalidate(', progress)
 
     def test_first_draw_requires_committed_target_owner_and_editor_generation(self):
         host = (SRC / 'ui/screens/chat/conversation/ChatPageHost.kt').read_text()
@@ -49,7 +82,7 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         messages = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         self.assertIn('presentationProgress?.invoke(ChatPresentationPhase.LIST, it)', messages)
         trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
-        self.assertIn('if (closed.get() || drawnOwner != owner || shownGeneration != generation) return', trace)
+        self.assertIn('if (drawnOwner != owner || shownGeneration != generation) return', trace)
         for gate in ('positionPending', 'scrollSettled', 'projectionMissing', 'committed', 'inputOwned'):
             self.assertIn(gate + '=', trace)
         self.assertIn('if (listSamples >= 16) return', trace)

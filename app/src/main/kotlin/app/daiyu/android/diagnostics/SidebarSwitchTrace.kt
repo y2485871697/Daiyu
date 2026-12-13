@@ -22,6 +22,8 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     @Volatile private var phase = "click"
     @Volatile private var pendingPulse = NO_PULSE
     private var shownGeneration: Long? = null // main thread only
+    private var firstDrawObserved = false
+    private var projectionReadyObserved = false
     private var lastPageFlags: Long? = null // main thread only
     private var lastListFlags: Long? = null // main thread only
     private var lastListMissing = -1 // main thread only
@@ -50,9 +52,20 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     }
 
     fun presentation(drawnOwner: String?, generation: Long, kind: ChatPresentationPhase, snapshot: ChatPresentationSnapshot) {
-        if (closed.get() || drawnOwner != owner || shownGeneration != generation) return
+        if (drawnOwner != owner || shownGeneration != generation) return
         val flags = snapshot.flags
         fun bit(mask: Long) = flags and mask != 0L
+        val closedBeforeDraw = closed.get() && !firstDrawObserved
+        // A committed sidebar page may draw before its visible Markdown projections finish.
+        // Observe the existing list readiness signal without requesting layout or another draw.
+        if (!closedBeforeDraw && !projectionReadyObserved && kind == ChatPresentationPhase.LIST &&
+            SystemClock.uptimeMillis() - started < LIMIT_MS && snapshot.width > 0 && snapshot.height > 0 &&
+            bit(1) && !bit(2) && !bit(4) && bit(8) && bit(16) && bit(32) && bit(128) &&
+            (bit(64) || bit(512)) && snapshot.missing == 0) {
+            projectionReadyObserved = true
+            log("visible_projection_ready", "rows=${snapshot.rows} empty=${bit(64)} afterFirstDraw=$firstDrawObserved")
+        }
+        if (closed.get()) return
         when (kind) {
             ChatPresentationPhase.PAGE -> {
                 if (flags == lastPageFlags) return
@@ -100,8 +113,8 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         if (drawnOwner != owner || shownGeneration != generation) return false
         if (closed.get()) return false
         if (sidebarOpen && motionUntil == 0L) motionUntil = SystemClock.uptimeMillis() + MOTION_WINDOW_MS
-        finish("first_draw", "drawerOpen=$sidebarOpen")
-        return true
+        firstDrawObserved = finish("first_draw", "drawerOpen=$sidebarOpen")
+        return firstDrawObserved
     }
 
     /** Submission after the Compose draw, not proof of which pixels the display showed. */
@@ -130,11 +143,12 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         }, 2_000L)
     }
 
-    fun finish(reason: String, detail: String = "") {
-        if (!closed.compareAndSet(false, true)) return
+    fun finish(reason: String, detail: String = ""): Boolean {
+        if (!closed.compareAndSet(false, true)) return false
         watchdog.cancel(false)
         main.removeCallbacks(pulse)
         log(reason, "lastStage=$phase $detail")
+        return true
     }
 
     private fun checkMain() {

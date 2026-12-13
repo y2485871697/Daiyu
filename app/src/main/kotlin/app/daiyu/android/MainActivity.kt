@@ -7421,6 +7421,7 @@ class MainActivity : ComponentActivity() {
                     val revision = currentPaneRevision()
                     val timestamps = appearance.messageTimestampsEnabled
                     val snapshot = withContext(Dispatchers.IO) {
+                        switchTrace?.stage("recent_read_begin", attempt)
                         val readSnapshot = read(id) ?: return@withContext null
                         trace(HC.HISTORY_HIT_RECENT_READY, (readSnapshot.display?.rows?.size ?: readSnapshot.messages.size).toLong())
                         switchTrace?.stage("recent_read", attempt,
@@ -7454,7 +7455,10 @@ class MainActivity : ComponentActivity() {
                         }
                         val snapshot = readSnapshot.copy(indexedHistory = indexed,
                             scrollTarget = target ?: bookmark?.navigation(), sidebarSwitch = sidebarSwitch)
-                        val prepared = preparePaneSnapshot(id, snapshot, prepare, revision.data) { context.ensureActive() }
+                        val prepared = preparePaneSnapshot(id, snapshot, prepare, revision.data,
+                            onStage = switchTrace?.let { timing -> { stage: String -> timing.stage(stage, attempt) } }) {
+                            context.ensureActive()
+                        }
                         switchTrace?.stage("recent_prepared", attempt)
                         if (!initial && prepared.display != null && !controller.isMainContextCompressing(prepared.conversation.id)) {
                             switchTrace?.stage("thumbnails_begin", attempt)
@@ -7474,6 +7478,7 @@ class MainActivity : ComponentActivity() {
                         return@launch
                     }
                     if (revision != currentPaneRevision()) {
+                        switchTrace?.stage("revision_retry", attempt, "reason=pane")
                         trace(HC.HISTORY_HIT_REVISION_RETRY, (revisionRetries + 1).toLong())
                         if (revisionRetries++ == 0 && initial) logChatRestore("retry", "reason=paneRevision")
                         continue
@@ -7487,6 +7492,7 @@ class MainActivity : ComponentActivity() {
                         break
                     }
                     if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion) {
+                        switchTrace?.stage("revision_retry", attempt, "reason=timeline")
                         trace(HC.HISTORY_HIT_TIMELINE_RETRY, (revisionRetries + 1).toLong())
                         if (revisionRetries++ == 0 && initial) logChatRestore("retry", "reason=timelineRevision")
                         continue
@@ -7639,8 +7645,9 @@ class MainActivity : ComponentActivity() {
 
     private fun preparePaneSnapshot(id: String, snapshot: PaneConversationSnapshot,
         prepare: (String, PaneConversationSnapshot, () -> Unit) -> app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache,
-        receiptData: Long, checkActive: () -> Unit): PaneConversationSnapshot {
+        receiptData: Long, onStage: ((String) -> Unit)? = null, checkActive: () -> Unit): PaneConversationSnapshot {
         checkActive()
+        onStage?.invoke("timeline_begin")
         val timelineRevision = controller.timelineVersion
         val timeline = try {
             val anchors = snapshot.display?.let { app.daiyu.android.timeline.displayTimelineAnchors(it) }
@@ -7649,6 +7656,7 @@ class MainActivity : ComponentActivity() {
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { null }
         checkActive()
+        onStage?.invoke("markdown_begin")
         try {
             if (snapshot.display != null) {
                 app.daiyu.android.ui.screens.chat.conversation.prepareRestoredMarkdown(snapshot.display, checkActive = checkActive)
@@ -7656,20 +7664,24 @@ class MainActivity : ComponentActivity() {
                 snapshot.messages.map { it.second }, checkActive = checkActive)
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { /* Optional AST preparation must not hide intact history. */ }
+        onStage?.invoke("tool_presentation_begin")
         val presentations = try { prepare(id, snapshot, checkActive) }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { null }
         checkActive()
+        onStage?.invoke("tool_receipts_begin")
         val toolReceipts = try { toolReceiptReader(snapshot.messages.map { it.second }, snapshot.display) }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { null }
         checkActive()
+        onStage?.invoke("model_selection_begin")
         val modelSelection = try {
             val (editor, editing) = controller.conversationModelEditing(snapshot.conversation.id)
             ChatGptSpeedSelection(editor, editing)
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { null }
         checkActive()
+        onStage?.invoke("snapshot_finalize_begin")
         return snapshot.copy(presentations = presentations, timeline = timeline, timelineRevision = timelineRevision,
             modelSelection = modelSelection, toolReceipts = toolReceipts,
             receiptKey = toolReceipts?.let { ToolReceiptKey(snapshot.conversation.id, receiptData, 0L,

@@ -58,7 +58,7 @@ internal object RuntimeDiagnostics {
         TERMINAL_DRAIN_STOP_PENDING, TERMINAL_DRAIN_BUDGET_EXHAUSTED, TERMINAL_DRAIN_OWNER_PENDING,
         TERMINAL_DRAIN_DISPATCH_PENDING,
         TERMINAL_DRAIN_STARTUP_PENDING, TERMINAL_DRAIN_PROCESS_WAIT, TERMINAL_DRAIN_OUTPUT_WAIT,
-        TERMINAL_DRAIN_HANDLE_MISSING, TERMINAL_DRAIN_OBSERVER_FAILED,
+        TERMINAL_DRAIN_HANDLE_MISSING, TERMINAL_DRAIN_OBSERVER_FAILED, TERMINAL_DRAIN_ANDROID_ROOT_WRAPPER_WAIT,
 
         SPEECH_REQUEST_INVALID, SPEECH_TRANSPORT_FAILED, SPEECH_HTTP_REJECTED, SPEECH_RESPONSE_TOO_LARGE,
         SPEECH_RESPONSE_EMPTY, SPEECH_AUDIO_REJECTED, SPEECH_AUDIO_SIZE_INVALID, SPEECH_AUTHORIZATION_DENIED,
@@ -66,7 +66,7 @@ internal object RuntimeDiagnostics {
         SEARCH_WIRE_CHAT, SEARCH_WIRE_RESPONSES, SEARCH_WIRE_NONE, SEARCH_WIRE_RESUME,
         SEARCH_SEND_ATTEMPTED, SEARCH_SEND_COMPLETED, SEARCH_RUNNING, SEARCH_COMPLETED, SEARCH_FAILED,
         SEARCH_INCOMPLETE, SEARCH_NO_RECEIPT, SEARCH_RESPONSE_ENDED, SEARCH_RESPONSE_INTERRUPTED,
-        COMMAND_COMPLETION_WAITING, COMMAND_COMPLETION_VERIFIED,
+        COMMAND_COMPLETION_WAITING, COMMAND_COMPLETION_VERIFIED, COMMAND_COMPLETION_UNKNOWN,
         DELETE_REQUESTED, DELETE_OWNER_BUSY, DELETE_GLOBAL_BUSY, DELETE_WORKER_STARTED, DELETE_WORKER_FAILED, DELETE_COMPLETED,
         BEGIN,
         CACHE_POLICY_NONE, CACHE_POLICY_5M, CACHE_POLICY_1H,
@@ -499,6 +499,15 @@ internal object RuntimeDiagnostics {
         emit(stage, code, 0, 0, count, size, critical = code == Code.REJECTED || code == Code.UNKNOWN,
             sourceEpoch = sourceEpoch)
 
+    internal fun androidRootWrapperDrainWait(elapsedMs: Long, outputComplete: Boolean) =
+        emit(Stage.RUN_CLEANUP, Code.TERMINAL_DRAIN_ANDROID_ROOT_WRAPPER_WAIT, 0, elapsedMs,
+            if (outputComplete) 1 else 0, -1)
+
+    internal fun terminalCommandUnconfirmed(reason: String, timeoutMs: Long, elapsedMs: Long) =
+        emit(Stage.TOOL_EXECUTION, Code.COMMAND_COMPLETION_UNKNOWN, 0, elapsedMs, timeoutMs, -1,
+            terminalReason = app.daiyu.android.domain.TerminalUnknownDiagnostic.validatedReason(reason)
+                ?: "completion_unconfirmed")
+
     enum class ConversationDeleteBlock {
         EMPTY_SELECTION, NOT_READY, RECOVERY_FAILED, CONTROLLER_CLOSED, DATA_OPERATION, PREPARATION,
         CONVERSATION_CONFIGURATION, CATALOG_READERS, GENERATION_READERS, GENERATION_ENTRY,
@@ -688,12 +697,12 @@ internal object RuntimeDiagnostics {
 
     private fun emit(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
         failure: Throwable? = null, owner: Thread = Thread.currentThread(), critical: Boolean = false, stack: Boolean = false, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, sourceEpoch: Long = generation.get(), attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null,
-        deletionBlock: ConversationDeleteBlock? = null) {
+        deletionBlock: ConversationDeleteBlock? = null, terminalReason: String? = null) {
         val epoch = sourceEpoch
         if (directory == null || (!enabled && attachment == null && presentation == null) || epoch != generation.get()) return
         try {
             val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment, presentation,
-                imageSendTimings = imageSendTimings, deletionBlock = deletionBlock)
+                imageSendTimings = imageSendTimings, deletionBlock = deletionBlock, terminalReason = terminalReason)
             val retainProtocol = (failure as? app.daiyu.android.domain.ModelRequestException)?.failure ==
                 app.daiyu.android.domain.ModelFailure.PROTOCOL
             executor.execute {
@@ -701,7 +710,8 @@ internal object RuntimeDiagnostics {
                     if (generation.get() != epoch) return@withLock
                     if (retainProtocol) appendRetainedRow(PROTOCOL_FAILURES, row)
                     if (stage == Stage.RUN_SLICE_FAILURE) appendRetainedRow(RUN_SLICE_FAILURES, row)
-                    if (stage == Stage.RUN_CLEANUP) appendRetainedRow(RUN_CLEANUP_FAILURES, row)
+                    if (stage == Stage.RUN_CLEANUP || code == Code.COMMAND_COMPLETION_UNKNOWN)
+                        appendRetainedRow(RUN_CLEANUP_FAILURES, row)
                     if (stage == Stage.ATTACHMENT_ENTRY)
                         appendRetainedRow(ATTACHMENT_ENTRIES, row, limit = ATTACHMENT_ENTRY_LIMIT)
                     if (imageSendTimings != null) appendRetainedRow(IMAGE_SEND_TIMINGS, row)
@@ -721,7 +731,7 @@ internal object RuntimeDiagnostics {
 
     private fun row(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
         failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null,
-        deletionBlock: ConversationDeleteBlock? = null): String {
+        deletionBlock: ConversationDeleteBlock? = null, terminalReason: String? = null): String {
         val runtime = Runtime.getRuntime()
         val value = JSONObject().put("time_ms", System.currentTimeMillis()).put("stage", stage.name).put("code", code.name)
             .put("process_id", processId).put("process_started_ns", processStartedNs)
@@ -732,6 +742,7 @@ internal object RuntimeDiagnostics {
         if (presentation != null) value.put("presentation", presentation)
         if (imageSendTimings != null) value.put("image_send_through_ms", imageSendTimings.json())
         if (deletionBlock != null) value.put("deletion_blocker", deletionBlock.name)
+        if (terminalReason != null) value.put("terminal_reason", terminalReason)
         if (pixels != null) {
             fun bounds(region: app.daiyu.android.gui.GuiBounds) =
                 JSONArray(listOf(region.left, region.top, region.right, region.bottom))

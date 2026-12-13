@@ -2,6 +2,7 @@ package app.daiyu.android.terminal
 
 import android.content.Context
 import android.content.ContextWrapper
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -73,6 +74,40 @@ class TerminalRegistryRetentionTest {
         for (name in listOf("handle", "reader", "startupCleanup")) {
             val resource = job.javaClass.getDeclaredField(name).apply { isAccessible = true }
             assertNull(name, resource.get(job))
+        }
+    }
+
+    @Test fun rootWrapperWaitIsDistinguishedFromMissingShellAndDoesNotSignalIt() = fixture { root, registry, session ->
+        val process = TestProcess(active = true)
+        registry.backendOverride = SelectedBackend("android", 0, true, listOf("not-executed"), emptyMap(), root, false)
+        registry.processPidReader = { -1L }
+        registry.shellPidReader = { TerminalProcessIdentity.PidRead(-1L, "shell_pid_exited") }
+        registry.startProcess = { process }
+        RuntimeDiagnostics.install(Files.createTempDirectory("terminal-wrapper-trace").toFile())
+        RuntimeDiagnostics.clear()
+        RuntimeDiagnostics.enabled = true
+        try {
+            val started = registry.execute("terminal_exec", command(session, 912, "async"))
+            assertEquals("dispatched", started.getString("state"))
+            val id = started.getString("job_id")
+            registry.close()
+            assertFalse(registry.awaitOrdinaryTermination(20))
+            assertTrue(process.isAlive)
+            val exported = RuntimeDiagnostics.export()
+            val rows = (0 until exported.length()).map(exported::getJSONObject)
+            val generic = rows.single { it.optString("code") == "TERMINAL_DRAIN_PROCESS_WAIT" }
+            assertEquals(1, generic.getInt("revision_or_count")) // shell PID absent
+            val wrapper = rows.single { it.optString("code") == "TERMINAL_DRAIN_ANDROID_ROOT_WRAPPER_WAIT" }
+            assertEquals("RUN_CLEANUP", wrapper.getString("stage"))
+            assertTrue(wrapper.has("elapsed_ms"))
+            assertFalse(wrapper.toString().contains(id))
+            assertFalse(wrapper.toString().contains("printf retained"))
+            process.destroy()
+            assertTrue(registry.awaitOrdinaryTermination(2000))
+        } finally {
+            process.destroy()
+            RuntimeDiagnostics.enabled = false
+            RuntimeDiagnostics.clear()
         }
     }
 

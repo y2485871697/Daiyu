@@ -716,9 +716,15 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                     return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_HANDLE_MISSING, job)
                 continue
             }
-            val remaining = deadline - System.nanoTime()
+            val waitStarted = System.nanoTime()
+            val remaining = deadline - waitStarted
             if (handle.process.isAlive && (remaining <= 0 || !handle.process.waitFor(remaining, TimeUnit.NANOSECONDS))) {
-                (handle.process as? RootScopeCommandProcess)?.recordUnconfirmedDrain()
+                if (handle.process is RootScopeCommandProcess) handle.process.recordUnconfirmedDrain()
+                else if (job.backend.name == "android" && job.backend.root) {
+                    // This handle is the Root launcher, not proof of the command shell's liveness.
+                    RuntimeDiagnostics.androidRootWrapperDrainWait(
+                        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStarted), job.outputComplete)
+                }
                 return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_PROCESS_WAIT, job)
             }
             if (reader == null) return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_OUTPUT_WAIT, job)

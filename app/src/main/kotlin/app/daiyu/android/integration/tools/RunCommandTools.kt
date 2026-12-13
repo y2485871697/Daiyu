@@ -1,6 +1,7 @@
 package app.daiyu.android.integration.tools
 
 import android.content.Context
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.RunExecutionOwner
 import app.daiyu.android.domain.tools.*
@@ -430,6 +431,8 @@ internal class RunCommandTools(
         catch (failure: Exception) {
             if (failure is InterruptedException) Thread.currentThread().interrupt()
             synchronized(lock) { unknown = true }
+            RuntimeDiagnostics.terminalCommandUnconfirmed("transport_receipt_lost", timeout,
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStarted))
             return ExecutionReceipt.Unknown(TerminalUnknownDiagnostic.encode(null, "transport_receipt_lost"))
         }
         val waitNanos = TimeUnit.MILLISECONDS.toNanos(timeout + RECEIPT_GRACE_MILLIS)
@@ -458,10 +461,8 @@ internal class RunCommandTools(
                 }
         fun unconfirmed(why: String = reason(raw)): ExecutionReceipt.Unknown {
             retainWait()
-            app.daiyu.android.diagnostics.RuntimeDiagnostics.event(
-                app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.TOOL_EXECUTION,
-                app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.COMMAND_COMPLETION_WAITING,
-                count = timeout)
+            RuntimeDiagnostics.terminalCommandUnconfirmed(why, timeout,
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStarted))
             return ExecutionReceipt.Unknown(TerminalUnknownDiagnostic.encode(jobId, why))
         }
         while (record != null && TerminalJobCompletionEvidence.pending(raw, record) != null) {

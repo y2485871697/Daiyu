@@ -1,5 +1,6 @@
 package app.daiyu.android.integration.tools
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.RunExecutionOwner
 import app.daiyu.android.domain.tools.*
@@ -9,6 +10,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 
 class RunCommandToolsTest {
     // Isolated adapter tests need a fresh owner, not the owner of a completed Runner.
@@ -446,6 +448,33 @@ class RunCommandToolsTest {
         val missing = Fixture().apply { exitCode = null }
         try { assertTrue(missing.dispatch() is DispatchOutcome.Unknown) }
         finally { missing.leaf.close() }
+    }
+
+    @Test fun commandUnknownRetainsSanitizedReasonAfterTraceChurn() {
+        val fixture = Fixture().apply { exitCode = null }
+        RuntimeDiagnostics.install(Files.createTempDirectory("terminal-unknown-trace").toFile())
+        RuntimeDiagnostics.clear()
+        RuntimeDiagnostics.enabled = true
+        try {
+            assertTrue(fixture.dispatch(timeout = 1234, command = "private command") is DispatchOutcome.Unknown)
+            RuntimeDiagnostics.terminalCommandUnconfirmed("private arbitrary reason", 500, 2)
+            RuntimeDiagnostics.awaitWrites()
+            repeat(8) {
+                repeat(48) { RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.UI_DISPATCH, RuntimeDiagnostics.Code.END) }
+                RuntimeDiagnostics.awaitWrites()
+            }
+            val exported = RuntimeDiagnostics.export()
+            val rows = (0 until exported.length()).map(exported::getJSONObject)
+                .filter { it.optString("code") == "COMMAND_COMPLETION_UNKNOWN" }
+            assertEquals("exit_receipt_missing", rows.single { it.getLong("revision_or_count") == 1234L }.getString("terminal_reason"))
+            assertEquals("completion_unconfirmed", rows.single { it.getLong("revision_or_count") == 500L }.getString("terminal_reason"))
+            assertFalse(rows.toString().contains("private"))
+            assertEquals(1, fixture.executions)
+        } finally {
+            fixture.leaf.close()
+            RuntimeDiagnostics.enabled = false
+            RuntimeDiagnostics.clear()
+        }
     }
 
     @Test fun fileImagesRequireAHostReceiptAndTheExactCurrentOwner() {

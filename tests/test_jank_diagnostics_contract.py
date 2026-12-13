@@ -92,6 +92,19 @@ class JankDiagnosticsContract(unittest.TestCase):
         for field in ('total_consumed_y_px', 'anchor_index', 'anchor_offset_px', 'preceding_height_px'):
             self.assertIn('"' + field + '"', draw)
 
+    def test_tail_edge_handoff_compares_nested_scroll_with_the_original_pointer(self):
+        chat = (APP / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        pointer = chat.split('val tracePointer =', 1)[1].split('val movement =', 1)[0]
+        self.assertIn('ChatGeometryTrace.active', pointer)
+        self.assertIn('handoffPointer.begin(touchEpoch, down.uptimeMillis)', pointer)
+        self.assertIn('change.position.y - change.previousPosition.y', pointer)
+        self.assertLess(pointer.index('PointerEventPass.Initial'), pointer.index('PointerEventPass.Final'))
+        self.assertNotIn('.consume(', pointer)
+        probe = chat.split('private fun traceHandoffScroll', 1)[1].split('override fun onPreScroll', 1)[0]
+        for token in ('handoffPointer.epoch == touchEpoch && handoff.edgeHandoffTouchEpoch == touchEpoch',
+                      'handoffPointer.totalY - handoff.edgeHandoffPointerTotalY', '"pointer_last_dy_px"', '"pointer_pressed"'):
+            self.assertIn(token, probe)
+
     def test_main_looper_probe_is_capture_bounded(self):
         s = (APP/'diagnostics/WindowFramePerformance.kt').read_text()
         self.assertIn('looperProbe.update(handler.takeIf { log.captureEpoch() != null })', s)

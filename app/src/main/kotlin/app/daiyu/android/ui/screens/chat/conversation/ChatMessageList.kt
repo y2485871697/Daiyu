@@ -246,6 +246,33 @@ internal class StreamingTextClearance {
         height <= availableHeight(coordinates) + .01f
 }
 
+// Non-snapshot bookkeeping for an opted-in trace, not a second gesture recognizer.
+private class ChatHandoffPointerTrace {
+    var epoch = -1L
+    var sequence = 0
+    var deltaY = 0f
+    var totalY = 0f
+    var uptimeMs = 0L
+    var pressed = false
+
+    fun begin(gesture: Long, uptime: Long) {
+        epoch = gesture
+        sequence = 0
+        deltaY = 0f
+        totalY = 0f
+        uptimeMs = uptime
+        pressed = true
+    }
+
+    fun observe(delta: Float, uptime: Long, isPressed: Boolean) {
+        sequence++
+        deltaY = delta
+        totalY += delta
+        uptimeMs = uptime
+        pressed = isPressed
+    }
+}
+
 internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementModifier {
     var remeasurement: Remeasurement? = null
         private set
@@ -270,6 +297,9 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementM
     var edgeHandoffDrawCount = 0
     var edgeHandoffScrollSamples = 0
     var edgeHandoffConsumedY = 0f
+    var edgeHandoffTouchEpoch = -1L
+    var edgeHandoffPointerSequence = 0
+    var edgeHandoffPointerTotalY = 0f
     var edgeHandoffExpectedOrigin: Int? = null
     // Coordinates are reused in place; publish only changes to the draw clip's geometry.
     var viewportCoordinates by mutableStateOf<LayoutCoordinates?>(null, neverEqualPolicy())
@@ -639,6 +669,7 @@ internal fun ChatMessageList(
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex,
         initialFirstVisibleItemScrollOffset = restoreOffset, prefetchStrategy = rowPrefetch)
     val dragging by listState.interactionSource.collectIsDraggedAsState()
+    val handoffPointer = remember(listState) { ChatHandoffPointerTrace() }
     val followIntentState = rememberSaveable { mutableStateOf(true) }
     var followBottom by followIntentState
     var wasDragged by remember { mutableStateOf(false) }
@@ -1358,10 +1389,17 @@ internal fun ChatMessageList(
                     viewport.edgeHandoffDrawCount = 0
                     viewport.edgeHandoffScrollSamples = 0
                     viewport.edgeHandoffConsumedY = 0f
+                    val samePointer = handoffPointer.epoch == epoch
+                    viewport.edgeHandoffTouchEpoch = if (samePointer) epoch else -1L
+                    viewport.edgeHandoffPointerSequence = if (samePointer) handoffPointer.sequence else 0
+                    viewport.edgeHandoffPointerTotalY = if (samePointer) handoffPointer.totalY else 0f
                     viewport.edgeHandoffDrawUntilNs = System.nanoTime() + 200_000_000L
                     app.daiyu.android.diagnostics.ChatGeometryTrace.record("chat_tail_edge_handoff",
                         "owner" to viewport.diagnosticOwner, "touch_epoch" to epoch,
                         "remaining_y_px" to remainder, "requested_anchor_delta_px" to delta,
+                        "pointer_seq" to handoffPointer.sequence.takeIf { samePointer },
+                        "pointer_total_y_px" to handoffPointer.totalY.takeIf { samePointer },
+                        "pointer_pressed" to handoffPointer.pressed.takeIf { samePointer },
                         "row_origin_before_px" to originBefore,
                         "row_origin_after_px" to layout.visibleItemsInfo.firstOrNull { it.key == key }?.offset,
                         "first_index_before" to index, "first_offset_before_px" to offset,
@@ -1647,10 +1685,16 @@ internal fun ChatMessageList(
                 handoff.edgeHandoffScrollSamples++
                 val layout = listState.layoutInfo
                 val row = layout.visibleItemsInfo.firstOrNull { it.key == assistantOwnerKey }
+                val samePointer = handoffPointer.epoch == touchEpoch && handoff.edgeHandoffTouchEpoch == touchEpoch
                 app.daiyu.android.diagnostics.ChatGeometryTrace.sample("chat_tail_edge_handoff_scroll",
                     "owner" to handoff.diagnosticOwner, "stage" to stage, "touch_epoch" to touchEpoch,
                     "user_input" to (source == NestedScrollSource.UserInput), "available_y_px" to available.y,
                     "consumed_y_px" to consumedY, "total_consumed_y_px" to handoff.edgeHandoffConsumedY,
+                    "pointer_events_since_handoff" to (handoffPointer.sequence - handoff.edgeHandoffPointerSequence).takeIf { samePointer },
+                    "pointer_y_since_handoff_px" to (handoffPointer.totalY - handoff.edgeHandoffPointerTotalY).takeIf { samePointer },
+                    "pointer_last_dy_px" to handoffPointer.deltaY.takeIf { samePointer },
+                    "pointer_last_uptime_ms" to handoffPointer.uptimeMs.takeIf { samePointer },
+                    "pointer_pressed" to handoffPointer.pressed.takeIf { samePointer },
                     "anchor_index" to listState.firstVisibleItemIndex, "anchor_offset_px" to listState.firstVisibleItemScrollOffset,
                     "row_offset_px" to row?.offset)
             }
@@ -2497,7 +2541,16 @@ internal fun ChatMessageList(
                 touchEpoch++
                 navigationAnchor = null
                 historyGestureObserved = false
+                val tracePointer = app.daiyu.android.diagnostics.ChatGeometryTrace.active
+                if (tracePointer) handoffPointer.begin(touchEpoch, down.uptimeMillis)
                 do {
+                    if (tracePointer) {
+                        // Sample before nested scroll dispatch on Main, without consuming the event.
+                        val initial = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = initial.changes.firstOrNull { it.id == down.id }
+                        if (change != null) handoffPointer.observe(change.position.y - change.previousPosition.y,
+                            change.uptimeMillis, change.pressed)
+                    }
                     val event = awaitPointerEvent(PointerEventPass.Final)
                     val movement = event.changes.firstOrNull { it.id == down.id }?.let { it.position - down.position }
                     if (movement != null && abs(movement.y) > viewConfiguration.touchSlop &&

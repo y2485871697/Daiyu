@@ -1043,13 +1043,17 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         try {
             ui.runOnUiThread { revision = 7L }
             assertTrue(receipts.isEmpty())
-            advanceUntilObserved("old workflow closes and the native draw releases the exact revision") { receipts.isNotEmpty() }
-            // The queue target stops matching before the old row is projected as a sealed prefix.
+            advanceUntilObserved("native draw releases the exact revision") { receipts.isNotEmpty() }
+            // Animation can still keep outgoing nodes mounted when the queue target stops matching.
+            // Observe the direction on every frame, then verify that the old detail really unmounts.
             ui.runOnUiThread { revision = null }
             repeat(24) {
                 ui.mainClock.advanceTimeByFrame()
                 header.assert(SemanticsMatcher.expectValue(expanded, "已折叠"))
-                ui.onNodeWithTag("tool-step:queued-old", useUnmergedTree = true).assertDoesNotExist()
+            }
+            advanceUntilObserved("old detail unmounts without reopening") {
+                header.assert(SemanticsMatcher.expectValue(expanded, "已折叠"))
+                ui.onAllNodesWithTag("tool-step:queued-old", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
             }
         } catch (failure: AssertionError) {
             throw AssertionError("Queued workflow admission frames:\n${synchronized(trace) { trace.joinToString("\n") }}", failure)
@@ -1060,7 +1064,8 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         ui.onNodeWithText(user.text).assertDoesNotExist()
         ui.onNodeWithTag("tool-step:queued-next", useUnmergedTree = true).assertDoesNotExist()
         ui.runOnUiThread {
-            turns = listOf(turn.copy(workflowPrefixSealed = true), user, next)
+            val sealedWork = checkNotNull(turn.workflowContent().work).copy(running = false, summary = "已完成")
+            turns = listOf(turn.copy(workflowPrefixSealed = true, workProcess = sealedWork), user, next)
         }
         ui.onNodeWithText(user.text).assertExists()
         ui.onNodeWithTag("tool-step:queued-next", useUnmergedTree = true).assertExists()

@@ -69,6 +69,67 @@ class BrowserProductionCompositionTest : InstrumentationTestCase() {
         return outcome as BrowserOutcome.Confirmed
     }
 
+    fun testDistinctHttpRedirectsToPreviouslyLoadedPageReproduceNavigationUnknown() {
+        val context = instrumentation.targetContext
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "browser-redirect-")
+        roots.add(root)
+        val loopback = java.net.InetAddress.getByName("127.0.0.1")
+        java.net.ServerSocket(0, 8, loopback).use { server ->
+            val base = "http://127.0.0.1:${server.localPort}"
+            val requests = java.util.concurrent.ConcurrentLinkedQueue<String>()
+            val responder = java.util.concurrent.Executors.newSingleThreadExecutor()
+            val serving = responder.submit {
+                while (!server.isClosed) {
+                    try {
+                        server.accept().use { socket ->
+                            socket.soTimeout = 2_000
+                            val input = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                            val path = input.readLine()?.split(' ')?.getOrNull(1) ?: return@use
+                            while (input.readLine()?.isNotEmpty() == true) Unit
+                            requests.add(path)
+                            val redirect = path == "/news/filtered" || path == "/news/alternate"
+                            val body = when {
+                                path == "/" -> "<html><title>Landing</title><body>Landing fixture</body></html>"
+                                path == "/search" -> "<html><title>Search</title><body>Search fixture</body></html>"
+                                else -> ""
+                            }
+                            val status = if (redirect) "302 Found" else "200 OK"
+                            val location = if (redirect) "Location: $base/\r\n" else ""
+                            val response = "HTTP/1.1 $status\r\n${location}Content-Type: text/html; charset=utf-8\r\n" +
+                                "Content-Length: ${body.length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n$body"
+                            socket.getOutputStream().write(response.toByteArray(Charsets.US_ASCII))
+                        }
+                    } catch (failure: java.net.SocketException) {
+                        if (!server.isClosed) throw failure
+                    }
+                }
+            }
+            try {
+                val host = main {
+                    AndroidBrowserRunHost(context,
+                        BrowserGrant(BrowserOwner("redirect-${UUID.randomUUID()}", BrowserOwnerKind.MAIN), BrowserAccess.FULL), root,
+                        cookieEnvPath = { _, _ -> error("unused") }, cookieAuthorizeName = { _, _, _ -> false })
+                }.also(hosts::add)
+                confirmed(host, "action" to "new_tab")
+                confirmed(host, "action" to "navigate", "url" to "$base/search")
+                assertTrue(confirmed(host, "action" to "get_text").result.text.contains("Search fixture"))
+                val first = confirmed(host, "action" to "navigate", "url" to "$base/news/filtered")
+                assertTrue(first.result.text.contains("Navigated to $base/\n"))
+                assertTrue(confirmed(host, "action" to "get_text").result.text.contains("Landing fixture"))
+                // Diagnostic baseline: the requests differ; only the redirect destination repeats.
+                // Do not retry the second request if the browser cannot confirm it.
+                assertEquals(BrowserOutcome.Unknown,
+                    host.execute(mapOf("action" to "navigate", "url" to "$base/news/alternate")))
+                assertEquals(listOf("/search", "/news/filtered", "/", "/news/alternate"),
+                    requests.filter { it != "/favicon.ico" })
+            } finally {
+                server.close()
+                responder.shutdownNow()
+                serving.get(5, TimeUnit.SECONDS)
+            }
+        }
+    }
+
     fun testBlockedSubframeDoesNotDiscardCompletedNavigation() {
         val requests = java.util.concurrent.atomic.AtomicInteger()
         val host = host(mainFrameRequests = requests)

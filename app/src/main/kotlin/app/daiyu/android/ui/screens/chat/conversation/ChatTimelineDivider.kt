@@ -14,7 +14,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -22,10 +24,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.timeline.CompressionActivity
-import app.daiyu.android.ui.components.LocalConversationDrawerOpen
+import app.daiyu.android.ui.components.LocalConversationDrawerBounds
+import kotlin.math.roundToInt
 import app.daiyu.android.ui.haptics.clickable
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
@@ -137,18 +142,32 @@ internal fun ChatTimelineDivider(entry: ChatTimelineEntry, trailingGap: Dp = 0.d
 internal fun ChatFailureDivider(id: String, details: String) {
     TimelineNotice("request-error:$id", "请求失败", "错误详情", true, false,
         { app.daiyu.android.model.reconnect.reconnectErrorDetailsForDisplay(details) },
-        labelAtEnd = LocalConversationDrawerOpen.current)
+        centerOutsideDrawer = true)
 }
 
 @Composable
 private fun TimelineNotice(id: String, label: String, title: String, hasDetails: Boolean,
     compression: Boolean, summary: () -> String, compressorLabel: String = "", trailingGap: Dp = 0.dp,
-    labelAtEnd: Boolean = false) {
+    centerOutsideDrawer: Boolean = false) {
     var showDetails by remember(id) { mutableStateOf(false) }
     val line = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .5f)
     val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val traceOwner = remember(id) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
     val coordinates = remember(id) { arrayOfNulls<LayoutCoordinates>(1) }
+    val drawer = if (centerOutsideDrawer) LocalConversationDrawerBounds.current else null
+    val visibleWidth = if (drawer == null) Modifier else {
+        var rowLeft by remember(id) { mutableFloatStateOf(Float.NaN) }
+        // Measure the two lines at equal widths inside the uncovered portion of this row.
+        // Read the drawer bounds during layout so swiping it doesn't recompose the chat.
+        Modifier.onGloballyPositioned { rowLeft = it.positionInRoot().x }.layout { measurable, constraints ->
+            val bounds = drawer.value
+            val covered = if (bounds.width <= 0f || !rowLeft.isFinite() || !constraints.hasBoundedWidth) 0
+                else (if (layoutDirection == LayoutDirection.Ltr) bounds.right - rowLeft
+                    else rowLeft + constraints.maxWidth - bounds.left).roundToInt().coerceIn(0, constraints.maxWidth)
+            val placeable = measurable.measure(constraints.offset(horizontal = -covered))
+            layout(placeable.width + covered, placeable.height) { placeable.placeRelative(covered, 0) }
+        }
+    }
     // The following list spacing (or composer clearance) is already outside this row.
     // Rebalance it without shrinking the existing gap or moving the click target independently.
     val bottom = (10.dp - trailingGap / 2f).coerceAtLeast(0.dp)
@@ -164,12 +183,12 @@ private fun TimelineNotice(id: String, label: String, title: String, hasDetails:
                     "visible_top_px" to placed?.boundsInWindow()?.top,
                     "visible_bottom_px" to placed?.boundsInWindow()?.bottom)
             }
-        }.testTag("timeline:$id").padding(top = top, bottom = bottom),
+        }.testTag("timeline:$id").padding(top = top, bottom = bottom).then(visibleWidth),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-left:$id"))
         Row(Modifier.clip(RoundedCornerShape(8.dp)).then(if (!hasDetails) Modifier else Modifier.clickable(
             interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = hasDetails, onClick = { showDetails = true }))
-            .semantics { contentDescription = if (hasDetails) "$label. $title" else label }.padding(horizontal = if (labelAtEnd) 2.dp else 8.dp, vertical = 2.dp),
+            .semantics { contentDescription = if (hasDetails) "$label. $title" else label }.padding(horizontal = if (centerOutsideDrawer) 4.dp else 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (compression) {
                 Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(12.dp), tint = color)
@@ -178,9 +197,7 @@ private fun TimelineNotice(id: String, label: String, title: String, hasDetails:
             Text(label, style = MiuixTheme.textStyles.footnote2, color = color, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         }
-        // A fully open drawer covers the middle of the chat, not its trailing strip.
-        Box((if (labelAtEnd) Modifier.width(4.dp) else Modifier.weight(1f))
-            .height(.5.dp).background(line).testTag("timeline-line-right:$id"))
+        Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-right:$id"))
     }
     if (showDetails && hasDetails) {
         TimelineDetailsSheet(summary(), { showDetails = false }, title, compressorLabel)

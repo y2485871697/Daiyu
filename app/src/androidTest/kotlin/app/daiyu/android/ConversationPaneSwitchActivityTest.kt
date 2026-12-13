@@ -11,6 +11,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Job
+import kotlin.math.abs
 
 class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
     @Suppress("UNCHECKED_CAST")
@@ -338,11 +339,29 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
                             it.error?.contains(failure.userMessage) == true
                     }
             }
-            val divider = ui.onNodeWithText("请求失败").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            lateinit var key: String
+            mainThread {
+                key = chatState().turns.filterIsInstance<ChatTurnUi.Assistant>().last { it.ownerMessageId == owner.id.value }.listKey
+            }
+            val labelNode = ui.onNodeWithText("请求失败")
+            val rowNode = node("timeline:request-error:$key")
+            val label = labelNode.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val row = rowNode.fetchSemanticsNode().boundsInRoot
             val drawer = node("conversation-drawer").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            assertTrue("request failure label must be outside the drawer", divider.left >= drawer.right)
+            assertTrue("request failure label must be outside the drawer", label.left >= drawer.right)
+            assertTrue("open drawer: center the label in the exposed divider",
+                abs(label.center.x - (maxOf(row.left, drawer.right) + row.right) / 2f) <= 2f)
+            val leftLine = node("timeline-line-left:request-error:$key").fetchSemanticsNode().boundsInRoot
+            val rightLine = node("timeline-line-right:request-error:$key").fetchSemanticsNode().boundsInRoot
+            assertTrue("both sides of the exposed divider must balance", abs(leftLine.width - rightLine.width) <= 1f)
             node("drawer-conversation:${second.id.value}").assertIsDisplayed().assertIsSelected()
             ui.onNodeWithTag("chat-status").assertDoesNotExist()
+
+            mainThread { hostValue("dismissSidebar") }
+            ui.waitForIdle()
+            val closedLabel = labelNode.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val closedRow = rowNode.fetchSemanticsNode().boundsInRoot
+            assertTrue("closed drawer: center the label in the whole divider", abs(closedLabel.center.x - closedRow.center.x) <= 2f)
         } finally { session.release.countDown() }
     }
 

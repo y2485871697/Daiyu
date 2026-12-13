@@ -133,8 +133,18 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('selected?.id != id', refresh)
         self.assertIn('displayWindow = settled', refresh)
         self.assertIn('refreshDrawerTerminalDisplay(conversation.id, active)', host)
+
+    def test_failure_divider_centers_in_the_space_not_covered_by_drawer(self):
+        scaffold = (SRC / 'ui/components/ConversationSidePaneScaffold.kt').read_text()
+        self.assertIn('drawerBounds.value = it.boundsInRoot()', scaffold)
+        self.assertIn('LocalConversationDrawerBounds provides drawerBounds', scaffold)
         divider = (SRC / 'ui/screens/chat/conversation/ChatTimelineDivider.kt').read_text()
-        self.assertIn('labelAtEnd = LocalConversationDrawerOpen.current', divider)
+        self.assertIn('centerOutsideDrawer = true', divider)
+        self.assertIn('bounds.right - rowLeft', divider)
+        self.assertIn('constraints.offset(horizontal = -covered)', divider)
+        for side in ('left', 'right'):
+            self.assertIn(f'Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-{side}:$id"))', divider)
+        self.assertNotIn('labelAtEnd', divider)
 
     def test_search_and_new_conversation_keep_explicit_chat_navigation(self):
         host = (SRC / 'MainActivity.kt').read_text()

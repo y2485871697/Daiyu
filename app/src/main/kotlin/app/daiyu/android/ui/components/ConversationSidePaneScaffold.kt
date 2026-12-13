@@ -58,6 +58,8 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -160,7 +162,7 @@ private object DrawerMetrics {
     val AssistantBarHeight @Composable get() = 48.dp * conversationPanePreviewScale()
 }
 
-internal val LocalConversationDrawerOpen = androidx.compose.runtime.compositionLocalOf { false }
+internal val LocalConversationDrawerBounds = compositionLocalOf<State<Rect>?> { null }
 
 @Composable
 internal fun ConversationSidePaneScaffold(
@@ -294,6 +296,7 @@ internal fun ConversationSidePaneScaffold(
     ChatMenuLayer(modifier.fillMaxSize()) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val paneWidth = minOf(maxWidth * DrawerMetrics.PaneWidthFraction, DrawerMetrics.PaneMaxWidth)
+        val drawerBounds = remember { mutableStateOf(Rect.Zero) }
         val drawerShape = AbsoluteRoundedCornerShape(
             topLeft = 0.dp,
             topRight = DrawerMetrics.DrawerCornerRadius,
@@ -302,7 +305,6 @@ internal fun ConversationSidePaneScaffold(
         )
         CompositionLocalProvider(
             LocalConversationDrawerBlocksIme provides drawerBlocksIme,
-            LocalConversationDrawerOpen provides visible,
             LocalConversationDrawerSearchOwnsIme provides (drawerBlocksIme && searchImeClaimed),
         ) {
         ModalNavigationDrawer(
@@ -353,12 +355,14 @@ internal fun ConversationSidePaneScaffold(
                     onOpenUsageStats = { launchAfterDrawerClosed(onOpenUsageStats) },
                     onOpenSkills = { launchAfterDrawerClosed(onOpenSkills) },
                     onOpenPermissions = { launchAfterDrawerClosed(onOpenPermissions) },
-                    modifier = Modifier.fillMaxHeight(),
+                    modifier = Modifier.fillMaxHeight().onGloballyPositioned { drawerBounds.value = it.boundsInRoot() },
                 )
             },
         ) {
-            Box(Modifier.fillMaxSize()
-                .captureForTopBar(backdrop).pageBackPreviewSource()) { content() }
+            CompositionLocalProvider(LocalConversationDrawerBounds provides drawerBounds) {
+                Box(Modifier.fillMaxSize()
+                    .captureForTopBar(backdrop).pageBackPreviewSource()) { content() }
+            }
         }
         }
     }

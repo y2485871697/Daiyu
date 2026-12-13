@@ -107,10 +107,11 @@ class LinuxFilesStyleContract(unittest.TestCase):
 
     def test_file_cards_and_path_are_separate_from_toolbar_and_each_other(self):
         panel = read('PrivateWorkspacePanel.kt')
-        self.assertIn('if (compact) LinuxFileEntryCard { entryContent() } else SettingsCard { entryContent() }', panel)
+        self.assertIn('if (compact) LinuxFileEntryCard(located = entry.isLocatedFile(initialFile)) { entryContent() }', panel)
+        self.assertIn('else SettingsCard { entryContent() }', panel)
         self.assertNotIn('SettingsCard { directoryContent() }', panel)
         rootfs = read('LinuxRootfsPanel.kt')
-        self.assertIn('LinuxFileEntryCard {', rootfs)
+        self.assertIn('LinuxFileEntryCard(located = entry.isLocatedFile(initialFile)) {', rootfs)
         self.assertIn('summary = entry.relative', rootfs)
         self.assertIn('PrivateWorkspacePaths.editableRootfs(context.filesDir, checkNotNull(root))', rootfs)
         self.assertNotIn('importFile(', rootfs)

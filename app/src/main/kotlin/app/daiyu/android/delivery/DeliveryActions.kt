@@ -50,7 +50,7 @@ internal class DeliveryActions(
     private val activity: ComponentActivity,
     private val controller: () -> ChatController,
     private val current: (String) -> Boolean,
-    private val locate: (String) -> Unit,
+    private val openLocation: (DeliveryWorkspaceLocation) -> Unit,
 ) {
     private data class Save(val owner: String, val items: List<DeliveryFile>)
     private var saving: Save? = null
@@ -83,12 +83,32 @@ internal class DeliveryActions(
                 }
                 DeliveryAction.COPY -> activity.getSystemService(ClipboardManager::class.java)
                     ?.setPrimaryClip(ClipData.newPlainText("工作区相对路径", file.request.path))
-                DeliveryAction.LOCATE -> locate(file.request.path)
+                DeliveryAction.LOCATE -> locate(owner, file)
                 else -> send(owner, file, action)
             }
         } catch (_: Exception) {
             saving = null
             notify("无法打开系统界面")
+        }
+    }
+
+    private fun locate(owner: String, file: DeliveryFile) {
+        busy = true
+        activity.lifecycleScope.launch {
+            val job = currentCoroutineContext()[Job]
+            fun canNavigate() = current(owner) && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            try {
+                val location = withContext(Dispatchers.IO) {
+                    controller().freezeConversationWorkspaceOnWorker(ConversationId(owner)).use {
+                        val workspace = it.resolved
+                        DeliveryFiles(activity.filesDir, workspace.hostDirectory)
+                            .locate(file, workspace.rootfs) { job?.isActive != true }
+                    }
+                }
+                if (canNavigate()) openLocation(location)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { if (canNavigate()) notify("无法定位：文件已移动、已更改或当前工作区不可用") }
+            finally { busy = false }
         }
     }
 

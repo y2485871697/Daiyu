@@ -1,6 +1,7 @@
 package app.daiyu.android.ui.screens.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,16 +16,24 @@ import androidx.compose.ui.unit.sp
 import app.daiyu.android.ui.haptics.miuix.IconButton
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.workspace.PrivateWorkspaceFiles
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal class LinuxFilePanel(val content: LazyListScope.() -> Unit, val actions: @Composable () -> Unit)
 
 @Composable
-internal fun LinuxFileEntryCard(content: @Composable ColumnScope.() -> Unit) {
+internal fun LinuxFileEntryCard(located: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    val colors = MiuixTheme.colorScheme
+    val highlight = if (located) Modifier.border(1.dp, colors.primary, shape)
+        .testTag("workspace-delivery-target") else Modifier
     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()
-        .clip(RoundedCornerShape(16.dp)).background(MiuixTheme.colorScheme.surface), content = content)
+        .clip(shape).background(if (located) colors.primaryContainer else colors.surface).then(highlight), content = content)
 }
+
+internal fun PrivateWorkspaceFiles.Entry.isLocatedFile(relative: String?) =
+    relative == this.relative && !directory && !symbolicLink
 
 @Composable
 internal fun LinuxFileDirectoryHeader(path: String, parentTag: String, onParent: (() -> Unit)?,

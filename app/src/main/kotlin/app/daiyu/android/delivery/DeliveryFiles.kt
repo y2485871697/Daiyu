@@ -2,6 +2,7 @@ package app.daiyu.android.delivery
 
 import app.daiyu.android.workspace.PrivateWorkspaceFiles
 import app.daiyu.android.workspace.PrivateWorkspacePaths
+import app.daiyu.android.workspace.WorkspaceRootfsRoot
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -31,8 +32,11 @@ internal data class DeliveryFile(val request: DeliveryRequest, val bytes: Long, 
     init { require(bytes in 0..MAX_BYTES && fingerprint.matches(Regex("[a-f0-9]{64}"))) }
 }
 
+/** Relative to the file browser's root, not to the conversation's working directory. */
+internal data class DeliveryWorkspaceLocation(val relative: String, val rootfs: WorkspaceRootfsRoot?)
+
 /** A receipt is descriptive only. The reader always starts at the conversation's live, pinned root. */
-internal class DeliveryFiles(filesDir: File, root: File) {
+internal class DeliveryFiles(private val filesDir: File, root: File) {
     private val paths = PrivateWorkspacePaths.existingRoot(filesDir, root)
     private val files = PrivateWorkspaceFiles(paths)
 
@@ -49,6 +53,16 @@ internal class DeliveryFiles(filesDir: File, root: File) {
     }
 
     fun checkSize(file: DeliveryFile) = files.withDeliveryFile(file.request.path, { false }) { _, size -> size == file.bytes }
+
+    fun locate(file: DeliveryFile, rootfs: WorkspaceRootfsRoot?, cancelled: () -> Boolean): DeliveryWorkspaceLocation {
+        val browserRoot = if (rootfs == null) PrivateWorkspacePaths(filesDir)
+            else PrivateWorkspacePaths.existingRoot(filesDir, rootfs.rootfs)
+        val prefix = browserRoot.rootParts
+        check(paths.rootParts.take(prefix.size) == prefix) { "delivery_outside_file_browser" }
+        check(inspect(file.request, file.bytes, null, cancelled) == file) { "delivery_file_changed" }
+        val relative = (paths.rootParts.drop(prefix.size) + file.request.path).joinToString("/")
+        return DeliveryWorkspaceLocation(relative, rootfs)
+    }
 
     /** Write only into a private staging area, never directly into an external target. */
     fun stage(file: DeliveryFile, output: OutputStream, cancelled: () -> Boolean) {

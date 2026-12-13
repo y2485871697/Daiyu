@@ -42,7 +42,7 @@ private class WorkspaceNewFolder(val directory: PrivateWorkspaceFiles.Entry, val
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles? = null,
-    parentVisit: AtomicBoolean = remember { AtomicBoolean(true) }, initialRelative: String? = null,
+    parentVisit: AtomicBoolean = remember { AtomicBoolean(true) }, initialFile: String? = null, onFileLocated: (Int) -> Unit = {},
     sharedBusy: () -> Boolean = { false }, onOccupied: (Boolean) -> Unit = {}, compact: Boolean = false,
     ownerCurrent: () -> Boolean = { true }, onDirectoryChanged: () -> Unit = {}): LinuxFilePanel {
     val context = LocalContext.current
@@ -52,6 +52,7 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
     val scope = rememberCoroutineScope()
     val visit = remember(files, lifecycle) { AtomicBoolean(true) }
     val epoch = remember(files, lifecycle) { AtomicLong() }
+    var locatedOnce by remember(files, initialFile) { mutableStateOf(false) }
     var listing by remember(files) { mutableStateOf<PrivateWorkspaceFiles.Listing?>(null) }
     var request by remember(files) { mutableStateOf<Any?>(null) }
     var readCancellation by remember(files) { mutableStateOf<AtomicBoolean?>(null) }
@@ -80,20 +81,33 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
         val cancellation = AtomicBoolean(false); readCancellation = cancellation
         val token = Any(); request = token
         val at = epoch.get()
+        val target = initialFile.takeIf { !locatedOnce && directory == null && !parent }
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    if (parent && directory != null) files.parentAll(directory) { !permitted(at) || cancellation.get() }
-                    else files.listAll(directory) { !permitted(at) || cancellation.get() }
+                    val cancelled = { !permitted(at) || cancellation.get() }
+                    when {
+                        target != null -> files.listAll(files.directoryAt(target.substringBeforeLast('/', ""), cancelled), cancelled)
+                        parent && directory != null -> files.parentAll(directory, cancelled)
+                        else -> files.listAll(directory, cancelled)
+                    }
                 }
                 if (current() && permitted(at) && request === token) {
                     val changedDirectory = listing?.directory?.relative?.let { it != result.directory.relative } == true
                     listing = result
                     if (changedDirectory) onDirectoryChanged()
                     if (clearNotice) notice = null
+                    if (target != null) {
+                        locatedOnce = true
+                        val index = result.entries.indexOfFirst { it.isLocatedFile(target) }
+                        if (index >= 0) onFileLocated(index) else notice = "当前目录中已找不到交付文件"
+                    }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { if (current() && permitted(at) && request === token) { listing = null; notice = "私有目录未读取，请重试" } }
+            catch (_: Exception) { if (current() && permitted(at) && request === token) {
+                listing = null
+                notice = if (target != null) "无法读取交付文件所在目录" else "私有目录未读取，请重试"
+            } }
             finally { if (request === token) request = null }
         }
     }
@@ -104,14 +118,6 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
         }
         lifecycle.addObserver(observer)
         onDispose { visit.set(false); epoch.incrementAndGet(); readCancellation?.set(true); request = null; pending = null; actions = null; creating = null; onOccupied(false); lifecycle.removeObserver(observer) }
-    }
-    LaunchedEffect(files, initialRelative) {
-        if (initialRelative.isNullOrEmpty()) load(null)
-        else {
-            val directory = withContext(Dispatchers.IO) { runCatching { files.directoryAt(initialRelative) }.getOrNull() }
-            if (current() && directory != null) load(directory)
-            else if (current()) { notice = "目标目录不可用，已打开工作区根目录"; load(null) }
-        }
     }
     fun transfer(uri: Uri?, importing: Boolean) {
         val ticket = pending ?: return
@@ -319,7 +325,8 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
                                 }
                             }), tag = "workspace-private-entry:${entry.relative}")
                 }
-                if (compact) LinuxFileEntryCard { entryContent() } else SettingsCard { entryContent() }
+                if (compact) LinuxFileEntryCard(located = entry.isLocatedFile(initialFile)) { entryContent() }
+                else SettingsCard { entryContent() }
             }
         }
     })

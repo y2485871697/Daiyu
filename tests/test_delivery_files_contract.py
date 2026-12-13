@@ -80,3 +80,24 @@ class DeliveryFilesContract(unittest.TestCase):
         trigger = card.split('ConversationIconButton(onClick = { menu = file }', 1)[1].split('}', 1)[0]
         self.assertIn('minWidth = 44.dp, minHeight = 44.dp', trigger)
         self.assertIn('Icon(DaiyuIcons.ChevronDown, "展开 ${file.name} 的操作菜单"', card)
+
+    def test_locate_rebases_verified_receipt_and_targets_the_file_in_the_browser(self):
+        actions = (SRC / 'delivery/DeliveryActions.kt').read_text()
+        self.assertIn('DeliveryAction.LOCATE -> locate(owner, file)', actions)
+        locate = actions.split('private fun locate(', 1)[1].split('suspend fun <T> read', 1)[0]
+        self.assertIn('freezeConversationWorkspaceOnWorker(ConversationId(owner))', locate)
+        self.assertIn('if (canNavigate()) openLocation(location)', locate)
+        files = (SRC / 'delivery/DeliveryFiles.kt').read_text().split('fun locate(', 1)[1].split('fun stage(', 1)[0]
+        for token in ('paths.rootParts.take(prefix.size) == prefix',
+                      'inspect(file.request, file.bytes, null, cancelled) == file',
+                      'paths.rootParts.drop(prefix.size) + file.request.path'):
+            self.assertIn(token, files)
+        settings = SRC / 'ui/screens/settings'
+        for panel in ('PrivateWorkspacePanel.kt', 'LinuxRootfsPanel.kt'):
+            source = (settings / panel).read_text()
+            self.assertIn('files.listAll(files.directoryAt(target.substringBeforeLast', source)
+            self.assertIn('result.entries.indexOfFirst { it.isLocatedFile(target) }', source)
+            self.assertIn('LinuxFileEntryCard(located = entry.isLocatedFile(initialFile))', source)
+        workspace = (settings / 'WorkspaceSettingsScreen.kt').read_text()
+        self.assertIn('rootfs.generation == expectedRootfs.generation', workspace)
+        self.assertIn('listState.requestScrollToItem', workspace)

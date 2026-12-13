@@ -45,7 +45,7 @@ private data class WorkspaceDirectoryPosition(val tree: Uri, val index: Int, val
 internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier,
     suppliedAccess: WorkspaceFilesAccess? = null, engineeringUi: Boolean = false,
     section: WorkspaceSettingsSection = WorkspaceSettingsSection.ALL, pageTitle: String = "工作区",
-    integratedLinux: Boolean = false, initialPrivatePath: String? = null, rootfs: app.daiyu.android.terminal.LinuxInstallation? = null,
+    integratedLinux: Boolean = false, initialDelivery: app.daiyu.android.delivery.DeliveryWorkspaceLocation? = null, rootfs: app.daiyu.android.terminal.LinuxInstallation? = null,
     onOpenTerminal: (() -> Unit)? = null, createRootfsDirectory: RootfsDirectoryCreator? = null,
     ownerCurrent: () -> Boolean = { true }, onFileOccupied: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
@@ -59,8 +59,10 @@ internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Mo
     var loaded by remember(access) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var privateOccupied by remember { mutableStateOf(false) }
-    var location by remember { mutableStateOf(LinuxFileLocation.WORKSPACE) }
-    var fileScope by remember { mutableStateOf(Any()) }
+    var location by remember(initialDelivery) { mutableStateOf(
+        if (initialDelivery?.rootfs == null) LinuxFileLocation.WORKSPACE else LinuxFileLocation.ROOTFS) }
+    val initialFileScope = remember(initialDelivery) { Any() }
+    var fileScope by remember(initialFileScope) { mutableStateOf(initialFileScope) }
     val renderedScope = fileScope
     val showPrivate = if (integratedLinux) location == LinuxFileLocation.WORKSPACE else section != WorkspaceSettingsSection.SHARED
     val showShared = if (integratedLinux) location == LinuxFileLocation.SHARED else engineeringUi || section == WorkspaceSettingsSection.SHARED
@@ -197,14 +199,22 @@ internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Mo
         })
     val back: () -> Unit = { if (current()) { visit.set(false); revoking = null; invalidateRead(); onBack() } }
     BackHandler { back() }
-    val privatePanel = if (showPrivate) rememberPrivateWorkspacePanel(parentVisit = visit, compact = integratedLinux, initialRelative = initialPrivatePath,
+    val fileToLocate = initialDelivery.takeIf { fileScope === initialFileScope }
+    val expectedRootfs = fileToLocate?.rootfs
+    val rootfsMatches = expectedRootfs == null || (rootfs != null && rootfs.environmentId == expectedRootfs.environmentId &&
+        rootfs.generation == expectedRootfs.generation && rootfs.rootfs == expectedRootfs.rootfs)
+    // In files-only mode the location tabs and directory header precede the file rows.
+    val revealFile: (Int) -> Unit = { index -> listState.requestScrollToItem(index + if (integratedLinux) 2 else 1) }
+    val privatePanel = if (showPrivate) rememberPrivateWorkspacePanel(parentVisit = visit, compact = integratedLinux,
+        initialFile = fileToLocate?.takeIf { it.rootfs == null }?.relative, onFileLocated = revealFile,
         onDirectoryChanged = { listState.requestScrollToItem(0) }, ownerCurrent = { ownerCurrent() && fileScope === renderedScope },
         sharedBusy = { busy || pendingTree != null }, onOccupied = {
             privateOccupied = it; onFileOccupied(it)
             if (!it && current() && !loaded) refresh(clearNotice = false)
         }) else null
     val rootfsPanel = if (integratedLinux && location == LinuxFileLocation.ROOTFS) key(rootfs) {
-        rememberLinuxRootfsPanel(rootfs?.rootfs, parentVisit = visit,
+        rememberLinuxRootfsPanel(rootfs?.rootfs?.takeIf { rootfsMatches }, parentVisit = visit,
+            initialFile = fileToLocate?.relative, onFileLocated = revealFile,
             onDirectoryChanged = { listState.requestScrollToItem(0) }, ownerCurrent = { ownerCurrent() && fileScope === renderedScope },
             sharedBusy = { busy || pendingTree != null }, onOccupied = { privateOccupied = it; onFileOccupied(it) },
             createDirectory = if (rootfs != null && createRootfsDirectory != null) ({ directory, name, cancelled ->

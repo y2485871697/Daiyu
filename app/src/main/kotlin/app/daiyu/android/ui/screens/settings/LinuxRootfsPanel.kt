@@ -34,6 +34,7 @@ internal typealias RootfsDirectoryCreator = (app.daiyu.android.terminal.LinuxIns
 /** Filesystem operations stay inside the approved Rootfs; system trees remain protected. */
 @Composable
 internal fun rememberLinuxRootfsPanel(root: File?, parentVisit: AtomicBoolean = remember { AtomicBoolean(true) },
+    initialFile: String? = null, onFileLocated: (Int) -> Unit = {},
     sharedBusy: () -> Boolean = { false }, onOccupied: (Boolean) -> Unit = {},
     createDirectory: ((PrivateWorkspaceFiles.Entry, String, () -> Boolean) -> Unit)? = null,
     ownerCurrent: () -> Boolean = { true }, onDirectoryChanged: () -> Unit = {}): LinuxFilePanel {
@@ -46,6 +47,7 @@ internal fun rememberLinuxRootfsPanel(root: File?, parentVisit: AtomicBoolean = 
     var busy by remember(root) { mutableStateOf(false) }
     fun fileAccess() = PrivateWorkspaceFiles(PrivateWorkspacePaths.editableRootfs(context.filesDir, checkNotNull(root)))
     fun mutable(entry: PrivateWorkspaceFiles.Entry) = app.daiyu.android.workspace.WorkspaceEntryPolicy.mutable(entry.relative, true, entry.symbolicLink)
+    var locatedOnce by remember(root, initialFile) { mutableStateOf(false) }
     var listing by remember(root) { mutableStateOf<PrivateWorkspaceFiles.Listing?>(null) }
     var request by remember(root) { mutableStateOf<AtomicBoolean?>(null) }
     var notice by remember(root) { mutableStateOf<String?>(null) }
@@ -56,21 +58,34 @@ internal fun rememberLinuxRootfsPanel(root: File?, parentVisit: AtomicBoolean = 
         actions = null
         request?.set(true)
         val token = AtomicBoolean(false); request = token
+        val target = initialFile.takeIf { !locatedOnce && directory == null && !parent }
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
                     val files = fileAccess()
                     val cancelled = { !visit.get() || !parentVisit.get() || token.get() || !ownerCurrent() }
-                    if (parent && directory != null) files.parentAll(directory, cancelled) else files.listAll(directory, cancelled)
+                    when {
+                        target != null -> files.listAll(files.directoryAt(target.substringBeforeLast('/', ""), cancelled), cancelled)
+                        parent && directory != null -> files.parentAll(directory, cancelled)
+                        else -> files.listAll(directory, cancelled)
+                    }
                 }
                 if (current() && request === token && !token.get()) {
                     val changedDirectory = listing?.directory?.relative?.let { it != result.directory.relative } == true
                     listing = result
                     if (changedDirectory) onDirectoryChanged()
                     if (clearNotice) notice = null
+                    if (target != null) {
+                        locatedOnce = true
+                        val index = result.entries.indexOfFirst { it.isLocatedFile(target) }
+                        if (index >= 0) onFileLocated(index) else notice = "当前目录中已找不到交付文件"
+                    }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { if (current() && request === token && !token.get()) { listing = null; notice = "Rootfs 未读取，请刷新或检查环境状态" } }
+            catch (_: Exception) { if (current() && request === token && !token.get()) {
+                listing = null
+                notice = if (target != null) "无法读取交付文件所在目录" else "Rootfs 未读取，请刷新或检查环境状态"
+            } }
             finally { if (request === token) request = null }
         }
     }
@@ -82,7 +97,6 @@ internal fun rememberLinuxRootfsPanel(root: File?, parentVisit: AtomicBoolean = 
         lifecycle.addObserver(observer)
         onDispose { visit.set(false); epoch.incrementAndGet(); actions = null; creating = null; request?.set(true); onOccupied(false); lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(root) { load(null) }
     val action = actions
     fun actionCurrent(entry: PrivateWorkspaceFiles.Entry) = current() && actions === entry && !busy && !sharedBusy() && request == null &&
         creating == null && listing?.entries?.any { it === entry } == true && mutable(entry)
@@ -148,7 +162,8 @@ internal fun rememberLinuxRootfsPanel(root: File?, parentVisit: AtomicBoolean = 
         val shown = listing
         item(key = "linux-rootfs") {
             Column {
-                if (root == null) LinuxFileEmptyState("当前环境暂无可浏览的 Rootfs")
+                if (root == null) LinuxFileEmptyState(if (initialFile == null) "当前环境暂无可浏览的 Rootfs"
+                    else "无法定位：交付文件所在的 Rootfs 当前不可浏览")
                 else {
                     notice?.let { SettingsNote(it) }
                     if (busy) SettingsNote("正在处理 Rootfs 文件")
@@ -165,7 +180,7 @@ internal fun rememberLinuxRootfsPanel(root: File?, parentVisit: AtomicBoolean = 
             items(shown.entries, key = { "linux-rootfs-entry:${it.relative}" }) { entry ->
                 val renderedEpoch = epoch.get()
                 fun entryCurrent() = current() && epoch.get() == renderedEpoch && listing === shown && !busy && creating == null && !sharedBusy() && request == null
-                LinuxFileEntryCard {
+                LinuxFileEntryCard(located = entry.isLocatedFile(initialFile)) {
                     SettingsRow(entry.name, summary = entry.relative,
                         modifier = Modifier.heightIn(min = 80.dp).combinedClickable(
                             enabled = current() && !busy && !sharedBusy() && request == null,

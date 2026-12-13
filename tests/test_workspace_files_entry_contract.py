@@ -12,7 +12,7 @@ class WorkspaceFilesEntryContract(unittest.TestCase):
 
     def test_menu_keeps_current_chat_guard_and_enters_files_only_owner(self):
         host = self.host()
-        self.assertIn('ChatMenuAction.OPEN_WORKSPACE -> if (currentChat()) openLinuxSettings(filesOnly = true, initialWorkspacePath = null)', host)
+        self.assertIn('ChatMenuAction.OPEN_WORKSPACE -> if (currentChat()) openLinuxSettings(filesOnly = true)', host)
         self.assertNotIn('"chat-workspace" -> app.daiyu.android.ui.screens.settings.WorkspaceSettingsScreen(', host)
         self.assertIn('FeatureRoute.LINUX_SETTINGS -> openLinuxSettings()', host)
 
@@ -72,7 +72,7 @@ class WorkspaceFilesEntryContract(unittest.TestCase):
         self.assertIn('setOf("settings", "chat", "linux-settings", "chat-workspace")', host)
         self.assertIn('app.daiyu.android.ui.navigation.terminalBackTarget(', host)
         close = host.split('private fun closeTerminalPage()', 1)[1].split('private fun openUsagePage', 1)[0]
-        self.assertIn('"chat-workspace" -> openLinuxSettings(filesOnly = true, initialWorkspacePath = null)', close)
+        self.assertIn('"chat-workspace" -> openLinuxSettings(filesOnly = true)', close)
         self.assertIn('"linux-settings" -> openLinuxSettings()', close)
 
     def test_android_source_covers_real_menu_hidden_tabs_rootfs_and_terminal_round_trip(self):

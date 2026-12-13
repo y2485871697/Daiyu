@@ -35,7 +35,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun LinuxSettingsScreen(controller: LinuxSettingsController, page: LinuxSettingsPageOwner,
     onBack: () -> Unit, modifier: Modifier = Modifier, host: TerminalEnvironmentHost? = null,
     runningModeStore: RunningModeStore = AndroidRunningModeStore.get(LocalContext.current),
-    filesOnly: Boolean = false, initialWorkspacePath: String? = null, onOpenTerminal: (() -> Unit)? = null,
+    filesOnly: Boolean = false, initialDelivery: app.daiyu.android.delivery.DeliveryWorkspaceLocation? = null, onOpenTerminal: (() -> Unit)? = null,
     suppliedChoicePreferences: LinuxInstallChoicePreferences? = null,
     createRootfsDirectory: RootfsDirectoryCreator? = null) = LinuxSettingsTheme {
     val runningMode by runningModeStore.mode.collectAsState()
@@ -126,7 +126,7 @@ internal fun LinuxSettingsScreen(controller: LinuxSettingsController, page: Linu
         Box(Modifier.weight(1f)) {
             if (tab == LinuxSettingsTab.FILES) {
                 WorkspaceSettingsScreen(onBack = leave, pageTitle = if (filesOnly) "工作区" else "Linux 工具环境", integratedLinux = true,
-                    initialPrivatePath = initialWorkspacePath, rootfs = rootfs, onOpenTerminal = onOpenTerminal, createRootfsDirectory = createRootfsDirectory,
+                    initialDelivery = initialDelivery, rootfs = rootfs, onOpenTerminal = onOpenTerminal, createRootfsDirectory = createRootfsDirectory,
                     ownerCurrent = { !page.state.value.revoked && tabScope === renderedTabScope },
                     onFileOccupied = { fileOperationBusy = it })
             } else SettingsScaffoldPage("Linux 工具环境", leave, compactTitle = true, actions = {

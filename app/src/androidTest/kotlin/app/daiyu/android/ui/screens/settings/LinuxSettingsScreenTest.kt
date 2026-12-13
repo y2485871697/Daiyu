@@ -17,6 +17,10 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.WiredActivityTestCase
 import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.delivery.DeliveryFiles
+import app.daiyu.android.delivery.DeliveryRequest
+import app.daiyu.android.delivery.DeliveryWorkspaceLocation
+import java.io.File
 import app.daiyu.android.terminal.*
 import app.daiyu.android.ui.app.AgentAppTheme
 import java.util.concurrent.atomic.AtomicInteger
@@ -43,7 +47,8 @@ class LinuxSettingsScreenTest : WiredActivityTestCase() {
         onOpenTerminal: (() -> Unit)? = null,
         preferenceOverride: android.content.SharedPreferences? = null,
         selectedReference: LinuxGenerationRef? = null,
-        pickerRegistry: ActivityResultRegistryOwner? = null) {
+        pickerRegistry: ActivityResultRegistryOwner? = null,
+        initialDelivery: DeliveryWorkspaceLocation? = null) {
         settings?.close()
         currentSelection = selectedReference
         pageTitle = if (filesOnly) "工作区" else "Linux 工具环境"
@@ -74,7 +79,7 @@ class LinuxSettingsScreenTest : WiredActivityTestCase() {
                 CompositionLocalProvider(LocalActivityResultRegistryOwner provides registry) {
                     AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                         LinuxSettingsScreen(controller, page, onBack = {}, runningModeStore = modes, filesOnly = filesOnly, onOpenTerminal = onOpenTerminal,
-                            suppliedChoicePreferences = preferences)
+                            suppliedChoicePreferences = preferences, initialDelivery = initialDelivery)
                     }
                 }
             }
@@ -217,6 +222,34 @@ class LinuxSettingsScreenTest : WiredActivityTestCase() {
         node("linux-bottom-navigation").assertDoesNotExist()
         assertFalse(checkNotNull(owner).state.value.revoked)
         assertEquals(0, writes.get()); assertEquals(0, fixture.opens.get())
+    }
+
+    fun testDeliveredFileLocatesRelativeToGlobalWorkspaceAndScrollsToItsRow() {
+        val filesDir = instrumentation.targetContext.filesDir.canonicalFile
+        val project = File(filesDir, "workspace/delivery-location-${java.util.UUID.randomUUID()}")
+        val folder = File(project, "artifacts")
+        assertTrue(folder.mkdirs())
+        val file = File(folder, "z-result.txt")
+        try {
+            repeat(30) { File(folder, "item-$it.txt").writeText("other") }
+            file.writeText("first")
+            val source = DeliveryFiles(filesDir, project)
+            val receipt = DeliveryFiles.decode(source.register(listOf(DeliveryRequest("artifacts/z-result.txt", ""))) { false }).single()
+            val target = source.locate(receipt, null) { false }
+            assertEquals("${project.name}/artifacts/z-result.txt", target.relative)
+            show(filesOnly = true, initialDelivery = target)
+            ui.waitUntil(5_000) {
+                ui.onAllNodesWithTag("workspace-delivery-target", useUnmergedTree = true).fetchSemanticsNodes().size == 1
+            }
+            ui.onNodeWithTag("workspace-delivery-target", useUnmergedTree = true).assertIsDisplayed()
+            node("workspace-private-entry:${target.relative}").assertIsDisplayed()
+            file.writeText("other") // Same length, different contents must not match the old receipt.
+            assertTrue(runCatching { source.locate(receipt, null) { false } }.isFailure)
+        } finally {
+            mainThread { activity.setContent {} }
+            ui.waitForIdle()
+            project.deleteRecursively()
+        }
     }
 
     fun testBasicActionsRetainedAcrossTabsCannotChangeSelectionOrOpenTerminal() {

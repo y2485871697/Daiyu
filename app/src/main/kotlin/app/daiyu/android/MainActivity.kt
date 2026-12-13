@@ -3824,7 +3824,7 @@ class MainActivity : ComponentActivity() {
                             publishChat(rowsChanged = false)
                         }
                     }
-                    is MessageActionResult.Branch -> selectPaneConversation(outcome.conversation.id.value)
+                    is MessageActionResult.Branch -> openCommittedBranch(outcome.conversation)
                     MessageActionResult.Deleted -> { clearInlineMessageEditor(); refresh() }
                     is MessageActionResult.Regenerated -> {
                         if (outcome.outcome == RegenerationSendOutcome.ACCEPTED) {
@@ -4157,7 +4157,7 @@ class MainActivity : ComponentActivity() {
                     messageActionHost.bind(snapshot, isCurrent = ::branchOwnerCurrent,
                         result = { outcome -> guard {
                             when (outcome) {
-                                is MessageActionResult.Branch -> selectPaneConversation(outcome.conversation.id.value)
+                                is MessageActionResult.Branch -> openCommittedBranch(outcome.conversation)
                                 is MessageActionResult.Unknown -> { refreshUnknownBranchOutcome(); toast(outcome.reason) }
                                 is MessageActionResult.Rejected -> toast(outcome.reason)
                                 else -> Unit
@@ -7365,6 +7365,16 @@ class MainActivity : ComponentActivity() {
         paneSelectionJob = null
         job?.cancel()
         paneState = paneState.copy(selectedConversationId = selected?.id?.value)
+    }
+
+    private fun openCommittedBranch(branch: Conversation) {
+        // A successful branch adds a conversation without modifying the source editor. The
+        // controller delivers this receipt before dispatchChanged(). Consume only its revision
+        // so refresh() won't invalidate the editor captured by the asynchronous pane read.
+        val committed = controller.dataRevision
+        if (committed == dataRevision + 1) dataRevision = committed
+        if (dataRevision != committed) return
+        selectPaneConversation(branch.id.value)
     }
 
     private fun selectPaneConversation(id: String) = selectPaneConversation(id, null)

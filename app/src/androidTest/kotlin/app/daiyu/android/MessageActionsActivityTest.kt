@@ -66,9 +66,13 @@ class MessageActionsActivityTest : WiredActivityTestCase() {
                 controls.onBranch(user.id.value)
             }
             assertEquals("original user", copied)
+            awaitControl("branch committed while model remains held") {
+                !fixture.controller.dataBusy && fixture.database.conversations().any { it.id != conversation.id }
+            }
+            val branchId = fixture.database.conversations().single { it.id != conversation.id }.id
             awaitControl("branch selected while model remains held") {
                 val current = field("chatState") as app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
-                current.conversationKey != null && current.conversationKey != conversation.id.value
+                current.conversationKey == branchId.value && field("dataRevision") == fixture.controller.dataRevision
             }
             assertEquals(1L, session.release.count)
             assertEquals(source.id, fixture.controller.active?.id)

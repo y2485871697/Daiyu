@@ -409,8 +409,14 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
             val list = ui.onNodeWithTag("chat-messages").fetchSemanticsNode().boundsInRoot
             val question = ui.onNodeWithTag("chat-turn:tall-user").fetchSemanticsNode().boundsInRoot
             assertTrue("A retained question must intersect the actual viewport", question.bottom > list.top && question.top < list.bottom)
-            assertTrue("A short history stays in its natural top position: $question / $list",
-                question.top - list.top in 0f..(32 * activity.resources.displayMetrics.density))
+            // The lazy list extends behind the floating header and composer.
+            val header = ui.onNodeWithTag("chat-top-bar").fetchSemanticsNode().boundsInRoot
+            val composer = ui.onNodeWithTag("chat-composer-surface").fetchSemanticsNode().boundsInRoot
+            val visibleTop = maxOf(list.top, header.bottom)
+            assertTrue("A short history starts below the header: $question / $header / $list",
+                question.top - visibleTop in 0f..(32 * activity.resources.displayMetrics.density))
+            assertTrue("The retained question must clear the composer: $question / $composer",
+                question.bottom <= minOf(list.bottom, composer.top))
             ui.onNodeWithTag("revision-tail-space").assertDoesNotExist()
         } finally { ui.mainClock.autoAdvance = automatic }
         assertEquals(original.dropLast(1), fixture.database.messages(conversation.id))

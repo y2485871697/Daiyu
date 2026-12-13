@@ -5,6 +5,7 @@ import app.daiyu.android.storage.inlineVideoInputs
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
+import app.daiyu.android.diagnostics.DiagnosticEvent
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ConversationDeleteBlock as DeleteBlock
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ImageSendMilestone
@@ -4652,6 +4653,7 @@ class ChatController internal constructor(private val application:Application,
             token.video?.revoke()
             problem="原视频发送准备失败，请检查附件和当前模型配置";notifyChanged();return null
         } else null
+        var videoFilesFailureStage = DiagnosticEvent.VIDEO_FILES_DRAFT_PREPARATION_FAILED
         if (hasVideoFiles && nativeVideo == null) preparedVideoPlan = try {
             token.videoRequired = true
             check(token.videoRouteEpoch == videoRouteEpoch.get() && !preparationCancelled(token))
@@ -4663,17 +4665,20 @@ class ChatController internal constructor(private val application:Application,
                         it.assistant == assistant) { "video_candidate_changed" }
                 user = it.user
             }
+            videoFilesFailureStage = DiagnosticEvent.VIDEO_FILES_HISTORY_PREFLIGHT_FAILED
+            val onStage: (DiagnosticEvent) -> Unit = { videoFilesFailureStage = it }
+            val cancelled = { preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get() }
             if (reuseStoredUser) messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, null,
-                emptyList(), workspace) { preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get() }
+                emptyList(), workspace, onStage = onStage, cancelled = cancelled)
             else if (actionRevision != null) messageVideoFiles.preflightRevision(modelVideoHistory, requestProvider, user,
-                revisionVideos, workspace, editedUser = editedUserPreflight) {
-                    preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get()
-                }
-            else messageVideoFiles.preflight(modelVideoHistory, requestProvider, user, videoPrepared, workspace) {
-                preparationCancelled(token) || token.videoRouteEpoch != videoRouteEpoch.get()
-            }
+                revisionVideos, workspace, editedUser = editedUserPreflight, onStage = onStage, cancelled = cancelled)
+            else messageVideoFiles.preflight(modelVideoHistory, requestProvider, user, videoPrepared, workspace,
+                onStage = onStage, cancelled = cancelled)
         } catch (failure: app.daiyu.android.media.video.VideoAttachmentException) {
             if (actionRevision != null) logRevisionPreparationFailure("video_original", failure)
+            else logSendModelPreparationFailure("video_original", failure)
+            diagnostics?.recordAsync(if (failure.failure == app.daiyu.android.media.video.VideoAttachmentFailure.CANCELLED)
+                DiagnosticEvent.VIDEO_FILES_CANCELLED else DiagnosticEvent.VIDEO_FILES_ORIGINAL_FAILED)
             problem = when (failure.failure) {
                 app.daiyu.android.media.video.VideoAttachmentFailure.CANCELLED -> "视频文件准备已取消"
                 app.daiyu.android.media.video.VideoAttachmentFailure.MISSING -> "视频原件不存在，请重新添加"
@@ -4683,6 +4688,8 @@ class ChatController internal constructor(private val application:Application,
             notifyChanged(); return null
         } catch (failure: Exception) {
             if (actionRevision != null) logRevisionPreparationFailure("video_files", failure)
+            else logSendModelPreparationFailure("video_files", failure)
+            diagnostics?.recordAsync(videoFilesFailureStage)
             problem = "视频附件无法写入当前会话工作区，请检查工作区后重试"
             notifyChanged(); return null
         }
@@ -5852,6 +5859,7 @@ class ChatController internal constructor(private val application:Application,
     private fun logSendModelPreparationFailure(stage: String, failure: Exception) {
         val reason = when (failure) {
             is ImageAttachmentException -> failure.failure.name
+            is app.daiyu.android.media.video.VideoAttachmentException -> failure.failure.name
             is app.daiyu.android.domain.ModelRequestException -> failure.failure.name
             else -> failure.javaClass.simpleName
         }

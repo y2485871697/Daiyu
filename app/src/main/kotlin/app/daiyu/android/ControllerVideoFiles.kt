@@ -1,6 +1,7 @@
 package app.daiyu.android
 
 import app.daiyu.android.context.DatabaseTransactions
+import app.daiyu.android.diagnostics.DiagnosticEvent
 import app.daiyu.android.domain.*
 import app.daiyu.android.media.checkMediaPath
 import app.daiyu.android.media.initializeMediaRoot
@@ -33,14 +34,17 @@ internal data class ControllerVideoFile(
  * Copies are tool inputs, never an alternative authority for the private original.
  */
 internal class ControllerVideoFileExporter(private val assets: VideoAssetStore,
-    private val hostRoot: File, private val guestRoot: String) {
+    private val hostRoot: File, private val guestRoot: String,
+    private val onStage: (DiagnosticEvent) -> Unit = {}) {
     fun export(inputs: List<MessageVideoInput>, cancelled: () -> Boolean): List<ControllerVideoFile> {
+        onStage(DiagnosticEvent.VIDEO_FILES_WORKSPACE_SETUP_FAILED)
         checkMediaPath(hostRoot)
         check(hostRoot.isDirectory) { "video_workspace_missing" }
         val root = initializeMediaRoot(File(hostRoot, ".daiyu-video-inputs"))
         check(root.parentFile == hostRoot.canonicalFile) { "video_workspace_changed" }
         return inputs.flatMap { input ->
             input.references.map { ref ->
+                onStage(DiagnosticEvent.VIDEO_FILES_WORKSPACE_SETUP_FAILED)
                 check(ref.owner == input.owner)
                 check(!cancelled()) { "video_file_cancelled" }
                 val ownerKey = MessageDigest.getInstance("SHA-256").digest(
@@ -52,6 +56,7 @@ internal class ControllerVideoFileExporter(private val assets: VideoAssetStore,
                 val destination = File(directory, name)
                 val pending = File(directory, ".${UUID.randomUUID()}.pending")
                 checkMediaPath(destination)
+                onStage(DiagnosticEvent.VIDEO_FILES_COPY_OR_VERIFY_FAILED)
                 try {
                     val digest = MessageDigest.getInstance("SHA-256")
                     var total = 0L
@@ -77,6 +82,7 @@ internal class ControllerVideoFileExporter(private val assets: VideoAssetStore,
                         val sha = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
                         check(total == ref.bytes && sha == ref.sha256) { "video_file_integrity_changed" }
                         check(!cancelled()) { "video_file_cancelled" }
+                        onStage(DiagnosticEvent.VIDEO_FILES_PUBLISH_FAILED)
                         checkMediaPath(hostRoot)
                         checkMediaPath(destination)
                         Files.move(pending.toPath(), destination.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
@@ -186,26 +192,28 @@ internal class ControllerVideoFiles(private val database: ConversationDatabase,
 
     fun preflight(snapshot: ControllerVideoHistorySnapshot, provider: ProviderSnapshot, user: Message,
         pending: PreparedControllerVideoSend?, workspace: ConversationWorkspaceRun,
-        cancelled: () -> Boolean): ControllerVideoModelPlan {
+        onStage: (DiagnosticEvent) -> Unit = {}, cancelled: () -> Boolean): ControllerVideoModelPlan {
         require(user.conversationId == snapshot.conversation && (pending == null || pending.user == user))
         return freeze(snapshot.rows + user, snapshot.inputs + pending?.inputs.orEmpty(),
-            provider, user, workspace, cancelled)
+            provider, user, workspace, cancelled, onStage = onStage)
     }
 
     fun preflightRevision(snapshot: ControllerVideoHistorySnapshot, provider: ProviderSnapshot,
         user: Message?, inputs: List<MessageVideoInput>, workspace: ConversationWorkspaceRun,
-        editedUser: EditedUserPreflight? = null, cancelled: () -> Boolean): ControllerVideoModelPlan =
-        freeze(snapshot.rows + listOfNotNull(user), snapshot.inputs + inputs, provider, user, workspace, cancelled, editedUser)
+        editedUser: EditedUserPreflight? = null, onStage: (DiagnosticEvent) -> Unit = {},
+        cancelled: () -> Boolean): ControllerVideoModelPlan =
+        freeze(snapshot.rows + listOfNotNull(user), snapshot.inputs + inputs, provider, user, workspace, cancelled, editedUser, onStage)
 
     private fun freeze(rows: List<Message>, inputs: List<MessageVideoInput>, provider: ProviderSnapshot,
         candidate: Message?, workspace: ConversationWorkspaceRun, cancelled: () -> Boolean,
-        editedUser: EditedUserPreflight? = null): ControllerVideoModelPlan {
+        editedUser: EditedUserPreflight? = null,
+        onStage: (DiagnosticEvent) -> Unit = {}): ControllerVideoModelPlan {
         check(!cancelled()) { "video_file_cancelled" }
 
         val frozen = physicalVideoHistoryCopy(rows)
         val imagePlan = images.freeze(frozen, provider, candidate, editedUser, cancelled)
         val files = ControllerVideoFileExporter(assets, workspace.resolved.hostDirectory,
-            workspace.resolved.guestDirectory ?: "/workspace").export(inputs, cancelled)
+            workspace.resolved.guestDirectory ?: "/workspace", onStage).export(inputs, cancelled)
         return ControllerVideoModelPlan(frozen, null, imagePlan, inputs, files)
     }
 

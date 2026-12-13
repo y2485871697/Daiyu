@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import app.daiyu.android.diagnostics.DiagnosticEvent
 import app.daiyu.android.domain.*
 import app.daiyu.android.media.MessageImageAssetStore
 import app.daiyu.android.media.video.*
@@ -79,6 +80,31 @@ class ControllerVideoFilesTest {
         assertTrue(exporter("/home/user/videos/").export(value.inputs) { false }.single()
             .linuxPath.startsWith("/home/user/videos/.daiyu-video-inputs/"))
     }
+    @Test fun exportFailureStageDistinguishesWorkspaceSetupFromPublishing() {
+        val value = prepared(request()).second
+        val selected = workspace.resolved.hostDirectory
+        val stages = mutableListOf<DiagnosticEvent>()
+        val exporter = ControllerVideoFileExporter(assets, selected, "/workspace") { stages.add(it) }
+        val videoRoot = File(selected, ".daiyu-video-inputs").apply { writeText("not a directory") }
+        assertNotNull(runCatching { exporter.export(value.inputs) { false } }.exceptionOrNull())
+        assertEquals(listOf(DiagnosticEvent.VIDEO_FILES_WORKSPACE_SETUP_FAILED), stages)
+        assertTrue(videoRoot.delete())
+
+        stages.clear()
+        val copy = exporter.export(value.inputs) { false }.single()
+        assertEquals(DiagnosticEvent.VIDEO_FILES_PUBLISH_FAILED, stages.last())
+        val destination = File(copy.hostPath)
+        assertTrue(destination.delete())
+        assertTrue(destination.mkdir())
+        File(destination, "keep").writeText("not replaceable")
+        stages.clear()
+        assertNotNull(runCatching { exporter.export(value.inputs) { false } }.exceptionOrNull())
+        assertEquals(DiagnosticEvent.VIDEO_FILES_PUBLISH_FAILED, stages.last())
+        assertTrue(stages.contains(DiagnosticEvent.VIDEO_FILES_COPY_OR_VERIFY_FAILED))
+        assertEquals("not replaceable", File(destination, "keep").readText())
+        assertFalse(videoRoot.walkTopDown().any { it.name.endsWith(".pending") })
+    }
+
     @Test fun modifiedToolCopyIsRepairedFromTheVerifiedOriginal() {
         val value = prepared(request()).second
         val file = exporter().export(value.inputs) { false }.single()

@@ -9,6 +9,8 @@ import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.diagnostics.HapticTrace
 import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.ModelEvent
+import app.daiyu.android.domain.ModelSession
+import app.daiyu.android.domain.ToolOutput
 import app.daiyu.android.domain.ToolCallId
 import app.daiyu.android.domain.ToolInvocation
 import app.daiyu.android.domain.haptics.*
@@ -18,6 +20,10 @@ import app.daiyu.android.ui.haptics.TouchHaptics
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Real chat UI and haptic engine with a controlled model stream and a recording motor port. */
 class SidebarReplyHapticsDiagnosticTest : WiredActivityTestCase() {
@@ -27,6 +33,29 @@ class SidebarReplyHapticsDiagnosticTest : WiredActivityTestCase() {
     private var original: HapticsRuntime? = null
     private var recording: HapticsRuntime? = null
     private var touchRegistration: AutoCloseable? = null
+    private val toolOpens = AtomicInteger()
+    private val toolRounds = ToolRounds()
+
+    private class ToolRounds : ModelSession {
+        class Round(val emit: (ModelEvent) -> Unit, val outputs: List<ToolOutput>) {
+            val returnToRunner = CountDownLatch(1)
+        }
+        val entered = LinkedBlockingQueue<Round>()
+        @Volatile private var current: Round? = null
+        @Volatile private var cancelled = false
+
+        override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+            val round = Round(sink, outputs)
+            current = round
+            entered.add(round)
+            if (!cancelled) check(round.returnToRunner.await(120, TimeUnit.SECONDS))
+        }
+
+        override fun cancel() {
+            cancelled = true
+            current?.returnToRunner?.countDown()
+        }
+    }
     private val runtimeField = ChatApplication::class.java.getDeclaredField("hapticsRuntime").apply { isAccessible = true }
     private val sidebarState = MainActivity::class.java.getDeclaredMethod("getSidebarVisible").apply { isAccessible = true }
 
@@ -55,7 +84,11 @@ class SidebarReplyHapticsDiagnosticTest : WiredActivityTestCase() {
             runtimeField.set(app, runtime)
             touchRegistration = TouchHaptics.install(runtime)
         }
-        return super.createFixture()
+        return if (name == "testFreshToolCardsBeforeAndAfterDrawerCloseWithoutBodyTicks") {
+            RunControlFixture(instrumentation.targetContext, modelFactory = {
+                CatalogFixturePort { toolOpens.incrementAndGet(); toolRounds }
+            })
+        } else super.createFixture()
     }
 
     override fun cleanupFixture() {
@@ -116,7 +149,10 @@ class SidebarReplyHapticsDiagnosticTest : WiredActivityTestCase() {
             emit(ModelEvent.ReasoningDelta("think", reasoning.take(160), cumulative = true))
             // Leave the transport in reasoning, with no answer delta at all.
             awaitControl("reasoning is flowing before the drawer opens") {
-                fixture.controller.active?.reportedReasoning?.any { it.itemId == "think" && it.text.isNotBlank() } == true
+                val message = fixture.controller.active
+                val items = message?.reportedReasoning.orEmpty() +
+                    message?.historySegments.orEmpty().flatMap { it.reportedReasoning }
+                items.any { it.text.startsWith(reasoning.take(20)) }
             }
             SystemClock.sleep(2_000)
             drawer(true)
@@ -173,30 +209,31 @@ class SidebarReplyHapticsDiagnosticTest : WiredActivityTestCase() {
     }
 
     fun testFreshToolCardsBeforeAndAfterDrawerCloseWithoutBodyTicks() {
-        val session = fixture.session(text = "", holdSeconds = 120)
         val haptics = HapticTrace.observe { code, amount -> event("haptic", "code" to code.name, "amount" to amount) }
         try {
             setDraft("工具卡片触感检查")
             val send = node("chat-send")
             awaitNodeWindowFocus(send)
             send.performClick()
-            ui.waitUntil(10_000) { session.entered.count == 0L }
-            val emit = checkNotNull(session.sink.get())
+            fun nextRound(): ToolRounds.Round = requireNotNull(toolRounds.entered.poll(15, TimeUnit.SECONDS)) {
+                "No model round arrived after the previous tool dispatch"
+            }
+            var round = nextRound()
             fun freshCard(id: String): Boolean {
                 event("phase", "name" to id)
-                val call = ToolInvocation(ToolCallId(id), "wait_seconds", """{"seconds":1}""")
-                emit(ModelEvent.ToolReady(call))
-                awaitControl("transport admitted $id") {
-                    fixture.controller.active?.blocks?.filterIsInstance<MessageBlock.Tool>()
-                        ?.any { it.invocation.id == call.id } == true
-                }
+                val call = ToolInvocation(ToolCallId(id), "wait_seconds", """{"seconds":3}""")
+                round.emit(ModelEvent.ToolReady(call))
+                // A received tool event is intentionally hidden until dispatch. Return to the
+                // production runner so its local wait actually starts, without emitting prose.
+                round.returnToRunner.countDown()
                 val header = ui.onNodeWithTag("tool-step-header:$id", useUnmergedTree = true)
                 val displayed = try {
-                    ui.waitUntil(5_000) { header.isDisplayed() }
+                    ui.waitUntil(8_000) { header.isDisplayed() }
                     true
                 } catch (_: ComposeTimeoutException) { false }
                 event("tool_header", "id" to id, "displayed" to displayed)
-                SystemClock.sleep(750)
+                round = nextRound()
+                event("tool_receipt", "id" to id, "output_count" to round.outputs.size)
                 return displayed
             }
             val before = freshCard("tool_before_drawer")
@@ -206,13 +243,12 @@ class SidebarReplyHapticsDiagnosticTest : WiredActivityTestCase() {
             drawer(true)
             drawer(false)
             val again = freshCard("tool_after_second_close")
-            assertTrue("Both sides of the drawer comparison must actually show new tool headers ($before/$after/$again)",
-                before && after && again)
-            assertEquals("Drawer transitions must keep the original model request", 1, fixture.opens.get())
+            assertTrue("All three comparison headers must be visible ($before/$after/$again)", before && after && again)
+            assertEquals("Drawer transitions must keep the original model session", 1, toolOpens.get())
         } finally {
             haptics.close()
             try { fixture.controller.stop() } finally {
-                session.release.countDown()
+                toolRounds.cancel()
                 writeTrace("sidebar-tool-card-haptics")
             }
         }

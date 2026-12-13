@@ -44,6 +44,30 @@ class AssistantWorkflowContentTest {
         }
     }
 
+    @Test fun terminalTailDiagnosticsSeparateMissingProjectionFromMissingSource() {
+        val rows = mutableListOf<org.json.JSONObject>()
+        val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        val terminal = WorkStepUi("private-tool-id", "private-command", "private-result", category = "terminal",
+            executionTargetLabel = "private-target", activity = ToolActivityUi.RUNNING)
+        trace.observe({ if (it.optString("event") == "workflow_terminal_tail") rows.add(it) }).use {
+            fun record(step: WorkStepUi?) = TerminalWorkflowTail.capture(listOfNotNull(step?.let { MessageContentUi.Tool(it) }))
+                .record("private-row")
+            record(terminal)
+            record(terminal.copy(executionTargetLabel = null))
+            record(terminal.copy(awaitingDispatch = true))
+            record(terminal.copy(state = WorkStepState.OK, activity = ToolActivityUi.SUCCESS))
+            record(null)
+        }
+        assertEquals(listOf(1, 1, 1, 1, 0), rows.map { it.getInt("source_terminal_count") })
+        assertEquals(listOf(1, 0, 0, 1, 0), rows.map { it.getInt("visible_terminal_count") })
+        assertEquals(1, rows.take(4).map { it.getLong("terminal") }.distinct().size)
+        assertFalse(rows[1].getBoolean("has_target"))
+        assertTrue(rows[2].getBoolean("awaiting_dispatch"))
+        assertEquals("OK", rows[3].getString("state"))
+        assertTrue(rows.last().isNull("terminal"))
+        assertTrue(rows.none { it.toString().contains("private-") })
+    }
+
     @Test fun blankSeparatorsDoNotStartAnotherWorkflow() {
         val blocks = listOf(tool("first"), MessageBlock.Text("separator", " \n\t"), tool("second"))
         for (dedicated in listOf(false, true)) {

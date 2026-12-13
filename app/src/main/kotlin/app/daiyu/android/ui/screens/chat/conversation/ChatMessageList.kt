@@ -2755,6 +2755,14 @@ private fun AssistantTurnSection(
 ) = key(turn.listKey) {
     val requestComplete = sectionComplete || turn.workflowPrefixSealed || turn.listKey in actions.replyAdmissionKeys || actionTurn.listKey in actions.replyAdmissionKeys
     val requireWorkflowClose = turn.listKey in actions.workflowClosingKeys || actionTurn.listKey in actions.workflowClosingKeys
+    if (!sectionComplete && turn.status == RunStatus.RUNNING &&
+        app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
+        val terminalTail = remember(sourceWorkflow.steps) { TerminalWorkflowTail.capture(sourceWorkflow.steps) }
+        DisposableEffect(turn.listKey, terminalTail) {
+            terminalTail.record(turn.listKey)
+            onDispose { }
+        }
+    }
     val ordered = remember(sourceWorkflow, requestComplete) {
         sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)
     }

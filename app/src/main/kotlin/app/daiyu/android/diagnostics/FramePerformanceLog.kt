@@ -267,6 +267,6 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     private companion object {
         // Keep existing numeric geometry apart from noisy frame and text rows.
         val workflowMotionEvents = setOf("workflow_extent_animation_start", "disclosure_draw", "tail", "restore",
-            "follow", "list_anchor_correction")
+            "follow", "list_anchor_correction", "workflow_terminal_tail")
     }
 }

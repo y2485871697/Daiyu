@@ -317,7 +317,7 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         }
     }
 
-    fun testRunningReplyShowsRequestFailureBeforeSidebarCloses() {
+    fun testRunningReplyShowsCenteredRequestFailureBeforeSidebarCloses() {
         val (_, second) = prepareConversations()
         val failure = ModelFailure.AUTHENTICATION
         val session = fixture.session(text = "partial answer", holdSeconds = 120, failure = failure)
@@ -345,15 +345,10 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
             }
             val labelNode = ui.onNodeWithText("请求失败")
             val rowNode = node("timeline:request-error:$key")
-            val label = labelNode.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            val row = rowNode.fetchSemanticsNode().boundsInRoot
-            val drawer = node("conversation-drawer").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            assertTrue("request failure label must be outside the drawer", label.left >= drawer.right)
-            assertTrue("open drawer: center the label in the exposed divider",
-                abs(label.center.x - (maxOf(row.left, drawer.right) + row.right) / 2f) <= 2f)
-            val leftLine = node("timeline-line-left:request-error:$key").fetchSemanticsNode().boundsInRoot
-            val rightLine = node("timeline-line-right:request-error:$key").fetchSemanticsNode().boundsInRoot
-            assertTrue("both sides of the exposed divider must balance", abs(leftLine.width - rightLine.width) <= 1f)
+            // The drawer can cover the label; the underlying chat must already render it at its usual x.
+            val openCenter = labelNode.assertExists().fetchSemanticsNode().boundsInRoot.center.x
+            val openRowCenter = rowNode.fetchSemanticsNode().boundsInRoot.center.x
+            assertTrue("open drawer: center the label in the whole divider", abs(openCenter - openRowCenter) <= 2f)
             node("drawer-conversation:${second.id.value}").assertIsDisplayed().assertIsSelected()
             ui.onNodeWithTag("chat-status").assertDoesNotExist()
 
@@ -362,6 +357,7 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
             val closedLabel = labelNode.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             val closedRow = rowNode.fetchSemanticsNode().boundsInRoot
             assertTrue("closed drawer: center the label in the whole divider", abs(closedLabel.center.x - closedRow.center.x) <= 2f)
+            assertTrue("closing the drawer must not move the label horizontally", abs(openCenter - closedLabel.center.x) <= 2f)
         } finally { session.release.countDown() }
     }
 

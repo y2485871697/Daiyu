@@ -64,11 +64,26 @@ class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
         settled = chat.split('// Unwrap only after', 1)[1].split('var placedRegeneration', 1)[0]
         self.assertLess(settled.index('traceTailScrollTransfer("settled_stop"'), settled.index('stopScroll('))
         self.assertLess(settled.index('scrollToItem('), settled.index('traceTailScrollTransfer("settled_placed"'))
+        history_gestures = chat.split('val historyGestures = remember(listState)', 1)[1]
         for method in ('onPreFling', 'onPostFling'):
-            fling = chat.split(f'override suspend fun {method}(', 1)[1].split('return Velocity.Zero', 1)[0]
+            fling = history_gestures.split(f'override suspend fun {method}(', 1)[1].split('return Velocity.Zero', 1)[0]
             self.assertIn('ChatGeometryTrace.active', fling)
             self.assertIn('tailScrollTransferTrace(', fling)
         recorder = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()
         allowlist = recorder.split('private val chatTailFollowEvents', 1)[1].split('val workflowMotionEvents', 1)[0]
         for event in ('chat_tail_scroll_transfer', 'chat_tail_edge_handoff', 'chat_tail_inner_edge'):
             self.assertIn(f'"{event}"', allowlist)
+
+    def test_reply_top_relay_rebases_only_geometry_keeps_the_original_drag_and_fling(self):
+        chat = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
+        inner = chat.split('val innerScroll = rememberScrollableState', 1)[1].split('val relayLifetime', 1)[0]
+        self.assertIn('if (!state.bounded) return@rememberScrollableState 0f', inner)
+        self.assertIn('if (handoff && !relay)', inner)
+        self.assertIn('} else consumed', inner)
+        self.assertIn('(!state.bounded && !state.relayToList)', inner)
+        relay = chat.split('fun relayTailTopEdge(', 1)[1].split('val boundaryRequests', 1)[0]
+        self.assertIn('val anchorCorrection = -viewport.viewportOffset', relay)
+        self.assertIn('listState.dispatchRawDelta(anchorCorrection.toFloat())', relay)
+        self.assertNotIn('stopScroll(', relay)
+        self.assertNotIn('scrollToItem(', relay)
+        self.assertIn('state.bounded || state.relayToList', chat)

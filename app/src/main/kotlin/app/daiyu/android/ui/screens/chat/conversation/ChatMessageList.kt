@@ -266,6 +266,7 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementM
     val textClearance = StreamingTextClearance()
     val receipt = ReplyRowReceipt()
     var bounded by mutableStateOf(initiallyBounded)
+    var relayToList by mutableStateOf(false)
     var migrating by mutableStateOf(false)
     var scrollOffset by mutableStateOf(0f)
     var maxOffset by mutableStateOf(0)
@@ -344,33 +345,46 @@ internal fun StreamingTailContainer(
     trackViewport: Boolean = true,
     onContentPositioned: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    relayTopEdge: (Float) -> Boolean = { false },
     content: @Composable () -> Unit,
 ) {
     val questionArrival = remember(state, initialContent) {
         { key: String -> state.onQuestionPresented(key, initialContent) }
     }
     val innerScroll = rememberScrollableState { delta ->
+        if (!state.bounded) return@rememberScrollableState 0f
         val old = state.scrollOffset
         state.scrollOffset = (old - delta).coerceIn(0f, state.maxOffset.toFloat())
         val consumed = old - state.scrollOffset
         val remaining = delta - consumed
-        val handoff = state.bounded && abs(remaining) > 0.5f && !follows()
-        if (state.bounded && abs(remaining) > 0.5f && app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
+        val atEdge = abs(remaining) > 0.5f
+        val handoff = atEdge && !follows()
+        val relay = handoff && remaining > 0f && relayTopEdge(remaining)
+        if (atEdge && ChatGeometryTrace.active) {
             app.daiyu.android.diagnostics.ChatGeometryTrace.record("chat_tail_inner_edge",
                 "owner" to state.diagnosticOwner, "edge" to if (remaining < 0f) "bottom" else "top",
                 "remaining_y_px" to remaining.roundToInt(), "inner_offset_px" to state.scrollOffset.roundToInt(),
-                "inner_max_px" to state.maxOffset, "outer_can_receive" to !handoff,
+                "inner_max_px" to state.maxOffset, "outer_can_receive" to (!handoff || relay),
                 "viewport_offset_px" to state.viewportOffset)
         }
-        if (handoff) {
+        if (handoff && !relay) {
             state.boundaryDelta += remaining
             delta // Keep the outer list out of the empty extent until the same-anchor unwrap.
         } else consumed
     }
     SideEffect { state.scroller = innerScroll }
     // Cancel the inner fling too when navigation/bottom restoration takes ownership.
-    LaunchedEffect(follows(), state.bounded) {
-        if (follows() || !state.bounded) innerScroll.stopScroll(MutatePriority.PreventUserInput)
+    LaunchedEffect(follows(), state.bounded, state.relayToList) {
+        if (follows() || (!state.bounded && !state.relayToList)) innerScroll.stopScroll(MutatePriority.PreventUserInput)
+    }
+    // Release the relay only after Compose has propagated this gesture's final fling.
+    val relayLifetime = remember(state) {
+        object : NestedScrollConnection {
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                state.relayToList = false
+                return Velocity.Zero
+            }
+        }
     }
     Layout(modifier = modifier.then(state).then(if (!trackViewport) Modifier else Modifier.onPlaced { coordinates ->
         val list = listCoordinates()
@@ -432,7 +446,8 @@ internal fun StreamingTailContainer(
             }
             )
             .then(if (!trackViewport) Modifier else Modifier
-                .scrollable(innerScroll, Orientation.Vertical, enabled = userScrollEnabled && state.bounded)
+                .nestedScroll(relayLifetime)
+                .scrollable(innerScroll, Orientation.Vertical, enabled = userScrollEnabled && (state.bounded || state.relayToList))
                 .semantics {
                     verticalScrollAxisRange = ScrollAxisRange(
                         value = { state.scrollOffset }, maxValue = { state.maxOffset.toFloat() })
@@ -1362,6 +1377,33 @@ internal fun ChatMessageList(
             "first_index" to listState.firstVisibleItemIndex, "first_offset_px" to listState.firstVisibleItemScrollOffset,
             "row_origin_px" to row?.let { it.offset + viewport.viewportOffset - viewport.scrollOffset },
             "row_height_px" to row?.size, "viewport_top_px" to visibleTop(layout))
+    }
+    fun relayTailTopEdge(key: String, viewport: StreamingTailViewport, remainder: Float): Boolean {
+        if (!pageActive || !scrollResumed || !presentationActive || currentRetainingRows || followBottom ||
+            currentScrollSerial != consumedScrollSerial || viewport.migrating || viewport.boundaryDelta != 0f ||
+            key != assistantOwnerKey || nestedStates[key] !== viewport || listState.isScrollInProgress) return false
+        val measure = clearanceLayout.remeasurement ?: return false
+        val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key } ?: return false
+        // The outer item already measures the full reply. Pay only its hidden viewport offset,
+        // then let Compose's nested scroll pass the unconsumed delta and every subsequent fling step.
+        val anchorCorrection = -viewport.viewportOffset
+        val trace = ChatGeometryTrace.active
+        if (trace) traceTailScrollTransfer("edge_relay_before", viewport, key)
+        viewport.relayToList = true
+        viewport.bounded = false
+        viewport.viewportOffset = 0
+        if (anchorCorrection != 0) listState.dispatchRawDelta(anchorCorrection.toFloat())
+        measure.forceRemeasure()
+        if (trace) {
+            val placed = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }
+            ChatGeometryTrace.record("chat_tail_edge_handoff",
+                "mode" to "relay", "owner" to viewport.diagnosticOwner, "touch_epoch" to touchEpoch,
+                "remaining_y_px" to remainder.roundToInt(), "requested_anchor_delta_px" to anchorCorrection,
+                "pointer_pressed" to (handoffPointer.epoch == touchEpoch && handoffPointer.pressed),
+                "row_origin_before_px" to row.offset - anchorCorrection,
+                "row_origin_after_px" to placed?.offset)
+        }
+        return true
     }
     val boundaryRequests = nestedStates.mapNotNull { (key, state) ->
         state.boundaryDelta.takeIf { it != 0f }?.let { key to it }
@@ -2913,7 +2955,8 @@ internal fun ChatMessageList(
                         initialContent = initialQuestionContent,
                         followIntent = { turn.listKey == assistantOwnerKey && followBottom },
                         onContentPositioned = { if (turn.listKey == currentTailKey) scheduleFollowClearance() },
-                        modifier = turnModifier, content = turnContent)
+                        modifier = turnModifier,
+                        relayTopEdge = { relayTailTopEdge(turn.listKey, viewportState, it) }, content = turnContent)
                 } else Column(turnModifier) { turnContent() }
             }
             replacementSpace.placeholderKey?.let { key ->

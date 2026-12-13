@@ -25,14 +25,21 @@ import kotlinx.coroutines.runBlocking
 class ChatRevisitedAvatarScrollTest : WiredActivityTestCase() {
     override val requiresWindowDraw = true
 
-    fun testFastSwipePastOffscreenAssistantAvatarAfterReturningToConversation() {
+    fun testFastSwipePastOffscreenAssistantAvatarAfterReturningToConversation() =
+        assertSwipePassesReplyTop(crossAfterRelease = false)
+
+    fun testFlingReachingReplyTopAfterReleaseContinuesIntoEarlierMessages() =
+        assertSwipePassesReplyTop(crossAfterRelease = true)
+
+    private fun assertSwipePassesReplyTop(crossAfterRelease: Boolean) {
         val tail = ChatTurnUi.Assistant("avatar-scroll-tail", status = RunStatus.RUNNING,
             finalText = "Reply in progress", isStreaming = true)
         val tailTag = "reply-identity:${tail.listKey}"
         val turns = List(12) { ChatTurnUi.User("history-$it", "Previous question $it") } + tail
         var visit by mutableStateOf(1L)
         data class Paint(val owner: Long, val bounded: Boolean, val originPx: Double)
-        data class Handoff(val owner: Long, val beforePx: Int, val afterPx: Int, val remainderPx: Int)
+        data class Handoff(val owner: Long, val beforePx: Int, val afterPx: Int, val remainderPx: Int,
+            val relayed: Boolean, val pressed: Boolean)
         val paints = CopyOnWriteArrayList<Paint>()
         val handoffs = CopyOnWriteArrayList<Handoff>()
         val presented = CopyOnWriteArrayList<Long>()
@@ -44,7 +51,8 @@ class ChatRevisitedAvatarScrollTest : WiredActivityTestCase() {
                 }
                 "chat_tail_edge_handoff" -> if (!row.isNull("row_origin_before_px") && !row.isNull("row_origin_after_px")) {
                     handoffs += Handoff(row.optLong("owner"), row.optInt("row_origin_before_px"),
-                        row.optInt("row_origin_after_px"), row.optInt("remaining_y_px"))
+                        row.optInt("row_origin_after_px"), row.optInt("remaining_y_px"),
+                        row.optString("mode") == "relay", row.optBoolean("pointer_pressed"))
                 }
             }
         }
@@ -80,14 +88,29 @@ class ChatRevisitedAvatarScrollTest : WiredActivityTestCase() {
             val beforeHandoff = handoffs.size
             val listHeightPx = list.fetchSemanticsNode().boundsInRoot.height
             list.performTouchInput {
-                swipeWithVelocity(Offset(center.x, height * .06f), Offset(center.x, height * .94f),
-                    endVelocity = listHeightPx * 7f, durationMillis = 100)
+                if (crossAfterRelease) {
+                    // Short travel (less than the reply's inner range), high release velocity.
+                    down(Offset(center.x, height * .35f))
+                    repeat(4) { moveBy(Offset(0f, height * .045f), delayMillis = 8) }
+                    up()
+                } else {
+                    swipeWithVelocity(Offset(center.x, height * .06f), Offset(center.x, height * .94f),
+                        endVelocity = listHeightPx * 7f, durationMillis = 100)
+                }
             }
             ui.waitForIdle()
             val crossing = handoffs.drop(beforeHandoff).firstOrNull { it.remainderPx > 0 }
                 ?: throw AssertionError("The downward swipe did not cross the upper boundary of the inner reply")
-            assertEquals("The boundary handoff must apply only the unconsumed gesture distance",
-                crossing.beforePx + crossing.remainderPx, crossing.afterPx)
+            assertTrue("Expected a non-cancelling nested relay: $crossing", crossing.relayed)
+            assertEquals("The anchor rebase must not consume or replay the pending delta", crossing.beforePx, crossing.afterPx)
+            if (crossAfterRelease) {
+                assertFalse("This regression must cross the boundary only after release", crossing.pressed)
+                ui.waitUntil(5_000) {
+                    val frames = paints.drop(before).filter { it.owner == crossing.owner && !it.bounded }
+                    frames.size > 1 && frames.last().originPx - frames.first().originPx > listHeightPx * .12f
+                }
+                return
+            }
             val frames = paints.drop(before).filter { it.owner == crossing.owner }
             val unwrap = frames.indexOfFirst { !it.bounded }
             assertTrue("Need painted frames before and after the inner scroll unwrap: $frames", unwrap > 0)

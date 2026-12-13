@@ -162,7 +162,11 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                     val owner = MessageVideoOwner(copy.value, ownerMap.getValue(input.owner.messageId))
                     val previous = publishedVideos[owner]
                     if (previous != null) {
-                        check(previous.first == input) { "分支视频来源记录不一致" }
+                        // A supplemental message may be present both as a history segment and a
+                        // physical row. Each decode creates a new MessageVideoInput wrapper.
+                        check(previous.first.owner == input.owner && previous.first.references == input.references) {
+                            "分支视频来源记录不一致"
+                        }
                         previous.second
                     } else {
                         val assets = checkNotNull(videos) { "视频原件复制能力未接入" }

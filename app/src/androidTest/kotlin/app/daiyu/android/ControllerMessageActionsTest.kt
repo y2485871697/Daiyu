@@ -1313,7 +1313,7 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
 
     /** Fake inspector only for complex historical shapes; actual private files/read/restore/DB.
      * The separate real-MP4 test above covers AndroidVideoInspector, not this synthetic fixture. */
-    private fun assertSegmentVideoBranch(standalone: Boolean) {
+    private fun assertSegmentVideoBranch(standalone: Boolean, stablePrefix: Boolean = false) {
         val f = fresh(); val owner = f.db.create("default")
         val assets = VideoAssetStore(File(f.app.filesDir, "segment-videos"), VideoAttachmentLimits(),
             VideoInspector { _, _, _ -> VideoMetadata("video/mp4", 1000, 32, 24) })
@@ -1348,7 +1348,8 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         }
         val service = MessageActionStore(f.db, ContextService(f.app, f.db),
             MessageImageAssetStore(File(f.app.filesDir, "segment-images")), assets)
-        val target = service.snapshot(owner.id).targets.getValue(supplement.id.value)
+        val target = service.snapshot(owner.id, branchOnly = stablePrefix).targets.getValue(supplement.id.value)
+        assertEquals(stablePrefix, target.branchPrefixSize != null)
         assertEquals(answer.id, target.ownerId) // displayed supplement resolves to authoritative owner
         val copy = service.branch(target)
         val copied = history(f, copy.id)
@@ -1358,9 +1359,14 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         val input = verifiedVideos(f, physical).single()
         assertEquals(MessageVideoOwner(copy.id.value, copiedSegment.messageId.value), input.owner)
         assertEquals(sourceRef.copy(owner = input.owner), input.references.single())
+        if (standalone) {
+            val segmentInput = verifiedVideos(f, copiedAnswer).single()
+            assertEquals(input.owner, segmentInput.owner)
+            assertEquals(input.references, segmentInput.references)
+        }
         assertTrue(copiedSegment.messageId != supplement.id); assertTrue(physical.runId != user.runId)
         assertEquals(rows, history(f, owner.id))
-        service.deleteTurn(target)
+        service.deleteTurn(service.snapshot(owner.id).targets.getValue(supplement.id.value))
         assertTrue(assets.discardUnreferenced(sourceOwner, sourceRef))
         assertTrue(bytes.contentEquals(assets.openOriginal(input.owner, input.references.single()).use { it.readBytes() }))
         assertEquals(0, f.opens.get())
@@ -1368,6 +1374,7 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
 
     fun testSegmentOnlyVideoOwnerAndRunAreRemapped() = assertSegmentVideoBranch(false)
     fun testStandaloneSupplementVideoOwnerAndRunAreRemapped() = assertSegmentVideoBranch(true)
+    fun testStableBranchReusesStandaloneSupplementVideo() = assertSegmentVideoBranch(true, stablePrefix = true)
 
     /** Same on-device AVC fixture shape as VideoChatHostAndroidTest; no network or paid provider. */
     private fun encodeSmallMp4(file: File) {

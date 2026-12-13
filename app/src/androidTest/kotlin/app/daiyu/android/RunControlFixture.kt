@@ -81,8 +81,9 @@ internal class RunControlFixture(base:Context,
         beforeController(database, application.getSharedPreferences("conversation-ui", 0))
         controller=ChatController(application,database,settings,application.getSharedPreferences("conversation-ui",0),factory,
             virtualDisplayFactory = virtualDisplayFactory, mcpTransport = mcpTransport, taskSurfaceStore = taskSurfaces,
-            sessionModel = if (onSession == null) null else { provider, assistant, session ->
-                onSession(provider, assistant, session); factory(provider.asModelSettings())
+            // Native image sends otherwise select the controller's real image transport, not model(...).
+            sessionModel = if (onSession == null && !acceptFixtureImages) null else { provider, assistant, session ->
+                onSession?.invoke(provider, assistant, session); factory(provider.asModelSettings())
             }, diagnostics = diagnostics, providerBalanceHost = { checkNotNull(providerBalanceHost ?: ownedBalanceHost) },
             shizukuAuthorizationOverride = shizukuAuthorization)
     }

@@ -90,6 +90,18 @@ class PageFrameLoggingContract(unittest.TestCase):
         self.assertIn('frames.setEnabled(enabled)', store)
         self.assertIn('frames.clear()', store)
 
+    def test_diagnostic_export_dismisses_picker_ime_on_focused_return_only(self):
+        source = (APP / "ui/screens/settings/SettingsDiagnosticsHost.kt").read_text()
+        result = source.split('CreateDocument("application/json")', 1)[1].split('LaunchedEffect', 1)[0]
+        self.assertIn('if (pickerPending && !pickerRetired && current())', result)
+        self.assertIn('hidePickerImeOnReturn = uri?.scheme == "content"', result)
+        hide = source.split('LaunchedEffect(hidePickerImeOnReturn, resumed, windowFocused, view)', 1)[1]
+        hide, write = hide.split('LaunchedEffect(pendingUri, resumed)', 1)
+        self.assertIn('resumed && windowFocused && view.hasWindowFocus()', hide)
+        self.assertLess(hide.index('hidePickerImeOnReturn = false'), hide.index('if (admitted()) hideManagedInputIme(view)'))
+        self.assertNotIn('windowFocused', write)
+        self.assertIn('hidePickerImeOnReturn = false', write.split('retirePicker = {', 1)[1])
+
     def test_login_and_attachment_have_independent_activity_capture(self):
         for path, page in (("model/oauth/CodexLoginActivity.kt", "oauth-login"),
                            ("attachments/OpenAttachmentActivity.kt", "attachment-receive")):

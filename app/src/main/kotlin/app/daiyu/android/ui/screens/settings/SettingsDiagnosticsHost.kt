@@ -5,12 +5,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.daiyu.android.diagnostics.DiagnosticLogState
 import app.daiyu.android.diagnostics.DiagnosticLogStore
 import app.daiyu.android.ui.components.DaiyuConfirmDialog
+import app.daiyu.android.ui.components.hideManagedInputIme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -24,6 +27,8 @@ internal data class SettingsDiagnosticsUi(val state: DiagnosticLogState, val bus
 @Composable
 internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: () -> Boolean): SettingsDiagnosticsUi {
     val context = LocalContext.current
+    val view = LocalView.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(isCurrent)
@@ -34,6 +39,7 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
     var pickerPending by remember { mutableStateOf(false) }
     var pickerRetired by remember { mutableStateOf(false) }
     var pendingUri by remember { mutableStateOf<Uri?>(null) }
+    var hidePickerImeOnReturn by remember { mutableStateOf(false) }
     var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     fun admitted() = current() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     DisposableEffect(lifecycle) {
@@ -48,8 +54,17 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (pickerPending && !pickerRetired && current()) {
             pendingUri = uri
+            hidePickerImeOnReturn = uri?.scheme == "content"
             if (uri == null) pickerPending = false
         } else { pendingUri = null; pickerPending = false }
+    }
+    // The picker can return its result before our window regains focus. Keep the one-shot
+    // IME request separate from the write, which only needs the activity to be resumed.
+    LaunchedEffect(hidePickerImeOnReturn, resumed, windowFocused, view) {
+        if (hidePickerImeOnReturn && resumed && windowFocused && view.hasWindowFocus()) {
+            hidePickerImeOnReturn = false
+            if (admitted()) hideManagedInputIme(view)
+        }
     }
     LaunchedEffect(pendingUri, resumed) {
         val uri = pendingUri
@@ -107,6 +122,7 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
         }, retirePicker = {
             pickerRetired = true
             confirming = false
+            hidePickerImeOnReturn = false
             // Keep an outstanding launcher slot occupied until its original result drains.
             if (pendingUri != null) pickerPending = false
             pendingUri = null

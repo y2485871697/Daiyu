@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -171,6 +172,47 @@ class MessageMarkdownTest : WiredActivityTestCase() {
                 val after = split.plan(whole, first.length, ::measure)
                 assertEquals(whole.text, after.text)
                 assertEquals(measure(before).getBoundingBox(i), measure(after).getBoundingBox(i))
+            }
+        }
+    }
+
+    fun testStreamingWrapReusesOnlyMeasuredParagraphsAndMatchesFullNativeLayout() {
+        show {
+            val measurer = rememberTextMeasurer(cacheSize = 0)
+            SideEffect {
+                val style = TextStyle(fontSize = 16.sp, lineHeight = 26.sp)
+                val width = measurer.measure(AnnotatedString("中文测试换行"), style).size.width
+                fun native(input: AnnotatedString) = measurer.measure(input, style,
+                    constraints = Constraints(maxWidth = width))
+                val full = StreamingWordWrap(reuseMeasuredPrefix = false)
+                val faster = StreamingWordWrap()
+                var previous = ""
+                val sizes = mutableListOf<Int>()
+                fun compare(input: AnnotatedString, allowReuse: Boolean = true) {
+                    sizes.clear()
+                    val painted = previous.length
+                    val expected = full.plan(input, painted, ::native)
+                    val actual = faster.plan(input, painted) { measured ->
+                        sizes += measured.length
+                        native(measured)
+                    }
+                    assertEquals(expected, actual)
+                    if (!allowReuse) assertTrue(sizes.all { it == input.length })
+                    previous = input.text
+                }
+                val prefix = "她把信放在桌上，又推开窗户。窗外正下着小雨，远处有灯亮着。".repeat(4)
+                compare(AnnotatedString(prefix), allowReuse = false)
+                compare(AnnotatedString(prefix + "她听见身后"))
+                compare(AnnotatedString(prefix + "她听见身后有人说：Actually i"))
+                assertTrue("the third append must measure a suffix", sizes.any { it < previous.length / 2 })
+                for (tail in listOf("f she broke it", "，中文😀e\u0301", "\n第二段结尾。", " עברית וגם العربية")) {
+                    compare(AnnotatedString(previous + tail))
+                }
+                val styled = AnnotatedString.Builder(previous + "加粗").apply {
+                    addStyle(SpanStyle(fontWeight = FontWeight.Bold), 2, 5)
+                }.toAnnotatedString()
+                compare(styled, allowReuse = false)
+                compare(AnnotatedString("不同的内容改变了前缀。".repeat(6)), allowReuse = false)
             }
         }
     }

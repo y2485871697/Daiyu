@@ -129,7 +129,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import app.daiyu.android.ui.SubAgentSettingsScreen
 import app.daiyu.android.ui.app.AgentAppTheme
-import app.daiyu.android.ui.app.resolveAppearanceColors
 import app.daiyu.android.ui.app.colorContentColor
 import app.daiyu.android.ui.components.*
 import app.daiyu.android.ui.components.subagent.SubAgentThinkingEffortPickerDialog
@@ -2675,7 +2674,12 @@ class MainActivity : ComponentActivity() {
         })
         setContent { InMemoryChatVisitState { chatPageState ->
             app.daiyu.android.ui.screens.settings.ApplicationPetMount(pets, this@MainActivity, Modifier.fillMaxSize(), activityVisit = lifecycleTraceId) {
-            AgentAppTheme(appearance, applyInterfaceScale = true, onResolvedDarkModeChange = ::updateSystemBars) {
+            AgentAppTheme(appearance, applyInterfaceScale = true) {
+                val barBackground = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.background
+                val transparentChatStatus = retainedPage == "chat"
+                LaunchedEffect(barBackground, transparentChatStatus) {
+                    updateSystemBars(barBackground, transparentChatStatus)
+                }
                 val iconCoordinator = rememberIconAppearanceCoordinator(iconNotifications, ::reportAutomaticIconSync)
                 val focus = LocalFocusManager.current
                 val keyboard = LocalSoftwareKeyboardController.current
@@ -3754,10 +3758,10 @@ class MainActivity : ComponentActivity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun updateSystemBars(isDark: Boolean) {
-        val background = resolveAppearanceColors(appearance, isDark).background
+    private fun updateSystemBars(background: Color, transparentChatStatus: Boolean) {
         val lightBars = colorContentColor(background) == Color.Black
-        window.statusBarColor = background.toArgb()
+        window.statusBarColor = (if (transparentChatStatus) Color.Transparent else background).toArgb()
+        if (transparentChatStatus && android.os.Build.VERSION.SDK_INT >= 29) window.isStatusBarContrastEnforced = false
         window.navigationBarColor = background.toArgb()
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.isAppearanceLightStatusBars = lightBars

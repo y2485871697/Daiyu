@@ -123,6 +123,7 @@ class ChatStatusBarInsetsTest : WiredActivityTestCase() {
         }
     }
 
+    @Suppress("DEPRECATION")
     fun testStatusBarVisibilityKeepsEveryNativeChatDrawStableAndImeLive() {
         dismissIme()
         val (view, geometry) = chatGeometry()
@@ -140,7 +141,16 @@ class ChatStatusBarInsetsTest : WiredActivityTestCase() {
                     statusVisible(it) && it.getInsetsIgnoringVisibility(status).top > 0
                 }?.getInsetsIgnoringVisibility(status)?.top
             }
-            val withoutIme = awaitStableWindowFrame(view) { geometry() }
+            val initial = awaitStableWindowFrame(view) { nativeFrame(view, geometry) }
+            val withoutIme = initial.geometry
+            assertEquals("Message backdrop reaches the top of the window", initial.window.top, withoutIme.list.top, 1f)
+            assertTrue("The round title stays below the status bar", withoutIme.header.top >= initial.window.top + physicalTop)
+            ui.runOnIdle {
+                assertEquals("Chat must not draw a solid system status bar", android.graphics.Color.TRANSPARENT,
+                    activity.window.statusBarColor)
+                if (Build.VERSION.SDK_INT >= 29) assertFalse("Chat status bar must not add a system scrim",
+                    activity.window.isStatusBarContrastEnforced)
+            }
             for (withIme in listOf(false, true)) {
                 if (withIme) {
                     node("chat-draft").performTouchInput {

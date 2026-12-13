@@ -490,8 +490,7 @@ internal fun DaiyuChatScreen(
         callCoordinates.host = it
     }) {
     Column(
-        Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)
-            .windowInsetsPadding(stableStatusBars),
+        Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background),
     ) {
         ChatConversationLayers(Modifier.weight(1f)
             .windowInsetsPadding(conversationInsets)
@@ -507,7 +506,8 @@ internal fun DaiyuChatScreen(
                 traceDrawerIme(drawnDrawerImeTrace)
                 drawContent()
             }, header = { backdrop ->
-                Column {
+                // Reserve the status bar only for the fixed controls; the scrolling backdrop reaches the window edge.
+                Column(Modifier.windowInsetsPadding(stableStatusBars)) {
                     ChatTopBar(state.title, actions, dismissImeOnTap = dismissInputOnTap, backdrop = backdrop,
                         modifier = Modifier.onGloballyPositioned { headerGeometry.title = it },
                         assistantLabel = state.composer.assistantLabel, modelLabel = state.composer.modelLabel,

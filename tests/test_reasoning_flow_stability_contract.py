@@ -30,7 +30,7 @@ class ReasoningFlowStabilityContractTest(unittest.TestCase):
         work = self.read('WorkProcessCard.kt')
         self.assertIn('rememberSaveable(ownerKey, finishing, stopped)', work)
         self.assertIn('val finished = finishing && reasoningReady', work)
-        self.assertIn('val expanded = currentOverride?.takeUnless { requireClose && finished } ?: (!stopped && !finished && !automaticallyClosed)', work)
+        self.assertIn('?: (!stopped && !finished && !automaticallyClosed && !closedForQueuedUser)', work)
         self.assertIn('rememberSaveable(ownerKey) { mutableStateOf(finishing) }', work)
         self.assertIn('rememberSaveable(ownerKey) { mutableStateOf(stopped) }', work)
         self.assertNotIn('rememberSaveable(step.owner, step.toolCallId)', work)
@@ -43,6 +43,15 @@ class ReasoningFlowStabilityContractTest(unittest.TestCase):
         self.assertNotIn('rememberSaveable(ownerKey, isThinking)', card)
         self.assertIn('key(ownerKey, summary.itemId)', card)
         self.assertNotIn('key(ownerKey, summary.itemId, disclosureExpanded)', card)
+
+    def test_queued_handoff_retains_automatic_close_separately_from_the_answer(self):
+        host = self.read('ChatMessageList.kt')
+        self.assertIn('closeForQueuedUser = requireWorkflowClose,', host)
+        self.assertIn('requireWorkflowClose = requireWorkflowClose || (answerPending && !bodyVisible),', host)
+        work = self.read('WorkProcessCard.kt')
+        self.assertIn('var closedForQueuedUser by rememberSaveable(ownerKey)', work)
+        self.assertIn('SideEffect { if (finished && closeForQueuedUser) closedForQueuedUser = true }', work)
+        self.assertIn('val expanded = currentOverride?.takeUnless { requireClose && finished }', work)
 
     def test_display_request_completion_does_not_finish_the_workflow(self):
         host = self.read('ChatMessageList.kt')

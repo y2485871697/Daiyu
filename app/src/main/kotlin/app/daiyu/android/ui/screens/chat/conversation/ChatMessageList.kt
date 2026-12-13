@@ -3145,6 +3145,7 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
             entrances = entrances, answerPending = answerPending,
             requestComplete = requestComplete,
             requireWorkflowClose = requireWorkflowClose || (answerPending && !bodyVisible),
+            closeForQueuedUser = requireWorkflowClose,
             onWorkflowSettled = onWorkflowSettled,
             onAnswerReleased = { if (reasoningReady && answerPending) onAnswerReleased() },
             dedicatedTool = dedicatedTool, toolContent = toolContent, plainNarration = ordered.plainNarration, plainText = turn.content.isEmpty(),
@@ -3256,8 +3257,8 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
     actions: ChatScreenActions, imageLoader: MessageImageLoader?, live: Boolean, observedLive: Boolean, generationComplete: Boolean,
     stopped: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff,
     entrances: WorkflowEntrances, answerPending: Boolean, onAnswerReleased: () -> Unit,
-    requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit,
-    dedicatedTool: @Composable (WorkStepUi) -> Boolean, toolContent: @Composable (WorkStepUi) -> Unit,
+    requestComplete: Boolean, requireWorkflowClose: Boolean, closeForQueuedUser: Boolean,
+    onWorkflowSettled: (Boolean) -> Unit, dedicatedTool: @Composable (WorkStepUi) -> Boolean, toolContent: @Composable (WorkStepUi) -> Unit,
     plainNarration: Set<String>, plainText: Boolean, imageOffset: Int, modifier: Modifier) {
     val textSources = remember(steps) { steps.filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) } }
     val visualScope = LocalWorkflowVisualScope.current
@@ -3292,6 +3293,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
         allowLiveTiming = live, generationComplete = generationComplete, stopped = stopped,
         revealResetEpoch = revealResetEpoch, onVisibleAdvance = onVisibleAdvance, handoff = handoff,
         answerPending = answerPending, workflowTextSettled = workflowTextSettled, requireClose = requireWorkflowClose,
+        closeForQueuedUser = closeForQueuedUser,
         onDisclosureHandoffReady = { ready ->
             // Publish from the card's committed handoff. A mirrored value read only in
             // SideEffect could change without scheduling a new parent composition.

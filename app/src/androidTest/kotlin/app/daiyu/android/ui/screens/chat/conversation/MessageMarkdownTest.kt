@@ -1044,6 +1044,13 @@ class MessageMarkdownTest : WiredActivityTestCase() {
             ui.runOnUiThread { revision = 7L }
             assertTrue(receipts.isEmpty())
             advanceUntilObserved("old workflow closes and the native draw releases the exact revision") { receipts.isNotEmpty() }
+            // The queue target stops matching before the old row is projected as a sealed prefix.
+            ui.runOnUiThread { revision = null }
+            repeat(24) {
+                ui.mainClock.advanceTimeByFrame()
+                header.assert(SemanticsMatcher.expectValue(expanded, "已折叠"))
+                ui.onNodeWithTag("tool-step:queued-old", useUnmergedTree = true).assertDoesNotExist()
+            }
         } catch (failure: AssertionError) {
             throw AssertionError("Queued workflow admission frames:\n${synchronized(trace) { trace.joinToString("\n") }}", failure)
         } finally { observation.close(); ui.mainClock.autoAdvance = true }
@@ -1053,12 +1060,15 @@ class MessageMarkdownTest : WiredActivityTestCase() {
         ui.onNodeWithText(user.text).assertDoesNotExist()
         ui.onNodeWithTag("tool-step:queued-next", useUnmergedTree = true).assertDoesNotExist()
         ui.runOnUiThread {
-            revision = null
-            turns = listOf(turn.copy(status = RunStatus.COMPLETED), user, next)
+            turns = listOf(turn.copy(workflowPrefixSealed = true), user, next)
         }
         ui.onNodeWithText(user.text).assertExists()
         ui.onNodeWithTag("tool-step:queued-next", useUnmergedTree = true).assertExists()
         ui.onNodeWithTag("tool-step:queued-old", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNode(hasTestTag("work-process-header") and SemanticsMatcher.expectValue(expanded, "已折叠")).performClick()
+        ui.onNodeWithTag("tool-step:queued-old", useUnmergedTree = true).assertExists()
+        ui.onNodeWithTag("tool-step:queued-next", useUnmergedTree = true).assertExists()
+        assertEquals(listOf(7L), receipts.toList())
     }
 
     fun testCompletedTurnCannotConfirmReadUntilCurrentMarkdownIsReady() {

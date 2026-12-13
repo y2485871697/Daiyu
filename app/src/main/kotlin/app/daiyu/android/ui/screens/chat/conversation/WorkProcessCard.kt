@@ -67,7 +67,7 @@ private class WorkflowSurfaceTrace {
 }
 
 @Composable
-internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Modifier = Modifier, allowLiveTiming: Boolean = false, generationComplete: Boolean = !work.running, stopped: Boolean = false, revealResetEpoch: Long = 0L, onVisibleAdvance: () -> Unit = {}, handoff: ReasoningHandoff? = null, onDisclosureHandoffReady: (Boolean) -> Unit = {}, onExpandedChange: (Boolean) -> Unit = {}, answerPending: Boolean = false, workflowTextSettled: Boolean = true, requireClose: Boolean = false, content: (@Composable (Boolean) -> Unit)? = null, nodeMotions: WorkflowNodeMotions? = null, motionItems: List<MessageContentUi>? = null, toolContent: @Composable (WorkStepUi) -> Unit = {}) {
+internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Modifier = Modifier, allowLiveTiming: Boolean = false, generationComplete: Boolean = !work.running, stopped: Boolean = false, revealResetEpoch: Long = 0L, onVisibleAdvance: () -> Unit = {}, handoff: ReasoningHandoff? = null, onDisclosureHandoffReady: (Boolean) -> Unit = {}, onExpandedChange: (Boolean) -> Unit = {}, answerPending: Boolean = false, workflowTextSettled: Boolean = true, requireClose: Boolean = false, closeForQueuedUser: Boolean = false, content: (@Composable (Boolean) -> Unit)? = null, nodeMotions: WorkflowNodeMotions? = null, motionItems: List<MessageContentUi>? = null, toolContent: @Composable (WorkStepUi) -> Unit = {}) {
     val displayedWork = remember(work) { work.withResolvedTerminalCards() } ?: return
     val segments = displayedWork.segments
     val reasoning = segments.mapNotNull { it.reasoning }
@@ -83,8 +83,13 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     var overrideStopped by rememberSaveable(ownerKey) { mutableStateOf(stopped) }
     val currentOverride = expandedOverride.takeIf { overrideFinished == finishing && overrideStopped == stopped }
     var automaticallyClosed by rememberSaveable(ownerKey, finishing, stopped) { mutableStateOf(false) }
+    // The queue's receipt can disappear a frame before this same workflow is sealed.
+    // Remember its automatic closure by card, not by that transient finishing phase.
+    var closedForQueuedUser by rememberSaveable(ownerKey) { mutableStateOf(false) }
     androidx.compose.runtime.SideEffect { if (finished) automaticallyClosed = true }
-    val expanded = currentOverride?.takeUnless { requireClose && finished } ?: (!stopped && !finished && !automaticallyClosed)
+    androidx.compose.runtime.SideEffect { if (finished && closeForQueuedUser) closedForQueuedUser = true }
+    val expanded = currentOverride?.takeUnless { requireClose && finished }
+        ?: (!stopped && !finished && !automaticallyClosed && !closedForQueuedUser)
     // A collapsed timeline reached offscreen must not replay its exit on the returning window.
     val backgroundClosed = visualScope?.backgroundClosed(ownerKey, motionItems.orEmpty()) == true
     val visibility = remember(ownerKey, backgroundClosed) { MutableTransitionState(expanded) }
@@ -113,7 +118,8 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
             "handoff_ready" to disclosureHandoffReady, "reasoning_ready" to reasoningReady,
             "background_closed" to backgroundClosed, "retained_scope" to visualScope?.diagnosticId,
             "reveal_epoch" to revealResetEpoch, "step_count" to segments.sumOf { it.steps.size },
-            "text_settled" to workflowTextSettled, "paused" to paused)
+            "text_settled" to workflowTextSettled, "paused" to paused,
+            "queue_close_requested" to closeForQueuedUser, "closed_for_queue" to closedForQueuedUser)
     }
     val manuallyClosed = currentOverride == false && fullyClosed
     androidx.compose.runtime.SideEffect {

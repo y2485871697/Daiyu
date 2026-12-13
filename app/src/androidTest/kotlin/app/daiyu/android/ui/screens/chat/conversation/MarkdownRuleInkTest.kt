@@ -35,6 +35,7 @@ class MarkdownRuleInkTest : WiredActivityTestCase() {
                 }
             }
         }
+        ui.mainClock.autoAdvance = false
         repeat(12) {
             awaitNativeWindowDraw(activity.window.decorView)
             var done = false

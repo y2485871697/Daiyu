@@ -48,6 +48,28 @@ class FeatureHubActivityTest : WiredActivityTestCase() {
     private fun settingsScrollPosition(): Float = node("page:设置").fetchSemanticsNode()
         .config[SemanticsProperties.VerticalScrollAxisRange].value()
 
+    fun testSidebarReentryStartsAtTopAfterLeavingScrolledSettings() {
+        openHub()
+        val firstRow = node("settings-row:外观与主题").assertIsDisplayed()
+        val top = firstRow.fetchSemanticsNode().boundsInRoot.top
+        assertEquals(0f, settingsScrollPosition(), .00002f)
+
+        val usage = entry("usage").assertIsDisplayed()
+        val scrolledPosition = settingsScrollPosition()
+        assertTrue("Settings must be scrolled before leaving", scrolledPosition > 0f)
+        usage.performClick()
+        awaitUniqueTag("usage-stats-screen")
+        backToPage(activity, "page:设置")
+        usage.assertIsDisplayed()
+        assertEquals(scrolledPosition, settingsScrollPosition(), 1f)
+        backToChat(activity)
+
+        openHub()
+        firstRow.assertIsDisplayed()
+        assertEquals(0f, settingsScrollPosition(), .00002f)
+        assertEquals(top, firstRow.fetchSemanticsNode().boundsInRoot.top, 2f)
+    }
+
     fun testLowerSettingsRowsKeepScrollOffsetAfterToolbarAndSystemBack() {
         setDraft("设置滚动保留草稿")
         val before = fixture.database.exportBackup()

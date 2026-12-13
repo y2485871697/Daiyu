@@ -2687,6 +2687,7 @@ class MainActivity : ComponentActivity() {
                 val balanceState = balanceRuntime?.state?.collectAsStateWithLifecycle()?.value
                 if (retainedPage == "chat") app.daiyu.android.diagnostics.ObserveFrameContext(
                     "chat-session", if (chatState.conversationKey == null) "new" else "selected", chatState.conversationKey)
+                val settingsHomeKey = "settings-home"
                 val settingsPageState = rememberSaveableStateHolder()
                 val settingsScrollBehavior = top.yukonga.miuix.kmp.basic.MiuixScrollBehavior()
                 val assistantProfiles by assistantStore.assistants.collectAsState()
@@ -2783,7 +2784,12 @@ class MainActivity : ComponentActivity() {
                             dismissSidebarState(); assistantEditingId = id; retainedPage = "assistant-edit"
                         } },
                         onOpenAssistants = { dismissSidebarState(); openAssistantPicker(global = true) },
-                        onOpenSettings = { dismissSidebarState(); retainedPage = "settings" },
+                        onOpenSettings = {
+                            dismissSidebarState()
+                            // A sidebar entry starts at the top; child-page returns keep the current viewport.
+                            settingsPageState.removeState(settingsHomeKey)
+                            retainedPage = "settings"
+                        },
                         onOpenModelProviders = { dismissSidebarState(); guard { modelSettings() } },
                         onOpenUsageStats = { dismissSidebarState(); openUsagePage("chat") },
                         onOpenSkills = { dismissSidebarState(); guard { openSkillManagement() } },
@@ -3304,7 +3310,7 @@ class MainActivity : ComponentActivity() {
                                 if (platformPageCurrent(owner)) { platformSaf.revoke(uri); platformSettingsRevision++ }
                             })
                     } }
-                    "settings" -> settingsPageState.SaveableStateProvider("settings-home") {
+                    "settings" -> settingsPageState.SaveableStateProvider(settingsHomeKey) {
                         Column(Modifier.fillMaxSize()) {
                         if (engineeringUi) app.daiyu.android.ui.haptics.miuix.TextButton(text = "保留会话网关",
                             modifier = Modifier.testTag("open-session-gateway"), onClick = { guard { openSessionGateway() } })

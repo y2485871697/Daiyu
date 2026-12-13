@@ -1,6 +1,10 @@
 package app.daiyu.android.ui.components.subagent
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -11,19 +15,17 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.pointer.pointerInput
 import app.daiyu.android.ui.layout.appWindowSize
 import androidx.compose.ui.platform.LocalView
@@ -98,7 +100,13 @@ import kotlin.math.roundToInt
         animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "thinking-depth-position",
     )
-    Canvas(Modifier.testTag("thinking-depth-slider").fillMaxWidth().height(28.dp).semantics {
+    val sky = remember(colors.dark) { LilacStarfield(colors.dark) }
+    val phase = rememberInfiniteTransition(label = "thinking-sky").animateFloat(
+        0f, 1f, infiniteRepeatable(tween(180_000, easing = LinearEasing)), label = "star-drift",
+    )
+    // Sample the idle sky at 30 fps in the draw phase. Thumb motion stays at display refresh rate.
+    val skyFrame by remember(phase) { derivedStateOf(structuralEqualityPolicy()) { (phase.value * 5400).toInt() } }
+    Canvas(Modifier.testTag("thinking-depth-slider").fillMaxWidth().height(28.dp).clip(CircleShape).semantics {
         contentDescription = "思考深度"
         if (selected >= 0) progressBarRangeInfo = ProgressBarRangeInfo(selected.toFloat(), 0f..maximum.toFloat(), (maximum - 1).coerceAtLeast(0))
         else stateDescription = "尚未选择"
@@ -131,15 +139,11 @@ import kotlin.math.roundToInt
         val active = Color(if (colors.dark) 0xffb2a0c9 else 0xffa38db9)
         drawRoundRect(Color(if (colors.dark) 0xff332f3d else 0xffeee9f3), cornerRadius = CornerRadius(radius))
         if (selected >= 0) drawRoundRect(active, size = Size((thumbX + radius).coerceAtMost(size.width), size.height), cornerRadius = CornerRadius(radius))
-        // 按固定坐标绘制滑轨上的装饰星点。
-        listOf(.08f to .22f,.18f to .78f,.28f to .19f,.40f to .76f,.56f to .25f,.68f to .72f,.81f to .21f,.93f to .69f).forEach { (x,y) ->
-            drawCircle(Color.White.copy(alpha = .6f), .7.dp.toPx(), Offset(size.width*x,size.height*y))
-        }
+        sky.drawSky(this, skyFrame / 5400f, thumbX.takeIf { selected >= 0 })
         for (i in 0..maximum) {
             drawCircle(if (selected >= 0 && i <= drawnPosition) Color(0xe6ffffff) else Color(if (colors.dark) 0xff8b8199 else 0xffb6adbf), 3.5.dp.toPx(),
                 Offset(radius + (size.width - 2 * radius)*i/maximum.coerceAtLeast(1), size.height/2))
         }
-        if (selected >= 0) drawCircle(Color(if (colors.dark) 0xfffcfaff else 0xffffffff), 11.dp.toPx(), Offset(thumbX,size.height/2))
-        if (selected >= 0) drawCircle(Color(if (colors.dark) 0x40ffffff else 0x40a99aba), 11.dp.toPx(), Offset(thumbX,size.height/2), style = Stroke(1.dp.toPx()))
+        if (selected >= 0) sky.drawMoon(this, thumbX, 11.dp.toPx())
     }
 }

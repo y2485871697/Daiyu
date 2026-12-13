@@ -2,7 +2,7 @@ package app.daiyu.android
 
 import android.view.KeyEvent
 import androidx.compose.ui.MotionDurationScale
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -95,46 +95,97 @@ class ChatThinkingPickerActivityTest : WiredActivityTestCase(object : MotionDura
         assertEquals(0, fixture.opens.get())
     }
 
+    private fun sliderPixels() = captureScreenNode(node("thinking-depth-slider"), advanceAnimationClock = false).toPixelMap()
+
+    // Measure across several rows above the tick marks. A single moving star is not a thumb,
+    // and the outer edge of the filled track now has a translucent halo rather than a flat RGB.
+    private fun trackPositions(pixels: PixelMap): Pair<Int, Int> {
+        val unit = pixels.height / 28f
+        val rows = (0..4).map { ((7 + it) * unit).toInt() }
+        val thumb = rows.map { y ->
+            var run = 0
+            var best = 0
+            var center = 0
+            for (x in 0 until pixels.width) {
+                val color = pixels[x, y]
+                run = if (color.red > .97f && color.green > .96f) run + 1 else 0
+                if (run > best) { best = run; center = x - run / 2 }
+            }
+            assertTrue("Expected a continuous moon disk, got $best pixels", best > 7 * unit)
+            center
+        }.sorted()[2]
+        val fill = rows.map { y ->
+            val right = minOf(pixels.width - 1, thumb + (17 * unit).toInt())
+            (right downTo thumb).first { x ->
+                val color = pixels[x, y]
+                color.green in 0.48f..0.845f && color.blue - color.green > .08f
+            }
+        }.sorted()[2]
+        return thumb to fill
+    }
+
+    fun testIdleStarsMoveWithoutMovingThumbOrChangingTheSelection() {
+        openPicker()
+        val slider = node("thinking-depth-slider")
+        ui.mainClock.autoAdvance = false
+        try {
+            slider.performTouchInput { click(center) }
+            ui.mainClock.advanceTimeBy(320)
+            val first = sliderPixels()
+            ui.mainClock.advanceTimeBy(960)
+            val second = sliderPixels()
+            assertEquals(first.width, second.width)
+            assertEquals(first.height, second.height)
+            val thumb = trackPositions(first).first
+            // The moon’s white highlight is offset toward its upper left, not its geometric center.
+            assertEquals(first.width / 2f, thumb.toFloat(), first.height * .12f)
+            assertEquals(thumb, trackPositions(second).first)
+            // Both sides of the moon should move, even with no pointer down.
+            for (start in listOf(first.width / 10, first.width * 6 / 10)) {
+                val changed = (first.height / 8 until first.height / 3).sumOf { y ->
+                    (start until start + first.width * 3 / 10).count { x ->
+                        kotlin.math.abs(first[x, y].green - second[x, y].green) > .02f
+                    }
+                }
+                assertTrue("Missing idle starlight near x=$start", changed > 3)
+            }
+            node("chat-thinking-value").assertTextEquals(ReasoningEffort.MEDIUM.displayName)
+            assertEquals(3f, slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current)
+            assertEquals(ReasoningEffort.MEDIUM, fixture.controller.reasoningPreference.snapshot(null))
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
     fun testTapGlidesThumbAndFillWithoutDelayingTheSelection() {
         openPicker()
         val slider = node("thinking-depth-slider")
-        fun trackPositions(): Pair<Int, Int> {
-            val pixels = slider.captureToImage().toPixelMap()
-            // Sample above the stop dots, where the thumb and the rounded fill edge are both visible.
-            val y = pixels.height / 3
-            val thumb = (0 until pixels.width).last { x ->
-                val color = pixels[x, y]
-                color.red > .97f && color.green > .96f
-            }
-            val fill = (0 until pixels.width).last { x ->
-                val color = pixels[x, y]
-                color == Color(0xffa38db9) || color == Color(0xffb2a0c9)
-            }
-            return thumb to fill
-        }
-        val (startThumb, startFill) = trackPositions()
+        fun positions() = trackPositions(sliderPixels())
         ui.mainClock.autoAdvance = false
         try {
+            val (startThumb, startFill) = positions()
             slider.performTouchInput { click(centerRight) }
             ui.mainClock.advanceTimeBy(80)
-            val (movingThumb, movingFill) = trackPositions()
+            val (movingThumb, movingFill) = positions()
             node("chat-thinking-value").assertTextEquals(ReasoningEffort.MAX.displayName)
             assertEquals(ReasoningEffort.MAX, fixture.controller.reasoningPreference.snapshot(null))
             assertEquals(6f, slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current)
 
             ui.mainClock.advanceTimeBy(250)
-            val (endThumb, endFill) = trackPositions()
+            val (endThumb, endFill) = positions()
             assertTrue("Thumb must pass through an intermediate position", movingThumb in (startThumb + 1) until endThumb)
             assertTrue("Fill must pass through an intermediate position", movingFill in (startFill + 1) until endFill)
             assertEquals("Fill and thumb must move together", (endFill - endThumb).toFloat(), (movingFill - movingThumb).toFloat(), 2f)
 
             slider.performTouchInput { click(centerLeft) }
             ui.mainClock.advanceTimeBy(80)
-            val (returningThumb, returningFill) = trackPositions()
+            val (returningThumb, returningFill) = positions()
             assertTrue(returningThumb in (startThumb + 1) until endThumb)
             assertTrue(returningFill in (startFill + 1) until endFill)
             ui.mainClock.advanceTimeBy(250)
-            assertEquals(startThumb to startFill, trackPositions())
+            val (finalThumb, finalFill) = positions()
+            assertEquals(startThumb, finalThumb)
+            assertEquals(startFill.toFloat(), finalFill.toFloat(), 2f)
         } finally {
             ui.mainClock.autoAdvance = true
         }

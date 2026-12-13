@@ -163,6 +163,23 @@ class ChatStreamingFollowTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
+    fun testIdleTapAtBottomStillFollowsTheNextGrowthWithoutASwipe() {
+        mount(initialHeight = 72.dp, viewportHeight = 400.dp)
+        val origin = tailTop()
+        val density = activity.resources.displayMetrics.density
+        ui.onNodeWithTag("chat-messages").performTouchInput {
+            // Tap the list gutter, not an action or a selectable text row.
+            click(androidx.compose.ui.geometry.Offset(2f, center.y))
+        }
+        ui.waitForIdle()
+        assertEquals("An idle tap by itself does not scroll", origin, tailTop(), 1f)
+        mainThread { height += 78.dp }
+        ui.waitForIdle()
+        ui.onNodeWithText("stream tail marker").assertIsDisplayed()
+        assertEquals("The next output still follows without any swipe", 78f * density, origin - tailTop(), 2f)
+        assertEquals(0, fixture.opens.get())
+    }
+
     fun testTouchCancelsAnActiveMotionUntilAnExplicitBottomRequest() {
         mount()
         ui.mainClock.autoAdvance = false

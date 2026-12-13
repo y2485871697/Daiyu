@@ -48,6 +48,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -2648,6 +2649,20 @@ internal fun ChatMessageList(
                     } while (event.changes.any { it.pressed })
                     return@awaitEachGesture
                 }
+                val pressedTail = currentTailKey
+                val pressedRequest = currentScrollSerial
+                val layoutAtDown = listState.layoutInfo
+                val safeBottomAtDown = layoutAtDown.viewportEndOffset -
+                    maxOf(layoutAtDown.afterContentPadding, currentOcclusionPx + currentFollowClearancePx)
+                val innerAtDown = currentNestedTail
+                // An idle tap can pause following, but should not leave a stationary, aligned tail detached.
+                // Keep deliberate interruption of an unfinished follow, dragging and disclosure unchanged.
+                var idleTap = canFollowBottom() && !listState.isScrollInProgress &&
+                    innerAtDown.scroller?.isScrollInProgress != true &&
+                    (!innerAtDown.bounded || innerAtDown.scrollOffset >= innerAtDown.maxOffset - 1f) &&
+                    layoutAtDown.visibleItemsInfo.lastOrNull { it.index == currentTailIndex && it.key == pressedTail }
+                        ?.let { it.offset + it.size <= safeBottomAtDown + 1 } == true
+                var released = false
                 // A downward disclosure stays detached; an upward one may restore this press's follow intent.
                 disclosureViewport.pointerDown(followBottom)
                 if (ChatGeometryTrace.active) ChatGeometryTrace.record("chat_tail_follow_press",
@@ -2672,7 +2687,15 @@ internal fun ChatMessageList(
                         if (change != null) handoffPointer.observe(change.position.y - change.previousPosition.y,
                             change.uptimeMillis, change.pressed)
                         val event = awaitPointerEvent(PointerEventPass.Final)
-                        val movement = event.changes.firstOrNull { it.id == down.id }?.let { it.position - down.position }
+                        val pointer = event.changes.firstOrNull { it.id == down.id }
+                        val movement = pointer?.let { it.position - down.position }
+                        if (idleTap) {
+                            idleTap = pointer != null && !pointer.isConsumed &&
+                                pointer.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis &&
+                                movement != null && movement.getDistance() <= viewConfiguration.touchSlop &&
+                                event.changes.none { it.id != down.id && it.pressed }
+                            released = pointer?.changedToUpIgnoreConsumed() == true
+                        }
                         if (movement != null && abs(movement.y) > viewConfiguration.touchSlop &&
                             abs(movement.y) > abs(movement.x) && !historyGestureObserved) {
                             historyScrollForward = movement.y < 0f
@@ -2683,7 +2706,12 @@ internal fun ChatMessageList(
                 } finally {
                     handoffPointer.end(pointerEpoch)
                 }
-                disclosureViewport.pointerUp()
+                val unclaimed = disclosureViewport.pointerUp()
+                if (idleTap && released && unclaimed && !historyGestureObserved && touchEpoch == pointerEpoch &&
+                    currentTailKey == pressedTail && currentScrollSerial == pressedRequest && pageActive &&
+                    pageInputOwned && scrollResumed && !currentDragging && !listState.isScrollInProgress) {
+                    followBottom = true
+                }
             }
         },
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerTopInset + 11.dp, bottom = composerBottomInset + tailClearance + pendingReplyGap),

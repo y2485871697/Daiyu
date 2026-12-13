@@ -88,9 +88,10 @@ internal class WorkflowDisclosureViewport(
         if (tracing) motion.traceFrame("post_correction")
     }
 
-    fun pointerUp() {
+    fun pointerUp(): Boolean {
         followingOnPress = false
         if (!disclosureClaimed) active = null
+        return !disclosureClaimed
     }
 
     fun cancelAnchor() {

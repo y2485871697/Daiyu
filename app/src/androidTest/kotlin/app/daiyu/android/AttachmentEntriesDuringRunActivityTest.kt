@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.test.*
 import app.daiyu.android.attachments.OpenAttachmentActivity
+import app.daiyu.android.attachments.OpenedFileStore
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.Conversation
 import java.io.File
@@ -15,15 +16,20 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
-/** Reproduces all three production entry points with an actual, held model reply in another conversation. */
+/** Runs through the attachment sheet and the real ACTION_SEND receiver with a held model reply. */
 class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
-    fun testParallelReplyBlocksFileFolderAndSystemShareFromNewChat() = reproduce(parallel = true, standalone = true)
-    fun testNonParallelReplyBlocksFileFolderAndSystemShareFromAnotherChat() = reproduce(parallel = false, standalone = false)
+    fun testParallelReplyElsewhereDoesNotBlockNewChatAttachments() = verifyEntries(parallel = true, standalone = true)
+    fun testNonParallelReplyElsewhereDoesNotBlockAnotherChatAttachments() = verifyEntries(parallel = false, standalone = false)
+    fun testCurrentConversationRunStillBlocksAllThreeEntries() = verifyEntries(parallel = false, standalone = false, sameOwner = true)
 
-    private fun reproduce(parallel: Boolean, standalone: Boolean) {
+    private fun verifyEntries(parallel: Boolean, standalone: Boolean, sameOwner: Boolean = false) {
         val context = instrumentation.targetContext
         val running = fixture.database.create("default")
-        val target = if (standalone) null else fixture.database.create("default")
+        val target = when {
+            standalone -> null
+            sameOwner -> running
+            else -> fixture.database.create("default")
+        }
         val body = "unsent draft for attachment reproduction"
         if (target != null) fixture.database.draft(target.id, body)
         awaitControl("initial editor ready") { !fixture.controller.dataBusy }
@@ -55,21 +61,30 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
         instrumentation.addMonitor(picker)
         val model = fixture.session(holdSeconds = 120)
         val since = System.currentTimeMillis()
+        var acceptedCopy: OpenedFileStore.Document? = null
+        val store = OpenedFileStore(context)
         try {
             startRun(running, parallel)
             awaitControl("background model entered and stays active") { model.entered.count == 0L && !fixture.controller.dataBusy }
             val run = checkNotNull(fixture.controller.activeFor(running.id))
             assertEquals(run.runId, fixture.controller.active?.runId)
-            assertNull(fixture.controller.activeFor(target?.id))
+            assertEquals(if (sameOwner) run.runId else null, fixture.controller.activeFor(target?.id)?.runId)
             assertEquals(target?.id?.value, fixture.controller.preferences.getString("selected", null))
             val before = draftOf(target)
-            assertEquals(body, before)
-            val messages = target?.let { fixture.database.messages(it.id) }
+            if (!sameOwner) assertEquals(body, before)
+            val messages = if (sameOwner) null else target?.let { fixture.database.messages(it.id) }
 
-            for ((tag, route) in pickerRoutes) {
+            for ((index, pair) in pickerRoutes.withIndex()) {
+                val (tag, route) = pair
                 openPicker(tag)
-                awaitEntry(since, route, "LAUNCH_BLOCKED", "ACTIVE_RUN")
-                assertEquals("$route never launches Android's picker with the other run held", emptyList<String>(), launches.toList())
+                if (sameOwner) {
+                    awaitEntry(since, route, "LAUNCH_BLOCKED", "ACTIVE_RUN")
+                    assertTrue("$route must not launch against its own active run", launches.isEmpty())
+                } else {
+                    awaitEntry(since, route, "LAUNCH_REQUESTED")
+                    ui.waitUntil(10_000) { launches.size == index + 1 }
+                    awaitEntry(since, route, "RESULT_CANCELLED")
+                }
             }
             mainThread {
                 activity.startActivity(Intent(Intent.ACTION_SEND).setClass(activity, OpenAttachmentActivity::class.java)
@@ -78,28 +93,33 @@ class AttachmentEntriesDuringRunActivityTest : WiredActivityTestCase() {
             }
             awaitEntry(since, "EXTERNAL_OPEN", "COPY_FINISHED", count = 1)
             awaitEntry(since, "EXTERNAL_OPEN", "HANDOFF_QUEUED", count = 1)
-            awaitEntry(since, "EXTERNAL_OPEN", "CHAT_BLOCKED", "ACTIVE_RUN")
-            assertEquals(before, draftOf(target))
-            assertEquals(messages, target?.let { fixture.database.messages(it.id) })
+            if (sameOwner) {
+                awaitEntry(since, "EXTERNAL_OPEN", "CHAT_BLOCKED", "ACTIVE_RUN")
+                assertEquals(before, draftOf(target))
+            } else {
+                awaitEntry(since, "EXTERNAL_OPEN", "DRAFT_ADDED", count = 1)
+                val draft = draftOf(target)
+                val reference = draft.lineSequence().single { it.startsWith("文件引用（未读取）：") }
+                val copyUri = Uri.parse(reference.substringAfter('：'))
+                val copied = store.document(copyUri)
+                acceptedCopy = copied
+                assertFalse(uri == copyUri)
+                assertEquals(name, copied.name)
+                assertEquals("$before\n${copied.reference()}", draft)
+                assertDraft(before)
+                node("chat-reference:0").assertIsDisplayed()
+                assertEquals(messages, target?.let { fixture.database.messages(it.id) })
+                assertEquals(listOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_OPEN_DOCUMENT_TREE), launches.toList())
+            }
             assertEquals(run.runId, fixture.controller.activeFor(running.id)?.runId)
             assertEquals(1L, model.cancelled.count)
             assertEquals(1, fixture.opens.get())
-
-            // Positive control: same composer and pickers, with only the unrelated run removed.
-            model.release.countDown()
-            awaitControl("background run finished") { fixture.controller.active == null && !fixture.controller.dataBusy }
-            for ((index, pair) in pickerRoutes.withIndex()) {
-                openPicker(pair.first)
-                ui.waitUntil(10_000) { launches.size == index + 1 }
-                awaitEntry(since, pair.second, "RESULT_CANCELLED")
-            }
-            assertEquals(listOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_OPEN_DOCUMENT_TREE), launches.toList())
-            assertEquals(before, draftOf(target))
-            android.util.Log.i("AttachmentRunRepro", "Confirmed all three blocked with ACTIVE_RUN (parallel=$parallel standalone=$standalone)")
+            android.util.Log.i("AttachmentRunRepro", "All three verified: parallel=$parallel standalone=$standalone sameOwner=$sameOwner")
         } finally {
             model.release.countDown()
             instrumentation.removeMonitor(picker)
             RuntimeDiagnostics.enabled = originalDiagnostics
+            acceptedCopy?.let(store::remove)
             directory.deleteRecursively()
         }
     }

@@ -12,7 +12,10 @@ import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderSnapshot
 import app.daiyu.android.model.images.FrozenMessageImagePlan
 import app.daiyu.android.storage.IndependentModelSettings
+import app.daiyu.android.storage.CheckpointJsonWriter
 import app.daiyu.android.storage.ConversationDatabase
+import app.daiyu.android.storage.MessageHistoryCodec
+import app.daiyu.android.storage.MessageImageReferenceCodec
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.storage.ModelSettingsStore
 import app.daiyu.android.storage.MessageActionSnapshot
@@ -643,6 +646,100 @@ class ControllerImageSendingTest : InstrumentationTestCase() {
         assertEquals(listOf(image), f.controller.imageAttachments.store.list(owner))
     }
 
+    fun testHistoryImageAuthorizationStreamsLargeDirectBlocksAndStillRequiresExactRow() {
+        val f = fixture()
+        val conversation = f.db.create("default")
+        val owner = ImageAttachmentOwner(conversation.id.value, "editor")
+        val attempt = ControllerImageAttempt(owner, 1, listOf(ImageSendPart.Image(image(f, owner))), provider(f),
+            ImageSendHandle(owner, 1), f.app.getSharedPreferences("image-send-identities", 0))
+        val assets = MessageImageAssetStore(File(f.app.filesDir, "media-message-images"))
+        val prepared = attempt.prepare(f.controller.imageAttachments.store, assets, createdAt = 42)
+        val text = MessageBlock.Text("long-text", "文/\n\"😀".repeat(240_000)) // Crosses UTF-8 SQLite chunks.
+        val photo = prepared.blocks.single() as MessageBlock.Image
+        val row = prepared.copy(blocks = listOf(text, photo))
+        f.db.send(row, row.copy(id = attempt.assistantId, role = Message.ASSISTANT_ROLE,
+            blocks = emptyList(), status = RunStatus.RUNNING))
+        val adapter = ControllerMessageImages(f.db, assets)
+        val route = provider(f)
+        assertTrue(adapter.freeze(listOf(row), route).hasImages)
+        val blocks = f.db.encodeStoredBlocks(row.blocks)
+        val canonical = blocks.toString()
+        val comparable = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        fun proof(expected: Any, wire: String) =
+            wire.byteInputStream().use { comparable.matchesUtf8(expected, it) {} }
+        assertTrue(proof(blocks, canonical))
+        assertFalse(proof(blocks, canonical + " "))
+        assertFalse(proof(org.json.JSONArray().put("\uD800"), "[\"?\"]"))
+        val alternate = canonical.replaceFirst("文", "\\u6587")
+        assertFalse(proof(blocks, alternate))
+        f.db.writableDatabase.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(alternate, row.id.value))
+        assertTrue(adapter.freeze(listOf(row), route).hasImages)
+        f.db.writableDatabase.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(canonical, row.id.value))
+
+        val edit = row.copy(blocks = listOf(text.copy(text = text.text + "!"), photo))
+        assertEquals("image_row_not_authorized", runCatching {
+            adapter.freeze(listOf(edit), route, candidate = edit)
+        }.exceptionOrNull()?.message)
+        assertTrue(adapter.freeze(listOf(edit), route, candidate = edit,
+            editedUser = EditedUserPreflight(row, edit)).hasImages)
+
+        val changedReference = photo.copy(reference = photo.reference.copy(width = photo.reference.width + 1))
+        val forgeries = listOf(row.copy(runId = RunId("different-run")), row.copy(createdAt = 43),
+            row.copy(blocks = row.blocks.reversed()), row.copy(blocks = listOf(text, changedReference)))
+        for (forged in forgeries) {
+            assertEquals("image_row_not_authorized", runCatching {
+                adapter.freeze(listOf(forged), route, candidate = forged)
+            }.exceptionOrNull()?.message)
+        }
+
+        for (column in listOf("protocol", "history_segments")) {
+            // An unexpected entry is enough to deny. Do not eagerly materialize or parse the
+            // entire malformed value (the old full-row path would fail inside its JSON decoder).
+            f.db.writableDatabase.execSQL("UPDATE messages SET $column=? WHERE id=?",
+                arrayOf("[\"" + "文".repeat(750_000), row.id.value))
+            assertEquals(column, "image_row_not_authorized", runCatching {
+                adapter.freeze(listOf(row), route, candidate = row)
+            }.exceptionOrNull()?.message)
+            f.db.writableDatabase.execSQL("UPDATE messages SET $column=' [ ] ' WHERE id=?", arrayOf(row.id.value))
+            assertTrue(adapter.freeze(listOf(row), route).hasImages)
+        }
+    }
+
+    fun testHistoryImageAuthorizationRejectsConflictingPhysicalSupplement() {
+        val f = fixture()
+        val conversation = f.db.create("default")
+        val owner = ImageAttachmentOwner(conversation.id.value, "editor")
+        val attempt = ControllerImageAttempt(owner, 1, listOf(ImageSendPart.Image(image(f, owner))), provider(f),
+            ImageSendHandle(owner, 1), f.app.getSharedPreferences("image-send-identities", 0))
+        val assets = MessageImageAssetStore(File(f.app.filesDir, "media-message-images"))
+        val row = attempt.prepare(f.controller.imageAttachments.store, assets, createdAt = 42)
+        val assistant = row.copy(id = attempt.assistantId, role = Message.ASSISTANT_ROLE,
+            blocks = emptyList(), status = RunStatus.RUNNING)
+        f.db.send(row, assistant)
+        val segment = MessageHistorySegment(row.id, Message.USER_ROLE, row.blocks)
+        f.db.save(assistant.copy(status = RunStatus.COMPLETED, historySegments = listOf(segment)))
+        val adapter = ControllerMessageImages(f.db, assets)
+        val route = provider(f)
+        // A legacy untimed segment takes its time from the matching physical supplement.
+        assertTrue(adapter.freeze(listOf(row), route).hasImages)
+        val db = f.db.writableDatabase
+        db.execSQL("UPDATE messages SET history_segments=? WHERE id=?", arrayOf(
+            MessageHistoryCodec.encode(listOf(segment.copy(createdAt = 42))).toString(), assistant.id.value))
+        db.execSQL("UPDATE messages SET created_at=43 WHERE id=?", arrayOf(row.id.value))
+        assertEquals("image_row_not_authorized", runCatching {
+            adapter.freeze(listOf(row), route)
+        }.exceptionOrNull()?.message)
+        db.execSQL("UPDATE messages SET created_at=42 WHERE id=?", arrayOf(row.id.value))
+
+        val photo = row.blocks.single() as MessageBlock.Image
+        val conflict = photo.copy(reference = photo.reference.copy(sha256 = "f".repeat(64)))
+        val blocks = org.json.JSONArray().put(MessageImageReferenceCodec.encodeBlock(conflict)).toString()
+        db.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(blocks, row.id.value))
+        assertEquals("image_row_not_authorized", runCatching {
+            adapter.freeze(listOf(row), route, candidate = row)
+        }.exceptionOrNull()?.message)
+    }
+
     fun testHistoryImageAuthorizationSkipsUnrelatedPayloadAndStreamsOwnerSegments() {
         val f = fixture()
         val conversation = f.db.create("default")
@@ -651,7 +748,8 @@ class ControllerImageSendingTest : InstrumentationTestCase() {
             ImageSendHandle(owner, 1), f.app.getSharedPreferences("image-send-identities", 0))
         assertNull(attempt.reserve(f.db))
         val assets = MessageImageAssetStore(File(f.app.filesDir, "media-message-images"))
-        val row = attempt.prepare(f.controller.imageAttachments.store, assets)
+        val prepared = attempt.prepare(f.controller.imageAttachments.store, assets)
+        val row = prepared.copy(blocks = listOf(MessageBlock.Text("logical-text", "语".repeat(400_000))) + prepared.blocks)
         val plain = row.copy(id = MessageId("plain-user"), blocks = emptyList())
         val assistant = Message(MessageId("owner-assistant"), conversation.id, row.runId, Message.ASSISTANT_ROLE,
             emptyList(), RunStatus.RUNNING)
@@ -665,7 +763,7 @@ class ControllerImageSendingTest : InstrumentationTestCase() {
             arrayOf("unreadable unrelated protocol", plain.id.value))
         val adapter = ControllerMessageImages(f.db, assets)
         assertTrue(adapter.freeze(listOf(row), provider(f)).hasImages)
-        val reference = app.daiyu.android.storage.MessageImageReferenceCodec.toAsset(
+        val reference = MessageImageReferenceCodec.toAsset(
             row.blocks.filterIsInstance<MessageBlock.Image>().single().reference)
         assertTrue(adapter.resolver(conversation.id).read(reference.owner, reference).isNotEmpty())
         val changed = row.copy(blocks = row.blocks + MessageBlock.Text("edited", "different"))

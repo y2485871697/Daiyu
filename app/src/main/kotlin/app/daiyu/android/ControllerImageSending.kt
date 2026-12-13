@@ -274,6 +274,8 @@ internal class EditedUserPreflight(private val original: Message, private val re
             .containsAll(replacement.blocks.filterIsInstance<MessageBlock.Image>()))
     }
 
+    fun originalFor(row: Message): Message? = original.takeIf { row == replacement }
+
     fun matches(row: Message, stored: Message?): Boolean = row == replacement && stored == original
 }
 
@@ -308,10 +310,14 @@ internal class ControllerMessageImages(private val database: ConversationDatabas
                 checkCancelled()
                 val exists = db.rawQuery("SELECT 1 FROM conversations WHERE id=?", arrayOf(row.conversationId.value))
                     .use { it.moveToFirst() }
-                val stored = if (exists) StoredImageMessage.read(database, db, row.conversationId, row.id.value,
-                    ::checkCancelled) else null
-                check(stored == row || candidate == row &&
-                    (editedUser?.matches(row, stored) ?: (stored == null))) { "image_row_not_authorized" }
+                val match = if (exists) {
+                    StoredImageMessage.compare(database, db, row,
+                        if (candidate == row) editedUser?.originalFor(row) else null, ::checkCancelled)
+                } else StoredImageMessage.Match.MISSING
+                check(match == StoredImageMessage.Match.EXACT ||
+                    match == StoredImageMessage.Match.MISSING && candidate == row && editedUser == null) {
+                    "image_row_not_authorized"
+                }
                 MessageImageOwner(row.conversationId.value, row.id.value)
             }
         }

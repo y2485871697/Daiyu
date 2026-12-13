@@ -17,6 +17,8 @@ import org.json.JSONObject
  * Reported text is display data, never synthesized provider protocol or body content.
  */
 object MessageHistoryCodec {
+    internal const val MAX_BLOCKS = 10_000
+
     fun encode(segments: List<MessageHistorySegment>): JSONArray = encode(segments, null)
 
     internal fun encode(segments: List<MessageHistorySegment>, reuse: ScreenHistoryReceiptReuse?): JSONArray {
@@ -67,7 +69,7 @@ object MessageHistoryCodec {
         val role = text(value, "role")
         val blocks = value.getJSONArray("blocks")
         val protocol = value.getJSONArray("protocol")
-        require(blocks.length() <= 10_000 && protocol.length() <= 10_000)
+        require(blocks.length() <= MAX_BLOCKS && protocol.length() <= 10_000)
         val protocolItems = (0 until protocol.length()).map { (protocol.get(it) as? String)
             ?: error("历史协议项须为文本") }
         return MessageHistorySegment(MessageId(id), role, decodeBlocks(blocks), protocolItems,
@@ -93,9 +95,9 @@ object MessageHistoryCodec {
         message.historySegments.forEach { validateSegment(it, reuse) }
     }
 
-    private fun validateSegment(segment: MessageHistorySegment, reuse: ScreenHistoryReceiptReuse?) {
+    internal fun validateSegment(segment: MessageHistorySegment, reuse: ScreenHistoryReceiptReuse? = null) {
         MessageHistory.validateSegment(segment)
-        require(segment.blocks.size <= 10_000 && segment.protocolItems.size <= 10_000)
+        require(segment.blocks.size <= MAX_BLOCKS && segment.protocolItems.size <= 10_000)
         fun field(value: String) { app.daiyu.android.context.Utf8Payload.byteCount(value, 4L * 1024 * 1024) }
         segment.blocks.forEach { block -> when (block) {
             is MessageBlock.Text -> field(block.text)
@@ -125,22 +127,22 @@ object MessageHistoryCodec {
         }) }
     }
 
-    private fun decodeBlocks(array: JSONArray): List<MessageBlock> = (0 until array.length()).map { index ->
-        val block = array.getJSONObject(index)
-        when (text(block, "type")) {
-            "video" -> MessageVideoBlockCodec.decodeBlock(block)
-            "image" -> MessageImageReferenceCodec.decodeBlock(block)
-            "text" -> {
-                require(block.keys().asSequence().toSet() == setOf("type", "item", "text"))
-                MessageBlock.Text(text(block, "item"), text(block, "text"))
-            }
-            "tool" -> {
-                require(block.keys().asSequence().toSet() == setOf("type", "id", "name", "arguments", "result"))
-                MessageBlock.Tool(ToolInvocation(ToolCallId(text(block, "id")), text(block, "name"), text(block, "arguments")),
-                    if (block.isNull("result")) null else text(block, "result"))
-            }
-            else -> error("不支持的历史块")
+    private fun decodeBlocks(array: JSONArray): List<MessageBlock> =
+        (0 until array.length()).map { decodeBlock(array.getJSONObject(it)) }
+
+    internal fun decodeBlock(block: JSONObject): MessageBlock = when (text(block, "type")) {
+        "video" -> MessageVideoBlockCodec.decodeBlock(block)
+        "image" -> MessageImageReferenceCodec.decodeBlock(block)
+        "text" -> {
+            require(block.keys().asSequence().toSet() == setOf("type", "item", "text"))
+            MessageBlock.Text(text(block, "item"), text(block, "text"))
         }
+        "tool" -> {
+            require(block.keys().asSequence().toSet() == setOf("type", "id", "name", "arguments", "result"))
+            MessageBlock.Tool(ToolInvocation(ToolCallId(text(block, "id")), text(block, "name"), text(block, "arguments")),
+                if (block.isNull("result")) null else text(block, "result"))
+        }
+        else -> error("不支持的历史块")
     }
 
     private fun text(value: JSONObject, key: String): String = (value.get(key) as? String)

@@ -225,7 +225,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
     private fun writeVideoBlocks(db: SQLiteDatabase, before: Message, after: Message) {
         if (before == after) return
         check(db.update("messages", ContentValues().apply {
-            put("blocks", encode(after.blocks).toString())
+            put("blocks", encodeStoredBlocks(after.blocks).toString())
             put(historyColumn, MessageHistoryCodec.encode(after.historySegments).toString())
         }, "id=?", arrayOf(before.id.value)) == 1)
     }
@@ -762,7 +762,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)
             MessageImages.validate(message)
             val changed = ArrayList<Pair<String, ByteArray>>(3)
-            if (prior.blocks != message.blocks) changed += "blocks" to writer.writeJsonUtf8(encode(message.blocks), RunCheckpointCodec.MAX_BYTES)
+            if (prior.blocks != message.blocks) changed += "blocks" to writer.writeJsonUtf8(encodeStoredBlocks(message.blocks), RunCheckpointCodec.MAX_BYTES)
             if (prior.protocolItems != message.protocolItems) changed += "protocol" to writer.writeJsonUtf8(JSONArray(message.protocolItems), RunCheckpointCodec.MAX_BYTES)
             if (prior.historySegments != message.historySegments) changed += historyColumn to writer.writeJsonUtf8(
                 MessageHistoryCodec.encode(message.historySegments, decodeReuse?.historyReceipts), RunCheckpointCodec.MAX_BYTES)
@@ -1106,7 +1106,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         MessageHistoryCodec.validate(message)
         MessageImages.validate(message)
         put("id",message.id.value);put("conversation_id",message.conversationId.value);put("run_id",message.runId.value)
-        put("role",message.role);put("blocks",encode(message.blocks).toString());put("status",message.status.name);put("error",message.error);put("protocol",JSONArray(message.protocolItems).toString())
+        put("role",message.role);put("blocks",encodeStoredBlocks(message.blocks).toString());put("status",message.status.name);put("error",message.error);put("protocol",JSONArray(message.protocolItems).toString())
         put(historyColumn, if (message.historySegments.isEmpty()) "[]" else MessageHistoryCodec.encode(message.historySegments).toString())
         put("created_at", message.createdAt)
     }
@@ -1266,19 +1266,20 @@ class ConversationDatabase internal constructor(context: Context, private val af
         return result
     }
     private fun jsonStrings(array:JSONArray) = (0 until array.length()).map {array.getString(it)}
-    private fun encode(blocks:List<MessageBlock>)=JSONArray().apply { blocks.forEach { b -> put(when(b) {
+    internal fun encodeStoredBlocks(blocks:List<MessageBlock>)=JSONArray().apply { blocks.forEach { b -> put(when(b) {
         is MessageBlock.Video -> MessageVideoBlockCodec.encodeBlock(b)
         is MessageBlock.Image -> MessageImageReferenceCodec.encodeBlock(b)
         is MessageBlock.Text -> JSONObject().put("type","text").put("item",b.itemId).put("text",b.text)
         is MessageBlock.Tool -> JSONObject().put("type","tool").put("id",b.invocation.id.value).put("name",b.invocation.name).put("arguments",b.invocation.arguments).put("result",b.result ?: JSONObject.NULL)
     }) } }
-    private fun decode(array:JSONArray):List<MessageBlock> = (0 until array.length()).map { i -> val b=array.getJSONObject(i)
-        when(b.getString("type")) {
-            "video" -> MessageVideoBlockCodec.decodeBlock(b)
-            "image" -> MessageImageReferenceCodec.decodeBlock(b)
-            "text" -> MessageBlock.Text(b.getString("item"),b.getString("text"))
-            "tool" -> MessageBlock.Tool(ToolInvocation(ToolCallId(b.getString("id")),b.getString("name"),b.getString("arguments")),if(b.isNull("result")) null else b.getString("result"))
-            else -> error("无法识别的消息块，保留数据")
-        }
+    private fun decode(array:JSONArray):List<MessageBlock> =
+        (0 until array.length()).map { decodeStoredBlock(array.getJSONObject(it)) }
+
+    internal fun decodeStoredBlock(b: JSONObject): MessageBlock = when(b.getString("type")) {
+        "video" -> MessageVideoBlockCodec.decodeBlock(b)
+        "image" -> MessageImageReferenceCodec.decodeBlock(b)
+        "text" -> MessageBlock.Text(b.getString("item"),b.getString("text"))
+        "tool" -> MessageBlock.Tool(ToolInvocation(ToolCallId(b.getString("id")),b.getString("name"),b.getString("arguments")),if(b.isNull("result")) null else b.getString("result"))
+        else -> error("无法识别的消息块，保留数据")
     }
 }

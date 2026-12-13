@@ -1,5 +1,6 @@
 package app.daiyu.android.storage
 
+import java.io.InputStream
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -80,6 +81,32 @@ internal class CheckpointJsonWriter(
         return result
     }
 
+    /** Check the writer's canonical bytes without retaining another full JSON payload. */
+    fun matchesUtf8(root: Any, source: InputStream, checkCancelled: () -> Unit): Boolean {
+        // Only comparison instances disable the fragment cache. Lossy surrogate replacement
+        // must never let the bytes for '?' prove equality with a different String.
+        check(!retainUtf8Fragments)
+        val scratch = ByteArray(UTF8_CHUNK_CHARS)
+        return try {
+            appendUtf8(root, exact = true) { bytes, start, length ->
+                checkCancelled()
+                var offset = 0
+                while (offset < length) {
+                    val count = source.read(scratch, 0, minOf(scratch.size, length - offset))
+                    if (count == -1) throw UnequalUtf8()
+                    for (index in 0 until count) if (scratch[index] != bytes[start + offset + index]) {
+                        throw UnequalUtf8()
+                    }
+                    offset += count
+                }
+            }
+            checkCancelled()
+            source.read() == -1
+        } catch (_: UnequalUtf8) { false }
+    }
+
+    private class UnequalUtf8 : RuntimeException()
+
     internal class ByteLimitExceeded : IllegalArgumentException("检查点超过字节上限")
 
     fun measureUtf8(root: Any, maxBytes: Int): Int {
@@ -92,7 +119,7 @@ internal class CheckpointJsonWriter(
         return size
     }
 
-    private fun appendUtf8(value: Any?, countOnly: Boolean = false, emit: (ByteArray, Int, Int) -> Unit) {
+    private fun appendUtf8(value: Any?, countOnly: Boolean = false, exact: Boolean = false, emit: (ByteArray, Int, Int) -> Unit) {
         fun token(text: String) {
             val bytes = text.toByteArray(Charsets.UTF_8)
             emit(bytes, 0, bytes.size)
@@ -120,7 +147,7 @@ internal class CheckpointJsonWriter(
             } else null
             if (source.length >= minCacheChars) utf8StringQuoteCalls++
             var bytesTotal = 0
-            scanStringUtf8(source) { bytes, start, length ->
+            scanStringUtf8(source, exact) { bytes, start, length ->
                 emit(bytes, start, length)
                 chunks?.add(bytes.copyOfRange(start, start + length))
                 bytesTotal += length
@@ -143,7 +170,7 @@ internal class CheckpointJsonWriter(
                     if (!first) token(",")
                     first = false
                     string(key); token(":")
-                    appendUtf8(value.opt(key), countOnly, emit)
+                    appendUtf8(value.opt(key), countOnly, exact, emit)
                 }
                 token("}")
             }
@@ -151,7 +178,7 @@ internal class CheckpointJsonWriter(
                 token("[")
                 for (index in 0 until value.length()) {
                     if (index != 0) token(",")
-                    appendUtf8(value.opt(index), countOnly, emit)
+                    appendUtf8(value.opt(index), countOnly, exact, emit)
                 }
                 token("]")
             }
@@ -184,7 +211,7 @@ internal class CheckpointJsonWriter(
     private val utf8Scratch = ByteArray(UTF8_CHUNK_CHARS)
 
     /** Count and write share exactly the same escaping and malformed-surrogate policy. */
-    private fun scanStringUtf8(source: String, emit: ((ByteArray, Int, Int) -> Unit)? = null): Long {
+    private fun scanStringUtf8(source: String, exact: Boolean = false, emit: ((ByteArray, Int, Int) -> Unit)? = null): Long {
         var count = 0L
         var used = 0
         fun byte(value: Int) {
@@ -230,7 +257,7 @@ internal class CheckpointJsonWriter(
                     byte(0x80 or ((point ushr 6) and 0x3f))
                     byte(0x80 or (point and 0x3f))
                 }
-                Character.isSurrogate(char) -> byte('?'.code)
+                Character.isSurrogate(char) -> if (exact) throw UnequalUtf8() else byte('?'.code)
                 else -> {
                     byte(0xe0 or (char.code ushr 12))
                     byte(0x80 or ((char.code ushr 6) and 0x3f))

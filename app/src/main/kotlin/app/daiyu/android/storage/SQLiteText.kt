@@ -40,6 +40,20 @@ internal object SQLiteText {
         cancellationSignal: CancellationSignal?, read: (java.io.Reader) -> T): T? =
         readStream(db, table, column, key, id, 0, cancellationSignal, read)?.value
 
+    /** Same transactional snapshot, UTF-8 size budget and chunk boundary as withReader. */
+    fun <T> withUtf8Bytes(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
+        checkCancelled: () -> Unit, read: (java.io.InputStream) -> T): T? {
+        check(db.inTransaction())
+        checkCancelled()
+        val (length, first) = firstChunk(db, table, column, key, id, 64L * 1024 * 1024, null) ?: return null
+        fun work() = chunkInput(length, first, {
+            checkCancelled()
+            if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+        }) { offset -> nextChunk(db, table, column, key, id, null, offset) }.use(read)
+        return if (length < CHUNK_BYTES) work() else RuntimeDiagnostics.measure(
+            RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = diagnosticField(table, column), size = length, work = ::work)
+    }
+
     internal data class Streamed<T>(val value: T, val witness: ByteArray?)
     internal fun <T> readStream(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
         witnessLimit: Long, cancellationSignal: CancellationSignal? = null, read: (java.io.Reader) -> T): Streamed<T>? {
@@ -129,10 +143,16 @@ internal object SQLiteText {
 
     private fun chunkReader(length: Long, first: ByteArray, checkCancelled: () -> Unit,
         load: (Long) -> ByteArray): java.io.Reader {
-        check(first.size.toLong() == minOf(length, CHUNK_BYTES.toLong()))
         val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
             .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-        val source = object : java.io.InputStream() {
+        val source = chunkInput(length, first, checkCancelled, load)
+        return java.io.InputStreamReader(source, decoder)
+    }
+
+    private fun chunkInput(length: Long, first: ByteArray, checkCancelled: () -> Unit,
+        load: (Long) -> ByteArray): java.io.InputStream {
+        check(first.size.toLong() == minOf(length, CHUNK_BYTES.toLong()))
+        return object : java.io.InputStream() {
             private var consumed = 0L
             private var part = first
             private var offset = 0
@@ -157,6 +177,5 @@ internal object SQLiteText {
                 return count
             }
         }
-        return java.io.InputStreamReader(source, decoder)
     }
 }

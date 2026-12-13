@@ -1,0 +1,273 @@
+package app.daiyu.android.ui.screens.chat.conversation
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import android.text.format.Formatter
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.daiyu.android.delivery.*
+import app.daiyu.android.domain.RunStatus
+import app.daiyu.android.ui.components.DaiyuChoiceSheet
+import app.daiyu.android.ui.haptics.miuix.TextButton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.window.WindowDialog
+import java.io.File
+
+internal fun hasDeliveries(turn: ChatTurnUi.Assistant): Boolean = turn.status == RunStatus.COMPLETED &&
+    turn.workProcess?.segments?.any { segment -> segment.steps.any { it.deliveryReceipt != null } } == true
+
+private fun delivered(turn: ChatTurnUi.Assistant, owner: String): List<DeliveryFile> =
+    turn.workProcess?.segments.orEmpty().asSequence().flatMap { it.steps.asSequence() }
+        .filter { it.owner?.conversationId == owner && it.toolName == DELIVERY_TOOL && it.state == WorkStepState.OK }
+        .mapNotNull { it.deliveryReceipt }.flatMap { DeliveryFiles.decode(it).asSequence() }
+        .toList().associateBy { it.request.path }.values.toList()
+
+private val DeliveryFile.previewable: Boolean get() = textual || extension == "pdf" || mime.startsWith("image/") || extension == "apk"
+private data class Sample(val image: Bitmap? = null, val text: String? = null, val appInfo: String? = null)
+
+private fun loadImage(path: String, edge: Int): Bitmap? {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, options)
+    if (options.outWidth <= 0 || options.outHeight <= 0) return null
+    options.inJustDecodeBounds = false
+    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > edge) options.inSampleSize *= 2
+    return BitmapFactory.decodeFile(path, options)
+}
+
+@Suppress("DEPRECATION")
+private fun sample(context: Context, file: DeliveryFile, copy: File, thumbnail: Boolean): Sample {
+    val path = copy.absolutePath
+    return when {
+        file.extension == "apk" -> {
+            val pm = context.packageManager
+            val info = pm.getPackageArchiveInfo(path, 0) ?: return Sample(text = "无法解析安装包")
+            val app = checkNotNull(info.applicationInfo).apply { sourceDir = path; publicSourceDir = path }
+            val label = app.loadLabel(pm).toString().take(64).filterNot { it.isISOControl() }
+            Sample(image = runCatching { app.loadIcon(pm).toBitmap(112, 112) }.getOrNull(),
+                appInfo = listOfNotNull(label, info.versionName?.take(40)).joinToString(" · "), text = info.packageName)
+        }
+        file.mime.startsWith("image/") -> Sample(image = loadImage(path, if (thumbnail) 160 else 1600))
+        file.extension == "pdf" -> PdfRenderer(ParcelFileDescriptor.open(copy, ParcelFileDescriptor.MODE_READ_ONLY)).use { pdf ->
+            pdf.openPage(0).use { page ->
+                val ratio = 1200f / maxOf(page.width, page.height).coerceAtLeast(1)
+                val image = Bitmap.createBitmap((page.width * ratio).toInt().coerceAtLeast(1),
+                    (page.height * ratio).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                image.eraseColor(android.graphics.Color.WHITE)
+                page.render(image, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                Sample(image, "第 1 页 · 共 ${pdf.pageCount} 页")
+            }
+        }
+        else -> copy.bufferedReader().use { reader ->
+            val chars = CharArray(16385)
+            var read = 0
+            while (read < chars.size) {
+                val n = reader.read(chars, read, chars.size - read)
+                if (n <= 0) break
+                read += n
+            }
+            val text = String(chars, 0, minOf(read, 16384))
+            require('\u0000' !in text)
+            Sample(text = if (read == chars.size) "$text\n…（仅预览前 16384 个字符）" else text.ifEmpty { "空文件" })
+        }
+    }
+}
+
+private suspend fun DeliveryActions.preview(context: Context, owner: String, file: DeliveryFile, thumbnail: Boolean): Sample {
+    val copy = stage(owner, file)
+    try { return withContext(Dispatchers.IO) { sample(context, file, copy, thumbnail) } }
+    finally { withContext(NonCancellable + Dispatchers.IO) { DeliveryActions.discard(copy) } }
+}
+
+@Composable
+internal fun DeliveryCard(turn: ChatTurnUi.Assistant, owner: String?, actions: DeliveryActions, active: Boolean) {
+    if (owner == null || !hasDeliveries(turn)) return
+    val files = remember(owner, turn.workProcess) { delivered(turn, owner) }
+    if (files.isEmpty()) return
+    key(owner, turn.listKey, files) {
+        val colors = conversationColors()
+        val context = LocalContext.current
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        var revision by remember { mutableIntStateOf(0) }
+        DisposableEffect(lifecycle) {
+            val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) revision++ }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
+        var expanded by remember { mutableStateOf(false) }
+        var menu by remember { mutableStateOf<DeliveryFile?>(null) }
+        var preview by remember { mutableStateOf<DeliveryFile?>(null) }
+        val thumbnails = remember { mutableStateMapOf<DeliveryFile, Sample>() }
+        var available by remember { mutableStateOf<List<DeliveryFile>?>(null) }
+        val shown = if (expanded || files.size <= 4) files else files.take(3)
+        LaunchedEffect(active, revision, expanded) {
+            if (!active) return@LaunchedEffect
+            val checked = try {
+                actions.read(owner) { source -> files.filter { runCatching { source.checkSize(it) }.getOrDefault(false) } }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+            available = checked
+            // Limit eager decoding and never load full-size bitmaps on the UI thread.
+            for (file in shown) {
+                if (file !in checked || file in thumbnails || file.bytes > 96L * 1024 * 1024 ||
+                    (file.extension != "apk" && !file.mime.startsWith("image/"))) continue
+                try { thumbnails[file] = actions.preview(context, owner, file, true) }
+                catch (e: CancellationException) { throw e } catch (_: Exception) { /* keep type glyph */ }
+            }
+        }
+        fun open(file: DeliveryFile) {
+            if (file.previewable) preview = file else actions.run(owner, listOf(file), DeliveryAction.OPEN)
+        }
+        val shape = RoundedCornerShape(22.dp)
+        Column(Modifier.fillMaxWidth().padding(top = 10.dp).testTag("delivery:${turn.listKey}")
+            .clip(shape).background(colors.surface).border(1.dp, colors.line, shape)) {
+            Row(Modifier.fillMaxWidth().background(colors.soft).padding(horizontal = 15.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Icon(Icons.Rounded.Inventory2, null, Modifier.size(21.dp), tint = colors.accent)
+                Text("交付了 ${files.size} 个文件", color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            }
+            shown.forEach { file -> key(file) {
+                val missing = available?.contains(file) == false
+                val sample = thumbnails[file].takeUnless { missing }
+                val ext = file.extension
+                val tint = when (ext) {
+                    "xlsx", "xls", "csv", "apk" -> colors.success
+                    "pdf" -> colors.error
+                    "zip", "7z", "json" -> colors.warning
+                    else -> colors.accent
+                }
+                Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).conversationClickable(enabled = active) { if (missing) menu = file else open(file) }
+                        .padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                        Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(tint.copy(alpha = .12f)),
+                            contentAlignment = Alignment.Center) {
+                            if (sample?.image != null) Image(sample.image.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            else Icon(when (ext) {
+                                "apk" -> Icons.Rounded.Android
+                                "pdf" -> Icons.Rounded.PictureAsPdf
+                                "xlsx", "xls", "csv" -> Icons.Rounded.TableChart
+                                "zip", "7z", "rar" -> Icons.Rounded.FolderZip
+                                "json", "kt", "java", "js", "py", "html" -> Icons.Rounded.Code
+                                else -> Icons.Rounded.InsertDriveFile
+                            }, null, Modifier.size(23.dp), tint = tint)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(file.name, color = colors.text, fontWeight = FontWeight.Medium, fontSize = 15.sp,
+                                maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                            val description = sample?.appInfo ?: file.request.description.ifBlank { ext.uppercase().ifBlank { "文件" } }
+                            Text(if (missing) "文件已失效或工作区已切换" else "$description · ${Formatter.formatShortFileSize(context, file.bytes)}",
+                                color = if (missing) colors.error else colors.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (ext == "apk" && !missing) Text("安装", color = colors.accent, fontSize = 13.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(18.dp)).background(colors.bubble)
+                            .conversationClickable(enabled = active) { preview = file }.padding(horizontal = 12.dp, vertical = 8.dp))
+                    ConversationIconButton(onClick = { menu = file }, enabled = active, minWidth = 42.dp, minHeight = 44.dp) {
+                        Icon(Icons.Rounded.MoreHoriz, "${file.name} 更多操作", Modifier.size(21.dp), tint = colors.muted)
+                    }
+                }
+            } }
+            if (files.size > 4) ConversationTextButton(if (expanded) "收起文件" else "展开其余 ${files.size - 3} 个文件",
+                { expanded = !expanded }, Modifier.align(Alignment.CenterHorizontally))
+            val ready = available.orEmpty()
+            Row(Modifier.fillMaxWidth().background(colors.soft).padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(when {
+                    available == null -> "正在检查文件…"
+                    ready.size != files.size -> "${ready.size} 个可用"
+                    else -> "共 ${Formatter.formatShortFileSize(context, ready.sumOf { it.bytes })}"
+                }, color = colors.muted, fontSize = 12.sp)
+                if (active && ready.isNotEmpty()) ConversationTextButton(when {
+                    files.size == 1 -> "保存到手机"
+                    ready.size < files.size -> "保存可用文件"
+                    else -> "全部保存"
+                }, { actions.run(owner, ready, DeliveryAction.SAVE) })
+            }
+        }
+        if (active) menu?.let { file ->
+            val options = buildList<Pair<String, () -> Unit>> {
+                if (available?.contains(file) != false) {
+                    if (file.extension == "apk") add("安装应用" to { preview = file }) else {
+                        if (file.previewable) add("预览文件" to { preview = file })
+                        add("用其他应用打开" to { actions.run(owner, listOf(file), DeliveryAction.OPEN) })
+                    }
+                    add("保存到手机" to { actions.run(owner, listOf(file), DeliveryAction.SAVE) })
+                    add("分享文件" to { actions.run(owner, listOf(file), DeliveryAction.SHARE) })
+                    add("在工作区中定位" to { actions.run(owner, listOf(file), DeliveryAction.LOCATE) })
+                } else add("重新检查文件" to { revision++ })
+                add("复制工作区相对路径" to { actions.run(owner, listOf(file), DeliveryAction.COPY) })
+            }
+            DaiyuChoiceSheet(file.name, options.map { it.first }, onSelect = { index ->
+                menu = null
+                options.getOrNull(index)?.second?.invoke()
+            }, onDismiss = { menu = null }, preview = true)
+        }
+        if (active) preview?.let { file ->
+            val apk = file.extension == "apk"
+            val sample by produceState<Sample?>(null, file, revision) {
+                value = try { actions.preview(context, owner, file, false) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { Sample(text = "文件已更改或无法预览，请检查原文件") }
+            }
+            WindowDialog(show = true, title = file.name, onDismissRequest = { preview = null }) {
+                app.daiyu.android.diagnostics.ObserveDialogFrames("dialog")
+                Column(Modifier.fillMaxWidth().heightIn(max = 510.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (sample == null) Text("正在核验文件…")
+                    sample?.image?.let { image -> Image(image.asImageBitmap(), file.name,
+                        if (apk) Modifier.size(64.dp) else Modifier.fillMaxWidth().heightIn(max = 350.dp), contentScale = ContentScale.Fit) }
+                    sample?.appInfo?.let { Text(it, fontWeight = FontWeight.SemiBold) }
+                    sample?.text?.let { text -> SelectionContainer {
+                        Text(text, style = MiuixTheme.textStyles.footnote1.copy(fontFamily = FontFamily.Monospace))
+                    } }
+                    if (apk && sample?.appInfo != null) {
+                        val allowed = context.packageManager.canRequestPackageInstalls()
+                        Text(if (allowed) "请确认来源可信。下一步由系统安装程序确认。" else "请在系统设置允许代鱼安装应用，返回后再次点击安装。")
+                        TextButton(text = if (allowed) "继续安装" else "前往设置", onClick = {
+                            preview = null
+                            actions.run(owner, listOf(file), if (allowed) DeliveryAction.INSTALL else DeliveryAction.SETTINGS)
+                        })
+                    } else if (!apk) TextButton(text = "用其他应用打开", onClick = {
+                        preview = null
+                        actions.run(owner, listOf(file), DeliveryAction.OPEN)
+                    })
+                    TextButton(text = "关闭", onClick = { preview = null })
+                }
+            }
+        }
+    }
+}

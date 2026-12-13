@@ -436,6 +436,9 @@ object ChatTurnMapper {
             operationGlyph = display.operationGlyph,
             waitElapsedMillis = display.waitElapsedMillis,
             waitTargetMillis = display.waitTargetMillis,
+            deliveryReceipt = if (block.invocation.name == app.daiyu.android.delivery.DELIVERY_TOOL &&
+                (receipt == WorkStepState.OK || (receipt == null && confirmedError == false)))
+                block.result?.takeIf { it.length <= 32768 } else null,
             awaitingDispatch = !(projection?.dispatched ?: (receipt != WorkStepState.NOT_EXECUTED &&
                 (block.result != null || confirmedError != null || receipt == WorkStepState.OK || receipt == WorkStepState.FAILED))),
             // The read succeeded, not necessarily the sampled command. Keep its historical state in the details.

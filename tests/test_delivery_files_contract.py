@@ -1,0 +1,62 @@
+"""Cross-layer invariants for explicitly delivered chat artifacts."""
+import unittest
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+MAIN = Path(__file__).resolve().parents[1] / 'app/src/main'
+SRC = MAIN / 'kotlin/app/daiyu/android'
+CHAT = SRC / 'ui/screens/chat/conversation'
+A = '{http://schemas.android.com/apk/res/android}'
+
+
+class DeliveryFilesContract(unittest.TestCase):
+    def test_only_delivery_cache_can_be_granted(self):
+        manifest = ET.parse(MAIN / 'AndroidManifest.xml')
+        providers = [p for p in manifest.findall('application/provider')
+                     if p.get(A + 'authorities') == '${applicationId}.delivery']
+        self.assertEqual(1, len(providers))
+        provider = providers[0]
+        self.assertEqual('false', provider.get(A + 'exported'))
+        self.assertEqual('true', provider.get(A + 'grantUriPermissions'))
+        self.assertEqual('@xml/delivery_paths', provider.find('meta-data').get(A + 'resource'))
+        paths = ET.parse(MAIN / 'res/xml/delivery_paths.xml').getroot()
+        self.assertEqual([('cache-path', 'delivery-out/')], [(e.tag, e.get('path')) for e in paths])
+        actions = (SRC / 'delivery/DeliveryActions.kt').read_text()
+        self.assertNotIn('FLAG_GRANT_WRITE_URI_PERMISSION', actions)
+        for token in ('FLAG_GRANT_READ_URI_PERMISSION', 'require(mode == "r")', 'Intent.ACTION_VIEW',
+                      'Intent.createChooser', 'Intent.EXTRA_EXCLUDE_COMPONENTS', 'canRequestPackageInstalls()',
+                      'Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES', 'Intent.ACTION_CREATE_DOCUMENT'):
+            self.assertIn(token, actions)
+        self.assertIn('android.permission.REQUEST_INSTALL_PACKAGES',
+                      [p.get(A + 'name') for p in manifest.findall('uses-permission')])
+
+    def test_only_user_actions_can_grant_a_verified_copy(self):
+        tool = (SRC / 'integration/tools/DeliverFilesTool.kt').read_text()
+        for token in ('ToolEffect.READ_ONLY', 'admit = admission', 'maximumItems = MAX_FILES', 'requests.distinctBy'):
+            self.assertIn(token, tool)
+        for token in ('Intent(', 'startActivity', 'FileProvider', 'outputStream('):
+            self.assertNotIn(token, tool)
+        read = (SRC / 'workspace/PrivateWorkspaceFiles.kt').read_text().split('fun <T> withDeliveryFile', 1)[1].split('fun readPage', 1)[0]
+        self.assertIn('pinned(null, cancelled, relative, leafDirectory = false)', read)
+        self.assertIn('st_nlink == 1L', read)
+        source = (SRC / 'delivery/DeliveryFiles.kt').read_text()
+        self.assertIn('MessageDigest.getInstance("SHA-256")', source)
+        self.assertIn('inspect(file.request, file.bytes, output, cancelled) == file', source)
+        actions = (SRC / 'delivery/DeliveryActions.kt').read_text()
+        send = actions.split('private fun send(', 1)[1]
+        self.assertLess(send.index('stage(owner, file)'), send.index('FileProvider.getUriForFile'))
+        self.assertLess(send.index('stage(request.owner, file)'), send.index('resolver.openOutputStream'))
+
+    def test_turn_and_archive_use_only_confirmed_tool_results(self):
+        mapper = (CHAT / 'ChatTurnMapper.kt').read_text()
+        receipt = mapper.split('deliveryReceipt =', 1)[1].split('awaitingDispatch =', 1)[0]
+        self.assertIn('DELIVERY_TOOL', receipt)
+        self.assertIn('WorkStepState.OK', receipt)
+        self.assertIn('block.result', receipt)
+        self.assertNotIn('block.invocation.arguments', receipt)
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        for token in ('it.owner?.conversationId == owner', 'it.state == WorkStepState.OK',
+                      'turn.status == RunStatus.COMPLETED', 'DeliveryFiles.decode', 'DeliveryAction.INSTALL'):
+            self.assertIn(token, card)
+        self.assertIn('if (hasDeliveries(turn)) turnExtras(turn)', (CHAT / 'IndexedHistoryRow.kt').read_text())
+        self.assertIn('DeliveryCard(turn, pageState.conversationKey', (SRC / 'MainActivity.kt').read_text())

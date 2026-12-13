@@ -288,6 +288,22 @@ internal class PrivateWorkspaceFiles(private val paths: PrivateWorkspacePaths,
     fun directoryAt(relative: String, cancelled: () -> Boolean = { false }): Entry =
         pinned(null, cancelled, relative) { _, chain -> Entry(relative, relative.substringAfterLast('/'), true, 0, chain) }
 
+    /** Delivery files are walked with the same no-follow descriptors as terminal_workspace_read. */
+    internal fun <T> withDeliveryFile(relative: String, cancelled: () -> Boolean, read: (InputStream, Long) -> T): T {
+        require(readOnly && relative.isNotEmpty())
+        return pinned(null, cancelled, relative, leafDirectory = false) { descriptor, chain ->
+            val before = chain.last()
+            val stat = Os.fstat(descriptor.fileDescriptor)
+            check(stat.st_nlink == 1L && identity(stat) == before)
+            val result = ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(descriptor.fileDescriptor)).use {
+                read(it, before.size)
+            }
+            active(cancelled)
+            check(identity(Os.fstat(descriptor.fileDescriptor)) == before) { "workspace_entry_changed" }
+            result
+        }
+    }
+
     /** Bounded text-only sample from an existing, read-only workspace, using the pinned walk. */
     fun readPage(relative: String, offset: Long, limit: Int, cancelled: () -> Boolean): org.json.JSONObject {
         require(readOnly && relative.isNotEmpty() && offset in 0..16777216 && limit in 1..8192)

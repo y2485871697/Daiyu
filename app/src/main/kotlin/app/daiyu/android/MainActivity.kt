@@ -2332,7 +2332,11 @@ class MainActivity : ComponentActivity() {
         retainedPage == "chat" && !sidebarVisible && selected?.id == visit.conversation &&
         workspaceVisit?.token === visit.token && editorGeneration == visit.generation
     private fun workspaceCurrent(visit: WorkspaceVisit) = workspacePresented(visit) && voiceForeground
-    private fun openConversationWorkspace() {
+    private val deliveryActions = app.daiyu.android.delivery.DeliveryActions(this, { controller },
+        current = { owner -> activityUsable() && selected?.id?.value == owner && retainedPage == "chat" && !sidebarVisible },
+        locate = { relative -> openConversationWorkspace(relative) })
+
+    private fun openConversationWorkspace(deliveryPath: String? = null) {
         if (!activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible ||
             workspaceOpenToken != null || workspaceVisit != null) return
         val owner = selected?.id
@@ -2344,7 +2348,14 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val editor = withContext(Dispatchers.IO) { controller.workspaceEditorOnWorker(owner) }
-                if (current()) workspaceVisit = WorkspaceVisit(token, owner, generation, editor, editor.selectedSourceId, editor.path)
+                if (current()) {
+                    val visit = WorkspaceVisit(token, owner, generation, editor, editor.selectedSourceId, editor.path)
+                    workspaceVisit = visit
+                    if (deliveryPath != null && editor.selectedSourceId == "private") {
+                        val parent = deliveryPath.substringBeforeLast('/', "")
+                        browseConversationWorkspace(visit, path = java.io.File(editor.path, parent).path)
+                    }
+                }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) { if (current()) toast("工作区信息读取失败") }
             finally { if (workspaceOpenToken === token) workspaceOpenToken = null }
@@ -2892,8 +2903,10 @@ class MainActivity : ComponentActivity() {
                                         if (routeActive && pageCurrent && presented && turn.segmentIndex == 0) {
                                             QuestionCleanup(turn.id)
                                         }
+                                        DeliveryCard(turn, pageState.conversationKey, deliveryActions,
+                                            active = routeActive && pageCurrent && presented && !sidebarVisible)
                                     }, hasTurnExtras = { turn ->
-                                        turn.segmentIndex == 0 && questionRows[turn.id]?.retryCleanup == true
+                                        hasDeliveries(turn) || (turn.segmentIndex == 0 && questionRows[turn.id]?.retryCleanup == true)
                                     }, speechMessageId = speechMessageId, speechPreparingMessageId = speechPreparingMessageId,
                                         onPresentationReady = onReady,
                                         onHistoryHitDraw = ::reportHistoryHitDraw,

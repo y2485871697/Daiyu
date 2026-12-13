@@ -55,6 +55,7 @@ internal class RunCommandTools(
     private val shizukuUid: Int? = null,
     private val imageReceipt: ((ToolExecutionContext, ByteArray) -> String)? = null,
     private val readPrevious: (String, Long, Int) -> JSONObject? = { _, _, _ -> null },
+    private val deliveryFilesDir: java.io.File? = null,
     private val workspaceRead: ((String, Long, Int, () -> Boolean) -> JSONObject)? = null,
 ) : AutoCloseable {
     companion object {
@@ -113,7 +114,7 @@ internal class RunCommandTools(
             }, linuxState = linuxState, shizukuUid = shizukuUid, imageReceipt = imageReceipt,
                 readPrevious = { id, offset, limit ->
                     TerminalJobHistoryReader(context).pageById(owner.conversationId.value, id, offset, limit)
-                }, workspaceRead = { path, offset, limit, cancelled ->
+                }, deliveryFilesDir = context.filesDir, workspaceRead = { path, offset, limit, cancelled ->
                     val paths = app.daiyu.android.workspace.PrivateWorkspacePaths.existingRoot(context.filesDir, workingDirectory)
                     app.daiyu.android.workspace.PrivateWorkspaceFiles(paths).readPage(path, offset, limit, cancelled)
                 })
@@ -295,7 +296,9 @@ internal class RunCommandTools(
                 }
             })
         }
-    }) + workspaceReadTools() + if (imageReceipt == null) emptyList() else listOf(object : RegisteredTool {
+    }) + workspaceReadTools() + listOfNotNull(deliveryFilesDir?.let { dir ->
+        DeliverFilesTool(dir, checkNotNull(android.workingDirectory), ::denied)
+    }) + if (imageReceipt == null) emptyList() else listOf(object : RegisteredTool {
         override val definition = app.daiyu.android.domain.tools.ToolDefinition("read_image", 1,
             "实际查看当前已绑定 Linux 的 /tmp 下 PNG 抽帧图片，并把画面交给视觉模型；不操作或观察手机屏幕。" +
                 "请先用 terminal_exec 在当前 Linux 抽帧，单张 PNG 不超过 128 KiB；超限时缩小尺寸重新抽帧。" +

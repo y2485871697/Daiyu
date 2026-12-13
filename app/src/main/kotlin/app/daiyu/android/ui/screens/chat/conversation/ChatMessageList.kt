@@ -2574,7 +2574,7 @@ internal fun ChatMessageList(
                     val exact = scrollRequest?.takeIf { it.viewportOffsetPx == null && index == archiveTarget &&
                         it.serial != consumedScrollSerial && liveTarget < 0 }
                     IndexedHistoryRow(indexedHistory, index, actions, imageLoader, toolContent,
-                        exact, speechMessageId, speechPreparingMessageId, onTurnComposed) {
+                        exact, speechMessageId, speechPreparingMessageId, onTurnComposed, turnExtras) {
                         if (scrollRequest != null && scrollRequest.serial == it) {
                             consumedScrollSerial = it
                             if (scrollRequest.snapToTarget) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_POSITIONED, it)

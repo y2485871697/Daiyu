@@ -102,14 +102,21 @@ class PageFrameLoggingContract(unittest.TestCase):
         self.assertNotIn('windowFocused', write)
         self.assertIn('hidePickerImeOnReturn = false', write.split('retirePicker = {', 1)[1])
 
-    def test_diagnostic_picker_observation_is_bounded_and_retained(self):
+    def test_diagnostic_picker_hides_only_after_visible_ime_control_handoff(self):
         trace = (APP / "ui/screens/settings/DiagnosticPickerImeTrace.kt").read_text()
-        before, after = trace.split('for (atMs in listOf(50L, 250L, 750L))', 1)
-        self.assertEqual(2, before.count('hideManagedInputIme(view)'))
+        wait, rest = trace.split('while (stillCurrent() && view.isAttachedToWindow && view.hasWindowFocus()) {', 1)
+        gate, rest = rest.split('if (!requested && elapsed <= PICKER_IME_HANDOFF_MS && imeVisible && (controller == null || control == true)) {', 1)
+        self.assertNotIn('hideManagedInputIme(view)', wait + gate)
+        action, after = rest.split('val tracing = traceActive()', 1)
+        self.assertLess(action.index('requested = true'), action.index('controller.hide(WindowInsetsCompat.Type.ime())'))
+        self.assertIn('else hideManagedInputIme(view)', action)
         self.assertNotIn('hideManagedInputIme', after)
-        self.assertIn('!stillCurrent()', after)
-        self.assertIn('currentEpoch() != epoch', after)
+        self.assertIn('elapsed >= PICKER_IME_HANDOFF_MS', after)
+        self.assertIn('if (traceActive()) RuntimeDiagnostics.event', action)
+        self.assertIn('RuntimeDiagnostics.currentEpoch() == epoch', wait)
         self.assertIn('finally {\n            controller?.removeOnControllableInsetsChangedListener(listener)', after)
+
+    def test_diagnostic_picker_observation_is_retained(self):
         runtime = (APP / "diagnostics/RuntimeDiagnostics.kt").read_text()
         self.assertIn('appendRetainedRow(DIAGNOSTIC_PICKER_IME, row, limit = DIAGNOSTIC_PICKER_IME_LIMIT)', runtime)
         self.assertIn('DIAGNOSTIC_PICKER_IME_LIMIT = 32', runtime)

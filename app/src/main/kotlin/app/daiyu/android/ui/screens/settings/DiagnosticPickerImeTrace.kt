@@ -24,12 +24,11 @@ internal fun diagnosticPickerImeFlags(view: View, control: Boolean? = null): Lon
         (if (control != null) 8L else 0L) or (if (control == true) 16L else 0L)
 }
 
-// Observational only: preserve the existing synchronous, one-shot hide, even with logging off.
-internal fun requestDiagnosticPickerImeHide(view: View, scope: CoroutineScope, stillCurrent: () -> Boolean): Job? {
-    if (!RuntimeDiagnostics.enabled) {
-        hideManagedInputIme(view)
-        return null
-    }
+private const val PICKER_IME_HANDOFF_MS = 750L
+
+// Focus can arrive before both the IME insets and control are transferred from the picker.
+// On older Android versions the compat controller cannot report controllability.
+internal fun requestDiagnosticPickerImeHide(view: View, scope: CoroutineScope, stillCurrent: () -> Boolean): Job {
     val epoch = RuntimeDiagnostics.currentEpoch()
     val controller = if (Build.VERSION.SDK_INT >= 30) ViewCompat.getWindowInsetsController(view) else null
     var control: Boolean? = null
@@ -38,19 +37,37 @@ internal fun requestDiagnosticPickerImeHide(view: View, scope: CoroutineScope, s
     }
     return scope.launch(start = CoroutineStart.UNDISPATCHED) {
         val start = SystemClock.uptimeMillis()
+        val sampleTimes = longArrayOf(50L, 250L, PICKER_IME_HANDOFF_MS)
+        var nextSample = 0
+        var requested = false
+        fun traceActive() = RuntimeDiagnostics.enabled && RuntimeDiagnostics.currentEpoch() == epoch
         try {
             controller?.addOnControllableInsetsChangedListener(listener)
-            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.DIAGNOSTIC_PICKER_IME,
-                RuntimeDiagnostics.Code.PICKER_IME_HIDE_REQUEST, size = diagnosticPickerImeFlags(view, control),
-                sourceEpoch = epoch)
-            hideManagedInputIme(view)
-            for (atMs in listOf(50L, 250L, 750L)) {
-                delay((atMs - (SystemClock.uptimeMillis() - start)).coerceAtLeast(1))
-                if (!stillCurrent() || !view.isAttachedToWindow || !view.hasWindowFocus() ||
-                    !RuntimeDiagnostics.enabled || RuntimeDiagnostics.currentEpoch() != epoch) break
-                RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.DIAGNOSTIC_PICKER_IME,
-                    RuntimeDiagnostics.Code.PICKER_IME_SAMPLE, count = SystemClock.uptimeMillis() - start,
-                    size = diagnosticPickerImeFlags(view, control), sourceEpoch = epoch)
+            while (stillCurrent() && view.isAttachedToWindow && view.hasWindowFocus()) {
+                val elapsed = SystemClock.uptimeMillis() - start
+                val imeVisible = ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+                if (!requested && elapsed <= PICKER_IME_HANDOFF_MS && imeVisible && (controller == null || control == true)) {
+                    requested = true
+                    if (traceActive()) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.DIAGNOSTIC_PICKER_IME,
+                        RuntimeDiagnostics.Code.PICKER_IME_HIDE_REQUEST, count = elapsed,
+                        size = diagnosticPickerImeFlags(view, control), sourceEpoch = epoch)
+                    if (controller != null) controller.hide(WindowInsetsCompat.Type.ime()) else hideManagedInputIme(view)
+                }
+                val tracing = traceActive()
+                if (tracing && nextSample < sampleTimes.size && elapsed >= sampleTimes[nextSample]) {
+                    RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.DIAGNOSTIC_PICKER_IME,
+                        RuntimeDiagnostics.Code.PICKER_IME_SAMPLE, count = elapsed,
+                        size = diagnosticPickerImeFlags(view, control), sourceEpoch = epoch)
+                    // Skip missed sample slots instead of recording duplicate observations after a stall.
+                    do { nextSample++ } while (nextSample < sampleTimes.size && elapsed >= sampleTimes[nextSample])
+                }
+                if (elapsed >= PICKER_IME_HANDOFF_MS || (requested && !tracing)) break
+                val wait = when {
+                    !requested -> minOf(16L, PICKER_IME_HANDOFF_MS - elapsed)
+                    nextSample < sampleTimes.size -> sampleTimes[nextSample] - elapsed
+                    else -> break
+                }
+                delay(wait)
             }
         } finally {
             controller?.removeOnControllableInsetsChangedListener(listener)

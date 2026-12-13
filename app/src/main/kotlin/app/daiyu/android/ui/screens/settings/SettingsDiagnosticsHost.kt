@@ -69,7 +69,7 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
             hidePickerImeOnReturn = false
             if (admitted()) {
                 imeObservation[0]?.cancel()
-                imeObservation[0] = requestDiagnosticPickerImeHide(view, scope) { admitted() }
+                imeObservation[0] = requestDiagnosticPickerImeHide(view, scope) { admitted() && !pickerRetired }
             }
         }
     }

@@ -73,7 +73,10 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.produceState
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import app.daiyu.android.ui.components.AssistantAvatar
 import androidx.compose.runtime.DisposableEffect
@@ -84,6 +87,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -95,6 +99,7 @@ import androidx.compose.ui.layout.Remeasurement
 import androidx.compose.ui.layout.RemeasurementModifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.sp
@@ -1626,7 +1631,15 @@ internal fun ChatMessageList(
         !retainingRows && revisionExit == null && !holdingReplacement && indexedPrefixSize + turns.size > 0)
     var navigationInteraction by remember { mutableLongStateOf(0L) }
     var navigationAnchor by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    val navigationScope = rememberCoroutineScope()
+    var navigationStepJob by remember(listState) { mutableStateOf<Job?>(null) }
+    fun cancelNavigationStep() {
+        val step = navigationStepJob
+        navigationStepJob = null
+        step?.cancel()
+    }
     LaunchedEffect(navigationAvailable, scrollRequest?.serial) {
+        cancelNavigationStep()
         navigationAnchor = null
         if (!navigationAvailable) navigationInteraction = 0L
     }
@@ -1687,6 +1700,7 @@ internal fun ChatMessageList(
                 if (source == NestedScrollSource.UserInput && abs(available.y) > abs(available.x)) {
                     historyScrollForward = available.y < 0f
                     historyGestureObserved = true
+                    cancelNavigationStep()
                     navigationAnchor = null
                     noteNavigationScroll()
                 }
@@ -2297,6 +2311,7 @@ internal fun ChatMessageList(
         val toBottom = action == MessageNavigationAction.BOTTOM
         val destination = if (toBottom) navigationKey(targets.lastMessageIndex) else navigationKey(index)
         if (destination == null) return
+        cancelNavigationStep()
         disclosureViewport.cancelAnchor()
         replacementSpace.clearAnchor()
         consumedScrollSerial = currentScrollSerial
@@ -2317,7 +2332,29 @@ internal fun ChatMessageList(
                 viewport.viewportOffset = 0
                 viewport.scrollOffset = 0f
             }
-            listState.requestScrollToItem(index)
+            if (action == MessageNavigationAction.TOP) {
+                listState.requestScrollToItem(index)
+            } else {
+                // Retain the logical destination immediately so quick taps continue from it.
+                val serial = currentScrollSerial
+                val step = navigationScope.launch(start = CoroutineStart.LAZY) {
+                    var landed = false
+                    try {
+                        if (navigationAvailable && currentScrollSerial == serial && navigationKey(index) == destination) {
+                            listState.animateScrollToItem(index)
+                            landed = navigationKey(index) == destination
+                        }
+                    } finally {
+                        if (navigationStepJob === coroutineContext[Job]) {
+                            navigationStepJob = null
+                            if (!landed) navigationAnchor = null
+                            noteNavigationScroll()
+                        }
+                    }
+                }
+                navigationStepJob = step
+                step.start()
+            }
         }
         noteNavigationScroll()
     }
@@ -2523,6 +2560,7 @@ internal fun ChatMessageList(
                 followBottom = false; wasDragged = false
                 consumedScrollSerial = currentScrollSerial
                 touchEpoch++
+                cancelNavigationStep()
                 navigationAnchor = null
                 historyGestureObserved = false
                 val pointerEpoch = touchEpoch
@@ -2742,14 +2780,14 @@ internal fun ChatMessageList(
           layout(list.width, list.height) { list.placeRelative(0, 0) }
       }
 
-      if (navigationAvailable) {
-          Box(Modifier.fillMaxSize().padding(start = 8.dp, end = 8.dp, top = headerTopInset, bottom = composerBottomInset)) {
-              val side = if (appearance.messageNavigationSide == AppearanceMessageNavigationSide.RIGHT)
-                  AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft
-              ChatMessageNavigation(lastInteraction = { navigationInteraction },
-                  userScrolling = { currentDragging || wasDragged }, targets = ::navigationTargets,
-                  onNavigate = ::navigateMessages, modifier = Modifier.align(side))
-          }
+      Box(Modifier.fillMaxSize().clipToBounds().padding(start = MessageNavigationEdgeInset,
+          end = MessageNavigationEdgeInset, top = headerTopInset, bottom = composerBottomInset)) {
+          val onRight = appearance.messageNavigationSide == AppearanceMessageNavigationSide.RIGHT
+          val side = if (onRight) AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft
+          ChatMessageNavigation(available = navigationAvailable, onRight = onRight,
+              lastInteraction = { navigationInteraction },
+              keepingVisible = { currentDragging || wasDragged || navigationStepJob != null },
+              targets = ::navigationTargets, onNavigate = ::navigateMessages, modifier = Modifier.align(side))
       }
     }
 }

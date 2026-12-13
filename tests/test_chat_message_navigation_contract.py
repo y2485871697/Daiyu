@@ -34,7 +34,7 @@ class ChatMessageNavigationContract(unittest.TestCase):
         controls = (CHAT / 'ChatMessageNavigation.kt').read_text()
         self.assertIn('Color(if (dark) 0xFF3A3B4C else 0xFFE5E5F1).copy(alpha = .65f)', controls)
         self.assertIn('val keyInk = DaiyuPalette.switchTrack', controls)
-        self.assertIn('enabled = enabled, containerColor = keyFill, containerSize = RailDiscSize', controls)
+        self.assertIn('enabled = interactive && enabled, containerColor = keyFill, containerSize = RailDiscSize', controls)
         self.assertIn('if (enabled) keyInk else keyInk.copy(alpha = .44f)', controls)
         for name, path in (
             ('Top', 'M5.9 10.8'), ('Previous', 'M5.9 14.8'),
@@ -50,11 +50,38 @@ class ChatMessageNavigationContract(unittest.TestCase):
         self.assertIn('RailGap = 11.dp', controls)
         self.assertIn('RailKeySize * MessageNavigationAction.entries.size', controls)
         self.assertIn('RailGap * (MessageNavigationAction.entries.size - 1)', controls)
-        self.assertIn('Box(modifier.size(RailKeySize, RailHeight)', controls)
+        self.assertIn('Box(Modifier.size(RailKeySize, RailHeight)', controls)
         self.assertIn('Arrangement.SpaceBetween', controls)
         self.assertIn('weight(1f, fill = false)', controls)
         for action in ('Top', 'Previous', 'Next', 'Bottom'):
             self.assertIn(f'MessageNavigationAction.{action.upper()} -> ChatPreviewIcons.Navigation{action}', controls)
+
+    def test_hide_slides_toward_configured_physical_edge_and_fades(self):
+        controls = (CHAT / 'ChatMessageNavigation.kt').read_text()
+        listing = (CHAT / 'ChatMessageList.kt').read_text()
+        self.assertIn('AnimatedVisibility(visible = show', controls)
+        self.assertIn('exit = slideOutHorizontally', controls)
+        self.assertIn('val distance = width + edgeInset', controls)
+        self.assertIn('if (onRight) distance else -distance', controls)
+        self.assertIn('+ fadeOut(animationSpec = tween(MessageNavigationExitMillis))', controls)
+        self.assertIn('interactive = show', controls)
+        self.assertIn('AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft', listing)
+        self.assertIn('clipToBounds().padding(start = MessageNavigationEdgeInset', listing)
+        self.assertIn('available = navigationAvailable, onRight = onRight', listing)
+
+    def test_only_message_steps_animate_and_a_new_action_or_user_scroll_can_interrupt(self):
+        listing = (CHAT / 'ChatMessageList.kt').read_text()
+        nav = listing.split('fun navigateMessages(', 1)[1].split('val viewportHeightPx', 1)[0]
+        self.assertLess(nav.index('cancelNavigationStep()'), nav.index('followBottom = toBottom'))
+        self.assertIn('listState.requestScrollToItem(index, Int.MAX_VALUE / 4)', nav)
+        self.assertRegex(nav, r'if \(action == MessageNavigationAction.TOP\) \{\s+listState.requestScrollToItem\(index\)\s+\} else')
+        self.assertLess(nav.index('navigationAnchor ='), nav.index('listState.animateScrollToItem(index)'))
+        self.assertIn('navigationKey(index) == destination', nav)
+        self.assertIn('navigationStepJob === coroutineContext[Job]', nav)
+        pre_scroll = listing.split('override fun onPreScroll(available: Offset, source: NestedScrollSource)', 1)[1]
+        self.assertIn('cancelNavigationStep()\n                    navigationAnchor = null', pre_scroll)
+        self.assertIn('touchEpoch++\n                cancelNavigationStep()\n                navigationAnchor = null', listing)
+        self.assertIn('keepingVisible = { currentDragging || wasDragged || navigationStepJob != null }', listing)
 
     def test_follow_uses_live_last_message_before_saved_or_visible_anchor(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()

@@ -54,11 +54,12 @@ class ChatVoiceFeedbackContractTest(unittest.TestCase):
         self.assertIn('else voiceConfigurationToast("请先下载离线语音包")', request)
         self.assertNotRegex(request, r'retainedPage\s*=(?!=)')
 
-    def test_press_interaction_drives_spring_size_and_existing_morph_animation(self):
+    def test_press_interaction_drives_size_and_existing_morph_animation(self):
         for fragment in ('val interactionSource = remember { MutableInteractionSource() }',
                          'val pressed by interactionSource.collectIsPressedAsState()',
                          'val showPressFeedback = pressAnimationEnabled && enabled && (pressed || tapFeedback)',
-                         'if (listening || showPressFeedback) 32.dp else 20.dp',
+                         'val expanded = listening || showPressFeedback',
+                         'if (expanded) 32.dp else 20.dp',
                          'spring(dampingRatio = 0.65f)',
                          'interactionSource = interactionSource,',
                          'animate = generating || listening || showPressFeedback'):
@@ -69,7 +70,7 @@ class ChatVoiceFeedbackContractTest(unittest.TestCase):
         self.assertNotIn('performHapticFeedback', self.button)
         self.assertNotIn('pointerInput', self.button)
         for fragment in ('remember(enabled) { mutableIntStateOf(0) }', 'LaunchedEffect(tapSequence, enabled)',
-                         'tapFeedback = true', 'delay(180)', 'tapFeedback = false', 'tapSequence++; onClick()'):
+                         'tapFeedback = true', 'delay(180)', 'tapFeedback = false'):
             self.assertIn(fragment, self.button)
 
     def test_voice_size_animation_reads_state_only_in_the_graphics_layer(self):
@@ -81,7 +82,18 @@ class ChatVoiceFeedbackContractTest(unittest.TestCase):
         self.assertIn('scaleY = scale', layer)
         self.assertIn('indicatorSize = 20.dp', self.button)
         self.assertNotIn('indicatorSize = diameter', self.button)
-        self.assertIn('onClick = { tapSequence++; onClick() }', self.button)
+
+    def test_stopping_voice_clears_the_tap_hold_before_dispatch_and_shrinks_without_spring(self):
+        action = self.button.split('onClick = {', 1)[1].split('contentAlignment', 1)[0]
+        stop, start = action.split('} else if (pressAnimationEnabled) {', 1)
+        self.assertIn('if (listening) {', stop)
+        self.assertIn('tapSequence = 0', stop)
+        self.assertIn('tapFeedback = false', stop)
+        self.assertNotIn('tapSequence++', stop)
+        self.assertLess(start.index('tapSequence++'), start.index('onClick()'))
+        self.assertEqual(1, action.count('onClick()'))
+        self.assertIn('animationSpec = if (expanded) spring(dampingRatio = 0.65f)\n'
+                      '            else tween(durationMillis = 120, easing = LinearOutSlowInEasing)', self.button)
 
     def test_morph_frame_state_is_read_in_draw_not_composition(self):
         indicator = (CHAT / 'ContainedMorphLoadingIndicator.kt').read_text()

@@ -1,7 +1,9 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import app.daiyu.android.ui.haptics.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -53,9 +55,11 @@ internal fun SpeechMorphButton(
         tapFeedback = false
     }
     val showPressFeedback = pressAnimationEnabled && enabled && (pressed || tapFeedback)
+    val expanded = listening || showPressFeedback
     val diameter = animateDpAsState(
-        if (listening || showPressFeedback) 32.dp else 20.dp,
-        spring(dampingRatio = 0.65f),
+        if (expanded) 32.dp else 20.dp,
+        animationSpec = if (expanded) spring(dampingRatio = 0.65f)
+            else tween(durationMillis = 120, easing = LinearOutSlowInEasing),
         label = "speechDiameter",
     )
     Box(
@@ -72,7 +76,16 @@ internal fun SpeechMorphButton(
                 interactionSource = interactionSource,
                 onLongClickLabel = if (onLongClick != null) "选择语音功能" else null,
                 onLongClick = onLongClick,
-                onClick = { tapSequence++; onClick() },
+                onClick = {
+                    // Stop must not renew the idle tap pulse or keep a previous pulse alive.
+                    if (listening) {
+                        tapSequence = 0
+                        tapFeedback = false
+                    } else if (pressAnimationEnabled) {
+                        tapSequence++
+                    }
+                    onClick()
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {

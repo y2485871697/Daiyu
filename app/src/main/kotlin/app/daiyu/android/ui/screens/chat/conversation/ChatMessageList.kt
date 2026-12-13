@@ -554,6 +554,7 @@ internal fun ChatMessageList(
     revisionExit: MessageRevisionExit? = null,
     regeneration: MessageRevisionExit? = null,
     reopenedRunningReply: ChatTurnUi.Assistant? = null,
+    localSendFailure: LocalSendFailure? = null,
 ) {
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
@@ -600,10 +601,12 @@ internal fun ChatMessageList(
         (pendingRegeneration || lastUser.pending || userMessageEntrance?.request?.let {
             lastUser.matchesKey(it.key) || lastUser.matchesKey(it.messageId)
         } == true)) ChatTurnSpacing else 0.dp
-    val tailIndex = indexedPrefixSize + turns.lastIndex + tailCompressions.size
+    val visibleLocalSendFailure = localSendFailure.takeIf { submissionPreview == null && revisionExit == null }
+    val localSendFailureKey = visibleLocalSendFailure?.let { "local-send-failure:${it.id}" }
+    val tailIndex = indexedPrefixSize + turns.lastIndex + tailCompressions.size + if (localSendFailureKey != null) 1 else 0
     val currentTailIndex by rememberUpdatedState(tailIndex)
     val currentTailKey by rememberUpdatedState(
-        tailCompressions.lastOrNull()?.let { "chat-context-compressing:${it.id}" } ?: turns.lastOrNull()?.listKey)
+        localSendFailureKey ?: tailCompressions.lastOrNull()?.let { "chat-context-compressing:${it.id}" } ?: turns.lastOrNull()?.listKey)
     // Seed the first measure at the destination, not at the oldest loaded message.
     // LazyListState's saver still owns an existing reader position on restoration.
     val archiveTarget = remember(indexedHistory, indexedPrefixSize, scrollRequest) {
@@ -1446,6 +1449,12 @@ internal fun ChatMessageList(
                     (if (initialPositionPending) 16L else 0L)
             }.collect { RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_VIEWPORT_GATE, scrollRequest.serial, it) }
         }
+    }
+    LaunchedEffect(localSendFailureKey, scrollResumed, pageActive, presentationActive, retainingRows) {
+        if (localSendFailureKey == null || !scrollResumed || !pageActive || !presentationActive || currentRetainingRows) return@LaunchedEffect
+        withFrameNanos { }
+        if (followBottom && !currentDragging && currentTailIndex >= 0 && currentTailKey == localSendFailureKey)
+            listState.requestScrollToItem(currentTailIndex, Int.MAX_VALUE / 4)
     }
     LaunchedEffect(scrollRequest, requestedIndex, turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows) {
         if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
@@ -2539,6 +2548,11 @@ internal fun ChatMessageList(
                         if (coordinates.isAttached && currentTailKey == "chat-context-compressing:${activity.id}") scheduleFollowClearance()
                     }.then(if (hasPrecedingItem) Modifier.reclaimCompressionLeadGap(betweenProgressGap) else Modifier),
                         externalGapDelta = followingGap - precedingGap)
+                }
+            }
+            if (visibleLocalSendFailure != null && localSendFailureKey != null) {
+                item(key = localSendFailureKey, contentType = "local-send-failure") {
+                    ChatFailureDivider(visibleLocalSendFailure.id, visibleLocalSendFailure.details)
                 }
             }
         }

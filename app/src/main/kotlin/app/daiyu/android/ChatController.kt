@@ -499,6 +499,10 @@ class ChatController internal constructor(private val application:Application,
     // Identity, not a Boolean reset, prevents an old completion from clearing a newer owner.
     private class Preparation(val assistantId: String?, val conversationOwner: ConversationId?, var textTicket: TextSendTicket? = null) {
         var parallelText = false
+        var chatSendAttempt = false
+        var localSendError: String? = null
+        var localSendFailureId: String? = null
+        var localSendErrorPublished = false
         var gui: ControllerGuiEntry? = null
         var providerConfiguration: ProviderRunConfiguration? = null
         var summaryPreparation: app.daiyu.android.context.RuntimeSummaryPreparation? = null
@@ -2954,6 +2958,7 @@ class ChatController internal constructor(private val application:Application,
             if (!available) return false
             reservePreparation(conversation?.id, ticket).also {
                 it.parallelText = !voiceConversation
+                it.chatSendAttempt = !voiceConversation
                 pendingTextState = TextSendState(ticket, owner, text,
                     waitingForPresentation = conversation?.id?.let(replyAdmission::pending) == true,
                     survivesActivityDestroy = !voiceConversation)
@@ -3183,7 +3188,40 @@ class ChatController internal constructor(private val application:Application,
             }
         }
     }
+    // Preflight can fail without any persisted message. Retain only the last attempt for each
+    // conversation (including the unsaved draft), not a global error or a fabricated reply.
+    private val localSendFailures = linkedMapOf<ConversationId?, app.daiyu.android.ui.screens.chat.conversation.LocalSendFailure>()
+    @Synchronized internal fun localSendFailure(owner: ConversationId?) = localSendFailures[owner]
+
+    @Synchronized internal fun recordLocalSendFailure(owner: ConversationId?, id: String, details: String) {
+        if (closed) return
+        localSendFailures.remove(owner)
+        localSendFailures[owner] = app.daiyu.android.ui.screens.chat.conversation.LocalSendFailure(id, details)
+        if (localSendFailures.size > 48) localSendFailures.remove(localSendFailures.keys.first())
+        notifyChanged()
+    }
+
+    private fun publishLocalSendFailure(token: Preparation) {
+        synchronized(this) {
+            val receipt = token.textTicket?.let { ticket -> pendingTextState?.takeIf { it.ticket === ticket }?.result }
+            val trackedChatSend = token.chatSendAttempt || receipt is TextSendResult.Rejected || receipt is TextSendResult.Unknown
+            if (closed || preparation !== token || !trackedChatSend || token.admittedUserId != null ||
+                token.conversationOwner?.value?.let { ConversationDatabase.isTemporaryVoice(it) } == true ||
+                token.localSendErrorPublished || receipt is TextSendResult.Accepted) return
+            token.localSendErrorPublished = true
+            val details = when {
+                receipt is TextSendResult.Unknown || token.persistenceUnconfirmed -> "发送结果未确认"
+                token.localSendError != null -> checkNotNull(token.localSendError)
+                token.revoked || token.cancellation.isCancelled -> "发送准备已取消"
+                else -> "本次发送未受理"
+            }
+            recordLocalSendFailure(token.conversationOwner,
+                token.localSendFailureId ?: token.textTicket?.previewKey ?: token.revisionKey ?: UUID.randomUUID().toString(), details)
+        }
+    }
+
     private fun finishPreparation(token: Preparation) {
+        publishLocalSendFailure(token)
         if (token.mcpCatalog == null) token.mcp?.cancel()
         // Accepted READY belongs to RunResources until the first checkpoint (or final drain).
         // Clearing the editor preparation lane must NOT cancel the handoff.
@@ -4328,6 +4366,14 @@ class ChatController internal constructor(private val application:Application,
                 attempt?.result ?: attempt?.rejected("图片发送失败")
                     ?: ImageSendResult.Rejected(owner,draftRevision,"图片身份或存储无效")
             }
+            if (result !is ImageSendResult.Accepted) {
+                token.chatSendAttempt = true
+                token.localSendFailureId = imageSendFailureKey(owner, draftRevision)
+                token.localSendError = when (result) {
+                    is ImageSendResult.Rejected -> token.localSendError ?: result.reason
+                    else -> "发送结果未确认"
+                }
+            } else synchronized(this) { localSendFailures.remove(token.conversationOwner) }
             finishPreparation(token)
             // A receipt belongs to the submitted revision, not whichever editor is visible now.
             imageReceiptHandler.post {try {complete(result)} catch (_:Exception) {}}
@@ -4376,6 +4422,14 @@ class ChatController internal constructor(private val application:Application,
         actionRevision: app.daiyu.android.storage.MessageRevision? = null,
         voiceConversation: Boolean = false,
         imageSendTimings: RuntimeDiagnostics.ImageSendTimings? = null):Conversation? {
+        token.chatSendAttempt = !voiceConversation
+        fun localProblem(details: String) {
+            token.localSendError = details
+            problem = details
+        }
+        if (token.chatSendAttempt) synchronized(this) {
+            if (preparation === token && localSendFailures.remove(token.conversationOwner) != null) notifyChanged()
+        }
         if (isMainContextCompressing(conversation?.id)) return null
         require(platformAction == null || (platformAction.submitted && !platformAction.cancelled &&
             platformAction.scope != null && imageAttempt == null && shizukuPreparation == null &&
@@ -4440,7 +4494,7 @@ class ChatController internal constructor(private val application:Application,
                 ).use { check(it.moveToFirst()); it.getString(0) }
         } catch (_:Exception) { return null }
         val workspace = try { freezeWorkspace(token, conversation?.id) } catch (failure: Exception) {
-            problem = "会话工作区不可用（${failure.message}）"
+            localProblem("会话工作区不可用（${failure.message}）")
             notifyChanged(); return null
         }
         val savedAssistantContext = token.browserContext ?: try {
@@ -4449,15 +4503,15 @@ class ChatController internal constructor(private val application:Application,
             if(binding==null) throw MissingAssistantBindingException()
             AssistantRunContext.capture(assistantStore,binding,assistantAssets)
         } catch (_:MissingAssistantBindingException) {
-            problem="会话未绑定助手，请选择助手";notifyChanged();return null
+            localProblem("会话未绑定助手，请选择助手");notifyChanged();return null
         } catch (_:AssistantNotFoundException) {
-            problem="会话助手不存在，请重新选择";notifyChanged();return null
+            localProblem("会话助手不存在，请重新选择");notifyChanged();return null
         } catch (_:Exception) {
-            problem="助手配置或记忆读取失败";notifyChanged();return null
+            localProblem("助手配置或记忆读取失败");notifyChanged();return null
         }
         val assistantContext = if (voiceConversation) savedAssistantContext.forVoiceConversation() else savedAssistantContext
         val replyIdentity = try { AssistantReplyIdentity.capture(assistantContext, assistantAssets).also { token.replyIdentity = it } } catch (_: Exception) {
-            problem="助手头像读取失败";notifyChanged();return null
+            localProblem("助手头像读取失败");notifyChanged();return null
         }
         val conversationId=platformAction?.conversationId ?: mcpPreparation?.scope?.conversationId ?: gui?.conversationId ?: terminalJobPreparation?.identity?.conversationId ?: virtualDisplay?.conversationId ?: terminalRun?.preview?.identity?.conversationId ?: videoAttempt?.conversationId ?: generation?.identity?.conversationId ?: browserPreparation?.identity?.conversationId ?: shizukuPreparation?.conversationId ?: conversation?.id ?: imageAttempt?.let {ConversationId(it.owner.conversationId)}
             ?: ConversationId(UUID.randomUUID().toString())
@@ -4470,8 +4524,8 @@ class ChatController internal constructor(private val application:Application,
             val key = SubAgentConfigKey.Conversation(conversationId.value)
             freezeSavedChildModels(key, requireAvailableSelection = true, runModel = childRunFactory)
         } catch (failure:Exception) {
-            problem=if (failure is app.daiyu.android.domain.ModelRequestException) failure.userMessage
-                else "子模型配置不可用、已变更或不支持"
+            localProblem(if (failure is app.daiyu.android.domain.ModelRequestException) failure.userMessage
+                else "子模型配置不可用、已变更或不支持")
             notifyChanged();return null
         }
         val childModels: Map<String, ChildModelDefinition> = childPreparation ?: emptyMap()
@@ -4482,31 +4536,31 @@ class ChatController internal constructor(private val application:Application,
         val currentChildProfiles: () -> Set<String> = { currentChildModels().keys }
         val interactiveSnapshot = interactiveMode.snapshot()
         val frozenProvider = try { freezePreparationProvider(token, conversation?.id) } catch (_: CredentialUnavailableException) {
-            problem="已保存密钥不可用，请在模型设置重新输入";notifyChanged();return null
+            localProblem("已保存密钥不可用，请在模型设置重新输入");notifyChanged();return null
         } catch (_: Exception) {
-            problem="请先配置并选择可用提供商";notifyChanged();return null
+            localProblem("请先配置并选择可用提供商");notifyChanged();return null
         }
         val config=try {(mcpPreparation?.provider?.asModelSettings() ?: terminalJobPreparation?.provider?.asModelSettings() ?: terminalPreparation?.provider?.asModelSettings() ?: browserPreparation?.provider?.asModelSettings() ?: frozenProvider.settings).also {it.validate()}} catch (_:CredentialUnavailableException) {
-            problem="已保存密钥不可用，请在模型设置重新输入";notifyChanged();return null
-        } catch (_:Exception) {problem="请在模型设置里配置Responses地址、模型与密钥";notifyChanged();return null}
+            localProblem("已保存密钥不可用，请在模型设置重新输入");notifyChanged();return null
+        } catch (_:Exception) {localProblem("请在模型设置里配置Responses地址、模型与密钥");notifyChanged();return null}
         val provider=try {
             val selected=mcpPreparation?.provider ?: terminalJobPreparation?.provider ?: terminalPreparation?.provider ?: browserPreparation?.provider ?: imageAttempt?.provider ?: synchronized(this) {imageProvider.takeIf { imageProviderConfiguration == frozenProvider }}
             if(imageAttempt!=null) require(selected?.asModelSettings()==config) {"stale_image_provider"}
             selected?.takeIf {it.asModelSettings()==config} ?: ProviderSnapshot.capture(config)
-        } catch (_:Exception) {problem="图片模型配置已变化";notifyChanged();return null}
+        } catch (_:Exception) {localProblem("图片模型配置已变化");notifyChanged();return null}
         // One immutable request policy, read once before context/model preparation. Changing
         // the UI/store during streaming, pause/continue or tool rounds affects only the next run.
         val reasoningIntent = try { reasoningPreference.snapshot(conversation?.id?.value) }
-        catch (_: Exception) { problem="思考偏好无效或读取失败，请重新保存";notifyChanged();return null }
+        catch (_: Exception) { localProblem("思考偏好无效或读取失败，请重新保存");notifyChanged();return null }
         val requestProvider = try {
             val frozen = app.daiyu.android.model.ReasoningRequestPolicy.freeze(provider, reasoningIntent)
             if (!voiceConversation) frozen else ProviderSnapshot.capture(frozen.asModelSettings().copy(
                 requestOptions = frozen.requestOptions.copy(voiceTextOnly = true)), frozen.protocol, frozen.imageInputSupported)
         }
         catch (failure: Exception) {
-            problem=if (failure is app.daiyu.android.domain.ModelRequestException) failure.userMessage
+            localProblem(if (failure is app.daiyu.android.domain.ModelRequestException) failure.userMessage
                 else if (failure is IllegalArgumentException) failure.message ?: "当前模型协议不支持此思考配置"
-                else "推理参数格式无效"
+                else "推理参数格式无效")
             notifyChanged();return null
         }
         val frozenReasoning = ReasoningEffort.textPreference(reasoningIntent,
@@ -4518,12 +4572,12 @@ class ChatController internal constructor(private val application:Application,
         val frozenReconnect = try {
             app.daiyu.android.model.reconnect.FrozenReconnectAdapter.freeze(reconnectSettings.snapshot(), requestProvider)
         } catch (_: Exception) {
-            problem="重连配置无效或保存未确认，请重新保存"
+            localProblem("重连配置无效或保存未确认，请重新保存")
             notifyChanged(); return null
         }
         val run=platformAction?.runId ?: mcpPreparation?.scope?.runId ?: gui?.runId ?: terminalJobPreparation?.identity?.runId ?: virtualDisplay?.runId ?: terminalRun?.preview?.identity?.runId ?: videoAttempt?.runId ?: generation?.identity?.runId ?: browserPreparation?.identity?.runId ?: shizukuPreparation?.runId ?: imageAttempt?.runId ?: RunId(UUID.randomUUID().toString())
         if (conversation == null) try { reasoningPreference.retainAccepted(conversationId.value, reasoningIntent) }
-        catch (_: Exception) { problem="会话思考偏好保存未确认";notifyChanged();return null }
+        catch (_: Exception) { localProblem("会话思考偏好保存未确认");notifyChanged();return null }
         imageSendTimings?.reached(ImageSendMilestone.SETTINGS_END)
         // One acceptance candidate, including its media reconstruction and all run owners.
         // This value must not change during preflight, streaming, or receipt reconciliation.
@@ -4532,7 +4586,7 @@ class ChatController internal constructor(private val application:Application,
             videoAttempt?.takeIf { it.request.images != null }?.prepareMixedImages(imageAttachments.store,
                 messageImageAssets, requestProvider.imageInputSupported == true, acceptedAt) { preparationCancelled(token) } ?:
             Message(videoAttempt?.userId ?: MessageId(UUID.randomUUID().toString()),conversationId,run,"user",listOf(MessageBlock.Text("user",text)),RunStatus.COMPLETED,createdAt=acceptedAt)
-        } catch (_:Exception) {problem="图片冻结失败或模型不支持";notifyChanged();return null}
+        } catch (_:Exception) {localProblem("图片冻结失败或模型不支持");notifyChanged();return null}
         if (actionRevision != null) user = if (reuseStoredUser) actionRevision.user else actionRevision.user.copy(runId = run)
         val assistant=Message(mcpPreparation?.assistantMessageId ?: gui?.assistantId ?: terminalJobPreparation?.identity?.assistantMessageId ?: virtualDisplay?.assistantId ?: terminalRun?.preview?.identity?.assistantMessageId ?: videoAttempt?.assistantId ?: generation?.identity?.assistantMessageId ?: browserPreparation?.identity?.assistantMessageId ?: imageAttempt?.assistantId ?: MessageId(UUID.randomUUID().toString()),conversationId,run,"assistant",emptyList(),RunStatus.RUNNING,createdAt=acceptedAt)
         imageSendTimings?.reached(ImageSendMilestone.ATTACHMENTS_READY)
@@ -4567,7 +4621,7 @@ class ChatController internal constructor(private val application:Application,
                     tokenCancelled, interrupted)
             }
             logSendModelPreparationFailure("context", failure)
-            problem = when (failure) {
+            localProblem(when (failure) {
                 is java.util.concurrent.CancellationException ->
                     "上下文准备已取消"
                 is app.daiyu.android.context.ContextCapacityExceededException ->
@@ -4575,7 +4629,7 @@ class ChatController internal constructor(private val application:Application,
                 is app.daiyu.android.context.SummaryProfileUnavailableException ->
                     "独立摘要配置不可用（${failure.reason.name}），请重新保存"
                 else -> "上下文或摘要准备失败"
-            }
+            })
             notifyChanged(); return null
         }
         if(preparationCancelled(token)) return null
@@ -4586,7 +4640,7 @@ class ChatController internal constructor(private val application:Application,
             else ControllerVideoHistorySnapshot(conversationId, true, regenerationCut ?: actionRevision.original)
         }
         catch (_: Exception) {
-            problem="原视频来源无法确认";notifyChanged();return null
+            localProblem("原视频来源无法确认");notifyChanged();return null
         }
         val retainedVideoHistory = if (actionRevision == null || reuseStoredUser) physicalVideoHistory
             else physicalVideoHistory.retaining(actionRevision.prefix)
@@ -4676,7 +4730,7 @@ class ChatController internal constructor(private val application:Application,
         } catch (failure: Exception) {
             if (actionRevision != null) logRevisionPreparationFailure("native_video", failure)
             token.video?.revoke()
-            problem="原视频发送准备失败，请检查附件和当前模型配置";notifyChanged();return null
+            localProblem("原视频发送准备失败，请检查附件和当前模型配置");notifyChanged();return null
         } else null
         var videoFilesFailureStage = DiagnosticEvent.VIDEO_FILES_DRAFT_PREPARATION_FAILED
         if (hasVideoFiles && nativeVideo == null) preparedVideoPlan = try {
@@ -4716,18 +4770,18 @@ class ChatController internal constructor(private val application:Application,
             else logSendModelPreparationFailure("video_original", failure)
             diagnostics?.recordAsync(if (failure.failure == app.daiyu.android.media.video.VideoAttachmentFailure.CANCELLED)
                 DiagnosticEvent.VIDEO_FILES_CANCELLED else DiagnosticEvent.VIDEO_FILES_ORIGINAL_FAILED)
-            problem = when (failure.failure) {
+            localProblem(when (failure.failure) {
                 app.daiyu.android.media.video.VideoAttachmentFailure.CANCELLED -> "视频文件准备已取消"
                 app.daiyu.android.media.video.VideoAttachmentFailure.MISSING -> "视频原件不存在，请重新添加"
                 app.daiyu.android.media.video.VideoAttachmentFailure.CORRUPT -> "视频原件校验失败，请重新添加"
                 else -> "视频文件无法读取，请重新添加"
-            }
+            })
             notifyChanged(); return null
         } catch (failure: Exception) {
             if (actionRevision != null) logRevisionPreparationFailure("video_files", failure)
             else logSendModelPreparationFailure("video_files", failure)
             diagnostics?.recordAsync(videoFilesFailureStage)
-            problem = "视频附件无法写入当前会话工作区，请检查工作区后重试"
+            localProblem("视频附件无法写入当前会话工作区，请检查工作区后重试")
             notifyChanged(); return null
         }
         val videoPlan = preparedVideoPlan
@@ -4750,12 +4804,12 @@ class ChatController internal constructor(private val application:Application,
             selection to frozen
         } catch (failure: Exception) {
             logSendModelPreparationFailure("image_route", failure)
-            problem="独立辅助视觉配置或图片历史无法确认";notifyChanged();return null
+            localProblem("独立辅助视觉配置或图片历史无法确认");notifyChanged();return null
         }
         val auxiliaryCurrent = { auxiliaryFrozen == null || independentModels.isCurrent(auxiliaryEpoch) }
         if (imageAttempt != null && (imageAttempt.auxiliaryGeneration != auxiliaryEpoch.takeIf { auxiliaryFrozen != null } ||
                 !auxiliaryCurrent())) {
-            problem="图片路由已变化";notifyChanged();return null
+            localProblem("图片路由已变化");notifyChanged();return null
         }
         var auxiliaryPort: ControllerAuxiliaryVision? = null
         val acceptedTitle = java.util.concurrent.atomic.AtomicReference<String?>()
@@ -4837,7 +4891,7 @@ class ChatController internal constructor(private val application:Application,
         } catch (failure:Exception) {
             if (preparationCancelled(token)) return null
             logSendModelPreparationFailure(modelPreparationStage, failure)
-            problem = when (failure) {
+            localProblem(when (failure) {
                 is ImageAttachmentException -> when (failure.failure) {
                     ImageAttachmentFailure.MODEL_UNSUPPORTED -> "本次上下文含图片，当前模型未确认支持图片输入"
                     ImageAttachmentFailure.TOO_MANY, ImageAttachmentFailure.TOO_LARGE -> "本次上下文的图片超过发送上限"
@@ -4849,7 +4903,7 @@ class ChatController internal constructor(private val application:Application,
                 is app.daiyu.android.domain.ModelRequestException -> failure.userMessage
                 else -> if (modelPreparationStage == "model_factory") "模型初始化失败，请检查模型设置"
                     else "本次上下文的图片或历史记录无法校验"
-            }
+            })
             notifyChanged();return null
         }
         imageSendTimings?.reached(ImageSendMilestone.MODEL_READY)
@@ -5296,7 +5350,7 @@ class ChatController internal constructor(private val application:Application,
                 preparingChildren?.close()
                 preparingLiveMcp?.close()
             }
-            problem="运行准备失败";notifyChanged();return null
+            localProblem("运行准备失败");notifyChanged();return null
         }
         imageSendTimings?.reached(ImageSendMilestone.RESOURCES_READY)
         val (owned, tools) = prepared
@@ -5434,11 +5488,11 @@ class ChatController internal constructor(private val application:Application,
             }
             auxiliaryPort?.close()
             closeUnacceptedTools(token, tools, conversation?.id, conversationId)
-            problem = when {
+            localProblem(when {
                 token.persistenceUnconfirmed -> "发送结果未确认"
                 storageFailure -> storageNotice
                 else -> "会话或编辑内容已变化"
-            }
+            })
             notifyChanged();return null
         }
         imageSendTimings?.reached(ImageSendMilestone.COMMITTED)
@@ -6002,6 +6056,7 @@ class ChatController internal constructor(private val application:Application,
                     editedText = replacementText.takeIf { action == MessageAction.SAVE_EDIT })
                 revisionPreparation = reservePreparation(target.conversationId).also {
                     it.revisionKey = preview.key
+                    it.chatSendAttempt = true
                     it.videoEditor = revisionEditor
                     it.parallelText = true
                 }
@@ -6119,12 +6174,16 @@ class ChatController internal constructor(private val application:Application,
                 branchUnknown(failure.locator, configurationConfirmed)
             } catch (failure: IllegalArgumentException) {
                 if (action == MessageAction.BRANCH) logBranchActionFailure("rejected", stableBranch, failure)
-                MessageActionResult.Rejected(failure.message ?: "消息身份或历史版本不匹配")
+                val reason = failure.message ?: "消息身份或历史版本不匹配"
+                revisionPreparation?.localSendError = reason
+                MessageActionResult.Rejected(reason)
             } catch (failure: Exception) {
                 if (action == MessageAction.BRANCH) logBranchActionFailure("action_unknown", stableBranch, failure)
                 // Includes commit/endTransaction errors: an exception is NOT proof of absence.
                 changed = true
-                MessageActionResult.Unknown("消息操作结果未确认，请刷新历史")
+                val reason = "消息操作结果未确认，请刷新历史"
+                revisionPreparation?.localSendError = reason
+                MessageActionResult.Unknown(reason)
             } finally { revisionPreparation?.let(::finishPreparation) }
             handler.post {
                 val deliver = synchronized(this) {
@@ -7204,7 +7263,7 @@ class ChatController internal constructor(private val application:Application,
         }
         val lifetimes=synchronized(this) {
             if(!closed) {
-                closed=true;ready=false;dataOperation=null;dataStatus=null;dataBusy=false;failedPresentation.clear()
+                closed=true;ready=false;dataOperation=null;dataStatus=null;dataBusy=false;failedPresentation.clear();localSendFailures.clear()
                 toolScreenshotPreviews.clear()
                 preparation?.revoke(PreparationRevocation.CONTROLLER_CLOSE)
                 imageProvider=null; imageProviderConfiguration=null

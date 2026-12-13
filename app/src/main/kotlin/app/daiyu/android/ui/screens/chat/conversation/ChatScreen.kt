@@ -530,7 +530,7 @@ internal fun DaiyuChatScreen(
                     retainUnconfirmedRows = !state.historyReady, userMessageEntrance = userMessageEntrance,
                     hasTurnExtras = hasTurnExtras, replyPlayback = playback, submissionPreview = state.submissionPreview,
                     revisionExit = revisionExit, regeneration = revision?.takeIf { it.regeneration },
-                    reopenedRunningReply = reopenedRunningReply)
+                    reopenedRunningReply = reopenedRunningReply, localSendFailure = state.localSendFailure)
             }
         }, composer = { backdrop ->
             ChatComposer(composer, composerActions, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,

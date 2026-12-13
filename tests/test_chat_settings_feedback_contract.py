@@ -15,7 +15,8 @@ class ChatSettingsFeedbackContractTest(unittest.TestCase):
         self.assertIn('checkingMessageEdit -> "正在核对消息；未保存编辑已保留"', status)
         for error in ('controller.problem', '会话恢复失败', '暂时无法核对消息', '原消息或会话结构已变化'):
             self.assertNotIn(error, status)
-        notice = host.split('val problem = controller.problem ?: when {', 1)[1].split('val savedTimeline', 1)[0]
+        notice = host.split('val problem = controller.problem?.takeIf', 1)[1].split('val savedTimeline', 1)[0]
+        self.assertIn('it.startsWith("会话恢复失败")', notice)
         self.assertIn('initialChatReadFailed && !selectionReady -> "会话恢复失败"', notice)
         self.assertIn('if (problem != lastChatProblemNotice)', notice)
         self.assertIn('problem?.let(::toast)', notice)

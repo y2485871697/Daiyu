@@ -16,12 +16,16 @@ class ToastConciseCopyContractTest(unittest.TestCase):
         self.assertIn('toast(decision.message)', main)
         self.assertNotIn('toast("未执行：${decision.message}")', main)
 
-    def test_rejected_and_unknown_sends_remain_distinct(self):
+    def test_rejected_and_unknown_sends_remain_distinct_in_request_details(self):
         main = self.text('MainActivity.kt')
-        self.assertIn('toast(if (unknown) "发送结果未确认" else "本次发送未受理")', main)
-        self.assertIn('toast(controller.problem ?: "本次发送未受理")', main)
         send = main.split("private fun sendDraft(", 1)[1].split("private fun cancelPendingTextSend(", 1)[0]
-        self.assertIn('toast(if (unknown) "发送结果未确认" else "本次发送未受理")', send)
+        self.assertIn('controller.recordLocalSendFailure(owner.conversationId, pending.ticket.previewKey,', send)
+        self.assertIn('if (unknown) "发送结果未确认" else "本次发送未受理"', send)
+        self.assertNotIn('toast(if (unknown)', send)
+        controller = self.text('ChatController.kt')
+        publication = controller.split('private fun publishLocalSendFailure(', 1)[1].split('private fun finishPreparation(', 1)[0]
+        self.assertIn('receipt is TextSendResult.Unknown || token.persistenceUnconfirmed -> "发送结果未确认"', publication)
+        self.assertIn('else -> "本次发送未受理"', publication)
         self.assertNotIn('草稿保留，不会自动重发', main)
         self.assertNotIn('草稿保留，不自动重试', main)
 

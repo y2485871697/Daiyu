@@ -24,6 +24,9 @@ internal sealed interface ImageSendPart {
     data class Image(val attachment: ImageAttachment) : ImageSendPart
 }
 
+internal fun imageSendFailureKey(owner: ImageAttachmentOwner, revision: Long): String =
+    "image:${owner.directoryName()}:$revision"
+
 internal sealed interface ImageSendResult {
     val owner: ImageAttachmentOwner
     val revision: Long

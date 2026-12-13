@@ -3844,11 +3844,11 @@ class MainActivity : ComponentActivity() {
                             RegenerationSendOutcome.ACCEPTED -> Unit
                             RegenerationSendOutcome.NOT_SENT -> {
                                 if (outcome.tailCut) refreshMessageActionHistory()
-                                toast(controller.problem ?: "发送未受理")
+                                publishChat(rowsChanged = false)
                             }
                             RegenerationSendOutcome.UNKNOWN -> {
                                 refreshMessageActionHistory()
-                                toast("重新生成结果未确认")
+                                publishChat(rowsChanged = false)
                             }
                         }
                     }
@@ -8065,10 +8065,7 @@ class MainActivity : ComponentActivity() {
             landing.drawTraced = true
         }
     }
-    private fun toast(text: String) {
-        if (controller.problem == text) lastChatProblemNotice = text
-        Toast.makeText(this, text, Toast.LENGTH_LONG).show()
-    }
+    private fun toast(text: String) { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
     private fun guard(onDataBusy: (() -> Unit)? = null, action: () -> Unit) {
         try {
             requireActivityUsable()
@@ -8313,7 +8310,8 @@ class MainActivity : ComponentActivity() {
         if (!queued && pendingTextSend === pending) {
             cascadeVoice.rejected(pending.ticket)
             pendingTextSend = null
-            toast(if (unknown) "发送结果未确认" else "本次发送未受理")
+            if (universal == null) controller.recordLocalSendFailure(owner.conversationId, pending.ticket.previewKey,
+                if (unknown) "发送结果未确认" else "本次发送未受理")
         }
         if (queued) userMessageEntrance = UserMessageEntrance(pending.ticket.previewKey, waitForIme = true)
         publishChat(rowsChanged = false, scrollRequest =
@@ -8387,13 +8385,11 @@ class MainActivity : ComponentActivity() {
             is ChatController.TextSendResult.Rejected -> {
                 cascadeVoice.rejected(pending.ticket)
                 if (successor?.text != null) { finishComposerSuccessor(successor); draftRevision++ }
-                toast(controller.problem ?: "本次发送未受理")
                 publishChat()
             }
             is ChatController.TextSendResult.Unknown -> {
                 cascadeVoice.rejected(pending.ticket)
                 if (successor?.text != null) { finishComposerSuccessor(successor); draftRevision++ }
-                toast("发送结果未确认")
                 publishChat()
             }
         }
@@ -9082,8 +9078,9 @@ class MainActivity : ComponentActivity() {
             val messageEditBlocked = inlineMessageEditor?.let { !messageEditTargetCurrent(it) } == true
             val checkingMessageEdit = selectionReady && messageEditBlocked && messageActionLoading != null
             if (voiceForeground && retainedPage == "chat") {
-                // Failures are transient feedback, not persistent chrome that moves the message list.
-                val problem = controller.problem ?: when {
+                // Page-level recovery/editor errors have no request owner. Never mirror a
+                // request error or an upstream reconnect notice into a global toast.
+                val problem = controller.problem?.takeIf { it.startsWith("会话恢复失败") } ?: when {
                     initialChatReadFailed && !selectionReady -> "会话恢复失败"
                     !selectionReady || !messageEditBlocked || checkingMessageEdit -> null
                     messageActionSnapshot == null -> "暂时无法核对消息；未保存编辑已保留"
@@ -9302,6 +9299,7 @@ class MainActivity : ComponentActivity() {
                     acceptedMediaPreviews.values.filter { it.first == conversation }.map { it.second }
                 }.orEmpty(),
                 userMessageEntrance = userMessageEntrance,
+                localSendFailure = controller.localSendFailure(selected?.id),
                 progressText = when {
                     controller.dataBusy -> controller.dataStatus
                     checkingMessageEdit -> "正在核对消息；未保存编辑已保留"

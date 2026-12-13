@@ -29,9 +29,13 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
     private val preparing = CountDownLatch(1)
     private val release = CountDownLatch(1)
     private val reject = AtomicBoolean()
+    private val cancelContext = AtomicBoolean()
     private val afterSend = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
     internal override fun createFixture() = RunControlFixture(instrumentation.targetContext,
-        afterSendRowsWritten = { afterSend.get()?.invoke() }, beforeModel = {
+        contextPreparationFactory = { context, service ->
+            if (cancelContext.get()) throw java.util.concurrent.CancellationException("fixture_context_cancelled")
+            app.daiyu.android.context.ProductionContextPreparation.create(context, service)
+        }, afterSendRowsWritten = { afterSend.get()?.invoke() }, beforeModel = {
         preparing.countDown()
         check(release.await(30, TimeUnit.SECONDS))
         check(!reject.get()) { "test preparation rejection" }
@@ -89,6 +93,34 @@ class ChatSubmissionActivityTest : WiredActivityTestCase() {
         ui.onNodeWithText("正在准备重新生成…").assertDoesNotExist()
         ui.onNodeWithTag("chat-status").assertDoesNotExist()
         return conversation to original
+    }
+
+    fun testContextCancellationUsesRequestFailureDividerWithoutAReplyOrReconnect() {
+        cancelContext.set(true)
+        val detail = "上下文准备已取消"
+        val draft = "保留这条未发送草稿"
+        val conversations = fixture.database.conversations()
+        ui.onNodeWithTag("chat-draft").performTextInput(draft)
+        ui.onNodeWithTag("chat-send").assertIsEnabled().performClick()
+        awaitControl("preflight failure restored the draft") {
+            state().localSendFailure?.details == detail && state().submissionPreview == null && state().composer.text == draft
+        }
+        ui.onNodeWithTag("chat-status").assertDoesNotExist()
+        ui.onNodeWithText(detail).assertDoesNotExist()
+        ui.onNodeWithText("请求失败").assertIsDisplayed().performClick()
+        ui.onNodeWithText("错误详情").assertIsDisplayed()
+        ui.onNodeWithText(detail).assertIsDisplayed()
+        ui.onNodeWithTag("timeline-close").performClick()
+        assertEquals(conversations, fixture.database.conversations())
+        assertEquals(draft, fixture.database.draft())
+        assertEquals(0, fixture.opens.get())
+        mainThread { assertTrue(state().timeline.none { it is app.daiyu.android.timeline.ChatTimelineEntry.Reconnect }) }
+        val other = fixture.database.create("default")
+        mainThread { activity.select(other) }
+        awaitControl("failure is not inherited by another conversation") {
+            state().conversationKey == other.id.value && state().localSendFailure == null
+        }
+        ui.onNodeWithText("请求失败").assertDoesNotExist()
     }
 
     fun testRegenerationKeepsDurableCutOnRejectedSend() {

@@ -2,6 +2,8 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.domain.RunStatus
 
+data class LocalSendFailure(val id: String, val details: String)
+
 /** Presentation-only state: timestamps are already formatted by the caller. */
 data class ChatScreenState(
     val title: String,
@@ -26,6 +28,7 @@ data class ChatScreenState(
     val historyReady: Boolean = true,
     val indexedHistory: IndexedChatHistory? = null,
     val indexedPrefixSize: Int = 0,
+    val localSendFailure: LocalSendFailure? = null,
 )
 
 /** A new serial consumes a host navigation request, never a model execution state. */

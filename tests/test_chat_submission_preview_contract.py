@@ -26,6 +26,24 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertNotIn('window.decorView.postDelayed(', admission)
         self.assertIn('等待接入引导', (CHAT / 'ChatComposer.kt').read_text())
 
+    def test_local_preflight_error_uses_request_divider_without_faking_a_reply(self):
+        controller = (APP / 'ChatController.kt').read_text()
+        finish = controller.split('private fun publishLocalSendFailure(', 1)[1].split('private fun releasePreparation(', 1)[0]
+        self.assertIn('preparation !== token', finish)
+        self.assertIn('token.admittedUserId != null', finish)
+        self.assertIn('recordLocalSendFailure(token.conversationOwner,', finish)
+        self.assertIn('publishLocalSendFailure(token)', finish)
+        context = controller.split('val preparedContext = try {', 1)[1].split('ImageSendMilestone.CONTEXT_READY', 1)[0]
+        self.assertIn('localProblem(when (failure)', context)
+        self.assertIn('"上下文准备已取消"', context)
+        self.assertIn('localSendFailure = controller.localSendFailure(selected?.id)', (APP / 'MainActivity.kt').read_text())
+        ui = (CHAT / 'ChatMessageList.kt').read_text()
+        self.assertIn('ChatFailureDivider(visibleLocalSendFailure.id, visibleLocalSendFailure.details)', ui)
+        self.assertIn('ChatFailureDivider(turn.listKey, turn.error)', ui)
+        test = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
+        self.assertIn('testContextCancellationUsesRequestFailureDividerWithoutAReplyOrReconnect', test)
+        self.assertIn('ui.onNodeWithText("请求失败").assertIsDisplayed().performClick()', test)
+
     def test_preview_is_screen_projection_not_authoritative_rows(self):
         screen = (CHAT / 'ChatScreen.kt').read_text()
         self.assertIn('submissionTurns(state.turns, state.submissionPreview)', screen)

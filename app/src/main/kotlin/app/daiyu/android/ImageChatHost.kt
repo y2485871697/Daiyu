@@ -494,7 +494,9 @@ internal class ImageChatHost private constructor(controller: ChatController) {
             }
         } else {
             persist()
-            if (!closed && target === session && !target.abandoned) {
+            val scope = sessions.entries.firstOrNull { it.value === target }?.let { it.key?.let(::ConversationId) }
+            val dividerOwnsReceipt = exact && controller.localSendFailure(scope)?.id == imageSendFailureKey(result.owner, result.revision)
+            if (!closed && target === session && !target.abandoned && !dividerOwnsReceipt) {
                 notice(if (result is ImageSendResult.Rejected && exact) result.reason else "发送结果未确认")
             }
         }

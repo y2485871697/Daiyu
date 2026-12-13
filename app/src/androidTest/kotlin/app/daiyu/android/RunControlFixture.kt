@@ -29,6 +29,8 @@ internal class RunControlFixture(base:Context,
     initialSettings: ModelSettings = ModelSettings("https://example.invalid","run-control","synthetic-key",false),
     acceptFixtureImages: Boolean = false,
     afterSendRowsWritten: () -> Unit = {},
+    contextPreparationFactory: (Context, app.daiyu.android.context.ContextService) -> app.daiyu.android.context.ContextPreparationCoordinator =
+        app.daiyu.android.context.ProductionContextPreparation::create,
 ) : AutoCloseable {
     private class FixtureApplication(base:Context):Application() {
         init {attachBaseContext(base)}
@@ -85,7 +87,7 @@ internal class RunControlFixture(base:Context,
             sessionModel = if (onSession == null && !acceptFixtureImages) null else { provider, assistant, session ->
                 onSession?.invoke(provider, assistant, session); factory(provider.asModelSettings())
             }, diagnostics = diagnostics, providerBalanceHost = { checkNotNull(providerBalanceHost ?: ownedBalanceHost) },
-            shizukuAuthorizationOverride = shizukuAuthorization)
+            shizukuAuthorizationOverride = shizukuAuthorization, contextPreparationFactory = contextPreparationFactory)
     }
     class Session(val text:String,held:Boolean,private val holdSeconds:Long=10,
         private val releaseOnCancel:Boolean=true) : ModelSession {

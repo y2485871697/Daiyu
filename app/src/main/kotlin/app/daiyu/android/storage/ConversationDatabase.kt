@@ -370,6 +370,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
     private fun conversationRow(c: Cursor) = Conversation(ConversationId(c.getString(0)), c.getString(1),
         c.getString(2), c.getLong(3), c.getString(4), c.getInt(5) != 0, c.getString(6), c.getString(7), c.getLong(8))
 
+    internal fun readConversationTitle(id: ConversationId): String? =
+        readableDatabase.rawQuery("SELECT title FROM conversations WHERE id=?",
+            arrayOf(id.value)).use { if (it.moveToFirst()) it.getString(0) else null }
+
     internal fun visibleConversation(id: ConversationId): Conversation? = readableDatabase.rawQuery(
         "SELECT id,title,draft,updated,folder,pinned,assistant_id,workspace_binding,sidebar_date FROM conversations WHERE id=? AND id NOT GLOB 'voice-call-*'",
         arrayOf(id.value),

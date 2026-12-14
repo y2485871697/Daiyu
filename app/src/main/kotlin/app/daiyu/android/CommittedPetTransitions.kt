@@ -1,8 +1,10 @@
 package app.daiyu.android
 
+import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.domain.pet.PetCancel
+import app.daiyu.android.domain.runtime.ReplyAdmissionGate
 import app.daiyu.android.pet.PetAssistantTransition
 import app.daiyu.android.pet.PetAssistantTransitionSource
 
@@ -22,4 +24,16 @@ internal class CommittedPetTransitions : PetAssistantTransitionSource {
         val event = PetAssistantTransition(before, after, receiptTitle)
         recipients.forEach { runCatching { it(event) } }
     }
+}
+
+/** Sample the visible chat at commit, before reading the latest title on the runner worker. */
+internal fun CommittedPetTransitions.subscribeCompletionToasts(
+    gate: ReplyAdmissionGate,
+    readTitle: (ConversationId) -> String?,
+    postToast: (String) -> Unit,
+): PetCancel = subscribe { event ->
+    val id = event.after.conversationId
+    if (id.value.startsWith("voice-call-") || gate.isVisible(id)) return@subscribe
+    val title = runCatching { readTitle(id) }.getOrNull() ?: event.title
+    postToast("$title•已完成")
 }

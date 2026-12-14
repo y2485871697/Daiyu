@@ -15,6 +15,7 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics.ConversationDeleteBlock 
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ImageAcceptanceBlock
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ImageSendMilestone
 import android.app.Application
+import android.widget.Toast
 import app.daiyu.android.storage.ConversationCompletionMarkers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -111,6 +112,7 @@ class ChatApplication:Application() {
     internal var petSettingsNavigator: (() -> Unit)? = null
     lateinit var hapticsRuntime: app.daiyu.android.haptics.HapticsRuntime
         private set
+    private var completionToasts: app.daiyu.android.domain.pet.PetCancel? = null
     private var touchHaptics: AutoCloseable? = null
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
@@ -126,6 +128,12 @@ class ChatApplication:Application() {
         hapticsRuntime.installForeground(this)
         touchHaptics = app.daiyu.android.ui.haptics.TouchHaptics.install(hapticsRuntime)
         controller = ChatController(this)
+        val main = Handler(Looper.getMainLooper())
+        completionToasts = controller.petTransitions.subscribeCompletionToasts(
+            controller.replyAdmission, controller.database::readConversationTitle,
+        ) { text ->
+            main.post { Toast.makeText(this, text, Toast.LENGTH_SHORT).show() }
+        }
         app.daiyu.android.model.usage.UsageRecorder.install(controller.database)
         val launchPreferences = getSharedPreferences("usage-statistics-local", MODE_PRIVATE)
         try {
@@ -151,6 +159,7 @@ class ChatApplication:Application() {
     }
     override fun onTerminate() {
         // Android normally kills the process without this callback; useful for hosted runtimes.
+        completionToasts?.cancel()
         balanceHost.close()
         providerBalanceHost.close()
         if (terminalProviderDelegate.isInitialized()) terminalProvider.close()

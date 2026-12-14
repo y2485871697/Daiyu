@@ -6569,10 +6569,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun readConversationTitle(id: ConversationId): String? =
-        controller.database.readableDatabase.rawQuery("SELECT title FROM conversations WHERE id=?",
-            arrayOf(id.value)).use { if (it.moveToFirst()) it.getString(0) else null }
-
     private fun loadAcceptedHistory(conversation: Conversation, animateUserMessage: Boolean = false,
         mediaRevision: Long? = null) {
         val generation = editorGeneration
@@ -6609,7 +6605,7 @@ class MainActivity : ComponentActivity() {
                     // A fast title job may save and publish before the accepted-send UI adopts its
                     // older conversation snapshot, so reconcile the title in this existing IO read.
                     val storedTitle = if (conversation.title == "新会话" && acceptedTitleRevision > 0L)
-                        runCatching { readConversationTitle(conversation.id) }.getOrNull() else null
+                        runCatching { controller.database.readConversationTitle(conversation.id) }.getOrNull() else null
                     Triple(rows, presentations, storedTitle)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -8705,7 +8701,7 @@ class MainActivity : ComponentActivity() {
                 titleRevision = controller.titleRevision
                 // Title-only refresh must not replace a live draft or revoke its editor owner.
                 selected?.let { current ->
-                    readConversationTitle(current.id)?.let { selected = current.copy(title = it) }
+                    controller.database.readConversationTitle(current.id)?.let { selected = current.copy(title = it) }
                 }
             }
             settleSupplementReceipt()

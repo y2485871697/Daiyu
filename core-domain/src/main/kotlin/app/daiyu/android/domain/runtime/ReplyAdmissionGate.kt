@@ -37,6 +37,9 @@ class ReplyAdmissionGate {
         }
         wake()
     }
+    /** Visibility is independent of whether the reply still needs a draw receipt. */
+    fun isVisible(id: ConversationId): Boolean = synchronized(lock) { conversation == id }
+
     fun publish(message: Message) {
         synchronized(lock) {
             val sources = snapshotSources(message)

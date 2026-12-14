@@ -143,7 +143,7 @@ class DeliveryFilesContract(unittest.TestCase):
     def test_live_files_wait_for_the_exact_reply_projection_and_reveal(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         self.assertIn('if (owner == null || !hasDeliveries(turn)) return', card)
-        self.assertIn('val cardVisible = prepared != null && LocalDeliveryPresentationReady.current', card)
+        self.assertIn('if (!LocalDeliveryPresentationReady.current) return@key', card)
         row = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertIn('?.receipt?.ready == turn', row)
         self.assertIn('?.receipt?.revealed == turn', row)
@@ -217,30 +217,32 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('"delivery-html-preview"', clear)
         self.assertIn('.put("delivery_html_preview", exportRows("delivery-html-preview", deliveryHtmlFileBytes))', log)
 
-    def test_pending_card_is_measured_at_the_same_slot_but_not_placed_or_interactive(self):
-        card = (CHAT / 'DeliveryCard.kt').read_text()
-        slot = card.split('val cardVisible =', 1)[1].split('shown.forEach', 1)[0]
-        self.assertIn('val canInteract = active && cardVisible', slot)
-        self.assertIn('val ready = prepared?.available.orEmpty()', slot)
-        self.assertIn('val shown = if (expanded) files else initialFiles', slot)
-        self.assertIn('else Modifier.clearAndSetSemantics {}', slot)
-        self.assertIn('val slot = measurable.measure(constraints)', slot)
-        self.assertIn('layout(slot.width, slot.height) { if (cardVisible) slot.placeRelative(0, 0) }', slot)
-        self.assertNotIn('if (cardVisible) {', slot)
-        self.assertIn('enabled = canInteract, role = Role.Button', card)
-        self.assertIn('if (canInteract) menu?.let', card)
-        self.assertIn('if (canInteract) preview?', card)
+    def test_pending_card_emits_no_layout_or_spacing_but_keeps_background_preparation(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text().split('internal fun DeliveryCard(', 1)[1]
+        preparation, content = card.split('val prepared = presentation ?: return@key', 1)
+        self.assertIn('LaunchedEffect(loadFilePresentation, revision)', preparation)
+        self.assertIn('presentation = DeliveryCardPresentation(checked, initialThumbnails)', preparation)
+        for node in ('Column(', 'Box(', 'Spacer(', 'Layout('):
+            self.assertNotIn(node, preparation)
+        gate, content = content.split('if (!LocalDeliveryPresentationReady.current) return@key', 1)
+        self.assertFalse(gate.strip())
+        self.assertNotIn('layout(slot.width, slot.height)', card)
+        self.assertIn('Column(Modifier.fillMaxWidth().padding(top = 8.dp)', content)
+        self.assertIn('val canInteract = active', content)
+        self.assertIn('enabled = canInteract, role = Role.Button', content)
+        self.assertIn('if (canInteract) menu?.let', content)
+        self.assertIn('if (canInteract) preview?', content)
 
     def test_first_card_waits_for_background_availability_and_initial_thumbnail_snapshot(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         prep = card.split('LaunchedEffect(loadFilePresentation, revision) {', 1)[1]
         for before, after in zip(('actions.read(owner)', 'val initialThumbnails = actions.cardThumbnails',
                                  'presentation = DeliveryCardPresentation(checked, initialThumbnails)',
-                                 'val prepared = presentation', 'val cardVisible = prepared != null && LocalDeliveryPresentationReady.current'),
+                                 'val prepared = presentation ?: return@key', 'if (!LocalDeliveryPresentationReady.current) return@key'),
                                 ('val initialThumbnails = actions.cardThumbnails',
                                  'presentation = DeliveryCardPresentation(checked, initialThumbnails)',
                                  'val prepared = presentation',
-                                 'val cardVisible = prepared != null && LocalDeliveryPresentationReady.current', '.testTag("delivery:${turn.listKey}"))')):
+                                 'if (!LocalDeliveryPresentationReady.current) return@key', '.testTag("delivery:${turn.listKey}"))')):
             self.assertLess(prep.index(before), prep.index(after))
         self.assertNotIn('正在检查文件', card)
         self.assertNotIn('presentation = null', prep)

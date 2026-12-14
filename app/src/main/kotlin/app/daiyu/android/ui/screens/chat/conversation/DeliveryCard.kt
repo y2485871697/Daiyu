@@ -20,11 +20,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -150,7 +148,6 @@ internal fun DeliveryCard(
     val files = remember(owner, turn.workProcess) { delivered(turn, owner) }
     if (files.isEmpty()) return
     key(owner, turn.listKey, files) {
-        val colors = conversationColors()
         val context = LocalContext.current
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         var revision by remember { mutableIntStateOf(0) }
@@ -173,14 +170,16 @@ internal fun DeliveryCard(
             val initialThumbnails = actions.cardThumbnails(context, owner, initialFiles.filter { it in checked })
             presentation = DeliveryCardPresentation(checked, initialThumbnails)
         }
-        val prepared = presentation
-        val cardVisible = prepared != null && LocalDeliveryPresentationReady.current
-        val canInteract = active && cardVisible
-        val ready = prepared?.available.orEmpty()
+        // Keep preparation running, but emit no card or spacing until both receipts are ready.
+        val prepared = presentation ?: return@key
+        if (!LocalDeliveryPresentationReady.current) return@key
+        val colors = conversationColors()
+        val canInteract = active
+        val ready = prepared.available
         val shown = if (expanded) files else initialFiles
         var extraThumbnails by remember(prepared) { mutableStateOf<Map<DeliveryFile, Sample>?>(null) }
         LaunchedEffect(loadFilePresentation, prepared, expanded) {
-            if (!loadFilePresentation || prepared == null || !expanded || extraThumbnails != null) return@LaunchedEffect
+            if (!loadFilePresentation || !expanded || extraThumbnails != null) return@LaunchedEffect
             extraThumbnails = actions.cardThumbnails(context, owner, ready.filter { it !in initialFiles })
         }
         fun open(file: DeliveryFile) {
@@ -191,14 +190,7 @@ internal fun DeliveryCard(
                 else -> actions.run(owner, listOf(file), DeliveryAction.OPEN)
             }
         }
-        // Measure the real card before page handoff, even if its metadata/reply is not ready.
-        // Unplaced content is not drawn or hit-tested; showing it does not add a new list height.
-        Column(Modifier
-            .then(if (cardVisible) Modifier else Modifier.clearAndSetSemantics {})
-            .layout { measurable, constraints ->
-                val slot = measurable.measure(constraints)
-                layout(slot.width, slot.height) { if (cardVisible) slot.placeRelative(0, 0) }
-            }.fillMaxWidth().padding(top = 8.dp)
+        Column(Modifier.fillMaxWidth().padding(top = 8.dp)
             .streamingWorkflowSurface(colors.surface, colors.line, 12.dp,
                 if (colors.dark) androidx.compose.ui.graphics.Color(0x05FFFFFF)
                 else androidx.compose.ui.graphics.Color(0x40FFFFFF))
@@ -209,8 +201,8 @@ internal fun DeliveryCard(
                     style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium))
             }
             shown.forEach { file -> key(file) {
-                val missing = prepared != null && file !in ready
-                val sample = (prepared?.thumbnails?.get(file) ?: extraThumbnails?.get(file)).takeUnless { missing }
+                val missing = file !in ready
+                val sample = (prepared.thumbnails[file] ?: extraThumbnails?.get(file)).takeUnless { missing }
                 val ext = file.extension
                 val tint = when (ext) {
                     "xlsx", "xls", "csv", "apk" -> colors.success

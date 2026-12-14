@@ -274,6 +274,26 @@ class DeliveryFilesContract(unittest.TestCase):
         for sensitive in ('document', 'url', 'description', 'markup', 'exception'):
             self.assertNotIn(sensitive, trace.lower())
 
+    def test_html_sheet_corrects_only_the_visible_rebound_without_changing_the_web_viewport(self):
+        browser = (SRC / 'ui/screens/browser/DeliveryHtmlBrowser.kt').read_text()
+        panel = browser.split('testTag("delivery-html-browser").onGloballyPositioned', 1)[1].split('Row(Modifier.fillMaxWidth()', 1)[0]
+        self.assertIn('panel.findRootCoordinates().size.height', panel)
+        self.assertIn('panel.localToRoot(Offset(0f, panel.size.height.toFloat())).y', panel)
+        self.assertIn('rootHeight - safeDrawing.getBottom(density) - bottom', panel)
+        self.assertIn('gap >= .5f && gap <= rootHeight * .005f) gap else 0f', panel)
+        self.assertIn('bottomGap.floatValue = correction', panel)
+        layer = browser.split('testTag("delivery-html-webview")', 1)[1].split('factory =', 1)[0]
+        self.assertIn('graphicsLayer {', layer)
+        self.assertIn('transformOrigin = TransformOrigin(.5f, 0f)', layer)
+        self.assertIn('1f + bottomGap.floatValue / size.height else 1f', layer)
+        self.assertNotIn('scaleX =', layer)
+        factory = browser.split('factory = { context ->', 1)[1].split('loadDataWithBaseURL(', 1)[0]
+        self.assertIn('LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)', factory)
+        for axis in ('Vertical', 'Horizontal'):
+            self.assertIn(f'is{axis}ScrollBarEnabled = false', factory)
+        for interference in ('setOnTouchListener', 'evaluateJavascript', 'setInitialScale', 'overflow:hidden'):
+            self.assertNotIn(interference, browser)
+
     def test_html_open_timing_links_verified_read_factory_and_load_without_logging_payload(self):
         actions = (SRC / 'delivery/DeliveryActions.kt').read_text().split('private fun browseHtml(', 1)[1].split('private fun locate(', 1)[0]
         order = ['trace("open_requested")', 'read(owner)', 'it.readHtml(file, attempt)', 'trace("read_verified")',

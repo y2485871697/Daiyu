@@ -18,8 +18,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,7 +81,23 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
     }
     OpenMinisBrowserTheme(darkTheme = MiuixTheme.colorScheme.surface.luminance() < 0.5f) {
         StandardChatSheet(title = stringResource(R.string.om_browser_title), onDismiss = onDismiss) {
-            Column(Modifier.fillMaxSize().testTag("delivery-html-browser")) {
+            // Material stretches the sheet surface on overshoot but counter-scales its
+            // contents. Measure the unscaled parent, never the layer we correct below.
+            val safeDrawing = WindowInsets.safeDrawing
+            val density = LocalDensity.current
+            val bottomGap = remember(document) { mutableFloatStateOf(0f) }
+            Column(Modifier.fillMaxSize().testTag("delivery-html-browser").onGloballyPositioned { panel ->
+                val rootHeight = panel.findRootCoordinates().size.height
+                val bottom = panel.localToRoot(Offset(0f, panel.size.height.toFloat())).y
+                val gap = rootHeight - safeDrawing.getBottom(density) - bottom
+                // Only bridge a small rebound. Never fill intentional margins or the IME.
+                val correction = if (gap >= .5f && gap <= rootHeight * .005f) gap else 0f
+                if (bottomGap.floatValue != correction) {
+                    bottomGap.floatValue = correction
+                    if (ChatGeometryTrace.active) ChatGeometryTrace.sample("delivery_html_preview",
+                        "attempt" to attempt, "phase" to "sheet_edge", "correction_px" to correction)
+                }
+            }) {
                 Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).padding(start = 16.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(document.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -90,12 +112,20 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                         modifier = Modifier.fillMaxWidth().weight(1f).testTag("delivery-html-webview").onSizeChanged { size ->
                             if (ChatGeometryTrace.active) ChatGeometryTrace.sample("delivery_html_preview", "attempt" to attempt,
                                 "phase" to "layout", "width_px" to size.width, "height_px" to size.height)
+                        }.graphicsLayer {
+                            // Draw only: keep the CSS viewport, scroll extent and header fixed.
+                            transformOrigin = TransformOrigin(.5f, 0f)
+                            scaleY = if (size.height > 0f) 1f + bottomGap.floatValue / size.height else 1f
                         },
                         factory = { context -> createPreviewView(context, attempt).apply {
                             // Compose's AndroidView can give the native child WRAP_CONTENT even
                             // with fixed Compose bounds. Chromium then uses a zero layout height
                             // for viewport-relative CSS, clipping otherwise valid HTML.
                             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+                            // Do not flash native scroll indicators on the first layout.
+                            // This does not disable scrolling or change the document CSS.
+                            isVerticalScrollBarEnabled = false
+                            isHorizontalScrollBarEnabled = false
                             htmlPreviewTrace(attempt, "created", this)
                             settings.apply {
                                 allowFileAccess = false

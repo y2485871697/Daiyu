@@ -53,8 +53,9 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
 
-// Indexed history is already complete; live rows supply their exact reveal receipt.
-internal val LocalDeliveryPresentationReady = compositionLocalOf { true }
+// Indexed rows are saved history. The live list explicitly identifies its playback phase.
+internal enum class DeliveryPhase { HISTORY, WAITING_FOR_REPLY, REVEALED }
+internal val LocalDeliveryPhase = compositionLocalOf { DeliveryPhase.HISTORY }
 
 internal fun hasDeliveries(turn: ChatTurnUi.Assistant): Boolean = turn.status == RunStatus.COMPLETED &&
     turn.workProcess?.segments?.any { segment -> segment.steps.any { it.deliveryReceipt != null } } == true
@@ -188,12 +189,17 @@ private fun DeliveryCardContent(
         val initialThumbnails = actions.cardThumbnails(context, owner, initialFiles.filter { it in checked })
         presentation = DeliveryCardPresentation(checked, initialThumbnails)
     }
-    // Keep preparation running, but emit no card or spacing until both receipts are ready.
-    val prepared = presentation ?: return
-    if (!LocalDeliveryPresentationReady.current) return
+    // A saved receipt already defines the rows and their dimensions. Never make the
+    // landing layout depend on workspace I/O, and never use the receipt to enable actions.
+    val prepared = presentation
+    when (LocalDeliveryPhase.current) {
+        DeliveryPhase.WAITING_FOR_REPLY -> return
+        DeliveryPhase.REVEALED -> if (prepared == null) return
+        DeliveryPhase.HISTORY -> Unit
+    }
     val colors = conversationColors()
-    val canInteract = active
-    val ready = prepared.available
+    val canInteract = active && prepared != null
+    val ready = prepared?.available.orEmpty()
     val shown = if (expanded) files else initialFiles
     var extraThumbnails by remember(prepared) { mutableStateOf<Map<DeliveryFile, Sample>?>(null) }
     LaunchedEffect(loadFilePresentation, prepared, expanded) {
@@ -223,8 +229,8 @@ private fun DeliveryCardContent(
                 Box(Modifier.fillMaxWidth().padding(start = 14.dp + tileSize + 12.dp, end = 14.dp)
                     .height(1.dp).background(colors.line.copy(alpha = colors.line.alpha * .7f)))
             }
-            val missing = file !in ready
-            val sample = (prepared.thumbnails[file] ?: extraThumbnails?.get(file)).takeUnless { missing }
+            val missing = prepared != null && file !in ready
+            val sample = (prepared?.thumbnails?.get(file) ?: extraThumbnails?.get(file)).takeUnless { missing }
             val ext = file.extension
             val format = remember(ext) { deliveryFormat(ext) }
             val inset = if (single) 15.dp else 11.dp
@@ -245,7 +251,7 @@ private fun DeliveryCardContent(
                             maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                         if (missing) {
                             Text("文件已失效或工作区已切换", color = colors.error, fontSize = 12.sp,
-                                lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         } else {
                             val description = sample?.appInfo ?: file.request.description.ifBlank { ext.uppercase().ifBlank { "文件" } }
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -268,9 +274,9 @@ private fun DeliveryCardContent(
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 7.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(when {
-                ready.size != files.size -> "${ready.size} 个可用"
+                prepared != null && ready.size != files.size -> "${ready.size} 个可用"
                 single -> deliveryFormat(files.first().extension).label
-                else -> "${files.size} 个文件 · ${Formatter.formatShortFileSize(context, ready.sumOf { it.bytes })}"
+                else -> "${files.size} 个文件 · ${Formatter.formatShortFileSize(context, files.sumOf { it.bytes })}"
             }, modifier = Modifier.weight(1f), color = secondary, fontSize = 12.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             val enabled = canInteract && ready.isNotEmpty()

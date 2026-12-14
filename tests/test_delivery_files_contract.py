@@ -161,12 +161,12 @@ class DeliveryFilesContract(unittest.TestCase):
     def test_live_files_wait_for_the_exact_reply_projection_and_reveal(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         self.assertIn('if (owner == null || !hasDeliveries(turn)) return', card)
-        self.assertIn('if (!LocalDeliveryPresentationReady.current) return', card)
+        self.assertIn('DeliveryPhase.WAITING_FOR_REPLY -> return', card)
         row = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertIn('?.receipt?.ready == turn', row)
         self.assertIn('?.receipt?.revealed == turn', row)
-        self.assertIn('!hasDeliveries(turn) || projectionReady(turn) && revealSettled(turn)', row)
-        self.assertIn('LocalDeliveryPresentationReady provides deliveryReady) { turnExtras(turn) }', row)
+        self.assertIn('projectionReady(turn) && revealSettled(turn) -> DeliveryPhase.REVEALED', row)
+        self.assertIn('LocalDeliveryPhase provides deliveryPhase) { turnExtras(turn) }', row)
 
     def test_html_opens_verified_offline_browser_not_source_or_task_tab(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
@@ -235,34 +235,53 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('"delivery-html-preview"', clear)
         self.assertIn('.put("delivery_html_preview", exportRows("delivery-html-preview", deliveryHtmlFileBytes))', log)
 
-    def test_pending_card_emits_no_layout_or_spacing_but_keeps_background_preparation(self):
+    def test_completed_history_measures_receipt_before_async_check_without_granting_actions(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        row = (CHAT / 'ChatMessageList.kt').read_text().split('val deliveryPhase = when {', 1)[1].split('CompositionLocalProvider(LocalDeliveryPhase', 1)[0]
+        history, live = row.split('-> DeliveryPhase.HISTORY', 1)
+        for guard in ('!hasDeliveries(turn)', 'visualScope.historicalBaseline', '!turn.isStreaming',
+                      '!turn.stopRequested', '!turn.reasoningStopped', 'it.finished && !it.stopped && !it.hasObservedLive()'):
+            self.assertIn(guard, history)
+        self.assertNotIn('projectionReady(turn)', history)
+        self.assertIn('else -> DeliveryPhase.WAITING_FOR_REPLY', live)
+        self.assertIn('LocalDeliveryPhase = compositionLocalOf { DeliveryPhase.HISTORY }', card)
+        self.assertIn('DeliveryPhase.HISTORY -> Unit', card)
+        self.assertNotIn('presentation ?: return', card)
+        self.assertIn('val ready = prepared?.available.orEmpty()', card)
+        self.assertIn('val missing = prepared != null && file !in ready', card)
+        self.assertIn('prepared != null && ready.size != files.size', card)
+        self.assertIn('context, files.sumOf { it.bytes }', card)
+        self.assertIn('prepared?.thumbnails?.get(file)', card)
+        self.assertNotIn('maxLines = 2', card.split('shown.forEachIndexed', 1)[1].split('ConversationIconButton', 1)[0])
+
+    def test_pending_live_card_emits_no_layout_or_spacing_but_keeps_background_preparation(self):
         card = (CHAT / 'DeliveryCard.kt').read_text().split('internal fun DeliveryCard(', 1)[1]
         self.assertNotIn('return@key', card.split('private data class DeliveryMenuOption', 1)[0])
         self.assertIn('key(owner, turn.listKey, files) {\n        DeliveryCardContent(', card)
-        preparation, content = card.split('val prepared = presentation ?: return', 1)
+        preparation, content = card.split('val prepared = presentation', 1)
         self.assertIn('LaunchedEffect(loadFilePresentation, revision)', preparation)
         self.assertIn('presentation = DeliveryCardPresentation(checked, initialThumbnails)', preparation)
         for node in ('Column(', 'Box(', 'Spacer(', 'Layout('):
             self.assertNotIn(node, preparation)
-        gate, content = content.split('if (!LocalDeliveryPresentationReady.current) return', 1)
+        gate, content = content.split('when (LocalDeliveryPhase.current)', 1)
         self.assertFalse(gate.strip())
         self.assertNotIn('layout(slot.width, slot.height)', card)
         self.assertIn('Column(Modifier.fillMaxWidth().padding(top = 8.dp)', content)
-        self.assertIn('val canInteract = active', content)
+        self.assertIn('val canInteract = active && prepared != null', content)
         self.assertIn('enabled = canInteract, role = Role.Button', content)
         self.assertIn('if (canInteract) menu?.let', content)
         self.assertIn('if (canInteract) preview?', content)
 
-    def test_first_card_waits_for_background_availability_and_initial_thumbnail_snapshot(self):
+    def test_first_live_card_waits_for_background_availability_and_initial_thumbnail_snapshot(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         prep = card.split('LaunchedEffect(loadFilePresentation, revision) {', 1)[1]
         for before, after in zip(('actions.read(owner)', 'val initialThumbnails = actions.cardThumbnails',
                                  'presentation = DeliveryCardPresentation(checked, initialThumbnails)',
-                                 'val prepared = presentation ?: return', 'if (!LocalDeliveryPresentationReady.current) return'),
+                                 'val prepared = presentation', 'DeliveryPhase.REVEALED -> if (prepared == null) return'),
                                 ('val initialThumbnails = actions.cardThumbnails',
                                  'presentation = DeliveryCardPresentation(checked, initialThumbnails)',
                                  'val prepared = presentation',
-                                 'if (!LocalDeliveryPresentationReady.current) return', '.testTag("delivery:$turnKey"))')):
+                                 'DeliveryPhase.REVEALED -> if (prepared == null) return', '.testTag("delivery:$turnKey"))')):
             self.assertLess(prep.index(before), prep.index(after))
         self.assertNotIn('正在检查文件', card)
         self.assertNotIn('presentation = null', prep)

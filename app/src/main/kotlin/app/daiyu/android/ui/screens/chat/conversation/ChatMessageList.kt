@@ -2900,10 +2900,18 @@ internal fun ChatMessageList(
                                         else if (detachedControlsReady) playback?.control?.releaseDetachedControls(turn)
                                     }
                                 })
-                            // Run completion can precede the last visible characters and workflow handoff.
-                            // Ask the same exact-turn receipts used by the reply rather than using a delay.
-                            val deliveryReady = !hasDeliveries(turn) || projectionReady(turn) && revealSettled(turn)
-                            CompositionLocalProvider(LocalDeliveryPresentationReady provides deliveryReady) { turnExtras(turn) }
+                            // Historical rows must include their files on the first measure, before
+                            // projection callbacks. A live run can complete with text still in flight.
+                            val deliveryPhase = when {
+                                !hasDeliveries(turn) -> DeliveryPhase.WAITING_FOR_REPLY
+                                visualScope.historicalBaseline && !turn.isStreaming && !turn.stopRequested &&
+                                    !turn.reasoningStopped && (playback == null || playback.control.let {
+                                        it.finished && !it.stopped && !it.hasObservedLive()
+                                    }) -> DeliveryPhase.HISTORY
+                                projectionReady(turn) && revealSettled(turn) -> DeliveryPhase.REVEALED
+                                else -> DeliveryPhase.WAITING_FOR_REPLY
+                            }
+                            CompositionLocalProvider(LocalDeliveryPhase provides deliveryPhase) { turnExtras(turn) }
                         } }
                         }
                     }

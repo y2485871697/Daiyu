@@ -93,7 +93,7 @@ class TaskSurfaceSettingsActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get()); assertNull(fixture.controller.active)
     }
 
-    fun testVirtualScreenAutoSaveOnSwitchBlurClearAndLeavingPage() {
+    fun testVirtualScreenSecretVisibilityAndAutoSaveOnBlurSwitchAndLeavingPage() {
         if (android.os.Build.VERSION.SDK_INT < 33) return
         val root = File(instrumentation.targetContext.cacheDir, "screen-test-${UUID.randomUUID()}").apply { mkdirs() }
         val context = object : ContextWrapper(instrumentation.targetContext) { override fun getNoBackupFilesDir() = root }
@@ -122,16 +122,24 @@ class TaskSurfaceSettingsActivityTest : WiredActivityTestCase() {
                 }
             } }
             ui.waitUntil(10_000) { ui.onAllNodes(hasTestTag(field) and isEnabled()).fetchSemanticsNodes().size == 1 }
+            node("settings-row:打开虚拟屏APP").assertExists()
+            node("settings-row:安装虚拟屏APP").assertExists()
+            node("settings-row:清除连接配置").assertDoesNotExist()
             ui.onNodeWithText("保存连接配置").assertDoesNotExist()
             ui.onNodeWithText("http://127.0.0.1:8732/mcp").assertDoesNotExist()
             node(toggle).performClick()
             waitForToken("", true)
             val first = UUID.randomUUID().toString()
             node(field).performClick().performTextReplacement("Bearer $first")
-            node(field).assertIsFocused()
+            val eye = "settings-secret-visibility:访问令牌"
+            node(field).assertIsFocused().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+            node(eye).performClick()
+            ui.waitForIdle()
+            node(field).assertIsFocused().assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Password))
             assertTrue(store.snapshot().servers.single().bearer.isEmpty())
             mainThread { focus.clearFocus(force = true) }
             waitForToken(first, true)
+            node(field).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
             val revision = store.snapshot().revision
             node(field).performClick()
             mainThread { focus.clearFocus(force = true) }
@@ -141,9 +149,16 @@ class TaskSurfaceSettingsActivityTest : WiredActivityTestCase() {
             node(field).performClick().performTextReplacement(second)
             node(toggle).performClick()
             waitForToken(second, false)
-            node("settings-row:清除连接配置").performClick()
-            ui.waitUntil(10_000) { store.currentSnapshot()?.servers?.isEmpty() == true }
+            node("settings-row:清除连接配置").assertDoesNotExist()
+            mainThread { visible.value = false }
             ui.waitForIdle()
+            mainThread { visible.value = true }
+            ui.waitUntil(10_000) { ui.onAllNodes(hasTestTag(field) and isEnabled()).fetchSemanticsNodes().size == 1 }
+            node(field).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+            node(eye).performClick()
+            ui.waitForIdle()
+            assertTrue(node(field).fetchSemanticsNode().config[SemanticsProperties.EditableText].text == second)
+            node(eye).performClick()
             val last = UUID.randomUUID().toString()
             node(field).performClick().performTextReplacement(last)
             mainThread { visible.value = false }

@@ -196,6 +196,7 @@ internal fun SettingsTextField(
     secretLabel: String = "密钥",
     compact: Boolean = false,
     embedded: Boolean = false,
+    onBlur: (() -> Unit)? = null,
 ) {
     val container = daiyuInputContainerColor()
     val placeholder = hint.ifEmpty { if (compact || embedded) label else "" }
@@ -259,7 +260,16 @@ internal fun SettingsTextField(
                 visualTransformation = if (password && !secretVisible) PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else KeyboardType.Text),
                 modifier = Modifier.managedInput().testTag(tag).fillMaxWidth()
-                    .focusRequester(focusRequester).onFocusChanged { fieldFocused = it.isFocused }
+                    .focusRequester(focusRequester).onFocusChanged {
+                        // Switching the eye replaces the keyed editor and restores its focus.
+                        // That transient detach is not a commit or a request to hide the secret.
+                        val blur = fieldFocused && !it.isFocused && !restoreFocus
+                        fieldFocused = it.isFocused
+                        if (blur && onBlur != null) {
+                            secretVisible = false
+                            onBlur()
+                        }
+                    }
                     .padding(vertical = 12.dp)
                     .semantics { contentDescription = label },
                 decorationBox = { editor ->

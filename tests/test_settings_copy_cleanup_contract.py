@@ -42,10 +42,19 @@ class SettingsCopyCleanupContractTest(unittest.TestCase):
         panel = source("ui/screens/settings/TaskSurfaceSettingsPanel.kt")
         for text in ("SettingsNote(", "summary =", "保存连接配置", "重试保存", "任务位置偏好已保存"):
             self.assertNotIn(text, panel + connection)
-        for text in ('.managedInput()', '.onFocusChanged', 'if (blur) commit()', 'onDispose { state.commit() }',
-                     'SettingsSwitchRow("启用虚拟屏"', 'toggle(it)', 'PasswordVisualTransformation()',
-                     'store.save(listOf(server), owner, expected)', '清除连接配置', '测试连接'):
+        for text in ('SettingsRow("打开虚拟屏APP"', 'SettingsRow("安装虚拟屏APP"',
+                     'getLaunchIntentForPackage(SCREEN_PACKAGE)', 'SettingsTextField(',
+                     'onBlur = { state.commit() }', 'onDispose { state.commit() }',
+                     'SettingsSwitchRow("启用虚拟屏"', 'toggle(it)', 'password = true', 'compact = true',
+                     'token = server?.bearer.orEmpty()', 'store.save(listOf(server), owner, expected)', '测试连接'):
             self.assertIn(text, connection)
+        for text in ('清除连接配置', 'store.clear(', 'LEGACY_SCREEN_PACKAGE', 'rememberSaveable'):
+            self.assertNotIn(text, connection)
+        self.assertIn('SCREEN_PACKAGE = "app.daiyu.virtualscreen"', source('virtualscreen/VirtualScreenMcp.kt'))
+        field = source('ui/screens/settings/SettingsUiComponents.kt')
+        for text in ('PasswordVisualTransformation()', 'visibilityButton()', 'fieldFocused && !it.isFocused && !restoreFocus',
+                     'if (blur && onBlur != null)', 'onBlur()'):
+            self.assertIn(text, field)
 
     def test_backup_static_copy_removed_without_removing_dynamic_feedback(self):
         screen = source("ui/screens/settings/BackupScreen.kt")

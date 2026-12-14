@@ -25,6 +25,11 @@ class ManagedInputContractTest(unittest.TestCase):
                     self.assertIn('Modifier.testTag("chat-model-search")', text)
                     text = (MAIN / 'ui/components/GroupedPickerComponents.kt').read_text()
                     self.assertRegex(text, r'\bBasicTextField\s*\(')
+                if row['path'].endswith('/settings/ScreenConnectionPanel.kt'):
+                    self.assertIn('SettingsTextField(', text)
+                    self.assertIn('tag = "virtual-screen-token"', text)
+                    text = (MAIN / 'ui/screens/settings/SettingsUiComponents.kt').read_text().split(
+                        'internal fun SettingsTextField(', 1)[1].split('internal fun SettingsNote(', 1)[0]
                 self.assertGreaterEqual(text.count('.managedInput()'), row['calls'])
                 self.assertGreaterEqual(text.count('imeCursorBrush(') + text.count('materialImeCursorColor('), row['calls'])
 

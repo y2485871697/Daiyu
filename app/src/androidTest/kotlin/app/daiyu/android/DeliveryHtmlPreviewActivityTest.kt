@@ -24,7 +24,7 @@ class DeliveryHtmlPreviewActivityTest : WiredActivityTestCase() {
     fun testReportedNavPreviewPaintsMoreThanAFlatBackground() {
         val name = "Daiyu-Nav-Line-Preview.html"
         val markup = instrumentation.context.assets.open("delivery/$name").bufferedReader().use { it.readText() }
-        assertDocumentPaints(name, markup, selector = "#phone h1", text = "末班车经过的海")
+        assertDocumentPaints(name, markup, selector = "#phone h1", text = "末班车经过的海", requirePhoneHeight = true)
     }
 
     fun testMinimalOfflineHtmlPaintsInTheSameSheet() {
@@ -38,7 +38,13 @@ class DeliveryHtmlPreviewActivityTest : WiredActivityTestCase() {
         )
     }
 
-    private fun assertDocumentPaints(name: String, markup: String, selector: String, text: String) {
+    private fun assertDocumentPaints(
+        name: String,
+        markup: String,
+        selector: String,
+        text: String,
+        requirePhoneHeight: Boolean = false,
+    ) {
         val phases = ConcurrentLinkedQueue<JSONObject>()
         val observer = ChatGeometryTrace.observe { row ->
             if (row.optString("event") == "delivery_html_preview") phases.add(row)
@@ -78,6 +84,12 @@ class DeliveryHtmlPreviewActivityTest : WiredActivityTestCase() {
             assertTrue("Expected fixture content was not parsed: $dom", dom.optBoolean("expectedText"))
             assertTrue("Expected heading has no layout: $dom",
                 dom.optDouble("headingWidth", 0.0) > 0 && dom.optDouble("headingHeight", 0.0) > 0)
+            if (requirePhoneHeight) {
+                val viewport = dom.optInt("viewportHeight")
+                val phone = dom.optInt("phoneHeight")
+                assertTrue("The page container collapsed or exceeds the viewport: $dom",
+                    viewport > 0 && phone in (viewport / 2)..viewport)
+            }
             assertTrue("Sheet opened but fixture content did not paint: light=$light ink=$ink DOM=$dom",
                 light > 100 && ink > 20)
         } finally {

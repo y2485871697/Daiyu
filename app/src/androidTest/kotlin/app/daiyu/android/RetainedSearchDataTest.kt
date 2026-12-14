@@ -223,6 +223,58 @@ class RetainedSearchDataTest : android.test.AndroidTestCase() {
             })
         }, complete = complete).second
 
+    fun testPageStopsBeforeLaterRunsButStillRejectsChangesBeyondLookahead() {
+        val conversation = database.create("default")
+        val (first, next) = turn(conversation, "early", "清")
+        val later = turn(conversation, "late", "later").first
+        // A sentinel after the lookahead: the first page must not parse this payload.
+        val db = database.writableDatabase
+        db.execSQL("UPDATE messages SET blocks='not-json' WHERE id=?", arrayOf(later.id.value))
+        val page = data.searchPage("清", pageSize = 1)
+        assertEquals(first.id.value, page.results.single().messageId)
+        val cursor = checkNotNull(page.nextCursor)
+        try { data.searchPage("清", cursor = cursor); fail("later corruption hidden") }
+        catch (_: org.json.JSONException) { }
+        db.execSQL("UPDATE messages SET blocks='[]' WHERE id=?", arrayOf(later.id.value))
+        invalidated { data.searchPage("清", cursor = cursor) }
+        assertEquals(listOf(first.id.value, next.id.value), data.search("清").map { it.messageId })
+        db.execSQL("UPDATE messages SET blocks='[]' WHERE id=?", arrayOf(next.id.value))
+        assertEquals(first.id.value, data.search("清").single().messageId)
+    }
+
+    fun testGlobalFirstPageSkipsProtocolHeavyTailAndResumesAcrossOwners() {
+        val first = database.create("default")
+        val size = RetainedConversationData.SEARCH_FIRST_PAGE
+        segmented(first, "fast-page", size + 1)
+        database.organize(first.id, "", true)
+        val other = database.create("default")
+        val (user, answer) = turn(other, "large-protocol", "Paged Needle tail")
+        val db = database.writableDatabase
+        // Multi-chunk protocol is valid but irrelevant. Compare against the previous full
+        // history read + content revision work, without a device-dependent timing assertion.
+        val protocol = org.json.JSONArray().apply { repeat(6) { put("x".repeat(400_000)) } }.toString()
+        db.execSQL("UPDATE messages SET protocol=? WHERE conversation_id=?", arrayOf(protocol, other.id.value))
+        val contextService = ContextService(scoped, database)
+        val started = System.nanoTime()
+        for (conversation in listOf(first, other)) {
+            val stored = contextService.displayHistory(conversation.id)
+            stored.forEach { app.daiyu.android.domain.context.ContextRevision.digest(listOf(it)) }
+        }
+        val beforePage = System.nanoTime()
+        val page = data.searchPage("paged needle", pageSize = size)
+        val afterPage = System.nanoTime()
+        val more = data.searchPage("paged needle", cursor = checkNotNull(page.nextCursor))
+        val warm = System.nanoTime()
+        assertEquals(2, data.search("needle tail").size)
+        android.util.Log.i("HistorySearchFixture", "fullReadUs=${(beforePage - started) / 1000} " +
+            "firstPageUs=${(afterPage - beforePage) / 1000} continuationUs=${(warm - afterPage) / 1000} " +
+            "warmQueryUs=${(System.nanoTime() - warm) / 1000}")
+        assertEquals((0 until size).toList(), page.results.map { it.segmentIndex })
+        assertEquals(size, more.results.first().segmentIndex)
+        assertEquals(listOf(user.id.value, answer.id.value), more.results.drop(1).map { it.messageId })
+        assertNull(more.nextCursor)
+    }
+
     fun test201HitsContinueWithoutRepeatingSameOwnerSegments() = assertSegmentPages(201, listOf(200, 1))
 
     fun test401HitsContinueAcrossThreePagesWithoutLossOrDuplicates() = assertSegmentPages(401, listOf(200, 200, 1))

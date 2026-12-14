@@ -6,7 +6,9 @@ internal class MessageSearchCursor internal constructor(
     internal val conversationId: String?,
     internal val conversations: List<SearchConversationRevision>,
     internal val nextConversation: Int,
+    /** Body offset inside the physical owner, independent of the navigation segment index. */
     internal val nextExpanded: Int,
+    internal val nextPhysical: Int = 0,
 )
 
 internal data class SearchConversationRevision(val id: String, val title: String, val revision: String)

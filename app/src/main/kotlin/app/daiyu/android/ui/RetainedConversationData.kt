@@ -3,8 +3,7 @@ package app.daiyu.android.ui
 import android.content.ContentValues
 import android.os.Build
 import android.os.CancellationSignal
-import app.daiyu.android.domain.context.ContextRevision
-import java.security.MessageDigest
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.context.ContextService
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.storage.UsageStatisticsStore
@@ -82,6 +81,7 @@ internal class RetainedConversationData(private val database: ConversationDataba
     companion object {
         // Compatibility readers below return the first page only. Production uses searchPage.
         const val SEARCH_RESULT_LIMIT = 200
+        const val SEARCH_FIRST_PAGE = 20
     }
 
     fun search(query: String): List<MessageSearchHit> = searchPage(query).results
@@ -91,10 +91,9 @@ internal class RetainedConversationData(private val database: ConversationDataba
         return searchPage(query, conversationId).results
     }
 
-    /**
-     * 先完整读取并展开搜索范围内的会话历史，再对命中结果分页。
-     * 每页在同一个 SQLite 快照内核对所有相关会话的版本，因此每次仍需读取完整会话历史。
-     */
+    private val searchBodies = SearchBodies()
+
+    /** The trigger-backed revision covers even conversations beyond the page boundary. */
     fun searchPage(
         query: String,
         conversationId: String? = null,
@@ -109,90 +108,53 @@ internal class RetainedConversationData(private val database: ConversationDataba
         if (cursor != null && (cursor.query != needle || cursor.conversationId != conversationId))
             throw SearchCursorInvalidatedException()
         if (needle.isEmpty()) return MessageSearchPage(emptyList())
-        return context.searchRead(cancellationSignal) { db ->
-            val conversations = db.rawQuery(
-                "SELECT id,title FROM conversations WHERE id NOT GLOB 'voice-call-*'" +
-                    (if (conversationId == null) "" else " AND id=?") +
-                    " ORDER BY pinned DESC,updated DESC,id ASC",
-                conversationId?.let { arrayOf(it) }, cancellationSignal,
-            ).use { rows -> buildList {
-                while (rows.moveToNext()) {
-                    cancellationSignal.throwIfCanceled()
-                    add(rows.getString(0) to rows.getString(1))
-                }
-            } }
-            if (cursor != null && conversations != cursor.conversations.map { it.id to it.title })
-                throw SearchCursorInvalidatedException()
-            check(conversationId == null || conversations.size == 1) { "会话已不存在" }
-            val revisions = ArrayList<SearchConversationRevision>(conversations.size)
-            val hits = ArrayList<MessageSearchHit>(pageSize)
-            var nextConversation = 0
-            var nextExpanded = 0
-            var hasMore = false
-            for ((conversationIndex, conversation) in conversations.withIndex()) {
-                cancellationSignal.throwIfCanceled()
-                val (id, title) = conversation
-                val stored = context.displayHistoryForSearch(db, ConversationId(id), cancellationSignal)
-                val revision = searchRevision(stored, cancellationSignal)
-                if (cursor != null && cursor.conversations[conversationIndex].revision != revision)
-                    throw SearchCursorInvalidatedException()
-                revisions.add(SearchConversationRevision(id, title, revision))
-                val owners = buildMap {
-                    for (owner in stored) for (segment in owner.historySegments) {
+        return RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.HISTORY_SEARCH_READ,
+            revision = if (cursor == null) 0L else 1L, size = pageSize.toLong()) {
+            context.searchRead(cancellationSignal) { db ->
+                val revisions = db.rawQuery(
+                    "SELECT c.id,c.title,coalesce(r.revision,0) FROM conversations c " +
+                        "LEFT JOIN compression_history_revision r ON r.conversation_id=c.id " +
+                        "WHERE c.id NOT GLOB 'voice-call-*'" + (if (conversationId == null) "" else " AND c.id=?") +
+                        " ORDER BY c.pinned DESC,c.updated DESC,c.id ASC",
+                    conversationId?.let { arrayOf(it) }, cancellationSignal,
+                ).use { rows -> buildList {
+                    while (rows.moveToNext()) {
                         cancellationSignal.throwIfCanceled()
-                        put(owner.runId.value to segment.messageId.value, owner.id.value)
+                        add(SearchConversationRevision(rows.getString(0), rows.getString(1), rows.getLong(2).toString()))
                     }
-                }
-                val occurrences = mutableMapOf<Pair<String, String>, Int>()
-                for ((expandedIndex, message) in MessageHistory.expand(stored).withIndex()) {
+                } }
+                if (cursor != null && revisions != cursor.conversations) throw SearchCursorInvalidatedException()
+                check(conversationId == null || revisions.size == 1) { "会话已不存在" }
+                val hits = ArrayList<MessageSearchHit>(pageSize)
+                var next: MessageSearchCursor? = null
+                for (index in (cursor?.nextConversation ?: 0) until revisions.size) {
                     cancellationSignal.throwIfCanceled()
-                    val identity = message.runId.value to message.id.value
-                    val segmentIndex = occurrences[identity] ?: 0
-                    occurrences[identity] = segmentIndex + 1
-                    // Count occurrences even before the cursor: same-owner segments across pages
-                    // must retain the exact segmentIndex used by the chat navigation mapper.
-                    if (cursor != null && (conversationIndex < cursor.nextConversation ||
-                            conversationIndex == cursor.nextConversation && expandedIndex < cursor.nextExpanded)) continue
-                    val text = retainedSearchText(message.blocks)
-                    val at = text.indexOf(needle, ignoreCase = true)
-                    if (at < 0) continue
-                    if (hits.size == pageSize) { hasMore = true; continue }
-                    hits.add(MessageSearchHit(id, title, message.id.value,
-                        retainedSearchSnippet(text, at, needle.length),
-                        if (message.role == "user") "用户" else "助手",
-                        owners[identity] ?: message.id.value, segmentIndex))
-                    nextConversation = conversationIndex
-                    nextExpanded = expandedIndex + 1
+                    val conversation = revisions[index]
+                    val resume = cursor?.takeIf { it.nextConversation == index }
+                    val finished = searchBodies.scan(db, conversation, resume?.nextPhysical ?: 0, cancellationSignal) { row, bodies ->
+                        val start = if (resume != null && row == resume.nextPhysical) resume.nextExpanded else 0
+                        for (ordinal in start until bodies.size) {
+                            cancellationSignal.throwIfCanceled()
+                            val body = bodies[ordinal]
+                            val text = body.text
+                            val at = text.indexOf(needle, ignoreCase = true)
+                            if (at < 0) continue
+                            if (hits.size == pageSize) {
+                                // Resume at the first unreturned match, not the previous page's last hit.
+                                next = MessageSearchCursor(needle, conversationId, revisions, index, ordinal, row)
+                                return@scan false
+                            }
+                            hits.add(MessageSearchHit(conversation.id, conversation.title, body.id,
+                                retainedSearchSnippet(text, at, needle.length),
+                                if (body.role == "user") "用户" else "助手", body.owner, body.segment))
+                        }
+                        true
+                    }
+                    if (!finished) break
                 }
-            }
-            cancellationSignal.throwIfCanceled()
-            MessageSearchPage(hits.toList(), if (hasMore) MessageSearchCursor(
-                needle, conversationId, revisions.toList(), nextConversation, nextExpanded,
-            ) else null)
-        }
-    }
-
-    private fun searchRevision(stored: List<Message>, signal: CancellationSignal): String {
-        // ContextRevision includes blocks/protocol/segments/status, but deliberately omits time.
-        // Frame each owner's fixed-size content digest and its timestamp metadata separately.
-        val hash = MessageDigest.getInstance("SHA-256")
-        fun field(value: String) {
-            val bytes = value.toByteArray(Charsets.UTF_8)
-            hash.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array())
-            hash.update(bytes)
-        }
-        for (message in stored) {
-            signal.throwIfCanceled()
-            field(ContextRevision.digest(listOf(message)))
-            field("${message.createdAt}")
-            field(message.historySegments.size.toString())
-            for (segment in message.historySegments) {
-                signal.throwIfCanceled()
-                field("${segment.createdAt}")
+                MessageSearchPage(hits, next)
             }
         }
-        signal.throwIfCanceled()
-        return hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
     private val messageVisibility = UsageStatisticsStore.MessageVisibility()

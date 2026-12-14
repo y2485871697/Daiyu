@@ -106,18 +106,17 @@ class ContextService internal constructor(private val store: ConversationDatabas
     /** Search owns one snapshot across scope/order/revision checks and all text reads. */
     internal fun <T> searchRead(signal: CancellationSignal, block: (SQLiteDatabase) -> T): T {
         signal.throwIfCanceled()
-        return transactions.run { db ->
+        val db = transactions.database()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM)
+            db.beginTransactionReadOnly()
+        else db.beginTransaction()
+        try {
             signal.throwIfCanceled()
-            block(db).also { signal.throwIfCanceled() }
-        } // DatabaseTransactions always ends its transaction in finally, including cancellation.
-    }
-
-    /** Text search does not read attachment/video sidecars or blobs. */
-    internal fun displayHistoryForSearch(db: SQLiteDatabase, id: ConversationId,
-        signal: CancellationSignal): List<Message> {
-        check(db.inTransaction())
-        signal.throwIfCanceled()
-        return readHistory(db, id, signal)
+            val result = block(db)
+            signal.throwIfCanceled()
+            db.setTransactionSuccessful()
+            return result
+        } finally { db.endTransaction() }
     }
 
     /** Final send CAS over ALL authoritative originals, not an effective/summary projection or

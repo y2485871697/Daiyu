@@ -21,6 +21,18 @@ internal object AutomaticMemoryPolicy {
         """((?:每次|每当|凡是)[^，。；！？,:;.!?]{0,24}(?:完成|处理完|结束))(?:本次|这次)(任务|工作|修改|变更|操作|检查)""",
     )
 
+    // A comma may separate the recurring condition from its action. Only exempt the
+    // task whose outputs are being handled, not a new clause such as “本次任务例外”.
+    private val recurringTaskOutput = Regex(
+        """((?:每次|每当|凡是)任务(?:结束|完成)(?:后|时)\s*[，,]?\s*(?:都)?(?:自动|及时)?(?:清理|删除|移除|整理|归档)\s*)""" +
+            """(?:本次|这次)(任务(?:中)?(?:产生|生成|创建|留下))""",
+    )
+
+    private fun hasTemporaryMarker(text: String): Boolean {
+        val condition = recurringReference.replace(text, "$1$2")
+        return temporary.containsMatchIn(recurringTaskOutput.replace(condition, "$1$2"))
+    }
+
     fun entry(text: String, kind: String): String {
         if (kind !in kinds || text.length !in 1..MAX_ENTRY_CHARS || text.toByteArray(Charsets.UTF_8).size > MAX_ENTRY_BYTES ||
             text.any { Character.isISOControl(it) || Character.getType(it) == Character.FORMAT.toInt() ||
@@ -29,9 +41,9 @@ internal object AutomaticMemoryPolicy {
         }
         val value = text.trim()
         if (value.isEmpty()) throw ToolInputRejected(ToolInputRejection.INVALID_CONTENT)
-        if (sensitive.containsMatchIn(value) || temporary.containsMatchIn(recurringReference.replace(value) { match ->
-                match.groupValues[1] + match.groupValues[2]
-            })) throw ToolInputRejected(ToolInputRejection.CONTENT_POLICY)
+        if (sensitive.containsMatchIn(value) || hasTemporaryMarker(value)) {
+            throw ToolInputRejected(ToolInputRejection.CONTENT_POLICY)
+        }
         // One plain-text list item; no links, HTML, Markdown structure or mentions from model text.
         return buildString {
             append("- ")

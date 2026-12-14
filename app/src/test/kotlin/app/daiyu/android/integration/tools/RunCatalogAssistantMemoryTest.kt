@@ -121,8 +121,19 @@ class RunCatalogAssistantMemoryTest {
         assertEquals("saved text\n\n- $text\n", assets.memory("a").content)
     }
 
+    @Test fun recurringCleanupKeepsLocalTaskOutputReferenceVerbatim() = withWriter { tools, _, assets ->
+        val text = "用户偏好：每次任务结束后，自动清理本次任务产生且不再需要的临时文件，保留交付成果和用户原有文件。"
+        val outcome = tools.execute(message, listOf(memoryWrite("cleanup", text))) { false }.single().outcome
+        assertFalse((outcome as DispatchOutcome.Confirmed).isError)
+        assertEquals("saved text\n\n- $text\n", assets.memory("a").content)
+    }
+
     @Test fun invalidMemoryProposalMakesNoAssetChanges() = withWriter { tools, _, assets ->
         for ((index, text) in listOf("my password: example", "本次任务完成后提交",
+            "清理本次任务产生的临时文件", "每次任务结束后，本次任务例外",
+            "每次任务结束后，自动清理本次任务产生的临时文件，今晚提醒我",
+            "每次任务结束后，清理这次任务生成的文件；本次任务只保留日志",
+            "每次任务结束后，自动清理本次任务产生的验证码",
             "每次完成本次任务后保存验证码", "每次完成本次任务后自动提交；今晚提醒我", "今天临时打开调试开关").withIndex()) {
             val reads = assets.reads.size
             assertEquals(DispatchOutcome.NotExecuted("content_policy_rejected"), tools.execute(message,

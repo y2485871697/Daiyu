@@ -3816,6 +3816,10 @@ class MainActivity : ComponentActivity() {
             editorMatches() && currentChatControlAvailable() && renderedOwner != null && it.id == renderedOwner.id && it.runId == renderedOwner.runId && it.conversationId == renderedOwner.conversationId
         }
         fun actionUnavailable() { toast("操作未完成，请稍后再试") }
+        // Switching with the drawer open keeps an inert history window until it closes.
+        // Its buttons use normal colors; the covering drawer still prevents any actions.
+        val drawerDisplayPreview = chatRouteSelected && sidebarVisible && displayWindow != null
+        val historyActionsReadyForAppearance = displayWindow == null || drawerDisplayPreview
         // A covered footer still shows the capabilities of the rendered messages, without granting input.
         val renderedActionSnapshot = messageActionSnapshot?.takeIf {
             chatRouteSelected && messageActionKey?.data == controller.dataRevision &&
@@ -3900,7 +3904,7 @@ class MainActivity : ComponentActivity() {
             val composerAvailable = if (ignoreSidebar && sidebarVisible)
                 composerPageAvailable(ignoreSidebar = true) && composerProjectionCurrent(composer) && composerInputIdle()
             else composer.enabled
-            return displayWindow == null && composerAvailable && inlineMessageEditor == null &&
+            return (displayWindow == null || ignoreSidebar && drawerDisplayPreview) && composerAvailable && inlineMessageEditor == null &&
                 currentComposerSuccessor() == null && !videoSending && !shizukuWritesBlocked && dictationDraft == null
         }
         fun pickMenuReference(tree: Boolean, checkContextEpoch: Boolean) {
@@ -3990,16 +3994,17 @@ class MainActivity : ComponentActivity() {
                 publishChat(rowsChanged = false)
         },
         messageActionsEnabled = controller.messageMutationsAvailable(renderedMessageOwner, behindCompressionDialog),
-        regenerationTargetKeys = renderedActionSnapshot?.let { snapshot ->
+        // The preview has no validated targets. Use row-level colors until the real snapshot is available.
+        regenerationTargetKeys = if (drawerDisplayPreview) null else renderedActionSnapshot?.let { snapshot ->
             (snapshot.targets.keys + snapshot.renderedTargets.keys).filterTo(mutableSetOf()) { key ->
                 (snapshot.renderedTargets[key] ?: snapshot.targets[key])?.let {
                     it.role == Message.ASSISTANT_ROLE && it.branchPrefixSize == null
                 } == true
             }
         } ?: emptySet(),
-        messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog) && displayWindow == null,
+        messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog) && historyActionsReadyForAppearance,
         regenerationPreparing = renderedRegeneration != null && (controlOwner == null || controller.dataBusy),
-        messageSpeechEnabled = displayWindow == null && controller.ready,
+        messageSpeechEnabled = historyActionsReadyForAppearance && controller.ready,
         messageQuoteEnabled = quoteAvailable(ignoreSidebar = true),
         messageActionsCovered = !chatRouteSelected || sidebarVisible,
         onOpenWorkspace = { if (currentChat()) openConversationWorkspace() },

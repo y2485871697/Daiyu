@@ -44,12 +44,28 @@ class MessageGenerationActionsContract(unittest.TestCase):
             self.assertIn(check, rendered)
         self.assertIn("val actionSnapshot = renderedActionSnapshot.takeUnless { sidebarVisible }", activity)
         self.assertIn("messageActionHost.bind(actionSnapshot, owner = renderedMessageOwner", activity)
-        targets = activity.split("regenerationTargetKeys = renderedActionSnapshot?.let", 1)[1].split("messageBranchEnabled =", 1)[0]
+        targets = activity.split("else renderedActionSnapshot?.let", 1)[1].split("messageBranchEnabled =", 1)[0]
         self.assertIn("it.role == Message.ASSISTANT_ROLE && it.branchPrefixSize == null", targets)
         self.assertIn("?: emptySet()", targets)
         bar = (SRC / "ui/screens/chat/conversation/MessageActionBar.kt").read_text()
         self.assertIn("val acceptsInput = interactionEnabled && !actions.messageActionsCovered", bar)
         self.assertIn("val regenerationAvailable = actionsEnabled && actions.regenerationTargetKeys?.contains(id) != false", bar)
+
+    def test_switching_under_drawer_keeps_inert_display_buttons_undimmed(self):
+        activity = (SRC / "MainActivity.kt").read_text()
+        self.assertIn("val drawerDisplayPreview = chatRouteSelected && sidebarVisible && displayWindow != null", activity)
+        self.assertIn("regenerationTargetKeys = if (drawerDisplayPreview) null else renderedActionSnapshot?.let", activity)
+        self.assertIn("messageSpeechEnabled = historyActionsReadyForAppearance && controller.ready", activity)
+        self.assertIn("messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog) && historyActionsReadyForAppearance", activity)
+        self.assertIn("val historyActionsReadyForAppearance = displayWindow == null || drawerDisplayPreview", activity)
+        self.assertIn("(displayWindow == null || ignoreSidebar && drawerDisplayPreview) && composerAvailable", activity)
+        self.assertIn("messageActionsCovered = !chatRouteSelected || sidebarVisible", activity)
+        speech = activity.split("onSpeak = speak@{", 1)[1].split("onQuote = quote@{", 1)[0]
+        self.assertIn("if (displayWindow != null", speech)
+        branch = activity.split("onBranch = branch@{", 1)[1].split("}, onEditUser =", 1)[0]
+        self.assertIn("sidebarVisible || displayWindow != null) return@branch", branch)
+        messages = (SRC / "ui/screens/chat/conversation/ChatMessageList.kt").read_text()
+        self.assertIn("messageActionsEnabled = !actionRunning, branchEnabled = !actionRunning", messages)
 
     def test_host_projects_real_admission_and_blocks_old_mutation_gestures(self):
         activity = (SRC / "MainActivity.kt").read_text()
@@ -99,7 +115,7 @@ class MessageGenerationActionsContract(unittest.TestCase):
         self.assertIn("if (target == null)", branch)
         self.assertIn("这条消息不在可分支的已保存历史中", branch)
         self.assertLess(branch.index("if (target == null)"), branch.index("messageActionHost.bind(snapshot"))
-        self.assertIn("messageBranchAvailable(behindCompressionDialog) && displayWindow == null", activity)
+        self.assertIn("messageBranchAvailable(behindCompressionDialog) && historyActionsReadyForAppearance", activity)
 
     def test_live_branch_uses_an_independent_worker_and_lifetime_pin(self):
         controller = (SRC / "ChatController.kt").read_text()

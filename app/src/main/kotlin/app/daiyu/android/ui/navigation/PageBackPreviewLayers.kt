@@ -99,6 +99,10 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
                 ?.let { Departure(it, key, 0f, predictive = false, direction = it.returnDirection, targetImage = frames[key]?.image) }
     }
 
+    // A scope change under an open drawer drops the old root along with its pixels.
+    // Record the real body in the new scope, never the drawer and never a second composition.
+    fun rootBehindOverlay(key: Any): Frame? = (frames[key] ?: frame(key)).takeUnless { it.frozen }
+
     fun transition(key: Any, backTargetKey: Any?, animateEnter: Boolean, size: IntSize, contentKey: Any = key): Departure? {
         return synchronousTrace("daiyu.back.layers.transition") {
             val previous = frames[currentKey]?.takeIf { currentKey != key }
@@ -106,6 +110,12 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
             if (departure != null) return@synchronousTrace departure
             if (!animateEnter || previous == null || !previous.animateReturn ||
                 previous.sourceKey != backTargetKey || previous.childChangeCaptured == false) return@synchronousTrace null
+            // The root may have been drawn only behind the overlay, without its own route change.
+            // Freeze it at this boundary; an already frozen predecessor stays untouched.
+            if (previous.sourceKey != previous.key) {
+                frames[previous.sourceKey]?.takeIf { !it.frozen && it.animateReturn && it.size == size && it.generation > 0L }
+                    ?.let { freezeForNavigation(it) }
+            }
             val source = frames[previous.sourceKey]?.takeIf {
                 it.animateReturn && size != IntSize.Zero && it.size == size && it.canDrawPreview
             } ?: return@synchronousTrace null
@@ -377,7 +387,8 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
         val iterator = frames.entries.iterator()
         while (frames.size > 8 && iterator.hasNext()) {
             val frame = iterator.next().value
-            if (frame.key in ancestors || frame === current || frame === target || frame === departure?.frame || frame.captures.any { it.isActive }) continue
+            if (frame.key in ancestors || frame === current || frame.key == current.sourceKey ||
+                frame === target || frame === departure?.frame || frame.captures.any { it.isActive }) continue
             iterator.remove()
             release(frame)
         }

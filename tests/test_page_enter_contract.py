@@ -23,6 +23,22 @@ class PageEnterContractTest(unittest.TestCase):
         self.assertIn('layers.transition(visualRouteKey, visualBackTargetKey, animateEnter = animateBackEnabled && resumed, size = viewport, contentKey = contentKey)', self.host)
         self.assertIn('frame.sourceKey = if (visualRouteKey == routeKey) contentKey else visualRouteKey', self.host)
 
+    def test_open_drawer_scope_change_rebuilds_only_the_uncovered_chat_source(self):
+        # Switching conversations can leave chat-sidebar as the first route of a fresh scope.
+        overlay = self.host.split('val overlayRoot = if (', 1)[1].split('val target = layers.find', 1)[0]
+        for token in ('retainedRootVisible && retainedRootActive', 'contentKey == retainedRootKey',
+                      'visualRouteKey == routeKey', 'routeKey != retainedRootKey',
+                      'layers.rootBehindOverlay(retainedRootKey)'):
+            self.assertIn(token, overlay)
+        self.assertIn('overlayRoot?.animateReturn = frame.animateReturn', self.host)
+        self.assertIn('LocalPageBackPreviewFrame provides (overlayRoot ?: frame.takeIf', self.host)
+        self.assertIn('(frames[key] ?: frame(key)).takeUnless { it.frozen }', self.layers)
+        self.assertIn('frame.key == current.sourceKey', self.layers.split('fun trim(', 1)[1])
+        transition = self.layers.split('fun transition(', 1)[1].split('fun freezeCurrent(', 1)[0]
+        self.assertLess(transition.index('previous.sourceKey != backTargetKey'), transition.index('freezeForNavigation(it)'))
+        self.assertIn('!it.frozen && it.animateReturn && it.size == size && it.generation > 0L', transition)
+        self.assertLess(transition.index('freezeForNavigation(it)'), transition.index('it.canDrawPreview'))
+
     def test_nested_content_holds_only_its_outgoing_visit_and_cold_children_do_not_push(self):
         self.assertIn('it.childChangeCaptured = it.animateReturn && it.size != IntSize.Zero', self.layers)
         self.assertIn('it.holdingForChild = it.childChangeCaptured == true', self.layers)

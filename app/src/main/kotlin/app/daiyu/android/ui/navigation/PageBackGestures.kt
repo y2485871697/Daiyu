@@ -489,6 +489,11 @@ internal fun PageBackGestureHost(
     val frame = remember(layers, visualRouteKey) {
         layers.frame(visualRouteKey, sourceKey = if (visualRouteKey == routeKey) contentKey else visualRouteKey, contentKey = contentKey)
     }
+    val overlayRoot = if (retainedRootContent != null && retainedRootVisible && retainedRootActive &&
+        retainedRootKey != null && contentKey == retainedRootKey && visualRouteKey == routeKey &&
+        routeKey != retainedRootKey && !captureFromContent && animateBackEnabled) {
+        layers.rootBehindOverlay(retainedRootKey)
+    } else null
     val target = layers.find(visualBackTargetKey, viewport)
     val departurePauseEpoch = remember(departure) { pauseEpoch }
     val departureInterrupted = departurePauseEpoch != pauseEpoch
@@ -577,6 +582,7 @@ internal fun PageBackGestureHost(
         frame.backTargetKey = visualBackTargetKey
         frame.returnDirection = state.returnDirection
         frame.animateReturn = animateBackEnabled && resumed && state.previewAllowed
+        overlayRoot?.animateReturn = frame.animateReturn
         if (departure?.forward == true && !state.previewAllowed) departure.forwardSkipped = true
     }
     val toolbarBack: (() -> Unit) -> Unit = { back ->
@@ -813,7 +819,7 @@ internal fun PageBackGestureHost(
                         CompositionLocalProvider(
                             LocalPageBackGesture provides state.takeIf { rootActive },
                             LocalPageBackStackPath provides stackPath.takeIf { rootActive },
-                            LocalPageBackPreviewFrame provides frame.takeIf { retainedRootVisible && captureFromContent },
+                            LocalPageBackPreviewFrame provides (overlayRoot ?: frame.takeIf { retainedRootVisible && captureFromContent }),
                         ) {
                             PageRetainedContent(retainedRootVisible, rootActive, inputOwned = retainedRootActive) { active ->
                                 // Entry marker only; Compose tracing owns the composition duration.

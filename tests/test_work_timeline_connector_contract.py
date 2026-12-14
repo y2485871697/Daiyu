@@ -82,8 +82,10 @@ class WorkTimelineConnectorContractTest(unittest.TestCase):
         self.assertNotIn('val arriving:', layout)
         self.assertNotIn('Animatable', layout)
         self.assertNotIn('animateContentSize', layout)
-        self.assertIn('LocalWorkflowItemLayout.current?.appearance = appearance',
-            (CHAT / 'WorkflowNodeMotion.kt').read_text())
+        motion = (CHAT / 'WorkflowNodeMotion.kt').read_text()
+        self.assertIn('val layout = LocalWorkflowItemLayout.current', motion)
+        self.assertIn('SideEffect { layout.appearance = appearance }', motion)
+        self.assertIn('var appearance by mutableStateOf<WorkflowToolAppearance?>(null)', layout)
 
 
     def test_motion_regression_dismisses_verified_system_education_in_each_held_fixture(self):

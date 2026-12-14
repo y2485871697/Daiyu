@@ -9,6 +9,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -177,7 +178,8 @@ internal fun rememberWorkflowToolAppearance(key: String): WorkflowToolAppearance
     val incoming = rememberUpdatedState(LocalWorkflowLineMotion.current.incoming)
     val alreadyReached = owner.reachedInBackground(key)
     val appearance = remember(owner, key, alreadyReached) { WorkflowToolAppearance(owner.appear(key) && enabled && !alreadyReached) }
-    LocalWorkflowItemLayout.current?.appearance = appearance
+    val layout = LocalWorkflowItemLayout.current
+    if (layout != null) SideEffect { layout.appearance = appearance }
     LaunchedEffect(appearance, enabled) {
         if (!appearance.settled) {
             if (enabled) {

@@ -8,6 +8,7 @@ import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateObserver
 import androidx.compose.ui.Modifier
 import app.daiyu.android.MarkdownParser
 import app.daiyu.android.domain.ReportedReasoning
@@ -131,6 +132,31 @@ class AssistantWorkflowCompositionTest {
         assertEquals(200, layout.extent(200, 12, 17f, 27f))
         entrance.progress.snapTo(.8f)
         assertEquals(200, layout.extent(200, 12, 17f, 27f))
+    }
+
+    @Test fun firstWorkflowNodeRemeasuresWhenItsEntranceIsReplacedWithoutAnotherStep() {
+        val layout = WorkflowItemLayout().apply { appearance = WorkflowToolAppearance(animate = true) }
+        val observer = SnapshotStateObserver { it() }
+        val owner = Any()
+        var height = -1
+        lateinit var measure: (Any) -> Unit
+        measure = { scope ->
+            observer.observeReads(scope, measure) { height = layout.extent(144, 0, 17f, 27f) }
+        }
+        Snapshot.sendApplyNotifications()
+        observer.start()
+        try {
+            measure(owner)
+            assertEquals(0, height)
+            // The old clock is no longer driven after the live node is adopted as already shown.
+            // The replacement has no changing clock of its own; the binding must request layout.
+            layout.appearance = WorkflowToolAppearance(animate = false)
+            Snapshot.sendApplyNotifications()
+            assertEquals("a single step cannot depend on another step causing remeasure", 144, height)
+        } finally {
+            observer.stop()
+            observer.clear()
+        }
     }
 
     @Test fun connectedWorkflowNodeReservesCompleteInkAsSoonAsItsEntranceArrives() {

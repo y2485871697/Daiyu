@@ -4,9 +4,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -36,9 +38,11 @@ import kotlin.math.roundToInt
 
 internal class WorkflowItemLayout {
     var coordinates: LayoutCoordinates? = null
-    var motion: WorkflowLineMotion? = null
-    var spacingAfter: Dp = Dp.Unspecified
-    var appearance: WorkflowToolAppearance? = null
+    // Measure must observe the binding, not just the current animation's progress. A node can
+    // switch to a new (already settled) entrance without changing its measured content at all.
+    var motion by mutableStateOf<WorkflowLineMotion?>(null)
+    var spacingAfter by mutableStateOf(Dp.Unspecified)
+    var appearance by mutableStateOf<WorkflowToolAppearance?>(null)
     var allocatedHeight by mutableIntStateOf(0)
     private var fullyVisible = false
     private var releasedGap = 0f
@@ -103,8 +107,10 @@ internal fun WorkflowTimelineItem(item: MessageContentUi, motion: WorkflowLineMo
         return
     }
     val layout = remember { WorkflowItemLayout() }
-    layout.motion = motion
-    layout.spacingAfter = spacingAfter
+    SideEffect {
+        layout.motion = motion
+        layout.spacingAfter = spacingAfter
+    }
     CompositionLocalProvider(LocalWorkflowItemLayout provides layout) {
         Box(Modifier.layoutId(layout).onPlaced { layout.coordinates = it }.drawWithContent {
             // Extra space below the rail is blank, not permission to paint a queued item.

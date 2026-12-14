@@ -315,7 +315,7 @@ jobs:
             filters=()
           fi
           if [[ "$WORKFLOW_CHECK_SCOPE" == workflow-node-motion ]]; then
-            classes=(WorkflowConnectorsTest WorkflowNarrationCompositionTest MarkdownRevealTest ReasoningHandoffTest)
+            classes=(WorkflowConnectorsTest WorkflowNarrationCompositionTest MarkdownRevealTest ReasoningHandoffTest AssistantWorkflowCompositionTest)
             filters=()
           fi
           for class in "${classes[@]}"; do
@@ -409,7 +409,7 @@ jobs:
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'workflow-collapse':
               expected = {'WorkflowDisclosureMotionTest'}
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'workflow-node-motion':
-              expected = {'WorkflowConnectorsTest', 'WorkflowNarrationCompositionTest', 'MarkdownRevealTest', 'ReasoningHandoffTest'}
+              expected = {'WorkflowConnectorsTest', 'WorkflowNarrationCompositionTest', 'MarkdownRevealTest', 'ReasoningHandoffTest', 'AssistantWorkflowCompositionTest'}
           suites = [ET.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
           names = {suite.attrib['name'].rsplit('.', 1)[-1] for suite in suites}
           assert names == expected, (names, expected)

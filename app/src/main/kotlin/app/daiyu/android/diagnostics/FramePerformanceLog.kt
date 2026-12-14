@@ -60,6 +60,31 @@ internal class ScrollStackSamples {
     private data class Hit(val epoch: Long, val seq: Long, val start: Long, val at: Long, val stage: String)
     private val recent = ArrayDeque<Hit>()
 
+    // A framework operation alone cannot tell us which subtree was active. Use the
+    // closest known caller, never persist arbitrary stack strings in the scroll log.
+    private fun caller(symbols: JSONArray, from: Int): String? {
+        for (i in from until symbols.length()) {
+            val s = symbols.optString(i)
+            when {
+                ".MessageMarkdownKt#ClearanceText" in s -> return "clearance"
+                ".MessageMarkdownKt#" in s || ".MarkdownInkKt#" in s -> return "markdown"
+                ".ReportedReasoningCardKt#" in s -> return "reasoning"
+                ".WorkProcessCardKt#" in s || ".WorkflowTimelineLayoutKt#" in s ||
+                    ".ChatMessageListKt#AssistantWorkflow" in s -> return "workflow"
+                ".QuestionCardKt#" in s -> return "question"
+                ".DeliveryCardKt#" in s -> return "delivery"
+                ".ChatComposerKt#" in s -> return "composer"
+                ".IndexedHistoryRowKt#" in s -> return "indexed"
+                ".ChatMessageListKt#AssistantTurn" in s -> return "assistant"
+                ".ChatMessageListKt#UserTurn" in s -> return "user_row"
+                ".ChatMessageListKt#StreamingTailContainer" in s -> return "viewport"
+                ".ChatMessageListKt#" in s -> return "chat_list"
+                ".LazyList" in s || ".LazyLayout" in s -> return "lazy_list"
+            }
+        }
+        return null
+    }
+
     @Synchronized fun observe(epoch: Long, row: JSONObject) {
         if (row.optString("kind") != "main_slow_stack") return
         val symbols = row.optJSONArray("symbols") ?: return
@@ -84,12 +109,19 @@ internal class ScrollStackSamples {
                 ".SnapshotStateObserver#" in symbol -> "snapshot"
                 ".MeasurePassDelegate#" in symbol -> "layout"
                 ".Recomposer#" in symbol || ".GapComposer#" in symbol -> "compose"
-                ".ChatMessageListKt#" in symbol -> "chat_list"
+                ".ChatMessageListKt#" in symbol -> caller(symbols, i) ?: "chat_list"
+                ".SelectionRegistrarImpl#" in symbol || ".SelectionController#" in symbol -> "selection"
+                ".SlotWriter#remove" in symbol -> "slot_remove"
+                ".CancellableContinuationImpl#cancel" in symbol -> "effect_cancel"
                 ".Choreographer#" in symbol -> "frame"
                 else -> continue
             }
+            if (stage == "compose" || stage == "snapshot" || stage == "subcompose" || stage == "layout") {
+                caller(symbols, i + 1)?.let { stage = "${stage}:$it" }
+            }
             break
         }
+        if (stage == "other") caller(symbols, 0)?.let { stage = it }
         if (recent.size == 128) recent.removeFirst()
         recent.addLast(Hit(epoch, row.optLong("seq"), start, at, stage))
     }
@@ -191,6 +223,7 @@ internal class PerformanceFrameBatch(
             val longest = JSONArray()
             val inputs = JSONArray()
             val counts = JSONArray()
+            val measureNs = JSONArray()
             val drawStats = JSONArray()
             val firstGroups = JSONArray()
             val stacks = JSONArray()
@@ -201,6 +234,9 @@ internal class PerformanceFrameBatch(
                     firstGroups.put(JSONArray().put(index).put(group.kind.label)
                         .put(group.rowOffsetNs ?: JSONObject.NULL).put(group.bodyOffsetNs ?: JSONObject.NULL)
                         .put(group.inkFirst).put(group.clearanceFirst).put(group.changed).put(group.same))
+                }
+                sample.measureNsByInput?.let { values ->
+                    if (values.any { it != 0L }) measureNs.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } })
                 }
                 sample.measureCounts?.let { values -> counts.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } }) }
                 costs.put(JSONArray().put(index).also { row -> sample.totals.forEach { row.put(it) } })
@@ -216,6 +252,7 @@ internal class PerformanceFrameBatch(
                 "scroll_draw_frame_calls_ns_complete_partial_workflow_geometry_lost", drawStats)
             if (firstGroups.length() > 0) summary.put(
                 "scroll_largest_first_group_frame_role_row_body_offset_ns_ink_first_clearance_first_changed_same", firstGroups)
+            if (measureNs.length() > 0) summary.put("scroll_measure_ns_frame_first_changed_same", measureNs)
             if (counts.length() > 0) summary.put("scroll_measure_frame_first_changed_same", counts)
             if (inputs.length() > 0) summary.put("scroll_text_longest_measure_frame_input_change_chars_max_width_px", inputs)
             if (longest.length() > 0) summary.put("scroll_text_longest_measure_frame_path_start_offset_ns_wall_ns_cpu_ns", longest)

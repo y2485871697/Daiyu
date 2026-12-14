@@ -18,7 +18,7 @@ internal class ScrollTextTiming {
         val inkFirst: Int, val clearanceFirst: Int, val changed: Int, val same: Int)
     data class FrameSample(val totals: LongArray, val longestMeasure: Measure?, val measureCounts: IntArray?,
         val changedMeasureOffsets: Map<Int, Int>?, val firstGroup: FirstGroup? = null,
-        val drawStats: LongArray? = null)
+        val drawStats: LongArray? = null, val measureNsByInput: LongArray? = null)
 
     val draws = ScrollDrawTiming()
     private val starts = LongArray(512)
@@ -51,6 +51,7 @@ internal class ScrollTextTiming {
     // Only time intersecting this frame. A wrapped buffer may not cover its beginning.
     @Synchronized fun sample(from: Long, until: Long, countMeasureInputs: Boolean = false): FrameSample {
         val counts = if (countMeasureInputs) IntArray(InputChange.entries.size) else null
+        val measureNs = if (countMeasureInputs) LongArray(InputChange.entries.size) else null
         val changedOffsets = if (countMeasureInputs) mutableMapOf<Int, Int>() else null
         // Worker only. Separate bodies within a row even if their composition timestamps coincide.
         val groups = if (countMeasureInputs) mutableMapOf<Origin, IntArray>() else null
@@ -64,7 +65,12 @@ internal class ScrollTextTiming {
             val amount = minOf(ends[index], until) - maxOf(starts[index], from)
             if (amount > 0) {
                 totals[kinds[index]] += amount
-                if (counts != null) inputChanges[index]?.let { counts[it.ordinal]++ }
+                if (counts != null && measureNs != null && kinds[index] == Part.MEASURE.ordinal) {
+                    inputChanges[index]?.let { change ->
+                        counts[change.ordinal]++
+                        measureNs[change.ordinal] += amount
+                    }
+                }
                 if (groups != null) origins[index]?.let { source ->
                     val values = groups.getOrPut(source) { IntArray(4) }
                     when (inputChanges[index]) {
@@ -96,7 +102,7 @@ internal class ScrollTextTiming {
             if (v[0] + v[1] == 0) null else FirstGroup(source.kind, source.rowNs?.minus(from),
                 source.bodyNs?.minus(from), v[0], v[1], v[2], v[3])
         }
-        return FrameSample(totals, measure, counts, changedOffsets, largest, draws.sample(from, until))
+        return FrameSample(totals, measure, counts, changedOffsets, largest, draws.sample(from, until), measureNs)
     }
 
     companion object {

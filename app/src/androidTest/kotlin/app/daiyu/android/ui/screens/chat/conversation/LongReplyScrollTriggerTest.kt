@@ -209,13 +209,25 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
             }
             ui.waitUntil(12_000) { ui.onNodeWithText(tail.finalText, useUnmergedTree = true).isDisplayed() }
             assertEquals("Must not preload the old reply", 0, entries.get())
+            mainThread { ScrollTextTiming.active = timing }
+            val entered = System.nanoTime()
             go(2L, prior.listKey)
             ui.waitUntil(12_000) { ui.onNodeWithText(paragraphs.first(), useUnmergedTree = true).isDisplayed() }
             ui.onNodeWithText(paragraphs.last(), useUnmergedTree = true).assertExists()
             ui.waitForIdle()
             val mounts = entries.get()
             assertEquals(1, mounts)
-            mainThread { ScrollTextTiming.active = timing }
+            val cold = timing.sample(entered, System.nanoTime(), countMeasureInputs = true)
+            Log.i("LongReplyScrollTrigger", "phase=history_first leaves=${paragraphs.size} " +
+                "first_changed_same=${cold.measureCounts?.joinToString()} ns=${cold.measureNsByInput?.joinToString()} " +
+                "lost=${cold.totals.last()} group=${cold.firstGroup}")
+            assertSame(timing, ScrollTextTiming.active)
+            assertEquals(0L, cold.totals.last())
+            val first = checkNotNull(cold.firstGroup)
+            assertEquals(ScrollTextTiming.RowKind.EARLIER, first.kind)
+            assertEquals(paragraphs.size, first.inkFirst)
+            assertEquals(0, first.changed)
+            assertTrue(checkNotNull(cold.measureNsByInput)[0] > 0L)
             repeat(3) { pass ->
                 go(3L + pass * 2, tail.listKey)
                 ui.onNodeWithTag("chat-turn:${prior.id}", useUnmergedTree = true).assertIsNotDisplayed()

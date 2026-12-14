@@ -46,6 +46,20 @@ class ScrollTextTimingTest {
         assertArrayEquals(intArrayOf(1, 0, 1), timing.sample(11 * ms, 18 * ms, countMeasureInputs = true).measureCounts)
     }
 
+    @Test fun inputCostIsClippedToFrameAndNotConfusedWithCallCounts() {
+        val t = ScrollTextTiming()
+        t.add(ScrollTextTiming.Part.MEASURE, 0, 100, inputChange = ScrollTextTiming.InputChange.FIRST_LAYOUT)
+        t.add(ScrollTextTiming.Part.MEASURE, 100, 110, inputChange = ScrollTextTiming.InputChange.CHANGED_TEXT)
+        t.add(ScrollTextTiming.Part.WORD_WRAP, 110, 120)
+        t.add(ScrollTextTiming.Part.MEASURE, 120, 123, inputChange = ScrollTextTiming.InputChange.SAME_TEXT)
+        t.add(ScrollTextTiming.Part.MEASURE, 123, 128, inputChange = ScrollTextTiming.InputChange.SAME_TEXT)
+        assertNull(t.sample(30, 125).measureNsByInput)
+        val frame = t.sample(30, 125, countMeasureInputs = true)
+        assertArrayEquals(intArrayOf(1, 1, 2), frame.measureCounts)
+        assertArrayEquals(longArrayOf(70, 10, 5), frame.measureNsByInput)
+        assertEquals(frame.totals[ScrollTextTiming.Part.MEASURE.ordinal], checkNotNull(frame.measureNsByInput).sum())
+    }
+
     @Test fun groupsChangedMeasurementsByLeafOnlyInRequestedProbe() {
         val t = ScrollTextTiming()
         val changed = ScrollTextTiming.InputChange.CHANGED_TEXT

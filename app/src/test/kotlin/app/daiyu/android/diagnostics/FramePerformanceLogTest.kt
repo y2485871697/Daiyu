@@ -233,6 +233,23 @@ class FramePerformanceLogTest {
         assertFalse(hits.toString().contains("private-canary"))
     }
 
+    @Test fun scrollStackKeepsNearestFixedCallerForFrameworkOperations() {
+        val samples = ScrollStackSamples()
+        val rows = listOf("GapComposer#startGroup" to "QuestionCardKt#QuestionInput",
+            "SnapshotStateObserver#observeReads" to "MessageMarkdownKt#ClearanceText",
+            "LayoutNodeSubcompositionsState#subcompose" to "WorkProcessCardKt#WorkProcessCard",
+            "SlotWriter#removeSlots" to "unknown", "GapComposer#end" to "unknown")
+        rows.forEachIndexed { i, (operation, caller) ->
+            samples.observe(1, JSONObject().put("kind", "main_slow_stack").put("seq", i)
+                .put("start_ns", 0).put("at_ns", i + 1).put("symbols", org.json.JSONArray()
+                    .put("x.$operation").put("private-canary.$caller").put("x.ChatMessageListKt#ChatMessageList")))
+        }
+        val hits = checkNotNull(samples.overlaps(1, 0, 10))
+        assertEquals(listOf("compose:question", "snapshot:clearance", "subcompose:workflow", "slot_remove", "compose:chat_list"),
+            (0 until hits.length()).map { hits.getJSONArray(it).getString(3) })
+        assertFalse(hits.toString().contains("private-canary"))
+    }
+
     @Test fun slowScrollKeepsOnlyOverlappingFixedStackLabelsAndInputCounts() {
         val index = ScrollStackSamples()
         fun stack(at: Long) = JSONObject().put("kind", "main_slow_stack").put("seq", 27)
@@ -262,6 +279,7 @@ class FramePerformanceLogTest {
             "scroll_largest_first_group_frame_role_row_body_offset_ns_ink_first_clearance_first_changed_same").toString())
         assertEquals("[[0,0,0,0,0,0,0,1,6,0]]", summary.getJSONArray(
             "scroll_draw_frame_calls_ns_complete_partial_workflow_geometry_lost").toString())
+        assertEquals("[[0,2,0,0]]", summary.getJSONArray("scroll_measure_ns_frame_first_changed_same").toString())
         assertEquals("[[0,1,0,0]]", summary.getJSONArray("scroll_measure_frame_first_changed_same").toString())
         assertFalse(summary.toString().contains("private-canary"))
         repeat(128) { index.observe(2, stack(300L + it)) }

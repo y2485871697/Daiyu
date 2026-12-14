@@ -3,6 +3,8 @@ package app.daiyu.android.domain.runtime
 import app.daiyu.android.domain.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class RunnerCompactionPlacementTest {
     private val initial = Message(MessageId("assistant"), ConversationId("c"), RunId("r"),
@@ -95,7 +97,7 @@ class RunnerCompactionPlacementTest {
 
     private fun verifyFailureAfterTool(manual: Boolean) {
         var opens = 0; var nexts = 0; var tools = 0; var failures = 0; var finished = 0
-        var cancels = 0
+        val sessionCancelled = CountDownLatch(1)
         val completions = mutableListOf<Pair<Boolean, String?>>()
         var capturedBoundary: Message? = null
         val checkpoints = mutableListOf<RunCheckpoint>()
@@ -121,7 +123,7 @@ class RunnerCompactionPlacementTest {
                     sink(ModelEvent.ToolReady(ToolInvocation(ToolCallId("read"), "read", "{}")))
                     sink(ModelEvent.Usage(900, 10))
                 }
-                override fun cancel() { cancels++ }
+                override fun cancel() { sessionCancelled.countDown() }
             }
         }
         val store = object : AtomicRuntimeStore {
@@ -140,7 +142,8 @@ class RunnerCompactionPlacementTest {
         val result = runner.run(initial, listOf(user))
         assertEquals(RunStatus.FAILED, result.status)
         assertEquals("上下文压缩失败，本轮已停止", result.error)
-        assertEquals(1, opens); assertEquals(1, nexts); assertEquals(1, tools); assertEquals(1, cancels)
+        assertEquals(1, opens); assertEquals(1, nexts); assertEquals(1, tools)
+        assertTrue("session not cancelled", sessionCancelled.await(5, TimeUnit.SECONDS))
         assertEquals(1, failures); assertEquals(1, finished)
         if (manual) assertEquals(listOf(false to ModelFailure.NETWORK.userMessage), completions)
         else assertTrue(completions.isEmpty())

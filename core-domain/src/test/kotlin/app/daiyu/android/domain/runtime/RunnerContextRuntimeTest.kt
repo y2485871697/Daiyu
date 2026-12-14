@@ -342,7 +342,8 @@ class RunnerContextRuntimeTest {
             } }
             val result = ChatRunner(model, object : ConversationStore { override fun save(message: Message) {} },
                 BatteryTool { "unused" }, RunnerOptions(runtimeStore = store, contextRuntime = runtime)) {}.run(initial, emptyList())
-            assertEquals(RunStatus.COMPLETED, result.status)
+            // Only 1200 is accepted above the threshold; the fixture has no compressible range.
+            assertEquals(if (receipt == 1200L) RunStatus.FAILED else RunStatus.COMPLETED, result.status)
             assertEquals(if (receipt == 1200L) 1200L else 700L, store.snapshots.last().context!!.calibration!!.billedTokens)
         }
     }

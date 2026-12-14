@@ -176,6 +176,8 @@ class GuiAppLaunchTest {
         val calls = mutableListOf<String>()
         var active = false
         var currentSession = "own"
+        var controller = "client"
+        var preview: () -> String = { "unavailable" }
         var taken = false
         var lost = false
         var node: String? = null
@@ -190,7 +192,7 @@ class GuiAppLaunchTest {
             val result = JSONObject().put("ok", true)
             if (name !in listOf("get_status", "acquire_control")) assertEquals("private", args.getString("lease_token"))
             when (name) {
-                "acquire_control" -> result.put("lease_token", "private")
+                "acquire_control" -> result.put("lease_token", "private").put("client_id", "client")
                 "list_apps" -> result.put("applications", org.json.JSONArray().put(JSONObject()
                     .put("package", target).put("component", "$target/.Main")))
                 "create_screen" -> {
@@ -198,7 +200,10 @@ class GuiAppLaunchTest {
                     active = true
                     result.put("display_id", 7).put("session_id", "own")
                 }
-                "get_status" -> if (active) result.put("display_id", 7).put("session_id", currentSession)
+                "get_status" -> {
+                    if (active) result.put("preview_status", preview()).put("display_id", 7).put("session_id", currentSession)
+                    result.put("controller", controller)
+                }
                 "close_screen" -> active = false
                 "observe" -> if (taken) result.put("ok", false).put("code", "LEASE_REQUIRED") else
                     result.put("session_id", "own").put("observation_id", "upstream").put("package", target)
@@ -269,6 +274,43 @@ class GuiAppLaunchTest {
         assertTrue(external.closed.await(5, TimeUnit.SECONDS))
         assertFalse("close_screen" in external.calls)
         assertEquals(1, external.calls.count { it == "acquire_control" }); assertEquals(0, platform.launches)
+    }
+    @Test fun externalLaunchWaitsForStablePreviewOnlyOnNewDisplay() {
+        val states = listOf("hidden", "requested", "visible", "hidden", "visible", "visible").iterator()
+        val external = External().apply { preview = { states.next() } }
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertTrue(f.call() is DispatchOutcome.Confirmed)
+        assertFalse(states.hasNext())
+        assertEquals("launch_app", external.calls.last())
+        external.preview = { "hidden" }
+        assertTrue(f.call("again") is DispatchOutcome.Confirmed)
+        assertEquals(1, external.calls.count { it == "create_screen" })
+        assertEquals(2, external.calls.count { it == "launch_app" })
+    }
+    @Test fun phoneTakeoverDuringPreviewStopsBeforeLaunchAndPreservesViewer() {
+        var checks = 0
+        val external = External().apply { preview = {
+            if (++checks == 2) controller = "phone"
+            "visible"
+        } }
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertEquals(DispatchOutcome.NotExecuted("VIRTUAL_SCREEN_PHONE_TAKEOVER"), f.call())
+        assertTrue(f.call("again") is DispatchOutcome.NotExecuted)
+        f.scope.close()
+        assertTrue(external.closed.await(5, TimeUnit.SECONDS))
+        assertEquals(1, external.calls.count { it == "acquire_control" })
+        assertFalse("launch_app" in external.calls); assertFalse("close_screen" in external.calls)
+        assertEquals(0, platform.launches)
+    }
+    @Test fun previewTimeoutDoesNotIssueALaunchOrSkipTheNextOwnershipCheck() {
+        val external = External().apply { preview = { "requested" } }
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertEquals(DispatchOutcome.NotExecuted("VIRTUAL_SCREEN_PREVIEW_NOT_READY"), f.call())
+        assertFalse("launch_app" in external.calls)
+        external.preview = { external.currentSession = "different"; "unavailable" }
+        assertTrue(f.call("again") is DispatchOutcome.NotExecuted)
+        assertFalse("launch_app" in external.calls)
+        assertEquals(0, platform.launches)
     }
     @Test fun externalScreenLostLaunchNeverFallsBackOrReplays() {
         val external = External().apply { lost = true }

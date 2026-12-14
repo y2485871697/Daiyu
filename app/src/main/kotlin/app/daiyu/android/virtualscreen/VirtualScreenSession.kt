@@ -35,6 +35,8 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
     private var frame: Frame? = null
     // Only a successful create_screen may establish ownership, never get_status.
     private var display: String? = null
+    private var controller: String? = null
+    private var previewPending = false
     private var connected = false
     private var lease: String? = null
     private var uncertain = false
@@ -71,8 +73,11 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         try {
             admit()
             if (!connected) { backend.connect(); connected = true }
-            if (lease == null) lease = request("acquire_control", "为代鱼本次后台任务申请独占控制").data
-                .getString("lease_token").also { require(it.isNotBlank()) }
+            if (lease == null) {
+                val granted = request("acquire_control", "为代鱼本次后台任务申请独占控制").data
+                lease = granted.getString("lease_token").also { require(it.isNotBlank()) }
+                controller = granted.getString("client_id").also { require(it.isNotBlank() && it != "phone") }
+            }
             val result = operation()
             admit()
             return ExecutionReceipt.Confirmed(backend.redact(result.replace(checkNotNull(lease), "[redacted]")))
@@ -86,8 +91,41 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
             return ExecutionReceipt.NotExecuted((failure as? Denied)?.code ?: "VIRTUAL_SCREEN_CONNECTION_OR_RESPONSE_FAILED")
         } finally { current = { false } }
     }
+    private fun checkController(status: JSONObject) {
+        val owner = status.opt("controller")
+        if (owner !is String || owner != controller) {
+            stopped = true
+            throw Denied(if (owner == "phone") "VIRTUAL_SCREEN_PHONE_TAKEOVER" else "VIRTUAL_SCREEN_CONTROL_CHANGED")
+        }
+    }
+    // create_screen returns before the independent viewer has finished entering PiP.
+    // Do not let launch_app join that window transition or assume a first visible callback is final.
+    private fun awaitPreview() {
+        val start = System.nanoTime()
+        val budget = 3_000_000_000L
+        var confirming = false
+        while (System.nanoTime() - start < budget) {
+            val status = request("get_status", "确认虚拟屏预览切换完成及控制权").data
+            checkController(status)
+            if (status.optInt("display_id", -1) <= 0 || status.opt("session_id") != display) {
+                stopped = true
+                throw Denied("VIRTUAL_SCREEN_CHANGED")
+            }
+            if (System.nanoTime() - start >= budget) break
+            val preview = status.optString("preview_status")
+            if (preview == "unavailable" || (preview == "visible" && confirming)) {
+                previewPending = false
+                return
+            }
+            confirming = preview == "visible"
+            admit()
+            Thread.sleep(if (confirming) 500L else 125L)
+        }
+        throw Denied("VIRTUAL_SCREEN_PREVIEW_NOT_READY")
+    }
     private fun ensureDisplay(create: Boolean) {
         val status = request("get_status", "检查当前虚拟屏归属").data
+        checkController(status)
         if (status.optInt("display_id", -1) > 0) {
             if (display == null) throw Denied("VIRTUAL_SCREEN_EXISTING_NOT_APPROVED")
             if (display != status.getString("session_id")) throw Denied("VIRTUAL_SCREEN_CHANGED")
@@ -97,7 +135,9 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
             val made = request("create_screen", "为后台应用创建虚拟屏", write = true).data
             check(made.getInt("display_id") > 0)
             display = (made.get("session_id") as String).also { require(it.isNotBlank()) }
+            previewPending = true
         }
+        if (create && previewPending) awaitPreview()
     }
     fun launch(pkg: String): String {
         if (pkg == ownPackage || pkg == SCREEN_PACKAGE) throw Denied("VIRTUAL_SCREEN_TARGET_DENIED")
@@ -191,7 +231,8 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
                                 if (own != null && !stopped && valid()) {
                                     val status = backend.call("get_status", JSONObject(), "核对本任务创建的虚拟屏").data
                                     check(status.getBoolean("ok"))
-                                    if (status.optInt("display_id", -1) > 0 && status.opt("session_id") == own && valid()) {
+                                    if (status.optInt("display_id", -1) > 0 && status.opt("session_id") == own &&
+                                        status.opt("controller") == controller && valid()) {
                                         check(backend.call("close_screen", leased(), "关闭本任务创建的虚拟屏", true).data.getBoolean("ok"))
                                     }
                                 }

@@ -9,11 +9,13 @@ class GuiAppLaunchContract(unittest.TestCase):
     def test_native_launch_is_in_the_production_ordinary_gui_scope(self):
         scope = (K / 'integration/tools/RunOrdinaryGuiTools.kt').read_text()
         controller = (K / 'ChatController.kt').read_text()
-        self.assertIn('scopes.add(RunOrdinaryGuiTools(realOwner, task, location, screenToolImages))', controller)
+        self.assertIn('scopes.add(RunOrdinaryGuiTools(realOwner, task, location, screenToolImages, '
+                      'app.daiyu.android.virtualscreen.VirtualScreenSession.configured(application)))',
+                      ' '.join(controller.split()))
         self.assertIn('ToolDefinition("launch_app", 1,', scope)
         self.assertIn('GuiScreenToolFactory.CAPABILITY, ToolEffect.WRITE', scope)
         self.assertIn('write(request.effect(GuiOwner(', scope)
-        self.assertIn('withSession(request.packageName, context)', scope)
+        self.assertIn('withSession(request.packageName, context, background = { launch(request.packageName) })', scope)
         self.assertIn('session.dynamicLaunch(request, context.authorization, context.cancelled)', scope)
 
     def test_launch_uses_native_explicit_intent_not_input_or_shell(self):

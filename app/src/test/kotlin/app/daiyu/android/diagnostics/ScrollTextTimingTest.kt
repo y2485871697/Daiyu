@@ -46,6 +46,20 @@ class ScrollTextTimingTest {
         assertArrayEquals(intArrayOf(1, 0, 1), timing.sample(11 * ms, 18 * ms, countMeasureInputs = true).measureCounts)
     }
 
+    @Test fun groupsChangedMeasurementsByLeafOnlyInRequestedProbe() {
+        val t = ScrollTextTiming()
+        val changed = ScrollTextTiming.InputChange.CHANGED_TEXT
+        val same = ScrollTextTiming.InputChange.SAME_TEXT
+        val path = ScrollTextTiming.MeasurePath.CLEARANCE
+        t.add(ScrollTextTiming.Part.MEASURE, 10, 20, path, inputChange = changed, leafOffset = 480)
+        t.add(ScrollTextTiming.Part.MEASURE, 20, 30, path, inputChange = changed, leafOffset = 480)
+        t.add(ScrollTextTiming.Part.MEASURE, 30, 40, path, inputChange = same, leafOffset = 90)
+        t.add(ScrollTextTiming.Part.MEASURE, 40, 50, path, inputChange = changed, leafOffset = 720)
+        assertNull(t.sample(0, 60).changedMeasureOffsets)
+        assertEquals(mapOf(480 to 2, 720 to 1), t.sample(0, 60, countMeasureInputs = true).changedMeasureOffsets)
+        assertEquals(mapOf(480 to 1), t.sample(20, 40, countMeasureInputs = true).changedMeasureOffsets)
+    }
+
     @Test fun overwrittenMeasureIsNotResurrectedByUnrelatedWork() {
         val t = ScrollTextTiming()
         val ms = 1_000_000L

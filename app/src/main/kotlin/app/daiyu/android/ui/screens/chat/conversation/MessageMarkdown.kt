@@ -325,7 +325,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         var result by remember { mutableStateOf<TextLayoutResult?>(null) }
         val bounds = remember(ink, text.text) { ink?.let { MarkdownTextBoundaries(text.text) } }
         BasicText(text, modifier.layout { measurable, constraints ->
-            val child = ScrollTextTiming.timedMeasure(ScrollTextTiming.MeasurePath.INK_ONLY, text.length, constraints.maxWidth,
+            val child = ScrollTextTiming.timedMeasure(ScrollTextTiming.MeasurePath.INK_ONLY, text.length, constraints.maxWidth, inkOffset,
                 { androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { result.measureInputChange(text) } }) {
                 measurable.measure(constraints)
             }
@@ -439,7 +439,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             // BasicText lays out this same input in the common case. Reuse its native result instead of a
             // second full paragraph layout per measure; only a held-back display needs its own candidate.
             val committed = ScrollTextTiming.timedMeasure(ScrollTextTiming.MeasurePath.CLEARANCE, nativeInput.length,
-                textConstraints.maxWidth, { androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                textConstraints.maxWidth, inkOffset, { androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
                     frame.rendered.measureInputChange(nativeInput)
                 } }) { measurable.measure(textConstraints) }
             val native = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.rendered }?.takeIf { result ->

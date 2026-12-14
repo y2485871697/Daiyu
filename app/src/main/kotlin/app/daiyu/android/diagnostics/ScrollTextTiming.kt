@@ -11,7 +11,8 @@ internal class ScrollTextTiming {
     enum class InputChange(val label: String) { FIRST_LAYOUT("first_layout"), CHANGED_TEXT("changed_text"), SAME_TEXT("same_text") }
     data class Measure(val path: MeasurePath, val startOffsetNs: Long, val wallNs: Long, val cpuNs: Long,
         val inputChange: InputChange? = null, val textLength: Int = -1, val maxWidthPx: Int = -1)
-    data class FrameSample(val totals: LongArray, val longestMeasure: Measure?, val measureCounts: IntArray?)
+    data class FrameSample(val totals: LongArray, val longestMeasure: Measure?, val measureCounts: IntArray?,
+        val changedMeasureOffsets: Map<Int, Int>?)
 
     private val starts = LongArray(512)
     private val ends = LongArray(starts.size)
@@ -21,20 +22,22 @@ internal class ScrollTextTiming {
     private val inputChanges = arrayOfNulls<InputChange>(starts.size)
     private val textLengths = IntArray(starts.size)
     private val maxWidths = IntArray(starts.size)
+    private val leafOffsets = IntArray(starts.size)
     private var next = 0
     private var size = 0
 
     @Synchronized fun add(part: Part, start: Long, end: Long, path: MeasurePath? = null, cpuNs: Long = -1,
-        inputChange: InputChange? = null, textLength: Int = -1, maxWidthPx: Int = -1) {
+        inputChange: InputChange? = null, textLength: Int = -1, maxWidthPx: Int = -1, leafOffset: Int = -1) {
         starts[next] = start; ends[next] = end; kinds[next] = part.ordinal
         measurePaths[next] = path; measureCpuNs[next] = cpuNs
-        inputChanges[next] = inputChange; textLengths[next] = textLength; maxWidths[next] = maxWidthPx
+        inputChanges[next] = inputChange; textLengths[next] = textLength; maxWidths[next] = maxWidthPx; leafOffsets[next] = leafOffset
         next = (next + 1) % starts.size
         if (size < starts.size) size++
     }
     // Only time intersecting this frame. A wrapped buffer may not cover its beginning.
     @Synchronized fun sample(from: Long, until: Long, countMeasureInputs: Boolean = false): FrameSample {
         val counts = if (countMeasureInputs) IntArray(InputChange.entries.size) else null
+        val changedOffsets = if (countMeasureInputs) mutableMapOf<Int, Int>() else null
         val totals = LongArray(Part.entries.size + 1)
         if (size == starts.size && starts[next] > from) totals[totals.lastIndex] = 1
         var longest = -1
@@ -46,6 +49,10 @@ internal class ScrollTextTiming {
             if (amount > 0) {
                 totals[kinds[index]] += amount
                 if (counts != null) inputChanges[index]?.let { counts[it.ordinal]++ }
+                if (changedOffsets != null && inputChanges[index] == InputChange.CHANGED_TEXT) {
+                    val offset = leafOffsets[index]
+                    changedOffsets[offset] = changedOffsets.getOrDefault(offset, 0) + 1
+                }
             }
             if (amount >= minOverlap && measurePaths[index] != null) {
                 longest = index
@@ -56,12 +63,12 @@ internal class ScrollTextTiming {
         val measure = if (longest < 0) null else Measure(measurePaths[longest]!!, starts[longest] - from,
             ends[longest] - starts[longest], measureCpuNs[longest], inputChanges[longest],
             textLengths[longest], maxWidths[longest])
-        return FrameSample(totals, measure, counts)
+        return FrameSample(totals, measure, counts, changedOffsets)
     }
 
     companion object {
         @Volatile var active: ScrollTextTiming? = null
-        inline fun <T> timedMeasure(path: MeasurePath, textLength: Int, maxWidthPx: Int,
+        inline fun <T> timedMeasure(path: MeasurePath, textLength: Int, maxWidthPx: Int, leafOffset: Int,
             describeInput: () -> InputChange, work: () -> T): T {
             val capture = active ?: return work()
             val change = describeInput()
@@ -71,7 +78,7 @@ internal class ScrollTextTiming {
                 val end = System.nanoTime()
                 val cpuEnd = Debug.threadCpuTimeNanos()
                 capture.add(Part.MEASURE, start, end, path, if (cpuStart > 0 && cpuEnd >= cpuStart) cpuEnd - cpuStart else -1,
-                    change, textLength, maxWidthPx.takeUnless { it == Int.MAX_VALUE } ?: -1)
+                    change, textLength, maxWidthPx.takeUnless { it == Int.MAX_VALUE } ?: -1, leafOffset)
             }
         }
         inline fun <T> timed(part: Part, work: () -> T): T {

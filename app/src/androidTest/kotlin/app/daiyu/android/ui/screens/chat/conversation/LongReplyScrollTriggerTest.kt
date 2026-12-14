@@ -109,6 +109,8 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
                     Log.i("LongReplyScrollTrigger", "phase=$phase " +
                         "prepare_candidate_nextLine_measure_wordWrap_partial=${capture.totals.joinToString(",")} " +
                         "measure_first_changed_same=${capture.measureCounts?.joinToString(",")} " +
+                        "changed_leaf_offsets=${capture.changedMeasureOffsets?.toSortedMap()?.entries?.take(12)} " +
+                        "changed_leaf_count=${capture.changedMeasureOffsets?.size} " +
                         "maxMeasure=${capture.longestMeasure} captureStillActive=${ScrollTextTiming.active === timing}")
                 }
             }

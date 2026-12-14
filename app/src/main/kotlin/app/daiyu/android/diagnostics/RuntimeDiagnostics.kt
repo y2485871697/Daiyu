@@ -21,7 +21,7 @@ internal object RuntimeDiagnostics {
     enum class Stage { RUN, RUN_SLICE_FAILURE, MODEL_OPEN, MODEL_REQUEST, MODEL_EVENT, MODEL_ACK, TOOL_EXECUTION,
         CHECKPOINT_FREEZE, CHECKPOINT_ENCODE, CHECKPOINT_TRANSACTION, MESSAGE_WRITE, ARCHIVE_ENCODE, ARCHIVE_READ,
         SQL_TEXT_READ, SQL_TEXT_LARGE_READ, SQL_TEXT_PROOF, MESSAGE_DECODE, HISTORY_RECEIPT, APPS_QUERY, APPS_LABELS,
-        CONTEXT_PREPARE, SEND_CONTEXT_CANCELLATION, CONTEXT_READ, CONTEXT_REVISION, CONTEXT_PREFLIGHT, CONTEXT_PRESSURE,
+        CONTEXT_PREPARE, SEND_CONTEXT_CANCELLATION, VIDEO_FILES_CANCELLATION, CONTEXT_READ, CONTEXT_REVISION, CONTEXT_PREFLIGHT, CONTEXT_PRESSURE,
         ACTIVITY_CREATE, ACTIVITY_FIRST_DRAW, ACTIVITY_RESUME, ACTIVITY_STOP, ACTIVITY_DESTROY,
         CHAT_RESTORE, CHAT_PRESENTATION, CHAT_CONTEXT_RECEIPT, TOOL_RECEIPT_PROJECTION, COMPOSER_ATTACHMENT,
         SUMMARY_WAIT, SUMMARY_TOTAL, SUMMARY_SNAPSHOT, SUMMARY_SELECT, SUMMARY_SUMMARIZE, SUMMARY_PREPARE,
@@ -796,6 +796,17 @@ internal object RuntimeDiagnostics {
     fun uiOperationFailure(step: UiOperationStep, failure: Exception) {
         if (!enabled) return
         emit(Stage.UI_OPERATION_FAILURE, step.code, sequence.incrementAndGet(), 0, -1, -1, failure = failure)
+    }
+
+    fun videoFilesCancellation(phase: DiagnosticEvent, revocation: PreparationRevocation?,
+        route: app.daiyu.android.ChatController.VideoRouteInvalidation?, tokenCancelled: Boolean) {
+        if (!enabled) return
+        try {
+            val detail = JSONObject().put("phase", phase.name).put("revocation", revocation?.name ?: "NONE")
+                .put("video_route", route?.name ?: "NONE").put("token_cancelled", tokenCancelled)
+            emit(Stage.VIDEO_FILES_CANCELLATION, Code.FAILURE, sequence.incrementAndGet(), 0, -1, -1,
+                sendCancellation = detail)
+        } catch (_: Throwable) { }
     }
 
     fun sendContextCancellation(failure: Exception, revocation: PreparationRevocation?,

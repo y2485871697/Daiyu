@@ -697,6 +697,32 @@ class ChatTurnMapperTest {
         assertTrue(turns.all { !it.hasBodyTextActions() })
     }
 
+    @Test fun cleanupWarningKeepsConfirmedDeliveryAcrossDrawerAndFullHistoryOnlyForExactOwner() {
+        val call = MessageBlock.Tool(ToolInvocation(ToolCallId("files"), "deliver_files", "{}"), "receipt")
+        val saved = message(call, text("body", "已交付"))
+        val row = app.daiyu.android.storage.MessageDisplayRow(saved.id, saved.conversationId, saved.runId,
+            saved.role, saved.blocks, saved.status, null, null, emptyList())
+        val receipt = ToolReceiptUi(WorkStepState.OK, ToolActivityUi.SUCCESS)
+        val drawer = ChatTurnMapper.mapDisplay(app.daiyu.android.storage.MessageDisplayWindow(listOf(1L to row)),
+            toolReceipt = { _, _ -> receipt })
+        val full = ChatTurnMapper.map(listOf(saved), toolReceipt = { _, _ -> receipt })
+        fun project(rows: List<ChatTurnUi>, warning: Message?) = ChatTurnMapper.withStreamingOwner(rows, null,
+            cleanupWarning = warning).single() as ChatTurnUi.Assistant
+        for (rows in listOf(drawer, full)) {
+            val turn = project(rows, saved)
+            assertTrue(turn.cleanupUnconfirmed)
+            assertNull(turn.error)
+            assertEquals(RunStatus.COMPLETED, turn.status)
+            assertTrue(hasDeliveries(turn))
+            assertFalse(project(listOf(turn), null).cleanupUnconfirmed)
+            assertFalse(project(rows, saved.copy(runId = RunId("other"))).cleanupUnconfirmed)
+            assertFalse(project(rows, saved.copy(conversationId = ConversationId("other"))).cleanupUnconfirmed)
+            assertFalse(project(rows, saved.copy(status = RunStatus.INTERRUPTED)).cleanupUnconfirmed)
+            assertFalse(hasDeliveries(turn.copy(status = RunStatus.INTERRUPTED)))
+        }
+        assertEquals(project(drawer, saved).listKey, project(full, saved).listKey)
+    }
+
     @Test fun exactFailedReconnectOwnsErrorNoticeWithoutHidingOtherOwners() {
         val error = "PROTOCOL\n\n模型服务未返回兼容的事件流。"
         val failed = message(text("p", "部分正文"), status = RunStatus.FAILED).copy(error = error)

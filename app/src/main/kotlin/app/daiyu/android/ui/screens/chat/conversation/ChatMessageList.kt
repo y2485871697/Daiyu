@@ -3183,7 +3183,8 @@ internal fun AssistantTurn(
                     if (coordinates.isAttached) laidOutSections[index] = coordinates.size
                 }) {
                 val sectionTurn = remember(turn, sectionKey, last) {
-                    if (index == 0 && last) turn else turn.copy(listKey = sectionKey, error = turn.error.takeIf { last })
+                    if (index == 0 && last) turn else turn.copy(listKey = sectionKey, error = turn.error.takeIf { last },
+                        cleanupUnconfirmed = last && turn.cleanupUnconfirmed)
                 }
                 fun update(receipts: MutableMap<Int, AssistantWorkflowContent>, value: Boolean) {
                     if (value) receipts[index] = section else receipts.remove(index)
@@ -3437,6 +3438,7 @@ private fun AssistantTurnSection(
         if (!turn.error.isNullOrBlank()) {
             ChatFailureDivider(turn.listKey, turn.error)
         }
+        if (turn.cleanupUnconfirmed) ChatCleanupDivider(turn.listKey)
         if (actionsVisible || reserveHistoryActionSlot) {
             MessageActionBar(actionTurn.actionKey, actions, timestamp = actionTurn.timestamp,
                 modifier = Modifier.onSizeChanged { actionSlotHeightPx = it.height }.then(

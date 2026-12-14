@@ -457,6 +457,12 @@ internal class RunCatalogTools(
         resource is RunCommandTools -> TraceCode.CLEANUP_FIXED_COMMAND
         resource is GenerationCatalogLeaf -> TraceCode.CLEANUP_GENERATION
         resource is RunChildTasks -> TraceCode.CLEANUP_BACKGROUND
+        resource is RunOrdinaryGuiTools -> TraceCode.CLEANUP_GUI
+        resource is RunOrdinaryBrowserTools -> TraceCode.CLEANUP_BROWSER
+        resource is RunOrdinaryJobTools -> TraceCode.CLEANUP_TERMINAL_JOB
+        resource is RunOrdinaryGenerationTools -> TraceCode.CLEANUP_GENERATION
+        resource is RunOrdinaryPlatformTools -> TraceCode.CLEANUP_PLATFORM_ACTION
+        resource is RunOrdinaryShizukuTools -> TraceCode.CLEANUP_SHIZUKU
         resource is RunOwnedToolScope -> TraceCode.CLEANUP_ORDINARY
         else -> TraceCode.CLEANUP_OTHER
     }
@@ -465,7 +471,9 @@ internal class RunCatalogTools(
     private fun recordCloseFailure(source: TraceCode, phase: CleanupPhase, reason: String = "catalog_close_unconfirmed") {
         if (closeFailure != null) return
         closeFailure = RunCatalogCloseResult.Unknown(reason)
-        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.RUN_CLEANUP, source, count = phase.traceValue)
+        val diagnosticSource = if (source == TraceCode.CLEANUP_GUI && reason == "virtual_screen_cleanup_unknown")
+            TraceCode.CLEANUP_VIRTUAL_DISPLAY else source
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.RUN_CLEANUP, diagnosticSource, count = phase.traceValue)
     }
     internal fun revokeChildren() { background?.revoke() }
 

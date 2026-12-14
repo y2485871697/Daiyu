@@ -73,7 +73,7 @@ class MarkdownTypingContract(unittest.TestCase):
         self.assertIn("stopRequested = controlOwner?.let(controller::runStopping) == true", host)
         mapper = (BASE / "ChatTurnMapper.kt").read_text().split("fun withStreamingOwner", 1)[1].split("/**", 1)[0]
         self.assertIn("val displayed = RunningTerminalTargets.project(turns, owner, terminalTargets, waitTimings, previousTurns)", mapper)
-        for token in ["displayed.indexOfLast", "ownerMessageId == live.id.value", "live.conversationId.value, live.runId.value, turn.id", "listKey(turn.segmentIndex)", "val streaming = if (!stopRequested && (phase == null || phase == ExecutionPhase.STREAMING)) last else -1", "turn.copy(isStreaming = index == streaming, workProcess = work, stopRequested = stopped)"]:
+        for token in ["displayed.indexOfLast", "ownerMessageId == live.id.value", "live.conversationId.value, live.runId.value, turn.id", "listKey(turn.segmentIndex)", "val streaming = if (!stopRequested && (phase == null || phase == ExecutionPhase.STREAMING)) last else -1", "turn.copy(isStreaming = index == streaming, workProcess = work, stopRequested = stopped,", "cleanupUnconfirmed = warn)"]:
             self.assertIn(token, mapper)
 
     def test_turn_settlement_uses_all_ordered_reasoning_paths(self):

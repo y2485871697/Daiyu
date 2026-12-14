@@ -9240,6 +9240,7 @@ class MainActivity : ComponentActivity() {
                     stopRequested = controlOwner?.let(controller::runStopping) == true,
                     waitTimings = state?.waitTimings.orEmpty(),
                     terminalTargets = state?.terminalTargets.orEmpty(),
+                    cleanupWarning = controller.completedCleanupWarning(selected?.id),
                     previousTurns = chatState.turns.takeIf { chatState.conversationKey == selected?.id?.value }.orEmpty()).also { projected ->
                     // Transfer the selected cover before the first publication of the matching saved row.
                     acceptedVideoCovers?.let { (id, covers) ->

@@ -4565,8 +4565,14 @@ class ChatController internal constructor(private val application:Application,
         } catch (failure: app.daiyu.android.media.video.VideoAttachmentException) {
             if (actionRevision != null) logRevisionPreparationFailure("video_original", failure)
             else logSendModelPreparationFailure("video_original", failure)
-            diagnostics?.recordAsync(if (failure.failure == app.daiyu.android.media.video.VideoAttachmentFailure.CANCELLED)
-                DiagnosticEvent.VIDEO_FILES_CANCELLED else DiagnosticEvent.VIDEO_FILES_ORIGINAL_FAILED)
+            if (failure.failure == app.daiyu.android.media.video.VideoAttachmentFailure.CANCELLED) {
+                val (source, route, cancelled) = synchronized(this) {
+                    Triple(token.revocation, token.videoRouteInvalidation, token.cancellation.isCancelled)
+                }
+                diagnostics?.recordAsync(DiagnosticEvent.VIDEO_FILES_CANCELLED)
+                route?.let { diagnostics?.recordAsync(it.event) }
+                RuntimeDiagnostics.videoFilesCancellation(videoFilesFailureStage, source, route, cancelled)
+            } else diagnostics?.recordAsync(DiagnosticEvent.VIDEO_FILES_ORIGINAL_FAILED)
             localProblem(when (failure.failure) {
                 app.daiyu.android.media.video.VideoAttachmentFailure.CANCELLED -> "视频文件准备已取消"
                 app.daiyu.android.media.video.VideoAttachmentFailure.MISSING -> "视频原件不存在，请重新添加"
@@ -5557,6 +5563,12 @@ class ChatController internal constructor(private val application:Application,
             synchronized(this) {cleanupRun(lifetime)}
         }
     }
+    // Only a presentation warning. Do not write cleanup state into the model message or ledger.
+    @Synchronized internal fun completedCleanupWarning(id: ConversationId?): Message? {
+        val run = mainRuns[id] ?: return null
+        if (run.deviceCleanup.result !is RunCatalogCloseResult.Unknown) return null
+        return run.result?.takeIf { it.status == RunStatus.COMPLETED && runFor(it) === run }
+    }
     private fun cleanupRun(lifetime:RunResources) {
         pruneBackgroundRuns()
         if(!installed(lifetime)) return
@@ -5603,8 +5615,10 @@ class ChatController internal constructor(private val application:Application,
                             if(lifetime.deviceCleanup.drained) cleanupRun(lifetime)
                             else {
                                 reportCleanupProblem(lifetime.tools, "运行清理结果未确认")
-                                if(!closed) lifetime.presented=lifetime.presented.copy(
-                                    status=RunStatus.INTERRUPTED,error=problem)
+                                // The completed, committed reply must agree with the drawer's saved row.
+                                // Keep the run fenced and installed: Unknown is NOT a release receipt.
+                                if (!closed) lifetime.presented = completedCleanupWarning(lifetime.initial.conversationId)
+                                    ?: lifetime.presented.copy(status = RunStatus.INTERRUPTED, error = problem)
                                 notifyChanged()
                             }
                         }

@@ -110,6 +110,7 @@ sealed interface ChatTurnUi {
         val leadingContent: List<MessageContentUi.Text> = emptyList(),
         /** A split run has one live tail; the sealed prefix is static history. */
         val workflowPrefixSealed: Boolean = false,
+        val cleanupUnconfirmed: Boolean = false,
     ) : ChatTurnUi {
         /** Reply actions address the final source, never the stable group identity. */
         val actionKey: String get() = sourceListKeys.lastOrNull() ?: listKey

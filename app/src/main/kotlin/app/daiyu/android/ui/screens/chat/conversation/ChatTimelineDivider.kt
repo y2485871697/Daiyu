@@ -133,6 +133,12 @@ internal fun ChatTimelineDivider(entry: ChatTimelineEntry, trailingGap: Dp = 0.d
 }
 
 @Composable
+internal fun ChatCleanupDivider(id: String) {
+    TimelineNotice("cleanup-warning:$id", "清理未确认", "运行清理结果未确认", true, false,
+        { "回复已完成，但部分工具的资源释放尚未确认。无需重新发送消息。" })
+}
+
+@Composable
 internal fun ChatFailureDivider(id: String, details: String) {
     TimelineNotice("request-error:$id", "请求失败", "错误详情", true, false,
         { app.daiyu.android.model.reconnect.reconnectErrorDetailsForDisplay(details) })

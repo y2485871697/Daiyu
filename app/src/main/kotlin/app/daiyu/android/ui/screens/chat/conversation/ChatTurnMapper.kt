@@ -305,8 +305,13 @@ object ChatTurnMapper {
         pauseRequested: Boolean = false, stopRequested: Boolean = false,
         terminalTargets: Map<app.daiyu.android.domain.ToolInvocation, app.daiyu.android.domain.runtime.TerminalExecutionTarget> = emptyMap(),
         waitTimings: Map<app.daiyu.android.domain.ToolInvocation, app.daiyu.android.domain.runtime.WaitTiming> = emptyMap(),
-        previousTurns: List<ChatTurnUi> = emptyList()): List<ChatTurnUi> {
+        previousTurns: List<ChatTurnUi> = emptyList(), cleanupWarning: Message? = null): List<ChatTurnUi> {
         val displayed = RunningTerminalTargets.project(turns, owner, terminalTargets, waitTimings, previousTurns)
+        val warning = cleanupWarning?.takeIf { it.role == Message.ASSISTANT_ROLE && it.status == RunStatus.COMPLETED }
+        val warningIndex = if (warning == null) -1 else displayed.indexOfLast { turn ->
+            turn is ChatTurnUi.Assistant && turn.status == RunStatus.COMPLETED && turn.ownerMessageId == warning.id.value &&
+                turn.listKey == TurnOwner(warning.conversationId.value, warning.runId.value, turn.id).listKey(turn.segmentIndex)
+        }
         val live = owner?.takeIf { it.role == Message.ASSISTANT_ROLE && it.status == RunStatus.RUNNING }
         val last = if (live == null) -1 else displayed.indexOfLast { turn ->
             turn is ChatTurnUi.Assistant && !turn.workflowPrefixSealed && turn.ownerMessageId == live.id.value &&
@@ -326,6 +331,7 @@ object ChatTurnMapper {
                 turn.stopRequested && turn.status == RunStatus.RUNNING && live == null
         if (displayed.withIndex().none { (index, turn) ->
                 turn is ChatTurnUi.Assistant && (turn.isStreaming != (index == streaming) || turn.stopRequested != stopping(turn) ||
+                    turn.cleanupUnconfirmed != (index == warningIndex) ||
                     turn.workProcess?.controlActivity != controlActivity.takeIf { index == last && turn.workProcess != null })
             }) return displayed
         return displayed.mapIndexed { index, turn ->
@@ -333,8 +339,11 @@ object ChatTurnMapper {
                 val activity = controlActivity.takeIf { index == last }
                 val work = turn.workProcess?.let { if (it.controlActivity == activity) it else it.copy(controlActivity = activity) }
                 val stopped = stopping(turn)
-                if (turn.isStreaming == (index == streaming) && work === turn.workProcess && turn.stopRequested == stopped) turn
-                else turn.copy(isStreaming = index == streaming, workProcess = work, stopRequested = stopped)
+                val warn = index == warningIndex
+                if (turn.isStreaming == (index == streaming) && work === turn.workProcess && turn.stopRequested == stopped &&
+                    turn.cleanupUnconfirmed == warn) turn
+                else turn.copy(isStreaming = index == streaming, workProcess = work, stopRequested = stopped,
+                    cleanupUnconfirmed = warn)
             } else turn
         }
     }

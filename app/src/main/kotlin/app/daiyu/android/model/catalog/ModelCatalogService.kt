@@ -5,6 +5,7 @@ import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderSnapshot
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.storage.ModelSettingsStore
+import java.io.IOException
 import java.net.URI
 import java.util.concurrent.CancellationException
 
@@ -61,7 +62,19 @@ class ModelCatalogService(
         else {
             val planEndpoint = arkPlanConnectionEndpoint(settings)
             if (planEndpoint == null) ModelConnectionResult.Connected(fetchDraft(settings, isCancelled).size)
-            else fetcher.testArkPlan(catalogRequest(settings), planEndpoint, isCancelled)
+            else {
+                val probe = fetcher.testArkPlan(catalogRequest(settings), planEndpoint, isCancelled)
+                if (probe != ModelConnectionResult.ArkPlanAuthenticated) probe
+                else try {
+                    // Count the same protocol-specific public catalog as remote import, not account entitlements.
+                    val models = fetcher.fetchArkPlanCatalog(settings.protocol, isCancelled, timeoutMillis = 4_000)
+                    ModelConnectionResult.Connected(models.size)
+                } catch (failure: IOException) {
+                    if (failure is RemoteModelException && failure.failure == RemoteModelFailure.CANCELLED) throw failure
+                    if (Thread.currentThread().isInterrupted || isCancelled()) throw InterruptedException()
+                    probe // Catalog availability is independent of successful authentication.
+                }
+            }
         }
     } catch (_: InterruptedException) {
         ModelConnectionResult.Failed(RemoteModelFailure.CANCELLED)

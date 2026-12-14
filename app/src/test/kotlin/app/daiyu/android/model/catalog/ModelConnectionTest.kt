@@ -55,13 +55,34 @@ class ModelConnectionTest {
             Triple(ProviderProtocol.MESSAGES, "/api/plan/v1/messages", "/api/plan/v1/messages"),
         )
         for ((protocol, path, probe) in cases) {
+            val (kind, base) = when (protocol) {
+                ProviderProtocol.MESSAGES -> "anthropic" to "/api/plan"
+                ProviderProtocol.CHAT_COMPLETIONS -> "openai-compatible" to "/api/plan/v3"
+                else -> "openai" to "/api/plan/v3"
+            }
+            val docs = """
+                ${"```"}json
+                {"provider":{"volcengine-agent-plan":{"kind":"$kind","options":{"baseURL":"$origin$base"},
+                    "models":{"first":{},"second":{}}}}}
+                ${"```"}
+            """.trimIndent()
             val connections = mutableListOf<Connection>()
             val service = ModelCatalogService({ error("never use saved credentials") }, RemoteModelFetcher { url ->
-                Connection(url, 400, """{"error":{"code":"MissingParameter","param":"","message":"The request failed because it is missing `model` parameter. Request id: private-canary"}}""").also { connections.add(it) }
+                val response = if (connections.isEmpty()) Connection(url, 400,
+                    """{"error":{"code":"MissingParameter","param":"","message":"The request failed because it is missing `model` parameter. Request id: private-canary"}}""")
+                else Connection(url, 200, docs)
+                response.also { connections.add(it) }
             })
             val result = service.testDraft(draft(protocol).copy(endpoint = origin + path, model = "unverified-model")) { false }
-            assertEquals(ModelConnectionResult.ArkPlanAuthenticated, result)
-            val connection = connections.single()
+            assertEquals(ModelConnectionResult.Connected(2), result)
+            assertEquals(2, connections.size)
+            val (connection, catalog) = connections
+            assertEquals(ArkPlanPublicCatalog.SOURCE, catalog.url.toString())
+            assertEquals("GET", catalog.requestMethod)
+            assertNull(catalog.getRequestProperty("Authorization"))
+            assertNull(catalog.getRequestProperty("x-api-key"))
+            assertFalse(catalog.instanceFollowRedirects)
+            assertTrue(catalog.closed)
             assertEquals(origin + probe, connection.url.toString())
             assertEquals("POST", connection.requestMethod)
             assertEquals("{}", connection.output.toString("UTF-8"))
@@ -71,6 +92,30 @@ class ModelConnectionTest {
             assertFalse(connection.instanceFollowRedirects)
             assertTrue(connection.closed)
             assertFalse(result.toString().contains("private-canary"))
+        }
+    }
+
+    @Test fun arkPlanCatalogFailuresKeepAuthenticationButDoNotMaskCancellation() {
+        val plan = draft().copy(endpoint = "https://ark.cn-beijing.volces.com/api/plan/v3")
+        for (scenario in listOf("unavailable", "malformed", "timeout", "cancel")) {
+            var cancelled = false
+            var calls = 0
+            val service = ModelCatalogService({ error("no saved credentials") }, RemoteModelFetcher { url ->
+                calls++
+                if (calls == 1) Connection(url, 400, """{"error":{"code":"MissingParameter","param":"model"}}""")
+                else when (scenario) {
+                    "unavailable" -> Connection(url, 503, "")
+                    "malformed" -> Connection(url, 200, "not a catalog")
+                    else -> {
+                        cancelled = scenario == "cancel"
+                        throw SocketTimeoutException()
+                    }
+                }
+            })
+            val expected = if (scenario == "cancel") ModelConnectionResult.Failed(RemoteModelFailure.CANCELLED)
+                else ModelConnectionResult.ArkPlanAuthenticated
+            assertEquals(expected, service.testDraft(plan) { cancelled })
+            assertEquals(2, calls)
         }
     }
 

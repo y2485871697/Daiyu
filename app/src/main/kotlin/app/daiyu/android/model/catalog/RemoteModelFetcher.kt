@@ -119,14 +119,18 @@ class RemoteModelFetcher(
     }
 
     /** This public source never receives Provider credentials, headers, or overrides. */
-    internal fun fetchArkPlanCatalog(protocol: ProviderProtocol, isCancelled: () -> Boolean): List<RemoteModel> {
+    internal fun fetchArkPlanCatalog(
+        protocol: ProviderProtocol,
+        isCancelled: () -> Boolean,
+        timeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS,
+    ): List<RemoteModel> {
         checkCancelled(isCancelled)
         var connection: HttpURLConnection? = null
         try {
             connection = connect(URL(ArkPlanPublicCatalog.SOURCE))
             connection.instanceFollowRedirects = false
-            connection.connectTimeout = DEFAULT_TIMEOUT_MILLIS
-            connection.readTimeout = DEFAULT_TIMEOUT_MILLIS
+            connection.connectTimeout = timeoutMillis
+            connection.readTimeout = timeoutMillis
             connection.requestMethod = "GET"
             connection.setRequestProperty("Accept", "text/markdown")
             checkCancelled(isCancelled)

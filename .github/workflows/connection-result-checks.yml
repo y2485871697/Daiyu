@@ -81,6 +81,7 @@ jobs:
             -I scripts/cooperation/checks_only.init.gradle \
             -PdaiyuCheckGraph=connection-result-checks/task-graph.json \
             :app:testDebugUnitTest --tests app.daiyu.android.ui.screens.settings.SettingsConnectionMessageTest \
+            --tests app.daiyu.android.model.catalog.ModelConnectionTest \
             :app:compileDebugAndroidTestKotlin 2>&1 | tee connection-result-checks/gradle.log
       - name: 核对编译报告及零安装包
         run: |
@@ -96,14 +97,17 @@ jobs:
               assert match and match.group(1) not in ('NO-SOURCE', 'SKIPPED'), task
               outcomes[task] = match.group(1) or 'EXECUTED'
           import xml.etree.ElementTree as ET
-          tests = Path('app/build/test-results/testDebugUnitTest/TEST-app.daiyu.android.ui.screens.settings.SettingsConnectionMessageTest.xml')
-          suite = ET.parse(tests).getroot()
-          assert int(suite.attrib['tests']) == 6 and all(int(suite.attrib.get(k, 0)) == 0 for k in ('failures', 'errors', 'skipped'))
+          junit_tests = 0
+          for name, minimum in [('ui.screens.settings.SettingsConnectionMessageTest', 6), ('model.catalog.ModelConnectionTest', 10)]:
+              tests = Path(f'app/build/test-results/testDebugUnitTest/TEST-app.daiyu.android.{name}.xml')
+              suite = ET.parse(tests).getroot()
+              assert int(suite.attrib['tests']) >= minimum and all(int(suite.attrib.get(k, 0)) == 0 for k in ('failures', 'errors', 'skipped'))
+              junit_tests += int(suite.attrib['tests'])
           packages = [str(p) for p in Path.cwd().rglob('*') if p.is_file() and p.suffix.lower() in ('.apk', '.aab', '.apks')]
           assert not packages, packages
           record = dict(source_sha=os.environ['GITHUB_SHA'], run_id=os.environ['GITHUB_RUN_ID'],
                         attempt=int(os.environ['GITHUB_RUN_ATTEMPT']), compile_outcomes=outcomes,
-                        junit_tests=int(suite.attrib['tests']), contracts=json.loads(Path('connection-result-checks/contracts.json').read_text()),
+                        junit_tests=junit_tests, contracts=json.loads(Path('connection-result-checks/contracts.json').read_text()),
                         apk_built=False, instrumentation_run=False)
           Path('connection-result-checks/record.json').write_text(json.dumps(record, ensure_ascii=False, indent=2) + '\n')
           print(json.dumps(record, ensure_ascii=False))
@@ -116,4 +120,5 @@ jobs:
           path: |
             connection-result-checks/
             app/build/test-results/testDebugUnitTest/TEST-app.daiyu.android.ui.screens.settings.SettingsConnectionMessageTest.xml
+            app/build/test-results/testDebugUnitTest/TEST-app.daiyu.android.model.catalog.ModelConnectionTest.xml
           if-no-files-found: error

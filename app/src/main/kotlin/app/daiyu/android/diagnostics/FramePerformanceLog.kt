@@ -86,9 +86,15 @@ internal class ScrollStackSamples {
     }
 
     @Synchronized fun observe(epoch: Long, row: JSONObject) {
-        if (row.optString("kind") != "main_slow_stack") return
+        // The periodic scroll probe runs even when no dispatch is long enough for the watchdog.
+        // Reserve seq=-1 for it: start/at then bound the sample, not a Looper dispatch.
+        val probe = when (row.optString("kind")) {
+            "main_slow_stack" -> false
+            "chat_scroll_stack" -> true
+            else -> return
+        }
         val symbols = row.optJSONArray("symbols") ?: return
-        val at = row.optLong("at_ns", -1)
+        val at = row.optLong(if (probe) "end_ns" else "at_ns", -1)
         val start = row.optLong("start_ns", -1)
         if (start < 0 || at < start) return
         var stage = "other"
@@ -123,7 +129,7 @@ internal class ScrollStackSamples {
         }
         if (stage == "other") caller(symbols, 0)?.let { stage = it }
         if (recent.size == 128) recent.removeFirst()
-        recent.addLast(Hit(epoch, row.optLong("seq"), start, at, stage))
+        recent.addLast(Hit(epoch, if (probe) -1L else row.optLong("seq"), start, at, stage))
     }
 
     @Synchronized fun overlaps(epoch: Long, from: Long, until: Long): JSONArray? {
@@ -143,6 +149,19 @@ internal data class PerformanceFrame(
 ) {
     var scrollText: ScrollTextTiming.FrameSample? = null
     var scrollStacks: JSONArray? = null
+
+    fun captureScrollWork(epoch: Long, page: String, timing: ScrollTextTiming, stacks: ScrollStackSamples) {
+        if ("chat-scroll=" !in page) return
+        val stalled = totalNs >= CHAT_SCROLL_STALL_US * 1_000
+        if (!stalled && (budgetNs <= 0 || totalNs <= budgetNs)) return
+        // A high-refresh drag can repeatedly miss its deadline without ever reaching 30 ms.
+        val detailed = stalled || (!firstDraw && ("/chat-reply=presentation-pending/" in page ||
+            "/chat-reply=receiving/" in page || "/chat-reply=running/" in page))
+        scrollText = timing.sample(vsyncNs, vsyncNs + totalNs, countMeasureInputs = detailed,
+            uiStagesNs = if (detailed) stagesNs else null)
+        if (detailed) scrollStacks = stacks.overlaps(epoch, vsyncNs, vsyncNs + totalNs)
+    }
+
     var navigationMarkNs = -1L
     var navigationVsyncNs = -1L
     var navigationStartDelayUs = -1L
@@ -224,6 +243,7 @@ internal class PerformanceFrameBatch(
             val inputs = JSONArray()
             val counts = JSONArray()
             val measureNs = JSONArray()
+            val uiMeasures = JSONArray()
             val drawStats = JSONArray()
             val firstGroups = JSONArray()
             val stacks = JSONArray()
@@ -235,6 +255,7 @@ internal class PerformanceFrameBatch(
                         .put(group.rowOffsetNs ?: JSONObject.NULL).put(group.bodyOffsetNs ?: JSONObject.NULL)
                         .put(group.inkFirst).put(group.clearanceFirst).put(group.changed).put(group.same))
                 }
+                sample.uiMeasures?.let { values -> uiMeasures.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } }) }
                 sample.measureNsByInput?.let { values ->
                     if (values.any { it != 0L }) measureNs.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } })
                 }
@@ -252,6 +273,8 @@ internal class PerformanceFrameBatch(
                 "scroll_draw_frame_calls_ns_complete_partial_workflow_geometry_lost", drawStats)
             if (firstGroups.length() > 0) summary.put(
                 "scroll_largest_first_group_frame_role_row_body_offset_ns_ink_first_clearance_first_changed_same", firstGroups)
+            if (uiMeasures.length() > 0) summary.put(
+                "scroll_measure_starts_frame_before_input_ui_first_changed_same_after_draw", uiMeasures)
             if (measureNs.length() > 0) summary.put("scroll_measure_ns_frame_first_changed_same", measureNs)
             if (counts.length() > 0) summary.put("scroll_measure_frame_first_changed_same", counts)
             if (inputs.length() > 0) summary.put("scroll_text_longest_measure_frame_input_change_chars_max_width_px", inputs)

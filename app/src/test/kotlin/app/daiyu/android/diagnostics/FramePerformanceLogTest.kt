@@ -250,6 +250,48 @@ class FramePerformanceLogTest {
         assertFalse(hits.toString().contains("private-canary"))
     }
 
+    @Test fun shortLiveScrollMissSeparatesUiWorkFromOverlappingFramesAndKeepsExistingProbe() {
+        val route = "chat/chat-scroll=scroll" + ChatScrollFrameContext(
+            ChatScrollFrameContext.Reply.PRESENTATION_PENDING, bounded = false, following = false).routeSuffix
+        val timing = ScrollTextTiming()
+        val stacks = ScrollStackSamples()
+        val ms = 1_000_000L
+        val first = ScrollTextTiming.InputChange.FIRST_LAYOUT
+        val changed = ScrollTextTiming.InputChange.CHANGED_TEXT
+        val same = ScrollTextTiming.InputChange.SAME_TEXT
+        // The late frame spans [10,32), but input through draw spans only [18,27).
+        for ((start, kind) in listOf(9 to same, 11 to first, 18 to changed, 21 to same, 24 to changed, 27 to first))
+            timing.add(ScrollTextTiming.Part.MEASURE, start * ms, (start + 2) * ms,
+                ScrollTextTiming.MeasurePath.CLEARANCE, inputChange = kind)
+        stacks.observe(3, JSONObject().put("kind", "chat_scroll_stack").put("start_ns", 19 * ms)
+            .put("end_ns", 20 * ms).put("symbols", org.json.JSONArray().put("private-canary.MessageMarkdownKt#ClearanceText")))
+        val miss = frame(10 * ms, duration = 22 * ms, budget = 17 * ms).copy(
+            stagesNs = longArrayOf(8 * ms, 0, 5 * ms, ms, 3 * ms))
+        miss.captureScrollWork(3, route, timing, stacks)
+        var emitted: JSONObject? = null
+        val batch = PerformanceFrameBatch({ _, row -> emitted = row })
+        batch.add(3, route, miss)
+        batch.flush("test")
+        val summary = checkNotNull(emitted)
+        assertEquals("[[0,2,2,2]]", summary.getJSONArray("scroll_measure_frame_first_changed_same").toString())
+        assertEquals("[[0,1,0,2,1,1]]", summary.getJSONArray(
+            "scroll_measure_starts_frame_before_input_ui_first_changed_same_after_draw").toString())
+        assertEquals("[[0,[[-1,9000000,10000000,\"clearance\"]]]]", summary.getJSONArray(
+            "scroll_stack_frame_seq_dispatch_offset_ns_sample_offset_ns_stage").toString())
+        assertFalse(summary.toString().contains("private-canary"))
+        assertNull(miss.copy(budgetNs = miss.totalNs).apply { captureScrollWork(3, route, timing, stacks) }.scrollText)
+        assertNull(miss.copy().apply { captureScrollWork(3, "chat", timing, stacks) }.scrollText)
+        assertNull(miss.copy().apply { captureScrollWork(3, route.replace("presentation-pending", "settled"),
+            timing, stacks) }.scrollText?.measureCounts)
+        for (reply in listOf("receiving", "running")) {
+            val other = miss.copy(stagesNs = longArrayOf(-1, 0, 0, 0, 0))
+            other.captureScrollWork(4, route.replace("presentation-pending", reply), timing, stacks)
+            assertNotNull(other.scrollText?.measureCounts)
+            assertNull(other.scrollText?.uiMeasures)
+            assertNull(other.scrollStacks)
+        }
+    }
+
     @Test fun slowScrollKeepsOnlyOverlappingFixedStackLabelsAndInputCounts() {
         val index = ScrollStackSamples()
         fun stack(at: Long) = JSONObject().put("kind", "main_slow_stack").put("seq", 27)

@@ -18,7 +18,8 @@ internal class ScrollTextTiming {
         val inkFirst: Int, val clearanceFirst: Int, val changed: Int, val same: Int)
     data class FrameSample(val totals: LongArray, val longestMeasure: Measure?, val measureCounts: IntArray?,
         val changedMeasureOffsets: Map<Int, Int>?, val firstGroup: FirstGroup? = null,
-        val drawStats: LongArray? = null, val measureNsByInput: LongArray? = null)
+        val drawStats: LongArray? = null, val measureNsByInput: LongArray? = null,
+        val uiMeasures: IntArray? = null)
 
     val draws = ScrollDrawTiming()
     private val starts = LongArray(512)
@@ -49,7 +50,15 @@ internal class ScrollTextTiming {
         if (size < starts.size) size++
     }
     // Only time intersecting this frame. A wrapped buffer may not cover its beginning.
-    @Synchronized fun sample(from: Long, until: Long, countMeasureInputs: Boolean = false): FrameSample {
+    @Synchronized fun sample(from: Long, until: Long, countMeasureInputs: Boolean = false,
+        uiStagesNs: LongArray? = null): FrameSample {
+        // Intended vsync .. total can overlap adjacent frames. Keep the original overlap totals,
+        // but also bin measure starts against the input-through-draw interval from FrameMetrics.
+        // Unknown or inconsistent stages give no split rather than attributing everything to UI.
+        val stages = uiStagesNs?.takeIf { a -> a.size >= 5 && (0..4).all { a[it] in 0..(until - from) } }
+        val input = if (stages != null) from + stages[0] else from
+        val drawEnd = if (stages != null) input + stages[1] + stages[2] + stages[3] + stages[4] else input
+        val uiMeasures = if (countMeasureInputs && drawEnd > input && drawEnd <= until) IntArray(5) else null
         val counts = if (countMeasureInputs) IntArray(InputChange.entries.size) else null
         val measureNs = if (countMeasureInputs) LongArray(InputChange.entries.size) else null
         val changedOffsets = if (countMeasureInputs) mutableMapOf<Int, Int>() else null
@@ -67,6 +76,14 @@ internal class ScrollTextTiming {
                 totals[kinds[index]] += amount
                 if (counts != null && measureNs != null && kinds[index] == Part.MEASURE.ordinal) {
                     inputChanges[index]?.let { change ->
+                        if (uiMeasures != null && starts[index] >= from) {
+                            val bin = when {
+                                starts[index] < input -> 0
+                                starts[index] >= drawEnd -> 4
+                                else -> 1 + change.ordinal
+                            }
+                            uiMeasures[bin]++
+                        }
                         counts[change.ordinal]++
                         measureNs[change.ordinal] += amount
                     }
@@ -102,7 +119,7 @@ internal class ScrollTextTiming {
             if (v[0] + v[1] == 0) null else FirstGroup(source.kind, source.rowNs?.minus(from),
                 source.bodyNs?.minus(from), v[0], v[1], v[2], v[3])
         }
-        return FrameSample(totals, measure, counts, changedOffsets, largest, draws.sample(from, until), measureNs)
+        return FrameSample(totals, measure, counts, changedOffsets, largest, draws.sample(from, until), measureNs, uiMeasures)
     }
 
     companion object {

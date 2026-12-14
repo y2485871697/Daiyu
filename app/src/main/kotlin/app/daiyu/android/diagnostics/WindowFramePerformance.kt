@@ -92,12 +92,14 @@ internal class WindowFramePerformance private constructor(
                     symbols.put(it.className.take(180) + "#" + it.methodName.take(100))
                 }
                 val evidence = AccessibilityJankEvidence.classify(stack)
-                log.append(epoch, org.json.JSONObject().put("kind", "chat_scroll_stack")
+                val sample = org.json.JSONObject().put("kind", "chat_scroll_stack")
                     .put("start_ns", start).put("end_ns", end)
                     .put("phase", if (scrollPhase == BackPerformanceRecorder.Scroll.DRAG) "drag" else "scroll")
                     .put("accessibility_enabled", accessibilityEnabled).put("touch_exploration", touchExploration)
                     .put("accessibility_stack", evidence != null).put("accessibility_evidence", evidence?.label)
-                    .put("symbols", symbols))
+                    .put("symbols", symbols)
+                scrollStacks.observe(epoch, sample)
+                log.append(epoch, sample)
                 if (--remaining > 0 && end - start < 3_000_000L) worker.postDelayed(this, 83L)
             }
         }, 17L)
@@ -170,12 +172,7 @@ internal class WindowFramePerformance private constructor(
             if (epoch != null || diagnostic) {
                 val mark = timeline.markAt(vsync)
                 val page = mark?.page ?: "transition"
-                if (epoch != null && kind == "main" && "chat-scroll=" in page &&
-                    (frame.totalNs >= CHAT_SCROLL_STALL_US * 1_000 || (budget > 0 && frame.totalNs > budget))) {
-                    val stalled = frame.totalNs >= CHAT_SCROLL_STALL_US * 1_000
-                    frame.scrollText = textTiming.sample(vsync, vsync + frame.totalNs, countMeasureInputs = stalled)
-                    if (stalled) frame.scrollStacks = scrollStacks.overlaps(epoch, vsync, vsync + frame.totalNs)
-                }
+                if (epoch != null && kind == "main") frame.captureScrollWork(epoch, page, textTiming, scrollStacks)
                 if (epoch != null) {
                     if (kind == "main" && page.isNavigationMotionRoute()) {
                         val actual = metrics.getMetric(FrameMetrics.VSYNC_TIMESTAMP)

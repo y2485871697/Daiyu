@@ -189,6 +189,7 @@ class GuiAppLaunchTest {
         var preview: () -> String = { "unavailable" }
         var taken = false
         var lost = false
+        var launchFailure: String? = null
         var node: String? = null
         val closed = java.util.concurrent.CountDownLatch(1)
         val modes = mutableListOf<String>()
@@ -245,7 +246,10 @@ class GuiAppLaunchTest {
                         .put("width", 1080).put("height", 2400).put("nodes", org.json.JSONArray().put(JSONObject().put("id", "remote:123")))
                 "tap_at" -> assertEquals("photo-upstream", args.getString("observation_id"))
                 "node_action" -> { node = args.getString("node_id"); assertEquals("upstream", args.getString("observation_id")) }
-                "launch_app" -> if (lost) throw java.io.IOException()
+                "launch_app" -> {
+                    if (lost) throw java.io.IOException()
+                    launchFailure?.let { result.put("ok", false).put("code", it) }
+                }
             }
             if (name == "observe") {
                 modes += args.getString("mode")
@@ -496,6 +500,54 @@ class GuiAppLaunchTest {
         val malformed = screenDiagnostic(ScreenPhase.TOOLS,IllegalArgumentException("private-response"))
         assertEquals("VIRTUAL_SCREEN_TOOLS_RESPONSE",malformed.code)
         assertFalse(malformed.hint.contains("private-response")); assertNull(malformed.cause)
+    }
+    @Test fun virtualRestartUnsupportedIsNotExecutedAndDoesNotPoisonRead() {
+        val external = pairedScreen().apply { launchFailure = "APP_RESTART_UNSUPPORTED" }
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertEquals(DispatchOutcome.NotExecuted("VIRTUAL_SCREEN_APP_RESTART_UNSUPPORTED"), f.call())
+        assertTrue(f.callTool("screen", """{"operation":"observe"}""", "fresh") is DispatchOutcome.Confirmed)
+        assertEquals(1, external.calls.count { it == "launch_app" }); assertEquals(0, platform.launches)
+    }
+    @Test fun virtualRestartPostDispatchFailureRemainsUnknown() {
+        val external = pairedScreen().apply { launchFailure = "DISPLAY_LAUNCH_MISMATCH" }
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertTrue(f.call() is DispatchOutcome.Unknown)
+        assertEquals(1, external.calls.count { it == "launch_app" }); assertEquals(0, platform.launches)
+    }
+    private fun launchReceipt(phase: String) = JSONObject().put("tool", "launch_app").put("request_id", "original").put("phase", phase)
+    @Test fun virtualRestartRunningReceiptCanFinishAfterApprovalWithoutReplay() {
+        var now = 0L; var reads = 0
+        val recovered = recoverLaunchReceipt("original", { now }, { false }, { now += it }) {
+            reads++
+            if (now < 119_999L) launchReceipt("running").put("execution_status", "unknown")
+            else launchReceipt("completed").put("ok", true)
+        }
+        assertEquals(true, recovered?.opt("ok")); assertEquals(21, reads)
+    }
+    @Test fun virtualRestartOnlyTrustsMatchingDefinitiveRejections() {
+        fun recover(receipt: JSONObject) = recoverLaunchReceipt("original", { 0L }, { false }, { fail() }) { receipt }
+        val denied = launchReceipt("failed").put("ok", false)
+        for (code in listOf("APP_RESTART_UNSUPPORTED", "APP_RESTART_DENIED", "APP_RESTART_TIMEOUT",
+                "APP_RESTART_CANCELLED", "NOTIFICATION_PERMISSION_REQUIRED", "APP_LAUNCH_BUSY")) {
+            assertSame(denied, recover(denied.put("code", code)))
+        }
+        assertNull(recover(denied.put("execution_status", "unknown")))
+        denied.remove("execution_status")
+        assertNull(recover(denied.put("code", "APP_STOP_FAILED")))
+        assertNull(recover(denied.put("code", "APP_RESTART_UNSUPPORTED").put("request_id", "other")))
+        assertNull(recover(launchReceipt("completed").put("ok", true).put("tool", "tap_at")))
+        assertNull(recover(launchReceipt("cancelled")))
+    }
+    @Test fun virtualRestartRecoveryRespectsOriginalDeadlineCacheAndStop() {
+        var now = 0L; var reads = 0
+        fun recover(stop: () -> Boolean) = recoverLaunchReceipt("original", { now }, stop, { now += it }) {
+            reads++; launchReceipt("running").put("execution_status", "unknown")
+        }
+        assertNull(recover { false }); assertEquals(155_000L, now); assertTrue(reads < 32)
+        reads = 0; now = 154_990L
+        assertNull(recover { false }); assertEquals(155_000L, now); assertEquals(2, reads)
+        reads = 0; now = 0L
+        assertNull(recover { now >= 200L }); assertEquals(1, reads); assertEquals(200L, now)
     }
     @Test fun launchTimeoutStillReturnsUnknownAndNeverReplays() {
         val external = External().apply { failAt = "launch_app" }

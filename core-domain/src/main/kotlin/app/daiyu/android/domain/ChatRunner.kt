@@ -1796,6 +1796,17 @@ private fun notExecutedToolResult(toolName: String, code: String): String {
     }
     if (toolName !in setOf("screen", "screen_action", "launch_app")) return original
     val hint = when (code) {
+        "VIRTUAL_SCREEN_APP_RESTART_UNSUPPORTED" ->
+            "应用仍在其他屏幕运行，虚拟屏不支持强制重启此应用，未执行启动。" to
+                "请用户先保存进度，手动关闭原应用任务后再发起操作；不要自动重试或切换主屏。"
+        "VIRTUAL_SCREEN_APP_RESTART_DENIED", "VIRTUAL_SCREEN_APP_RESTART_CANCELLED" ->
+            "重启申请已拒绝或取消，未执行启动。" to "尊重用户选择，停止本次启动，不重复申请。"
+        "VIRTUAL_SCREEN_APP_RESTART_TIMEOUT" ->
+            "两分钟内未收到重启确认，未执行启动。" to "告知用户申请已过期，不重复申请。"
+        "VIRTUAL_SCREEN_NOTIFICATION_PERMISSION_REQUIRED" ->
+            "虚拟屏无法显示重启审批通知，未执行启动。" to "请用户检查虚拟屏通知权限，不替用户修改设置。"
+        "VIRTUAL_SCREEN_APP_LAUNCH_BUSY" ->
+            "虚拟屏已有启动请求在处理，本次启动未执行。" to "不要重复发起启动。"
         "APPLICATION_WINDOW_NOT_ACTIVE_NOT_EXECUTED", "NO_ACTIVE_EXTERNAL_WINDOW" ->
             "无障碍尚未确认活动窗口；窗口读取失败不等于屏幕关闭或锁屏。" to
                 "停止本次屏幕操作并报告窗口读取异常；不要因此要求用户点亮或解锁屏幕，不要用Shell绕过。"

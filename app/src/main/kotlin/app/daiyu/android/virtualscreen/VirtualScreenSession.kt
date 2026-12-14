@@ -86,8 +86,9 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
             if (code in setOf("CONTROL_BUSY", "LEASE_REQUIRED", "CONTROL_CHANGED", "BACKEND_DIED")) {
                 stopped = true; frame = null
             }
-            if (code in setOf("STALE_OBSERVATION", "LEASE_REQUIRED", "CONTROL_BUSY", "APP_RESTART_DENIED",
-                    "APP_RESTART_TIMEOUT", "APP_LAUNCH_BUSY", "NO_RUNNING_APP", "NOTIFICATION_PERMISSION_REQUIRED",
+            if ((name == "launch_app" && code in launchRejections &&
+                    (!reply.data.has("execution_status") || reply.data.opt("execution_status") == "rejected")) ||
+                code in setOf("STALE_OBSERVATION", "LEASE_REQUIRED", "CONTROL_BUSY", "NO_RUNNING_APP",
                     "DISPLAY_ALREADY_ACTIVE", "NODE_NOT_FOUND", "NO_VIRTUAL_SCREEN", "RESUME_DENIED")) {
                 uncertain = false
                 throw Denied("VIRTUAL_SCREEN_$code")
@@ -273,7 +274,19 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
             ?: throw Denied("VIRTUAL_SCREEN_LAUNCHER_NOT_UNIQUE")
         ensureDisplay(true); frame = null
         requireFreshRead()
-        request("launch_app", "在虚拟屏打开 $pkg", JSONObject().put("component", component).put("observe_after", "none"), true)
+        val trace = RuntimeDiagnostics.nextScreenTrace()
+        val started = System.nanoTime()
+        var outcome = Code.SCREEN_LAUNCH_UNKNOWN
+        try {
+            request("launch_app", "在虚拟屏打开 $pkg", JSONObject().put("component", component).put("observe_after", "none"), true)
+            outcome = Code.SCREEN_LAUNCH_ACCEPTED
+        } catch (failure: Denied) {
+            if (!uncertain) outcome = if (failure.code == "VIRTUAL_SCREEN_APP_RESTART_UNSUPPORTED")
+                Code.SCREEN_RESTART_UNSUPPORTED else Code.SCREEN_LAUNCH_REJECTED
+            throw failure
+        } finally {
+            RuntimeDiagnostics.screenTrace(outcome, trace, (System.nanoTime() - started) / 1_000_000L)
+        }
         return JSONObject().put("surface", "virtual").put("package_name", pkg).put("launch_request_accepted", true)
             .put("verified_ui_result", false).put("next_action", "screen observe").toString()
     }

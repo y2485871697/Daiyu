@@ -1,6 +1,8 @@
 package app.daiyu.android.virtualscreen
 
 import app.daiyu.android.mcp.*
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -45,6 +47,38 @@ internal fun screenDiagnostic(phase: ScreenPhase, failure: Exception): ScreenDia
         is java.io.IOException -> ScreenIssue.IO
         else -> ScreenIssue.RESPONSE
     })
+}
+
+// Only failures guaranteed to precede the first restart/launch are safe to classify as not executed.
+internal val launchRejections = setOf("APP_RESTART_UNSUPPORTED", "APP_RESTART_DENIED", "APP_RESTART_CANCELLED",
+    "APP_RESTART_TIMEOUT", "APP_LAUNCH_BUSY", "NOTIFICATION_PERMISSION_REQUIRED")
+
+// Read the original request only. Each query also occupies a slot in the server's 32-entry cache.
+// Use the original launch budget (150s server, 155s read); never start a second approval window.
+internal fun recoverLaunchReceipt(id: String, elapsedMs: () -> Long, stopped: () -> Boolean,
+    pause: (Long) -> Unit, read: () -> JSONObject): JSONObject? {
+    repeat(28) {
+        if (stopped()) return null
+        val receipt = read()
+        if (stopped() || receipt.opt("request_id") != id || receipt.opt("tool") != "launch_app") return null
+        when (receipt.opt("phase")) {
+            "completed" -> return receipt.takeIf { it.opt("ok") == true }
+            "failed" -> return receipt.takeIf { it.opt("ok") == false && (it.opt("code") as? String).orEmpty() in launchRejections &&
+                (!it.has("execution_status") || it.opt("execution_status") == "rejected") }
+            "running" -> if (receipt.has("ok") || receipt.opt("execution_status") != "unknown") return null
+            else -> return null
+        }
+        val remaining = 155_000L - elapsedMs()
+        if (remaining <= 0) return null
+        var delay = minOf(remaining, 6_000L)
+        while (delay > 0) {
+            if (stopped()) return null
+            val step = minOf(delay, 200L)
+            pause(step)
+            delay -= step
+        }
+    }
+    return null
 }
 
 internal class ScreenReply(val data: JSONObject, val jpeg: String? = null)
@@ -140,6 +174,9 @@ internal class VirtualScreenMcp(private val server: McpServer) : ScreenBackend {
     override fun call(name: String, args: JSONObject, purpose: String, mutation: Boolean): ScreenReply {
         require(name in required)
         val id = UUID.randomUUID().toString()
+        val started = System.nanoTime()
+        val trace = if (name == "launch_app") RuntimeDiagnostics.nextScreenTrace() else null
+        fun elapsed() = (System.nanoTime() - started) / 1_000_000L
         try {
             val seconds = when (name) { "launch_app" -> 155L; "wait", "create_screen" -> 40L; else -> 0L }
             val result = rpc("tools/call", JSONObject().put("name", name).put("arguments", args.put("purpose", purpose)), id, seconds)
@@ -153,9 +190,22 @@ internal class VirtualScreenMcp(private val server: McpServer) : ScreenBackend {
             } else null
             return ScreenReply(data, image)
         } catch (failure: Exception) {
-            // Resolve a lost write reply from a matching positive final receipt.
             if (!mutation || stopped || name == "create_screen") throw failure
-            val receipt = call("get_request_receipt", JSONObject().put("request_id", id), "核实上次操作是否送达").data.getJSONObject("receipt")
+            fun readReceipt(): JSONObject {
+                val envelope = call("get_request_receipt", JSONObject().put("request_id", id), "核实上次操作是否送达").data
+                require(envelope.opt("ok") == true && envelope.opt("receipt_found") == true)
+                return envelope.getJSONObject("receipt")
+            }
+            if (name == "launch_app") {
+                RuntimeDiagnostics.screenTrace(Code.SCREEN_LAUNCH_REPLY_LOST, trace, elapsed())
+                val recovered = recoverLaunchReceipt(id, ::elapsed, { stopped }, { Thread.sleep(it) }) {
+                    readReceipt().also {
+                        if (it.opt("phase") == "running") RuntimeDiagnostics.screenTrace(Code.SCREEN_LAUNCH_PENDING, trace, elapsed())
+                    }
+                } ?: throw failure
+                return ScreenReply(recovered)
+            }
+            val receipt = readReceipt()
             if (receipt.get("request_id") != id || receipt.get("tool") != name || receipt.get("phase") != "completed" ||
                 receipt.get("ok") != true) throw failure
             return ScreenReply(receipt)

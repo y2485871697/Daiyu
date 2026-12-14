@@ -4765,8 +4765,7 @@ class MainActivity : ComponentActivity() {
             !completionShown(receipt)) return false
         var acknowledged = false
         guard {
-            acknowledged = app.daiyu.android.storage.ConversationCompletionMarkers.acknowledge(
-                controller.database.writableDatabase, receipt)
+            acknowledged = controller.acknowledgeCompletion(receipt)
             if (acknowledged) updatePane()
         }
         return acknowledged

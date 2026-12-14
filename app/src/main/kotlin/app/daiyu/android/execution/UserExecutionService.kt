@@ -13,13 +13,26 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import app.daiyu.android.ChatApplication
 import app.daiyu.android.R
+import app.daiyu.android.storage.ConversationCompletionMarkers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 
 /** Holds only user-initiated chat execution, including its waiting and physical-drain phases. */
 internal class UserExecutionService : Service() {
     private var owner: UserExecutionLeases.Owner? = null
     private var lastStartId = 0
+    private val summaryScope = CoroutineScope(Dispatchers.Main)
+    private data class Counts(val running: Int, val completed: Int)
+    private var counts = Counts(0, 0)
+    private var postedCounts: Counts? = null
     private val stops = Executors.newSingleThreadExecutor { work -> Thread(work, "daiyu-execution-stop") }
 
     override fun onCreate() {
@@ -28,6 +41,33 @@ internal class UserExecutionService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "任务运行", NotificationManager.IMPORTANCE_LOW))
         ensureForeground()
+        observeConversationMarkers()
+    }
+
+    private fun observeConversationMarkers() {
+        val controller = (application as? ChatApplication)?.controller ?: return
+        summaryScope.launch {
+            controller.conversationMarkerRevision.collectLatest { revision ->
+                val next = try {
+                    withContext(Dispatchers.IO) {
+                        val running = controller.activeRunOwners().mapNotNullTo(hashSetOf()) {
+                            it.first.value.takeUnless { id -> id.startsWith("voice-call-") }
+                        }
+                        Counts(running.size, ConversationCompletionMarkers.countCompleted(
+                            controller.database.readableDatabase, running))
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w("UserExecution", "Could not read conversation markers", failure)
+                    return@collectLatest
+                }
+                if (instance !== this@UserExecutionService || revision != controller.conversationMarkerRevision.value ||
+                    counts == next) return@collectLatest
+                counts = next
+                refresh()
+            }
+        }
     }
 
     private fun ensureForeground() {
@@ -38,6 +78,7 @@ internal class UserExecutionService : Service() {
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             } else startForeground(NOTIFICATION_ID, notification())
+            postedCounts = counts
             leases.started(current)
         } catch (failure: RuntimeException) {
             Log.e("UserExecution", "Foreground execution could not start", failure)
@@ -70,7 +111,10 @@ internal class UserExecutionService : Service() {
         if (leases.retireIfIdle(current) || !leases.isCurrent(current)) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf(lastStartId)
-        } else getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+        } else if (postedCounts != counts) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+            postedCounts = counts
+        }
     }
 
     private fun notification(): Notification {
@@ -82,8 +126,8 @@ internal class UserExecutionService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_daiyu_stat_cat)
-            .setContentTitle("代鱼任务运行中")
-            .setContentText("任务运行或等待处理中")
+            .setContentTitle("代鱼")
+            .setContentText("${counts.running}个进行中•${counts.completed}个已完成")
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -92,6 +136,7 @@ internal class UserExecutionService : Service() {
     }
 
     override fun onDestroy() {
+        summaryScope.cancel()
         if (instance === this) instance = null
         owner?.let { stopOwned(it) }
         stops.shutdown()

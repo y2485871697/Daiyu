@@ -36,6 +36,16 @@ internal object ConversationCompletionMarkers {
         arrayOf(id.value),
     ).use { c -> if (!c.moveToFirst()) null else Receipt(id.value, c.getString(0), c.getString(1), c.getString(2)) }
 
+    /** One marker per conversation. Like the drawer, running takes precedence over unread. */
+    fun countCompleted(db: SQLiteDatabase, running: Set<String>): Int {
+        val exclude = if (running.isEmpty()) "" else
+            " AND conversation_id NOT IN (${running.joinToString(",") { "?" }})"
+        return db.rawQuery(
+            "SELECT COUNT(*) FROM conversation_completion_markers WHERE conversation_id NOT GLOB 'voice-call-*'" + exclude,
+            running.toTypedArray(),
+        ).use { cursor -> cursor.moveToFirst(); cursor.getInt(0) }
+    }
+
     /** A delayed read acknowledgement cannot clear a newer completed run, even with restored IDs. */
     fun acknowledge(db: SQLiteDatabase, receipt: Receipt): Boolean = db.delete(
         "conversation_completion_markers", "conversation_id=? AND message_id=? AND run_id=? AND token=?",

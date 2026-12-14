@@ -1,5 +1,7 @@
 """Controller wiring guards; JVM tests exercise ownership and actual Android service lifecycle."""
 from pathlib import Path
+import re
+import sqlite3
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -50,6 +52,55 @@ class BackgroundExecutionContract(unittest.TestCase):
             main = (APP / "MainActivity.kt").read_text()
             self.assertNotIn(forbidden, main)
 
+
+    def test_notification_tracks_dots_not_service_leases(self):
+        service = (APP / "execution/UserExecutionService.kt").read_text()
+        controller = (APP / "ChatController.kt").read_text()
+        self.assertIn('.setContentTitle("代鱼")', service)
+        self.assertIn('.setContentText("${counts.running}个进行中•${counts.completed}个已完成")', service)
+        self.assertNotIn('leases.count()', service)
+        self.assertIn('controller.conversationMarkerRevision.collectLatest', service)
+        self.assertIn('withContext(Dispatchers.IO)', service)
+        self.assertIn('controller.activeRunOwners().mapNotNullTo(hashSetOf())', service)
+        self.assertIn('id.startsWith("voice-call-")', service)
+        self.assertIn('ConversationCompletionMarkers.countCompleted(', service)
+        self.assertIn('summaryScope.cancel()', service)
+        for event in ['retainExecution(token, assistant)', 'mainRuns.remove(lifetime.initial.conversationId)',
+                      'ConversationCompletionMarkers.acknowledge(database.writableDatabase, receipt)', 'mutation()']:
+            self.assertIn('conversationMarkersChanged()', controller.split(event, 1)[1][:100])
+        self.assertIn('controller.acknowledgeCompletion(receipt)', (APP / 'MainActivity.kt').read_text())
+
+    def test_sqlite_completion_count_excludes_active_already_read_and_hidden_conversations(self):
+        source = (APP / 'storage/ConversationCompletionMarkers.kt').read_text()
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""PRAGMA foreign_keys=ON;
+            CREATE TABLE conversations(id TEXT PRIMARY KEY);
+            CREATE TABLE messages(id TEXT PRIMARY KEY, conversation_id TEXT, run_id TEXT, role TEXT, status TEXT);
+        """)
+        for statement in re.findall(r'db.execSQL\("""(.*?)"""', source, re.S):
+            db.execute(statement)
+        query = re.search(r'"(SELECT COUNT\(\*\) FROM conversation_completion_markers[^"]+)"', source)[1]
+        exclude = re.search(r'"( AND conversation_id NOT IN \().+?\)"', source)[1]
+
+        def completed(*active):
+            suffix = exclude + ','.join('?' for _ in active) + ')' if active else ''
+            return db.execute(query + suffix, active).fetchone()[0]
+
+        for cid in ['a', 'b', 'voice-call-hidden', 'stopped', 'history']:
+            db.execute('INSERT INTO conversations VALUES(?)', (cid,))
+            db.execute('INSERT INTO messages VALUES(?,?,?, ?, ?)', (cid, cid, cid, 'assistant',
+                       'COMPLETED' if cid == 'history' else 'RUNNING'))
+        self.assertEqual(0, completed())
+        db.execute("UPDATE messages SET status='STOPPED' WHERE id='stopped'")
+        db.execute("UPDATE messages SET status='COMPLETED' WHERE status='RUNNING'")
+        self.assertEqual(2, completed())
+        self.assertEqual(1, completed('a'))
+        self.assertEqual(0, completed('a', 'b'))
+        db.execute("DELETE FROM conversation_completion_markers WHERE conversation_id='a'")
+        self.assertEqual(1, completed())
+        db.execute("DELETE FROM conversations WHERE id='b'")
+        self.assertEqual(0, completed())
 
     def test_foreground_and_background_share_touch_usage_and_tick_rate(self):
         engine = (ROOT / "core-domain/src/main/kotlin/app/daiyu/android/domain/haptics/HapticEngine.kt").read_text()

@@ -15,6 +15,9 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics.ConversationDeleteBlock 
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ImageAcceptanceBlock
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ImageSendMilestone
 import android.app.Application
+import app.daiyu.android.storage.ConversationCompletionMarkers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import android.content.SharedPreferences
 import android.net.Uri
 import app.daiyu.android.assistants.*
@@ -1949,6 +1952,17 @@ class ChatController internal constructor(private val application:Application,
     internal fun activeForKey(conversation: String?): Message? = conversation?.let { activeFor(ConversationId(it)) }
     @Synchronized internal fun activeRunOwners(): Set<Triple<ConversationId, MessageId, RunId>> =
         mainRuns.values.mapTo(linkedSetOf()) { Triple(it.initial.conversationId, it.initial.id, it.initial.runId) }
+
+    // Invalidate only on changes to the drawer dots, not on streaming text or tool progress.
+    private val markerRevision = MutableStateFlow(0L)
+    internal val conversationMarkerRevision: StateFlow<Long> get() = markerRevision
+    @Synchronized private fun conversationMarkersChanged() { markerRevision.value++ }
+    internal fun acknowledgeCompletion(receipt: ConversationCompletionMarkers.Receipt): Boolean {
+        if (!ConversationCompletionMarkers.acknowledge(database.writableDatabase, receipt)) return false
+        conversationMarkersChanged()
+        return true
+    }
+
     private val executionLeases = linkedMapOf<RunId, app.daiyu.android.execution.UserExecutionLeases.Lease>()
     private fun beginExecution(token: Preparation): Boolean {
         if (token.execution != null) return !preparationCancelled(token)
@@ -5448,6 +5462,7 @@ class ChatController internal constructor(private val application:Application,
                 token.video?.let { check(videoSessions.putIfAbsent(run, it) == null) }
                 failedPresentation.remove(conversationId)
                 retainExecution(token, assistant)
+                conversationMarkersChanged()
                 val preview = regenerationPreviews[conversationId]
                 if (preview != null && preview.key == token.revisionKey) {
                     regenerationPreviews[conversationId] = preview.copy(assistantId = assistant.id.value,
@@ -5733,6 +5748,7 @@ class ChatController internal constructor(private val application:Application,
         lifetime.writer.shutdown();lifetime.waiter.shutdown()
         videoSessions.remove(lifetime.initial.runId)?.revoke()
         mainRuns.remove(lifetime.initial.conversationId)
+        conversationMarkersChanged()
         runtimeStore?.releaseRunBindings(lifetime.initial)
         pruneExecutionLeases()
         if (lifetime.modelBinding?.let(deletedCatalogModels::contains) == true) modelDeletionRevision++
@@ -6127,7 +6143,10 @@ class ChatController internal constructor(private val application:Application,
                             regenerationPreviews[conversation] = preview.copy(cutWithoutReply = true)
                         else regenerationPreviews.remove(conversation)
                     }
-                    if (changed) dataRevision++
+                    if (changed) {
+                        dataRevision++
+                        conversationMarkersChanged()
+                    }
                     dataBusy = false
                     if (stableBranch) messageActionReaders--
                     if (closed) { closeStorageWhenIdle(); false } else true
@@ -6818,6 +6837,7 @@ class ChatController internal constructor(private val application:Application,
             closeGenerationOutputReaders(selected)
             recordConversationDelete(RuntimeDiagnostics.Code.DELETE_WORKER_STARTED, deleted.size)
             mutation()
+            conversationMarkersChanged()
             recordConversationDelete(RuntimeDiagnostics.Code.DELETE_COMPLETED, deleted.size)
             check(!database.writableDatabase.inTransaction())
             report("正在清理会话截图，完成后可切换和发送", true)
@@ -6935,7 +6955,10 @@ class ChatController internal constructor(private val application:Application,
                 handler.post {
                     val committed=synchronized(this) {
                         if(closed || dataOperation !== operation) false else {
-                            if(changed) dataRevision++
+                            if (changed) {
+                                dataRevision++
+                                conversationMarkersChanged()
+                            }
                             dataOperation=null;dataStatus=null;dataNotice=notice;dataBusy=false;true
                         }
                     }

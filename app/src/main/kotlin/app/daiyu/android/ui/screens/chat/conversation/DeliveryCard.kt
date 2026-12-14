@@ -7,6 +7,7 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.text.format.Formatter
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,10 +18,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -203,27 +208,27 @@ private fun DeliveryCardContent(
             else -> actions.run(owner, listOf(file), DeliveryAction.OPEN)
         }
     }
+    val single = files.size == 1
+    val tileSize = if (single) 48.dp else 44.dp
+    val secondary = lerp(colors.muted, colors.text, .24f)
+    val wash = remember(colors.dark) {
+        Brush.linearGradient(listOf(Color.Transparent, colors.accent.copy(alpha = if (colors.dark) .08f else .045f)))
+    }
     Column(Modifier.fillMaxWidth().padding(top = 8.dp)
-        .streamingWorkflowSurface(colors.surface, colors.line, 12.dp,
-            if (colors.dark) androidx.compose.ui.graphics.Color(0x05FFFFFF)
-            else androidx.compose.ui.graphics.Color(0x40FFFFFF))
+        .streamingWorkflowSurface(colors.surface, colors.line, 19.dp)
+        .background(wash)
         .testTag("delivery:$turnKey")) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 14.dp, vertical = 5.dp),
-            contentAlignment = Alignment.CenterStart) {
-            Text("交付了 ${files.size} 个文件", color = colors.text,
-                style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium))
-        }
-        shown.forEach { file -> key(file) {
+        shown.forEachIndexed { index, file -> key(file) {
+            if (index > 0) {
+                Box(Modifier.fillMaxWidth().padding(start = 14.dp + tileSize + 12.dp, end = 14.dp)
+                    .height(1.dp).background(colors.line.copy(alpha = colors.line.alpha * .7f)))
+            }
             val missing = file !in ready
             val sample = (prepared.thumbnails[file] ?: extraThumbnails?.get(file)).takeUnless { missing }
             val ext = file.extension
-            val tint = when (ext) {
-                "xlsx", "xls", "csv", "apk" -> colors.success
-                "pdf" -> colors.error
-                "zip", "7z", "json" -> colors.warning
-                else -> colors.accent
-            }
-            Row(Modifier.fillMaxWidth().padding(end = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            val format = remember(ext) { deliveryFormat(ext) }
+            val inset = if (single) 15.dp else 11.dp
+            Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).combinedClickable(
                     enabled = canInteract, role = Role.Button, interactionSource = null, indication = null,
                     onClickLabel = "安装应用".takeIf { ext == "apk" && !missing },
@@ -231,47 +236,55 @@ private fun DeliveryCardContent(
                     onLongClick = { menu = file },
                     onClick = { if (missing) menu = file else open(file) },
                 )
-                    .padding(start = 10.dp, top = 7.dp, bottom = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                    Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                        if (sample?.image != null) Image(sample.image.asImageBitmap(), null, Modifier.size(34.dp), contentScale = ContentScale.Crop)
-                        else Icon(ToolOperationIcons.operation(when (ext) {
-                            "apk" -> "install"
-                            "pdf" -> "file"
-                            "xlsx", "xls", "csv" -> "panel"
-                            "zip", "7z", "rar" -> "folder"
-                            "json", "kt", "java", "js", "py", "html" -> "generic"
-                            else -> "file"
-                        }), null, Modifier.size(21.dp), tint = tint)
-                    }
+                    .padding(start = 14.dp, top = inset, bottom = inset),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    DeliveryTile(Modifier.size(tileSize), sample, format, ext, missing, colors)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(file.name, color = colors.text, fontWeight = FontWeight.Medium, fontSize = 14.sp,
+                        Text(file.name, color = if (missing) secondary else colors.text,
+                            fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 21.sp,
                             maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                        val description = sample?.appInfo ?: file.request.description.ifBlank { ext.uppercase().ifBlank { "文件" } }
-                        Text(if (missing) "文件已失效或工作区已切换" else "$description · ${Formatter.formatShortFileSize(context, file.bytes)}",
-                            color = if (missing) colors.error else colors.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (missing) {
+                            Text("文件已失效或工作区已切换", color = colors.error, fontSize = 12.sp,
+                                lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        } else {
+                            val description = sample?.appInfo ?: file.request.description.ifBlank { ext.uppercase().ifBlank { "文件" } }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(description, Modifier.weight(1f, fill = false), color = secondary,
+                                    fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(" · ${Formatter.formatShortFileSize(context, file.bytes)}", color = secondary,
+                                    fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 }
                 ConversationIconButton(onClick = { menu = file }, enabled = canInteract, minWidth = 44.dp, minHeight = 44.dp) {
-                    Icon(DaiyuIcons.ChevronDown, "展开 ${file.name} 的操作菜单", Modifier.size(18.dp), tint = colors.muted)
+                    Icon(DaiyuIcons.ChevronDown, "展开 ${file.name} 的操作菜单", Modifier.size(20.dp), tint = secondary)
                 }
             }
         } }
         if (files.size > 4) ConversationTextButton(if (expanded) "收起文件" else "展开其余 ${files.size - 3} 个文件",
             { expanded = !expanded }, Modifier.align(Alignment.CenterHorizontally), enabled = canInteract)
-        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.line))
+        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 7.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             Text(when {
                 ready.size != files.size -> "${ready.size} 个可用"
-                else -> "共 ${Formatter.formatShortFileSize(context, ready.sumOf { it.bytes })}"
-            }, modifier = Modifier.weight(1f), color = colors.muted, fontSize = 12.sp,
+                single -> deliveryFormat(files.first().extension).label
+                else -> "${files.size} 个文件 · ${Formatter.formatShortFileSize(context, ready.sumOf { it.bytes })}"
+            }, modifier = Modifier.weight(1f), color = secondary, fontSize = 12.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            // A recheck keeps the last complete presentation mounted until its replacement is ready.
-            ConversationTextButton(when {
-                files.size == 1 -> "保存到手机"
-                ready.isNotEmpty() && ready.size < files.size -> "保存可用文件"
-                else -> "全部保存"
-            }, { actions.run(owner, ready, DeliveryAction.SAVE) }, enabled = canInteract && ready.isNotEmpty())
+            val enabled = canInteract && ready.isNotEmpty()
+            val saveColor = if (enabled) colors.accent else colors.muted.copy(alpha = .6f)
+            Row(Modifier.conversationClickable(enabled = enabled) { actions.run(owner, ready, DeliveryAction.SAVE) }
+                .heightIn(min = 44.dp).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Icon(DaiyuIcons.Import, null, Modifier.size(17.dp), tint = saveColor)
+                Text(when {
+                    files.size == 1 -> "保存到手机"
+                    ready.size < files.size && ready.isNotEmpty() -> "保存可用文件"
+                    else -> "全部保存"
+                }, color = saveColor, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
         }
     }
     if (canInteract) menu?.let { file ->
@@ -307,6 +320,67 @@ private fun DeliveryCardContent(
                 sample?.text?.let { text -> SelectionContainer {
                     Text(text, style = MiuixTheme.textStyles.footnote1.copy(fontFamily = FontFamily.Monospace))
                 } }
+            }
+        }
+    }
+}
+
+// Display only: opening and available actions still depend on the verified file above.
+private enum class DeliveryFormat(val label: String, val icon: ImageVector, val tone: DaiyuFeatureColor) {
+    APP("Android 安装包", DaiyuIcons.AppIcon, DaiyuFeatureColor.BLUE),
+    DOCUMENT("文档", DaiyuIcons.File, DaiyuFeatureColor.BLUE),
+    PDF("PDF 文档", DaiyuIcons.File, DaiyuFeatureColor.ROSE),
+    SHEET("电子表格", DaiyuIcons.Chart, DaiyuFeatureColor.TEAL),
+    SLIDES("演示文稿", DaiyuIcons.File, DaiyuFeatureColor.AMBER),
+    PICTURE("图片", DaiyuIcons.Image, DaiyuFeatureColor.VIOLET),
+    VIDEO("视频", DaiyuIcons.Video, DaiyuFeatureColor.VIOLET),
+    AUDIO("音频", DaiyuIcons.Speak, DaiyuFeatureColor.ROSE),
+    ARCHIVE("压缩包", DaiyuIcons.Folder, DaiyuFeatureColor.AMBER),
+    WEB("网页", DaiyuIcons.Browser, DaiyuFeatureColor.AMBER),
+    CODE("源代码", DaiyuIcons.Terminal, DaiyuFeatureColor.VIOLET),
+    CONFIG("配置文件", DaiyuIcons.Terminal, DaiyuFeatureColor.TEAL),
+    TEXT("文本文件", DaiyuIcons.File, DaiyuFeatureColor.TEAL),
+    OTHER("文件", DaiyuIcons.File, DaiyuFeatureColor.VIOLET),
+}
+
+private fun deliveryFormat(ext: String): DeliveryFormat = when (ext) {
+    "apk" -> DeliveryFormat.APP
+    "pdf" -> DeliveryFormat.PDF
+    "doc", "docx", "odt", "rtf", "epub" -> DeliveryFormat.DOCUMENT
+    "xls", "xlsx", "csv", "tsv", "ods" -> DeliveryFormat.SHEET
+    "ppt", "pptx", "odp" -> DeliveryFormat.SLIDES
+    "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "svg", "bmp", "avif" -> DeliveryFormat.PICTURE
+    "mp4", "mov", "webm", "mkv", "avi", "m4v", "3gp" -> DeliveryFormat.VIDEO
+    "mp3", "m4a", "wav", "aac", "ogg", "flac", "opus" -> DeliveryFormat.AUDIO
+    "zip", "7z", "rar", "tar", "gz", "xz", "bz2", "tgz" -> DeliveryFormat.ARCHIVE
+    "html", "htm" -> DeliveryFormat.WEB
+    "json", "jsonl", "toml", "ini", "xml", "yaml", "yml" -> DeliveryFormat.CONFIG
+    "kt", "kts", "java", "js", "ts", "css", "py", "sh", "c", "cpp", "h", "go", "rs" -> DeliveryFormat.CODE
+    "txt", "md", "log" -> DeliveryFormat.TEXT
+    else -> DeliveryFormat.OTHER
+}
+
+@Composable
+private fun DeliveryTile(
+    modifier: Modifier, sample: Sample?, format: DeliveryFormat, ext: String, missing: Boolean, colors: ConversationColors,
+) {
+    val tint = when {
+        missing -> colors.muted
+        colors.dark -> format.tone.dark
+        else -> format.tone.light
+    }
+    val tile = modifier.clip(RoundedCornerShape(12.dp))
+    if (sample?.image != null) {
+        Image(sample.image.asImageBitmap(), null, tile, contentScale = ContentScale.Crop)
+    } else {
+        val badge = ext.takeIf { it.length in 1..5 && it.all { c -> c in 'a'..'z' || c in '0'..'9' } }
+        val showBadge = badge != null && LocalDensity.current.fontScale <= 1.25f
+        Column(tile.background(tint.copy(alpha = if (colors.dark) .16f else .10f)),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Icon(format.icon, null, Modifier.size(if (showBadge) 20.dp else 24.dp), tint = tint)
+            if (showBadge) {
+                Text(ext.uppercase(), color = tint, fontSize = 8.sp, lineHeight = 11.sp,
+                    fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
     }

@@ -72,10 +72,13 @@ class DeliveryFilesContract(unittest.TestCase):
         for token in ('Icon(option.icon', 'DaiyuIcons.ChevronRight', 'verticalScroll', 'finishSelection', 'option.onSelect()'):
             self.assertIn(token, menu)
 
-    def test_card_header_is_text_only_and_file_menu_has_expand_affordance(self):
+    def test_card_moves_count_to_footer_and_keeps_independent_file_menu(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         header = card.split('.testTag("delivery:$turnKey")) {', 1)[1].split('shown.forEach', 1)[0]
-        self.assertIn('Text("交付了 ${files.size} 个文件"', header)
+        self.assertNotIn('交付了', header)
+        footer = card.split('if (files.size > 4) ConversationTextButton', 1)[1].split('if (canInteract) menu?.let', 1)[0]
+        self.assertIn('single -> deliveryFormat(files.first().extension).label', footer)
+        self.assertIn('${files.size} 个文件 · ${Formatter.formatShortFileSize', footer)
         self.assertNotIn('Icon(', header)
         trigger = card.split('ConversationIconButton(onClick = { menu = file }', 1)[1].split('}', 1)[0]
         self.assertIn('minWidth = 44.dp, minHeight = 44.dp', trigger)
@@ -112,12 +115,27 @@ class DeliveryFilesContract(unittest.TestCase):
     def test_checked_card_footer_has_save_button_even_when_files_are_unavailable(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         footer = card.split('if (files.size > 4) ConversationTextButton', 1)[1].split('if (canInteract) menu?.let', 1)[0]
-        self.assertRegex(footer, r'\n +ConversationTextButton\(when \{')
+        self.assertIn('val enabled = canInteract && ready.isNotEmpty()', footer)
+        self.assertIn('Icon(DaiyuIcons.Import', footer)
+        self.assertIn('heightIn(min = 44.dp)', footer)
         self.assertIn('files.size == 1 -> "保存到手机"', footer)
-        self.assertIn('DeliveryAction.SAVE) }, enabled = canInteract && ready.isNotEmpty())', footer)
-        button = (CHAT / 'ConversationAppearance.kt').read_text().split('fun ConversationTextButton(', 1)[1]
-        self.assertIn('conversationClickable(enabled = enabled, onClick = onClick)', button)
-        self.assertIn('color = conversationColors().accent', button)
+        self.assertIn('conversationClickable(enabled = enabled) { actions.run(owner, ready, DeliveryAction.SAVE) }', footer)
+        self.assertIn('"保存可用文件"', footer)
+        self.assertIn('"全部保存"', footer)
+
+    def test_delivery_types_are_visual_only_and_keep_size_separate(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        row = card.split('shown.forEachIndexed', 1)[1].split('if (files.size > 4)', 1)[0]
+        self.assertIn('TextOverflow.MiddleEllipsis', row)
+        self.assertIn('Text(description, Modifier.weight(1f, fill = false)', row)
+        self.assertIn('Text(" · ${Formatter.formatShortFileSize(context, file.bytes)}"', row)
+        mapping = card.split('private fun deliveryFormat(', 1)[1].split('@Composable', 1)[0]
+        for ext, kind in [('apk', 'APP'), ('pdf', 'PDF'), ('docx', 'DOCUMENT'), ('xlsx', 'SHEET'),
+                          ('pptx', 'SLIDES'), ('png', 'PICTURE'), ('mp4', 'VIDEO'), ('mp3', 'AUDIO'),
+                          ('7z', 'ARCHIVE'), ('html', 'WEB'), ('kt', 'CODE'), ('json', 'CONFIG'), ('md', 'TEXT')]:
+            self.assertRegex(mapping, rf'"{ext}"[^\n]* -> DeliveryFormat\.{kind}\b')
+        self.assertIn('else -> DeliveryFormat.OTHER', mapping)
+        self.assertNotIn('deliveryFormat(', card.split('fun open(file: DeliveryFile)', 1)[1].split('val single =', 1)[0])
 
     def test_locate_rebases_verified_receipt_and_targets_the_file_in_the_browser(self):
         actions = (SRC / 'delivery/DeliveryActions.kt').read_text()

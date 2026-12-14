@@ -95,7 +95,8 @@ internal class VirtualScreenSession(private val backend: ScreenBackend, private 
             display = id
         } else {
             if (!create || display != null) throw Denied("VIRTUAL_SCREEN_NEEDS_LAUNCH")
-            val made = request("create_screen", "为后台应用创建虚拟屏", options.display(), true).data
+            // Omit display arguments so Android Virtual Screen uses its own saved configuration.
+            val made = request("create_screen", "为后台应用创建虚拟屏", write = true).data
             check(made.getInt("display_id") > 0)
             display = made.getString("session_id"); created = true
         }

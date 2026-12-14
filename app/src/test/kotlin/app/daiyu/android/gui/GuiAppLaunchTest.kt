@@ -191,7 +191,11 @@ class GuiAppLaunchTest {
                 "acquire_control" -> result.put("lease_token", "private")
                 "list_apps" -> result.put("applications", org.json.JSONArray().put(JSONObject()
                     .put("package", target).put("component", "$target/.Main")))
-                "create_screen" -> { active = true; result.put("display_id", 7).put("session_id", "own") }
+                "create_screen" -> {
+                    assertEquals(setOf("lease_token"), args.keys().asSequence().toSet())
+                    active = true
+                    result.put("display_id", 7).put("session_id", "own")
+                }
                 "get_status" -> if (active) result.put("display_id", 7).put("session_id", "own")
                 "observe" -> if (taken) result.put("ok", false).put("code", "LEASE_REQUIRED") else
                     result.put("session_id", "own").put("observation_id", "upstream").put("package", target)
@@ -202,6 +206,14 @@ class GuiAppLaunchTest {
             return ScreenReply(result)
         }
         fun session() = VirtualScreenSession(this, ScreenOptions(), { true }, service.packageName)
+    }
+    @Test fun externalScreenIgnoresLegacyDisplayOverridesAndPreservesTaskPolicy() {
+        val saved = ScreenOptions.decode("""{"width":720,"height":1600,"density":300,"allow_screen_off":true,
+            "screenshots":false,"reuse":true,"close":true}""")
+        assertEquals(ScreenOptions(screenshots = false, reuse = true, closeCreated = true), saved)
+        val encoded = saved.encode()
+        assertEquals(setOf("screenshots", "reuse", "close"), JSONObject(encoded).keys().asSequence().toSet())
+        assertEquals(saved, ScreenOptions.decode(encoded))
     }
     @Test fun externalScreenRoutesOneRunAndConsumesNodeIdentityWithoutPhysicalAccess() {
         val external = External()

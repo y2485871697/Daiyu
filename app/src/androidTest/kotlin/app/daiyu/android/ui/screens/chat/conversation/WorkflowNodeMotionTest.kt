@@ -95,7 +95,7 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
                                     onVisibleAdvance = { visibleAdvances.incrementAndGet() })
                             } else if (incoming != null) WorkflowLineScope(WorkflowLineMotion(incoming = WorkflowLinePart(incoming, 1, 2)), 0.dp) {
                                 WorkStepRow(rows.first(), flowRunning = flowRunning)
-                            } else MessageContent(content(), ChatScreenActions(), null,
+                            } else MessageContent(content(), null,
                                 markdown = false, flowRunning = flowRunning, workflowTimeline = true,
                                 entryVisible = { it != "tool:motion-b" || nextAdmitted })
                         }

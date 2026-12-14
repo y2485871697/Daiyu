@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,6 +27,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 internal val LocalPageContentActive = compositionLocalOf { true }
 internal val LocalPageInputOwned = compositionLocalOf { true }
 
+@Stable
+private class RetainedContentSlot(initial: @Composable (Boolean) -> Unit) {
+    var content: @Composable (Boolean) -> Unit = initial
+}
+
 private class RetainedPageLifecycle : LifecycleOwner {
     val registry = LifecycleRegistry(this)
     private var closed = false
@@ -45,7 +51,7 @@ private class RetainedPageLifecycle : LifecycleOwner {
     }
 }
 
-/** One already visited target stays measured; a hidden target is never placed or started. */
+/** Keep the visited composition, but do not measure, place, or start it while covered. */
 @Composable
 internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: Boolean = active, content: @Composable (Boolean) -> Unit) {
     var visited by remember { mutableStateOf(false) }
@@ -62,13 +68,27 @@ internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: 
     }
     SideEffect { owner.update(parent.lifecycle.currentState, active) }
     DisposableEffect(owner) { onDispose { owner.close() } }
+    // The parent destination is rebuilt while a retained page is covered. Keep a
+    // stable composition entry so the hidden page can be skipped instead of
+    // re-entering its entire chat tree on every destination update. The holder is
+    // deliberately non-state: the latest lambda is consumed when the page becomes
+    // active again, without disposing the retained nodes or their remember state.
+    val contentSlot = remember { RetainedContentSlot(content) }
+    contentSlot.content = content
+    val stableContent = remember(contentSlot) {
+        @Composable { currentActive: Boolean -> contentSlot.content(currentActive) }
+    }
     CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalPageContentActive provides active,
         LocalPageInputOwned provides inputOwned) {
         Box(Modifier.fillMaxSize().focusProperties { canFocus = inputOwned }
             .then(if (visible) Modifier else Modifier.clearAndSetSemantics {})
             .layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                layout(placeable.width, placeable.height) { if (visible) placeable.place(0, 0) }
-            }) { content(active) }
+                if (!visible) {
+                    layout(constraints.minWidth, constraints.minHeight) {}
+                } else {
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                }
+            }) { stableContent(active) }
     }
 }

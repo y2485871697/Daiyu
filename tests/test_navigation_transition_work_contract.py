@@ -1,0 +1,65 @@
+"""Source guardrails; device tests exercise the actual layout and effect scheduling."""
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / 'app/src/main/kotlin/app/daiyu/android/ui'
+ANDROID = ROOT / 'app/src/androidTest/kotlin/app/daiyu/android'
+CHAT = APP / 'screens/chat/conversation'
+SETTINGS = APP / 'screens/settings'
+
+
+class NavigationTransitionWorkContract(unittest.TestCase):
+    def test_covered_root_retains_lifecycle_and_slots_but_bypasses_measurement(self):
+        source = (APP / 'navigation/PageRetainedContent.kt').read_text()
+        layout = source.split('.layout { measurable, constraints ->', 1)[1]
+        covered, visible = layout.split('} else {', 1)
+        self.assertIn('if (!visible)', covered)
+        self.assertNotIn('measurable.measure', covered)
+        self.assertIn('measurable.measure(constraints)', visible)
+        self.assertIn('val stableContent = remember(contentSlot)', source)
+        self.assertIn('stableContent(active)', visible)
+        self.assertIn('minOf(parent, Lifecycle.State.CREATED)', source)
+        test = (ANDROID / 'ui/navigation/PageRetainedContentActivityTest.kt').read_text()
+        self.assertIn('fun testCoveredRootDoesNotMeasureUntilTheSameInstanceReturns()', test)
+
+    def test_nonvisual_diagnostics_work_is_deferred_and_only_its_rows_read_the_result(self):
+        navigation = (APP / 'navigation/PageBackGestures.kt').read_text()
+        self.assertIn('LocalPageEntering provides (activeDeparture && departure?.forward == true)', navigation)
+        diagnostics = (SETTINGS / 'SettingsDiagnosticsHost.kt').read_text()
+        gate, after = diagnostics.split('    if (started) {', 1)
+        self.assertIn('if (!entering)', gate)
+        self.assertIn('withFrameNanos { }', gate)
+        self.assertNotIn('rememberSettingsDiagnostics(store, isCurrent)', gate)
+        self.assertIn('val ui = rememberSettingsDiagnostics(store, isCurrent)', after)
+        self.assertIn('pickerReturned && resumed && LocalWindowInfo.current.isWindowFocused', after)
+        home = (SETTINGS / 'SettingsHomeScreen.kt').read_text()
+        self.assertIn('SettingsDiagnosticRow(entry, diagnostics.value)', home)
+        self.assertEqual(1, home.count('diagnostics.value'))
+        self.assertIn('diagnosticsUi.value.retirePicker()', home)
+        test = (ANDROID / 'SettingsDiagnosticsActivityTest.kt').read_text()
+        self.assertIn('fun testDiagnosticsHostDoesNotPublishOrStartUntilForwardIsIdle()', test)
+
+    def test_message_actions_do_not_invalidate_the_pure_body_renderer(self):
+        body = (CHAT / 'MessageContent.kt').read_text()
+        self.assertNotIn('ChatScreenActions', body)
+        listing = (CHAT / 'ChatMessageList.kt').read_text()
+        text = listing.split('private fun AssistantTextContent(', 1)[1].split('internal fun UserMessageText(', 1)[0]
+        self.assertNotIn('ChatScreenActions', text)
+        self.assertIn('MessageActionBar(actionTurn.actionKey, actions,', listing)
+        # An already running entrance still sees route revocation; a static row does not need it.
+        entrance = (CHAT / 'ReplyEntrance.kt').read_text()
+        self.assertIn('eligible && allowed && LocalChatPresentationActive.current', entrance)
+        self.assertIn('} ?: return this\n    val active = allowed && LocalChatPresentationActive.current', entrance)
+
+    def test_route_can_pause_the_reveal_without_recomputing_the_markdown_source_shape(self):
+        reveal = (CHAT / 'MarkdownTyping.kt').read_text()
+        self.assertIn('val partIds = remember(sources) { sources.map { it.id } }', reveal)
+        self.assertIn('val exactProjection = remember(projection, sources)', reveal)
+        self.assertIn('val compatible = remember(projection, baseline, sources, allowBaselinePrefix)', reveal)
+        self.assertIn('val typingPaused = playback?.paused == true || !presentationActive || cursorDetached', reveal)
+        self.assertIn('remember(motion, sources, typingPaused, cursorDetached)', reveal)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,5 +1,9 @@
 package app.daiyu.android
 
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.SemanticsActions
 import android.app.Activity
@@ -10,6 +14,10 @@ import android.net.Uri
 import android.view.WindowManager.LayoutParams
 import androidx.compose.ui.test.*
 import app.daiyu.android.diagnostics.DiagnosticEvent
+import app.daiyu.android.ui.navigation.LocalPageEntering
+import app.daiyu.android.ui.screens.settings.SettingsDiagnosticsHost
+import app.daiyu.android.ui.screens.settings.SettingsDiagnosticsUi
+import app.daiyu.android.ui.screens.settings.rememberSettingsDiagnosticsSlot
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -18,6 +26,32 @@ import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 
 class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
+    fun testDiagnosticsHostDoesNotPublishOrStartUntilForwardIsIdle() {
+        val entering = mutableStateOf(true)
+        lateinit var output: MutableState<SettingsDiagnosticsUi>
+        mainThread {
+            activity.setContent {
+                CompositionLocalProvider(LocalPageEntering provides entering.value) {
+                    val slot = rememberSettingsDiagnosticsSlot()
+                    output = slot
+                    SettingsDiagnosticsHost(store = null, isCurrent = { true }, output = slot)
+                }
+            }
+        }
+        ui.runOnIdle {
+            assertFalse(output.value.state.loaded)
+            assertTrue(output.value.busy)
+        }
+        mainThread { entering.value = false }
+        ui.runOnIdle {
+            assertTrue(output.value.state.loaded)
+            assertFalse(output.value.busy)
+        }
+        // Future forward changes in the same visit must not reset the diagnostics owner.
+        mainThread { entering.value = true }
+        ui.runOnIdle { assertTrue(output.value.state.loaded) }
+    }
+
     private fun openDiagnostics() {
         openSettings()
         node("settings-search").assertDoesNotExist()

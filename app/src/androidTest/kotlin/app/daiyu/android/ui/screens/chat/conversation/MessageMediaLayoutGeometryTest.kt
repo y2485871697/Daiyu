@@ -194,7 +194,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         mount {
             for (workflow in listOf(false, true)) {
                 Box(Modifier.testTag("default-entry:$workflow")) {
-                    MessageContent(listOf(MessageContentUi.Text("short", "短")), ChatScreenActions(), null,
+                    MessageContent(listOf(MessageContentUi.Text("short", "短")), null,
                         markdown = false, workflowTimeline = workflow,
                         textBody = { text, modifier -> Text(text.text, modifier) })
                 }
@@ -212,7 +212,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         val content = listOf(MessageContentUi.Text("long", "长文字保持正常宽度与完整行数，不受窄图约束。".repeat(12)),
             MessageContentUi.Image(image(1)), MessageContentUi.Text("after", "图片之后的文字"))
         mount {
-            MessageContent(content, ChatScreenActions(), MessageImageLoader { _, _, _ -> ImageBitmap(100, 200) },
+            MessageContent(content, MessageImageLoader { _, _, _ -> ImageBitmap(100, 200) },
                 markdown = false, textBody = { text, modifier -> Text(text.text, modifier) })
         }
         waitForImages(1)
@@ -236,7 +236,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         val content = listOf(MessageContentUi.Image(image(1)), MessageContentUi.Image(image(2)),
             MessageContentUi.Image(image(3, width = 200, height = 100)), MessageContentUi.Text("after", "后文"))
         mount {
-            MessageContent(content, ChatScreenActions(), MessageImageLoader { _, ref, _ ->
+            MessageContent(content, MessageImageLoader { _, ref, _ ->
                 release.await()
                 if (ref.id.endsWith("2")) null else ImageBitmap(100, 100)
             }, markdown = false, textBody = { text, modifier -> Text(text.text, modifier) })
@@ -256,7 +256,7 @@ class MessageMediaLayoutGeometryTest : WiredActivityTestCase() {
         val content = listOf(MessageContentUi.Image(image(1)), MessageContentUi.Image(image(2)),
             MessageContentUi.Text("barrier", "不可跨越的文字"), MessageContentUi.Image(image(3)))
         mount {
-            MessageContent(content, ChatScreenActions(), MessageImageLoader { _, _, _ -> ImageBitmap(100, 200) },
+            MessageContent(content, MessageImageLoader { _, _, _ -> ImageBitmap(100, 200) },
                 markdown = false, textBody = { text, modifier -> Text(text.text, modifier) })
         }
         waitForImages(3)

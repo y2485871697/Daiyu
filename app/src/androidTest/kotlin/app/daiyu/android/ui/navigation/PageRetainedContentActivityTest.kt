@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.IntSize
@@ -61,9 +62,12 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
     private var scopeKey by mutableStateOf(0)
     private var mounts = 0
     private var disposals = 0
+    private var rootMeasures = 0
+    private var measureInput by mutableStateOf(0)
     private var rootBacks = 0
     private var detailBacks = 0
     private var rootActive = false
+    private var rootCompositions = 0
     private var rootOwner: LifecycleOwner? = null
     private val owners = mutableListOf<LifecycleOwner>()
 
@@ -89,9 +93,16 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
                                     owners.add(owner)
                                     onDispose { disposals++ }
                                 }
-                                SideEffect { rootOwner = owner; rootActive = active }
+                                SideEffect { rootOwner = owner; rootActive = active; rootCompositions++ }
                                 PageBackHandler { rootBacks++ }
-                                Box(Modifier.fillMaxSize().background(Color.Red).testTag("retained-root"))
+                                Box(Modifier.fillMaxSize().layout { measurable, constraints ->
+                                    // A new input requests a real remeasure, not just a recomposition.
+                                    val inset = measureInput
+                                    rootMeasures++
+                                    val width = (constraints.maxWidth - inset).coerceAtLeast(0)
+                                    val child = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+                                    layout(child.width, child.height) { child.place(0, 0) }
+                                }.background(Color.Red).testTag("retained-root"))
                             },
                         ) {
                             if (rendered != "chat") {
@@ -113,9 +124,12 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         val owner = checkNotNull(rootOwner)
         assertTrue(rootActive)
         assertEquals(Lifecycle.State.RESUMED, owner.lifecycle.currentState)
+        val mountedCompositionCount = rootCompositions
         for (next in listOf("settings", "providers", "models")) {
             mainThread { route = next }
             ui.onNodeWithTag("detail-root").assertIsDisplayed()
+            assertEquals("hidden retained root must not recompose for destination-only state",
+                mountedCompositionCount, rootCompositions)
             ui.onNodeWithTag("retained-root").assertDoesNotExist()
             assertEquals(1, mounts)
             assertEquals(0, disposals)
@@ -135,6 +149,29 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         assertEquals(0, rootBacks)
         assertTrue(rootActive)
         assertEquals(Lifecycle.State.RESUMED, owner.lifecycle.currentState)
+    }
+
+    fun testCoveredRootDoesNotMeasureUntilTheSameInstanceReturns() {
+        mount()
+        val original = ui.onNodeWithTag("retained-root").fetchSemanticsNode().id
+        val owner = checkNotNull(rootOwner)
+        val measured = ui.runOnIdle { rootMeasures }
+        mainThread { route = "settings"; measureInput++ }
+        ui.onNodeWithTag("detail-root").assertIsDisplayed()
+        mainThread { measureInput++ }
+        ui.runOnIdle {
+            assertEquals(measured, rootMeasures)
+            assertEquals(Lifecycle.State.CREATED, owner.lifecycle.currentState)
+            assertEquals(0, disposals)
+        }
+        mainThread { route = "chat" }
+        ui.onNodeWithTag("retained-root").assertIsDisplayed()
+        assertEquals(original, ui.onNodeWithTag("retained-root").fetchSemanticsNode().id)
+        ui.runOnIdle {
+            assertTrue(rootMeasures > measured)
+            assertSame(owner, rootOwner)
+            assertEquals(1, mounts)
+        }
     }
 
     private val localCompositions = IntArray(5)

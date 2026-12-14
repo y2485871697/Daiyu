@@ -280,6 +280,8 @@ private class PageBackCallbackSession {
     }
 }
 
+// Effective forward motion, not per-frame progress. Optional page work can wait for it to end.
+internal val LocalPageEntering = compositionLocalOf { false }
 internal val LocalPageBackPreviewFrame = compositionLocalOf<PageBackPreviewLayers.Frame?> { null }
 
 /** Records only the page body when a surrounding overlay is not part of its back target. */
@@ -672,7 +674,8 @@ internal fun PageBackGestureHost(
         state.transitionBlocked = false
     }
     CompositionLocalProvider(LocalPageBackGesture provides state, LocalPageBackToolbarReturn provides toolbarBack, LocalPageBackStackPath provides stackPath,
-        LocalPageBackPreviewFrame provides frame.takeIf { captureFromContent }) {
+        LocalPageBackPreviewFrame provides frame.takeIf { captureFromContent },
+        LocalPageEntering provides (activeDeparture && departure?.forward == true)) {
         Box(modifier.fillMaxSize().testTag("page-back-host").clipToBounds().background(background).onSizeChanged { viewport = it }.then(
             if (canNavigateBack && swipeDismissEnabled && resumed && !imeVisible) Modifier.pointerInput(state, layoutDirection) {
                 val direction = if (layoutDirection == LayoutDirection.Ltr) 1f else -1f

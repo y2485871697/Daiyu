@@ -819,7 +819,7 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         var content by mutableStateOf(initial)
         var running by mutableStateOf(true)
         mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-            MessageContent(content, ChatScreenActions(), null, markdown = true, flowRunning = running,
+            MessageContent(content, null, markdown = true, flowRunning = running,
                 toolContent = { Text("mixed tool detail") },
                 reasoningBody = { reasoning, connector -> ReasoningStepRow("mixed", reasoning, connector,
                     generationComplete = !running) })

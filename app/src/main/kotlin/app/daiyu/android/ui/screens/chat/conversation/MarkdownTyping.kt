@@ -253,15 +253,21 @@ internal fun rememberMarkdownReveal(
         presentationLane?.let { slot -> playback?.control?.lane(slot, identity, resetEpoch) { initialBaseline ?: sources } }
     }
     val baseline = remember(identity, resetEpoch, retainedLane) { retainedLane?.baseline ?: (initialBaseline ?: sources).toList() }
-    val baselineProjection = if (sources == baseline) projection else rememberMarkdownProjection(baseline.map { it.text },
-        windows = baseline.map { it.window })
-    val baselineLength = remember(baselineProjection, baseline, sources == baseline, allowBaselinePrefix) {
-        if (baseline.isEmpty()) 0 else markdownTypingBaselineLength(baselineProjection, baseline.map { it.text }, allowPrefix = sources == baseline && allowBaselinePrefix,
-            windows = baseline.map { it.window })
+    // Route activation changes the clock, not the shape or compatibility of these sources.
+    val baselineTexts = remember(baseline) { baseline.map { it.text } }
+    val baselineWindows = remember(baseline) { baseline.map { it.window } }
+    val matchesBaseline = remember(sources, baseline) { sources == baseline }
+    val baselineProjection = if (matchesBaseline) projection else rememberMarkdownProjection(baselineTexts,
+        windows = baselineWindows)
+    val baselineLength = remember(baselineProjection, baseline, matchesBaseline, allowBaselinePrefix) {
+        if (baseline.isEmpty()) 0 else markdownTypingBaselineLength(baselineProjection, baselineTexts,
+            allowPrefix = matchesBaseline && allowBaselinePrefix, windows = baselineWindows)
     }
-    val partIds = sources.map { it.id }
-    val compatible = projection?.let { allowBaselinePrefix || isMarkdownAppend(baseline.map { it.text }, it.sources) ||
-        !markdownTypingAppends(baseline, sources) } == true
+    val partIds = remember(sources) { sources.map { it.id } }
+    val compatible = remember(projection, baseline, sources, allowBaselinePrefix) {
+        projection?.let { allowBaselinePrefix || isMarkdownAppend(baselineTexts, it.sources) ||
+            !markdownTypingAppends(baseline, sources) } == true
+    }
     val parts = remember(partIds, projection, compatible) {
         projection?.takeIf { compatible }?.let { parsed -> partIds.take(parsed.sources.size).mapIndexed { index, id ->
             val displayed = MarkdownTypingSource(id, parsed.sources[index], parsed.windows.getOrNull(index))
@@ -275,8 +281,10 @@ internal fun rememberMarkdownReveal(
         if (!cursorDetached) motion.receive(sources, receiptClock(), paused = typingPaused)
         motion
     }
-    val exactProjection = projection?.sources == sources.map { it.text } &&
-        projection?.windows.orEmpty() == sources.map { it.window }.takeIf { it.any { window -> window != null } }.orEmpty()
+    val exactProjection = remember(projection, sources) {
+        projection?.sources == sources.map { it.text } &&
+            projection?.windows.orEmpty() == sources.map { it.window }.takeIf { it.any { window -> window != null } }.orEmpty()
+    }
     val targetTerminal = terminal && exactProjection
     val restoreSources = reopenedSources.takeUnless { playback?.let { it.paused || it.control.stopped } == true }.orEmpty()
     val restoreProjection = if (restoreSources.isEmpty() || restoreSources == sources) null else
@@ -444,8 +452,10 @@ internal fun rememberMarkdownReveal(
     DisposableEffect(clearance, clearanceOwner) {
         onDispose { clearance?.setTypingPending(clearanceOwner, false) }
     }
-    val exact = exactProjection && baselineLength != null && target != null &&
-        target.parts == parts && target.parts.map { it.source } == sources
+    val exact = remember(exactProjection, baselineLength, target, parts, sources) {
+        exactProjection && baselineLength != null && target != null &&
+            target.parts == parts && target.parts.map { it.source } == sources
+    }
     // The layout frontier may already admit the entire received snapshot; only the initial baseline is silent.
     val inkBaseline = remember(streamSnapshot, baselineProjection, baseline, parts) {
         if (!streamSnapshot) null else {

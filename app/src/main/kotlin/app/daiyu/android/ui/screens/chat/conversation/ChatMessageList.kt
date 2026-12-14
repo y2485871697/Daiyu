@@ -3125,11 +3125,11 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
                 .background(conversationColors().bubble)
                 .padding(horizontal = 12.dp, vertical = 9.dp)) {
                 if (turn.pending && turn.editMedia != null) {
-                    PendingEditMedia(turn.text, turn.editMedia, actions, imageLoader)
+                    PendingEditMedia(turn.text, turn.editMedia, imageLoader)
                 } else if (turn.pending && turn.draftMedia.isNotEmpty()) {
                     PendingDraftMedia(turn.text, turn.draftMedia)
                 } else if (turn.content.isNotEmpty()) {
-                    MessageContent(turn.content, actions, imageLoader, markdown = false, fillWidth = false,
+                    MessageContent(turn.content, imageLoader, markdown = false, fillWidth = false,
                         textBody = { text, modifier -> UserMessageText(text.text, modifier) })
                 } else {
                     if (turn.text.isNotEmpty() || turn.attachmentLabel == null) UserMessageText(turn.text)
@@ -3482,12 +3482,12 @@ private fun AssistantTurnSection(
         }
     }
     val animateReplyEntrance = turn.status == RunStatus.RUNNING
-    val replyEntranceActive = LocalChatPresentationActive.current && !stoppedFooter && !actionTurn.stopRequested
+    val replyEntranceAllowed = !stoppedFooter && !actionTurn.stopRequested
     // A ready but empty reconnect tail must not add a spaced child before its action bar exists.
     if (responseVisible || actionsVisible || holdActionSlot || reserveHistoryActionSlot) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (showIdentity) Row(Modifier.testTag("reply-identity:${turn.listKey}").workflowInkClearance().drawWithContent {
             if (customAvatar == null || avatar.value != null) drawContent()
-        }.replyEntrance(visualScope, ReplyEntrancePart.Identity, animateReplyEntrance, replyEntranceActive,
+        }.replyEntrance(visualScope, ReplyEntrancePart.Identity, animateReplyEntrance, replyEntranceAllowed,
             ready = customAvatar == null || avatar.value != null)
             .padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -3495,9 +3495,9 @@ private fun AssistantTurnSection(
             Text(identity?.name ?: "助手", color = conversationColors().text,
                 style = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, lineHeight = 18.sp))
         }
-        AssistantTextContent(turn, ordered, bodyVisible, { answerReleased = true }, actions, bodySources, projection, reveal, generationComplete,
+        AssistantTextContent(turn, ordered, bodyVisible, { answerReleased = true }, bodySources, projection, reveal, generationComplete,
             revealResetEpoch, onVisibleAdvance, handoff, imageLoader, dedicatedTool, toolContent,
-            firstReplyPart = showIdentity, replyEntranceActive = replyEntranceActive,
+            firstReplyPart = showIdentity, replyEntranceAllowed = replyEntranceAllowed,
             requestComplete = requestComplete, requireWorkflowClose = requireWorkflowClose,
             onWorkflowSettled = { workflowSettled.value = it }, streamingPart = streamingPart,
             observedLive = observedLive, imageOffset = imageOffset, settledHistory = showSettledHistory)
@@ -3523,8 +3523,8 @@ private fun AssistantTurnSection(
 }
 
 @Composable
-private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantWorkflowContent, bodyVisible: Boolean, onAnswerReleased: () -> Unit, actions: ChatScreenActions, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownReveal, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, imageLoader: MessageImageLoader?, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
-    toolContent: @Composable (WorkStepUi) -> Unit, firstReplyPart: Boolean, replyEntranceActive: Boolean,
+private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantWorkflowContent, bodyVisible: Boolean, onAnswerReleased: () -> Unit, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownReveal, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, imageLoader: MessageImageLoader?, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
+    toolContent: @Composable (WorkStepUi) -> Unit, firstReplyPart: Boolean, replyEntranceAllowed: Boolean,
     requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit, streamingPart: String?, observedLive: Boolean, imageOffset: Int, settledHistory: Boolean) {
     val work = ordered.work
     val workReasoning = remember(ordered.steps) { ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported } }
@@ -3567,13 +3567,13 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
     val currentVisibleAdvance = rememberUpdatedState(onVisibleAdvance)
     val notifyVisibleAdvance = remember { { currentVisibleAdvance.value() } }
     if (ordered.leading.isNotEmpty()) {
-        MessageContent(ordered.leading, actions, imageLoader, markdown = true, imageOffset = imageOffset, textBody = textBody)
+        MessageContent(ordered.leading, imageLoader, markdown = true, imageOffset = imageOffset, textBody = textBody)
     }
     work?.takeIf { workflowVisible }?.let {
         val workflowEntrance = if (firstReplyPart) Modifier.replyEntrance(scope, ReplyEntrancePart.FirstWorkflow,
             eligible = !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING && ordered.leading.all { it is MessageContentUi.Text && it.text.isBlank() },
-            active = replyEntranceActive) else Modifier
-        AssistantWorkflow(it, ordered.steps, turn.listKey, actions, imageLoader,
+            allowed = replyEntranceAllowed) else Modifier
+        AssistantWorkflow(it, ordered.steps, turn.listKey, imageLoader,
             modifier = workflowEntrance,
             live = !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING, observedLive = observedLive,
             generationComplete = generationComplete, stopped = turn.reasoningStopped,
@@ -3589,7 +3589,7 @@ private fun AssistantTextContent(turn: ChatTurnUi.Assistant, ordered: AssistantW
     }
     if (ordered.body.isNotEmpty() && bodyVisible) {
         SideEffect { scope?.rememberReleasedBody(turn.listKey) }
-        MessageContent(ordered.body, actions, imageLoader, markdown = true,
+        MessageContent(ordered.body, imageLoader, markdown = true,
             imageOffset = imageOffset + (ordered.leading + ordered.steps).count { it is MessageContentUi.Image },
             entryBody = { key, body ->
                 // Text already reveals through its glyph cursor. A second height animation can
@@ -3692,7 +3692,7 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
 
 @Composable
 private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>, ownerKey: String,
-    actions: ChatScreenActions, imageLoader: MessageImageLoader?, live: Boolean, observedLive: Boolean, generationComplete: Boolean,
+    imageLoader: MessageImageLoader?, live: Boolean, observedLive: Boolean, generationComplete: Boolean,
     stopped: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff,
     entrances: WorkflowEntrances, answerPending: Boolean, onAnswerReleased: () -> Unit,
     requestComplete: Boolean, requireWorkflowClose: Boolean, closeForQueuedUser: Boolean,
@@ -3756,7 +3756,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
                 val narrationSettled = narration.reveal.settled && narration.reveal.bodyInkComplete()
                 SideEffect { if (narrationSettled) settledPhase = textPhase }
                 val textBody = rememberAssistantTextBody(plainNarration, textSources, narration.projection, narration.reveal, generationComplete, reportNarrationDraw = true, traceRow = ownerKey)
-                MessageContent(steps, actions, imageLoader, markdown = true, dedicatedTool = dedicatedTool,
+                MessageContent(steps, imageLoader, markdown = true, dedicatedTool = dedicatedTool,
                     workflowTimeline = true, entryVisible = narration.entryVisible, imageOffset = imageOffset,
                     toolContent = toolContent, flowRunning = work.running,
                     reasoningReady = { stopped || handoff.ready(it) },

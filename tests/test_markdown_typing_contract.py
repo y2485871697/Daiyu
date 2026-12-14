@@ -201,7 +201,7 @@ class MarkdownTypingContract(unittest.TestCase):
             "    }",
             "val baseline = remember(identity, resetEpoch, retainedLane) { retainedLane?.baseline ?: (initialBaseline ?: sources).toList() }",
             "MarkdownTypingSource(it.itemId, it.text, it.markdownWindow)",
-            "rememberMarkdownProjection(baseline.map { it.text },",
+            "rememberMarkdownProjection(baselineTexts,",
             "val motion = remember(identity, resetEpoch, retainedLane) { retainedLane?.motion ?: MarkdownTypingState(baseline) }",
         ]:
             self.assertIn(token, self.typing)
@@ -235,7 +235,7 @@ class MarkdownTypingContract(unittest.TestCase):
             self.assertIn(token, text_body)
         self.assertEqual(1, assistant.count('val textBody = rememberAssistantTextBody('))
         self.assertEqual(2, assistant.count('textBody = textBody'))
-        self.assertIn('MessageContent(ordered.leading, actions, imageLoader, markdown = true, imageOffset = imageOffset, textBody = textBody)', assistant)
+        self.assertIn('MessageContent(ordered.leading, imageLoader, markdown = true, imageOffset = imageOffset, textBody = textBody)', assistant)
         self.assertIn('WorkflowNarrationContent(steps, plainText, textSources,', self.chat)
         self.assertIn("ProjectedMessageMarkdown(text, blocks, presented, reveal.limit(partId), generationComplete, sourceWindow = sourceWindow,\n            onCurrentBodyInstalled = { MarkdownPaintApplied(reveal, partId) })", self.ui)
         content = (BASE / "MessageContent.kt").read_text()

@@ -14,6 +14,7 @@ import app.daiyu.android.diagnostics.DiagnosticLogState
 import app.daiyu.android.diagnostics.DiagnosticLogStore
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.ui.components.DaiyuConfirmDialog
+import app.daiyu.android.ui.navigation.LocalPageEntering
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,12 +25,39 @@ internal data class SettingsDiagnosticsUi(val state: DiagnosticLogState, val bus
     val notice: String?, val toggle: (Boolean) -> Unit, val export: () -> Unit,
     val clear: () -> Unit, val retirePicker: () -> Unit = {})
 
+private val LoadingDiagnosticsUi = SettingsDiagnosticsUi(DiagnosticLogState(), busy = true,
+    notice = null, toggle = {}, export = {}, clear = {})
+
+/** Run the optional host outside the scaffold restart scope and keep it for this visit. */
+@Composable
+internal fun SettingsDiagnosticsHost(store: DiagnosticLogStore?, isCurrent: () -> Boolean,
+    output: MutableState<SettingsDiagnosticsUi>) {
+    var started by remember { mutableStateOf(false) }
+    if (!started) {
+        val entering = LocalPageEntering.current
+        LaunchedEffect(entering) {
+            if (!entering) {
+                // Also leave the first layout alone if the host could not animate this entry.
+                withFrameNanos { }
+                started = true
+            }
+        }
+    }
+    if (started) {
+        val ui = rememberSettingsDiagnostics(store, isCurrent)
+        SideEffect { output.value = ui }
+    }
+}
+
+@Composable
+internal fun rememberSettingsDiagnosticsSlot(): MutableState<SettingsDiagnosticsUi> =
+    remember { mutableStateOf(LoadingDiagnosticsUi) }
+
 /** One settings visit; the picker roundtrip survives its own pause, never a replacement visit. */
 @Composable
-internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: () -> Boolean): SettingsDiagnosticsUi {
+private fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: () -> Boolean): SettingsDiagnosticsUi {
     val context = LocalContext.current
     val view = LocalView.current
-    val windowFocused = LocalWindowInfo.current.isWindowFocused
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(isCurrent)
@@ -71,6 +99,7 @@ internal fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: 
     }
     // Keep the window policy until Android actually hands focus back, including on cancel.
     // The visibility/control fallback remains independent of writing the document.
+    val windowFocused = pickerReturned && resumed && LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(pickerReturned, resumed, windowFocused, view) {
         if (pickerReturned && resumed && windowFocused && view.hasWindowFocus()) {
             pickerReturned = false

@@ -24,6 +24,7 @@ import app.daiyu.android.update.DownloadStage
 import app.daiyu.android.update.ReleaseDownloads
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -113,7 +114,7 @@ private fun SettingsHomeCard(id: String, content: @Composable ColumnScope.() -> 
 }
 
 @Composable
-private fun SettingsHomeRow(entry: SettingsEntry, diagnostics: SettingsDiagnosticsUi,
+private fun SettingsHomeRow(entry: SettingsEntry, diagnostics: State<SettingsDiagnosticsUi>,
     release: SettingsReleaseUi, onClick: () -> Unit) {
     if (entry.id == "updates") {
         val download by ReleaseDownloads.state.collectAsState()
@@ -131,7 +132,7 @@ private fun SettingsHomeRow(entry: SettingsEntry, diagnostics: SettingsDiagnosti
         return
     }
     if (entry.id in setOf("logging", "export_logs", "clear_logs")) {
-        SettingsDiagnosticRow(entry, diagnostics)
+        SettingsDiagnosticRow(entry, diagnostics.value)
         return
     }
     SettingsRow(entry.title, onClick = onClick,
@@ -142,7 +143,7 @@ private fun SettingsHomeRow(entry: SettingsEntry, diagnostics: SettingsDiagnosti
 }
 
 @Composable
-private fun SettingsHomeRows(entries: List<SettingsEntry>, diagnosticsUi: SettingsDiagnosticsUi,
+private fun SettingsHomeRows(entries: List<SettingsEntry>, diagnosticsUi: State<SettingsDiagnosticsUi>,
     release: SettingsReleaseUi, relayExpanded: Boolean, open: (SettingsEntry) -> Unit) {
     entries.forEach { entry ->
         when {
@@ -188,7 +189,8 @@ internal fun DaiyuSettingsScreen(
     val visit = remember { SettingsHomeVisit() }
     DisposableEffect(visit) { onDispose { visit.active = false } }
     var localPage by remember { mutableStateOf<SettingsLocalPage?>(null) }
-    val diagnosticsUi = rememberSettingsDiagnostics(diagnostics) { visit.active && localPage == null }
+    val diagnosticsUi = rememberSettingsDiagnosticsSlot()
+    SettingsDiagnosticsHost(diagnostics, isCurrent = { visit.active && localPage == null }, output = diagnosticsUi)
     val release = rememberSettingsReleaseCheck(releaseChecker, BuildConfig.VERSION_NAME,
         ownerCurrent = { visit.active && localPage == SettingsLocalPage.APP_INFO },
         onNotice = onReleaseNotice ?: { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() })
@@ -202,7 +204,7 @@ internal fun DaiyuSettingsScreen(
         if (!visit.active || localPage != actionPage || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@open
         focus.clearFocus()
         if (entry.localPage != null) {
-            diagnosticsUi.retirePicker()
+            diagnosticsUi.value.retirePicker()
             localPage = entry.localPage
             return@open
         }

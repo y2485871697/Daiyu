@@ -31,7 +31,7 @@ class MarkdownStreamProgressContract(unittest.TestCase):
         chat = (BASE / 'ChatMessageList.kt').read_text()
         for token in ['val contentReady = hasNoBodyText || (projection?.sources == sources',
                       '(turn.status != RunStatus.RUNNING || requestComplete) && ordered.pending.isEmpty() && contentReady',
-                      'AssistantTextContent(turn, ordered, bodyVisible, { answerReleased = true }, actions, bodySources, projection, reveal, generationComplete']:
+                      'AssistantTextContent(turn, ordered, bodyVisible, { answerReleased = true }, bodySources, projection, reveal, generationComplete']:
             self.assertIn(token, chat)
         self.assertIn('val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)', chat)
         assistant = chat.split('private fun AssistantTextContent(', 1)[1].split(
@@ -41,7 +41,7 @@ class MarkdownStreamProgressContract(unittest.TestCase):
             'streamAnswer = true, reportNarrationDraw = leadingText.isNotEmpty(), streamingPart = streamingPart, traceRow = turn.listKey)',
             'work?.takeIf { workflowVisible }?.let {',
             'AssistantWorkflow(it, ordered.steps, turn.listKey,',
-            'MessageContent(ordered.body, actions, imageLoader, markdown = true',
+            'MessageContent(ordered.body, imageLoader, markdown = true',
         ]:
             self.assertIn(token, assistant)
         leaf = chat.split('internal fun rememberAssistantTextBody(', 1)[1].split('private fun AssistantWorkflow(', 1)[0]
@@ -51,9 +51,9 @@ class MarkdownStreamProgressContract(unittest.TestCase):
             self.assertIn(token, leaf)
         workflow = chat.split('private fun AssistantWorkflow(', 1)[1]
         self.assertIn('WorkProcessCard(work, ownerKey,', workflow)
-        self.assertIn('MessageContent(steps, actions, imageLoader, markdown = true', workflow)
+        self.assertIn('MessageContent(steps, imageLoader, markdown = true', workflow)
         self.assertIn(
-            'MessageContent(ordered.leading, actions, imageLoader, markdown = true, imageOffset = imageOffset, textBody = textBody)',
+            'MessageContent(ordered.leading, imageLoader, markdown = true, imageOffset = imageOffset, textBody = textBody)',
             assistant,
         )
         self.assertEqual(2, assistant.count('textBody = textBody'))
@@ -78,10 +78,11 @@ class MarkdownStreamProgressContract(unittest.TestCase):
         self.assertIn('onContentDisplayed(hasDisplayBody || contentReady)', chat)
         self.assertIn('onContentDisplayed(false)', chat)
         typing = (BASE / 'MarkdownTyping.kt').read_text()
-        self.assertIn('remember(baselineProjection, baseline, sources == baseline, allowBaselinePrefix)', typing)
-        self.assertIn('markdownTypingBaselineLength(baselineProjection, baseline.map { it.text }, allowPrefix = sources == baseline && allowBaselinePrefix,', typing)
+        self.assertIn('remember(baselineProjection, baseline, matchesBaseline, allowBaselinePrefix)', typing)
+        self.assertIn('markdownTypingBaselineLength(baselineProjection, baselineTexts,', typing)
+        self.assertIn('allowPrefix = matchesBaseline && allowBaselinePrefix', typing)
         self.assertIn('it.sources == baseline || (allowPrefix && isMarkdownAppend(it.sources, baseline))', typing)
-        self.assertIn('val exact = exactProjection && baselineLength != null && target != null &&', typing)
+        self.assertIn('exactProjection && baselineLength != null && target != null &&', typing)
         self.assertIn('parsed.sources.indices.sumOf', typing)
 
     def test_real_regressions_cover_bounded_progress_replacement_and_ui_publication(self):

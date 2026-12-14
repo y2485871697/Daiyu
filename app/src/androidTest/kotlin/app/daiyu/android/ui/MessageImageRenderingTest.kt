@@ -54,7 +54,7 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             MessageContentUi.Tool(WorkStepUi("call", "tool marker", "tool detail", WorkStepState.OK)),
             MessageContentUi.Text("after", "after tool"),
         )
-        show { MessageContent(content, ChatScreenActions(), null, markdown = false) }
+        show { MessageContent(content, null, markdown = false) }
         ui.onNodeWithTag("message-image-unavailable:1", useUnmergedTree = true).assertTextEquals("图片不可用")
         val positions = listOf(
             ui.onNodeWithText("before image", useUnmergedTree = true),
@@ -146,7 +146,7 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
                             androidx.compose.runtime.SideEffect { report(true) }
                             Column {
                                 if (presented) androidx.compose.foundation.text.BasicText("real chat page committed")
-                                MessageContent(listOf(MessageContentUi.Image(image)), ChatScreenActions(), loader, markdown = false)
+                                MessageContent(listOf(MessageContentUi.Image(image)), loader, markdown = false)
                             }
                         }
                     }
@@ -239,7 +239,7 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
         val ready = CompletableDeferred<ImageBitmap>()
         val loader = MessageImageLoader { _, _, _ -> entered.incrementAndGet(); ready.await() }
         try {
-            show { MessageContent(listOf(MessageContentUi.Image(image)), ChatScreenActions(), loader, markdown = false) }
+            show { MessageContent(listOf(MessageContentUi.Image(image)), loader, markdown = false) }
             ui.waitUntil(5_000) { entered.get() == 1 }
             ui.onNodeWithTag("message-image:1", useUnmergedTree = true).assertExists()
             val frame = ui.onNodeWithTag("message-image:1", useUnmergedTree = true)
@@ -272,7 +272,7 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             }
         }
         try {
-            show { MessageContent(listOf(MessageContentUi.Video(video)), ChatScreenActions(), loader, markdown = false) }
+            show { MessageContent(listOf(MessageContentUi.Video(video)), loader, markdown = false) }
             ui.waitUntil(5_000) { entered.get() == 1 }
             ui.onNodeWithTag("message-video:1", useUnmergedTree = true).assertExists().assertHasClickAction()
             ui.onNodeWithTag("message-video-play:1", useUnmergedTree = true).assertIsDisplayed()

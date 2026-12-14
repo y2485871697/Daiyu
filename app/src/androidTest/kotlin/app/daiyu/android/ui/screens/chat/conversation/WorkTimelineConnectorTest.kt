@@ -67,7 +67,7 @@ class WorkTimelineConnectorTest : WiredActivityTestCase() {
                                 WorkSegmentUi(reasoning = thought, steps = listOf(first, second)),
                                 WorkSegmentUi(reasoning = lastThought)), "运行中", running = true), "connector",
                                 toolContent = { Box(Modifier.height(64.dp)) })
-                            else MessageContent(content, ChatScreenActions(), null, markdown = false, workflowTimeline = true,
+                            else MessageContent(content, null, markdown = false, workflowTimeline = true,
                                 toolContent = { Box(Modifier.height(64.dp)) },
                                 reasoningBody = { reported, connector -> ReasoningStepRow("connector", reported, connector) })
                         }

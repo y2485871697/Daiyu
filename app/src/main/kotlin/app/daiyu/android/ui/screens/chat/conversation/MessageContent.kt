@@ -44,7 +44,6 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 internal fun MessageContent(
     content: List<MessageContentUi>,
-    actions: ChatScreenActions,
     imageLoader: MessageImageLoader?,
     markdown: Boolean,
     dedicatedTool: @Composable (WorkStepUi) -> Boolean = { false },
@@ -343,8 +342,8 @@ internal fun rememberWorkflowItem(item: MessageContentUi): MessageContentUi = re
 
 /** Borrow the admitted edit's exact sources. Rejection leaves these draft assets with the editor. */
 @Composable
-internal fun PendingEditMedia(text: String, media: ChatEditPreviewMedia, actions: ChatScreenActions, loader: MessageImageLoader?) {
-    if (text.isNotBlank()) MessageContent(listOf(MessageContentUi.Text("edited-user", text)), actions, loader,
+internal fun PendingEditMedia(text: String, media: ChatEditPreviewMedia, loader: MessageImageLoader?) {
+    if (text.isNotBlank()) MessageContent(listOf(MessageContentUi.Text("edited-user", text)), loader,
         markdown = false, fillWidth = false, mediaInteractive = false,
         textBody = { item, modifier -> UserMessageText(item.text, modifier) })
     val keys = remember(media.originals, media.addedImages) {

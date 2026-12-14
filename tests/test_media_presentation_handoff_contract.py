@@ -84,7 +84,7 @@ class MediaPresentationHandoffContract(unittest.TestCase):
         listing = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         self.assertNotIn('附件发送中…', listing)
         self.assertNotIn('mediaCanAppear', listing)
-        self.assertIn('MessageContent(turn.content, actions, imageLoader', listing)
+        self.assertIn('MessageContent(turn.content, imageLoader', listing)
         entrance = (SRC / 'ui/screens/chat/conversation/UserMessageEntrance.kt').read_text()
         self.assertNotIn('mediaReady', entrance)
 

@@ -48,8 +48,9 @@ class SettingsDiagnosticSummariesContractTest(unittest.TestCase):
         self.assertIn("val available = ui.state.loaded && !ui.state.unavailable && !ui.busy", self.row)
         self.assertIn("onClick = if (available) ui.export else null", self.row)
         self.assertIn("onClick = if (ui.state.loaded && !ui.busy) ui.clear else null", self.row)
+        controls = self.source.split("private fun rememberSettingsDiagnostics(", 1)[1]
         for action in ("export", "clear"):
-            block = self.source.split(action + " = {", 1)[1].split("},", 1)[0]
+            block = controls.split(action + " = {", 1)[1].split("},", 1)[0]
             self.assertNotIn("state.enabled", block)
             self.assertIn("admitted()", block)
             self.assertIn("!busy && !pickerPending", block)

@@ -38,7 +38,7 @@ class ReportedReasoningMarkdownContractTest(unittest.TestCase):
         caller = (CHAT / "ChatMessageList.kt").read_text()
         ordered = caller.split("private fun AssistantTextContent", 1)[1]
         self.assertNotIn("ReportedReasoningCard(", ordered)
-        self.assertIn("MessageContent(steps, actions, imageLoader, markdown = true", ordered)
+        self.assertIn("MessageContent(steps, imageLoader, markdown = true", ordered)
         self.assertIn("ReasoningStepRow(ownerKey, reported, connector,", ordered)
         row = ordered.split("ReasoningStepRow(", 1)[1].split("}, entryBody", 1)[0]
         self.assertIn("generationComplete = generationComplete, stopped = turn.reasoningStopped,", ordered)

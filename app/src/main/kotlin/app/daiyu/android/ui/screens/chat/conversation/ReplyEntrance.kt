@@ -23,12 +23,14 @@ internal val ReplyEntranceProgress = SemanticsPropertyKey<() -> Float>("ReplyEnt
 @Composable
 internal fun Modifier.replyEntrance(
     scope: WorkflowVisualScope?, part: ReplyEntrancePart, eligible: Boolean,
-    active: Boolean, ready: Boolean = true,
+    allowed: Boolean, ready: Boolean = true,
 ): Modifier {
     if (scope == null || !ready) return this
+    val start = eligible && allowed && LocalChatPresentationActive.current
     val motion = remember(scope, part) {
-        if (scope.claimReplyEntrance(part) && eligible && active) Animatable(0f) else null
+        if (scope.claimReplyEntrance(part) && start) Animatable(0f) else null
     } ?: return this
+    val active = allowed && LocalChatPresentationActive.current
     LaunchedEffect(motion, active) {
         if (!active) motion.snapTo(1f)
         else if (motion.value < 1f) motion.animateTo(1f, tween(200, easing = LinearOutSlowInEasing))

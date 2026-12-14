@@ -52,7 +52,7 @@ class WorkTimelineConnectorContractTest(unittest.TestCase):
     def test_only_user_content_opts_out_of_full_width_entries(self):
         host = (CHAT / 'ChatMessageList.kt').read_text()
         user = host[host.index('internal fun UserTurn('):host.index('internal fun AssistantTurn(')]
-        self.assertIn('MessageContent(turn.content, actions, imageLoader, markdown = false, fillWidth = false,', user)
+        self.assertIn('MessageContent(turn.content, imageLoader, markdown = false, fillWidth = false,', user)
         self.assertIn('Modifier.widthIn(max = bubbleWidth)', user)
         self.assertIn('val bubbleWidth = maxWidth * 0.9f', user)
         self.assertEqual(1, host.count('fillWidth = false'))

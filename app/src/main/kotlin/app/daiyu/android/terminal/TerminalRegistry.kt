@@ -219,7 +219,8 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             "请用当前已授权 Linux 的 terminal_exec 和包管理器安装 python3；不要切换环境")
         if (exitCode == 1 && line in setOf("ERR:invalid_path", "ERR:not_regular", "ERR:too_large", "ERR:not_png", "ERR:open_or_read_failed"))
             throw LinuxTmpPngReadException("linux_tmp_png_" + line.removePrefix("ERR:"),
-                if (line == "ERR:too_large") "单张PNG不能超过128 KiB，请在当前Linux缩小尺寸后重试" else "请检查当前Linux /tmp下的本次PNG文件")
+                if (line == "ERR:too_large") "单张 PNG 不能超过 128 KiB，请在当前 Linux 优先拆分拼图，必要时缩小单帧尺寸后重试"
+                else "请检查当前Linux /tmp下的本次PNG文件")
         check(exitCode == 0 && line.startsWith("PNG:")) { "linux_tmp_png_reader_failed" }
         val encoded = line.substring(4)
         val bytes = try { java.util.Base64.getDecoder().decode(encoded) }

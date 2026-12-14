@@ -200,6 +200,17 @@ class MediaSendContract(unittest.TestCase):
             self.assertIn(expected, manifest)
         self.assertNotIn("及其已有工具", manifest)
 
+    def test_local_video_and_image_tool_share_timestamped_grid_first_guidance(self):
+        manifest = (SRC / "ControllerVideoFiles.kt").read_text().split("val manifest = buildString", 1)[1].split("row.copy(blocks", 1)[0]
+        reader = (SRC / "integration/tools/RunCommandTools.kt").read_text().split('ToolDefinition("read_image", 1,', 1)[1].split("CAPABILITY,", 1)[0]
+        guidance = (SRC / "media/video/VideoFrameGuidance.kt").read_text()
+        self.assertIn("append(VIDEO_FRAME_GUIDANCE)", manifest)
+        self.assertIn("VIDEO_FRAME_GUIDANCE", reader)
+        for expected in ("按时间顺序每 4～6 帧", "每格标注原视频时间戳", "每张拼图只调用一次 read_image",
+                         "单独查看关键帧", "含整张拼图", "128 KiB", "超限时优先拆成更小的组"):
+            self.assertIn(expected, guidance)
+        self.assertIn("优先拆分拼图", (SRC / "terminal/TerminalRegistry.kt").read_text())
+
     def test_linux_frame_reader_is_owned_memory_only_and_attaches_actual_images(self):
         tool = (SRC / "integration/tools/RunCommandTools.kt").read_text()
         for expected in ('ToolDefinition("read_image", 1', 'registries["linux"]', "imageReceipt", "readLinuxTmpPng", "linux_terminal_exec_required_before_read_image"):

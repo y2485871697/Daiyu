@@ -5,6 +5,7 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.RunExecutionOwner
 import app.daiyu.android.domain.tools.*
+import app.daiyu.android.media.video.VIDEO_FRAME_GUIDANCE
 import app.daiyu.android.terminal.*
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -301,7 +302,7 @@ internal class RunCommandTools(
     }) + if (imageReceipt == null) emptyList() else listOf(object : RegisteredTool {
         override val definition = app.daiyu.android.domain.tools.ToolDefinition("read_image", 1,
             "实际查看当前已绑定 Linux 的 /tmp 下 PNG 抽帧图片，并把画面交给视觉模型；不操作或观察手机屏幕。" +
-                "请先用 terminal_exec 在当前 Linux 抽帧，单张 PNG 不超过 128 KiB；超限时缩小尺寸重新抽帧。" +
+                "请先用 terminal_exec 在当前 Linux 抽帧。" + VIDEO_FRAME_GUIDANCE +
                 "这里只读取图片，不删除源文件。查看并完成分析后，用 Linux 命令删除本次临时目录及产物，保留原视频。",
             CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(listOf(
                 ArgumentField("path", ArgumentType.Text(maxLength = 2048, minimumLength = 10)))))

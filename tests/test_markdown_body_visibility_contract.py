@@ -6,10 +6,23 @@ BASE = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/andr
 
 
 class MarkdownBodyVisibilityContract(unittest.TestCase):
+    def test_guard_release_shares_one_native_text_and_its_actual_layout(self):
+        ui = (BASE / 'MessageMarkdown.kt').read_text()
+        leaf = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun TextLayoutResult.markdownPrefixHeight()', 1)[0]
+        shared = leaf.split('val nativeResult = remember { mutableStateOf<TextLayoutResult?>(null) }', 1)[1]
+        self.assertEqual(1, shared.count('BasicText('))
+        self.assertIn('val result by nativeResult', shared)
+        self.assertIn('MarkdownTextFrame(nativeResult).apply', shared)
+        self.assertIn('nativeInput = text', shared)
+        self.assertIn('nativeInput = displayedText', shared)
+        self.assertIn('}.graphicsLayer() } key(style, softWrap, density.density, density.fontScale, direction) { '
+                      'BasicText(nativeInput, nativeModifier, style, softWrap = softWrap, onTextLayout = { nativeResult.value = it })',
+                      ' '.join(shared.split()))
+
     def test_native_text_recording_layer_stays_inside_unchanged_real_draw_gate(self):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
         leaf = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun markdownLineSpace', 1)[0]
-        boundary = '}.graphicsLayer(), style, softWrap = softWrap, onTextLayout = {'
+        boundary = '}.graphicsLayer()'
         self.assertIn(boundary, leaf)
         draw = leaf.split('}.onGloballyPositioned(::placed).drawWithContent {', 1)[1].split(boundary, 1)[0]
         self.assertLess(draw.index('drawMarkdownInk(actual,'), draw.index('frame.drawn = actual'))
@@ -32,7 +45,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
     def test_draw_observes_render_inputs_but_not_post_draw_feedback(self):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
         leaf = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun markdownLineSpace', 1)[0]
-        draw = leaf.split('}.onGloballyPositioned(::placed).drawWithContent {', 1)[1].split('}.graphicsLayer(), style, softWrap = softWrap, onTextLayout = {', 1)[0]
+        draw = leaf.split('}.onGloballyPositioned(::placed).drawWithContent {', 1)[1].split('}.graphicsLayer()', 1)[0]
         inputs, feedback = draw.split('drawMarkdownInk(actual, ink, inkOffset, inkBounds, inkControl?.stopped == true, drawCursor,\n                    trailingHiddenChars = if (actual.layoutInput.text == text) trailingHiddenChars else 0)', 1)
         self.assertNotIn('withoutReadObservation', inputs)
         for token in ('minOf(frame.availableHeight, clearance.availableHeight(frame.coordinates))',
@@ -56,7 +69,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
     def test_native_input_observes_constraints_not_candidate_and_hint_reads_do_not_subscribe_measure(self):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
         leaf = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun markdownLineSpace', 1)[0]
-        frame = ui.split('private class MarkdownTextFrame {', 1)[1].split('@Composable', 1)[0]
+        frame = ui.split('private class MarkdownTextFrame(nativeResult: State<TextLayoutResult?>) {', 1)[1].split('@Composable', 1)[0]
         self.assertIn('var measureConstraints by mutableStateOf<Constraints?>(null)', frame)
         native = leaf.split('val displayedText by remember(', 1)[1].split('val candidateText =', 1)[0]
         self.assertIn('frame.measureConstraints?.let { constraints ->', native)
@@ -65,7 +78,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('if (prepared != null && inkHeight(prepared) <= available + .01f) latestCandidateText', native)
         self.assertIn('else frame.committed?.layoutInput?.text ?: latestCandidateText', native)
         self.assertIn('frame.drawn?.layoutInput?.text ?: AnnotatedString("")', native)
-        measure = leaf.split('BasicText(nativeInput, modifier.layout { measurable, constraints ->', 1)[1].split('.onPlaced(::placed)', 1)[0]
+        measure = leaf.split('nativeInput = displayedText\n        nativeModifier = modifier.layout { measurable, constraints ->', 1)[1].split('.onPlaced(::placed)', 1)[0]
         self.assertIn(
             'val previous = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.layout } '
             'if (previous == null || previous.multiParagraph !== candidate.multiParagraph || '
@@ -181,7 +194,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         leaf = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun TextLayoutResult.markdownPrefixHeight()', 1)[0]
         self.assertIn('val followIntent = LocalChatBottomFollowIntent.current', leaf)
         self.assertEqual(1, leaf.count('followIntent.value'))
-        measure = leaf.split('BasicText(nativeInput, modifier.layout', 1)[1].split('}.onPlaced { coordinates ->', 1)[0]
+        measure = leaf.split('nativeInput = displayedText\n        nativeModifier = modifier.layout', 1)[1].split('}.onPlaced { coordinates ->', 1)[0]
         self.assertLess(measure.index('frame.layout = candidate'), measure.index('followIntent.value'))
         self.assertLess(measure.index('followIntent.value'), measure.index('lineMeasurer.measureMarkdownNextLine'))
         self.assertIn('nextLineText?.takeIf { followIntent.value && playback?.paused != true }?.let', measure)
@@ -193,11 +206,11 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
         clearance = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun TextLayoutResult.canPaintPrefixOf', 1)[0]
         for token in ('val candidateText = if (playback?.paused == true) displayedText else text',
-                      'val nativeInput = displayedText',
+                      'nativeInput = displayedText',
                       'frame.layout = candidate', 'ScrollTextTiming.timed(Part.NEXT_LINE) { lineMeasurer.measureMarkdownNextLine(candidate, it) }',
                       '(inkHeight(it) - inkHeight(candidate)).coerceAtLeast(0)',
                       'if (playback?.paused != true &&', 'clearance.prepareLine(owner, 0)',
-                      'BasicText(nativeInput, modifier.layout',
+                      'nativeInput = displayedText\n        nativeModifier = modifier.layout',
                       'inkHeight(actual) <= available + .01f',
                       'actual.layoutInput.text == latestCandidateText'):
             self.assertIn(token, clearance)
@@ -248,7 +261,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
             'else { val prepared = if (coordinates != null) frame.measureConstraints?.let { constraints ->',
             ' '.join(display.split()))
         self.assertIn('if (prepared != null && inkHeight(prepared) <= available + .01f) latestCandidateText', display)
-        measure = clearance.split('BasicText(nativeInput, modifier.layout', 1)[1].split('frame.measureConstraints =', 1)[0]
+        measure = clearance.split('nativeInput = displayedText\n        nativeModifier = modifier.layout', 1)[1].split('frame.measureConstraints =', 1)[0]
         self.assertIn('Snapshot.withoutReadObservation { frame.layout }', measure)
         self.assertIn('previous.multiParagraph !== candidate.multiParagraph', measure)
         self.assertIn('previous.layoutInput != candidate.layoutInput || previous.size != candidate.size', measure)

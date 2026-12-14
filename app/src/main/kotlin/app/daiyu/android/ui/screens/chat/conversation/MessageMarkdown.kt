@@ -292,7 +292,7 @@ internal fun TextLayoutResult.completePaintBottom(available: Float, painted: Int
     return 0f
 }
 
-private class MarkdownTextFrame {
+private class MarkdownTextFrame(nativeResult: State<TextLayoutResult?>) {
     private var boundsText: String? = null
     private var cachedBounds: MarkdownTextBoundaries? = null
     fun boundaries(text: String): MarkdownTextBoundaries {
@@ -305,7 +305,7 @@ private class MarkdownTextFrame {
     var nextAdvance = 0
     var measureConstraints by mutableStateOf<Constraints?>(null)
     var layout by mutableStateOf<TextLayoutResult?>(null)
-    var rendered by mutableStateOf<TextLayoutResult?>(null)
+    val rendered by nativeResult
     var paintedHere by mutableStateOf(false)
     var drawn by mutableStateOf<TextLayoutResult?>(null)
     var committed by mutableStateOf<TextLayoutResult?>(null)
@@ -339,10 +339,18 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         hasMoreText -> layout.markdownPrefixHeight()
         else -> layout.size.height
     }
+    // Releasing the viewport guard retires its admission state, not the native text node.
+    // BasicText need not send another layout callback when the input is unchanged.
+    val nativeResult = remember { mutableStateOf<TextLayoutResult?>(null) }
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    val nativeInput: AnnotatedString
+    val nativeModifier: Modifier
     if (clearance == null) {
-        var result by remember { mutableStateOf<TextLayoutResult?>(null) }
+        nativeInput = text
+        val result by nativeResult
         val bounds = remember(ink, text.text) { ink?.let { MarkdownTextBoundaries(text.text) } }
-        BasicText(text, modifier.layout { measurable, constraints ->
+        nativeModifier = modifier.layout { measurable, constraints ->
             val child = ScrollTextTiming.timedMeasure(ScrollTextTiming.MeasurePath.INK_ONLY, text.length, constraints.maxWidth, inkOffset, origin,
                 { androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { result.measureInputChange(text) } }) {
                 measurable.measure(constraints)
@@ -352,107 +360,103 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         }.drawWithContent {
             val layout = result?.takeIf { it.layoutInput.text == text }
             drawMarkdownInk(layout, ink, inkOffset, bounds, inkControl?.stopped == true, drawCursor, trailingHiddenChars)
-        }, style, softWrap = softWrap, onTextLayout = { result = it })
-        return
-    }
-    val painted = LocalMarkdownPaintedText.current ?: remember(clearance) { mutableMapOf<Int, TextLayoutResult>() }
-    val frame = remember(clearance, paintOffset) {
-        MarkdownTextFrame().apply {
-            committed = paintOffset?.let { painted[it] }?.takeIf { previous ->
-                val input = previous.layoutInput
-                input.style == style && input.softWrap == softWrap && text.length >= input.text.length &&
-                    text.subSequence(0, input.text.length) == input.text
-            }
-            drawn = committed
         }
-    }
-    val playback = LocalReplyPlayback.current
-    val followIntent = LocalChatBottomFollowIntent.current
-    val measurer = rememberTextMeasurer(cacheSize = 1)
-    val lineMeasurer = rememberTextMeasurer(cacheSize = 2)
-    val publication = LocalMarkdownPaintPublication.current
-    val latestCandidateText by rememberUpdatedState(text)
-    val density = LocalDensity.current
-    val direction = LocalLayoutDirection.current
-    val displayedText by remember(frame, playback, measurer, style, softWrap,
-        density.density, density.fontScale, direction) {
-        derivedStateOf {
-            if (playback?.paused == true) frame.drawn?.layoutInput?.text ?: AnnotatedString("")
-            else {
-                val coordinates = frame.coordinates?.takeIf { it.isAttached }
-                val available = clearance.availableHeight(coordinates)
-                if (available == Float.POSITIVE_INFINITY) latestCandidateText
+    } else {
+        val painted = LocalMarkdownPaintedText.current ?: remember(clearance) { mutableMapOf<Int, TextLayoutResult>() }
+        val frame = remember(clearance, paintOffset) {
+            MarkdownTextFrame(nativeResult).apply {
+                committed = paintOffset?.let { painted[it] }?.takeIf { previous ->
+                    val input = previous.layoutInput
+                    input.style == style && input.softWrap == softWrap && text.length >= input.text.length &&
+                        text.subSequence(0, input.text.length) == input.text
+                }
+                drawn = committed
+            }
+        }
+        val playback = LocalReplyPlayback.current
+        val followIntent = LocalChatBottomFollowIntent.current
+        val measurer = rememberTextMeasurer(cacheSize = 1)
+        val lineMeasurer = rememberTextMeasurer(cacheSize = 2)
+        val publication = LocalMarkdownPaintPublication.current
+        val latestCandidateText by rememberUpdatedState(text)
+        val displayedText by remember(frame, playback, measurer, style, softWrap,
+            density.density, density.fontScale, direction) {
+            derivedStateOf {
+                if (playback?.paused == true) frame.drawn?.layoutInput?.text ?: AnnotatedString("")
                 else {
-                    val prepared = if (coordinates != null) frame.measureConstraints?.let { constraints ->
-                        ScrollTextTiming.timed(Part.PREPARE) { measurer.measure(latestCandidateText, style, softWrap = softWrap,
-                            constraints = constraints.copy(minHeight = 0)) }
-                    } else null
-                    // Prepare the native input before placement; only the real layout and draw publish it.
-                    if (prepared != null && inkHeight(prepared) <= available + .01f) latestCandidateText
-                    else frame.committed?.layoutInput?.text ?: latestCandidateText
+                    val coordinates = frame.coordinates?.takeIf { it.isAttached }
+                    val available = clearance.availableHeight(coordinates)
+                    if (available == Float.POSITIVE_INFINITY) latestCandidateText
+                    else {
+                        val prepared = if (coordinates != null) frame.measureConstraints?.let { constraints ->
+                            ScrollTextTiming.timed(Part.PREPARE) { measurer.measure(latestCandidateText, style, softWrap = softWrap,
+                                constraints = constraints.copy(minHeight = 0)) }
+                        } else null
+                        // Prepare the native input before placement; only the real layout and draw publish it.
+                        if (prepared != null && inkHeight(prepared) <= available + .01f) latestCandidateText
+                        else frame.committed?.layoutInput?.text ?: latestCandidateText
+                    }
                 }
             }
         }
-    }
-    val candidateText = if (playback?.paused == true) displayedText else text
-    val owner = remember(frame) { Any() }
-    fun published(available: Float? = null): Boolean = latestCandidateText.isEmpty() ||
-        frame.paintedHere && frame.drawn?.let { actual ->
-            actual.layoutInput.text == latestCandidateText && frame.layout?.let { actual.canPaintPrefixOf(it) } == true &&
-                inkHeight(actual) <= (available ?: clearance.availableHeight(frame.coordinates)) + .01f
-        } == true || frame.layout?.let { candidate ->
-            candidate.layoutInput.text == latestCandidateText && clearance.whollyAboveViewport(frame.coordinates,
-                maxOf(candidate.size.height, frame.coordinates?.size?.height ?: 0))
-        } == true
-    fun prepareNextLine() {
-        if (playback?.paused == true) return
-        if (frame.nextAdvance <= 0) { clearance.prepareLine(owner, 0); return }
-        val candidate = frame.layout
-        val drawn = frame.drawn?.takeIf {
-            candidate != null && it.canPaintPrefixOf(candidate) && it.layoutInput.text.isNotEmpty()
-        }
-        // Finish the current native line before reserving the following one.
-        val growthPending = candidate != null && drawn != null && inkHeight(candidate) > inkHeight(drawn)
-        clearance.prepareLine(owner, if (growthPending) 0 else markdownLineSpace(frame.nextAdvance,
-            clearance.bodyEndInLeaf(frame.coordinates), drawn?.let { inkHeight(it).toFloat() }))
-    }
-    fun placed(coordinates: LayoutCoordinates) {
-        frame.coordinates = coordinates
-        frame.availableHeight = clearance.availableHeight(coordinates)
-        frame.layout?.let { candidate ->
-            val previous = frame.committed ?: paintOffset?.let { painted[it] }
-            val accepted = when {
-                playback?.paused == true -> frame.drawn
-                inkHeight(candidate) <= frame.availableHeight + .01f -> candidate
-                previous?.canPaintPrefixOf(candidate) == true -> previous
-                else -> null
+        val candidateText = if (playback?.paused == true) displayedText else text
+        val owner = remember(frame) { Any() }
+        fun published(available: Float? = null): Boolean = latestCandidateText.isEmpty() ||
+            frame.paintedHere && frame.drawn?.let { actual ->
+                actual.layoutInput.text == latestCandidateText && frame.layout?.let { actual.canPaintPrefixOf(it) } == true &&
+                    inkHeight(actual) <= (available ?: clearance.availableHeight(frame.coordinates)) + .01f
+            } == true || frame.layout?.let { candidate ->
+                candidate.layoutInput.text == latestCandidateText && clearance.whollyAboveViewport(frame.coordinates,
+                    maxOf(candidate.size.height, frame.coordinates?.size?.height ?: 0))
+            } == true
+        fun prepareNextLine() {
+            if (playback?.paused == true) return
+            if (frame.nextAdvance <= 0) { clearance.prepareLine(owner, 0); return }
+            val candidate = frame.layout
+            val drawn = frame.drawn?.takeIf {
+                candidate != null && it.canPaintPrefixOf(candidate) && it.layoutInput.text.isNotEmpty()
             }
-            if (frame.committed?.layoutInput != accepted?.layoutInput || frame.committed?.size != accepted?.size)
-                frame.committed = accepted
+            // Finish the current native line before reserving the following one.
+            val growthPending = candidate != null && drawn != null && inkHeight(candidate) > inkHeight(drawn)
+            clearance.prepareLine(owner, if (growthPending) 0 else markdownLineSpace(frame.nextAdvance,
+                clearance.bodyEndInLeaf(frame.coordinates), drawn?.let { inkHeight(it).toFloat() }))
         }
-        prepareNextLine()
-        publication?.setPending(owner, !published(frame.availableHeight))
-    }
-    val refreshAdmission by rememberUpdatedState {
-        frame.coordinates?.takeIf { it.isAttached }?.let(::placed)
-    }
-    LaunchedEffect(clearance, owner) {
-        snapshotFlow {
-            Triple(frame.layout?.let(::inkHeight), clearance.availableHeight(frame.coordinates), playback?.paused == true)
-        }.collect { refreshAdmission() }
-    }
-    val publicationCheck by rememberUpdatedState { published() }
-    LaunchedEffect(clearance, publication, owner) {
-        snapshotFlow { publicationCheck() }.collect { publication?.setPending(owner, !it) }
-    }
-    SideEffect { publication?.setPending(owner, !published()) }
-    DisposableEffect(clearance, publication, owner) { onDispose {
-        clearance.prepareLine(owner, 0)
-        publication?.setPending(owner, false)
-    } }
-    key(style, softWrap, density.density, density.fontScale, direction) {
-        val nativeInput = displayedText
-        BasicText(nativeInput, modifier.layout { measurable, constraints ->
+        fun placed(coordinates: LayoutCoordinates) {
+            frame.coordinates = coordinates
+            frame.availableHeight = clearance.availableHeight(coordinates)
+            frame.layout?.let { candidate ->
+                val previous = frame.committed ?: paintOffset?.let { painted[it] }
+                val accepted = when {
+                    playback?.paused == true -> frame.drawn
+                    inkHeight(candidate) <= frame.availableHeight + .01f -> candidate
+                    previous?.canPaintPrefixOf(candidate) == true -> previous
+                    else -> null
+                }
+                if (frame.committed?.layoutInput != accepted?.layoutInput || frame.committed?.size != accepted?.size)
+                    frame.committed = accepted
+            }
+            prepareNextLine()
+            publication?.setPending(owner, !published(frame.availableHeight))
+        }
+        val refreshAdmission by rememberUpdatedState {
+            frame.coordinates?.takeIf { it.isAttached }?.let(::placed)
+        }
+        LaunchedEffect(clearance, owner) {
+            snapshotFlow {
+                Triple(frame.layout?.let(::inkHeight), clearance.availableHeight(frame.coordinates), playback?.paused == true)
+            }.collect { refreshAdmission() }
+        }
+        val publicationCheck by rememberUpdatedState { published() }
+        LaunchedEffect(clearance, publication, owner) {
+            snapshotFlow { publicationCheck() }.collect { publication?.setPending(owner, !it) }
+        }
+        SideEffect { publication?.setPending(owner, !published()) }
+        DisposableEffect(clearance, publication, owner) { onDispose {
+            clearance.prepareLine(owner, 0)
+            publication?.setPending(owner, false)
+        } }
+        nativeInput = displayedText
+        nativeModifier = modifier.layout { measurable, constraints ->
             val textConstraints = constraints.copy(minHeight = 0)
             // BasicText lays out this same input in the common case. Reuse its native result instead of a
             // second full paragraph layout per measure; only a held-back display needs its own candidate.
@@ -529,9 +533,10 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
                 publication?.setPending(owner, !published(available))
             }
-        }.graphicsLayer(), style, softWrap = softWrap, onTextLayout = {
-            frame.rendered = it
-        })
+        }.graphicsLayer()
+    }
+    key(style, softWrap, density.density, density.fontScale, direction) {
+        BasicText(nativeInput, nativeModifier, style, softWrap = softWrap, onTextLayout = { nativeResult.value = it })
     }
 }
 

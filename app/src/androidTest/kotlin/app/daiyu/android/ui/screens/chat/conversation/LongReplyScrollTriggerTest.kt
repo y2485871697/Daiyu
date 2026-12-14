@@ -110,9 +110,9 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
         val row = ScrollTextTiming.Origin(ScrollTextTiming.RowKind.EARLIER, System.nanoTime())
         val timing = ScrollTextTiming()
         val previous = ScrollTextTiming.active
-        fun layout(): TextLayoutResult {
+        fun layout(paragraph: String = paragraphs.first()): TextLayoutResult {
             val results = mutableListOf<TextLayoutResult>()
-            ui.onNodeWithText(paragraphs.first(), useUnmergedTree = true)
+            ui.onNodeWithText(paragraph, useUnmergedTree = true)
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(results)) }
             return results.single()
         }
@@ -144,15 +144,28 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
             assertTrue("All initial measurements must be attributed to the body: $group", group.clearanceFirst >= paragraphs.size)
             val remount = timing.inlineWidthCompositionCount() - initial
             assertTrue("Remount must share the width too: $remount", remount in 1..5)
+            // The measure input counter alone cannot prove the native cache survived the handoff.
+            val protectedLayouts = paragraphs.map { layout(it).multiParagraph }
             val releaseStart = System.nanoTime()
             mainThread { clearance.value = null }
             assertEquals(first.layoutInput.text, layout().layoutInput.text)
             val releaseSample = timing.sample(releaseStart, System.nanoTime(), countMeasureInputs = true)
-            Log.i("LongReplyScrollTrigger", "phase=clearance_release group=${releaseSample.firstGroup}")
+            val releasedLayouts = paragraphs.map { layout(it).multiParagraph }
+            val reused = protectedLayouts.indices.count { protectedLayouts[it] === releasedLayouts[it] }
+            val counts = checkNotNull(releaseSample.measureCounts)
+            Log.i("LongReplyScrollTrigger", "phase=clearance_release reused=$reused/${paragraphs.size} " +
+                "first_changed_same=${counts.joinToString()} measure_ns=${releaseSample.totals[ScrollTextTiming.Part.MEASURE.ordinal]} " +
+                "group=${releaseSample.firstGroup}")
+            assertSame(timing, ScrollTextTiming.active)
+            assertEquals(0L, releaseSample.totals.last())
+            assertEquals("Unchanged paragraphs must retain their actual native layout", paragraphs.size, reused)
+            assertEquals(0, counts[ScrollTextTiming.InputChange.FIRST_LAYOUT.ordinal])
+            assertEquals(0, counts[ScrollTextTiming.InputChange.CHANGED_TEXT.ordinal])
             val released = timing.inlineWidthCompositionCount() - initial - remount
             assertTrue("Release must not revisit every width scope: $released", released < 6)
             mainThread { width.value = 140.dp }
             val narrow = layout()
+            assertNotSame("Changed constraints still require a new layout", releasedLayouts.first(), narrow.multiParagraph)
             assertTrue(narrow.layoutInput.constraints.maxWidth < first.layoutInput.constraints.maxWidth)
             assertTrue(narrow.layoutInput.text.paragraphStyles.size > first.layoutInput.text.paragraphStyles.size)
             ui.onNodeWithText(paragraphs.last(), useUnmergedTree = true).assertExists()

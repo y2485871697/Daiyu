@@ -125,14 +125,14 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn("playback?.paused == true -> frame.drawn", leaf)
         self.assertIn('val candidateText = if (playback?.paused == true) displayedText else text', leaf)
         self.assertIn("measurer.measure(candidateText, style", leaf)
-        measure = leaf.split('BasicText(nativeInput, modifier.layout { measurable, constraints ->', 1)[1].split('frame.layout = candidate', 1)[0]
+        measure = leaf.split('nativeInput = displayedText\n        nativeModifier = modifier.layout { measurable, constraints ->', 1)[1].split('frame.layout = candidate', 1)[0]
         # The native BasicText result is measured first and reused; the measurer is only the held-back fallback.
         self.assertLess(measure.index('measurable.measure(textConstraints)'), measure.index('val candidate = native ?:'))
         self.assertIn('Snapshot.withoutReadObservation { frame.rendered }', measure)
         self.assertIn('input.text == candidateText && input.style == style && input.softWrap == softWrap', measure)
         # The outer LocalDensity value shadows MeasureScope.density; compare its fields explicitly.
         self.assertIn('input.density.density == density.density && input.density.fontScale == density.fontScale', measure)
-        self.assertIn("}.graphicsLayer(), style, softWrap = softWrap, onTextLayout = {", leaf)
+        self.assertIn("}.graphicsLayer()", leaf)
         publication = leaf.split("fun published(available: Float? = null): Boolean =", 1)[1].split("fun prepareNextLine(", 1)[0]
         self.assertIn("actual.layoutInput.text == latestCandidateText", publication)
         self.assertIn("actual.canPaintPrefixOf(it)", publication)
@@ -148,7 +148,8 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertLess(drawn.index("drawMarkdownInk(actual,"), drawn.index("frame.drawn = actual"))
         self.assertLess(drawn.index("frame.drawn = actual"), drawn.index("publication?.setPending"))
         layout = drawn.split("onTextLayout = {", 1)[1]
-        self.assertIn("frame.rendered = it", layout)
+        self.assertIn("nativeResult.value = it", layout)
+        self.assertIn("val rendered by nativeResult", frame)
         self.assertNotIn("publication?.setPending", layout)
         self.assertNotIn("frame.drawn =", layout)
         self.assertNotIn("painted[paintOffset] =", layout)

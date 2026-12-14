@@ -35,6 +35,22 @@ class MessageGenerationActionsContract(unittest.TestCase):
         self.assertIn("enabled = canQuote && acceptsInput", quote)
         self.assertIn("alpha = if (canQuote) 1f else .38f", quote)
 
+    def test_drawer_preserves_regenerate_target_appearance_without_admitting_actions(self):
+        activity = (SRC / "MainActivity.kt").read_text()
+        rendered = activity.split("val renderedActionSnapshot =", 1)[1].split("val actionSnapshot =", 1)[0]
+        self.assertNotIn("sidebarVisible", rendered)
+        for check in ("chatRouteSelected", "messageActionKey?.data == controller.dataRevision",
+                      "it.conversationId.value == renderedConversation", "messageActionKey?.rows == shown.map"):
+            self.assertIn(check, rendered)
+        self.assertIn("val actionSnapshot = renderedActionSnapshot.takeUnless { sidebarVisible }", activity)
+        self.assertIn("messageActionHost.bind(actionSnapshot, owner = renderedMessageOwner", activity)
+        targets = activity.split("regenerationTargetKeys = renderedActionSnapshot?.let", 1)[1].split("messageBranchEnabled =", 1)[0]
+        self.assertIn("it.role == Message.ASSISTANT_ROLE && it.branchPrefixSize == null", targets)
+        self.assertIn("?: emptySet()", targets)
+        bar = (SRC / "ui/screens/chat/conversation/MessageActionBar.kt").read_text()
+        self.assertIn("val acceptsInput = interactionEnabled && !actions.messageActionsCovered", bar)
+        self.assertIn("val regenerationAvailable = actionsEnabled && actions.regenerationTargetKeys?.contains(id) != false", bar)
+
     def test_host_projects_real_admission_and_blocks_old_mutation_gestures(self):
         activity = (SRC / "MainActivity.kt").read_text()
         self.assertIn("messageActionsEnabled = controller.messageMutationsAvailable(renderedMessageOwner, behindCompressionDialog)", activity)

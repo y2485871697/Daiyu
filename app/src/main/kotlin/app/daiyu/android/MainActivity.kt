@@ -3813,9 +3813,12 @@ class MainActivity : ComponentActivity() {
             editorMatches() && currentChatControlAvailable() && renderedOwner != null && it.id == renderedOwner.id && it.runId == renderedOwner.runId && it.conversationId == renderedOwner.conversationId
         }
         fun actionUnavailable() { toast("操作未完成，请稍后再试") }
-        val actionSnapshot = if (!chatRouteSelected || sidebarVisible || messageActionKey?.data != controller.dataRevision) null else messageActionSnapshot?.takeIf {
-            it.conversationId.value == renderedConversation && messageActionKey?.rows == shown.map { row -> row.second }
+        // A covered footer still shows the capabilities of the rendered messages, without granting input.
+        val renderedActionSnapshot = messageActionSnapshot?.takeIf {
+            chatRouteSelected && messageActionKey?.data == controller.dataRevision &&
+                it.conversationId.value == renderedConversation && messageActionKey?.rows == shown.map { row -> row.second }
         }
+        val actionSnapshot = renderedActionSnapshot.takeUnless { sidebarVisible }
         fun messageActionOwnerCurrent() = displayWindow == null && editorOwnerMatches() && draftRevision == renderedDraftRevision &&
             voiceForeground && retainedPage == "chat" && !sidebarVisible &&
             terminalEditor == null && !videoSending &&
@@ -3984,7 +3987,7 @@ class MainActivity : ComponentActivity() {
                 publishChat(rowsChanged = false)
         },
         messageActionsEnabled = controller.messageMutationsAvailable(renderedMessageOwner, behindCompressionDialog),
-        regenerationTargetKeys = actionSnapshot?.let { snapshot ->
+        regenerationTargetKeys = renderedActionSnapshot?.let { snapshot ->
             (snapshot.targets.keys + snapshot.renderedTargets.keys).filterTo(mutableSetOf()) { key ->
                 (snapshot.renderedTargets[key] ?: snapshot.targets[key])?.let {
                     it.role == Message.ASSISTANT_ROLE && it.branchPrefixSize == null

@@ -793,6 +793,8 @@ class VoiceCallFloatingWindowTest {
                     assertEquals(expectedBottom(coordinated, anchor.composerTop) - expectedBottom(coordinated, oldComposer),
                         bounds.bottom - before.bottom, 1f)
                     if (fraction < 1f && target < source) {
+                        assertEquals("height restoration must already have intermediate displacement",
+                            expectedBottom(coordinated, anchor.composerTop) - expectedHeight, bounds.top, 2f)
                         assertTrue("height restoration must not finish before displacement", bounds.height < endHeight - 1f)
                     }
                 }

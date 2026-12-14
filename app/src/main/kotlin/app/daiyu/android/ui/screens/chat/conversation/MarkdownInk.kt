@@ -1,5 +1,8 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ScrollDrawTiming
+import app.daiyu.android.diagnostics.ScrollTextTiming
+
 import app.daiyu.android.diagnostics.HapticTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 
@@ -329,27 +332,34 @@ internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: Ma
     if (layout == null) return
     val end = layout.layoutInput.text.length
     val cursor = checkNotNull(drawCursor).read(end, trailingHiddenChars)
+    val timing = ScrollTextTiming.active?.draws
+    val start = if (timing == null) 0L else System.nanoTime()
     val p = ink.paintPosition(offset, end, stopped, cursor)
-    if (p >= end) {
-        drawContent()
-        if (!stopped) {
-            // A compact code window can omit its final newline without dropping its cursor slot.
-            if (trailingHiddenChars > 0) ink.acknowledgeDraw(offset + end, trailingHiddenChars, cursor)
-            if (end > 0) ink.reportDraw(offset, end, boundaries)
+    try {
+        if (p >= end) {
+            drawContent()
+            if (!stopped) {
+                // A compact code window can omit its final newline without dropping its cursor slot.
+                if (trailingHiddenChars > 0) ink.acknowledgeDraw(offset + end, trailingHiddenChars, cursor)
+                if (end > 0) ink.reportDraw(offset, end, boundaries)
+            }
+            return
         }
-        return
-    }
-    val whole = boundaries.floor(p.toInt())
-    val scope = this
-    if (whole > 0) clipPath(layout.getPathForRange(0, whole)) { scope.drawContent() }
-    val next = boundaries.next(whole).coerceAtMost(end)
-    if (p > whole && next > whole) {
-        val glyph = layout.getPathForRange(whole, next)
-        clipPath(glyph) {
-            val canvas = drawContext.canvas
-            canvas.saveLayer(glyph.getBounds(), ink.glyphPaint.apply { alpha = ((p - whole) / (next - whole)).toFloat() })
-            try { scope.drawContent() } finally { canvas.restore() }
+        val whole = boundaries.floor(p.toInt())
+        val scope = this
+        if (whole > 0) clipPath(layout.getPathForRange(0, whole)) { scope.drawContent() }
+        val next = boundaries.next(whole).coerceAtMost(end)
+        if (p > whole && next > whole) {
+            val glyph = layout.getPathForRange(whole, next)
+            clipPath(glyph) {
+                val canvas = drawContext.canvas
+                canvas.saveLayer(glyph.getBounds(), ink.glyphPaint.apply { alpha = ((p - whole) / (next - whole)).toFloat() })
+                try { scope.drawContent() } finally { canvas.restore() }
+            }
         }
+        if (!stopped && whole > 0) ink.reportDraw(offset, whole, boundaries)
+    } finally {
+        timing?.add(if (p >= end) ScrollDrawTiming.Kind.COMPLETE_INK else ScrollDrawTiming.Kind.PARTIAL_INK,
+            start, System.nanoTime())
     }
-    if (!stopped && whole > 0) ink.reportDraw(offset, whole, boundaries)
 }

@@ -15,7 +15,7 @@ internal object ChatGeometryTrace {
     private val sequence = AtomicLong()
     private val droppedTotal = AtomicLong()
     private val idSource = AtomicLong()
-    private val last = HashMap<String, String>()
+    private val last = HashMap<String, Any>()
     private val lastProductionDraw = object : LinkedHashMap<Any, List<Pair<String, Any?>>>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, List<Pair<String, Any?>>>?) = size > 128
     }
@@ -37,8 +37,10 @@ internal object ChatGeometryTrace {
         return AutoCloseable { observers -= observer }
     }
 
-    fun record(event: String, vararg values: Pair<String, Any?>) = publish(event, true, values)
-    fun sample(event: String, vararg values: Pair<String, Any?>) = publish(event, false, values)
+    fun record(event: String, vararg values: Pair<String, Any?>) =
+        ScrollDrawTiming.timed(ScrollDrawTiming.Kind.GEOMETRY) { publish(event, true, values) }
+    fun sample(event: String, vararg values: Pair<String, Any?>) =
+        ScrollDrawTiming.timed(ScrollDrawTiming.Kind.GEOMETRY) { publish(event, false, values) }
 
     // Explicit fallback for the retained reply lane only. Ordinary geometry stays window-bound.
     fun replyHandoff(fallback: ((JSONObject) -> Unit)?, vararg values: Pair<String, Any?>) =
@@ -62,7 +64,12 @@ internal object ChatGeometryTrace {
         }
         if (target == null && !listeners.hasNext()) return
         if (deduplicate) {
-            val signature = values.joinToString(",") { "${it.first}=${it.second}" }
+            // Hot list events have fixed, immutable scalar fields. Compare the actual pairs
+            // without formatting every float, flag and offset on every UI frame.
+            val signature: Any = when (event) {
+                "chat_list_draw", "chat_tail_follow_draw", "tail", "reply_detached_state" -> values.asList()
+                else -> values.joinToString(",") { "${it.first}=${it.second}" }
+            }
             if (last[event] == signature) return
             last[event] = signature
         }

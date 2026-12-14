@@ -1,5 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ScrollDrawTiming
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
@@ -302,13 +304,15 @@ internal fun Modifier.workflowInkClearance(): Modifier {
             parent?.isAttached == true -> item.allocatedHeight - parent.localPositionOf(coordinates, Offset.Zero).y
             else -> return@drawWithContent
         }
-        val available = minOf(allocated, clearance?.availableHeight(coordinates) ?: Float.POSITIVE_INFINITY)
-        if (available + .01f >= size.height) {
-            frame.admitted = true
-            drawContent()
-        } else if (frame.admitted && available > 0f) {
-            // After the initial intact appearance, clip an animated edge instead of blinking the whole header.
-            clipRect(bottom = available) { this@drawWithContent.drawContent() }
+        ScrollDrawTiming.timed(ScrollDrawTiming.Kind.WORKFLOW_INK) {
+            val available = minOf(allocated, clearance?.availableHeight(coordinates) ?: Float.POSITIVE_INFINITY)
+            if (available + .01f >= size.height) {
+                frame.admitted = true
+                drawContent()
+            } else if (frame.admitted && available > 0f) {
+                // After the initial intact appearance, clip an animated edge instead of blinking the whole header.
+                clipRect(bottom = available) { this@drawWithContent.drawContent() }
+            }
         }
     }
 }

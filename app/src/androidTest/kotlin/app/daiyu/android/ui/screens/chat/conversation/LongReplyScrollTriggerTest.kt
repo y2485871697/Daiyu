@@ -288,6 +288,8 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
                 val start = System.nanoTime()
                 try { work() } finally {
                     val capture = timing.sample(start, System.nanoTime(), countMeasureInputs = true)
+                    Log.i("LongReplyScrollTrigger", "draw_phase=$phase calls_ns_complete_partial_workflow_geometry_lost=" +
+                        capture.drawStats?.joinToString(","))
                     Log.i("LongReplyScrollTrigger", "phase=$phase " +
                         "prepare_candidate_nextLine_measure_wordWrap_partial=${capture.totals.joinToString(",")} " +
                         "measure_first_changed_same=${capture.measureCounts?.joinToString(",")} " +

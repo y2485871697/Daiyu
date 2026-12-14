@@ -86,6 +86,25 @@ class ScrollTextTimingTest {
         assertNull(t.sample(100, 650, true).firstGroup)
     }
 
+    @Test fun drawCostsAreInclusiveClippedAndSeparateFromLayoutHistory() {
+        val t = ScrollTextTiming()
+        val kinds = ScrollDrawTiming.Kind.entries
+        t.add(ScrollTextTiming.Part.MEASURE, 10, 12)
+        t.draws.add(kinds[3], 2, 10)
+        t.draws.add(kinds[0], 8, 15)
+        t.draws.add(kinds[1], 15, 21)
+        t.draws.add(kinds[2], 4, 22)
+        t.draws.add(kinds[3], 24, 28)
+        assertArrayEquals(longArrayOf(1, 5, 1, 5, 1, 10, 0, 0, 0), t.sample(10, 20).drawStats)
+        assertNull(t.sample(28, 50).drawStats)
+        repeat(1024) { t.draws.add(kinds[0], 100L + it, 101L + it) }
+        val lost = t.sample(10, 20)
+        assertEquals(1L, lost.drawStats!!.last())
+        assertEquals(2L, lost.totals[ScrollTextTiming.Part.MEASURE.ordinal])
+        assertEquals(0L, lost.totals.last())
+        assertNull(t.sample(28, 100).drawStats)
+    }
+
     @Test fun overwrittenMeasureIsNotResurrectedByUnrelatedWork() {
         val t = ScrollTextTiming()
         val ms = 1_000_000L

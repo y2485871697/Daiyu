@@ -45,6 +45,7 @@ internal fun ChatSelectionSheet(
     dismissEnabled: Boolean = true,
     titleTextAlign: TextAlign = TextAlign.Center,
     automaticPopup: app.daiyu.android.diagnostics.PopupPerformanceCapture.Type? = null,
+    titleEnd: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = usagePalette()
@@ -68,6 +69,7 @@ internal fun ChatSelectionSheet(
                     subtitle?.let { Text(it, color = colors.muted, fontSize = subtitleFontSize, lineHeight = 18.sp,
                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) }
                 }
+                titleEnd()
                 if (showCloseButton) Box(Modifier.size(40.dp).clip(RoundedCornerShape(9.dp))
                     .clickable(enabled = dismissEnabled, interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { finishDismiss(onDismiss) }),
                     contentAlignment = Alignment.Center) {

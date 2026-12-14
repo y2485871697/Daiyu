@@ -202,6 +202,7 @@ val compileHostPty=tasks.register<Exec>("compileHostPty") {
     val source=layout.projectDirectory.file("src/main/kotlin/app/daiyu/android/terminal/native/daiyu_pty.c")
     inputs.files(source, layout.projectDirectory.file("src/main/kotlin/app/daiyu/android/terminal/native/daiyu_root_scope.h"),
         layout.projectDirectory.file("src/main/kotlin/app/daiyu/android/terminal/native/daiyu_rootfs_backup.h"),
+        layout.projectDirectory.file("src/main/kotlin/app/daiyu/android/terminal/native/daiyu_storage.h"),
         layout.projectDirectory.file("src/main/kotlin/app/daiyu/android/terminal/native/daiyu_workspace_repair.h"))
     outputs.file(hostPty)
     doFirst {hostPty.get().asFile.parentFile.mkdirs()}
@@ -214,6 +215,7 @@ val compileHostRootScopeFaults=tasks.register<Exec>("compileHostRootScopeFaults"
     inputs.files(source, layout.projectDirectory.file("src/main/kotlin/app/daiyu/android/terminal/native/daiyu_pty.c"),
         layout.projectDirectory.file("src/main/kotlin/app/daiyu/android/terminal/native/daiyu_root_scope.h"),
         layout.projectDirectory.file("src/main/kotlin/app/daiyu/android/terminal/native/daiyu_rootfs_backup.h"),
+        layout.projectDirectory.file("src/main/kotlin/app/daiyu/android/terminal/native/daiyu_storage.h"),
         layout.projectDirectory.file("src/main/kotlin/app/daiyu/android/terminal/native/daiyu_workspace_repair.h"))
     outputs.file(hostRootScopeFaults)
     doFirst {hostRootScopeFaults.get().asFile.parentFile.mkdirs()}

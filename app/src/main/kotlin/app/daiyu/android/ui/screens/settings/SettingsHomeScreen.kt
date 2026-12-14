@@ -223,6 +223,8 @@ internal fun DaiyuSettingsScreen(
             BackHandler(onBack = localBack)
             if (openedPage == SettingsLocalPage.TASK_SURFACE) {
                 TaskSurfaceSettingsPanel(onBack = localBack, modifier = modifier)
+            } else if (openedPage == SettingsLocalPage.STORAGE) {
+                StorageSettingsScreen(onBack = localBack, modifier = modifier)
             } else if (openedPage == SettingsLocalPage.APP_INFO) {
                 SettingsScaffoldPage(title = "APP 信息与更新", onBack = localBack, modifier = modifier) {
                     item(key = "app_info_entries") {

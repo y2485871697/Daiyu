@@ -58,6 +58,7 @@
             <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
         </receiver>
         <meta-data android:name="app.daiyu.android.JANK_DIAGNOSTICS" android:value="${jankDiagnostics}" />
+        <service android:name=".spacemanagement.ThumbnailCleanupJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
         <service android:name=".voice.control.VoiceCallService" android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" android:stopWithTask="false" />
         <service android:name=".execution.UserExecutionService" android:exported="false"

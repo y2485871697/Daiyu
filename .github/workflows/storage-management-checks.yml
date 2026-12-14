@@ -1,0 +1,69 @@
+name: 代鱼存储管理检查
+run-name: 代鱼存储管理检查 ${{ inputs.check_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: 检查目标完整提交SHA
+        type: string
+        required: true
+      check_id:
+        description: 本次定向检查标识
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: daiyu-storage-management-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  workflow:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+      SKIP_JDK_VERSION_CHECK: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: 核对检查源码
+        run: |
+          test -n "$EXPECTED_SHA"
+          python3 scripts/cooperation/cloud_checks.py --verify-revision-only
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: |
+            21
+            27
+          check-latest: true
+      - uses: gradle/actions/wrapper-validation@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          cmdline-tools-version: '16111833'
+          packages: 'platform-tools platforms/android-37.2 build-tools/37.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: 定向验证存储分类、保留条件及设置入口
+        run: |
+          python3 scripts/verify_boundaries.py
+          ./gradlew --no-daemon :app:prepareOfflineSpeechRuntime
+          ./gradlew --no-daemon --parallel --build-cache --console=plain \
+            -I scripts/cooperation/checks_only.init.gradle \
+            :app:testDebugUnitTest \
+            --tests 'app.daiyu.android.ui.screens.settings.SettingsPresentationTest' \
+            --tests 'app.daiyu.android.spacemanagement.StorageUsageTest' \
+            :app:compileDebugAndroidTestKotlin
+      - name: 核对单测结果
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          for name in ('SettingsPresentationTest','StorageUsageTest'):
+              report, = Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.'+name+'.xml')
+              suite = ET.parse(report).getroot()
+              print(name, suite.attrib)
+              assert int(suite.attrib['tests']) and not any(int(suite.attrib[k]) for k in ('failures','skipped','errors'))
+          PY

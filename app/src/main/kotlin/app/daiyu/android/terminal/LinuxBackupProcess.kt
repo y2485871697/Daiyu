@@ -11,6 +11,27 @@ import java.util.zip.GZIPOutputStream
 internal class LinuxBackupProcess(private val context: Context) {
     private val maxBytes = 32L * 1024 * 1024 * 1024
 
+    /** Only called inside withSelectedRootfsBackup's exclusive generation lease. */
+    internal fun storage(installation: LinuxInstallation, cutoff: Long,
+        previous: LinuxStorage? = null, mask: Int = 0): LinuxStorage {
+        val root = installation.rootfs
+        val stat = android.system.Os.lstat(root.path)
+        val identity = listOf(installation.environmentId, installation.generation, root.path,
+            stat.st_dev.toString(), stat.st_ino.toString())
+        require(root.canonicalFile == root && android.system.OsConstants.S_ISDIR(stat.st_mode))
+        require(if (mask == 0) previous == null else mask in 1..3 && previous?.identity == identity && previous.cutoff == cutoff)
+        val args = listOf("--storage-cache", root.path, stat.st_dev.toULong().toString(), stat.st_ino.toULong().toString(),
+            cutoff.toString(), mask.toString()) + (previous?.proof ?: List(4) { "0" })
+        var reply = ""
+        execute(installation.executionMode, args) { process ->
+            process.outputStream.close()
+            reply = process.inputStream.bufferedReader(Charsets.US_ASCII).use { it.readTextBounded(256) }
+        }
+        val parts = reply.trim().split(' ')
+        check(parts.size == 8 && parts.first() == "DST1" && parts.drop(1).all { it.toULongOrNull() != null })
+        return LinuxStorage(root, identity, cutoff, parts[1].toLong(), parts[2].toLong(), parts[3].toLong(), parts.takeLast(4))
+    }
+
     fun pack(rootfs: File, mode: LinuxExecutionMode, target: File, progress: (Long) -> Unit) {
         val source = rootfs.canonicalFile
         val stat = android.system.Os.lstat(source.path)
@@ -107,3 +128,6 @@ internal class LinuxBackupProcess(private val context: Context) {
         return result.toString()
     }
 }
+
+internal data class LinuxStorage(val root: File, val identity: List<String>, val cutoff: Long,
+    val tmp: Long, val apt: Long, val total: Long, val proof: List<String>)

@@ -206,10 +206,10 @@ class FeatureHubActivityTest : WiredActivityTestCase() {
             "providers", "compression", "vision", "subagents", "title_model", "reconnect",
             "pet", "skills", "mcp",
             "linux", "task_surface",
-            "usage", "backup", "logging", "export_logs", "clear_logs",
+            "usage", "storage", "backup", "logging", "export_logs", "clear_logs",
             "app_info",
         )
-        assertEquals(21, entries.size)
+        assertEquals(22, entries.size)
         for (engineering in listOf(false, true)) {
             assertEquals(expectedIds, SettingsCatalog.visibleGroups(engineering).flatMap { it.entries }.map { it.id })
         }
@@ -222,6 +222,16 @@ class FeatureHubActivityTest : WiredActivityTestCase() {
             val texts = semantics.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text).orEmpty()
             texts.any { text -> listOf("尚未接入", "未实现", "占位", "开发中").any { it in text.text } }
         }, useUnmergedTree = true).assertCountEquals(0)
+        entry("storage").performClick()
+        awaitUniqueTag("page:存储管理")
+        node("storage-sort").performClick()
+        awaitUniqueTag("storage-panel:SORT")
+        ui.onNodeWithText("知道了").assertDoesNotExist()
+        ui.onNodeWithContentDescription("关闭").assertDoesNotExist()
+        ui.onNodeWithText("从小到大").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("storage-panel:SORT").fetchSemanticsNodes().isEmpty() }
+        node("storage-sort").assert(hasText("从小到大") or hasAnyDescendant(hasText("从小到大")))
+        backToPage(activity, "page:设置")
         backToChat(activity); node("chat-draft").assertExists(); node("chat-messages").assertExists()
     }
     fun testRetainedRelayExpansionKeepsDraftDatabaseSettingsAndWindow() {

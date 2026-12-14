@@ -57,6 +57,7 @@ static int positive(const char *s) {
 }
 #include "daiyu_root_scope.h"
 #include "daiyu_rootfs_backup.h"
+#include "daiyu_storage.h"
 #include "daiyu_workspace_repair.h"
 /* Called only before root_create(), when no scope or guest can exist. */
 static int root_pre_scope_failure(int result) {
@@ -67,6 +68,8 @@ static int root_pre_scope_failure(int result) {
     return result;
 }
 int main(int argc, char **argv) {
+    int storage_result = storage_main(argc, argv);
+    if (storage_result >= 0) return storage_result;
     int workspace_result = workspace_repair_main(argc, argv);
     if (workspace_result >= 0) return workspace_result;
     int backup_result = rootfs_backup_main(argc, argv);

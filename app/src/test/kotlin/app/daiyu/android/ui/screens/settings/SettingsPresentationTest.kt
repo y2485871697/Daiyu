@@ -10,7 +10,8 @@ class SettingsPresentationTest {
     @Test
     fun retainedSettingsKeepInventoryAndSixVisibleGroups() {
         val entries = SettingsCatalog.entries
-        assertEquals(36, entries.size)
+        assertEquals(37, entries.size)
+        assertEquals(SettingsLocalPage.STORAGE, SettingsCatalog.entry("storage").localPage)
         assertTrue(entries.none { it.id in setOf("permission_check", "accessibility_keep", "default_reasoning") })
         assertTrue(entries.map { it.id }.containsAll(setOf("platform_tools", "accessibility", "voice", "donate")))
         assertEquals(app.daiyu.android.ui.FeatureRoute.BALANCE_SETTINGS, SettingsCatalog.entry("balance").route)
@@ -51,14 +52,14 @@ class SettingsPresentationTest {
         for (engineeringUi in listOf(false, true)) {
             val groups = SettingsCatalog.visibleGroups(engineeringUi = engineeringUi)
             val entries = groups.flatMap { it.entries }
-            assertEquals(21, entries.size)
+            assertEquals(22, entries.size)
             assertTrue(entries.none { it.id in hiddenIds })
             assertTrue(groups.none { it.id == "permissions" })
             assertEquals(listOf("appearance", "assistants", "voice", "haptics"),
                 groups.single { it.id == "general" }.entries.map { it.id })
             assertEquals(listOf("providers", "compression", "vision", "subagents", "title_model", "reconnect"),
                 groups.single { it.id == "models" }.entries.map { it.id })
-            assertEquals(listOf("usage", "backup", "logging", "export_logs", "clear_logs"),
+            assertEquals(listOf("usage", "storage", "backup", "logging", "export_logs", "clear_logs"),
                 groups.single { it.id == "data" }.entries.map { it.id })
             assertTrue(entries.map { it.id }.containsAll(setOf(
                 "task_surface", "linux", "voice", "app_info",

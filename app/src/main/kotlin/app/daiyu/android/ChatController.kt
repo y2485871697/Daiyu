@@ -142,6 +142,7 @@ class ChatApplication:Application() {
             controller.independentConfigurationChanging()
         }
         terminalProvider
+        app.daiyu.android.spacemanagement.StorageCaches.restore(this)
     }
     override fun onTerminate() {
         // Android normally kills the process without this callback; useful for hosted runtimes.

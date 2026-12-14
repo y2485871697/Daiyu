@@ -465,8 +465,12 @@ class GuiAppLaunchTest {
         val capture = fallback.getString("capture_id")
         val tap = """{"operation":"coordinate_tap","capture_id":"$capture","x":3,"y":6}"""
         assertFalse("tap_at" in external.calls)
-        assertTrue(f.callTool("screen_action", tap, "tap-photo") is DispatchOutcome.Confirmed)
-        assertTrue(f.callTool("screen_action", tap, "again") is DispatchOutcome.NotExecuted)
+        val delivered = f.callTool("screen_action", tap, "tap-photo") as DispatchOutcome.Confirmed
+        assertFalse(delivered.replayed)
+        assertEquals(delivered.copy(replayed = true), f.callTool("screen_action", tap, "again"))
+        assertEquals(1, external.calls.count { it == "tap_at" })
+        val changed = """{"operation":"coordinate_tap","capture_id":"$capture","x":4,"y":7}"""
+        assertTrue(f.callTool("screen_action", changed, "consumed-photo") is DispatchOutcome.NotExecuted)
         assertTrue(f.callTool("screen_action", """{"operation":"tap","observation_id":"$old","node_id":0}""", "expired") is DispatchOutcome.NotExecuted)
         external.truncation = null
         val healthy = observe("healthy")

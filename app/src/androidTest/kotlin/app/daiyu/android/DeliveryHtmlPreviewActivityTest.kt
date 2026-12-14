@@ -100,6 +100,7 @@ class DeliveryHtmlPreviewActivityTest : WiredActivityTestCase() {
                 val phone = dom.optInt("phoneHeight")
                 assertTrue("The page container collapsed or exceeds the viewport: $dom",
                     viewport > 0 && phone in (viewport / 2)..viewport)
+                assertTrue("The heading is clipped despite being in the DOM: $dom", dom.optBoolean("headingHit"))
             }
             assertTrue("Sheet opened but fixture content did not paint: light=$light ink=$ink DOM=$dom",
                 light > 100 && ink > 20)
@@ -149,6 +150,8 @@ class DeliveryHtmlPreviewActivityTest : WiredActivityTestCase() {
         """.trimIndent()
         mainThread {
             val webView = checkNotNull(findWebView(root)) { "No native WebView under the delivery sheet" }
+            assertEquals("Native layout must keep viewport-relative CSS enabled",
+                ViewGroup.LayoutParams.MATCH_PARENT, webView.layoutParams.height)
             webView.evaluateJavascript(script) { result.set(it ?: "null") }
         }
         ui.waitUntil(5_000) { result.get() != null }

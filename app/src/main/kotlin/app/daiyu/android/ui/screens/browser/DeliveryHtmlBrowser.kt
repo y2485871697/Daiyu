@@ -1,6 +1,7 @@
 package app.daiyu.android.ui.screens.browser
 
 import android.annotation.SuppressLint
+import android.view.ViewGroup.LayoutParams
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -75,6 +76,10 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
                                 "phase" to "layout", "width_px" to size.width, "height_px" to size.height)
                         },
                         factory = { context -> WebView(context).apply {
+                            // Compose's AndroidView can give the native child WRAP_CONTENT even
+                            // with fixed Compose bounds. Chromium then uses a zero layout height
+                            // for viewport-relative CSS, clipping otherwise valid HTML.
+                            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
                             htmlPreviewTrace(attempt, "created", this)
                             settings.apply {
                                 allowFileAccess = false

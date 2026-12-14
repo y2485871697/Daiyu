@@ -202,6 +202,35 @@ class WorkspaceSettingsActivityTest : WiredActivityTestCase() {
             assertTrue(registry.grants().isEmpty()); assertEquals(0, fixture.opens.get())
         } finally { context.deleteSharedPreferences(name) }
     }
+    fun testOnlyManualSharesShowReadableNamesAndInlineControls() {
+        val context = instrumentation.targetContext
+        val name = "workspace-manual-${UUID.randomUUID()}"
+        val reads = mutableSetOf<Uri>()
+        val registry = PlatformSafGrants(context.getSharedPreferences(name, Context.MODE_PRIVATE),
+            { reads.toList() }, { reads.add(it) }, { reads.remove(it) })
+        fun pick(id: String) = Intent().setData(Uri.parse("content://workspace.test/document/primary%3ADownload%2F$id"))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        val access = WorkspaceFilesAccess(registry) { _, _ -> error("must not query provider") }
+        try {
+            assertTrue(registry.acceptChat(pick("chat.json"), false))
+            assertTrue(registry.accept(pick("a%2Bb.json"), false))
+            mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), false) {
+                WorkspaceSettingsScreen(onBack = {}, suppliedAccess = access,
+                    section = app.daiyu.android.ui.screens.settings.WorkspaceSettingsSection.SHARED)
+            } } }
+            val copy = workspaceControl("workspace-copy:0").fetchSemanticsNode().boundsInRoot
+            val revoke = workspaceControl("workspace-revoke:0").fetchSemanticsNode().boundsInRoot
+            assertTrue(copy.right <= revoke.left && kotlin.math.abs(copy.center.y - revoke.center.y) <= 1f)
+            ui.onNodeWithText("a+b.json").assertExists()
+            ui.onNodeWithText("chat.json").assertDoesNotExist()
+            workspaceClick("workspace-revoke:0")
+            node("dialog-cancel").performClick()
+            assertEquals(2, registry.grants().size)
+        } finally {
+            mainThread { activity.setContent {} }
+            context.deleteSharedPreferences(name)
+        }
+    }
     fun testSlowGrantRefreshHidesOldRowsAndRejectsRetainedBrowse() {
         val context = instrumentation.targetContext
         val name = "workspace-refresh-${UUID.randomUUID()}"

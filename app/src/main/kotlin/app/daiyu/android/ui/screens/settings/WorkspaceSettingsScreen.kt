@@ -13,7 +13,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import app.daiyu.android.ui.haptics.clickable
+import app.daiyu.android.ui.haptics.miuix.IconButton
+import app.daiyu.android.ui.icons.DaiyuIcon
+import app.daiyu.android.ui.icons.DaiyuIcons
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.unit.dp
@@ -32,7 +42,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import app.daiyu.android.ui.haptics.miuix.TextButton
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -181,7 +190,7 @@ internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Mo
     }
     val revoke = revoking
     if (revoke != null) app.daiyu.android.ui.components.DaiyuConfirmDialog(
-        title = "撤销共享授权", confirmText = "撤销", destructive = true, message = "撤销后，本应用将无法再读取该目录或文件。不会删除原文件。",
+        title = "撤销共享授权", confirmText = "撤销", destructive = true, message = "${grantName(revoke.uri)}\n撤销后，本应用将无法再读取该目录或文件。不会删除原文件。",
         onDismiss = { if (revoking === revoke) revoking = null }, onConfirm = {
             if (sharingCurrent() && !busy && !privateOccupied && loaded && revoke.uri in grants && revoking === revoke) {
                 revoking = null; busy = true; retainedPosition = null; invalidateRead()
@@ -267,17 +276,9 @@ internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Mo
         }
         grants.forEachIndexed { index, uri ->
             item(key = "grant:$uri") {
-                SettingsCard {
-                    SettingsRow(if (DocumentsContract.isTreeUri(uri)) "共享目录 ${index + 1}" else "共享文件 ${index + 1}",
-                        summary = uri.toString(), tag = "workspace-grant:$index")
-                    if (DocumentsContract.isTreeUri(uri)) WorkspaceButton("查看文件", tag = "workspace-browse:$index", onClick = {
-                        browse(uri)
-                    })
-                    WorkspaceButton("复制引用", tag = "workspace-copy:$index", onClick = { copy(uri) })
-                    WorkspaceButton("撤销共享", tag = "workspace-revoke:$index", onClick = {
-                        if (sharingCurrent() && !busy && !privateOccupied && loaded) revoking = WorkspaceRevoke(uri)
-                    })
-                }
+                WorkspaceGrantRow(uri, index, onBrowse = { browse(uri) }, onCopy = { copy(uri) }, onRevoke = {
+                    if (sharingCurrent() && !busy && !privateOccupied && loaded && uri in grants) revoking = WorkspaceRevoke(uri)
+                })
             }
         }
         listing?.let { result ->
@@ -297,9 +298,47 @@ internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Mo
     }
 }
 
+// Labels only. All operations retain the original, byte-exact URI.
+private fun grantName(uri: Uri): String = uri.lastPathSegment.orEmpty().trimEnd('/')
+    .substringAfterLast('/').substringAfterLast(':').filterNot { it.isISOControl() }.take(200)
+    .ifBlank { if (DocumentsContract.isTreeUri(uri)) "共享目录" else "共享文件" }
+
 @Composable
-private fun WorkspaceButton(text: String, tag: String, onClick: () -> Unit) {
+private fun WorkspaceGrantRow(uri: Uri, index: Int, onBrowse: () -> Unit, onCopy: () -> Unit, onRevoke: () -> Unit) {
+    val tree = DocumentsContract.isTreeUri(uri)
+    val colors = MiuixTheme.colorScheme
     val feedbackView = LocalView.current
-    TextButton(text, onClick = onClick,
-        modifier = Modifier.testTag(tag).semantics { semanticsClick { TouchHaptics.action(feedbackView) { onClick() }; true } })
+    val name = remember(uri) { grantName(uri) }
+    val parent = remember(uri) {
+        uri.lastPathSegment.orEmpty().substringBeforeLast('/', "").substringAfterLast('/').substringAfterLast(':')
+            .filterNot { it.isISOControl() }.take(80)
+    }
+    val subtitle = if (tree) "目录 · 查看文件" else if (parent.isBlank()) "只读文件" else "$parent · 只读"
+    SettingsCard {
+        Row(Modifier.fillMaxWidth().testTag("workspace-grant:$index").padding(end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            val browse = if (tree) Modifier.testTag("workspace-browse:$index")
+                .clickable(role = Role.Button, onClickLabel = "查看文件", onClick = onBrowse) else Modifier
+            Row(Modifier.weight(1f).then(browse).heightIn(min = 68.dp)
+                .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DaiyuIcon(if (tree) DaiyuIcons.Folder else DaiyuIcons.File, null, tint = colors.primary, size = 22.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis, color = colors.onSurface,
+                        style = MiuixTheme.textStyles.body1.copy(fontSize = 15.sp, lineHeight = 20.sp))
+                    Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariantSummary,
+                        style = MiuixTheme.textStyles.body2.copy(fontSize = 12.sp, lineHeight = 17.sp))
+                }
+            }
+            IconButton(onClick = onCopy, modifier = Modifier.size(48.dp).testTag("workspace-copy:$index")
+                .semantics { semanticsClick { TouchHaptics.action(feedbackView) { onCopy() }; true } }) {
+                DaiyuIcon(DaiyuIcons.Copy, "复制引用：$name", size = 20.dp, tint = colors.onSurfaceVariantSummary)
+            }
+            Box(Modifier.testTag("workspace-revoke:$index").clickable(role = Role.Button,
+                onClickLabel = "撤销共享：$name", onClick = onRevoke).sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                Text("撤销", color = colors.error, style = MiuixTheme.textStyles.body2.copy(fontSize = 14.sp))
+            }
+        }
+    }
 }

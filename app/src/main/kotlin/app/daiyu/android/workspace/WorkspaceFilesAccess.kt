@@ -20,14 +20,14 @@ internal class WorkspaceFilesAccess(
         DeviceQueries.files(context, JSONObject().put("tree_uri", tree.toString()).put("limit", 50), cancelled)
     })
 
-    fun grants(): List<Uri> = grants.grants()
+    fun grants(): List<Uri> = grants.shared()
     fun accept(data: Intent, tree: Boolean): Boolean = grants.accept(data, tree)
     fun revoke(uri: Uri) = grants.revoke(uri)
 
     fun files(tree: Uri, cancelled: () -> Boolean): WorkspaceListing {
         fun requireCurrent() {
             if (Thread.currentThread().isInterrupted || cancelled()) throw InterruptedException()
-            check(tree in grants.grants() && DocumentsContract.isTreeUri(tree)) { "workspace_directory_unavailable" }
+            check(tree in grants.shared() && DocumentsContract.isTreeUri(tree)) { "workspace_directory_unavailable" }
         }
         requireCurrent()
         val result = queryChildren(tree, cancelled)

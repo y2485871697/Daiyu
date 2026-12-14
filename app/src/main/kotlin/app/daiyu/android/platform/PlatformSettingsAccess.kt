@@ -84,7 +84,7 @@ internal object PlatformSettingsAccess {
     }
 }
 
-/** Tracks only grants explicitly picked on the platform settings page, never scans provider data. */
+/** A single system read permission can back both a manual share and a chat reference. */
 internal class PlatformSafGrants internal constructor(private val preferences: android.content.SharedPreferences,
     private val persistedReads: () -> List<Uri>, private val takeRead: (Uri) -> Unit,
     private val releaseRead: (Uri) -> Unit) {
@@ -93,32 +93,68 @@ internal class PlatformSafGrants internal constructor(private val preferences: a
         { context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) },
         { context.contentResolver.releasePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) })
 
-    private fun selected(): Set<String> = try {
-        preferences.getStringSet("exact-read-uris", emptySet()).orEmpty().toSet()
-    } catch (_: ClassCastException) { emptySet() }
+    private companion object {
+        // The pre-release registry contains chat picks. Only an explicit share promotes a URI.
+        const val CHAT = "exact-read-uris"
+        const val MANUAL = "manual-read-uris"
+        const val ORGANIZED = "chat-grants-organized"
+        val lock = Any()
+        var revision = 0L
+    }
 
-    fun grants(): List<Uri> = try {
-        val selected = selected()
-        persistedReads().filter { it.toString() in selected }.distinct()
-    } catch (_: RuntimeException) { emptyList() }
+    private fun entries(key: String) = preferences.getStringSet(key, emptySet()).orEmpty().toSet()
+    private fun visible(keys: Set<String>) = persistedReads().filter { it.toString() in keys }.distinct()
+    fun grants(): List<Uri> = try { visible(entries(MANUAL) + entries(CHAT)) } catch (_: RuntimeException) { emptyList() }
+    fun shared(): List<Uri> = try { visible(entries(MANUAL)) } catch (_: RuntimeException) { emptyList() }
 
-    fun accept(data: Intent, tree: Boolean): Boolean {
+    fun accept(data: Intent, tree: Boolean): Boolean = save(data, tree, manual = true)
+    fun acceptChat(data: Intent, tree: Boolean): Boolean = save(data, tree, manual = false)
+
+    private fun save(data: Intent, tree: Boolean, manual: Boolean): Boolean = synchronized(lock) {
         val uri = PlatformSettingsAccess.acceptedUri(data, tree) ?: return false
-        return try {
+        val raw = uri.toString()
+        try {
             val alreadyGranted = uri in persistedReads()
+            val shares = entries(MANUAL)
+            val chats = entries(CHAT)
+            val shared = manual || (alreadyGranted && raw in shares)
             takeRead(uri)
             if (uri !in persistedReads()) return false
-            if (preferences.edit().putStringSet("exact-read-uris", selected() + uri.toString()).commit()) true
-            else {
-                if (!alreadyGranted) releaseRead(uri)
-                false
-            }
+            revision++
+            val saved = preferences.edit().putStringSet(MANUAL, if (shared) shares + raw else shares - raw)
+                .putStringSet(CHAT, if (shared) chats - raw else chats + raw).commit()
+            if (!saved && !alreadyGranted) releaseRead(uri)
+            saved
         } catch (_: RuntimeException) { false }
     }
 
-    fun revoke(uri: Uri) {
+    fun revoke(uri: Uri) = synchronized(lock) {
         require(uri in grants())
+        revision++
         releaseRead(uri)
-        check(preferences.edit().putStringSet("exact-read-uris", selected() - uri.toString()).commit())
+        val raw = uri.toString()
+        check(preferences.edit().putStringSet(MANUAL, entries(MANUAL) - raw)
+            .putStringSet(CHAT, entries(CHAT) - raw).commit())
+    }
+
+    /** The SQL snapshot never holds the grant lock. A concurrent pick invalidates the cleanup. */
+    fun collectChatReads(initial: Boolean = false, retained: (Set<String>) -> Set<String>): Boolean {
+        val (before, candidates) = synchronized(lock) {
+            if (initial && preferences.getBoolean(ORGANIZED, false)) return true
+            revision to (entries(CHAT) - entries(MANUAL))
+        }
+        if (candidates.isEmpty()) return !initial || preferences.edit().putBoolean(ORGANIZED, true).commit()
+        val keep = retained(candidates)
+        return synchronized(lock) {
+            if (revision != before) return false
+            val unused = candidates - keep
+            for (uri in visible(unused)) {
+                try { releaseRead(uri) } catch (_: RuntimeException) { /* verify actual state below */ }
+            }
+            val remaining = visible(candidates).mapTo(mutableSetOf()) { it.toString() }
+            val complete = remaining.none { it in unused }
+            revision++
+            preferences.edit().putStringSet(CHAT, remaining).putBoolean(ORGANIZED, complete).commit() && complete
+        }
     }
 }

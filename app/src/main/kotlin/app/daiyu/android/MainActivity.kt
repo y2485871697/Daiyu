@@ -1375,7 +1375,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val description = withContext(Dispatchers.IO) {
-                    if (data == null || !platformSaf.accept(data, request.tree)) return@withContext null
+                    if (data == null || !platformSaf.acceptChat(data, request.tree)) return@withContext null
                     app.daiyu.android.references.ChatReferenceMetadata.describe(contentResolver, uri, request.tree)
                 }
                 if (chatReferencePick !== request || !request.live || !generationResumed() || !voiceForeground ||
@@ -7901,7 +7901,8 @@ class MainActivity : ComponentActivity() {
                 if (selected?.id in owners) select(null)
                 updatePane()
             }
-        }, mutation = { controller.database.deleteConversations(owners) })
+        }, retainedEdit = inlineMessageEditor?.text?.takeUnless { selected?.id in owners },
+            mutation = { controller.database.deleteConversations(owners) })
     }
     private fun confirmDelete(id: String) {
         if (controller.conversationDeletionBlocked(ConversationId(id))) { toast("任务进行中"); return }

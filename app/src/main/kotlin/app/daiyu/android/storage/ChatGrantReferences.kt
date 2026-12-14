@@ -1,0 +1,64 @@
+package app.daiyu.android.storage
+
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import android.provider.DocumentsContract
+import app.daiyu.android.context.DatabaseTransactions
+import app.daiyu.android.platform.PlatformSafGrants
+import app.daiyu.android.references.PromptReferences
+import org.json.JSONArray
+
+/** The committed user messages and both kinds of draft are authoritative, including forks and edits.
+ * No provider lookup, URI rewriting, or second copy of private conversation text on disk. */
+internal object ChatGrantReferences {
+    fun collect(database: ConversationDatabase, grants: PlatformSafGrants,
+        initial: Boolean = false, editing: String? = null): Boolean = try {
+        grants.collectChatReads(initial) { candidates ->
+            check(!database.writableDatabase.inTransaction())
+            DatabaseTransactions { database.writableDatabase }.run { db -> retained(db, candidates, editing) }
+        }
+    } catch (_: Exception) { false } // Never infer absence from a failed or incomplete read.
+
+    private val locator = Regex("content://[^\\s<>\"`]+")
+    internal fun retained(db: SQLiteDatabase, candidates: Set<String>, editing: String? = null): Set<String> {
+        check(db.inTransaction())
+        val keep = mutableSetOf<String>()
+        val trees = candidates.filter { DocumentsContract.isTreeUri(Uri.parse(it)) }
+        fun reference(raw: String) {
+            if (raw in candidates) keep += raw
+            // A copied child reference can depend on its exact tree grant.
+            for (tree in trees) if (raw.startsWith("$tree/document/")) keep += tree
+        }
+        fun inspect(text: String) {
+            if (!text.contains("content://")) return
+            for (line in text.lineSequence()) {
+                val attachment = PromptReferences.attachment(line, null)
+                if (attachment != null) reference(attachment.value)
+                else locator.findAll(line).forEach { hit ->
+                    reference(hit.value)
+                    reference(hit.value.trimEnd('.', ',', ')', ']', '}', '，', '。', '）', '；', '：'))
+                }
+            }
+        }
+        editing?.let(::inspect)
+        fun scan(table: String, column: String, condition: String = "1") {
+            if (keep.size == candidates.size) return
+            db.rawQuery("SELECT id FROM $table WHERE $condition AND instr($column,'content:')>0", null).use { rows ->
+                while (keep.size < candidates.size && rows.moveToNext()) {
+                    val value = checkNotNull(SQLiteText.read(db, table, column, "id", rows.getString(0)))
+                    if (column == "draft") inspect(value) else {
+                        val blocks = JSONArray(value)
+                        for (index in 0 until blocks.length()) {
+                            val block = blocks.getJSONObject(index)
+                            if (block.getString("type") == "text") inspect(block.getString("text"))
+                        }
+                    }
+                }
+            }
+        }
+        scan("composer", "draft")
+        scan("conversations", "draft")
+        scan("messages", "blocks", "role='user'")
+        return keep
+    }
+}

@@ -2617,6 +2617,7 @@ class ChatController internal constructor(private val application:Application,
             false
         } catch (_:Exception) {true}
         if (!failed) {
+            collectChatGrants(initial = true)
             runCatching { recoverDeletedModelBindings() }.onFailure {
                 problem = "已删除模型的绑定清理未完成"
             }
@@ -6743,6 +6744,11 @@ class ChatController internal constructor(private val application:Application,
         require(limit in 1..Int.MAX_VALUE.toLong())
         return app.daiyu.android.context.Utf8Payload.read(stream,limit.toInt())
     }
+    private fun collectChatGrants(initial: Boolean = false, editing: String? = null): Boolean = try {
+        app.daiyu.android.storage.ChatGrantReferences.collect(database,
+            app.daiyu.android.platform.PlatformSafGrants(application), initial, editing)
+    } catch (_: Exception) { false }
+
     /** Destructive owner boundary used by both conversation deletion and delete-all in Main.
      * Seal is only in-memory under the short admission lock. Waiting for publications, closing
      * readers and the caller's actual deletion transaction all run on the worker, in that order.
@@ -6791,7 +6797,7 @@ class ChatController internal constructor(private val application:Application,
     internal class ConversationDeleteBlocked(val blocker: DeleteBlock) : IllegalStateException()
 
     @Synchronized internal fun mutateGenerationOwners(owners: Set<String>? = null, completed: (Boolean) -> Unit,
-        mutation: () -> Unit) {
+        retainedEdit: String? = null, mutation: () -> Unit) {
         val selected = owners?.toSet()
         require(selected == null || selected.all { it.isNotBlank() })
         val block = generationDeletionBlockedReason(selected)
@@ -6834,8 +6840,14 @@ class ChatController internal constructor(private val application:Application,
                 }
                 try { screenToolImages.deleteOrphanConversations(retained); screenshots.deleteOrphanConversations(retained) } catch (_: Exception) { screenshotsCleaned = false }
             }
+            val grantsCleaned = collectChatGrants(editing = retainedEdit)
             recordConversationDelete(RuntimeDiagnostics.Code.DELETE_CLEANUP_FINISHED, deleted.size)
-            if (screenshotsCleaned) "删除已完成" else "会话已删除；部分截图清理未完成"
+            when {
+                !grantsCleaned && !screenshotsCleaned -> "会话已删除；部分截图和文件授权清理未完成"
+                !grantsCleaned -> "会话已删除；部分文件授权清理未完成"
+                !screenshotsCleaned -> "会话已删除；部分截图清理未完成"
+                else -> "删除已完成"
+            }
         }
     }
 

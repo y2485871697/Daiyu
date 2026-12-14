@@ -178,6 +178,7 @@ class GuiAppLaunchTest {
         var currentSession = "own"
         var controller = "client"
         var paired = false
+        var retainPip = false
         var generation = 1L
         var waits = 0
         var returned = false
@@ -203,6 +204,11 @@ class GuiAppLaunchTest {
                 "create_screen" -> {
                     if (paired) assertTrue(args.getBoolean("pip_handoff"))
                     else assertEquals(setOf("lease_token"), args.keys().asSequence().toSet())
+                    if (args.has("resume_session")) {
+                        assertTrue(active && retainPip)
+                        assertEquals(currentSession, args.getString("resume_session"))
+                        result.put("resumed", true)
+                    } else assertFalse(active)
                     active = true
                     result.put("display_id", 7).put("session_id", "own")
                 }
@@ -214,16 +220,13 @@ class GuiAppLaunchTest {
                             waits++
                             if (returned) { controller = "client"; generation++ }
                         }
-                        result.put("pip_handoff_v1", true).put("control_generation", generation)
+                        result.put("pip_handoff_v1", true).put("retain_pip_v1", retainPip).put("control_generation", generation)
                             .put("handoff_state", if (controller == "phone") "phone" else "remote")
                     }
                     if (active) result.put("preview_status", preview()).put("display_id", 7).put("session_id", currentSession)
                     result.put("controller", controller)
                 }
-                "close_screen" -> {
-                    if (paired) assertEquals("own", args.getString("finish_session"))
-                    active = false
-                }
+                "close_screen" -> fail("Task cleanup must never close a display")
                 "observe" -> if (taken) result.put("ok", false).put("code", "LEASE_REQUIRED") else
                     result.put("session_id", "own").put("observation_id", "upstream").put("package", target)
                         .put("width", 1080).put("height", 2400).put("nodes", org.json.JSONArray().put(JSONObject().put("id", "remote:123")))
@@ -240,7 +243,7 @@ class GuiAppLaunchTest {
             }
             return ScreenReply(result)
         }
-        fun session() = VirtualScreenSession(this, { true }, service.packageName)
+        fun session(chat: String? = null) = VirtualScreenSession(this, { true }, service.packageName, chat?.let { it to "config" })
     }
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Test fun externalScreenAllowsExplicitScreenshotsWithoutPhysicalCapture() {
@@ -276,9 +279,9 @@ class GuiAppLaunchTest {
         assertEquals(1, f.questions); assertEquals(0, platform.launches); assertEquals(0, platform.rootReads)
         f.scope.close()
         assertTrue(external.closed.await(5, TimeUnit.SECONDS))
-        assertEquals(listOf("get_status", "close_screen", "release_control"), external.calls.takeLast(3))
-        assertEquals(1, external.calls.count { it == "close_screen" })
-        assertFalse(external.active)
+        assertEquals("release_control", external.calls.last())
+        assertFalse("close_screen" in external.calls)
+        assertTrue(external.active)
     }
     @Test fun externalScreenNeverStealsExistingDisplayOrReacquiresOnTakeover() {
         val external = External().apply { active = true }
@@ -346,8 +349,27 @@ class GuiAppLaunchTest {
         assertEquals("returned_after_phone_takeover",now.getString("virtual_control"))
         assertTrue(tap("fresh",now.getString("observation_id")) is DispatchOutcome.Confirmed)
         f.scope.close(); assertTrue(external.closed.await(5,TimeUnit.SECONDS))
-        assertEquals(1,external.calls.count { it == "node_action" }); assertEquals(1,external.calls.count { it == "close_screen" })
+        assertEquals(1,external.calls.count { it == "node_action" }); assertFalse("close_screen" in external.calls); assertTrue(external.active)
         assertEquals(2,external.calls.count { it == "acquire_control" }); assertEquals(0,platform.launches)
+    }
+    @Test fun retainedPipRequiresSameChatExplicitLaunchAndMatchingSession() {
+        val chat = java.util.UUID.randomUUID().toString()
+        val external = pairedScreen().apply { retainPip = true }
+        val first = external.session(chat)
+        assertTrue(first.execute({ true }) { launch(target) } is ExecutionReceipt.Confirmed)
+        first.close(); assertTrue(external.closed.await(5,TimeUnit.SECONDS))
+        assertTrue(external.active); assertEquals("release_control", external.calls.last())
+        val stranger = external.session("other")
+        assertEquals(ExecutionReceipt.NotExecuted("VIRTUAL_SCREEN_EXISTING_NOT_APPROVED"),
+            stranger.execute({ true }) { launch(target) })
+        val second = external.session(chat)
+        external.currentSession = "replacement"
+        assertTrue(second.execute({ true }) { launch(target) } is ExecutionReceipt.NotExecuted)
+        external.currentSession = "own"
+        assertTrue(second.execute({ true }) { launch(target) } is ExecutionReceipt.Confirmed)
+        assertEquals(2,external.calls.count { it == "create_screen" })
+        assertEquals(2,external.calls.count { it == "launch_app" })
+        assertFalse("close_screen" in external.calls)
     }
     @Test fun pairedScreenEndDuringPhoneControlDoesNotCloseOrReacquire() {
         val external = pairedScreen()

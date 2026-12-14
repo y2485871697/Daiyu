@@ -10,7 +10,7 @@ class GuiAppLaunchContract(unittest.TestCase):
         scope = (K / 'integration/tools/RunOrdinaryGuiTools.kt').read_text()
         controller = (K / 'ChatController.kt').read_text()
         self.assertIn('scopes.add(RunOrdinaryGuiTools(realOwner, task, location, screenToolImages, '
-                      'app.daiyu.android.virtualscreen.VirtualScreenSession.configured(application)))',
+                      'app.daiyu.android.virtualscreen.VirtualScreenSession.configured(application, realOwner.conversationId.value)))',
                       ' '.join(controller.split()))
         self.assertIn('ToolDefinition("launch_app", 1,', scope)
         self.assertIn('GuiScreenToolFactory.CAPABILITY, ToolEffect.WRITE', scope)

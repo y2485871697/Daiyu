@@ -4919,7 +4919,7 @@ class ChatController internal constructor(private val application:Application,
                             app.daiyu.android.platform.actions.AndroidPlatformActionBackend(application)))
                         ordinaryBrowserScope(realOwner, task)?.let(scopes::add)
                         scopes.add(RunOrdinaryGuiTools(realOwner, task, location, screenToolImages,
-                            app.daiyu.android.virtualscreen.VirtualScreenSession.configured(application)))
+                            app.daiyu.android.virtualscreen.VirtualScreenSession.configured(application, realOwner.conversationId.value)))
                         ordinaryShizuku?.uid?.let { uid ->
                             val scope = RunOrdinaryShizukuTools(realOwner, task, grants, shizukuAccess, uid, runMode)
                             ordinaryShizukuScope = scope

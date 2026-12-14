@@ -35,7 +35,7 @@ internal class VirtualScreenMcp(private val server: McpServer) : ScreenBackend {
     @Volatile private var stopped = false
     private var cleaning = false
     private val required = setOf("acquire_control", "release_control", "get_status", "get_request_receipt",
-        "create_screen", "close_screen", "list_apps", "launch_app", "observe", "node_action", "tap_at",
+        "create_screen", "list_apps", "launch_app", "observe", "node_action", "tap_at",
         "long_press_at", "swipe_path", "press_key", "wait")
     override fun redact(text: String) = text.replace(server.bearer, "[redacted]")
         .let { value -> session?.let { value.replace(it, "[redacted]") } ?: value }

@@ -23,7 +23,18 @@ internal class ControllerMessageMediaSnapshot internal constructor(
     bindings: List<MessageMediaVideoBinding>,
     images: Set<app.daiyu.android.ui.screens.chat.conversation.MessageImageUi> = emptySet(),
 ) {
-    private val bindings = bindings.toList()
+    // MessageHistory.expandWithSources keeps the history owner, not the standalone
+    // supplement. Apply the same rule after joining the indexed prefix and live tail.
+    // Only an exact same-run pair is a mirror; other conflicts still fail singleOrNull.
+    private val bindings = bindings.groupBy { it.video }.flatMap { (video, matches) ->
+        val owner = video.expectedOwner
+        if (matches.size == 2 && matches[0].runId == matches[1].runId &&
+            owner.conversationId == conversation.value && owner == video.reference.owner) {
+            val history = matches.singleOrNull { it.physicalMessageId != owner.messageId }
+            if (history != null) return@flatMap listOf(history)
+        }
+        matches
+    }
     private val images = images.toSet()
     fun displayImages(): List<app.daiyu.android.ui.screens.chat.conversation.MessageImageUi> = images.toList()
     fun displayVideos(): List<MessageVideoUi> = bindings.map { it.video }

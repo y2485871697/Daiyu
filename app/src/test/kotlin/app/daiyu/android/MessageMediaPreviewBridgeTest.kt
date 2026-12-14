@@ -70,6 +70,40 @@ class MessageMediaPreviewBridgeTest {
         assertNull(snapshot.binding(video.copy(reference = video.reference.copy(sha256 = "c".repeat(64)))))
     }
 
+    @Test fun mirroredSupplementVideoUsesHistoryOwnerInEitherOrderAndAcrossIndexBoundary() {
+        val supplement = row.copy(blocks = row.blocks + app.daiyu.android.storage.MessageVideoBlockCodec.fromAsset(video.reference))
+        val assistant = row.copy(id = MessageId("assistant"), role = Message.ASSISTANT_ROLE, blocks = emptyList(),
+            historySegments = listOf(
+                MessageHistorySegment(MessageId("assistant"), Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("a", "before"))),
+                MessageHistorySegment(row.id, Message.USER_ROLE, supplement.blocks),
+                MessageHistorySegment(MessageId("assistant"), Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("b", "after")))))
+        val history = MessageMediaVideoBinding(assistant.id.value, "run", video)
+        val standalone = history.copy(physicalMessageId = row.id.value)
+        val tail = ControllerMessageMediaSnapshot(row.conversationId, listOf(standalone))
+        assertEquals(standalone, tail.binding(video))
+        for (snapshot in listOf(
+            ControllerMessageMediaSnapshot(row.conversationId, listOf(history, standalone)),
+            ControllerMessageMediaSnapshot(row.conversationId, listOf(standalone, history)),
+            tail.withBindings(listOf(history)))) {
+            val turns = ChatTurnMapper.map(listOf(assistant, supplement), messageVideos = snapshot::videos)
+            val item = messageMediaSequence(turns).filterIsInstance<MessageContentUi.Video>().single()
+            assertEquals(history, snapshot.binding(item.video))
+            assertEquals(listOf(video), snapshot.videos(supplement))
+            assertEquals(listOf(video), snapshot.displayVideos())
+        }
+    }
+
+    @Test fun unrelatedVideoWitnessesRemainAmbiguous() {
+        val history = MessageMediaVideoBinding("assistant", "run", video)
+        val other = history.copy(physicalMessageId = "other")
+        val standalone = history.copy(physicalMessageId = row.id.value)
+        for (bindings in listOf(listOf(history, other), listOf(history, standalone, other),
+            listOf(history, standalone.copy(runId = "another-run")))) {
+            assertNull(ControllerMessageMediaSnapshot(row.conversationId, bindings).binding(video))
+        }
+        assertNull(ControllerMessageMediaSnapshot(ConversationId("elsewhere"), listOf(history, standalone)).binding(video))
+    }
+
     @Test fun keyEncodingCannotCollideAcrossOwnersOrMediaKinds() {
         assertNotEquals(messageImagePreviewKey(image), messageVideoPreviewKey(video))
         val changedOwner = MessageImageOwner("conversation:user", "other")

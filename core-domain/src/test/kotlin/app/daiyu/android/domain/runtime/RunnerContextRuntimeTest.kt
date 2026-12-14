@@ -236,7 +236,7 @@ class RunnerContextRuntimeTest {
         assertEquals(RunStatus.COMPLETED, result.status); assertEquals(0, compact)
         assertNull(store.snapshots.last().context!!.calibration)
     }
-    @Test fun latestCloudCorrectionUpdatesOccupancyButRunsPendingMaintenanceAtCompletion() {
+    @Test fun failedFinalCompactionRetainsLatestCloudCorrection() {
         for (correction in listOf<Long?>(900L, 100L, null)) {
             val store = Store(); var compact = 0; var failures = 0; var opens = 0
             val runtime = object : RunContextRuntime {
@@ -258,7 +258,7 @@ class RunnerContextRuntimeTest {
             } }
             val result = ChatRunner(model, object : ConversationStore { override fun save(message: Message) {} },
                 BatteryTool { "unused" }, RunnerOptions(runtimeStore = store, contextRuntime = runtime)) {}.run(initial, emptyList())
-            assertEquals(RunStatus.COMPLETED, result.status); assertEquals(1, compact)
+            assertEquals(RunStatus.FAILED, result.status); assertEquals(1, compact)
             assertEquals(1, failures); assertEquals(1, opens)
             assertEquals(correction, store.snapshots.last().usage.single().snapshot.inputTokens)
             assertEquals(correction ?: 900L, store.snapshots.last().context!!.meter!!.cloudInputTokens)
@@ -347,7 +347,7 @@ class RunnerContextRuntimeTest {
         }
     }
 
-    @Test fun reconnectRemapsContextAnchorsBeforeResumeAdmission() {
+    @Test fun reconnectRemapsContextAnchorsAndRetainsThemOnCompactionFailure() {
         val store = Store(); var opens = 0; var nexts = 0; var resumes = 0; var summaries = 0
         lateinit var original: RequestCheckpoint
         val checkedStore = object : AtomicRuntimeStore {
@@ -404,7 +404,7 @@ class RunnerContextRuntimeTest {
             override fun save(message: Message) = error("atomic only")
         }, BatteryTool { error("no tools") }, RunnerOptions(reconnect = ReconnectPolicy(1),
             runtimeStore = checkedStore, contextRuntime = runtime)) {}.run(initial, emptyList())
-        assertEquals(RunStatus.COMPLETED, result.status)
+        assertEquals(RunStatus.FAILED, result.status)
         assertEquals("ok", result.blocks.filterIsInstance<MessageBlock.Text>().single().text)
         assertEquals(1, opens); assertEquals(1, nexts); assertEquals(1, resumes)
         assertTrue(store.snapshots.any { it.phase == ExecutionPhase.RECONNECTING })
@@ -772,7 +772,7 @@ class RunnerContextRuntimeTest {
                 request: RequestCheckpoint, observe: (ModelEvent.Usage) -> Unit,
                 admit: () -> Unit, cancelled: () -> Boolean): List<Message>? {
                 summaries++
-                return null // No safe range: do not loop on the same episode.
+                admit(); return listOf(user("summary-$summaries", "short")) + history.takeLast(1)
             }
         }
         val model = ModelPort { object : ModelSession {

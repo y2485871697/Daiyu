@@ -54,16 +54,16 @@ class SummaryReasoningContract(unittest.TestCase):
         self.assertLess(code.index("compressionFailureTimeline[entry.id] = entry"), code.index("persistReconnect(entry)"))
         self.assertIn("+ compressionFailureTimeline.values.filter", code)
         self.assertIn("filterNot { it.id in liveIds }", code)
-    def test_failed_runtime_seals_boundary_and_reopens_without_tool_replay(self):
+    def test_failed_runtime_stops_without_reopening_or_replaying_tools(self):
         code = (DOMAIN / "ChatRunner.kt").read_text()
         catch = code[code.index("val failedRuntime = runtime ?: base"):]
-        catch = catch[:catch.index("return false")]
+        catch = catch[:catch.index("} finally {")]
         self.assertIn("failedRuntime.beginCompaction(compactionBoundary)", catch)
-        self.assertIn("segmentHistory.sealSession(current, emptyList())", catch)
-        self.assertIn("modelHistory = effectiveHistory()", catch)
-        self.assertIn("acceptedContextSegments = sealed.historySegments.size", catch)
+        self.assertIn("failedRuntime.failed(error)", catch)
         self.assertIn("outputs = emptyList()", catch)
-        self.assertIn("reopenAfterCompaction = true", catch)
+        self.assertIn("throw CompactionFailure(failure)", catch)
+        self.assertNotIn("reopenAfterCompaction = true", catch)
+        self.assertNotIn("return false", catch)
     def test_codex_preserves_every_explicit_effort_and_keeps_summary_mode(self):
         code = (APP / "model/oauth/CodexRequestPolicy.kt").read_text()
         self.assertIn("preserveReasoning: Boolean = false", code)

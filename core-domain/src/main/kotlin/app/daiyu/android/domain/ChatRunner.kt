@@ -645,11 +645,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 val candidate = selectedRuntime.compactRequests(before, billed, local, summaryRequests, cancelled)
                 persistenceFailure?.let { throw it }
                 if (cancelled()) return false
-                if (candidate == null) {
-                    error = "暂无可压缩的内容"
-                    try { selectedRuntime.failed(checkNotNull(error)) } catch (_: Exception) { }
-                    return false
-                }
+                checkNotNull(candidate) { "暂无可压缩的内容" }
                 require(candidate.all { it.conversationId == initial.conversationId })
                 val sealed = segmentHistory.sealSession(current, emptyList())
                 segmentHistory = RunnerHistorySegments(sealed) { reasoningInterruptedAtNanos ?: System.nanoTime() }
@@ -676,25 +672,23 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             } catch (failure: Exception) {
                 persistenceFailure?.let { throw it }
                 if (failure is PersistenceException) throw failure
-                if (cancelled()) return false
+                synchronized(terminalLock) {
+                    if (cancelled()) return false
+                    // Close admission before failure observers run. A completion reservation
+                    // would incorrectly tell the outer handler that COMPLETED was attempted.
+                    terminal = true
+                }
                 error = (failure as? ModelRequestException)?.userMessage ?: failure.message ?: "压缩失败"
                 val failedRuntime = runtime ?: base
                 try {
                     if (runtime == null) failedRuntime.beginCompaction(compactionBoundary)
                     failedRuntime.failed(error)
                 } catch (_: Exception) { }
-                // Keep the failure divider at this boundary; the next session replays history, not tools.
-                val sealed = segmentHistory.sealSession(current, emptyList())
-                segmentHistory = RunnerHistorySegments(sealed) { reasoningInterruptedAtNanos ?: System.nanoTime() }
-                current = sealed
-                modelHistory = effectiveHistory()
-                acceptedContextSegments = sealed.historySegments.size
+                // The terminal checkpoint retains the original blocks, tool receipts and usage.
                 outputs = emptyList()
                 transportCheckpoint = null
-                reopenAfterCompaction = true
                 contextState = checkNotNull(contextState).copy(pressure = null)
-                checkpoint()
-                return false
+                throw CompactionFailure(failure)
             } finally {
                 finishAutomaticWaiting()
                 synchronized(terminalLock) { compacting = false }
@@ -1687,6 +1681,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             val wasReserved = terminalInfo.first
             val status = terminalInfo.second
             val baseError = if (failure is PersistenceException) "保存失败，已显示内容可能未落盘" else
+                if (failure is CompactionFailure) "上下文压缩失败，本轮已停止" else
                 if (failure is UnknownToolOutcomeException) "工具结果未知，任务已停止。请先查看执行记录" +
                     failure.codes.mapNotNull(::toolFailureDiagnostic).distinct().take(4).joinToString("、").let { if (it.isEmpty()) "" else "（原因：$it）" } else
                 if (failure is TransportReconnectDeadlineException) failure.detailedMessage else
@@ -1759,6 +1754,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         }
     }
 }
+private class CompactionFailure(cause: Exception) : RuntimeException(cause)
 class PersistenceException(cause: Throwable) : RuntimeException("Conversation persistence failed", cause)
 
 private fun notExecutedToolResult(toolName: String, code: String): String {

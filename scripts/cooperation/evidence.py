@@ -22,6 +22,8 @@ CLOUD_SCOPES['context'] = (
     ':core-domain:test --tests app.daiyu.android.domain.context.* '
     '--tests app.daiyu.android.domain.runtime.RunnerContextRuntimeTest '
     '--tests app.daiyu.android.domain.runtime.RunnerCompressionRefreshTest '
+    '--tests app.daiyu.android.domain.runtime.RunnerCompactionPlacementTest '
+    '--tests app.daiyu.android.domain.runtime.RunnerCompressionSendGateTest '
     '--tests app.daiyu.android.domain.delegation.ChildModelBatchTest '
     '--tests app.daiyu.android.domain.delegation.ChildModelContextRuntimeTest '
     ':app:testDebugUnitTest --tests app.daiyu.android.context.* '
@@ -44,6 +46,8 @@ CONTEXT_STORAGE_CLASSES = {
 CONTEXT_EXACT_CLASSES = {
     ('core-domain', 'app.daiyu.android.domain.runtime.RunnerContextRuntimeTest'),
     ('core-domain', 'app.daiyu.android.domain.runtime.RunnerCompressionRefreshTest'),
+    ('core-domain', 'app.daiyu.android.domain.runtime.RunnerCompactionPlacementTest'),
+    ('core-domain', 'app.daiyu.android.domain.runtime.RunnerCompressionSendGateTest'),
     ('core-domain', 'app.daiyu.android.domain.delegation.ChildModelBatchTest'),
     ('core-domain', 'app.daiyu.android.domain.delegation.ChildModelContextRuntimeTest'),
     ('app', 'app.daiyu.android.delegation.SavedSubAgentRuntimeBindingsTest'),

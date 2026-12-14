@@ -83,9 +83,9 @@ class ContextChecksScopeTest(unittest.TestCase):
     def test_workflow_exposes_scope_and_runs_its_contract_on_the_cloud(self):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / '.github/workflows/build.yml').read_text(encoding='utf-8')
-        self.assertIn('options: [all, unit, lint, delegation, context]', workflow)
+        self.assertIn('options: [all, unit, lint, delegation, context, gateway-jvm]', workflow)
         self.assertIn('elif [[ "$CHECK_SCOPE" == "context" ]]', workflow)
         self.assertIn("'test_cloud*.py'", workflow)
         self.assertIn("'test_summary*.py'", workflow)
-        self.assertIn("if: inputs.mode == 'checks' && github.ref == 'refs/heads/main'", workflow)
+        self.assertIn("if: inputs.mode == 'checks' && inputs.check_scope != 'gateway-jvm' && github.ref == 'refs/heads/main'", workflow)
         self.assertIn('os: [ubuntu-26.04, windows-latest]', workflow)

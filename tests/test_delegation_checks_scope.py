@@ -62,7 +62,7 @@ class DelegationChecksScopeTest(unittest.TestCase):
     def test_workflow_binds_main_and_runs_matrix_verifier_without_gradle(self):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / '.github/workflows/build.yml').read_text(encoding='utf-8')
-        self.assertIn("if: inputs.mode == 'checks' && github.ref == 'refs/heads/main'", workflow)
+        self.assertIn("if: inputs.mode == 'checks' && inputs.check_scope != 'gateway-jvm' && github.ref == 'refs/heads/main'", workflow)
         matrix = workflow.split('  delegation-matrix:', 1)[1].split('  build:', 1)[0]
         self.assertIn('needs: checks', matrix)
         self.assertIn('scripts/cooperation/verify_delegation_matrix.py', matrix)

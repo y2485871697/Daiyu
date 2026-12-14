@@ -14,7 +14,7 @@ class RunnerCompressionSendGateTest {
     @Test fun creationAndActiveSummaryRejectBothSupplementPathsWithoutCancellingAndThenRestore() {
         exercise(fail = false, stop = false)
     }
-    @Test fun failureRestoresSendGate() { exercise(fail = true, stop = false) }
+    @Test fun failureClosesRunAndClearsCompressionGate() { exercise(fail = true, stop = false) }
     @Test fun stopRemainsAvailableDuringCompression() { exercise(fail = false, stop = true) }
     private fun exercise(fail: Boolean, stop: Boolean) {
         val entered = CountDownLatch(1); val release = CountDownLatch(1)
@@ -70,7 +70,8 @@ class RunnerCompressionSendGateTest {
             reject(); assertEquals(0, cancels.get())
             if (stop) runner.stop()
             release.countDown()
-            assertEquals(if (stop) RunStatus.STOPPED else RunStatus.COMPLETED, task.get(5, TimeUnit.SECONDS).status)
+            val expected = when { stop -> RunStatus.STOPPED; fail -> RunStatus.FAILED; else -> RunStatus.COMPLETED }
+            assertEquals(expected, task.get(5, TimeUnit.SECONDS).status)
             assertFalse(runner.isCompacting())
             assertEquals(if (stop) 0 else 1, summaries.get())
             assertEquals(0, committed.get())

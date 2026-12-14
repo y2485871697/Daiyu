@@ -19,7 +19,7 @@ class SetupTemurinContractTests(unittest.TestCase):
 
     def test_build_workflow_uses_retry_action_at_each_java_setup_site(self):
         workflow = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
-        self.assertEqual(workflow.count("uses: ./.github/actions/setup-temurin"), 5)
+        self.assertEqual(workflow.count("uses: ./.github/actions/setup-temurin"), 6)
         self.assertNotIn(PIN, workflow)
 
 

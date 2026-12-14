@@ -3,7 +3,17 @@ package app.daiyu.android
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import android.content.ContextWrapper
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalFocusManager
+import app.daiyu.android.mcp.McpSettingsStore
+import app.daiyu.android.ui.screens.settings.ScreenConnectionPanel
+import app.daiyu.android.ui.screens.settings.rememberScreenConnection
+import java.io.File
+import java.util.UUID
+import javax.crypto.KeyGenerator
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
@@ -56,14 +66,13 @@ class TaskSurfaceSettingsActivityTest : WiredActivityTestCase() {
                 ui.onAllNodesWithTag("settings-radio:后台执行").fetchSemanticsNodes().isNotEmpty()
         }
         saveWithObservedBusyState()
-        val failure = "保存失败，未确认新偏好。后续执行将拒绝使用未确认的位置；请重试保存。"
         awaitControl("failed preference write fenced") { store.load() === TaskSurfaceSettings.Unavailable }
         ui.waitUntil(5_000) {
             ui.onAllNodes(hasTestTag("settings-radio:后台执行") and isEnabled())
                 .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
         }
-        node("page:虚拟屏").scrollToDescendant(hasText(failure))
-        ui.onNodeWithText(failure).assertIsDisplayed()
+        node("settings-radio:后台执行").assertIsNotSelected()
+        node("task-surface-save").assertDoesNotExist()
         assertEquals("task-surface-v1\nASK\n", record)
         assertSame(TaskSurfaceSettings.Unavailable, store.load())
         mainThread { failWrite = false }
@@ -76,11 +85,74 @@ class TaskSurfaceSettingsActivityTest : WiredActivityTestCase() {
             ui.onAllNodes(hasTestTag("settings-radio:后台执行") and isEnabled())
                 .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
         }
-        node("page:虚拟屏").scrollToDescendant(hasText(success))
-        ui.onNodeWithText(success).assertIsDisplayed()
+        node("settings-radio:后台执行").assertIsSelected()
+        ui.onNodeWithText(success).assertDoesNotExist()
         assertEquals(TaskSurfaceSettings.Available(TaskSurfacePreference.BACKGROUND), store.load())
         assertEquals(before, fixture.database.exportBackup())
         assertEquals(modelSettings, fixture.settings.loadForEditing().settings)
         assertEquals(0, fixture.opens.get()); assertNull(fixture.controller.active)
+    }
+
+    fun testVirtualScreenAutoSaveOnSwitchBlurClearAndLeavingPage() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return
+        val root = File(instrumentation.targetContext.cacheDir, "screen-test-${UUID.randomUUID()}").apply { mkdirs() }
+        val context = object : ContextWrapper(instrumentation.targetContext) { override fun getNoBackupFilesDir() = root }
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val store = McpSettingsStore(context) { key }
+        val visible = mutableStateOf(true)
+        lateinit var focus: FocusManager
+        val toggle = "settings-switch:启用虚拟屏"
+        val field = "virtual-screen-token"
+        fun waitForToken(value: String, on: Boolean) {
+            ui.waitUntil(10_000) {
+                store.currentSnapshot()?.servers?.singleOrNull()?.let { it.enabled == on && it.bearer == value } == true
+            }
+            val server = store.snapshot().servers.single()
+            assertEquals(on, server.enabled)
+            assertTrue(server.bearer == value)
+            ui.waitForIdle()
+        }
+        try {
+            mainThread { activity.setContent {
+                AgentAppTheme(app.daiyu.android.data.model.AppearanceSettings(), applyInterfaceScale = false) {
+                    if (visible.value) {
+                        focus = LocalFocusManager.current
+                        ScreenConnectionPanel(rememberScreenConnection(store))
+                    }
+                }
+            } }
+            ui.waitUntil(10_000) { ui.onAllNodes(hasTestTag(field) and isEnabled()).fetchSemanticsNodes().size == 1 }
+            ui.onNodeWithText("保存连接配置").assertDoesNotExist()
+            ui.onNodeWithText("http://127.0.0.1:8732/mcp").assertDoesNotExist()
+            node(toggle).performClick()
+            waitForToken("", true)
+            val first = UUID.randomUUID().toString()
+            node(field).performClick().performTextReplacement("Bearer $first")
+            node(field).assertIsFocused()
+            assertTrue(store.snapshot().servers.single().bearer.isEmpty())
+            mainThread { focus.clearFocus(force = true) }
+            waitForToken(first, true)
+            val revision = store.snapshot().revision
+            node(field).performClick()
+            mainThread { focus.clearFocus(force = true) }
+            ui.waitForIdle()
+            assertEquals(revision, store.snapshot().revision)
+            val second = UUID.randomUUID().toString()
+            node(field).performClick().performTextReplacement(second)
+            node(toggle).performClick()
+            waitForToken(second, false)
+            node("settings-row:清除连接配置").performClick()
+            ui.waitUntil(10_000) { store.currentSnapshot()?.servers?.isEmpty() == true }
+            ui.waitForIdle()
+            val last = UUID.randomUUID().toString()
+            node(field).performClick().performTextReplacement(last)
+            mainThread { visible.value = false }
+            waitForToken(last, false)
+            assertTrue(root.listFiles().orEmpty().none { it.readBytes().toString(Charsets.ISO_8859_1).contains(last) })
+        } finally {
+            mainThread { visible.value = false }
+            ui.waitForIdle()
+            root.deleteRecursively()
+        }
     }
 }

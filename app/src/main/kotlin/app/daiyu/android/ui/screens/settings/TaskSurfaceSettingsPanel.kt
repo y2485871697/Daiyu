@@ -11,7 +11,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalFocusManager
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import app.daiyu.android.tasksurface.AndroidTaskSurfaceStore
 import app.daiyu.android.tasksurface.TaskSurfacePreference
 import app.daiyu.android.tasksurface.TaskSurfaceSettings
@@ -33,25 +36,36 @@ internal fun TaskSurfaceSettingsPanel(
     var editor by remember(store) { mutableStateOf<TaskSurfaceSettingsEditor?>(null) }
     var draft by remember(store) { mutableStateOf<TaskSurfacePreference?>(null) }
     var busy by remember(store) { mutableStateOf(false) }
-    var failed by remember(store) { mutableStateOf(false) }
-    var saved by remember(store) { mutableStateOf(false) }
+    val context = LocalContext.current.applicationContext
+    val focus = LocalFocusManager.current
+    val connection = rememberScreenConnection()
     LaunchedEffect(store) {
         val loaded = withContext(Dispatchers.IO) { TaskSurfaceSettingsEditor(store) }
-        if (visit.active) { editor = loaded; draft = loaded.draft }
+        if (visit.active) {
+            editor = loaded; draft = loaded.draft
+            if (loaded.saved === TaskSurfaceSettings.Unavailable)
+                Toast.makeText(context, "无法读取执行位置，请重新选择", Toast.LENGTH_SHORT).show()
+        }
     }
     fun saveSelection(value: TaskSurfacePreference) {
         val current = editor ?: return
         if (!visit.active || busy) return
+        focus.clearFocus()
         current.choose(value); draft = value
-        busy = true; failed = false; saved = false
-        scope.launch {
-            val success = withContext(Dispatchers.IO) { if (visit.active) current.save() else false }
-            if (visit.active) { busy = false; failed = !success; saved = success }
+        busy = true
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val success = withContext(NonCancellable + Dispatchers.IO) { current.save() }
+            if (visit.active) {
+                busy = false
+                if (!success) {
+                    draft = null
+                    Toast.makeText(context, "执行位置保存失败，请重新选择", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
-    val back = { if (visit.active) onBack() }
+    val back = { if (visit.active) { connection.commit(); onBack() } }
     BackHandler { back() }
-    val connection = rememberScreenConnection()
     SettingsScaffoldPage(title = "虚拟屏", onBack = back, modifier = modifier) {
         item { SettingsSectionTitle("任务执行位置") }
         item {
@@ -67,18 +81,6 @@ internal fun TaskSurfaceSettingsPanel(
                         }
                     }
                 }
-            }
-        }
-        if (editor == null) item { SettingsNote("正在读取任务位置设置…") }
-        if (editor?.saved === TaskSurfaceSettings.Unavailable) item {
-            SettingsNote("无法确认已保存的位置；执行入口将拒绝执行，不会默认为前台。可重新选择并保存。", error = true)
-        }
-        if (failed) item { SettingsNote("保存失败，未确认新偏好。后续执行将拒绝使用未确认的位置；请重试保存。", error = true) }
-        if (saved) item { SettingsNote("任务位置偏好已保存；当前运行的决定保持不变。") }
-        if (busy) item { SettingsNote("正在保存…") }
-        if (failed) item {
-            SettingsCard(Modifier.testTag("task-surface-save")) {
-                SettingsRow("重试保存", onClick = { draft?.let(::saveSelection) })
             }
         }
         item { ScreenConnectionPanel(connection) }

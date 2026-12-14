@@ -12,7 +12,7 @@ class ManagedInputContractTest(unittest.TestCase):
     def test_all_censused_ordinary_fields_are_registered_and_cursor_aware(self):
         inventory = json.loads((ROOT / 'tests/fixtures/managed_input_fields.json').read_text())
         self.assertGreater(len(inventory), 25)
-        self.assertEqual(51, sum(row['calls'] for row in inventory))
+        self.assertEqual(52, sum(row['calls'] for row in inventory))
         for row in inventory:
             text = (ROOT / row['path']).read_text()
             with self.subTest(path=row['path']):
@@ -37,7 +37,7 @@ class ManagedInputContractTest(unittest.TestCase):
         self.assertIn('materialImeCursorColor(MaterialTheme.colorScheme.primary)', child)
 
     def test_window_resolution_prefers_dialog_and_rejects_foreign_tokens(self):
-        text = SOURCE.read_text().split('private fun View.inputWindow()', 1)[1].split('private fun View.visibleInputBounds()', 1)[0]
+        text = SOURCE.read_text().split('internal fun View.inputWindow()', 1)[1].split('private fun View.visibleInputBounds()', 1)[0]
         self.assertLess(text.index('DialogWindowProvider'), text.index('context.inputActivity()'))
         self.assertIn('it.decorView.windowToken == windowToken', text)
 

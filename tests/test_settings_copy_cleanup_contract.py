@@ -34,8 +34,18 @@ class SettingsCopyCleanupContractTest(unittest.TestCase):
                      "后台不可用时不会执行，也不会自动切到前台。操作代鱼自身时使用前台，但不改变这里的设置。"):
             self.assertNotIn(text, screen)
         for text in ("TaskSurfacePreference.entries", '"前台执行"', '"后台执行"', '"每次运行询问"',
-                     "selected = draft == value", "saveSelection(value)", "if (failed) item", "if (busy) item"):
+                     "selected = draft == value", "saveSelection(value)", "if (!success)", "draft = null", "enabled = editor != null && !busy"):
             self.assertIn(text, screen)
+
+    def test_virtual_screen_uses_silent_autosave_instead_of_inline_notes(self):
+        connection = source("ui/screens/settings/ScreenConnectionPanel.kt")
+        panel = source("ui/screens/settings/TaskSurfaceSettingsPanel.kt")
+        for text in ("SettingsNote(", "summary =", "保存连接配置", "重试保存", "任务位置偏好已保存"):
+            self.assertNotIn(text, panel + connection)
+        for text in ('.managedInput()', '.onFocusChanged', 'if (blur) commit()', 'onDispose { state.commit() }',
+                     'SettingsSwitchRow("启用虚拟屏"', 'toggle(it)', 'PasswordVisualTransformation()',
+                     'store.save(listOf(server), owner, expected)', '清除连接配置', '测试连接'):
+            self.assertIn(text, connection)
 
     def test_backup_static_copy_removed_without_removing_dynamic_feedback(self):
         screen = source("ui/screens/settings/BackupScreen.kt")

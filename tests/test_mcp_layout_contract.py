@@ -113,7 +113,7 @@ class McpLayoutContractTest(unittest.TestCase):
         for text in ('"名称"', '"服务器地址"', '"Bearer Token（可选）"', '"Bearer Token（留空保留）"',
                      'visualTransformation = PasswordVisualTransformation()', 'enabled = !busy'):
             self.assertIn(text, self.form)
-        helper = self.source.split('private fun McpConnectionField(', 1)[1]
+        helper = self.source.split('internal fun McpConnectionField(', 1)[1]
         for text in ('BasicTextField(', 'singleLine = true', 'RoundedCornerShape(16.dp)',
                      'background(colors.surfaceContainerHigh)', 'if (value.isEmpty()) Text(hint', 'contentDescription = hint'):
             self.assertIn(text, helper)

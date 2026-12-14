@@ -24,7 +24,7 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
             if (android.os.Build.VERSION.SDK_INT < 33) return null
             val store = McpSettingsStore.virtualScreen(context)
             val snapshot = store.snapshot()
-            val server = snapshot.servers.singleOrNull()?.takeIf { it.enabled } ?: return null
+            val server = snapshot.servers.singleOrNull()?.takeIf { it.enabled && it.bearer.isNotBlank() } ?: return null
             VirtualScreenSession(VirtualScreenMcp(server),
                 { store.isCurrent(snapshot) }, context.packageName)
         }.getOrNull()

@@ -68,6 +68,10 @@
     "calls": 3
   },
   {
+    "path": "app/src/main/kotlin/app/daiyu/android/ui/screens/settings/ScreenConnectionPanel.kt",
+    "calls": 1
+  },
+  {
     "path": "app/src/main/kotlin/app/daiyu/android/ui/screens/settings/SettingsHomeScreen.kt",
     "calls": 1
   },

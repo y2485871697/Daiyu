@@ -40,6 +40,60 @@ class MarkdownAdmissionCompositionTest {
         override fun onClear() = Unit
     }
 
+    @Test fun settlementDuringFlingKeepsOnlyTheExistingReplyPinUntilIdle() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        val live = mutableStateOf(true)
+        val scrolling = mutableStateOf(true)
+        val owner = mutableStateOf("answer")
+        val epoch = mutableStateOf(1L)
+        var current: LongHistoryPin? = null
+        var time = 1_000_000_000L
+        suspend fun applyFrames() {
+            repeat(4) {
+                Snapshot.sendApplyNotifications()
+                repeat(12) { yield() }
+                time += 16_000_000L
+                if (clock.hasAwaiters) clock.sendFrame(time)
+                repeat(12) { yield() }
+            }
+        }
+        try {
+            composition.setContent {
+                val pin = rememberReplyScrollPin(owner.value, epoch.value, live.value) { scrolling.value }
+                SideEffect { current = pin }
+            }
+            applyFrames()
+            val original = checkNotNull(current)
+            live.value = false
+            applyFrames()
+            assertSame(original, current)
+            scrolling.value = false
+            applyFrames()
+            assertNull(current)
+            scrolling.value = true
+            applyFrames()
+            assertNull("Ordinary history scrolling must not rearm retention", current)
+            live.value = true
+            applyFrames()
+            assertNotNull(current)
+            assertNotSame(original, current)
+            owner.value = "replacement"
+            live.value = false
+            applyFrames()
+            assertNull(current)
+            live.value = true
+            applyFrames()
+            assertNotNull(current)
+            epoch.value++
+            live.value = false
+            applyFrames()
+            assertNull(current)
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
+
     @Test fun terminalRowRemountUsesTheInkAlreadySpentOutsideTheViewport() = runBlocking {
         val clock = BroadcastFrameClock()
         val recomposer = Recomposer(coroutineContext + clock)

@@ -2545,9 +2545,11 @@ internal fun ChatMessageList(
     }
 
     val viewportHeightPx = remember { mutableIntStateOf(0) }
-    val historyPin = if (liveReply && pageActive && presentationActive && scrollResumed && !retainingRows &&
+    val historyPin = if (pageActive && presentationActive && scrollResumed && !retainingRows &&
         !initialPositionPending && revisionExit == null && regeneration == null)
-        remember(listState, tailAssistant?.listKey, revealResetEpoch) { LongHistoryPin() } else null
+        rememberReplyScrollPin(tailAssistant?.listKey, revealResetEpoch, liveReply) {
+            !followBottom && (currentDragging || listState.isScrollInProgress)
+        } else null
     val exposeSemantics = rememberExposeChatSemantics()
     Box(modifier.fillMaxSize()) {
       Layout(modifier = Modifier.fillMaxSize().then(messageBackdrop?.capture ?: Modifier), content = {
@@ -2968,7 +2970,13 @@ internal fun ChatMessageList(
                 if (turn is ChatTurnUi.Assistant && viewportState != null) {
                     var releasedClearanceTurn by remember(viewportState) { mutableStateOf<ChatTurnUi.Assistant?>(null) }
                     val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealSettled(turn)
-                    SideEffect {
+                    // Dropping the static clearance provider rebuilds all text leaves. Keep
+                    // the established tree for this detached fling only, not the reply gates.
+                    val deferClearance = terminalRevealSettled && releasedClearanceTurn != turn &&
+                        turn.status == RunStatus.COMPLETED && turn.listKey == currentTailKey &&
+                        historyPin != null && !followBottom && !viewportState.bounded &&
+                        (currentDragging || listState.isScrollInProgress)
+                    if (!deferClearance) SideEffect {
                         if (terminalRevealSettled) releasedClearanceTurn = turn
                     }
                     val tailViewportHeight = {

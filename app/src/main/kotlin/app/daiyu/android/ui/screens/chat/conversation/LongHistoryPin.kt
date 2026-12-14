@@ -3,12 +3,31 @@ package app.daiyu.android.ui.screens.chat.conversation
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.PinnableContainer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
+
+// A live reply may finish in the middle of a fling. Retain the same pin until that
+// gesture ends, but never acquire a new one just because settled history scrolls.
+@Composable
+internal fun rememberReplyScrollPin(owner: String?, epoch: Long, live: Boolean,
+    scrolling: () -> Boolean): LongHistoryPin? {
+    val active = remember(owner, epoch) { mutableStateOf<LongHistoryPin?>(null) }
+    val previous = active.value
+    val pin = when {
+        live -> previous ?: LongHistoryPin()
+        previous != null && scrolling() -> previous
+        else -> null
+    }
+    if (pin !== previous) SideEffect { active.value = pin }
+    return pin
+}
 
 /** One already visible history row per live reply. Never request offscreen composition or
  * take ownership of a pin held by focus/selection. The lazy list still owns all placement. */

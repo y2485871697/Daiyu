@@ -49,7 +49,10 @@ class MessageEditRevalidationContract(unittest.TestCase):
                          '!videoSending', '!imageHost.sending', '!shizukuWritesBlocked'):
             self.assertIn(required, receipt_owner)
         host = (SRC / 'ControllerMessageActions.kt').read_text()
-        self.assertIn('if (lease !== token || !isCurrent()) {', host)
+        self.assertIn('if ((binding !== token && !sameConfirmation) || !isCurrent()) {', host)
+        self.assertIn('confirmedRegeneration && regeneration && ownerEpoch === admittedOwner', host)
+        self.assertIn('binding.snapshot === snapshot && binding.owner == owner', host)
+        self.assertEqual(1, host.count('confirmedRegeneration = true'))
         self.assertIn('val current = ownerEpoch === admittedOwner && isResultCurrent()', host)
         tests = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ControllerMessageActionsTest.kt').read_text()
         self.assertIn('testAcceptedSaveReceiptSurvivesItsOwnRevisionButOldGestureCannotSendAgain', tests)

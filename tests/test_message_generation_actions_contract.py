@@ -75,10 +75,10 @@ class MessageGenerationActionsContract(unittest.TestCase):
         self.assertIn("controller.loadMessageBranchSnapshot(owner)", activity)
         self.assertIn("if (!messageActionOwnerCurrent() || !controller.messageMutationsAvailable(renderedMessageOwner)) return@delete", activity)
         regen = activity.split("onRegenerate = regenerate@{", 1)[1].split("}, onSpeak =", 1)[0]
-        for token in ("messageCallbacks.onRegenerate(firstSourceKey)", "REGEN_TAP"):
+        for token in ("messageCallbacks.onConfirmRegenerate(firstSourceKey)", "REGEN_TAP"):
             self.assertIn(token, regen)
         self.assertLess(regen.index("if (!controller.messageMutationsAvailable(renderedMessageOwner))"),
-                        regen.index("messageCallbacks.onRegenerate(firstSourceKey)"))
+                        regen.index("messageCallbacks.onConfirmRegenerate(firstSourceKey)"))
         self.assertIn("return@regenerate", regen)
         bar = (SRC / "ui/screens/chat/conversation/MessageActionBar.kt").read_text()
         self.assertIn("val canRegenerate = regenerationAvailable && acceptsInput", bar)

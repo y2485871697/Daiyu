@@ -141,6 +141,38 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertFalse(before == history(f, conversation.id))
     }
 
+    fun testConfirmedRegenerationSurvivesOnlySameSnapshotRebind() {
+        val f = fresh()
+        val conversation = seed(f, n = 2)
+        val snap = snapshot(f, conversation.id)
+        val other = snapshot(f, conversation.id)
+        val target = snap.targets.entries.first { it.value.role == Message.ASSISTANT_ROLE }.key
+        val done = CountDownLatch(1)
+        val result = AtomicReference<MessageActionResult>()
+        main {
+            val host = ControllerMessageActionHost(f.controller)
+            val invalid = host.bind(snap, { true }) { fail("Invalidated confirmation delivered $it") }
+            host.invalidate()
+            val changed = host.bind(snap, { true }) { fail("Changed snapshot delivered $it") }
+            invalid.onConfirmRegenerate(target)
+            assertFalse(f.controller.dataBusy)
+            host.bind(other, { true }) { fail("New snapshot delivered $it") }
+            changed.onConfirmRegenerate(target)
+            assertFalse(f.controller.dataBusy)
+            val stale = host.bind(snap, { false }) { fail("Stale owner delivered $it") }
+            val confirmed = host.bind(snap, { true }) { result.set(it); done.countDown() }
+            host.bind(snap, { true }) { fail("Replacement binding delivered $it") }
+            stale.onConfirmRegenerate(target)
+            assertFalse(f.controller.dataBusy)
+            confirmed.onConfirmRegenerate(target)
+            assertTrue(f.controller.dataBusy)
+        }
+        await(done)
+        assertEquals(RegenerationSendOutcome.ACCEPTED, (result.get() as MessageActionResult.Regenerated).outcome)
+        awaitRunFinished(f)
+        assertEquals(1, f.opens.get())
+    }
+
     fun testEditReturnsOriginalTextWithoutSavingOrSending() {
         val f = fresh(); val owner = seed(f)
         f.db.draft(owner.id, "unsent draft")

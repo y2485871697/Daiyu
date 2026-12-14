@@ -26,9 +26,9 @@ class RegenerationTraceContract(unittest.TestCase):
         self.assertLess(confirm.index('REGEN_CONFIRM_CLICK'), confirm.index('prompt = null; expected.action()'))
         self.assertIn('REGEN_CONFIRM_IGNORED', confirm)
         dispatch = activity.split('onRegenerate = regenerate@{', 1)[1].split('}, onSpeak =', 1)[0]
-        self.assertLess(dispatch.index('REGEN_CONFIRM_DISPATCH'), dispatch.index('messageCallbacks.onRegenerate('))
+        self.assertLess(dispatch.index('REGEN_CONFIRM_DISPATCH'), dispatch.index('messageCallbacks.onConfirmRegenerate('))
         host = (SRC / 'ControllerMessageActions.kt').read_text()
-        stale = host.split('if (lease !== token || !isCurrent()) {', 1)[1].split('return', 1)[0]
+        stale = host.split('if ((binding !== token && !sameConfirmation) || !isCurrent()) {', 1)[1].split('return', 1)[0]
         for reason in ('REGEN_OWNER_INVALIDATED', 'REGEN_BINDING_REPLACED', 'REGEN_CURRENT_CHECK_FAILED'):
             self.assertIn(reason, stale)
         self.assertNotIn('controller.messageAction(', stale)

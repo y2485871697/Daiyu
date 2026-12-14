@@ -4146,14 +4146,23 @@ class MainActivity : ComponentActivity() {
                 return@regenerate
             }
             prompt = ConfirmPrompt("重新生成将删除后续所有消息", "", "确认",
-                action = {
+                action = confirm@{
                     regenerationTrace(HC.REGEN_CONFIRM_DISPATCH)
-                    if (RuntimeDiagnostics.enabled) {
-                        if (!messageActionOwnerCurrent()) regenerationTrace(HC.REGEN_OWNER_CHANGED)
-                        if (actionSnapshot !== messageActionSnapshot) regenerationTrace(HC.REGEN_SNAPSHOT_CHANGED)
-                        if (dataRevision != controller.dataRevision) regenerationTrace(HC.REGEN_REVISION_CHANGED)
+                    if (!messageActionOwnerCurrent()) {
+                        regenerationTrace(HC.REGEN_OWNER_CHANGED)
+                        return@confirm
                     }
-                    messageCallbacks.onRegenerate(firstSourceKey)
+                    val stale = when {
+                        actionSnapshot !== messageActionSnapshot -> HC.REGEN_SNAPSHOT_CHANGED
+                        dataRevision != controller.dataRevision || messageActionKey?.data != controller.dataRevision -> HC.REGEN_REVISION_CHANGED
+                        else -> null
+                    }
+                    if (stale != null) {
+                        regenerationTrace(stale)
+                        toast("消息已更新，请重新确认要生成的回复")
+                        return@confirm
+                    }
+                    messageCallbacks.onConfirmRegenerate(firstSourceKey)
                     if (controller.regenerationPreview(renderedMessageOwner) != null) {
                         publishChat(rowsChanged = false)
                         regenerationTrace(HC.REGEN_PREVIEW_PUBLISHED)

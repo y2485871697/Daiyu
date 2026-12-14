@@ -28,7 +28,8 @@ internal sealed interface MessageActionResult {
  * rendered snapshot, not a mutable selected-message lookup. A late callback cannot write a new
  * editor or navigate a replacement Activity. Backend commits still refresh via dataRevision. */
 internal class ControllerMessageActionHost(private val controller: ChatController) {
-    private var lease: Any? = null
+    private class Binding(val snapshot: MessageActionSnapshot?, val owner: ConversationId?)
+    private var lease: Binding? = null
     private var ownerEpoch: Any = Any()
     fun invalidate() { lease = null; ownerEpoch = Any() }
 
@@ -36,19 +37,25 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
     fun bind(snapshot: MessageActionSnapshot?, isCurrent: () -> Boolean,
         isResultCurrent: () -> Boolean = isCurrent, owner: ConversationId? = snapshot?.conversationId,
         result: (MessageActionResult) -> Unit): Callbacks {
-        val token = Any().also { lease = it }
+        val token = Binding(snapshot, owner).also { lease = it }
         val admittedOwner = ownerEpoch
         fun invoke(action: MessageAction, id: String, text: String? = null,
             images: List<app.daiyu.android.media.ImageAttachment> = emptyList(),
             retainedImages: List<app.daiyu.android.domain.MessageImageReference>? = null,
-            retainedVideos: List<app.daiyu.android.media.video.MessageVideoReference>? = null) {
+            retainedVideos: List<app.daiyu.android.media.video.MessageVideoReference>? = null,
+            confirmedRegeneration: Boolean = false) {
             val regeneration = action == MessageAction.REGENERATE
-            if (lease !== token || !isCurrent()) {
+            // A consumed dialog may outlive a recomposition, never its owner or exact snapshot.
+            // Other callbacks are gestures and still require their original binding.
+            val binding = lease
+            val sameConfirmation = confirmedRegeneration && regeneration && ownerEpoch === admittedOwner &&
+                snapshot != null && binding != null && binding.snapshot === snapshot && binding.owner == owner
+            if ((binding !== token && !sameConfirmation) || !isCurrent()) {
                 if (regeneration) {
                     regenerationTrace(Code.REGEN_STALE)
                     regenerationTrace(when {
                         ownerEpoch !== admittedOwner -> Code.REGEN_OWNER_INVALIDATED
-                        lease !== token -> Code.REGEN_BINDING_REPLACED
+                        binding !== token && !sameConfirmation -> Code.REGEN_BINDING_REPLACED
                         else -> Code.REGEN_CURRENT_CHECK_FAILED
                     })
                 }
@@ -87,6 +94,7 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
         }
         return Callbacks(
             onRegenerate = { invoke(MessageAction.REGENERATE, it) },
+            onConfirmRegenerate = { invoke(MessageAction.REGENERATE, it, confirmedRegeneration = true) },
             onBranch = { invoke(MessageAction.BRANCH, it) },
             onEditUser = { invoke(MessageAction.EDIT_USER, it) },
             onSaveEdit = { id, text -> invoke(MessageAction.SAVE_EDIT, id, text) },
@@ -98,6 +106,7 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
             onRetryStep = { invoke(MessageAction.RETRY_STEP, it) })
     }
     data class Callbacks(val onRegenerate: (String) -> Unit,
+        val onConfirmRegenerate: (String) -> Unit,
         val onBranch: (String) -> Unit,
         val onEditUser: (String) -> Unit, val onSaveEdit: (String, String) -> Unit, val onDeleteTurn: (String) -> Unit, val onRetryStep: (String) -> Unit,
         val onSaveEditImages: (String, String, List<app.daiyu.android.media.ImageAttachment>,

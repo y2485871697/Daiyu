@@ -146,6 +146,8 @@ class MessageConfirmationActivityTest : WiredActivityTestCase() {
         awaitUniqueTag(button)
         node(button).assertIsEnabled().performClick()
         assertRegeneratePrompt()
+        // Rebuild the real action binding while the original confirmation is still displayed.
+        mainThread { repeat(2) { retainedControls(activity) } }
         assertEquals(messages, fixture.database.messages(conversation.id).map { it.second })
         assertEquals(0, fixture.opens.get())
         val oldConfirm = node("dialog-confirm").fetchSemanticsNode().config[SemanticsActions.OnClick].action

@@ -78,7 +78,7 @@ internal object SearchTextIndex {
                     signal.throwIfCanceled()
                     db.execSQL("INSERT OR REPLACE INTO search_text_v1(message_id,payload) " +
                         "SELECT m.id,? FROM messages m LEFT JOIN chat_row_revision r ON r.message_id=m.id " +
-                        "WHERE m.id=? AND coalesce(r.revision,0)=?", arrayOf(entry.payload, entry.id, entry.revision))
+                        "WHERE m.id=? AND coalesce(r.revision,0)=?", arrayOf<Any>(entry.payload, entry.id, entry.revision))
                 }
                 db.setTransactionSuccessful()
             } finally { db.endTransaction() }

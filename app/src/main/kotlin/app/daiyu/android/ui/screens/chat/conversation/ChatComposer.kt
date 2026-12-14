@@ -1,5 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.ComposerStep
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.ComposerSignal as Signal
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentKind
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentPhase
@@ -307,10 +309,30 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     }
     val hasDraftText = state.text.isNotBlank()
     val primaryClickable = pageActive && (primaryEnabled || compressionBlocked)
+    fun traceTextAction(tap: Boolean) {
+        if (!RuntimeDiagnostics.enabled) return
+        val append = state.phase != ComposerPhase.IDLE && !state.presentationOnly
+        RuntimeDiagnostics.composerAdmission(when {
+            tap -> if (append) ComposerStep.APPEND_TAP else ComposerStep.SEND_TAP
+            append -> ComposerStep.APPEND_DISABLED
+            else -> ComposerStep.SEND_DISABLED
+        }) {
+            if (compressionBlocked) add(Signal.COMPRESSION_BLOCK)
+            if (exitingTextEditor != null) add(Signal.EXITING_EDITOR)
+            if (append && !state.supplementAvailable) add(Signal.APPEND_UNAVAILABLE)
+            if (state.supplementPending) add(Signal.APPEND_PENDING)
+            if (state.imageSendBlocked || state.videoSendBlocked) add(Signal.MEDIA_BLOCK)
+            if (state.dictationPreview) add(Signal.DICTATION)
+            if (state.editingMessageBlocked) add(Signal.EDIT_BLOCK)
+            if (!state.enabled) add(Signal.EDITOR_DISABLED)
+            if (!pageActive) add(Signal.PAGE_INACTIVE)
+        }
+    }
     androidx.compose.runtime.LaunchedEffect(pageActive, state.phase, primaryLabel, primaryClickable,
         primaryVisualEnabled, hasDraftText, state.editingMessageCanSubmit, state.imageSendAvailable,
         state.videoSendAvailable, compressionBlocked, state.presentationOnly) {
         val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
+        if (textAction && !primaryEnabled && !state.drawerKeepsComposerAppearance) traceTextAction(tap = false)
         if (trace.active) trace.record("chat_composer_primary", "phase" to state.phase.name,
             "action" to primaryLabel, "clickable" to primaryClickable, "visual_enabled" to primaryVisualEnabled,
             "page_active" to pageActive, "draft_present" to hasDraftText,
@@ -560,6 +582,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                     .widthIn(max = 72.dp), animateChanges = true, iconSize = 16.dp,
                                 textStyle = MiuixTheme.textStyles.footnote1.copy(fontSize = 14.sp, lineHeight = 28.sp))
                             ChatIconButton(primaryIcon, primaryLabel, {
+                                if (textAction) traceTextAction(tap = true)
                                 if (pendingSendControl) actions.onTogglePendingSend()
                                 else if (mediaSubmitting) return@ChatIconButton
                                 else if (regenerating) actions.onPauseRegeneration()

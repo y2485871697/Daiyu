@@ -4,13 +4,13 @@ import androidx.compose.ui.test.*
 import app.daiyu.android.context.*
 import app.daiyu.android.domain.*
 import app.daiyu.android.model.ProviderProtocol
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** Hold actual summary I/O, not a synthetic progress flag. No network or user storage. */
 class CrossConversationCompressionTest : WiredActivityTestCase() {
+    override val requiresWindowDraw = true
     private val binding = SummaryModelBinding("offline", "summary")
     private val settings = CompressionSettings(automatic = true, contextWindowTokens = 128000,
         summaryModel = binding, tokenTail = true)
@@ -75,10 +75,12 @@ class CrossConversationCompressionTest : WiredActivityTestCase() {
         assertDraft(text)
     }
 
-    fun testManualCompressionAllowsOtherAppendAndSend() = exercise(automatic = false)
-    fun testAutomaticCompressionAllowsOtherAppendAndSend() = exercise(automatic = true)
+    fun testManualCompressionAllowsOtherAppend() = exercise(automatic = false, append = true)
+    fun testAutomaticCompressionAllowsOtherAppend() = exercise(automatic = true, append = true)
+    fun testManualCompressionAllowsOtherSend() = exercise(automatic = false, append = false)
+    fun testAutomaticCompressionAllowsOtherSend() = exercise(automatic = true, append = false)
 
-    private fun exercise(automatic: Boolean) {
+    private fun exercise(automatic: Boolean, append: Boolean) {
         val db = fixture.database
         val controller = fixture.controller
         val a = db.create("default").also { summaryOwner = it.id }
@@ -92,9 +94,10 @@ class CrossConversationCompressionTest : WiredActivityTestCase() {
             db.save(reply.copy(status = RunStatus.COMPLETED))
         }
         try {
-            start(c, "keep running")
-            assertTrue(streaming.entered.await(15, TimeUnit.SECONDS))
-            val running = checkNotNull(controller.activeFor(c.id))
+            if (append) {
+                start(c, "keep running")
+                assertTrue(streaming.entered.await(15, TimeUnit.SECONDS))
+            }
             if (automatic) {
                 pressure.set(true)
                 start(a, "cross threshold")
@@ -113,22 +116,33 @@ class CrossConversationCompressionTest : WiredActivityTestCase() {
             assertFalse(controller.sendText(a, 1, 2, "blocked") { fail("owner must stay blocked") })
             if (automatic) assertFalse(controller.canSupplement(checkNotNull(controller.activeFor(a.id))))
 
-            selectDraft(c, "append to C")
-            node("chat-send").assertIsEnabled().assertContentDescriptionEquals("追加消息").performClick()
-            awaitControl("C admitted while A compresses") { controller.queuedSupplements(c.id).size == 1 }
-            val appended = controller.queuedSupplements(c.id).single().message
-            assertEquals(running.runId, appended.runId)
-            streaming.release.countDown()
-            awaitControl("C committed while A compresses") { controller.queuedSupplements(c.id).isEmpty() && controller.activeFor(c.id) == null }
-            assertEquals(1, MessageHistory.expand(db.messages(c.id).map { it.second }).count { it.id == appended.id })
-
-            selectDraft(b, "send to B")
-            val available = controller.parallelTextAvailable(b.id)
-            node("chat-send").assertIsEnabled().assertContentDescriptionEquals("发送").performClick()
-            ui.waitForIdle()
-            awaitControl("B receipt") { controller.textSendState() == null }
-            assertEquals("B send during compression: automatic=$automatic parallel=$available problem=${controller.problem}",
-                1, db.messages(b.id).count { it.second.role == Message.USER_ROLE })
+            if (append) {
+                val running = checkNotNull(controller.activeFor(c.id))
+                selectDraft(c, "append to C")
+                node("chat-send").assertIsEnabled().assertContentDescriptionEquals("追加消息").performClick()
+                awaitControl("C queued while A compresses") {
+                    controller.queuedSupplements(c.id).size == 1 && controller.supplementDraft.pending == null
+                }
+                val appended = controller.queuedSupplements(c.id).single().message
+                assertEquals(running.runId, appended.runId)
+                streaming.release.countDown()
+                // The visible stream must receive a real draw receipt; polling the main
+                // looper alone leaves the Compose test dispatcher and display clock idle.
+                ui.waitUntil(20_000) {
+                    ui.mainClock.advanceTimeByFrame()
+                    ui.waitForIdle()
+                    controller.queuedSupplements(c.id).isEmpty() && controller.activeFor(c.id) == null
+                }
+                assertEquals(1, db.messages(c.id).count { it.second.id == appended.id })
+            } else {
+                selectDraft(b, "send to B")
+                val available = controller.parallelTextAvailable(b.id)
+                node("chat-send").assertIsEnabled().assertContentDescriptionEquals("发送").performClick()
+                ui.waitForIdle()
+                awaitControl("B receipt") { controller.textSendState() == null }
+                assertEquals("B send during compression: automatic=$automatic parallel=$available problem=${controller.problem}",
+                    1, db.messages(b.id).count { it.second.role == Message.USER_ROLE })
+            }
             assertTrue(controller.isMainContextCompressing(a.id))
             assertEquals(1L, summary.release.count)
         } finally {

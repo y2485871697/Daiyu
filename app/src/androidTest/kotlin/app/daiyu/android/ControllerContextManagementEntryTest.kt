@@ -60,6 +60,7 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
     private fun field(controller: ChatController, name: String): Any? =
         ChatController::class.java.getDeclaredField(name).apply { isAccessible = true }.get(controller)
     private fun preparation(f: Fixture) = synchronized(f.controller) { field(f.controller, "preparation") }
+    private fun idleCompression(f: Fixture) = synchronized(f.controller) { field(f.controller, "idleCompression") }
     private fun await(latch: CountDownLatch) = assertTrue("worker timed out", latch.await(10, TimeUnit.SECONDS))
     private fun release() = CountDownLatch(1).also { releases.add(it) }
     override fun tearDown() {
@@ -131,21 +132,25 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
         val selection = ContextManagementSelection(null, app.daiyu.android.model.ProviderProtocol.RESPONSES)
         controlMain {
             assertNull(adapter.state.value.snapshot)
-            assertNull(preparation(f))
+            assertNull(idleCompression(f))
             assertTrue(adapter.submitCompression(selection))
             assertTrue(adapter.state.value.compressionAccepted)
             assertFalse(adapter.submitCompression(selection))
         }
         await(entered)
         controlMain {
-            assertNotNull(preparation(f))
+            assertNotNull(idleCompression(f))
+            assertNull(preparation(f))
+            assertFalse(f.controller.parallelTextAvailable(f.conversation.id))
+            assertTrue(f.controller.parallelTextAvailable(null))
+            assertTrue(f.controller.conversationDeletionBlocked(f.conversation.id))
             assertNull(adapter.state.value.snapshot)
             f.controller.invalidateContextManagement(adapter)
             assertFalse(adapter.submitCompression(selection))
         }
         unblock.countDown()
         awaitControl("admitted compression reports its failed snapshot and exits") {
-            preparation(f) == null && f.controller.problem == "主代理：$reason"
+            idleCompression(f) == null && f.controller.problem == "主代理：$reason"
         }
         assertEquals(receiptRevision, f.controller.contextUsageRevision)
         assertEquals(1, reads.get())
@@ -203,7 +208,7 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
             assertEquals(submittedId.get(), f.controller.compressionActivities.single().id)
             unblock.countDown()
             awaitControl("manual summary finishes and releases preparation") {
-                preparation(f) == null && f.controller.compressionActivities.isEmpty() && notices.lastOrNull()?.running == false
+                idleCompression(f) == null && f.controller.compressionActivities.isEmpty() && notices.lastOrNull()?.running == false
             }
             val firstEnd = notices.indexOfFirst { !it.running }
             assertTrue(firstEnd > 0)
@@ -425,11 +430,11 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
         }
         await(entered)
         controlMain {
-            val token = checkNotNull(preparation(f))
+            val token = checkNotNull(idleCompression(f))
             val cancellation = token.javaClass.getDeclaredField("cancellation").apply { isAccessible = true }.get(token)
             assertSame(cancellation, probe.get().lease.get().cancellation)
             if (closeController) f.controller.close() else f.controller.stop()
-            assertSame(token, preparation(f))
+            assertSame(token, idleCompression(f))
             assertTrue(probe.get().lease.get().cancellation.isCancelled)
             assertNull(f.controller.openContextManagement(ContextManagementOwner(f.conversation.id, 8)))
             adapter.refresh(); adapter.confirmCompression()
@@ -438,7 +443,7 @@ class ControllerContextManagementEntryTest : InstrumentationTestCase() {
         // Even close has not closed SQLite while the admitted worker still owns Preparation.
         assertEquals(before, f.db.exportBackup())
         unblock.countDown()
-        awaitControl("manual worker drained") { preparation(f) == null }
+        awaitControl("manual worker drained") { idleCompression(f) == null }
         assertEquals(1, probe.get().compressions.get())
         assertNull(adapter.state.value.snapshot)
         assertEquals(0, f.calls.get())

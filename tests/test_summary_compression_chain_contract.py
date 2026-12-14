@@ -20,10 +20,11 @@ class SummaryCompressionChainContract(unittest.TestCase):
         adapter = (APP / "context/ContextManagementControllerAdapter.kt").read_text()
         controller = (APP / "ChatController.kt").read_text()
         submit = controller.split("private fun submitContextCompression", 1)[1].split("internal fun invalidateContextManagement", 1)[0]
-        running, idle = submit.split("val token = reservePreparation(owner.conversationId)", 1)
+        running, idle = submit.split("val token = IdleCompression(owner.conversationId)", 1)
         self.assertIn("else null", adapter.split("override fun submitCompression(selection:", 1)[1].split("private fun selectCompressionLegacy", 1)[0])
         self.assertLess(running.index("running.requestCompaction(create ="), running.index("backend.snapshotForCompression(lease)"))
-        self.assertLess(idle.index("executor.execute"), idle.index("backend.snapshotForCompression(lease)"))
+        self.assertNotIn("reservePreparation(", idle)
+        self.assertLess(idle.index("contextManagementExecutor.execute"), idle.index("backend.snapshotForCompression(lease)"))
         self.assertLess(idle.index("backend.snapshotForCompression(lease)"), idle.index("backend.selectCompression(lease, snapshot, selection)"))
         self.assertIn("compressionFailureMessage(failure)", idle)
 

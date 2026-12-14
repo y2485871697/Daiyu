@@ -27,7 +27,7 @@ internal object RuntimeDiagnostics {
         SUMMARY_WAIT, SUMMARY_TOTAL, SUMMARY_SNAPSHOT, SUMMARY_SELECT, SUMMARY_SUMMARIZE, SUMMARY_PREPARE,
         SUMMARY_OPEN, SUMMARY_SESSION, SUMMARY_REQUEST, SUMMARY_REPAIR,
         SUMMARY_BATCH, SUMMARY_MERGE, SUMMARY_ARCHIVE, SUMMARY_COMMIT, SUMMARY_REDUCTION, CONVERSATION_DELETE,
-        SUPPLEMENT_ADMISSION, SUPPLEMENT_DURABLE,
+        COMPOSER_ADMISSION, SUPPLEMENT_ADMISSION, SUPPLEMENT_DURABLE,
         GUI_CONNECTION, GUI_OBSERVE, GUI_CAPTURE, GUI_WINDOW_WITNESS, GUI_PLATFORM_CAPTURE, GUI_ENCODE, GUI_PIXEL_EXTRACT, GUI_VALIDATE,
         GUI_ACTION, GUI_GESTURE_SUBMIT, GUI_GESTURE_WAIT, UI_PREPARE, UI_DISPATCH, UI_PUBLISH, UI_OPERATION_FAILURE,
         SPEECH_SYNTHESIS, VOICE_SEARCH, DICTATION_STARTUP, REPLY_HAPTIC, REPLY_WAIT_PROJECTION, REPLY_WAIT_REVEAL,
@@ -688,6 +688,26 @@ internal object RuntimeDiagnostics {
         } catch (_: Throwable) { dropped.incrementAndGet() }
     }
 
+    enum class ComposerStep { SEND_DISABLED, APPEND_DISABLED, SEND_TAP, APPEND_TAP, SEND_BUSY, SEND_RESERVED, SEND_WORKER,
+        SEND_ACCEPTED, SEND_REJECTED, SEND_UNKNOWN, APPEND_BUSY, APPEND_RESERVED, APPEND_WORKER,
+        APPEND_QUEUED, APPEND_REJECTED }
+    enum class ComposerSignal { OWN_SUMMARY, OTHER_SUMMARY, OWN_WAIT, OTHER_WAIT, CHILD_SUMMARY,
+        IDLE_SUMMARY, OWN_PREPARATION, OTHER_PREPARATION, TEXT_PENDING, ACTIVE, EXCLUSIVE_RUN,
+        NOT_READY, DATA_BUSY, CONFIG_BUSY, DEVICE_BUSY, VIDEO_PENDING, FENCED, BROWSER_HELD,
+        VIDEO_SESSION, WAIT_DISPLAY, PAGE_INACTIVE, EDITOR_DISABLED, EXITING_EDITOR, COMPRESSION_BLOCK,
+        APPEND_UNAVAILABLE, APPEND_PENDING, MEDIA_BLOCK, DICTATION, EDIT_BLOCK }
+
+    fun composerAdmission(step: ComposerStep, flags: MutableSet<ComposerSignal>.() -> Unit) {
+        val epoch = generation.get()
+        if (!enabled || directory == null) return
+        try {
+            val observed = java.util.EnumSet.noneOf(ComposerSignal::class.java).apply(flags)
+            val detail = JSONObject().put("step", step.name).put("signals", JSONArray(observed.map { it.name }))
+            emit(Stage.COMPOSER_ADMISSION, Code.END, sequence.incrementAndGet(), 0, -1, -1,
+                presentation = detail, sourceEpoch = epoch)
+        } catch (_: Throwable) { dropped.incrementAndGet() }
+    }
+
     enum class AttachmentEntryRoute { FILE_PICKER, FOLDER_PICKER, EXTERNAL_OPEN, UNKNOWN_PICKER;
         companion object {
             fun picker(tree: Boolean?) = when (tree) {
@@ -857,6 +877,10 @@ internal object RuntimeDiagnostics {
             executor.execute {
                 try { lock.withLock {
                     if (generation.get() != epoch) return@withLock
+                    if (stage == Stage.COMPOSER_ADMISSION || stage == Stage.SUPPLEMENT_ADMISSION && code in setOf(
+                            Code.SUPPLEMENT_QUEUED, Code.SUPPLEMENT_COMMIT_ACCEPTED, Code.SUPPLEMENT_COMMIT_REJECTED,
+                            Code.SUPPLEMENT_COMMIT_UNCONFIRMED, Code.SUPPLEMENT_UI_RECEIPT))
+                        appendRetainedRow(COMPOSER_ADMISSIONS, row, limit = COMPOSER_ADMISSION_LIMIT)
                     if (stage == Stage.SCREEN_PIPELINE) appendRetainedRow(SCREEN_EVENTS, row, limit = SCREEN_EVENT_LIMIT)
                     if (retainProtocol) appendRetainedRow(PROTOCOL_FAILURES, row)
                     if (stage == Stage.RUN_SLICE_FAILURE) appendRetainedRow(RUN_SLICE_FAILURES, row)
@@ -1171,6 +1195,7 @@ internal object RuntimeDiagnostics {
                     SCREEN_EVENTS -> SCREEN_EVENT_LIMIT
                     WORKFLOW_TOOL_STATUS -> WORKFLOW_TOOL_STATUS_LIMIT
                     TOOL_CARD_HAPTICS -> TOOL_CARD_HAPTIC_LIMIT
+                    COMPOSER_ADMISSIONS -> COMPOSER_ADMISSION_LIMIT
                     ATTACHMENT_ENTRIES -> ATTACHMENT_ENTRY_LIMIT
                     HISTORY_SEARCH_JUMPS -> HISTORY_SEARCH_JUMP_LIMIT
                     DIAGNOSTIC_PICKER_IME -> DIAGNOSTIC_PICKER_IME_LIMIT
@@ -1216,6 +1241,8 @@ internal object RuntimeDiagnostics {
     private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"
     private const val CHAT_RECOVERY = "chat-recovery.jsonl"
     private const val CONVERSATION_DELETE_FAILURES = "conversation-delete-failures.jsonl"
+    private const val COMPOSER_ADMISSION_LIMIT = 64
+    private const val COMPOSER_ADMISSIONS = "composer-admissions.jsonl"
     private const val ATTACHMENT_ENTRY_LIMIT = 48
     private const val ATTACHMENT_ENTRIES = "attachment-entries.jsonl"
     private const val HISTORY_SEARCH_JUMP_LIMIT = 48
@@ -1230,6 +1257,6 @@ internal object RuntimeDiagnostics {
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
     private val retainedTraceFiles = listOf(SCREEN_EVENTS, PROTOCOL_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
         WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
-        ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES)
+        COMPOSER_ADMISSIONS, ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES)
     internal const val FILE_BYTES = 512 * 1024
 }

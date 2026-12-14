@@ -8,6 +8,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
 import app.daiyu.android.diagnostics.DiagnosticEvent
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.ComposerStep
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.ComposerSignal as Signal
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ConversationDeleteBlock as DeleteBlock
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.ImageAcceptanceBlock
@@ -276,7 +278,7 @@ class ChatController internal constructor(private val application:Application,
         get() = synchronized(this) { compressionActivitiesById.values.firstOrNull() }
     @Synchronized internal fun isMainContextCompressing(conversationId: ConversationId?): Boolean {
         if (conversationId == null) return false
-        return compressionActivitiesById.values.any {
+        return idleCompression?.owner == conversationId || compressionActivitiesById.values.any {
             it.running && !it.waiting && it.taskId == null && it.conversationId == conversationId.value
         } || mainRuns[conversationId]?.let {
             !it.fenced && it.initial.conversationId == conversationId && it.runner.isCompacting()
@@ -556,6 +558,13 @@ class ChatController internal constructor(private val application:Application,
         var video: ControllerVideoSession? = null
     }
     private var preparation: Preparation? = null
+    // A confirmed idle summary owns only its history. Keep the storage/configuration
+    // fence until the worker drains, independently of the composer preparation slot.
+    private class IdleCompression(val owner: ConversationId) {
+        val cancellation = ContextPreparationCancellation()
+        var revoked = false
+    }
+    private var idleCompression: IdleCompression? = null
 
     // A visit is a capability, including for A -> away -> A. Never identify it by ID alone.
     private class ContextVisit(val owner: ContextManagementOwner) {
@@ -707,23 +716,30 @@ class ChatController internal constructor(private val application:Application,
             if (!accepted) postCompressionActivity(waiting.copy(running = false, waiting = false))
             return accepted
         }
-        // The idle path modifies this conversation only. Other installed replies do not
-        // own its history; retain the shared preparation and storage fences.
         if (!messageMutationsAvailable(owner.conversationId)) return false
-        val token = reservePreparation(owner.conversationId)
+        val token = IdleCompression(owner.conversationId)
+        idleCompression = token
+        fun cancelled() = closed || idleCompression !== token || token.revoked || token.cancellation.isCancelled
+        fun finishIdleCompression() = synchronized(this) {
+            if (idleCompression === token) {
+                idleCompression = null
+                postCompressionActivity(submitted.copy(running = false))
+                if (closed) closeStorageWhenIdle()
+            }
+        }
         var compressionStarted = false
         val lease = object : ContextManagementLease {
             override val owner = owner
             override val cancellation = token.cancellation
             override fun checkCurrent() = synchronized(this@ChatController) {
-                if (preparationCancelled(token)) throw java.util.concurrent.CancellationException("compression_cancelled")
+                if (cancelled()) throw java.util.concurrent.CancellationException("compression_cancelled")
             }
             override fun finish() = Unit
             override val compressionActivityId = submitted.id
             override fun compressionStarted() { compressionStarted = true }
         }
         postCompressionActivity(submitted)
-        try { executor.execute {
+        try { contextManagementExecutor.execute {
             var activity = submitted
             try {
                 lease.checkCurrent()
@@ -738,7 +754,7 @@ class ChatController internal constructor(private val application:Application,
                 lease.checkCurrent()
                 val receipt = backend.compress(lease, selected)
                 if (selection != null && receipt.archiveId == null) synchronized(this) {
-                    if (!preparationCancelled(token)) problem = "暂无可压缩的内容"
+                    if (!cancelled()) problem = "暂无可压缩的内容"
                 }
             } catch (failure: Exception) {
                 if (!compressionStarted && !token.cancellation.isCancelled &&
@@ -746,12 +762,10 @@ class ChatController internal constructor(private val application:Application,
                     postCompressionActivity(activity.copy(running = false,
                         failure = app.daiyu.android.context.compressionFailureMessage(failure)))
             } finally {
-                postCompressionActivity(submitted.copy(running = false))
-                finishPreparation(token)
+                finishIdleCompression()
             }
         } } catch (_: Exception) {
-            postCompressionActivity(submitted.copy(running = false))
-            finishPreparation(token)
+            finishIdleCompression()
             return false
         }
         return true
@@ -800,7 +814,7 @@ class ChatController internal constructor(private val application:Application,
             if (closed) closeStorageWhenIdle() else notifyChanged()
         } }
     }
-    private val preparing: Boolean get() = preparation != null
+    private val preparing: Boolean get() = preparation != null || idleCompression != null
     // Call only after the idle gate; selection is already initialized in memory.
     private fun reservePreparation(conversation: ConversationId?, textTicket: TextSendTicket? = null): Preparation =
         Preparation(assistantStore.selectedId.value, conversation, textTicket).also {
@@ -813,7 +827,9 @@ class ChatController internal constructor(private val application:Application,
     }
     // Fence under the short monitor; transport cancellation callbacks must run OUTSIDE it.
     private fun cancelPreparation(source: PreparationRevocation) {
+        val compression: IdleCompression?
         val token = synchronized(this) {
+            compression = idleCompression?.also { it.revoked = true }
             guiEntry?.let { it.revoked = true; it.session?.close() }
             preparation?.also { token ->
                 token.revoke(source); token.video?.revoke()
@@ -824,6 +840,7 @@ class ChatController internal constructor(private val application:Application,
                 }
             }
         }
+        compression?.cancellation?.cancel()
         token?.cancellation?.cancel()
         replyAdmission.wake()
         token?.browser?.cancel()
@@ -2449,7 +2466,7 @@ class ChatController internal constructor(private val application:Application,
     }
     // Only the covered chat's icon presentation ignores the sheet's own snapshot lease.
     private fun messageActionPreparationBusy(behindCompressionDialog: Boolean) =
-        preparing && (!behindCompressionDialog || contextVisit?.token !== preparation)
+        idleCompression != null || preparation != null && (!behindCompressionDialog || contextVisit?.token !== preparation)
 
     private fun idleAvailable(behindCompressionDialog: Boolean = false) =
         !closed && ready && !conversationConfigurations.occupied && !messageActionPreparationBusy(behindCompressionDialog) && !dataBusy && catalogDeletionReaders == 0 && active==null &&
@@ -2457,7 +2474,8 @@ class ChatController internal constructor(private val application:Application,
         !recoveryFailed && problem?.startsWith("会话恢复失败")!=true
     // Preparation and draft acknowledgements remain serial; installed runs can overlap.
     @Synchronized internal fun parallelTextAvailable(conversation: ConversationId?): Boolean =
-        !closed && ready && !recoveryFailed && !conversationConfigurations.occupied && !preparing && !dataBusy &&
+        !closed && ready && !recoveryFailed && !conversationConfigurations.occupied && preparation == null && !dataBusy &&
+            idleCompression?.let { it.owner == conversation } != true &&
             catalogDeletionReaders == 0 && activeFor(conversation) == null &&
             pendingVideoState?.let { it.editor.conversation == conversation?.value ||
                 (it.conversation != null && it.conversation.id == conversation) } != true &&
@@ -2485,6 +2503,7 @@ class ChatController internal constructor(private val application:Application,
     private val conversationConfigurations = ConversationConfigurationGate()
     private fun configurationTaskOwners(): Set<String?> = buildSet {
         preparation?.let { add(it.conversationOwner?.value) }
+        idleCompression?.let { add(it.owner.value) }
         failedPresentation.keys.forEach { add(it.value) }
         mainRuns.keys.forEach { add(it.value) }
         generationEntry?.let { add(it.conversation?.id?.value); add(it.identity.conversationId.value) }
@@ -2912,7 +2931,7 @@ class ChatController internal constructor(private val application:Application,
             private fun deleteWhenDrained() {
                 synchronized(this@ChatController) {
                     if (closed) return
-                    if (preparation?.conversationOwner == owner || mainRuns.containsKey(owner) ||
+                    if (preparation?.conversationOwner == owner || idleCompression?.owner == owner || mainRuns.containsKey(owner) ||
                         unacceptedTools.values.any { it.source == owner || it.conversation == owner } ||
                         dataBusy || conversationConfigurations.occupied) {
                         handler.postDelayed(this, 100)
@@ -2934,6 +2953,41 @@ class ChatController internal constructor(private val application:Application,
         handler.post(attempt)
     }
 
+    // Only categorical evidence, never the draft, conversation or model identifiers.
+    private fun traceComposer(owner: ConversationId?, step: ComposerStep) {
+        if (!RuntimeDiagnostics.enabled) return
+        RuntimeDiagnostics.composerAdmission(step) {
+            synchronized(this@ChatController) {
+                if (idleCompression != null) add(Signal.IDLE_SUMMARY)
+                preparation?.let { add(if (it.conversationOwner == owner) Signal.OWN_PREPARATION else Signal.OTHER_PREPARATION) }
+                for (activity in compressionActivitiesById.values) {
+                    val same = activity.conversationId == owner?.value
+                    add(when {
+                        activity.taskId != null -> Signal.CHILD_SUMMARY
+                        activity.waiting -> if (same) Signal.OWN_WAIT else Signal.OTHER_WAIT
+                        same -> Signal.OWN_SUMMARY
+                        else -> Signal.OTHER_SUMMARY
+                    })
+                }
+                if (pendingTextState != null) add(Signal.TEXT_PENDING)
+                if (owner != null && replyAdmission.pending(owner)) add(Signal.WAIT_DISPLAY)
+                if (activeFor(owner) != null) add(Signal.ACTIVE)
+                if (mainRuns.values.any { !it.allowsParallelConversations }) add(Signal.EXCLUSIVE_RUN)
+                if (closed || !ready || recoveryFailed || problem?.startsWith("会话恢复失败") == true) add(Signal.NOT_READY)
+                if (dataBusy || catalogDeletionReaders != 0) add(Signal.DATA_BUSY)
+                if (conversationConfigurations.occupied) add(Signal.CONFIG_BUSY)
+                if (generationEntry != null || guiBlocksConversation(owner) || generationReaders != 0 ||
+                    pendingShizuku != null || pendingPlatformAction != null || unacceptedTools.isNotEmpty()) add(Signal.DEVICE_BUSY)
+                if (pendingVideoState != null) add(Signal.VIDEO_PENDING)
+                mainRuns[owner]?.let {
+                    if (it.fenced || it.presented.status != RunStatus.RUNNING) add(Signal.FENCED)
+                    if (it.browserVisual?.automationHeld == true) add(Signal.BROWSER_HELD)
+                    if (it.initial.runId in videoSessions) add(Signal.VIDEO_SESSION)
+                }
+            }
+        }
+    }
+
     /** Queue admission only. Completion is delivered on main, even if close wins after commit.
      * Compare ALL owner fields before touching the editor. No callback clears a draft itself.
      * The host must persist text before admission and freeze that revision until completion. */
@@ -2945,6 +2999,8 @@ class ChatController internal constructor(private val application:Application,
             if (voiceConversation != temporaryVoice || text.isBlank() || editorGeneration < 0 || draftRevision < 0) return false
             val available = if (voiceConversation) voiceCallSubmissionAvailable(checkNotNull(conversation).id)
                 else parallelTextAvailable(conversation?.id) && pendingTextState == null && !isMainContextCompressing(conversation?.id)
+            if (!voiceConversation) traceComposer(owner.conversationId,
+                if (available) ComposerStep.SEND_RESERVED else ComposerStep.SEND_BUSY)
             if (!available) return false
             reservePreparation(conversation?.id, ticket).also {
                 it.parallelText = !voiceConversation
@@ -2956,6 +3012,7 @@ class ChatController internal constructor(private val application:Application,
             }
         }
         try { executor.execute {
+            if (!voiceConversation) traceComposer(owner.conversationId, ComposerStep.SEND_WORKER)
             val saved = try {
                 if (voiceConversation) {
                     val target = checkNotNull(conversation)
@@ -2971,6 +3028,11 @@ class ChatController internal constructor(private val application:Application,
                 token.persistenceUnconfirmed -> TextSendResult.Unknown(owner)
                 else -> TextSendResult.Rejected(owner)
             }
+            if (!voiceConversation) traceComposer(owner.conversationId, when (result) {
+                is TextSendResult.Accepted -> ComposerStep.SEND_ACCEPTED
+                is TextSendResult.Rejected -> ComposerStep.SEND_REJECTED
+                is TextSendResult.Unknown -> ComposerStep.SEND_UNKNOWN
+            })
             synchronized(this) {
                 if (pendingTextState?.ticket === ticket) pendingTextState = pendingTextState?.copy(result = result)
             }
@@ -6880,8 +6942,13 @@ class ChatController internal constructor(private val application:Application,
         images: List<app.daiyu.android.media.ImageAttachment>,
         videos: List<app.daiyu.android.media.video.VideoAttachment>, complete: (Boolean) -> Unit): Boolean {
         if (text.isBlank() && images.isEmpty() && videos.isEmpty()) return false
-        val lifetime = synchronized(this) { runFor(owner)?.takeIf { canSupplement(owner) }?.also { supplementReaders++ } } ?: return false
+        val lifetime = synchronized(this) { runFor(owner)?.takeIf { canSupplement(owner) }?.also { supplementReaders++ } } ?: run {
+            traceComposer(owner.conversationId, ComposerStep.APPEND_BUSY)
+            return false
+        }
+        traceComposer(owner.conversationId, ComposerStep.APPEND_RESERVED)
         try { supplementWorker.execute {
+            traceComposer(owner.conversationId, ComposerStep.APPEND_WORKER)
             var queued = false
             var prepared: Message? = null
             var videoInputs = emptyList<app.daiyu.android.model.videos.MessageVideoInput>()
@@ -6933,6 +7000,7 @@ class ChatController internal constructor(private val application:Application,
                 problem = failure.message?.take(160) ?: "排队消息准备失败"
                 runCatching { supplementQueue.state(messageId, SupplementQueueStore.State.UNCONFIRMED) }
             }
+            traceComposer(owner.conversationId, if (queued) ComposerStep.APPEND_QUEUED else ComposerStep.APPEND_REJECTED)
             // Rejection never consumes the original draft. Published copies belong to this exact ID only.
             if (!queued && supplementQueue.list().none { it.message.id == messageId }) prepared?.let { user ->
                 runCatching { discardQueuedMedia(SupplementQueueStore.Entry(owner.id, user)) }

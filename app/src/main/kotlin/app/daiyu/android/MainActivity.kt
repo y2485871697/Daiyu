@@ -6869,6 +6869,30 @@ class MainActivity : ComponentActivity() {
         } else offerOpenedBackup(intent)
         consumeOpenedAttachments()
     }
+    private var searchWarmJob: Job? = null
+    private var searchWarmSignal: android.os.CancellationSignal? = null
+
+    private fun prepareSearchText() {
+        // Earlier frameworks would hold the database writer during a large JSON read.
+        // There we only populate the index from searches the user already requested.
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+        val signal = android.os.CancellationSignal()
+        searchWarmSignal = signal
+        searchWarmJob = lifecycleScope.launch {
+            delay(5000)
+            var before = Long.MAX_VALUE
+            try {
+                while (isActive) {
+                    if (retainedPage == "chat" && searchPage == null) {
+                        before = withContext(Dispatchers.IO) { retainedData.prepareSearchBatch(before, signal) } ?: break
+                    }
+                    delay(250)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { /* A foreground search validates the source and reports errors. */ }
+        }
+    }
+
     override fun onResume() {
         logChatRestore("resume", "selectionReady=$selectionReady controllerReady=${controller.ready} dataBusy=${controller.dataBusy}")
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.ACTIVITY_RESUME, RuntimeDiagnostics.Code.BEGIN,
@@ -6901,6 +6925,7 @@ class MainActivity : ComponentActivity() {
         window.decorView.post { resumeContextManagementPage(contextPage, contextEpoch) }
         browserVisualEpoch++
         controller.providerBalances.onResume(lifecycleScope, android.os.SystemClock.uptimeMillis())
+        prepareSearchText()
         if (retainedPage == "chat") refreshConfirmedModelLabel()
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_RESUME,
             count = controller.dataRevision, size = historyRequestSerial)
@@ -6976,6 +7001,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        searchWarmSignal?.cancel(); searchWarmSignal = null
+        searchWarmJob?.cancel(); searchWarmJob = null
         controller.replyAdmission.detach(this)
         voiceForeground = false
         if (voiceCallModelPicker) dismissChatModels()

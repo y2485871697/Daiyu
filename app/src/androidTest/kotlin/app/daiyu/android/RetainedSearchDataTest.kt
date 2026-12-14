@@ -275,6 +275,47 @@ class RetainedSearchDataTest : android.test.AndroidTestCase() {
         assertNull(more.nextCursor)
     }
 
+    fun testIndexedSegmentsSurviveReopenIgnoreLargeToolAndRefreshOnlyEditedRow() {
+        val conversation = database.create("default")
+        val (user, answer) = turn(conversation, "body-index", "旧用户正文", answerTransform = { owner ->
+            owner.copy(historySegments = listOf(
+                MessageHistorySegment(owner.id, "assistant", listOf(MessageBlock.Tool(
+                    ToolInvocation(ToolCallId("skip"), "hidden_tool", "{}"), "hidden-result" + "x".repeat(1_100_000)))),
+                MessageHistorySegment(owner.id, "assistant", listOf(MessageBlock.Text("part", "可见正文😀")))))
+        })
+        val signal = android.os.CancellationSignal()
+        var before = Long.MAX_VALUE
+        while (true) before = data.prepareSearchBatch(before, signal) ?: break
+        fun payload(id: String) = database.readableDatabase.rawQuery(
+            "SELECT payload FROM search_text_v1 WHERE message_id=?", arrayOf(id)).use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+        val cached = checkNotNull(payload(answer.id.value))
+        assertTrue(cached.length < 512 && cached.contains("可见正文") && !cached.contains("hidden"))
+        database.close(); database = ConversationDatabase(scoped)
+        data = RetainedConversationData(database, ContextService(scoped, database))
+        val hit = data.search("可见正文").single()
+        assertEquals(answer.id.value, hit.ownerMessageId)
+        assertEquals(1, hit.segmentIndex)
+        assertTrue(data.search("hidden-result").isEmpty())
+        val db = database.writableDatabase
+        val stale = app.daiyu.android.storage.SearchTextIndex.Batch()
+        val rev = db.rawQuery("SELECT revision FROM chat_row_revision WHERE message_id=?", arrayOf(user.id.value))
+            .use { check(it.moveToFirst()); it.getLong(0) }
+        stale.add(user.id.value, rev, app.daiyu.android.storage.SearchTextIndex.Parts(
+            listOf(MessageBlock.Text("text-body-index", "旧用户正文")), emptyList()))
+        db.execSQL("UPDATE messages SET blocks=replace(blocks,?,?) WHERE id=?", arrayOf("旧用户正文", "新用户正文", user.id.value))
+        stale.save(database, signal)
+        assertNull(payload(user.id.value))
+        assertEquals(cached, payload(answer.id.value))
+        assertTrue(data.search("旧用户正文").isEmpty())
+        assertEquals(user.id.value, data.search("新用户正文").single().messageId)
+        assertTrue(checkNotNull(payload(user.id.value)).contains("新用户正文"))
+        db.execSQL("DELETE FROM messages WHERE id=?", arrayOf(user.id.value))
+        assertNull(payload(user.id.value))
+        assertTrue(data.search("新用户正文").isEmpty())
+    }
+
     fun testOneReadPublishesStablePrefixAndAll401SegmentsWithoutPaging() {
         val conversation = database.create("default")
         segmented(conversation, "one-snapshot", 401)

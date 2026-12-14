@@ -8,6 +8,7 @@ import app.daiyu.android.context.ContextService
 import app.daiyu.android.context.DatabaseTransactions
 import app.daiyu.android.storage.UsageStatisticsStore
 import app.daiyu.android.storage.SQLiteText
+import app.daiyu.android.storage.SearchTextIndex
 import app.daiyu.android.storage.RecordedUsageReader
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ConversationDatabase
@@ -93,6 +94,13 @@ internal class RetainedConversationData(private val database: ConversationDataba
 
     private val searchBodies = SearchBodies()
 
+    internal fun prepareSearchBatch(before: Long, signal: CancellationSignal): Long? {
+        val batch = SearchTextIndex.Batch()
+        val next = context.searchRead(signal) { db -> searchBodies.prepare(db, before, signal, batch) }
+        batch.save(database, signal)
+        return next
+    }
+
     /** The trigger-backed revision covers even conversations beyond the page boundary. */
     fun searchPage(
         query: String,
@@ -113,6 +121,7 @@ internal class RetainedConversationData(private val database: ConversationDataba
         if (needle.isEmpty()) return MessageSearchPage(emptyList())
         return RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.HISTORY_SEARCH_READ,
             revision = if (cursor == null) 0L else 1L, size = pageSize.toLong()) {
+            val batch = SearchTextIndex.Batch()
             context.searchRead(cancellationSignal) { db ->
                 val revisions = db.rawQuery(
                     "SELECT c.id,c.title,coalesce(r.revision,0) FROM conversations c " +
@@ -150,7 +159,7 @@ internal class RetainedConversationData(private val database: ConversationDataba
                     cancellationSignal.throwIfCanceled()
                     val conversation = revisions[index]
                     val resume = cursor?.takeIf { it.nextConversation == index }
-                    val finished = searchBodies.scan(db, conversation, resume?.nextPhysical ?: 0, cancellationSignal) { row, bodies ->
+                    val finished = searchBodies.scan(db, conversation, resume?.nextPhysical ?: 0, cancellationSignal, batch) { row, bodies ->
                         val start = if (resume != null && row == resume.nextPhysical) resume.nextExpanded else 0
                         for (ordinal in start until bodies.size) {
                             cancellationSignal.throwIfCanceled()
@@ -174,6 +183,11 @@ internal class RetainedConversationData(private val database: ConversationDataba
                     if (!finished) break
                 }
                 MessageSearchPage(hits, next)
+            }.also {
+                cancellationSignal.throwIfCanceled()
+                try { batch.save(database, cancellationSignal) }
+                catch (_: android.database.sqlite.SQLiteException) { /* Derived data is optional. */ }
+                cancellationSignal.throwIfCanceled()
             }
         }
     }

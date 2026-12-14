@@ -64,6 +64,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             ConversationOutputTimes.install(transaction)
             SQLiteChildTaskStore.installAssignmentSchema(transaction)
             PreparedChatDisplayStore.install(transaction)
+            SearchTextIndex.install(transaction)
             app.daiyu.android.model.usage.SQLiteChildUsageStore.installSchema(transaction)
         }
     }

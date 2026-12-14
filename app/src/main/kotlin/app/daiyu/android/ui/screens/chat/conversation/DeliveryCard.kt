@@ -3,9 +3,7 @@ package app.daiyu.android.ui.screens.chat.conversation
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.pdf.PdfRenderer
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import android.text.format.Formatter
 import android.util.LruCache
 import androidx.compose.foundation.Image
@@ -113,16 +111,6 @@ private fun sample(context: Context, file: DeliveryFile, copy: File, thumbnail: 
         }
         file.mime.startsWith("image/") -> loadImage(path, if (thumbnail) 160 else 1600)?.let { Sample(image = it) }
             ?: Sample(text = "无法解码这张图片，请尝试使用其他应用打开")
-        file.extension == "pdf" -> PdfRenderer(ParcelFileDescriptor.open(copy, ParcelFileDescriptor.MODE_READ_ONLY)).use { pdf ->
-            pdf.openPage(0).use { page ->
-                val ratio = 1200f / maxOf(page.width, page.height).coerceAtLeast(1)
-                val image = Bitmap.createBitmap((page.width * ratio).toInt().coerceAtLeast(1),
-                    (page.height * ratio).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-                image.eraseColor(android.graphics.Color.WHITE)
-                page.render(image, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                Sample(image, "第 1 页 · 共 ${pdf.pageCount} 页")
-            }
-        }
         else -> copy.bufferedReader().use { reader ->
             val chars = CharArray(16385)
             var read = 0
@@ -342,21 +330,28 @@ private fun DeliveryCardContent(
         DeliveryFileMenu(file.name, options, onDismiss = { menu = null })
     }
     if (canInteract) preview?.takeIf { it.previewable && !it.html }?.let { file ->
-        val sample by produceState<Sample?>(null, file, revision) {
-            value = try { actions.preview(context, owner, file, false) }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { Sample(text = "文件已更改或无法预览，请检查原文件") }
-        }
-        AssistantPreviewDialog(show = true, title = file.name, onDismiss = { preview = null }, showCloseButton = false) {
-            app.daiyu.android.diagnostics.ObserveDialogFrames("dialog")
-            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (sample == null) Text("正在核验文件…")
-                sample?.image?.let { image -> Image(image.asImageBitmap(), file.name,
-                    Modifier.fillMaxWidth().heightIn(max = 350.dp), contentScale = ContentScale.Fit) }
-                sample?.text?.let { text -> SelectionContainer {
-                    Text(text, style = MiuixTheme.textStyles.footnote1.copy(fontFamily = FontFamily.Monospace))
-                } }
+        if (file.extension == "pdf") {
+            key(owner, file) {
+                DeliveryPdfPreview(file.name, { actions.stage(owner, file) }, { preview = null },
+                    onExternalOpen = { preview = null; actions.run(owner, listOf(file), DeliveryAction.OPEN) })
+            }
+        } else {
+            val sample by produceState<Sample?>(null, file, revision) {
+                value = try { actions.preview(context, owner, file, false) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { Sample(text = "文件已更改或无法预览，请检查原文件") }
+            }
+            AssistantPreviewDialog(show = true, title = file.name, onDismiss = { preview = null }, showCloseButton = false) {
+                app.daiyu.android.diagnostics.ObserveDialogFrames("dialog")
+                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (sample == null) Text("正在核验文件…")
+                    sample?.image?.let { image -> Image(image.asImageBitmap(), file.name,
+                        Modifier.fillMaxWidth().heightIn(max = 350.dp), contentScale = ContentScale.Fit) }
+                    sample?.text?.let { text -> SelectionContainer {
+                        Text(text, style = MiuixTheme.textStyles.footnote1.copy(fontFamily = FontFamily.Monospace))
+                    } }
+                }
             }
         }
     }

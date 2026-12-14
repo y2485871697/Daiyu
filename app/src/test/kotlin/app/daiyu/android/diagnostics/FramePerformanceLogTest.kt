@@ -250,6 +250,24 @@ class FramePerformanceLogTest {
         assertFalse(hits.toString().contains("private-canary"))
     }
 
+    @Test fun scrollStackSeparatesWorkflowSubtreesWithoutRecordingSymbols() {
+        val samples = ScrollStackSamples()
+        val callers = listOf("WorkProcessCardKt#WorkStepRow" to "workflow_step",
+            "WorkflowTimelineLayoutKt#WorkflowTimelineColumn" to "workflow_layout",
+            "WorkflowNodeMotionKt#rememberWorkflowLineMotions" to "workflow_motion",
+            "WorkflowNarrationKt#WorkflowNarrationContent" to "workflow_narration",
+            "MessageContentKt#MessageContent" to "message_content",
+            "ChatMessageListKt#AssistantWorkflow" to "workflow_host")
+        callers.forEachIndexed { i, (caller, _) ->
+            samples.observe(1, JSONObject().put("kind", "chat_scroll_stack").put("start_ns", 0)
+                .put("end_ns", i + 1).put("symbols", org.json.JSONArray().put("x.GapComposer#startGroup")
+                    .put("private-canary.$caller").put("x.WorkProcessCardKt#WorkProcessCard")))
+        }
+        val hits = checkNotNull(samples.overlaps(1, 0, 10))
+        assertEquals(callers.map { "compose:${it.second}" }, (0 until hits.length()).map { hits.getJSONArray(it).getString(3) })
+        assertFalse(hits.toString().contains("private-canary"))
+    }
+
     @Test fun shortLiveScrollMissSeparatesUiWorkFromOverlappingFramesAndKeepsExistingProbe() {
         val route = "chat/chat-scroll=scroll" + ChatScrollFrameContext(
             ChatScrollFrameContext.Reply.PRESENTATION_PENDING, bounded = false, following = false).routeSuffix

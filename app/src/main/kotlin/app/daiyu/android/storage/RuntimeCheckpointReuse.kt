@@ -16,23 +16,41 @@ internal data class RuntimeCheckpointStamp(
     }
 }
 
-/** One entry per OS lease; SQL must prove exact payload equality inside the writing transaction. */
+/** Lease-local, in commit order. Interleaved runs share one byte budget, not one slot.
+ * SQLiteRuntimeStore serializes commits and proves exact payload equality inside the transaction.
+ */
 internal class RuntimeCheckpointReuse(private val maxBytes: Int = 16 * 1024 * 1024) {
     private class Entry(val stamp: RuntimeCheckpointStamp, val encoded: ByteArray, val facts: CheckpointPreservation)
-    private var last: Entry? = null
+    private val entries = LinkedHashMap<String, Entry>()
+    private var retainedBytes = 0
 
-    fun expectedPayload(message: String): ByteArray = last?.takeIf { it.stamp.message == message }?.encoded ?: EMPTY
+    fun expectedPayload(message: String): ByteArray = entries[message]?.encoded ?: EMPTY
 
     fun preservation(stamp: RuntimeCheckpointStamp, exactPayload: Boolean): CheckpointPreservation? =
-        last?.takeIf { exactPayload && it.stamp == stamp }?.facts
+        entries[stamp.message]?.takeIf { exactPayload && it.stamp == stamp }?.facts
 
     /** Called only after the complete transaction has returned successfully. */
     fun committed(checkpoint: RunCheckpoint, process: String, encoded: ByteArray) {
-        last = if (checkpoint.phase == ExecutionPhase.TERMINAL || encoded.size > maxBytes) null else
-            Entry(RuntimeCheckpointStamp.of(checkpoint, process), encoded, CheckpointPreservation.capture(checkpoint))
+        val id = checkpoint.message.id.value
+        entries.remove(id)?.let { retainedBytes -= it.encoded.size }
+        if (checkpoint.phase == ExecutionPhase.TERMINAL || encoded.size > maxBytes) return
+        // Evict only after a successful commit. Reads and failed proofs never refresh an entry.
+        while (entries.size >= MAX_ENTRIES || retainedBytes > maxBytes - encoded.size) {
+            val oldest = entries.entries.iterator()
+            retainedBytes -= oldest.next().value.encoded.size
+            oldest.remove()
+        }
+        entries[id] = Entry(RuntimeCheckpointStamp.of(checkpoint, process), encoded, CheckpointPreservation.capture(checkpoint))
+        retainedBytes += encoded.size
     }
 
-    fun clear() { last = null }
+    fun clear() {
+        entries.clear()
+        retainedBytes = 0
+    }
 
-    companion object { private val EMPTY = ByteArray(0) }
+    companion object {
+        private const val MAX_ENTRIES = 4
+        private val EMPTY = ByteArray(0)
+    }
 }

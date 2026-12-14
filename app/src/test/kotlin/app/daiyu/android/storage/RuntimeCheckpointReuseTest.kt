@@ -86,6 +86,52 @@ class RuntimeCheckpointReuseTest {
         assertArrayEquals(ByteArray(0), cache.expectedPayload("m"))
     }
 
+    private fun runFor(id: String) = checkpoint().let { base ->
+        base.copy(message = base.message.copy(id = MessageId(id), conversationId = ConversationId("c-$id"),
+            runId = RunId("r-$id")), context = base.context!!.copy(compactions = if (id == "b") 2 else 1))
+    }
+
+    @Test fun alternatingRunsReuseOnlyTheirOwnByteProvenFacts() {
+        val cache = RuntimeCheckpointReuse(maxBytes = 8)
+        val runs = listOf(runFor("a"), runFor("b"))
+        val payloads = listOf(ByteArray(5), ByteArray(3))
+        repeat(100) { round ->
+            runs.forEachIndexed { i, run ->
+                if (round > 0) {
+                    val previous = run.copy(revision = round.toLong())
+                    val stamp = RuntimeCheckpointStamp.of(previous, "process")
+                    assertSame(payloads[i], cache.expectedPayload(stamp.message))
+                    assertNull(cache.preservation(stamp, false))
+                    assertNull(cache.preservation(stamp.copy(revision = stamp.revision + 1), true))
+                    val facts = checkNotNull(cache.preservation(stamp, true))
+                    facts.preserve(previous)
+                    assertEquals(i == 1, runCatching { facts.preserve(runs.first()) }.isFailure)
+                }
+                cache.committed(run.copy(revision = round + 1L), "process", payloads[i])
+            }
+        }
+    }
+
+    @Test fun totalBudgetAndEntryLimitFollowCommitOrderAndOnlyRetireTheAffectedRun() {
+        val cache = RuntimeCheckpointReuse(maxBytes = 10)
+        fun put(id: String, size: Int) = cache.committed(runFor(id), "process", ByteArray(size))
+        fun sizes() = listOf("a", "b", "c", "d", "e").map { cache.expectedPayload(it).size }
+        put("a", 4); put("b", 3); put("a", 5); put("c", 2)
+        assertEquals(listOf(5, 3, 2, 0, 0), sizes())
+        put("d", 4)
+        assertEquals(listOf(0, 0, 2, 4, 0), sizes())
+        put("c", 11)
+        assertEquals(listOf(0, 0, 0, 4, 0), sizes())
+        put("a", 1); put("b", 1); put("c", 1); put("e", 1)
+        assertEquals(listOf(1, 1, 1, 0, 1), sizes())
+        cache.committed(runFor("b").copy(phase = ExecutionPhase.TERMINAL), "process", ByteArray(1))
+        assertEquals(listOf(1, 0, 1, 0, 1), sizes())
+        cache.clear()
+        assertEquals(List(5) { 0 }, sizes())
+        put("b", 10)
+        assertEquals(10, cache.expectedPayload("b").size)
+    }
+
     @Test fun preservationKeepsAllFiveOriginalFailureConditions() {
         val prior = checkpoint(); val facts = CheckpointPreservation.capture(prior)
         fun rejected(code: String, next: RunCheckpoint) {

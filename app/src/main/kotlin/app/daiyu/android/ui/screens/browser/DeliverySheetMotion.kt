@@ -25,9 +25,12 @@ internal class DeliverySheetMotion {
     private val easing = CubicBezierEasing(.1f, .1f, 0f, 1f)
     private var progress by mutableFloatStateOf(0f)
     val moving get() = progress != 0f
-    val modifier = Modifier.graphicsLayer {
+    fun modifier(sheetOffset: () -> Float) = Modifier.graphicsLayer {
         val factor = if (size.width > 0f) 1f - progress * (48.dp.toPx() / size.width).coerceAtMost(.2f) else 1f
         transformOrigin = TransformOrigin(.5f, 1f)
+        // Material applies the draggable offset *inside* this layer. The visible
+        // bottom is height + offset, not height. Undo only the offset lost to scale.
+        translationY = if (factor == 1f) 0f else sheetOffset() * (1f - factor)
         scaleX = factor
         scaleY = factor
     }

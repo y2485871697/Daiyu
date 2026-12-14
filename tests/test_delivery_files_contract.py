@@ -319,13 +319,13 @@ class DeliveryFilesContract(unittest.TestCase):
         browser = (SRC / 'ui/screens/browser/DeliveryHtmlBrowser.kt').read_text()
         sheet = (SRC / 'browser/ported/ui/chat/StandardChatSheet.kt').read_text()
         tabs = (SRC / 'browser/ported/ui/browser/BrowserSheet.kt').read_text()
-        self.assertIn('sheetModifier = motion.modifier, bindBack = { dismiss -> motion.Bind(attempt, dismiss) }', browser)
+        self.assertIn('sheetModifier = motion::modifier, bindBack = { dismiss -> motion.Bind(attempt, dismiss) }', browser)
         self.assertNotIn('bindBack =', tabs)
-        for token in ('sheetModifier: Modifier = Modifier', 'modifier = sheetModifier', 'if (bindBack != null)',
+        for token in ('sheetModifier: ((() -> Float) -> Modifier)? = null', 'sheetState.hasExpandedState) sheetState.requireOffset() else 0f', 'if (bindBack != null)',
                       'sheetState.hide()', 'if (!sheetState.isVisible) onDismiss()'):
             self.assertIn(token, sheet)
         for token in ('as? ComponentDialog', 'dialog.onBackPressedDispatcher.addCallback(dialog, callback)',
-                      'TransformOrigin(.5f, 1f)', 'scaleX = factor', 'scaleY = factor', 'callback.remove()',
+                      'TransformOrigin(.5f, 1f)', 'translationY = if (factor == 1f) 0f else sheetOffset() * (1f - factor)', 'scaleX = factor', 'scaleY = factor', 'callback.remove()',
                       'if (event == Lifecycle.Event.ON_STOP) reset()'):
             self.assertIn(token, motion)
         cancel = motion.split('override fun handleOnBackCancelled()', 1)[1].split('override fun handleOnBackPressed()', 1)[0]

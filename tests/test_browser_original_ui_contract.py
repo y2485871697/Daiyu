@@ -78,8 +78,8 @@ def approved_original_ui_source(path, source):
     source = approved_browser_presentation_source(path, source)
     if path == 'ui/chat/StandardChatSheet.kt':
         # Only the delivery HTML opts in. Compare the unchanged default tab sheet.
-        source = source.replace('    sheetModifier: Modifier = Modifier,\n    bindBack: (@Composable (suspend () -> Unit) -> Unit)? = null,\n', '', 1)
-        source = source.replace('        modifier = sheetModifier,\n', '', 1)
+        source = source.replace('    sheetModifier: ((() -> Float) -> Modifier)? = null,\n    bindBack: (@Composable (suspend () -> Unit) -> Unit)? = null,\n', '', 1)
+        source = source.replace('        modifier = sheetModifier?.invoke { if (sheetState.hasExpandedState) sheetState.requireOffset() else 0f } ?: Modifier,\n', '', 1)
         source = source.replace('        if (bindBack != null) bindBack {\n            sheetState.hide()\n            if (!sheetState.isVisible) onDismiss()\n        }\n', '', 1)
         return source.replace('        sheetGesturesEnabled = false,\n', '', 1)
     if path == 'ui/browser/BrowserSheet.kt':

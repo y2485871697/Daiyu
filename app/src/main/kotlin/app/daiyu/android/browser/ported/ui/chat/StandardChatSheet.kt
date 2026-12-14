@@ -59,7 +59,7 @@ fun StandardChatSheet(
     onDismiss: () -> Unit,
     leadingAction: (@Composable () -> Unit)? = null,
     heightFraction: Float = 0.9f,
-    sheetModifier: Modifier = Modifier,
+    sheetModifier: ((() -> Float) -> Modifier)? = null,
     bindBack: (@Composable (suspend () -> Unit) -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
@@ -70,7 +70,7 @@ fun StandardChatSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        modifier = sheetModifier,
+        modifier = sheetModifier?.invoke { if (sheetState.hasExpandedState) sheetState.requireOffset() else 0f } ?: Modifier,
         sheetGesturesEnabled = false,
         containerColor = ChatColors.background,
         dragHandle = { CompactDragHandle() },

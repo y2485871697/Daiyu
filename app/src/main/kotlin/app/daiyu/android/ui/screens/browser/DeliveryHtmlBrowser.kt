@@ -120,7 +120,7 @@ internal fun DeliveryHtmlBrowser(document: DeliveryHtmlDocument, onDismiss: () -
     OpenMinisBrowserTheme(darkTheme = MiuixTheme.colorScheme.surface.luminance() < 0.5f) {
         val motion = remember(document) { DeliverySheetMotion() }
         StandardChatSheet(title = stringResource(R.string.om_browser_title), onDismiss = onDismiss,
-            sheetModifier = motion.modifier, bindBack = { dismiss -> motion.Bind(attempt, dismiss) }) {
+            sheetModifier = motion::modifier, bindBack = { dismiss -> motion.Bind(attempt, dismiss) }) {
             // Material stretches the sheet surface on overshoot but counter-scales its
             // contents. Measure the unscaled parent, never the layer we correct below.
             val safeDrawing = WindowInsets.safeDrawing

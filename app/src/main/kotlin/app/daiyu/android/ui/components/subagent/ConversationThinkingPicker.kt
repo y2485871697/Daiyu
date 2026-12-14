@@ -70,7 +70,7 @@ import kotlin.math.roundToInt
                         onClickLabel = "切换 GPT 速度", onClick = speedClick) else Modifier),
                     contentAlignment = Alignment.Center) {
                     app.daiyu.android.ui.components.ChatThinkingSpeedIcon(speedMode,
-                        tint = colors.strong, modifier = Modifier.size(36.dp).testTag("chat-thinking-speed-icon"))
+                        tint = colors.primary, modifier = Modifier.size(36.dp).testTag("chat-thinking-speed-icon"))
                 }
                 Text(choices.getOrNull(selected)?.displayName ?: effort.displayName, fontSize = 22.sp,
                     lineHeight = 30.sp, fontWeight = FontWeight(450), color = colors.text,

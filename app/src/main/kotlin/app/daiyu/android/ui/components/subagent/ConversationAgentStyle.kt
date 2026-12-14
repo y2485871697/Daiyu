@@ -48,7 +48,7 @@ internal data class ConversationAgentColors(val dark: Boolean) {
     val text = Color(if (dark) 0xffe0dce8 else 0xff36333f)
     val muted = Color(if (dark) 0xff9d92aa else 0xff938a9b)
     val accent = Color(if (dark) 0xffc6b7d5 else 0xff756980)
-    val strong = Color(if (dark) 0xffb4a3f7 else 0xff7663bd)
+    val primary = actions.primary
     val line = Color(if (dark) 0x28c3b0d9 else 0x2681738e)
     val field = Color(if (dark) 0x06ffffff else 0x60ffffff)
     val soft = Color(if (dark) 0x14c0acd7 else 0x1281738e)

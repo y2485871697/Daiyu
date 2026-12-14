@@ -74,7 +74,7 @@ class DeliveryFilesContract(unittest.TestCase):
 
     def test_card_header_is_text_only_and_file_menu_has_expand_affordance(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
-        header = card.split('.testTag("delivery:${turn.listKey}")) {', 1)[1].split('shown.forEach', 1)[0]
+        header = card.split('.testTag("delivery:$turnKey")) {', 1)[1].split('shown.forEach', 1)[0]
         self.assertIn('Text("交付了 ${files.size} 个文件"', header)
         self.assertNotIn('Icon(', header)
         trigger = card.split('ConversationIconButton(onClick = { menu = file }', 1)[1].split('}', 1)[0]
@@ -143,7 +143,7 @@ class DeliveryFilesContract(unittest.TestCase):
     def test_live_files_wait_for_the_exact_reply_projection_and_reveal(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         self.assertIn('if (owner == null || !hasDeliveries(turn)) return', card)
-        self.assertIn('if (!LocalDeliveryPresentationReady.current) return@key', card)
+        self.assertIn('if (!LocalDeliveryPresentationReady.current) return', card)
         row = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertIn('?.receipt?.ready == turn', row)
         self.assertIn('?.receipt?.revealed == turn', row)
@@ -219,12 +219,14 @@ class DeliveryFilesContract(unittest.TestCase):
 
     def test_pending_card_emits_no_layout_or_spacing_but_keeps_background_preparation(self):
         card = (CHAT / 'DeliveryCard.kt').read_text().split('internal fun DeliveryCard(', 1)[1]
-        preparation, content = card.split('val prepared = presentation ?: return@key', 1)
+        self.assertNotIn('return@key', card.split('private data class DeliveryMenuOption', 1)[0])
+        self.assertIn('key(owner, turn.listKey, files) {\n        DeliveryCardContent(', card)
+        preparation, content = card.split('val prepared = presentation ?: return', 1)
         self.assertIn('LaunchedEffect(loadFilePresentation, revision)', preparation)
         self.assertIn('presentation = DeliveryCardPresentation(checked, initialThumbnails)', preparation)
         for node in ('Column(', 'Box(', 'Spacer(', 'Layout('):
             self.assertNotIn(node, preparation)
-        gate, content = content.split('if (!LocalDeliveryPresentationReady.current) return@key', 1)
+        gate, content = content.split('if (!LocalDeliveryPresentationReady.current) return', 1)
         self.assertFalse(gate.strip())
         self.assertNotIn('layout(slot.width, slot.height)', card)
         self.assertIn('Column(Modifier.fillMaxWidth().padding(top = 8.dp)', content)
@@ -238,11 +240,11 @@ class DeliveryFilesContract(unittest.TestCase):
         prep = card.split('LaunchedEffect(loadFilePresentation, revision) {', 1)[1]
         for before, after in zip(('actions.read(owner)', 'val initialThumbnails = actions.cardThumbnails',
                                  'presentation = DeliveryCardPresentation(checked, initialThumbnails)',
-                                 'val prepared = presentation ?: return@key', 'if (!LocalDeliveryPresentationReady.current) return@key'),
+                                 'val prepared = presentation ?: return', 'if (!LocalDeliveryPresentationReady.current) return'),
                                 ('val initialThumbnails = actions.cardThumbnails',
                                  'presentation = DeliveryCardPresentation(checked, initialThumbnails)',
                                  'val prepared = presentation',
-                                 'if (!LocalDeliveryPresentationReady.current) return@key', '.testTag("delivery:${turn.listKey}"))')):
+                                 'if (!LocalDeliveryPresentationReady.current) return', '.testTag("delivery:$turnKey"))')):
             self.assertLess(prep.index(before), prep.index(after))
         self.assertNotIn('正在检查文件', card)
         self.assertNotIn('presentation = null', prep)

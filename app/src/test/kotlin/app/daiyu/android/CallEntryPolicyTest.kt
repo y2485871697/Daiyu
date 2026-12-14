@@ -84,6 +84,14 @@ class CallEntryPolicyTest {
         }
     }
 
+    @Test fun expandedCallRestingLiftKeepsFullHeightAndYieldsWhenSpaceIsTight() {
+        assertEquals(74f, expandedCallRestingLift(550f, 374f, 74f), 0f)
+        assertEquals(74f, expandedCallRestingLift(448f, 374f, 74f), 0f)
+        assertEquals(26f, expandedCallRestingLift(400f, 374f, 74f), 0f)
+        assertEquals(0f, expandedCallRestingLift(374f, 374f, 74f), 0f)
+        assertEquals(0f, expandedCallRestingLift(350f, 374f, 74f), 0f)
+    }
+
     @Test fun callMotionPulsesAndRetracesTheSameProgressWithExactRestEndpoints() {
         for (endpoint in listOf(0f, 1f)) {
             assertEquals(1f, callEntryScale(endpoint), 0f)

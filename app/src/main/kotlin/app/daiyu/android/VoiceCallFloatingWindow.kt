@@ -40,6 +40,7 @@ import app.daiyu.android.ui.screens.chat.conversation.DoubaoCallUi
 import app.daiyu.android.ui.screens.chat.conversation.FloatingVoiceCallSurface
 import app.daiyu.android.ui.screens.chat.conversation.DoubaoCallAnchor
 import app.daiyu.android.ui.screens.chat.conversation.DoubaoCallMotionState
+import app.daiyu.android.ui.screens.chat.conversation.expandedCallRestingLift
 import kotlin.math.roundToInt
 
 /** Presentation only. The existing microphone foreground service owns call eligibility. */
@@ -198,7 +199,10 @@ internal class VoiceCallFloatingWindow(context: Context,
             else minOf(current.expandedHeight, (end - dp(10) - topLimit).coerceAtLeast(1f))
         }
         val left = (host?.center?.x ?: (metrics.widthPixels / 2f)) - width / 2f
-        val top = bottom?.minus(height) ?: (metrics.heightPixels * .18f)
+        // Raise only the default expanded resting position; sizing and drag bounds stay unchanged.
+        val lift = if (bottom != null && !mini)
+            expandedCallRestingLift(fittedHeight, maxOf(height, current.expandedHeight), dp(74).toFloat()) else 0f
+        val top = bottom?.let { it - height - lift } ?: (metrics.heightPixels * .18f)
         current.panelBounds = Rect(left, top, left + width, top + height)
         clamp(current)
     }

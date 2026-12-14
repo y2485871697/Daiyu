@@ -38,6 +38,10 @@ internal fun remoteDictationNoticeStatus(status: String, hasCallSnapshot: Boolea
         else -> status
     }
 
+// The extra resting gap is optional: don't trade away any panel fit or compact space for it.
+internal fun expandedCallRestingLift(availableHeight: Float, expandedHeight: Float, preferredLift: Float): Float =
+    (availableHeight - expandedHeight).coerceIn(0f, preferredLift)
+
 private fun callEntryPulse(progress: Float): Float {
     val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
     // Exact endpoints keep the original 20dp resting circle without a residual transform.

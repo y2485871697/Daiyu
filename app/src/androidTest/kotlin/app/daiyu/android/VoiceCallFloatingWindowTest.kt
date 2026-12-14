@@ -696,6 +696,16 @@ class VoiceCallFloatingWindowTest {
         main { assertTrue(host.update(state, actions, shifted(-220f * density), inApp = true)) }
         await("keyboard anchor fixture") { windows.added.single().isLaidOut }
         val root = windows.added.single()
+        fun expectedBottom(window: View, composerTop: Float): Float {
+            val safeTop = window.javaClass.getDeclaredMethod("getSafeTop").apply { isAccessible = true }
+                .invoke(window) as Int
+            val topLimit = maxOf((8f * density).roundToInt(), safeTop)
+            val fullHeight = minOf((374f * density).roundToInt(),
+                context.resources.displayMetrics.heightPixels - safeTop - (48f * density).roundToInt())
+            val unliftedBottom = composerTop - (10f * density).roundToInt()
+            val lift = (unliftedBottom - topLimit - fullHeight).coerceIn(0f, (74f * density).roundToInt().toFloat())
+            return unliftedBottom - lift
+        }
         var followed = androidx.compose.ui.geometry.Rect.Zero
         for (offset in listOf(-220f, -183f, -129f, -72f, -9f, 0f)) {
             val anchor = shifted(offset * density)
@@ -704,14 +714,15 @@ class VoiceCallFloatingWindowTest {
                 val previousComposerTop = root.javaClass.getDeclaredMethod("getAnchor").apply { isAccessible = true }
                     .invoke(root) as app.daiyu.android.ui.screens.chat.conversation.DoubaoCallAnchor
                 assertTrue(host.update(state, actions, anchor, inApp = true))
-                assertEquals("no deferred catch-up or final-inset teleport", anchor.composerTop - 10f * density,
+                assertEquals("no deferred catch-up or final-inset teleport", expectedBottom(root, anchor.composerTop),
                     panel(root).bottom, 1f)
-                assertEquals("floating and composer must use the same per-frame displacement",
-                    anchor.composerTop - previousComposerTop.composerTop, panel(root).bottom - before, 1f)
+                assertEquals("changing headroom is reflected in the same composer frame",
+                    expectedBottom(root, anchor.composerTop) - expectedBottom(root, previousComposerTop.composerTop),
+                    panel(root).bottom - before, 1f)
             }
             awaitCommittedDraw(root)
             main {
-                assertEquals("same-frame composer bottom alignment", anchor.composerTop - 10f * density,
+                assertEquals("same-frame composer bottom alignment", expectedBottom(root, anchor.composerTop),
                     panel(root).bottom, 1f)
                 val screen = IntArray(2)
                 val local = IntArray(2)
@@ -778,10 +789,10 @@ class VoiceCallFloatingWindowTest {
                     val bounds = panel(coordinated)
                     assertEquals("IME height and displacement share the composer's progress", expectedHeight, bounds.height, 1.5f)
                     assertEquals("coordinated IME bottom follows the composer in the same frame",
-                        anchor.composerTop - 10f * density, bounds.bottom, 1f)
-                    assertEquals(anchor.composerTop - oldComposer, bounds.bottom - before.bottom, 1f)
+                        expectedBottom(coordinated, anchor.composerTop), bounds.bottom, 1f)
+                    assertEquals(expectedBottom(coordinated, anchor.composerTop) - expectedBottom(coordinated, oldComposer),
+                        bounds.bottom - before.bottom, 1f)
                     if (fraction < 1f && target < source) {
-                        assertTrue("height restoration must already have intermediate displacement", bounds.top > initial.top + 1f)
                         assertTrue("height restoration must not finish before displacement", bounds.height < endHeight - 1f)
                     }
                 }

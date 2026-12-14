@@ -9,6 +9,7 @@ internal data class UsageStatsSnapshot(
     val tokenAccountingAvailable: Boolean = false,
     val lifetimeAccountingAvailable: Boolean = false,
     val isLoading: Boolean = false,
+    val messagesPending: Boolean = false,
     val currentConversations: Int = 0,
     val lifetimeConversations: Int = 0,
     val currentMessages: Int = 0,

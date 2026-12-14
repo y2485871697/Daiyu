@@ -208,10 +208,10 @@ internal object UsageStatisticsStore {
             total, reportedCached = cached, reportedCreation = creation)
     }
 
-    fun snapshot(db: SQLiteDatabase, launchCount: Int): UsageStatsSnapshot {
+    fun snapshot(db: SQLiteDatabase, launchCount: Int, deferMessages: Boolean = false): UsageStatsSnapshot {
         check(db.inTransaction())
         val currentConversations = db.rawQuery("SELECT COUNT(*) FROM conversations", null).use { it.moveToFirst(); it.getInt(0) }
-        val currentMessages = messageCount(db)
+        val currentMessages = if (deferMessages) 0 else messageCount(db)
         var retiredConversations = 0; var retiredMessages = 0; var unknownDates = 0
         val heatmap = linkedMapOf<LocalDate, Int>()
         db.rawQuery("SELECT s.created_at,s.retired_messages,s.retired_day," +
@@ -235,7 +235,8 @@ internal object UsageStatisticsStore {
         return UsageStatsSnapshot(heatmapAvailable = unknownDates == 0 || heatmap.isNotEmpty(), currentDataAvailable = true,
             tokenAccountingAvailable = true, lifetimeAccountingAvailable = true,
             currentConversations = currentConversations, lifetimeConversations = Math.addExact(currentConversations, retiredConversations),
-            currentMessages = currentMessages, lifetimeMessages = Math.addExact(Math.addExact(currentMessages, retiredMessages),
+            messagesPending = deferMessages, currentMessages = currentMessages,
+            lifetimeMessages = Math.addExact(Math.addExact(currentMessages, retiredMessages),
                 db.rawQuery("SELECT COUNT(*) FROM $RETIRED_MESSAGES", null).use { it.moveToFirst(); it.getInt(0) }),
             currentInputTokens = current.input ?: 0, lifetimeInputTokens = lifetime.input ?: 0,
             currentOutputTokens = current.output ?: 0, lifetimeOutputTokens = lifetime.output ?: 0,
@@ -294,10 +295,41 @@ internal object UsageStatisticsStore {
         val ids = db.rawQuery("SELECT id FROM messages WHERE role='assistant'$where", args).use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0)) }
         }
-        ids.forEach { id -> if (visibleAssistant(checkNotNull(SQLiteText.read(db, "messages", "blocks", "id", id)))) count = Math.addExact(count, 1) }
+        ids.forEach { id -> if (visibleAssistant(db, id)) count = Math.addExact(count, 1) }
         return count
     }
-    private fun visibleAssistant(raw: String): Boolean {
+
+    // Page-local derived bits only. chat_row_revision is advanced by the existing messages
+    // triggers, including direct SQL, imports and delete/reinsert. Untouched legacy rows
+    // have no revision until their first edit. Never retain the original message text.
+    class MessageVisibility {
+        private data class Entry(val revision: Long?, val visible: Boolean)
+        private val entries = android.util.LruCache<String, Entry>(16_384)
+
+        fun finish(db: SQLiteDatabase, preview: UsageStatsSnapshot, checkActive: () -> Unit): UsageStatsSnapshot {
+            check(db.inTransaction() && preview.messagesPending)
+            var count = 0
+            db.rawQuery("SELECT m.id,m.role,r.revision FROM messages m " +
+                "LEFT JOIN chat_row_revision r ON r.message_id=m.id WHERE m.role IN ('user','assistant')", null).use { rows ->
+                while (rows.moveToNext()) {
+                    checkActive()
+                    if (rows.getString(1) == "assistant") {
+                        val id = rows.getString(0)
+                        val revision = if (rows.isNull(2)) null else rows.getLong(2)
+                        val visible = entries.get(id)?.takeIf { it.revision == revision }?.visible
+                            ?: visibleAssistant(db, id).also { entries.put(id, Entry(revision, it)) }
+                        if (!visible) continue
+                    }
+                    count = Math.addExact(count, 1)
+                }
+            }
+            return preview.copy(messagesPending = false, currentMessages = count,
+                lifetimeMessages = Math.addExact(preview.lifetimeMessages, count))
+        }
+    }
+
+    private fun visibleAssistant(db: SQLiteDatabase, id: String): Boolean {
+        val raw = checkNotNull(SQLiteText.read(db, "messages", "blocks", "id", id))
         val blocks = org.json.JSONArray(raw)
         return (0 until blocks.length()).any { index ->
             val item = blocks.getJSONObject(index)

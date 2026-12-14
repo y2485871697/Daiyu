@@ -78,6 +78,8 @@ import java.time.format.FormatStyle
 import java.time.format.TextStyle as JavaTextStyle
 import java.time.temporal.TemporalAdjusters
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import app.daiyu.android.ui.components.UsageSurface as Card
 import app.daiyu.android.ui.components.UsageAction
@@ -93,7 +95,10 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 private enum class UsageStatsTab { Overview, Models }
 
 @Composable
-internal fun UsageStatsScreen(onBack: () -> Unit, load: suspend () -> UsageStatsSnapshot) {
+internal fun UsageStatsScreen(
+    onBack: () -> Unit,
+    load: suspend ((UsageStatsSnapshot) -> Unit) -> UsageStatsSnapshot,
+) {
     BackHandler(onBack = onBack)
     var stats by remember { mutableStateOf(UsageStatsSnapshot(isLoading = true)) }
     var selectedTab by remember { mutableStateOf(UsageStatsTab.Overview) }
@@ -103,13 +108,19 @@ internal fun UsageStatsScreen(onBack: () -> Unit, load: suspend () -> UsageStats
     LaunchedEffect(loadAttempt) {
         loadFailed = false
         stats = UsageStatsSnapshot(isLoading = true)
-        val loaded = withContext(Dispatchers.IO) {
-            try { Result.success(load()) }
-            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (failure: Exception) { Result.failure(failure) }
+        try {
+            // The synchronous database transaction stays on its IO thread. Only this effect
+            // applies snapshots, in order, and navigation cancels the producer with the page.
+            channelFlow<UsageStatsSnapshot> {
+                val complete = load { preview -> trySend(preview) }
+                send(complete)
+            }.flowOn(Dispatchers.IO).collect { stats = it }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            loadFailed = true
+            stats = UsageStatsSnapshot()
         }
-        loadFailed = loaded.isFailure
-        stats = loaded.getOrDefault(UsageStatsSnapshot())
     }
 
     // Keep the model projection and filters alive while the overview tab is visible.
@@ -840,7 +851,7 @@ private fun StatsGrid(stats: UsageStatsSnapshot, modifier: Modifier = Modifier) 
                 modifier = Modifier.weight(1f),
                 icon = Icons.Rounded.ChatBubbleOutline,
                 label = stringResource(R.string.stats_page_total_messages),
-                value = formatCurrentLifetime(
+                value = if (stats.messagesPending) "…" else formatCurrentLifetime(
                     current = if (stats.currentDataAvailable) formatStatCount(stats.currentMessages.toLong()) else "0",
                     lifetime = if (stats.lifetimeAccountingAvailable) formatStatCount(stats.lifetimeMessages.toLong()) else "0",
                 ),

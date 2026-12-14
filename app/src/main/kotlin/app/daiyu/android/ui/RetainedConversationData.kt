@@ -7,6 +7,7 @@ import app.daiyu.android.domain.context.ContextRevision
 import java.security.MessageDigest
 import app.daiyu.android.context.ContextService
 import app.daiyu.android.context.DatabaseTransactions
+import app.daiyu.android.storage.UsageStatisticsStore
 import app.daiyu.android.storage.SQLiteText
 import app.daiyu.android.storage.RecordedUsageReader
 import app.daiyu.android.domain.*
@@ -194,17 +195,38 @@ internal class RetainedConversationData(private val database: ConversationDataba
         return hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
-    fun stats(): UsageStatsSnapshot {
+    private val messageVisibility = UsageStatisticsStore.MessageVisibility()
+
+    // The complete diagnostic reader remains available to callers that need request coverage.
+    fun stats(): UsageStatsSnapshot = readStats { db ->
+        val usage = RecordedUsageReader.readAttributed(db)
+        UsageStatisticsStore.snapshot(db, database.usageLaunchCount).copy(
+            recordedUsage = usage.parentCoverage, attributedUsage = usage,
+            accountingFailure = app.daiyu.android.model.usage.UsageAccounting.failures.value != null)
+    }
+
+    // The page uses the independent accounting ledger, never the runtime checkpoint payloads.
+    // Publish it before inspecting message bodies, keeping both parts on one committed snapshot.
+    fun pageStats(publish: (UsageStatsSnapshot) -> Unit, checkActive: () -> Unit): UsageStatsSnapshot {
+        check(!database.readableDatabase.inTransaction())
+        return readStats { db ->
+            checkActive()
+            val preview = UsageStatisticsStore.snapshot(db, database.usageLaunchCount, deferMessages = true)
+                .copy(accountingFailure = app.daiyu.android.model.usage.UsageAccounting.failures.value != null)
+            checkActive()
+            publish(preview)
+            messageVisibility.finish(db, preview, checkActive)
+        }
+    }
+
+    private fun readStats(read: (android.database.sqlite.SQLiteDatabase) -> UsageStatsSnapshot): UsageStatsSnapshot {
         val db = database.readableDatabase
         // Keep the accounting queries on one snapshot without occupying WAL's writer
         // connection while scanning history. On older Android keep the existing transaction.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) db.beginTransactionReadOnly()
         else db.beginTransaction()
         try {
-            val usage = RecordedUsageReader.readAttributed(db)
-            val result = app.daiyu.android.storage.UsageStatisticsStore.snapshot(db, database.usageLaunchCount).copy(
-                recordedUsage = usage.parentCoverage, attributedUsage = usage,
-                accountingFailure = app.daiyu.android.model.usage.UsageAccounting.failures.value != null)
+            val result = read(db)
             db.setTransactionSuccessful()
             return result
         } finally {

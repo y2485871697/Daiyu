@@ -24,10 +24,26 @@ class UsageTabRetentionContractTest(unittest.TestCase):
     def test_tab_selection_does_not_reload_the_statistics_snapshot(self):
         screen = SCREEN.read_text()
         load = screen.split('LaunchedEffect(loadAttempt)', 1)[1].split('val modelContent = ', 1)[0]
-        self.assertIn('withContext(Dispatchers.IO)', load)
-        self.assertIn('Result.success(load())', load)
+        self.assertIn('channelFlow<UsageStatsSnapshot>', load)
+        self.assertIn('.flowOn(Dispatchers.IO).collect { stats = it }', load)
+        self.assertLess(load.index('load { preview -> trySend(preview) }'), load.index('send(complete)'))
         self.assertNotIn('selectedTab', load)
         self.assertIn('onSelect = { selectedTab = it }', screen)
+
+    def test_page_publishes_ledger_before_bodies_and_skips_checkpoint_coverage(self):
+        src = SCREEN.parents[3]
+        route = (src / 'MainActivity.kt').read_text().split('"usage" -> UsageStatsScreen', 1)[1][:400]
+        self.assertIn('retainedData.pageStats(publish)', route)
+        self.assertIn('context.ensureActive()', route)
+        data = (src / 'ui/RetainedConversationData.kt').read_text()
+        page = data.split('fun pageStats(', 1)[1].split('private fun readStats', 1)[0]
+        self.assertNotIn('RecordedUsageReader', page)
+        self.assertIn('deferMessages = true', page)
+        self.assertLess(page.index('publish(preview)'), page.index('messageVisibility.finish('))
+        store = (src / 'storage/UsageStatisticsStore.kt').read_text()
+        self.assertIn('if (deferMessages) 0 else messageCount(db)', store)
+        self.assertIn('LEFT JOIN chat_row_revision', store)
+        self.assertIn('if (stats.messagesPending) "…"', SCREEN.read_text())
 
     def test_top_tabs_share_provider_palette_without_recoloring_filter_presets(self):
         screen = SCREEN.read_text()

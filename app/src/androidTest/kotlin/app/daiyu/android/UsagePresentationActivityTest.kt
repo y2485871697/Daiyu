@@ -61,7 +61,7 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
         scale: Float = 1f,
         fontScale: Float = .9f,
         onBack: () -> Unit = {},
-        load: suspend () -> UsageStatsSnapshot,
+        load: suspend ((UsageStatsSnapshot) -> Unit) -> UsageStatsSnapshot,
     ) {
         val contentKey = Any()
         mainThread { activity.setContent {
@@ -91,6 +91,98 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
         ui.onNode(hasText(value) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
             .assertIsDisplayed()
     }
+    fun testDelayedMessageCountDoesNotBlockOverviewOrModelsOrReloadOnSwitch() {
+        val gate = CompletableDeferred<Unit>()
+        val calls = AtomicInteger()
+        val ready = reported().copy(currentDataAvailable = true, lifetimeAccountingAvailable = true,
+            currentMessages = 11, lifetimeMessages = 17)
+        show { publish ->
+            calls.incrementAndGet()
+            publish(ready.copy(messagesPending = true, currentMessages = 0, lifetimeMessages = 6))
+            gate.await()
+            ready
+        }
+        try {
+            awaitUniqueTag("usage-heatmap")
+            node("usage-loading").assertDoesNotExist()
+            assertMetric(R.string.stats_page_total_messages, "…")
+            assertMetric(R.string.stats_page_token_total, "320")
+            selectTab(R.string.stats_tab_models)
+            awaitUniqueTag("usage-model-total")
+        } finally { gate.complete(Unit) }
+        selectTab(R.string.stats_tab_overview)
+        val tag = "usage-stat:${activity.getString(R.string.stats_page_total_messages)}"
+        usagePage().scrollToDescendant(hasTestTag(tag))
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("11 / 17", useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
+        assertMetric(R.string.stats_page_total_messages, "11 / 17")
+        assertEquals(1, calls.get())
+    }
+
+    fun testPageUsesLedgerWithoutCheckpointsAndRefreshesOnlyChangedMessageVisibility() {
+        val context = testContext(activity, "usage-page-${java.util.UUID.randomUUID()}-")
+        val store = app.daiyu.android.storage.ConversationDatabase(context)
+        try {
+            val data = app.daiyu.android.ui.RetainedConversationData(store,
+                app.daiyu.android.context.ContextService(context, store))
+            val owner = store.create().id.value
+            val db = store.writableDatabase
+            fun insert(id: String, role: String, blocks: String) {
+                db.execSQL("INSERT INTO messages(id,conversation_id,run_id,role,blocks,status,protocol) " +
+                    "VALUES(?,?,'run',?,?,'COMPLETED','[]')", arrayOf(id, owner, role, blocks))
+            }
+            val visible = """[{"type":"text","text":"response"}]"""
+            insert("user", "user", "[]")
+            insert("old", "assistant", visible)
+            db.execSQL("DELETE FROM chat_row_revision WHERE message_id='old'")
+            insert("blank", "assistant", """[{"type":"text","text":"  "}]""")
+            insert("tools", "assistant", """[{"type":"tool","result":"output"}]""")
+            db.beginTransaction()
+            try {
+                UsageStatisticsStore.record(db, "paid", owner, UsageStatisticsStore.ModelIdentity("p", "P", "m", "M"),
+                    120, UsageStatisticsStore.Fields(200, 14, 25, 0), null)
+                db.execSQL("INSERT INTO usage_statistics_retired_messages VALUES('retired',?)", arrayOf(owner))
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            fun verify(count: Int) {
+                var early: UsageStatsSnapshot? = null
+                val final = data.pageStats({ early = it }) {}
+                val preview = checkNotNull(early)
+                assertTrue(preview.messagesPending)
+                assertNull(preview.attributedUsage)
+                assertEquals(214L, preview.overviewTokens.total)
+                assertTrue(preview.modelUsage === final.modelUsage)
+                assertFalse(final.messagesPending)
+                assertEquals(count, final.currentMessages)
+                assertEquals(count + 1, final.lifetimeMessages)
+                db.beginTransaction()
+                try {
+                    val reference = UsageStatisticsStore.snapshot(db, final.launchCount)
+                    assertEquals(reference.copy(accountingFailure = final.accountingFailure), final)
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+            }
+            verify(2); verify(2)
+            db.execSQL("UPDATE messages SET blocks='[]' WHERE id='old'")
+            verify(1)
+            db.execSQL("UPDATE messages SET blocks=? WHERE id='blank'", arrayOf(visible))
+            verify(2)
+            db.execSQL("DELETE FROM messages WHERE id='blank'")
+            insert("blank", "assistant", "[]")
+            verify(1)
+            var published = false
+            try {
+                data.pageStats({ published = true }) {
+                    if (published) throw java.util.concurrent.CancellationException()
+                }
+                fail("cancelled count completed")
+            } catch (_: java.util.concurrent.CancellationException) { assertFalse(db.inTransaction()) }
+            verify(1)
+        } finally {
+            store.close()
+            context.deleteDatabase("conversations.db")
+        }
+    }
+
     fun testLoadingErrorAndRetryAreDistinctAndDoNotDisplayExceptionContents() {
         val pending = CompletableDeferred<UsageStatsSnapshot>()
         val calls = AtomicInteger()

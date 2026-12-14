@@ -3165,7 +3165,10 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
-                    "usage" -> UsageStatsScreen(onBack = { closeUsagePage() }, load = { retainedData.stats() })
+                    "usage" -> UsageStatsScreen(onBack = { closeUsagePage() }) { publish ->
+                        val context = kotlinx.coroutines.currentCoroutineContext()
+                        retainedData.pageStats(publish) { context.ensureActive() }
+                    }
                     "permission-check" -> app.daiyu.android.ui.screens.settings.PermissionCheckScreen(
                         onBack = { returnToChat(refreshState = false) },
                     )

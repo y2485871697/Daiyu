@@ -177,14 +177,15 @@ internal class ScreenConnection(private val context: Context, private val scope:
     Column {
         SettingsSectionTitle("本机连接")
         SettingsCard {
-            SettingsRow("打开 Android Virtual Screen", onClick = {
+            SettingsRow("打开代鱼虚拟屏（优先联动版）", onClick = {
                 focus.clearFocus()
-                runCatching { activity.startActivity(checkNotNull(activity.packageManager.getLaunchIntentForPackage(SCREEN_PACKAGE))) }
+                runCatching { activity.startActivity(checkNotNull(activity.packageManager.getLaunchIntentForPackage(SCREEN_PACKAGE)
+                    ?: activity.packageManager.getLaunchIntentForPackage(LEGACY_SCREEN_PACKAGE))) }
                     .onFailure { notice("未找到虚拟屏应用") }
             })
-            SettingsRow("安装或更新虚拟屏应用", onClick = {
+            SettingsRow("获取代鱼虚拟屏联动版（CI）", onClick = {
                 focus.clearFocus()
-                runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/lejw0925/android-virtual-screen/releases/latest"))) }
+                runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/y2485871697/android-virtual-screen/actions/workflows/build.yml"))) }
                     .onFailure { notice("没有可用的浏览器") }
             })
             SettingsSwitchRow("启用虚拟屏", enabled, editable) {

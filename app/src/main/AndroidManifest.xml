@@ -40,6 +40,8 @@
     <!-- 通知读取与通知发送使用不同的系统授权。 -->
     <!-- Android 11+ visibility for installed TTS and speech recognition services. -->
     <queries>
+        <package android:name="app.daiyu.virtualscreen" />
+        <package android:name="io.github.lejw0925.virtualscreen" />
         <intent><action android:name="android.intent.action.SET_ALARM" /></intent>
         <intent><action android:name="android.intent.action.SET_TIMER" /></intent>
         <intent>

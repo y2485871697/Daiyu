@@ -27,7 +27,7 @@ internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: Task
     override val tools: List<RegisteredTool> = listOf(false, true).map { action -> object : RegisteredTool {
         override val definition = (if (action) GuiScreenToolFactory.actionDefinition(allowVisualCapture = true) else GuiScreenToolFactory.readDefinition(allowImplicitObservation = true))
             .let { original -> ToolDefinition(original.name, original.version, original.description +
-                (if (virtual == null) "" else " 后台仅操作虚拟屏。先 launch_app，再 observe；截图始终生成新的 capture_id，旧观察失效。后台不支持全局按键和 ime_submit，禁止改用主屏。"),
+                (if (virtual == null) "" else " 后台仅操作虚拟屏。先 launch_app，再 observe；截图始终生成新的 capture_id，旧观察失效。后台不支持全局按键和 ime_submit，禁止改用主屏。联动版全屏接管期间运行时自动等待，无需轮询。HANDOFF_REOBSERVE_REQUIRED 表示已交还且原操作未执行，先无参数 observe 确认现状再决策，不复用旧坐标或标识；CLOSED_BY_USER 后停止。"),
                 original.capability, original.effect, ToolSchema(original.schema.fields + targetField)) }
         override fun prepare(arguments: ToolArguments): PreparedTool {
             val requestedTarget = if (arguments.contains("target_package")) arguments.text("target_package") else null

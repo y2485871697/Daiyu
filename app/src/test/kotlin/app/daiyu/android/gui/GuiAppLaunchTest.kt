@@ -177,6 +177,11 @@ class GuiAppLaunchTest {
         var active = false
         var currentSession = "own"
         var controller = "client"
+        var paired = false
+        var generation = 1L
+        var waits = 0
+        var returned = false
+        private val token get() = if (generation == 1L) "private" else "renewed"
         var preview: () -> String = { "unavailable" }
         var taken = false
         var lost = false
@@ -190,21 +195,35 @@ class GuiAppLaunchTest {
         override fun call(name: String, args: JSONObject, purpose: String, mutation: Boolean): ScreenReply {
             calls += name
             val result = JSONObject().put("ok", true)
-            if (name !in listOf("get_status", "acquire_control")) assertEquals("private", args.getString("lease_token"))
+            if (name !in listOf("get_status", "acquire_control")) assertEquals(token, args.getString("lease_token"))
             when (name) {
-                "acquire_control" -> result.put("lease_token", "private").put("client_id", "client")
+                "acquire_control" -> result.put("lease_token", token).put("client_id", "client").put("generation", generation)
                 "list_apps" -> result.put("applications", org.json.JSONArray().put(JSONObject()
                     .put("package", target).put("component", "$target/.Main")))
                 "create_screen" -> {
-                    assertEquals(setOf("lease_token"), args.keys().asSequence().toSet())
+                    if (paired) assertTrue(args.getBoolean("pip_handoff"))
+                    else assertEquals(setOf("lease_token"), args.keys().asSequence().toSet())
                     active = true
                     result.put("display_id", 7).put("session_id", "own")
                 }
                 "get_status" -> {
+                    if (paired) {
+                        if (args.has("wait_phone_session")) {
+                            assertEquals("own", args.getString("wait_phone_session"))
+                            assertEquals("phone", controller)
+                            waits++
+                            if (returned) { controller = "client"; generation++ }
+                        }
+                        result.put("pip_handoff_v1", true).put("control_generation", generation)
+                            .put("handoff_state", if (controller == "phone") "phone" else "remote")
+                    }
                     if (active) result.put("preview_status", preview()).put("display_id", 7).put("session_id", currentSession)
                     result.put("controller", controller)
                 }
-                "close_screen" -> active = false
+                "close_screen" -> {
+                    if (paired) assertEquals("own", args.getString("finish_session"))
+                    active = false
+                }
                 "observe" -> if (taken) result.put("ok", false).put("code", "LEASE_REQUIRED") else
                     result.put("session_id", "own").put("observation_id", "upstream").put("package", target)
                         .put("width", 1080).put("height", 2400).put("nodes", org.json.JSONArray().put(JSONObject().put("id", "remote:123")))
@@ -311,6 +330,49 @@ class GuiAppLaunchTest {
         assertTrue(f.call("again") is DispatchOutcome.NotExecuted)
         assertFalse("launch_app" in external.calls)
         assertEquals(0, platform.launches)
+    }
+    private fun pairedScreen() = External().apply { paired = true; preview = { "visible" } }
+    @Test fun pairedScreenWaitsThenRejectsStaleActionAndReobservesBeforeInput() {
+        val external = pairedScreen()
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertTrue(f.call() is DispatchOutcome.Confirmed)
+        fun observe(id: String) = JSONObject((f.callTool("screen", """{"operation":"observe"}""", id) as DispatchOutcome.Confirmed).payload)
+        fun tap(id: String, obs: String) = f.callTool("screen_action", """{"operation":"tap","node_id":0,"observation_id":"$obs"}""", id)
+        val old = observe("firstObs").getString("observation_id")
+        external.controller = "phone"; external.returned = true
+        assertEquals(DispatchOutcome.NotExecuted("VIRTUAL_SCREEN_HANDOFF_REOBSERVE_REQUIRED"),tap("stale",old))
+        assertEquals(1,external.waits); assertFalse("node_action" in external.calls)
+        val now = observe("afterPhone")
+        assertEquals("returned_after_phone_takeover",now.getString("virtual_control"))
+        assertTrue(tap("fresh",now.getString("observation_id")) is DispatchOutcome.Confirmed)
+        f.scope.close(); assertTrue(external.closed.await(5,TimeUnit.SECONDS))
+        assertEquals(1,external.calls.count { it == "node_action" }); assertEquals(1,external.calls.count { it == "close_screen" })
+        assertEquals(2,external.calls.count { it == "acquire_control" }); assertEquals(0,platform.launches)
+    }
+    @Test fun pairedScreenEndDuringPhoneControlDoesNotCloseOrReacquire() {
+        val external = pairedScreen()
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertTrue(f.call() is DispatchOutcome.Confirmed)
+        external.controller = "phone"
+        f.scope.close(); assertTrue(external.closed.await(5,TimeUnit.SECONDS))
+        assertFalse("close_screen" in external.calls); assertEquals(1,external.calls.count { it == "acquire_control" })
+    }
+    @Test fun pairedScreenManualCloseNeverRecreatesOrFallsBack() {
+        val external = pairedScreen()
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertTrue(f.call() is DispatchOutcome.Confirmed)
+        external.active = false
+        assertEquals(DispatchOutcome.NotExecuted("VIRTUAL_SCREEN_CLOSED_BY_USER"), f.call("second"))
+        assertTrue(f.call("third") is DispatchOutcome.NotExecuted)
+        assertEquals(1, external.calls.count { it == "create_screen" }); assertEquals(0,platform.launches)
+    }
+    @Test fun pairedScreenReturnedBetweenCallsStillRequiresNewObservation() {
+        val external = pairedScreen()
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertTrue(f.call() is DispatchOutcome.Confirmed)
+        external.generation++
+        assertEquals(DispatchOutcome.NotExecuted("VIRTUAL_SCREEN_HANDOFF_REOBSERVE_REQUIRED"), f.call("second"))
+        assertEquals(1, external.calls.count { it == "launch_app" }); assertEquals(0,external.waits)
     }
     @Test fun externalScreenLostLaunchNeverFallsBackOrReplays() {
         val external = External().apply { lost = true }

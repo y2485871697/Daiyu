@@ -37,6 +37,10 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
     private var display: String? = null
     private var controller: String? = null
     private var previewPending = false
+    private var paired = false
+    private var generation = -1L
+    private var freshReadRequired = false
+    private var returnNotice = false
     private var connected = false
     private var lease: String? = null
     private var uncertain = false
@@ -54,6 +58,13 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         val reply = backend.call(name, args, purpose, write)
         if (!reply.data.getBoolean("ok")) {
             val code = reply.data.optString("code")
+            // A lease rejection occurs before dispatch. Never retry the intended write, even after handback.
+            if (paired && display != null && code == "LEASE_REQUIRED") {
+                uncertain = false
+                frame = null
+                freshReadRequired = true
+                throw Denied("VIRTUAL_SCREEN_CONTROL_INTERRUPTED_OBSERVE_REQUIRED")
+            }
             if (code in setOf("CONTROL_BUSY", "LEASE_REQUIRED", "CONTROL_CHANGED", "BACKEND_DIED")) {
                 stopped = true; frame = null
             }
@@ -76,8 +87,10 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
             if (lease == null) {
                 val granted = request("acquire_control", "为代鱼本次后台任务申请独占控制").data
                 lease = granted.getString("lease_token").also { require(it.isNotBlank()) }
+                generation = granted.optLong("generation", -1L)
                 controller = granted.getString("client_id").also { require(it.isNotBlank() && it != "phone") }
             }
+            if (paired && display != null) awaitControl()
             val result = operation()
             admit()
             return ExecutionReceipt.Confirmed(backend.redact(result.replace(checkNotNull(lease), "[redacted]")))
@@ -98,9 +111,80 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
             throw Denied(if (owner == "phone") "VIRTUAL_SCREEN_PHONE_TAKEOVER" else "VIRTUAL_SCREEN_CONTROL_CHANGED")
         }
     }
+    private fun stopDisplay(code: String): Nothing {
+        stopped = true
+        frame = null
+        throw Denied(code)
+    }
+    private fun sameScreen(status: JSONObject, own: String) {
+        if (status.optInt("display_id", -1) <= 0) stopDisplay("VIRTUAL_SCREEN_CLOSED_BY_USER")
+        if (status.opt("session_id") != own || !status.optBoolean("pip_handoff_v1"))
+            stopDisplay("VIRTUAL_SCREEN_CHANGED")
+    }
+    // The server assigns a *new* lease to this same client only on actual PiP reentry.
+    // This path never asks for a transfer, and never creates a display to replace a closed one.
+    private fun refreshReturnedLease(status: JSONObject, cleanup: Boolean = false) {
+        val next = status.getLong("control_generation")
+        if (next == generation) return
+        frame = null
+        freshReadRequired = true
+        returnNotice = true
+        if (next <= generation || status.opt("controller") != controller || status.optString("handoff_state") != "remote")
+            stopDisplay("VIRTUAL_SCREEN_CONTROL_CHANGED")
+        if (!cleanup) admit()
+        val granted = backend.call("acquire_control", JSONObject(), "确认本次任务的小窗交还").data
+        if (!granted.optBoolean("ok") || granted.opt("client_id") != controller || granted.optLong("generation", -1L) != next)
+            stopDisplay("VIRTUAL_SCREEN_CONTROL_CHANGED")
+        lease = granted.getString("lease_token").also { require(it.isNotBlank()) }
+        generation = next
+    }
+    private fun awaitControl() {
+        val own = checkNotNull(display)
+        var waiting = false
+        var starting = 0
+        while (true) {
+            val args = JSONObject()
+            if (waiting) args.put("wait_phone_session", own)
+            val status = request("get_status", if (waiting) "用户接管中，等待返回小窗" else "确认虚拟屏控制状态", args).data
+            sameScreen(status, own)
+            when (status.optString("handoff_state")) {
+                "phone" -> {
+                    if (status.optString("controller") != "phone") stopDisplay("VIRTUAL_SCREEN_CONTROL_CHANGED")
+                    frame = null
+                    freshReadRequired = true
+                    returnNotice = true
+                    waiting = true
+                    starting = 0
+                }
+                "remote" -> {
+                    checkController(status)
+                    if (status.optString("preview_status") != "visible") throw Denied("VIRTUAL_SCREEN_PREVIEW_NOT_READY")
+                    refreshReturnedLease(status)
+                    previewPending = false
+                    return
+                }
+                "starting" -> {
+                    waiting = false
+                    if (++starting > 32) throw Denied("VIRTUAL_SCREEN_PREVIEW_NOT_READY")
+                    Thread.sleep(125L)
+                }
+                "unavailable" -> throw Denied("VIRTUAL_SCREEN_PIP_UNAVAILABLE")
+                else -> stopDisplay("VIRTUAL_SCREEN_CONTROL_CHANGED")
+            }
+        }
+    }
+    private fun requireFreshRead() {
+        if (freshReadRequired) throw Denied("VIRTUAL_SCREEN_HANDOFF_REOBSERVE_REQUIRED")
+    }
     // create_screen returns before the independent viewer has finished entering PiP.
     // Do not let launch_app join that window transition or assume a first visible callback is final.
     private fun awaitPreview() {
+        if (paired) {
+            awaitControl()
+            Thread.sleep(500L)
+            awaitControl()
+            return
+        }
         val start = System.nanoTime()
         val budget = 3_000_000_000L
         var confirming = false
@@ -124,6 +208,7 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         throw Denied("VIRTUAL_SCREEN_PREVIEW_NOT_READY")
     }
     private fun ensureDisplay(create: Boolean) {
+        if (paired && display != null) return // execute() has already checked the live session.
         val status = request("get_status", "检查当前虚拟屏归属").data
         checkController(status)
         if (status.optInt("display_id", -1) > 0) {
@@ -132,7 +217,10 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         } else {
             if (!create || display != null) throw Denied("VIRTUAL_SCREEN_NEEDS_LAUNCH")
             // Omit display arguments so Android Virtual Screen uses its own saved configuration.
-            val made = request("create_screen", "为后台应用创建虚拟屏", write = true).data
+            paired = status.optBoolean("pip_handoff_v1") && generation >= 0
+            val options = JSONObject()
+            if (paired) options.put("pip_handoff", true)
+            val made = request("create_screen", "为后台应用创建虚拟屏", options, write = true).data
             check(made.getInt("display_id") > 0)
             display = (made.get("session_id") as String).also { require(it.isNotBlank()) }
             previewPending = true
@@ -140,18 +228,21 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         if (create && previewPending) awaitPreview()
     }
     fun launch(pkg: String): String {
-        if (pkg == ownPackage || pkg == SCREEN_PACKAGE) throw Denied("VIRTUAL_SCREEN_TARGET_DENIED")
+        requireFreshRead()
+        if (pkg == ownPackage || pkg == SCREEN_PACKAGE || pkg == LEGACY_SCREEN_PACKAGE) throw Denied("VIRTUAL_SCREEN_TARGET_DENIED")
         val apps = request("list_apps", "核对 $pkg 的启动入口", JSONObject().put("package", pkg)).data.getJSONArray("applications")
         val component = (0 until apps.length()).map { apps.getJSONObject(it) }.filter { it.getString("package") == pkg }
             .map { it.getString("component") }.distinct().singleOrNull()?.takeIf { it.startsWith("$pkg/") }
             ?: throw Denied("VIRTUAL_SCREEN_LAUNCHER_NOT_UNIQUE")
         ensureDisplay(true); frame = null
+        requireFreshRead()
         request("launch_app", "在虚拟屏打开 $pkg", JSONObject().put("component", component).put("observe_after", "none"), true)
         return JSONObject().put("surface", "virtual").put("package_name", pkg).put("launch_request_accepted", true)
             .put("verified_ui_result", false).put("next_action", "screen observe").toString()
     }
     fun observe(target: String?, prior: String?, screenshot: Boolean, max: Int, context: ToolExecutionContext,
         images: ScreenToolImageStore?): String {
+        if (prior != null) requireFreshRead()
         val old = frame
         if (prior != null && (old?.local != prior || old.visual)) throw Denied("VIRTUAL_SCREEN_STALE_OBSERVATION")
         frame = null
@@ -162,7 +253,7 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         check(data.getString("session_id") == display)
         val pkg = (data.opt("package") as? String)?.takeIf { it.isNotBlank() }
         val expected = target ?: old?.pkg?.takeIf { prior != null }
-        if (pkg == ownPackage || pkg == SCREEN_PACKAGE || (expected != null && expected != pkg)) throw Denied("VIRTUAL_SCREEN_TARGET_MISMATCH")
+        if (pkg == ownPackage || pkg == SCREEN_PACKAGE || pkg == LEGACY_SCREEN_PACKAGE || (expected != null && expected != pkg)) throw Denied("VIRTUAL_SCREEN_TARGET_MISMATCH")
         val width = data.getInt("width"); val height = data.getInt("height")
         require(width in 1..4096 && height in 1..4096)
         val id = UUID.randomUUID().toString()
@@ -172,7 +263,7 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
             val receipt = GuiScreenToolFactory.screenshotReceipt(GuiScreenshot(id, width, height, png,
                 observationBound = false, visualPackage = pkg ?: "virtual-display"), null, context, images)
             frame = Frame(id, remote, pkg, emptyList(), width, height, true)
-            return receipt
+            return afterRead(receipt)
         }
         val nodes = data.getJSONArray("nodes")
         val ids = mutableListOf<String>(); val output = JSONArray()
@@ -187,9 +278,16 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         }
         val truncated = data.optBoolean("truncated") || ids.size < nodes.length()
         frame = Frame(id, remote, pkg, if (truncated) emptyList() else ids, width, height, false)
-        return JSONObject().put("surface", "virtual").put("observation_id", id).put("package_name", pkg)
+        return afterRead(JSONObject().put("surface", "virtual").put("observation_id", id).put("package_name", pkg)
             .put("width", width).put("height", height).put("truncated", truncated).put("nodes", output)
-            .put("next_action", if (truncated) "请增加 max_nodes，仍截断时可单独请求截图" else "仅使用本次观察标识").toString()
+            .put("next_action", if (truncated) "请增加 max_nodes，仍截断时可单独请求截图" else "仅使用本次观察标识").toString())
+    }
+    private fun afterRead(payload: String): String {
+        freshReadRequired = false
+        if (!returnNotice) return payload
+        returnNotice = false
+        return JSONObject(payload).put("virtual_control", "returned_after_phone_takeover")
+            .put("handoff", "用户已交还小窗。请按新画面继续，不重复用户已完成的步骤。").toString()
     }
     private fun image(encoded: String, data: JSONObject, width: Int, height: Int): ByteArray {
         val bytes = java.util.Base64.getDecoder().decode(encoded)
@@ -207,6 +305,7 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         } finally { original.recycle() }
     }
     fun action(target: String?, command: GuiAction): String {
+        requireFreshRead()
         val f = frame ?: throw Denied("VIRTUAL_SCREEN_OBSERVE_REQUIRED")
         if (command.observationId != f.local || command.visual != f.visual || (target != null && f.pkg != target))
             throw Denied("VIRTUAL_SCREEN_STALE_OBSERVATION")
@@ -224,8 +323,8 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
                 try {
                     try {
                         backend.cleanup()
-                        lease?.let { token ->
-                            fun leased() = JSONObject().put("lease_token", token)
+                        lease?.let {
+                            fun leased() = JSONObject().put("lease_token", checkNotNull(lease))
                             try {
                                 val own = display
                                 if (own != null && !stopped && valid()) {
@@ -233,7 +332,10 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
                                     check(status.getBoolean("ok"))
                                     if (status.optInt("display_id", -1) > 0 && status.opt("session_id") == own &&
                                         status.opt("controller") == controller && valid()) {
-                                        check(backend.call("close_screen", leased(), "关闭本任务创建的虚拟屏", true).data.getBoolean("ok"))
+                                        if (paired) refreshReturnedLease(status, cleanup = true)
+                                        val args = leased()
+                                        if (paired) args.put("finish_session", own)
+                                        check(backend.call("close_screen", args, "关闭本任务创建的虚拟屏", true).data.getBoolean("ok"))
                                     }
                                 }
                             } finally {

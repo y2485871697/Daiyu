@@ -10,7 +10,8 @@ import java.net.Proxy
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-internal const val SCREEN_PACKAGE = "io.github.lejw0925.virtualscreen"
+internal const val SCREEN_PACKAGE = "app.daiyu.virtualscreen"
+internal const val LEGACY_SCREEN_PACKAGE = "io.github.lejw0925.virtualscreen"
 internal const val SCREEN_ENDPOINT = "http://127.0.0.1:8732/mcp"
 
 internal class ScreenReply(val data: JSONObject, val jpeg: String? = null)

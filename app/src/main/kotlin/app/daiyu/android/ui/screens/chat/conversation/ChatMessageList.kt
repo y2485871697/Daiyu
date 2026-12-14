@@ -3215,7 +3215,8 @@ internal fun AssistantTurn(
                     onContentReady = { update(ready, it) }, sourceWorkflow = section, preparing = preparing,
                     actionSlotOwner = actionSlotOwner && last, onTerminalDrawn = { update(drawn, it) },
                     sectionComplete = !last, observedLive = observedLive, imageOffset = sectionImageOffset,
-                    settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop),
+                    settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop ||
+                        turn.status == RunStatus.FAILED && !turn.isStreaming),
                     backgroundBodyComplete = index + 1 < backgroundSections)
                 }
             }

@@ -115,8 +115,22 @@ class ChatInitialPositionContract(unittest.TestCase):
         for guard in ('turn.status == RunStatus.STOPPED && !turn.isStreaming', 'scope?.historicalBaseline == true',
                       'playbackControl?.hasObservedLive() != true', '!observedLive && (!turn.reasoningStopped || savedStop)',
                       'playbackControl.finished && !playbackControl.stopped', 'if (historicalSections ||',
-                      'settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop)'):
+                      'settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop ||'):
             self.assertIn(guard, gate)
+
+    def test_failed_history_skips_retained_playback_and_releases_body_on_first_layout(self):
+        screen = (CHAT.parent / 'ChatScreen.kt').read_text()
+        mount = ' '.join(screen.split('val retained = presentationRetention?.find', 1)[1]
+                         .split('Triple(control, retained != null, reopening)', 1)[0].split())
+        self.assertIn('retained != null && !retained.stopped && !retained.pauseRequested', mount)
+        self.assertIn('val failedHistory = reply?.status == app.daiyu.android.domain.RunStatus.FAILED && '
+                      '!reply.isStreaming && !reply.stopRequested && (enteringWithHistory || canRestoreSnapshot)', mount)
+        self.assertIn('runtimePhase == ComposerPhase.IDLE && (coldTerminal || failedHistory ||', mount)
+        self.assertIn('if (restoreTerminal) ReplyPresentationControl(reply?.listKey, initiallyLive = false).apply { finish() }', mount)
+        chat = ' '.join(CHAT.read_text().split())
+        self.assertIn('settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop || '
+                      'turn.status == RunStatus.FAILED && !turn.isStreaming)', chat)
+        self.assertIn('val showSettledHistory = settledHistory && ordered.work?.running != true && ordered.pending.isEmpty()', chat)
 
     def test_sidebar_skips_only_projection_wait_after_measured_tail_alignment(self):
         chat = CHAT.read_text()

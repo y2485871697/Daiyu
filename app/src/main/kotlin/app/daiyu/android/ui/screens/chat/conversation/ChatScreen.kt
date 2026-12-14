@@ -336,7 +336,11 @@ internal fun DaiyuChatScreen(
         val coldTerminal = enteringWithHistory && reply != null && !reply.isStreaming &&
             (reply.status == app.daiyu.android.domain.RunStatus.COMPLETED && !reply.stopRequested ||
                 reply.status == app.daiyu.android.domain.RunStatus.STOPPED)
-        val restoreTerminal = runtimePhase == ComposerPhase.IDLE && (coldTerminal ||
+        // A request can fail while this page is away. Its retained live cursor may be
+        // several sections behind the saved reply; don't resume that cursor on re-entry.
+        val failedHistory = reply?.status == app.daiyu.android.domain.RunStatus.FAILED &&
+            !reply.isStreaming && !reply.stopRequested && (enteringWithHistory || canRestoreSnapshot)
+        val restoreTerminal = runtimePhase == ComposerPhase.IDLE && (coldTerminal || failedHistory ||
             canRestoreSnapshot && reply?.status == app.daiyu.android.domain.RunStatus.COMPLETED)
         val control = if (restoreTerminal) ReplyPresentationControl(reply?.listKey, initiallyLive = false).apply { finish() }
             else retained ?: ReplyPresentationControl(reply?.listKey, reply?.status == app.daiyu.android.domain.RunStatus.RUNNING)

@@ -57,10 +57,11 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
         }
     }
 
-    fun testGlyphProgressDoesNotReenterInlineWidthComposition() {
-        val source = "Width stays constant while the native prefix grows. This is synthetic text."
-        val blocks = MarkdownParser.parse(source)
-        val ink = MarkdownInk(1)
+    fun testPaintedBaselineDoesNotSubcomposeUntilWordPlanIsNeeded() {
+        val initial = "A paragraph that was already painted."
+        val extended = "$initial Then the reply continues with several more words."
+        val source = mutableStateOf(initial)
+        val ink = MarkdownInk(initial.length)
         val width = mutableStateOf(260.dp)
         val timing = ScrollTextTiming()
         val previous = ScrollTextTiming.active
@@ -70,23 +71,25 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
                 activity.setContent {
                     AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                         CompositionLocalProvider(LocalMarkdownInk provides ink) {
-                            Box(Modifier.width(width.value)) { ParsedMessageMarkdown(source, blocks) }
+                            Box(Modifier.width(width.value)) {
+                                ParsedMessageMarkdown(source.value, MarkdownParser.parse(source.value))
+                            }
                         }
                     }
                 }
             }
-            ui.onNodeWithText(source.take(1)).assertExists()
-            val mounted = timing.inlineWidthCompositionCount()
-            assertTrue("The width scope must have mounted", mounted > 0)
-            for (end in 2..12) {
-                mainThread { ink.restorePrefix(end) }
-                ui.onNodeWithText(source.take(end)).assertExists()
+            ui.onNodeWithText(initial).assertExists()
+            assertEquals("The painted baseline has no width-dependent plan", 0, timing.inlineWidthCompositionCount())
+            mainThread {
+                source.value = extended
+                ink.restorePrefix(extended.length)
             }
-            assertEquals("Progress must recompose the native text, not the width scope", mounted,
-                timing.inlineWidthCompositionCount())
+            ui.onNodeWithText(extended).assertExists()
+            val afterAppend = timing.inlineWidthCompositionCount()
+            assertTrue("An extension still uses the native width to plan wrapping", afterAppend > 0)
             mainThread { width.value = 180.dp }
-            ui.onNodeWithText(source.take(12)).assertExists()
-            assertTrue("A real constraint change must still reenter the width scope", timing.inlineWidthCompositionCount() > mounted)
+            ui.onNodeWithText(extended).assertExists()
+            assertTrue("A real constraint change must still reenter the width scope", timing.inlineWidthCompositionCount() > afterAppend)
         } finally {
             mainThread { ScrollTextTiming.active = previous }
         }
@@ -150,6 +153,8 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
                         "inline_width_compositions=${timing.inlineWidthCompositionCount()} " +
                         "maxMeasure=${capture.longestMeasure} captureStillActive=${ScrollTextTiming.active === timing}")
                 }
+                assertTrue("$phase must not visit a width subcomposition for each of the 88 baseline paragraphs",
+                    timing.inlineWidthCompositionCount() < 44)
             }
             probe("append_only") { append("alpha-mark") }
             val anchor = ui.onNode(hasText("paragraph 85", substring = true), useUnmergedTree = true)

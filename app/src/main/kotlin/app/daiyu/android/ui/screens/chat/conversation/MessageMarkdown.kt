@@ -588,7 +588,7 @@ private fun MarkdownInlineText(
     val needsWordLayout = remember(ink, paintOffset, body) {
         ink != null && paintOffset + body.length > ink.baselineEnd
     }
-    if (ink != null) {
+    if (ink != null && needsWordLayout) {
         BoxWithConstraints(modifier, propagateMinConstraints = true) {
             ScrollTextTiming.active?.inlineWidthComposition()
             val width = constraints.maxWidth
@@ -596,7 +596,7 @@ private fun MarkdownInlineText(
             val direction = LocalLayoutDirection.current
             val density = LocalDensity.current
             val plan = remember(ink, width, style, direction, density.density, density.fontScale, measurer) { StreamingWordWrap() }
-            val planned = if (!needsWordLayout) body else remember(plan, body) {
+            val planned = remember(plan, body) {
                 ScrollTextTiming.timed(Part.WORD_WRAP) {
                     plan.plan(body, kotlin.math.ceil(ink.paintPositionForWrap(paintOffset)).toInt()) {
                         measurer.measure(it, style, constraints = Constraints(maxWidth = width))
@@ -606,6 +606,12 @@ private fun MarkdownInlineText(
             // Changing the admitted prefix must invalidate only the native text leaf,
             // not the scope that owns its width and wrap plan.
             MarkdownInlinePrefix(planned, visibility, visibleCharacters, paintOffset, Modifier, style)
+        }
+    } else if (ink != null) {
+        // Keep the same single-child Box constraints/alignment for the painted baseline, but
+        // there is no size-dependent plan to build until the text extends past that baseline.
+        Box(modifier, propagateMinConstraints = true) {
+            MarkdownInlinePrefix(body, visibility, visibleCharacters, paintOffset, Modifier, style)
         }
     } else MarkdownInlinePrefix(body, visibility, visibleCharacters, paintOffset, modifier, style)
 }

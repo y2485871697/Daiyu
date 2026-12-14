@@ -281,6 +281,8 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('if (!shown) { Box(modifier); return }', inline)
         width_scope, prefix = inline.split('private fun MarkdownInlinePrefix(', 1)
         self.assertNotIn('val limit = visibility?.value', width_scope)
+        self.assertIn('if (ink != null && needsWordLayout) {\n        BoxWithConstraints', width_scope)
+        self.assertIn('Box(modifier, propagateMinConstraints = true) {\n            MarkdownInlinePrefix(body, visibility', width_scope)
         self.assertIn('MarkdownInlinePrefix(planned, visibility, visibleCharacters, paintOffset, Modifier, style)', width_scope)
         self.assertIn('val limit = visibility?.value ?: visibleCharacters', prefix)
         clearance = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun TextLayoutResult.canPaintPrefixOf', 1)[0]

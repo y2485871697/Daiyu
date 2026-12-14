@@ -130,7 +130,7 @@ private fun QuestionCardContent(
         session.busy -> "正在保存答案…"
         session.validation.isNotEmpty() -> session.validation
         draft.reply == Reply.REJECTED -> "答案未被接受；可修改后重试，若提问已过期请刷新状态"
-        draft.reply == Reply.UNCONFIRMED -> "提交结果未确认，请刷新状态；不会自动重复提交"
+        draft.reply == Reply.UNCONFIRMED -> "提交结果未确认，请刷新查看"
         draft.reply == Reply.STOPPED -> "本轮已停止，不能再回答"
         else -> ""
     }
@@ -529,7 +529,7 @@ private class QuestionCardSession(
             null -> null
         }
         if (answer == null) {
-            validation = if (draft.selection is QuestionAnswer.Other && value.question.allowOther) "请填写其他答案" else "请选择一个答案；推荐选项不会自动选择"
+            validation = if (draft.selection is QuestionAnswer.Other && value.question.allowOther) "请填写其他答案" else "请选择一个答案"
             revision++
             return
         }

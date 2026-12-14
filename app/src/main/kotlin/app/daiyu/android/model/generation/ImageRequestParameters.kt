@@ -131,7 +131,7 @@ internal object ImageRequestParameters {
                 val selectedKey = if (sizes.has(mappingKey)) mappingKey else legacyMappingKey
                 val mapped = if (sizes.has(selectedKey)) sizes.opt(selectedKey) as? String
                     ?: ImageGenerationOptions.invalid("sizes 映射值必须是像素尺寸字符串。")
-                else if (protocol == "size") ImageGenerationOptions.invalid("未配置 sizes[$mappingKey]；不会替换为近似比例。")
+                else if (protocol == "size") ImageGenerationOptions.invalid("请配置 sizes[$mappingKey] 对应的比例。")
                 else ImageTargetSize.resolve(options.aspectRatio, options.resolution)
                 options = options.copy(size = mapped).also {
                     ImageGenerationOptions.fromJson(it.toJson()); it.validateShape()

@@ -9,7 +9,7 @@ data class QuestionRecord(val callId: String, val question: UserQuestion, val an
             is QuestionAnswer.Selected -> append("\n已选择：").append(question.options.firstOrNull { it.id == value.optionId }?.label ?: value.optionId)
             is QuestionAnswer.Other -> append("\n其他：").append(value.text)
             is QuestionAnswer.Delegate -> append("\n用户授权：由你决定")
-            null -> append(if (interrupted) "\n提问已中断，未收到答案；不会自动恢复执行" else "\n等待用户回答")
+            null -> append(if (interrupted) "\n提问已中断，未收到答案" else "\n等待用户回答")
         }
         answer?.note?.let { append("\n补充：").append(it) }
     }
@@ -34,12 +34,12 @@ interface QuestionStore {
 
 enum class QuestionFailure { INVALID_ARGUMENTS, CALL_ID_CONFLICT, BATCH_CONFLICT, DUPLICATE_ANSWER, INVALID_ANSWER, UNKNOWN_QUESTION, EXPIRED_QUESTION, CLOSED }
 class QuestionException(val failure: QuestionFailure) : IllegalStateException(failure.name)
-/** The answer is already durable; only display notification failed. Never retry a different answer. */
+/** The answer is durable; only the display notification failed. */
 class QuestionRefreshException(cause: Exception) : IllegalStateException("question_refresh_failed", cause)
 
 /** Blocking execution is for the runner thread, never Android main. Detach retains the question.
  * Exactly one live barrier/registry per store owner is required: monitors are not shared across instances.
- * On process recovery/close, unresolved records become interrupted, never automatically executed.
+ * Recovery and close mark unresolved records as interrupted.
  */
 class QuestionBarrier(private val store: QuestionStore, private val ownerPrefix: String = "") : AutoCloseable {
     private fun ownedPending(): List<QuestionRecord> = store.pending().filter { it.callId.startsWith(ownerPrefix) && it.callId !in expiredInMemory }

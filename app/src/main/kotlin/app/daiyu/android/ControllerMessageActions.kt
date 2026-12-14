@@ -19,7 +19,7 @@ internal sealed interface MessageActionResult {
     data object Deleted : MessageActionResult
     data class Regenerated(val conversation: Conversation, val outcome: RegenerationSendOutcome, val tailCut: Boolean = false) : MessageActionResult
     data class Rejected(val reason: String) : MessageActionResult
-    /** Commit/receipt uncertain: refresh persisted history, NEVER automatically retry. */
+    /** Refresh persisted history to resolve an uncertain commit. */
     data class Unknown(val reason: String, val locator: app.daiyu.android.context.BranchLocator? = null) : MessageActionResult
 }
 

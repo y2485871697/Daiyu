@@ -57,7 +57,7 @@ internal class ActivityCascadeVoiceHost(
         require(!frozen.isPersonal) { "cascade_personal_requires_explicit_finite_permission" }
         check(admission())
         armed = frozen
-        mutable.value = "级联已授权下一条回答：点击听写、检查草稿后手动发送；不会自动发送。回答按完整句子朗读，云端可能按句收费。"
+        mutable.value = "下一条回答将按句朗读，云端可能按句收费。点击听写，检查草稿后发送。"
     }
     /** Preparation reads local references only. A requested cascade may use trusted finite default permission. */
     suspend fun preparePersonalConsent(): PersonalCascadeOffer? {
@@ -149,7 +149,7 @@ internal class ActivityCascadeVoiceHost(
             ?: if (selected.configuration.engine == "SYSTEM") ProductionSpeechOutput(context, identity)
             else remoteOutput(identity, selected)
         val next = VoiceChain(gate, base) { value ->
-            if (epoch == token) mutable.value = "级联 ${value.phase}（${value.playbackEvidence}）；失败或结果未知不重试"
+            if (epoch == token) mutable.value = "级联 ${value.phase}（${value.playbackEvidence}）"
         }
         chain = next
         next.begin(identity) { admission() && runtime.current(selected) && epoch == token }

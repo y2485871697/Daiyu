@@ -8,7 +8,7 @@ internal class OrdinaryGenerationConfiguration(
     val bind: (GenerationModelProfile) -> MediaTaskAdmission,
 )
 
-/** One original media invocation; invalidation is irreversible and never replays a paid request. */
+/** A media invocation has one grant. Invalidation is final. */
 internal class MediaTaskAdmission(
     private val current: () -> Boolean,
     private val subscribe: ((() -> Unit) -> AutoCloseable) = { AutoCloseable {} },

@@ -141,7 +141,7 @@ class ContextPreparationCoordinator(
                 checkNotNull(chatProvider) { "需要本次冻结的聊天模型" },
                 checkNotNull(settings.contextWindowTokens), summaryUsage, settings.summaryProtocol)
         }
-        require(binding == null || bound == null || bound.binding == binding) { "摘要模型绑定已变化；未回退主模型" }
+        require(binding == null || bound == null || bound.binding == binding) { "摘要模型配置已变化" }
         cancellation.check()
         val runtimeSnapshot = liveSettingsSnapshot?.let { readSettings ->
             {
@@ -152,7 +152,7 @@ class ContextPreparationCoordinator(
                     else checkNotNull(chatModel) { "当前聊天摘要解析器不可用" }.invoke(
                         checkNotNull(chatProvider) { "需要本次冻结的聊天模型" },
                         checkNotNull(policy.contextTokens), usage, current.summaryProtocol)
-                    require(currentBinding == null || model == null || model.binding == currentBinding) { "摘要模型绑定已变化；未回退主模型" }
+                    require(currentBinding == null || model == null || model.binding == currentBinding) { "摘要模型配置已变化" }
                     requireNotNull(model) { "压缩模型不可用" }
                 }
             }
@@ -170,7 +170,7 @@ class ContextPreparationCoordinator(
 
     private fun prepareInternal(frozen: FrozenContextPreparation): PreparedSendContext {
         require(frozen.issuer === this) { "准备快照不属于当前协调器" }
-        check(frozen.consumed.compareAndSet(false, true)) { "准备快照只能消费一次；不得自动重发" }
+        check(frozen.consumed.compareAndSet(false, true)) { "此次准备已失效，请重新准备" }
         frozen.cancellation.check()
         // Read the revision and effective history from the same originals, then CAS on acceptance.
         var physical: List<Message>? = null

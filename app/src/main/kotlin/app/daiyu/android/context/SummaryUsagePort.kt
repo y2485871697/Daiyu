@@ -22,7 +22,7 @@ data class ParentSummaryUsage(
 
 /** Implement with the existing authoritative parent's checkpoint CAS, not context_usage.
  * Replace the whole snapshot for (request.owner, requestId), retaining the accepted attemptId.
- * The sink must return only after durable commit; failure must propagate, never retry a POST. */
+ * Return after durable commit and propagate accounting errors to the caller. */
 fun interface SummaryUsagePort {
     fun record(parent: ParentSummaryUsage, usage: RequestUsageCheckpoint)
 }
@@ -31,7 +31,7 @@ fun interface SummaryUsagePort {
  * counters and null corrections replace, never add to, the previously accepted snapshot.
  * Every observation, including an identical replay, reaches the durable sink so cancelled or
  * handed-off owners cannot acknowledge a late duplicate. The sink enforces durable CAS and
- * replay/conflict rules. A new attempt requires fresh host admission, never automatic POST. */
+ * replay/conflict rules. Each new attempt requires fresh host admission. */
 class BoundSummaryUsagePort private constructor(
     val conversationId: String,
     private val parentIdentity: ParentSummaryUsage?,

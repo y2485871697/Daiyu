@@ -172,7 +172,7 @@ internal class ProductionRunContext(
                 CompressionInput(summaryProjection(logical.take(cut)), ContextRevision.digest(prefix),
                     checkpointTargetTokens = compactionCheckpointTarget(prefixTokens))).trim()
             if (cancelled()) return null
-            require(text.isNotEmpty()) { "摘要为空；保留原文" }
+            require(text.isNotEmpty()) { "摘要为空" }
             val id = "summary-${activity.id}"
             val replay = SummaryCheckpoint.forReplay(text, activity.id.takeIf { taskId == null })
             val summary = Message(MessageId(id), parent.conversationId, RunId(id), Message.USER_ROLE,
@@ -185,7 +185,7 @@ internal class ProductionRunContext(
             RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SUMMARY_REDUCTION,
                 if (reduced) RuntimeDiagnostics.Code.SUMMARY_REDUCED else RuntimeDiagnostics.Code.SUMMARY_NOT_REDUCED,
                 count = originalTokens, size = candidateTokens)
-            require(reduced) { "压缩未缩小；保留原文" }
+            require(reduced) { "压缩后上下文没有变短" }
             return result
         } finally { this.cancellation = null }
     }

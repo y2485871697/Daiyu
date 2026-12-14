@@ -245,7 +245,7 @@ internal object ToolRichDetails {
                 list(output, "nodes", "节点", listOf("id" to "序号", "parent" to "父节点", "class_name" to "类型", "text" to "文字", "description" to "描述", "view_id" to "控件", "clickable" to "可点击", "enabled" to "可用", "bounds" to "范围"))
             }
             "apps" -> {
-                document(args, "uri", "外部链接 · 不自动打开"); field(args, "include_system", "包含系统应用")
+                document(args, "uri", "外部链接"); field(args, "include_system", "包含系统应用")
                 document(args, "query", "应用查询"); field(args, "package_name", "包名")
                 list(output, "items", "匹配应用", listOf("label" to "应用", "package" to "包名", "enabled" to "可用"))
                 list(output, "apps", "应用", listOf("label" to "应用", "name" to "名称", "package" to "包名", "package_name" to "包名", "enabled" to "可用"))
@@ -380,22 +380,22 @@ internal object ToolRichDetails {
                 "child_source_stale" -> "子任务引用已过期，本次未执行控制"
                 "child_control_unavailable" -> "子任务当前无法控制，本次未执行"
                 "child_task_not_found" -> "未找到目标子任务，本次未执行控制"
-                "child_owner_handle_unavailable" -> "子任务记录仍在，但运行句柄已不可用；本次未执行控制，历史请求结果仍需核实"
+                "child_owner_handle_unavailable" -> "子任务仅剩历史记录，无法控制，请核对原请求结果"
                 "child_not_live", "child_task_already_settled" -> "目标任务已结束，本次未执行" + when (args?.optString("action")) {
                     "stop" -> "停止"
                     "pause" -> "暂停"
                     "continue" -> "继续"
                     else -> "控制"
                 }
-                "APPLICATION_WINDOW_NOT_ACTIVE_NOT_EXECUTED" -> "未能确认活跃或获得焦点的前台窗口，不代表屏幕已锁定"
-                "APPLICATION_WINDOW_METADATA_UNAVAILABLE_NOT_EXECUTED" -> "当前窗口信息不可用，未执行操作"
+                "APPLICATION_WINDOW_NOT_ACTIVE_NOT_EXECUTED" -> "无法确认当前前台窗口"
+                "APPLICATION_WINDOW_METADATA_UNAVAILABLE_NOT_EXECUTED" -> "当前窗口信息不可用"
                 "APPLICATION_WINDOW_DISPLAY_MISMATCH_NOT_EXECUTED" -> "当前窗口不在本次允许的显示器上"
                 "APPLICATION_WINDOW_AMBIGUOUS_NOT_EXECUTED" -> "存在多个无法唯一确定的前台窗口"
                 "APPLICATION_WINDOW_REQUIRED_NOT_EXECUTED" -> "当前窗口类型不支持观察"
                 "SYSTEM_WINDOW_NODE_ACTIONS_ONLY_NOT_EXECUTED" -> "系统窗口仅支持观察和精确节点操作"
                 "NO_ACTIVE_EXTERNAL_WINDOW" -> "当前没有可读取的前台窗口"
                 "TARGET_PACKAGE_MISMATCH_NOT_EXECUTED" -> "当前前台窗口与指定应用不一致"
-                "SCREEN_LOCKED_NOT_EXECUTED" -> "屏幕已锁定，未执行操作"
+                "SCREEN_LOCKED_NOT_EXECUTED" -> "屏幕已锁定"
                 "SERVICE_DISCONNECTED_NOT_EXECUTED" -> "无障碍服务未连接"
                 "OBSERVATION_STALE" -> "观察已失效，请重新查看屏幕"
                 else -> null
@@ -478,7 +478,7 @@ internal object ToolRichDetails {
             "context" -> "上下文与用量记录 · 未报告字段不按0处理"
             "delegation", "child_control" -> "工具回执与子任务生命周期分别记录"
             "personal_search" -> "个人资料按需展开 · 不进入安全摘要"
-            "generation" -> "生成受理与产物登记分别记录 · 不自动重试"
+            "generation" -> "生成请求与产物记录"
             else -> "本次调用记录 · 非实时监控"
         }
         val personal = category == "personal_search"

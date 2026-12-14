@@ -24,7 +24,7 @@ internal fun PlatformToolSettingsScreen(context: Context, settings: PlatformTool
     fun act(block: () -> Unit) {
         if (!alive[0] || !current()) return
         try { block(); snapshot = settings.freeze(); error = null }
-        catch (_: Exception) { error = "操作未确认成功；请重新检查设置或系统授权，未读取数据" }
+        catch (_: Exception) { error = "无法确认操作结果，请检查设置或系统授权" }
     }
     val explicitGrants = remember(revision) { grants() }
     SettingsScaffoldPage(title = "平台只读工具与私密出站", onBack = onBack,
@@ -33,7 +33,7 @@ internal fun PlatformToolSettingsScreen(context: Context, settings: PlatformTool
             SettingsNote("${PlatformReadTool.entries.size}项独立选择，默认全部关闭。系统授权、工具选择、发给模型、写入历史是四个不同决定，互不代开。私密工具必须同时同意模型与历史，才会读取并进入同一工具账本/历史/模型通道；不同意则安全拒绝。设置修改仅影响下次run，已运行任务使用冻结值；立即停止请使用聊天的停止按钮。")
             error?.let { SettingsNote(it) }
             SettingsRow("打开本应用系统权限设置", onClick = { act { onPermission(PlatformReadTool.PERMISSIONS, "") } },
-                summary = "可撤回授权；不会自动开启任何工具或私密出站")
+                summary = "授权可撤回，工具和私密数据发送需单独开启")
         }
         PlatformReadTool.entries.forEach { tool ->
             item(key = tool.toolName) {
@@ -58,14 +58,14 @@ internal fun PlatformToolSettingsScreen(context: Context, settings: PlatformTool
                     }.forEach { permission ->
                         SettingsRow("请求 $permission", onClick = { act { onPermission(tool, permission) } },
                             summary = if (tool == PlatformReadTool.LAST_KNOWN_LOCATION)
-                                "仅申请前台位置：精确请求同时附带大致位置，可在系统中仅同意大致；不申请后台位置，不开启工具或读取缓存"
+                                "仅申请前台位置权限。申请精确位置时，也可以只允许大致位置。读取位置需另行开启工具。"
                             else "仅此明确系统授权；拒绝后不会代开或降级绕过。Android 14+图片/视频可仅选中")
                     }
                 }
             }
         }
         item(key = "saf") {
-            SettingsSectionTitle("精确只读SAF授权（不自动发送URI）")
+            SettingsSectionTitle("所选文件只读授权（SAF）")
             SettingsCard {
                 SettingsRow("选择目录树（list_files）", onClick = { act { onPick(true) } },
                     summary = "只读、精确持久化目录树；只列直接子项，无递归/全盘权限")

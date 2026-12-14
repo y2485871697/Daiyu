@@ -5,7 +5,7 @@ import java.net.CookieHandler
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** 在父运行的工作线程执行阻塞 IO，不自动重试或轮询。
+/** 在父任务的工作线程上执行一次阻塞 IO。
  * 宿主负责持久记账、媒体校验与发布、下载 URL 授权及 SSRF/DNS 策略。
  * 输出和 CDN 请求排除凭据。
  */

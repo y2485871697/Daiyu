@@ -260,8 +260,8 @@ class ContextManagementControllerAdapterTest {
         val f = Fixture(); f.load(); f.backend.profileChanged = true
         f.startCompression(); f.worker.runOne(); f.ui.runOne()
         assertTrue(f.adapter.state.value.requiresRefresh)
-        assertTrue(f.adapter.state.value.notice!!.contains("未发起请求"))
-        assertTrue(f.adapter.state.value.notice!!.contains("重新明确确认"))
+        assertTrue(f.adapter.state.value.notice!!.contains("摘要配置已变化"))
+        assertTrue(f.adapter.state.value.notice!!.contains("重新确认费用"))
         f.startCompression()
         assertEquals(0, f.worker.size)
         f.adapter.refresh(); f.worker.runOne(); f.ui.runOne()

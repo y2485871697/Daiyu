@@ -112,7 +112,7 @@ internal class ConversationReasoningPreference(private val values: KeyValue) {
         check(key !in unconfirmed) { "思考偏好保存未确认；请重新保存" }
         val raw = values.get(key) ?: return null
         val stored = ReasoningEffort.fromWireValue(raw)
-            ?: throw IllegalStateException("思考偏好无效；请重新保存，未启动模型请求")
+            ?: throw IllegalStateException("思考偏好无效，请重新保存")
         return ReasoningEffort.textPreference(stored)
     }
 

@@ -446,7 +446,7 @@ class MainActivity : ComponentActivity() {
             revokePendingTicket = { permit ->
                 universalTickets.entries.filter { it.value.turn.permit.id == permit.id }.map { it.key }
                     .forEach { controller.cancelTextSend(it) }
-                // Keep the original callback association: Unknown is not proof that nothing was saved.
+                // The write may have committed, so retain its callback association.
             }).also { host ->
                 voiceCompressionObservation = controller.observeMainCompression { notice ->
                     if (voiceCallConversation?.id?.value == notice.conversationId && host.state.value.active) {
@@ -3011,7 +3011,7 @@ class MainActivity : ComponentActivity() {
                                                 }), editor.additions.loader, enabled = editImageRemovalCurrent(), compact = true,
                                                     numberOffset = editor.images.size)
                                                 if (editor.uncertain) top.yukonga.miuix.kmp.basic.Text(
-                                                    "保存结果待核实；保留编辑附件，不会自动重发",
+                                                    "保存结果未知，请先核对消息记录",
                                                     modifier = Modifier.testTag("message-edit-unknown"))
                                             }
                                         } })
@@ -3527,7 +3527,7 @@ class MainActivity : ComponentActivity() {
                                 browserResumeTarget === target && browserVisualEpoch == epoch) returnToChat()
                         }
                         app.daiyu.android.ui.components.UsageGlassDialog("浏览器", onDismiss = closePaused) {
-                            top.yukonga.miuix.kmp.basic.Text("浏览器已暂停；点击继续查看后才重新连接，不会自动恢复任务",
+                            top.yukonga.miuix.kmp.basic.Text("浏览器已暂停，点击「继续查看」重新连接。任务需单独恢复。",
                                 modifier = Modifier.testTag("browser-paused"))
                             val resume = { resumeBrowserVisualPage(target, epoch) }
                             app.daiyu.android.ui.components.UsageAction("继续查看", resume,
@@ -3731,7 +3731,7 @@ class MainActivity : ComponentActivity() {
         } }
         controller.observe(listener)
         refresh()
-        // Recreating an Activity never replays an external VIEW/import confirmation.
+        // External VIEW/import confirmations belong to the original Activity instance.
         if (state == null) offerOpenedBackup(intent)
         consumeOpenedAttachments()
     }
@@ -4366,7 +4366,7 @@ class MainActivity : ComponentActivity() {
                     if (controller.cancelQueuedSupplement(conversation, MessageId(id))) {
                         queuedSupplementEntrances.remove(id)
                         queuedSupplementThumbnails.remove(id)
-                    } else toast("该消息已进入请求边界或结果未确认，未取消")
+                    } else toast("消息可能已发出，无法取消")
                     publishChat()
                 }
             }
@@ -4875,7 +4875,7 @@ class MainActivity : ComponentActivity() {
                     }
                 } })
             guiEditor?.let { entry ->
-                androidx.compose.material3.Text(if (entry.submitted) "GUI 已交给本次任务；Unknown 不重试，资源释放前不可再次批准。"
+                androidx.compose.material3.Text(if (entry.submitted) "本次任务已获得屏幕操作权限，释放后可再次授权。"
                     else "请切换到目标应用，在无障碍浮层读取并确认唯一真实目标。返回聊天或取消可撤销。")
                 app.daiyu.android.ui.haptics.miuix.TextButton(text = "撤销 GUI 准备 / 停止原任务",
                     modifier = Modifier.testTag("gui-cancel"), onClick = { cancelGuiEditor(entry); publishChat() })
@@ -5069,7 +5069,7 @@ class MainActivity : ComponentActivity() {
                         }) { androidx.compose.material3.Text(
                             "${if (editor.linux == choice.reference) "已选" else "选择"}可信 Linux：${choice.label}") }
                     }
-                    if (status.linux.choices.isEmpty()) androidx.compose.material3.Text("无已安装可信 Linux；不会自动下载或安装。")
+                    if (status.linux.choices.isEmpty()) androidx.compose.material3.Text("尚未安装可信的 Linux 环境。")
                 }
                 val pending = editor.preparation
                 val jobPending = editor.jobPreparation
@@ -5399,7 +5399,7 @@ class MainActivity : ComponentActivity() {
             // Back/outside clicks do not silently consume a controller-owned UNKNOWN receipt.
             app.daiyu.android.ui.components.DaiyuAlertDialog(onDismissRequest = {},
                 title = { androidx.compose.material3.Text("分支结果未确认") },
-                text = { androidx.compose.material3.Text("目标会话：${locator.conversationId.value}\n静态身份：${locator.staticIdentities.joinToString()}\n只读核实不会重新分支、生成或清理未知文件。此提示仅在当前进程保留，进程重启后请手动核实历史，不要重试。") },
+                text = { androidx.compose.material3.Text("目标会话：${locator.conversationId.value}\n静态身份：${locator.staticIdentities.joinToString()}\n请先核对历史记录。重启后此提示将消失。") },
                 confirmButton = { app.daiyu.android.ui.haptics.material.TextButton(modifier = Modifier.testTag("branch-unknown-inspect"), onClick = {
                     if (activityUsable() && voiceForeground && controller.pendingBranchOutcome() === receipt) {
                         if (!controller.inspectBranch(locator) { verified ->
@@ -5410,7 +5410,7 @@ class MainActivity : ComponentActivity() {
                 }) { androidx.compose.material3.Text("只读核实") } },
                 dismissButton = { app.daiyu.android.ui.haptics.material.TextButton(modifier = Modifier.testTag("branch-unknown-dismiss"),
                     onClick = { dismissUnknownBranchOutcome(receipt) }) {
-                    androidx.compose.material3.Text("关闭（不重试）")
+                    androidx.compose.material3.Text("关闭")
                 } })
         }
     }
@@ -6114,7 +6114,7 @@ class MainActivity : ComponentActivity() {
                 enabled = enabled, compact = true, trailingChips = videoChips)
             if (imageHost.fenced) {
                 top.yukonga.miuix.kmp.basic.Text(
-                    "发送结果待核实；保留原草稿，禁止重发", modifier = Modifier.testTag("image-host-unknown"))
+                    "消息可能已发出，请先核对聊天记录", modifier = Modifier.testTag("image-host-unknown"))
                 app.daiyu.android.ui.haptics.miuix.TextButton(text = "只读核实原发送结果", enabled = imageHost.canRecover,
                     modifier = Modifier.heightIn(min = 48.dp).testTag("image-host-recover"), onClick = {
                         if (editorGeneration == ownerGeneration && imageHost.session === session) imageHost.recover(session)
@@ -7203,7 +7203,7 @@ class MainActivity : ComponentActivity() {
             item {
                 app.daiyu.android.ui.screens.settings.SettingsNote(
                     if (state == app.daiyu.android.terminal.TerminalApplicationState.Unavailable)
-                        "本地 Linux 配置验证失败；未创建替代终端，请核实配置后重新启动应用。"
+                        "本地 Linux 配置验证失败，请检查配置后重试"
                     else "正在工作线程验证本地 Linux 配置…",
                     error = state == app.daiyu.android.terminal.TerminalApplicationState.Unavailable)
             }
@@ -7274,7 +7274,7 @@ class MainActivity : ComponentActivity() {
                         application.terminalSessions.state.value.activeSessionId, initialText, conversation)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { if (terminalPageCurrent(page)) toast("会话工作区不可用，未创建终端") }
+            catch (_: Exception) { if (terminalPageCurrent(page)) toast("会话工作区不可用，无法创建终端") }
             finally {
                 pending.getAndSet(null)?.close()
                 if (terminalWorkspaceCreation === creation) terminalWorkspaceCreation = null
@@ -9273,7 +9273,7 @@ class MainActivity : ComponentActivity() {
                                 SupplementQueueStore.State.QUEUED -> null
                                 SupplementQueueStore.State.REJECTED -> "未发送，任务已结束或拒绝接入"
                                 SupplementQueueStore.State.UNCONFIRMED -> "接入结果未确认，请核对聊天记录"
-                                SupplementQueueStore.State.INTERRUPTED -> "任务已中断，未自动重发"
+                                SupplementQueueStore.State.INTERRUPTED -> "任务已中断"
                             }, entry.state != SupplementQueueStore.State.UNCONFIRMED)
                     } }.orEmpty(),
                     imageSendAvailable = inlineMessageEditor == null && imageHost.session.attachments.state.value.canSubmit && !imageHost.busy &&
@@ -9736,7 +9736,7 @@ class MainActivity : ComponentActivity() {
                 }
             }, onFailure = {
                 gatewayEditing = null; gatewayProviderEditor = null; gatewayReloadPending = false
-                gatewayError = "设置无法读取；未更改配置，请返回后重试"
+                gatewayError = "无法读取设置，请返回后重试"
             })
         }
     }
@@ -9919,7 +9919,7 @@ class MainActivity : ComponentActivity() {
         backupImportVisit = visit
         prompt = ConfirmPrompt("导入备份",
             "将识别所选文件。代鱼备份会添加聊天记录，不覆盖现有记录；" +
-                "若包含 Linux 环境，将恢复到独立目录，不覆盖当前环境，也不自动授权运行；chroot 恢复需要 Root。" +
+                "Linux 环境将恢复到独立目录，运行前需单独授权。恢复 chroot 需要 Root。" +
                 "若包含可恢复的模型配置，将另行确认。" +
                 "仅支持当前应用的备份格式，不支持的格式不会导入。",
             "导入", action = {

@@ -67,7 +67,7 @@ internal fun CompressionSettingsScreen(
                             is CompressionSettingsEditor.Outcome.Failed -> {
                                 error = true
                                 notice = if (outcome.writesMayHaveOccurred)
-                                    "保存或回读未确认。请核对后明确重新保存；不会自动重试。"
+                                    "无法确认设置是否已保存，请核对后重新保存。"
                                 else "设置读取或保存失败，请重新操作。"
                             }
                             CompressionSettingsEditor.Outcome.Revoked -> return@onSuccess

@@ -3,7 +3,7 @@ package app.daiyu.android.terminal
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
-/** Failure after launch transfers cleanup ownership; it is not proof that the helper stopped. */
+/** After launch, cleanup ownership follows the helper until its exit is confirmed. */
 class PtyStartupFailure internal constructor(
     message: String,
     val cleanup: PtyStartupCleanup,

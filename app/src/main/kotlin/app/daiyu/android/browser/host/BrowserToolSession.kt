@@ -28,7 +28,7 @@ interface BrowserTabLifecycle {
     fun create(lease: BrowserTabLease)
     fun close(lease: BrowserTabLease)
     /** Original allocation key, new execution lease. Runs outside the registry/facade fence;
-     * must finish in bounded time. A failure is unknown: close, never retry/recreate. */
+     * must finish in bounded time. Close the session on an unknown result. */
     fun rebind(allocation: BrowserTabLease, lease: BrowserTabLease) {}
     /** Bounded state-only precheck. Rejection does not consume the takeover token. */
     fun beforeReleaseTakeover(allocation: BrowserTabLease, lease: BrowserTabLease) {}
@@ -65,8 +65,8 @@ class BrowserToolTakeoverToken internal constructor(
  * until release; release publishes the new lease without selecting over another current tab.
  *
  * Lifecycle and port calls run outside the facade monitor. This is not a UI dispatcher or
- * execution queue. Unknown means do NOT replay: no automatic retries, fallback navigation,
- * reopening, or repeated cleanup are performed, including failed open/close operations.
+ * execution queue. An unknown result ends the operation, including open and close.
+ * Cleanup follows the original session lifecycle.
  */
 class BrowserToolSession(
     val grant: BrowserGrant,
@@ -408,7 +408,7 @@ class BrowserToolSession(
             }
             return resumed
         } catch (failure: Exception) {
-            // A rebind may already have touched the resource. Never retry or reopen it.
+            // A failed rebind may already have changed the resource.
             try { sessions.closeTab(resumed) } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
             throw failure
         }

@@ -45,7 +45,7 @@ class SettingsSwitchBusyContractTest(unittest.TestCase):
         self.assertGreaterEqual(text.count('page.active && currentOwner() && !busy'), 2)
         self.assertIn('worker.shutdown()', text)
         self.assertIn('editor.revoke()', text)
-        self.assertIn('不会自动重试', text)
+        self.assertIn('无法确认设置是否已保存，请核对后重新保存。', text)
         self.assertNotIn('draft = requested', text)
 
     def test_title_load_stays_disabled_and_saving_is_separate(self):

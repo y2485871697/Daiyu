@@ -69,7 +69,7 @@ class VoiceSettingsParityTest {
 
     @Test fun personalVoiceSummaryShowsActualTrainingStateNotAcceptanceOrQueryErrors() {
         val voice = PersonalVoices.Voice("S_test", "Fixture", "account", status = 2)
-        for (accepted in listOf(false, true)) for (error in listOf("", "查询未确认；不会重新训练，请手动查询")) {
+        for (accepted in listOf(false, true)) for (error in listOf("", "暂时无法确认音色状态，请重新查询")) {
             assertEquals("训练成功", voiceStatus(voice.copy(accepted = accepted, error = error)))
         }
         assertEquals("训练成功", voiceStatus(voice.copy(status = -1, catalogState = "Success")))

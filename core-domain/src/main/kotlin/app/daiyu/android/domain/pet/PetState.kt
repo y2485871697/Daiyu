@@ -84,7 +84,7 @@ sealed class PetModelResult {
     }
     data class Failed(val reason: String) : PetModelResult()
 }
-/** Completion once; cancellation may still produce a late usage receipt. No automatic retry. */
+/** Complete once. Usage can arrive after cancellation. */
 fun interface PetModelPort { fun complete(request: PetModelRequest, completion: (PetModelResult) -> Unit): PetCancel }
 fun interface PetVoicePort { fun speak(requestId: String, text: String): PetCancel }
 class InMemoryPetStore(initial: PetState = PetState()) : PetStore {

@@ -63,9 +63,9 @@ internal fun GuiSettingsPanel(
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.GUI_CONNECTION, Code.GUI_STATUS_REFRESH, count = flags)
     }
     fun describe(result: GuiResult<*>): String = when (result) {
-        is GuiResult.Value -> "已记录本次明确选择；不代表已执行操作。"
+        is GuiResult.Value -> "已记录本次选择。"
         is GuiResult.Rejected -> "未执行：${result.code}"
-        is GuiResult.Unknown -> "结果未知，不会自动重试：${result.code}"
+        is GuiResult.Unknown -> "结果未知：${result.code}"
     }
     val leave = {
         page.active = false
@@ -91,7 +91,7 @@ internal fun GuiSettingsPanel(
                         enabled == null -> "未能查询系统服务列表。" + (if (connected) "" else connectionNote(loss))
                         enabled == false -> "系统服务列表中未找到代鱼。" + (if (connected) "" else connectionNote(loss))
                         !connected -> "系统已启用。${connectionNote(loss)}"
-                        else -> "系统已启用；断开后旧会话和旧授权失效，不自动恢复任务。"
+                        else -> "系统服务已启用。断开后需重新授权。"
                     },
                     tag = "gui-status")
                 SettingsRow(title = "前往系统无障碍设置", summary = "可能读取个人信息、操作其他应用。首次开启必须由你在系统页面明确授权。",
@@ -100,12 +100,12 @@ internal fun GuiSettingsPanel(
                 SettingsRow(title = "前往系统设置手动重新启用", summary = "此按钮仅打开系统设置，不直接请求重绑。LSPosed 系统模块的服务保持独立生效；服务恢复不会恢复旧任务授权。",
                     tag = "gui-rebind", onClick = { if (active()) {
                         notice = when (val result = GuiSystemSettings.requestRebindFromUser(context)) {
-                            is GuiResult.Value -> "已打开系统无障碍设置；返回后刷新状态。系统模块可能自动保持服务，旧任务不会自动恢复。"
+                            is GuiResult.Value -> "已打开系统无障碍设置，返回后请刷新状态。"
                             else -> describe(result)
                         }
                         refresh()
                     } })
-                SettingsRow(title = "服务重绑与能力边界", summary = "首次授权后，已启用的 LSPosed 系统模块默认保持本服务；不恢复旧任务或后台观察屏幕。锁屏/其他会话占用时拒绝；截图仅 API 30+ 且另行授权。",
+                SettingsRow(title = "服务重绑与能力边界", summary = "首次授权后，已启用的 LSPosed 模块默认保持服务连接。屏幕操作需单独授权，锁屏或其他会话占用时不可用。截图需 Android 11 及以上版本并单独授权。",
                     tag = "gui-boundaries")
             }
         }
@@ -115,7 +115,7 @@ internal fun GuiSettingsPanel(
                 SettingsRow(title = "屏幕与输入的发送范围",
                     summary = "本页不会读取屏幕或准备任务。具体任务确认前会读取整个有界 UI 树，而非仅所选节点；确认后整个有界观察和完整输入将发送给当前模型，可能进入任务或会话记录。请在实际读取前移开敏感内容。",
                     tag = "gui-disclosure")
-                if (session == null) SettingsRow(title = "当前未申请屏幕工具", summary = "开启系统服务不会自动把屏幕能力交给模型。需从具体任务发起本次有限授权。", tag = "gui-no-run")
+                if (session == null) SettingsRow(title = "当前未申请屏幕工具", summary = "模型操作屏幕前，需在具体任务中另行授权。", tag = "gui-no-run")
                 else {
                     SettingsRow(title = "当前会话 ${session.identity.sessionId} / 任务 ${session.identity.runId}",
                         summary = "授权本身不落盘；UI 树/明确截图会作为本次工具结果提供给模型，并可能进入任务记录。页面失主、任务结束、服务断开即撤销授权。最多 128 节点、16 层、16 KiB 文本，密码节点文本隐藏。", tag = "gui-run")
@@ -140,12 +140,12 @@ internal fun GuiSettingsPanel(
                                 } else notice = describe(result)
                             } }) else null)
                     }
-                    SettingsRow(title = "冻结以上授权并交给本次任务", summary = "不会扩大到其他动作或新观察。动作需同一 observation_id 与原调度器精确 WRITE 授权；过期不自动重试。",
+                    SettingsRow(title = "冻结以上授权并交给本次任务", summary = "授权仅限本次观察和指定操作，过期后需重新观察并授权。",
                         tag = "gui-freeze", showChevron = true, onClick = if (!frozen) ({ if (active()) {
                             val writes = session.freezeAuthorizationFromUser()
                             frozen = true
                             page.transferred = try { onConfirmed(session, writes) } catch (_: Exception) { false }
-                            if (!page.transferred) { session.close(); notice = "宿主未接收授权；已撤销，未执行。" }
+                            if (!page.transferred) { session.close(); notice = "应用未收到授权，授权已撤销。" }
                             else notice = "已交给本次任务；请在任务界面取消或结束后撤销。"
                         } }) else null)
                     SettingsRow(title = "撤销本次授权", tag = "gui-revoke", onClick = { if (active()) {

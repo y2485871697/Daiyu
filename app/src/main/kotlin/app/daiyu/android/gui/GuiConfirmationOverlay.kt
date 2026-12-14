@@ -82,7 +82,7 @@ internal class GuiConfirmationOverlay(
             LinearLayout.LayoutParams.MATCH_PARENT, (service.resources.displayMetrics.density * 240).toInt()))
         return content
     }
-    private fun cancelButton(epoch: Long) = button(panel, "取消 / 撤销后续授权（不保证撤回已交付动作）") {
+    private fun cancelButton(epoch: Long) = button(panel, "撤销后续授权（已提交的操作可能仍会生效）") {
         if (ticket.current(epoch)) revoke()
     }
     private fun renderPicker(message: String) {

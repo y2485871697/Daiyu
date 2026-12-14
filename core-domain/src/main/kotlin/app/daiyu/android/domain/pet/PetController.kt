@@ -122,7 +122,7 @@ class PetController(
         if (!allowed() || !state.settings.workReactions) return PetCommandResult.Rejected("完工反应已关闭")
         val key = PetCompletedRun(after.conversationId.value, after.runId.value)
         if (key in state.completedRuns) return PetCommandResult.Rejected("该运行已接收")
-        // Record before requesting; crash recovery never replays a completed run as a fresh event.
+        // Record first so recovery recognizes completed runs.
         if (!save(state.copy(completedRuns = state.completedRuns + key))) return result(false)
         return onWorkDone(title)
     }

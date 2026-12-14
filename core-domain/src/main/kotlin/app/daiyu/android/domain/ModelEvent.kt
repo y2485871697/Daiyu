@@ -136,17 +136,17 @@ enum class ModelFailure(val userMessage: String) {
     AUTHENTICATION("鉴权失败（HTTP 401），请检查密钥与服务认证方式"),
     PERMISSION("访问被拒绝（HTTP 403），请检查账户及模型访问权限"),
     ENDPOINT("接口地址未找到或方法不支持，请检查服务地址和请求路径"),
-    REDIRECT("接口返回重定向；未转发密钥，请填写最终 HTTPS 地址"),
-    RATE_LIMIT("服务限制请求或额度不足（HTTP 429），请检查配额或稍后手动重试"),
-    SERVER("模型服务端发生错误，请检查服务状态；未自动重试"),
+    REDIRECT("接口返回重定向，请填写最终 HTTPS 地址"),
+    RATE_LIMIT("请求过于频繁或额度不足（HTTP 429），请检查配额或稍后重试"),
+    SERVER("模型服务端发生错误，请检查服务状态"),
     CONFIGURATION("无法准备模型请求，请检查服务地址及请求头设置"),
-    REQUEST("服务拒绝本次请求，具体原因未识别；未自动重发"),
+    REQUEST("服务拒绝了本次请求"),
     CONTEXT_LIMIT("请求超过模型上下文限制，请压缩上下文或调整输出上限"),
     PROTOCOL("服务未返回兼容的事件流，请检查所选接口协议"),
-    INCOMPLETE("回复未完整结束；已接收内容保留，未执行未确认工具"),
-    TIMEOUT("请求超时，远端结果尚未确认；已接收内容保留，未自动重发"),
+    INCOMPLETE("回复未完整结束"),
+    TIMEOUT("请求超时"),
     TLS("HTTPS 安全连接失败，请检查服务证书和网络"),
-    NETWORK("网络连接失败，请检查服务地址和网络；未自动重试")
+    NETWORK("网络连接失败，请检查服务地址和网络")
 }
 enum class RequestRejection(val userMessage: String) {
     UNSPECIFIED(""),
@@ -280,7 +280,7 @@ open class ModelRequestException(
     }
 }
 
-/** A local reconnect budget expiry, never a retryable provider/network failure. */
+/** Local reconnect budget exhausted, distinct from provider/network failures. */
 open class TransportReconnectDeadlineException(lateSuccess: Boolean = false, private val failureDetails: String? = null) : RuntimeException(
     if (lateSuccess) "错误重连期限已到，未接纳迟到的响应；此前正文和工具结果已保留。"
     else "错误重连期限已到，模型请求仍未恢复；此前正文和工具结果已保留。"

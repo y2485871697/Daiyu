@@ -94,7 +94,7 @@ internal class VirtualScreenMcp(private val server: McpServer) : ScreenBackend {
             } else null
             return ScreenReply(data, image)
         } catch (failure: Exception) {
-            // Only a matching positive final receipt can resolve a lost write reply. Never resend it.
+            // Resolve a lost write reply from a matching positive final receipt.
             if (!mutation || stopped || name == "create_screen") throw failure
             val receipt = call("get_request_receipt", JSONObject().put("request_id", id), "核实上次操作是否送达").data.getJSONObject("receipt")
             if (receipt.get("request_id") != id || receipt.get("tool") != name || receipt.get("phase") != "completed" ||

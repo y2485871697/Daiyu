@@ -88,7 +88,7 @@ internal class OfficialImageFiles(
                 }
                 output.write(suffix)
             }
-            require(connection.responseCode() in 200..299) { "文件上传失败；未发送模型请求" }
+            require(connection.responseCode() in 200..299) { "文件上传失败" }
             val response = connection.inputStream.use { input ->
                 val out = ByteArrayOutputStream(); val buffer = ByteArray(4096)
                 while (true) {

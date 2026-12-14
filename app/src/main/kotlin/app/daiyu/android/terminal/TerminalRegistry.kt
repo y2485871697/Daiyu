@@ -722,7 +722,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             if (handle.process.isAlive && (remaining <= 0 || !handle.process.waitFor(remaining, TimeUnit.NANOSECONDS))) {
                 if (handle.process is RootScopeCommandProcess) handle.process.recordUnconfirmedDrain()
                 else if (job.backend.name == "android" && job.backend.root) {
-                    // This handle is the Root launcher, not proof of the command shell's liveness.
+                    // The Root launcher and the command shell have separate lifetimes.
                     RuntimeDiagnostics.androidRootWrapperDrainWait(
                         TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStarted), job.outputComplete)
                 }

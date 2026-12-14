@@ -117,7 +117,7 @@ internal fun GenerationApprovalHost(
             modifier = Modifier.managedInput().fillMaxWidth(),
             colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(cursorColor = materialImeCursorColor(androidx.compose.material3.MaterialTheme.colorScheme.primary), errorCursorColor = materialImeCursorColor(androidx.compose.material3.MaterialTheme.colorScheme.error)),
         )
-        OutlinedTextField(form.maxPolls, { edit(form.copy(maxPolls = it)) }, label = { Text("maxPolls：0–240，仅轮询原任务，不重发 POST") },
+        OutlinedTextField(form.maxPolls, { edit(form.copy(maxPolls = it)) }, label = { Text("maxPolls：0–240，仅轮询原任务") },
             singleLine = true,
             colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(cursorColor = materialImeCursorColor(androidx.compose.material3.MaterialTheme.colorScheme.primary), errorCursorColor = materialImeCursorColor(androidx.compose.material3.MaterialTheme.colorScheme.error)),
             modifier = Modifier.managedInput(),
@@ -201,7 +201,7 @@ internal fun GenerationPreviewContent(preview: GenerationPreparationPreview) {
     }
     Text("下载单独限制：${preview.downloads.hosts.sorted().joinToString().ifEmpty { "拒绝全部远程下载" }}；只允许 HTTPS:443，拒绝重定向；仍须父级 DNS/地址策略通过。")
     preview.blockers.forEach { Text(it, color = MaterialTheme.colorScheme.error) }
-    Text("这是付费生成的明确确认，不是模型能力开关。执行前仍须通过完整媒体/protocol preflight。UNKNOWN/取消可能已计费，禁止更换 run、item 或 call ID 自动重试。")
+    Text("确认后将授权本次付费生成。执行前会检查媒体和协议。取消或结果未知时仍可能计费，请先核对订单，避免重复提交。")
 }
 
 @Composable

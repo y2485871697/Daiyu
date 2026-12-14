@@ -26,7 +26,7 @@ internal fun TitleModelSettingsScreen(owner: TitleModelSettingsEditor, ownerCurr
         if (!ownerCurrent() || !owner.isCurrent(result)) return
         busy = false
         saving = false
-        if (result.failed) notice = "本地配置读取/保存未确认；未发送请求，不自动重试"
+        if (result.failed) notice = "无法确认本地配置是否已读取或保存"
         else if (!result.revoked) {
             result.settings?.let { settings = it }
             if (saved) { draft = emptyDraft(); notice = null; modelLabel = source.label("title"); selectedKey = source.key("title") }

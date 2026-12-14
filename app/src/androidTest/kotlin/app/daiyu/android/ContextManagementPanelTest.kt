@@ -310,7 +310,7 @@ class ContextManagementPanelTest : WiredActivityTestCase() {
         assertEquals(0, routeCloses)
         node("context-management").assertExists()
         node("context-compression-confirmation").assertDoesNotExist()
-        ui.onNodeWithText("当前有任务占用，未开始压缩；请稍后重试").assertExists()
+        ui.onNodeWithText("当前有任务占用，请稍后再压缩").assertExists()
         assertEquals(0, fixture.opens.get())
     }
     fun testFailureRefreshNeverSelectsOrConfirmsAutomatically() {

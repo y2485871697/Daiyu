@@ -23,9 +23,9 @@ import java.util.concurrent.CancellationException
 internal data class AuthorizedBranchSource(val rows: List<Message>, val metadataRevision: String)
 
 internal data class BranchLocator(val conversationId: ConversationId, val staticIdentities: List<String>)
-internal class BranchRolledBack(cause: Throwable) : IllegalStateException("分支已确认未提交；原会话保留", cause)
+internal class BranchRolledBack(cause: Throwable) : IllegalStateException("分支未提交", cause)
 internal class BranchOutcomeUnknown(val locator: BranchLocator, cause: Throwable) :
-    RuntimeException("分支提交或原件发布未确认；仅刷新核实，不重试", cause)
+    RuntimeException("无法确认分支或原件是否已保存，请刷新查看", cause)
 
 /** The production path has no enclosing SQL transaction. T1 captures a complete scalar snapshot;
  * all original reads/copies occur after it ends; T2 does only CAS and inserts/readback. The caller

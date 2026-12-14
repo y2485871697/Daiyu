@@ -87,7 +87,7 @@ internal fun connectionTestMessageForEndpoint(result: ModelConnectionResult, end
                 RemoteModelFailure.PROTOCOL -> "未收到预期的 Agent Plan 鉴权探测结果"
                 RemoteModelFailure.RATE_LIMIT -> "上游限流"
                 RemoteModelFailure.SERVER -> "上游服务异常"
-                RemoteModelFailure.REDIRECT -> "上游返回重定向，未继续请求"
+                RemoteModelFailure.REDIRECT -> "上游接口返回重定向"
                 RemoteModelFailure.TIMEOUT -> "请求超时"
                 RemoteModelFailure.NETWORK -> "无法连接上游，请检查网络"
                 RemoteModelFailure.TLS -> "TLS 连接失败"

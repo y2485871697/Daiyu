@@ -422,7 +422,7 @@ internal class RunCatalogTools(
         browser?.revoke()
         stopClaimed(resources)
     }
-    // All callers hold closeLock. Claim once even when a stop throws; later observers never retry it.
+    // Claim under closeLock before stop(), which can throw after taking effect.
     private fun claimStops(resources: List<AutoCloseable>): List<AutoCloseable> =
         resources.filter { stopped.add(it) }.also { pendingStops += it.size }
 

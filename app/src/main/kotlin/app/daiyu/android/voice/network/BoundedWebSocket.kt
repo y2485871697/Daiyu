@@ -242,7 +242,7 @@ internal class BoundedWebSocket(
             // ACCEPTED means locally queued, never a server acknowledgment.
             DuplexSendResult.ACCEPTED
         } catch (_: Exception) {
-            // Never attempt to decide whether bytes escaped or replay an uncertain send.
+            // Delivery is uncertain once the send has started.
             DuplexSendResult.UNKNOWN
         }
     }

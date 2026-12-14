@@ -68,7 +68,7 @@ data class CompressionPolicy(val enabled: Boolean = false, val contextTokens: Lo
         require(triggerPercent in 10..95 && reserveTokens >= 0 && keepTurns in 1..100)
         require(contextTokens == null || reserveTokens < contextTokens)
         require(routedOutputTokens == null || routedOutputTokens >= 0) }
-    /** Unknown provider window remains unknown; never guess a capacity for automatic compression. */
+    /** Automatic compression requires a known context window. */
     val outputReservationTokens: Long get() = routedOutputTokens ?: reserveTokens
     val compactSpec: HarnessContextPolicy.Spec? get() = contextTokens?.let { window ->
         runCatching { HarnessContextPolicy.resolve(window, outputReservationTokens, triggerPercent) }.getOrNull()

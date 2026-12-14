@@ -289,7 +289,7 @@ class ContextManagementWorkerTest : InstrumentationTestCase() {
         assertEquals(receipt.archiveId, withNewExchange.archiveId)
         modelReply = { "模型无视预算，返回没有真正缩小的摘要".repeat(500) }
         val rejected = failure { worker.compress(lease, worker.snapshot(lease)) }
-        assertEquals("压缩未缩小；保留原文", rejected.message)
+        assertEquals("压缩后上下文没有变短", rejected.message)
         assertEquals(withNewExchange, service.prepareSend(id))
         assertEquals(originals, service.displayHistory(id))
         assertEquals(2, requests)

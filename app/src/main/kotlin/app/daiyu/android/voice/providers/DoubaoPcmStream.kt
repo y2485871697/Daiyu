@@ -15,7 +15,7 @@ sealed interface VoiceHttpChunk {
     class Bytes(val value: ByteArray) : VoiceHttpChunk
 }
 
-/** One POST, bounded incremental response. Cancellation closes the actual call; no replay. */
+/** One POST with a bounded incremental response. Cancellation closes the call. */
 interface VoiceHttpStreamingTransport : VoiceHttpTransport {
     fun stream(request: VoiceHttpRequest, maxResponseBytes: Int): Flow<VoiceHttpChunk>
 }

@@ -49,10 +49,10 @@ internal class HarnessContextSummarizer(
             val repair = instruction.copy(blocks = listOf(MessageBlock.Text("compaction-repair",
                 SummaryCheckpoint.repairPrompt(candidate))))
             val repairTokens = DaiyuCompaction.request(listOf(repair), emptyList(), "", includeScreen = false)
-            require(repairTokens <= budget) { "摘要格式修复输入超限；保留原文" }
+            require(repairTokens <= budget) { "摘要格式修复输入超限" }
             repairDeadline.check()
             return finish(requireNotNull(SummaryCheckpoint.validate(requests.complete(repairDeadline, listOf(repair), repairTokens))) {
-                "摘要八节格式不完整；保留原文"
+                "摘要八节格式不完整"
             })
         }
         val next = nextModel ?: return complete(DaiyuSummaryRequest(bound, cancellation, deadline, null))

@@ -53,7 +53,7 @@ internal fun TerminalApprovalHost(
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("终端仅按本次完整计划审批；准备和确认均不启动进程、不发送聊天。")
         Button(enabled = preparation == null, modifier = Modifier.testTag("terminal-prepare"), onClick = {
-            if (!callbacks.prepare(callbackState, onPrepare)) error = "终端计划不可用；未启动或自动重试。"
+            if (!callbacks.prepare(callbackState, onPrepare)) error = "终端计划不可用。"
         }) { Text("准备终端审批（不启动）") }
         if (preparation == null) (problem ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
@@ -74,7 +74,7 @@ internal fun TerminalApprovalHost(
                             SelectionContainer { Text(section.text, Modifier.testTag(section.id)) }
                         }
                         item {
-                            Text("仅授权列出的有限步骤与读页。输入交付和命令完成不等同；UNKNOWN 不重发。" +
+                            Text("仅授权列出的步骤和输出页。命令是否完成以执行结果为准。" +
                                 "取消不撤销已发生的副作用；父 owner 必须保留资源直到实际清理完成。")
                         }
                         if (!matches) item {
@@ -86,7 +86,7 @@ internal fun TerminalApprovalHost(
             },
             confirmButton = {
                 Button(enabled = canConfirm, modifier = Modifier.testTag("terminal-confirm"), onClick = {
-                    if (!callbacks.confirm(callbackState, onConfirm)) error = "预览失效或已经处理；未启动或重复授权。"
+                    if (!callbacks.confirm(callbackState, onConfirm)) error = "预览已失效或已处理。"
                 }) { Text("仅确认以上精确计划（不启动）") }
             },
             dismissButton = {

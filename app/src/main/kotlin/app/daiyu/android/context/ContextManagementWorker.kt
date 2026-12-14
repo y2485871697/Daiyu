@@ -86,7 +86,7 @@ internal interface ContextManagementBackend {
 }
 
 /** 在工作线程读取上下文快照、分页档案并准备或执行压缩，复用已有压缩策略和模型解析器。
- * 界面通过控制器适配器访问；发送、分支和修订走各自入口，失败不自动重试。 */
+ * 界面通过控制器适配器访问；发送、分支和修订各有独立入口。 */
 internal class ContextManagementWorker(
     private val service: ContextService,
     private val settings: () -> CompressionSettings,
@@ -228,7 +228,7 @@ internal class ContextManagementWorker(
                 replayProtocol = replayProtocol(),
                 activityId = lease.compressionActivityId)
             // No post-publication history check or second request. Usage close remains in finally;
-            // a close failure is an accounting error, never permission to repeat paid work.
+            // A close failure affects accounting, not the completed paid request.
             success = true
             return ContextCompressionReceipt(archive, expected.historyRevision)
         } catch (caught: Throwable) {

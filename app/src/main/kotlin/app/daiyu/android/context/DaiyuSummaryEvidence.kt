@@ -51,7 +51,7 @@ internal object DaiyuSummaryEvidence {
             val calls = row.blocks.filterIsInstance<MessageBlock.Tool>()
             val keys = calls.map { it.invocation.id.value }
             require(keys.all { it.isNotBlank() } && keys.toSet().size == keys.size && calls.all { it.result != null }) {
-                "摘要切点包含未闭合或重复的工具调用；保留原文"
+                "压缩范围内存在未完成或重复的工具调用"
             }
             val changes = mutableMapOf<String, String>()
             val blocks = row.blocks.map blockMap@ { block ->
@@ -74,11 +74,11 @@ internal object DaiyuSummaryEvidence {
                 val type = item.optString("type")
                 if (type == "function_call") {
                     val id = item.optString("call_id")
-                    require(id.isNotBlank() && pending.add(id)) { "摘要工具协议调用缺少标识或重复；保留原文" }
+                    require(id.isNotBlank() && pending.add(id)) { "工具调用标识缺失或重复" }
                 }
                 if (type == "function_call_output") {
                     val id = item.optString("call_id")
-                    require(id.isNotBlank()) { "摘要工具协议结果缺少标识；保留原文" }
+                    require(id.isNotBlank()) { "工具结果缺少调用标识" }
                     if (id !in declared) {
                         replayable = false
                         historical += MessageBlock.Text("summary-orphan-${historical.size}",
@@ -86,7 +86,7 @@ internal object DaiyuSummaryEvidence {
                                 .put("evidence", "只有历史结果，无对应调用；不得重建或执行工具").put("output", item.opt("output")).toString())
                         return@mapNotNull null
                     }
-                    require(pending.remove(id)) { "摘要工具协议结果先于调用或重复；保留原文" }
+                    require(pending.remove(id)) { "工具结果重复或缺少对应的调用" }
                     changes[id]?.let { return@mapNotNull item.put("output", it).toString() }
                 }
                 // Other wire formats may duplicate the full tool body in an envelope.
@@ -101,7 +101,7 @@ internal object DaiyuSummaryEvidence {
             if (historical.isEmpty()) listOf(normalized) else listOf(normalized, row.copy(role = HISTORICAL_TOOL,
                 blocks = historical, protocolItems = emptyList(), historySegments = emptyList(), reportedReasoning = emptyList()))
         }.flatten()
-        require(pending.isEmpty()) { "摘要切点包含未闭合工具协议批次；保留原文" }
+        require(pending.isEmpty()) { "压缩范围内有未完成的工具调用" }
         return Prepared(messages, replayable)
     }
 }

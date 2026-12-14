@@ -79,7 +79,7 @@ class GenerationSettingsException(val reason: GenerationSettingsFailure) : Illeg
         GenerationSettingsFailure.CREDENTIAL_UNAVAILABLE -> "生成密钥不可用或绑定不符；请重新输入并保存"
         GenerationSettingsFailure.STALE_EDIT -> "生成配置已变化；请重新加载后编辑"
         GenerationSettingsFailure.INVALID_CONFIGURATION -> "生成配置无效；请检查类型、协议、完整 HTTPS endpoint、模型、密钥及下载 host"
-        GenerationSettingsFailure.SAVE_UNCONFIRMED -> "生成配置未确认持久保存；禁止运行，请重新加载并检查存储"
+        GenerationSettingsFailure.SAVE_UNCONFIRMED -> "无法确认生成配置是否已保存，请重新加载并检查存储"
     }
 )
 

@@ -125,7 +125,7 @@ internal fun ProductionVoiceAccountPage(
                             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                             catch (_: Exception) {
                                 if (currentCoroutineContext().isActive && latestCurrent() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-                                    feedback = feedback.report(origin, "音色未保存，请退出后重新打开；不会自动合成")
+                                    feedback = feedback.report(origin, "音色未保存，请重新打开页面")
                             }
                         }
                     } catch (_: Exception) { feedback = feedback.report(origin, "旧音频释放未确认，未更改音色；请退出本页") }

@@ -36,7 +36,7 @@ internal object ChildTaskCommandHost {
                     val text = when (val receipt = result) {
                         is ChildTaskCommandReceipt.Accepted -> "已持久排队：${receipt.task.owner.childRunId}；来源：${command.source.owner.childRunId}。这是新请求，不修改旧请求。"
                         is ChildTaskCommandReceipt.Rejected -> "未新派：${receipt.code}"
-                        is ChildTaskCommandReceipt.Unconfirmed -> "新派回执未确认；不要自动重试：${receipt.code}"
+                        is ChildTaskCommandReceipt.Unconfirmed -> "派发结果未知，请刷新任务列表：${receipt.code}"
                     }
                     sink(ModelEvent.TextFinal("child-command-receipt", text))
                 }

@@ -48,30 +48,30 @@ fun modelFailureDetails(reason: ModelFailure, diagnostic: ModelRequestDiagnostic
         ?: diagnostic?.rejection?.takeUnless { it == RequestRejection.UNSPECIFIED }?.userMessage
         ?: when (reason) {
             ModelFailure.NETWORK -> "模型连接中断或暂时无法建立，请检查网络与服务商状态。"
-            ModelFailure.TIMEOUT -> "模型请求超时，远端结果尚未确认。"
+            ModelFailure.TIMEOUT -> "模型请求超时。"
             ModelFailure.AUTHENTICATION -> "模型服务鉴权失败，请检查密钥与认证方式。"
             ModelFailure.PERMISSION -> "模型服务拒绝访问，请检查账户及模型权限。"
             ModelFailure.RATE_LIMIT -> "模型服务限制请求或额度不足，请检查配额。"
             ModelFailure.SERVER -> "模型服务端发生错误，请检查服务状态。"
             ModelFailure.ENDPOINT -> "模型接口地址未找到或方法不支持，请检查服务地址和请求路径。"
-            ModelFailure.REDIRECT -> "模型接口返回重定向，未转发密钥，请填写最终 HTTPS 地址。"
+            ModelFailure.REDIRECT -> "模型接口返回重定向，请填写最终 HTTPS 地址。"
             ModelFailure.CONFIGURATION -> "无法准备模型请求，请检查服务地址及请求头设置。"
             ModelFailure.REQUEST -> "模型服务拒绝请求，具体原因未识别。"
             ModelFailure.CONTEXT_LIMIT -> "请求超过模型上下文限制，请压缩上下文或调整输出上限。"
             ModelFailure.PROTOCOL -> when (transport?.streamIssue) {
-                ModelStreamIssue.TOOL_OUTPUT_ECHO -> "模型服务把工具结果当作新调用返回，未执行这些内容。"
-                ModelStreamIssue.TOOL_DUPLICATE_ID -> "模型服务在最终回复中返回了重复的工具调用编号，未执行这些调用。"
+                ModelStreamIssue.TOOL_OUTPUT_ECHO -> "模型服务把工具结果当作新调用返回。"
+                ModelStreamIssue.TOOL_DUPLICATE_ID -> "最终回复中有重复的工具调用编号。"
                 ModelStreamIssue.TOOL_UNCONFIRMED -> {
                     val problem = if (transport?.terminalOutputCount == 0)
                         "模型服务的最终输出列表为空，缺少此前声明的工具调用。"
                     else "模型服务的最终回复缺少此前声明的工具调用。"
-                    "$problem 未执行未确认的调用，遇到此错误后不会自动重发请求。若反复出现，请尝试其他模型或接口，或将此错误交给模型服务商排查。"
+                    "$problem 若反复出现，请尝试其他模型或接口。"
                 }
-                ModelStreamIssue.TOOL_NAME_MISMATCH -> "模型服务在流式回复与最终回复中返回了不同的工具名称，未执行这些调用。"
-                ModelStreamIssue.TOOL_ARGUMENT_MISMATCH -> "模型服务在流式回复与最终回复中返回了不同的工具参数，未执行这些调用。"
+                ModelStreamIssue.TOOL_NAME_MISMATCH -> "流式回复与最终回复中出现了不同的工具名称。"
+                ModelStreamIssue.TOOL_ARGUMENT_MISMATCH -> "流式回复与最终回复中出现了不同的工具参数。"
                 else -> "模型服务未返回兼容的事件流，请检查接口协议。"
             }
-            ModelFailure.INCOMPLETE -> "模型回复未完整结束，已接收内容保留。"
+            ModelFailure.INCOMPLETE -> "模型回复未完整结束。"
             ModelFailure.TLS -> "模型 HTTPS 安全连接失败，请检查服务证书和网络。"
         }
     val chinese = if (diagnostic?.unsupportedReasoningEffort != null) explanation
@@ -110,6 +110,6 @@ private fun providerErrorExplanation(message: String, reason: ModelFailure): Str
         listOf("overload", "capacity", "temporarily unavailable").any(value::contains) -> "服务商暂时过载或容量不足。"
         "unsupported" in value || "not supported" in value -> "服务商不支持请求中的某个参数、取值或能力，具体字段见原文。"
         "timeout" in value || "timed out" in value -> "服务商处理请求超时。"
-        else -> "服务商返回了“${modelFailureLabel(reason)}”；以下保留原文供准确排查。"
+        else -> "服务商返回了“${modelFailureLabel(reason)}”。"
     }
 }

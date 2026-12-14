@@ -74,7 +74,7 @@ class AndroidUniversalOwnerObserverTest {
                 "browser_write", "private arguments"), ModelHistory.UNKNOWN_TOOL_RESULT)))
         val projected = checkNotNull(universalAssistantBody(owner, source, false))
         assertEquals("已有字幕", projected.text)
-        assertEquals("浏览器执行结果未确认；本轮已停止，未自动重试", projected.responseFailure)
+        assertEquals("浏览器操作结果未知，本轮已停止", projected.responseFailure)
         assertFalse(projected.browsing)
         assertEquals("回答已中止，可以继续说",
             universalAssistantBody(owner, source.copy(status = RunStatus.STOPPED), false)?.responseFailure)

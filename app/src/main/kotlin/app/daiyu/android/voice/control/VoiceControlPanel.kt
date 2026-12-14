@@ -30,7 +30,7 @@ fun VoiceControlPanel(
     Column(modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("持续语音 · UNIVERSAL", style = MaterialTheme.typography.titleMedium)
         Text("一次开始仅授权本次有限对话：最终识别将自动发送，回答正文按句播放；音频真正播放完成并释放后才再次收听。云端识别及按句合成可能收费。")
-        Text("普通听写仍只填草稿，不会自动发送；豆包双工是独立入口。")
+        Text("普通听写只填入草稿。豆包双工需单独开启。")
         Text("状态：${phaseLabel(state.phase)} · ${state.turn}/${state.maxTurns} 轮")
         state.reason?.let { Text("已结束：${reasonLabel(it)}") }
         Text("配置：${selectedProfile?.label ?: "尚未选择"}")
@@ -55,7 +55,7 @@ fun VoiceControlPanel(
             }
             OutlinedButton(onClick = { state.permitId?.let(onStop) }, enabled = state.active && state.permitId != null) { Text("停止本次") }
         }
-        Text("离开前台、切换会话/配置、权限撤销、等待问题确认或任何失败都会结束许可；不会自动重试或重发。")
+        Text("离开前台、切换会话或配置、撤销权限、等待答复或发生错误时，本次授权结束。")
     }
 }
 
@@ -65,7 +65,7 @@ private fun phaseLabel(phase: VoiceControlPhase): String = when (phase) {
     VoiceControlPhase.CONNECTING -> "准备收听"
     VoiceControlPhase.LISTENING -> "正在收听最终识别"
     VoiceControlPhase.WAITING_FOR_FINAL -> "收音已结束，等待最终识别"
-    VoiceControlPhase.SUBMITTING -> "等待确切发送收据（不重发）"
+    VoiceControlPhase.SUBMITTING -> "等待发送结果"
     VoiceControlPhase.WAITING_FOR_BODY -> "已绑定本次 assistant，等待正文"
     VoiceControlPhase.SPEAKING -> "正文播放中（可能等待完整句子/音频）"
     VoiceControlPhase.DRAINING -> "正文已结束，等待音频播放完成并释放"
@@ -82,13 +82,13 @@ private fun reasonLabel(reason: VoiceControlStopReason): String = when (reason) 
     VoiceControlStopReason.QUESTION_WAITING -> "等待用户回答/确认，请手动处理"
     VoiceControlStopReason.EMPTY_FINAL -> "最终识别为空或超出限制"
     VoiceControlStopReason.RECOGNITION_FAILED -> "识别失败"
-    VoiceControlStopReason.REJECTED -> "发送被拒绝；未重试"
-    VoiceControlStopReason.UNKNOWN -> "发送或运行结果不确定；保留原收据/草稿，不重发"
+    VoiceControlStopReason.REJECTED -> "发送被拒绝"
+    VoiceControlStopReason.UNKNOWN -> "发送或运行结果未知，请先核对聊天记录"
     VoiceControlStopReason.INVALID_RECEIPT -> "发送收据身份不匹配"
     VoiceControlStopReason.RESPONSE_FAILED -> "本次回答停止、失败或正文无法安全播放"
     VoiceControlStopReason.PLAYBACK_FAILED -> "正文播放失败或被抢占"
-    VoiceControlStopReason.RELEASE_FAILED -> "资源释放未确认，禁止再次开始；请重启后检查"
-    VoiceControlStopReason.TIMEOUT -> "本阶段超时；未重试"
+    VoiceControlStopReason.RELEASE_FAILED -> "语音资源可能仍被占用，请重启后检查"
+    VoiceControlStopReason.TIMEOUT -> "当前步骤超时"
     VoiceControlStopReason.EXPIRED -> "本次时长上限已到"
     VoiceControlStopReason.TURN_LIMIT -> "本次轮数上限已到"
     VoiceControlStopReason.CLOSED -> "页面已关闭"

@@ -28,7 +28,7 @@ internal fun ChildBrowserApprovalHost(
     val editable = parent.state == ControllerBrowserPreparation.State.PREVIEW && plan == null
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("可选工具型子任务：默认继承本次父运行浏览器权限交集，无需另行批准。普通 run_child_models 仍是 text-only。")
-        Text("标签和授权按 child 隔离；不承诺 WebView 全局 cookie／账户隔离，不向模型返回 cookie。")
+        Text("各子任务的标签和权限相互独立。WebView 可能共享网站账号和 Cookie，模型无法读取 Cookie 明文。")
         if (plan == null) {
             OutlinedTextField(prompt, { prompt = it }, enabled = editable,
                 label = { Text("子任务完整提示词") }, modifier = Modifier.managedInput().testTag("child-browser-prompt"),
@@ -40,7 +40,7 @@ internal fun ChildBrowserApprovalHost(
                         ?: BrowserDefaultPermission.availableActions(parent.preview.grant.access)
                     plan = prepare(parent, prompt, actions, emptyList())
                     error = if (plan == null) "子任务准备被拒绝；未打开 host 或模型。" else null
-                } catch (_: Exception) { error = "子任务准备失效；未自动创建目标或发送。" }
+                } catch (_: Exception) { error = "子任务准备已失效。" }
             }) { Text("添加子任务") }
         }
         plan?.let { selected ->
@@ -54,7 +54,7 @@ internal fun ChildBrowserApprovalHost(
                     if (!selected.confirm(selected.preview)) error = "子任务准备已失效。"
                 }) { Text("批准受限子任务") }
             }
-            Text("实际动作仍严格校验参数和精确效果。删除、付款、发布须保留业务确认。UNKNOWN 不自动重试。")
+            Text("执行时核对参数和操作内容。删除、付款、发布需单独确认。")
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }

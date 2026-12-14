@@ -68,9 +68,9 @@ internal class AccountLeafPreviewGuard(port: VoiceAccountPreviewPort) {
             // stop() is synchronous, including preparation. Do not wait for another play event.
             // PersonalVoicePreview absorbs stop exceptions; the wrapped lease latches them here.
             preview.stop()
-            check(!stopFailed) { "试听停止未确认，已拒绝本次操作" }
+            check(!stopFailed) { "无法确认试听是否已停止，请稍后再试" }
             // The host must also prove strict output shutdown, including failures it swallowed itself.
-            try { check(stopPreviewStrictly()) { "宿主未确认试听已严格停止，已拒绝本次操作" } }
+            try { check(stopPreviewStrictly()) { "无法确认试听是否已停止，请稍后再试" } }
             catch (failure: Throwable) { stopFailed = true; throw failure }
             check(current())
             block()
@@ -163,7 +163,7 @@ internal fun VoiceAccountPanel(
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 if (currentCoroutineContext().isActive && operationCurrent()) report(if (previewGuard.stopUnconfirmed)
-                    "试听停止未确认，已拒绝本次操作。请退出账户页面并核对语音输出状态。"
+                    "无法确认试听是否已停止，请稍后再试。请退出账户页面并核对语音输出状态。"
                 else voiceAccountFailure(failure, failureNotice))
             } finally { busy = false }
         }
@@ -549,12 +549,12 @@ internal fun VoiceAccountPanel(
                 item { SettingsCard(Modifier.testTag("voice-create-submit-card")) {
                     SettingsRow("确认上传并制作", tag = "voice-training-submit", showChevron = true, onClick = if (!enabled || !agreed || sampleUri == null) null else ({
                         val uri = sampleUri!!; val n = name; val slot = if (postpaid) null else creationSlotId
-                        execute("制作结果未确认，请在原音色菜单查询状态，不要重复提交。") { report ->
+                        execute("制作结果未知，请先在原音色菜单查询状态，以免重复提交。") { report ->
                             val origin = feedback.visit
                             val sample = try { PersonalVoices.readSample(context, uri) }
                             catch (cancelled: CancellationException) { throw cancelled }
                             catch (_: Exception) {
-                                report("录音读取失败，请检查文件格式、大小与访问权限；本次未提交制作。")
+                                report("录音读取失败，请检查文件格式、大小与访问权限。")
                                 return@execute
                             }
                             try {
@@ -699,7 +699,7 @@ private fun AccountField(label: String, value: String, readOnly: Boolean, secret
 }
 
 internal fun voiceStatus(voice: PersonalVoices.Voice): String = when {
-    voice.uncertain -> "提交结果未知，请查询原音色，不要重新制作"
+    voice.uncertain -> "提交结果未知，请先查询原音色状态"
     voice.catalogState == "Expired" -> "已到期"
     voice.catalogState == "Reclaimed" -> "已回收"
     voice.status == 1 || voice.catalogState == "Training" -> "训练中"

@@ -98,7 +98,7 @@ internal class PersonalVoices(private val file: File, private val transport: Acc
     }
     @Synchronized fun removeLocal(voice: Voice) {
         require(mutable.value.none { it.account == voice.account && it.id == voice.id && it.uncertain }) {
-            "提交结果未知，须保留原音色身份供查询，不能先移除再重新训练"
+            "提交结果未知，请保留原音色并查询状态"
         }
         persist(mutable.value.filterNot { it.account == voice.account && it.id == voice.id })
         removed.add(voice.account to voice.id)
@@ -203,8 +203,8 @@ internal class PersonalVoices(private val file: File, private val transport: Acc
             save(updated(current, request("get_voice", account.key, identity(current))))
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) {
-            find(voice.id, config)?.let { save(it.copy(error = "查询未确认；不会重新训练，请手动查询")) }
-            throw IllegalStateException("查询未确认；不会重新训练，请手动查询")
+            find(voice.id, config)?.let { save(it.copy(error = "暂时无法确认音色状态，请重新查询")) }
+            throw IllegalStateException("暂时无法确认音色状态，请重新查询")
         } finally { finish(voice.account, voice.id) }
     }
     /** Requires explicit recording consent and a user submit action. No auto polling. */
@@ -214,7 +214,7 @@ internal class PersonalVoices(private val file: File, private val transport: Acc
         require(name.isNotBlank()) { "请填写音色名称" }
         // A new custom ID must not be a disguised retry of an interrupted paid submission.
         require(state.value.none { it.account == account.fingerprint && it.uncertain }) {
-            "此账户存在提交结果未知的音色，请先查询原音色，不能生成新 ID 重训"
+            "此账户有待确认的音色，请先查询原音色状态"
         }
         val id = trainingIdentity(slotId)
         begin(account.fingerprint, id, true)
@@ -240,8 +240,8 @@ internal class PersonalVoices(private val file: File, private val transport: Acc
                 // No business rejection code has a verified non-execution contract here either.
                 // Keep the durable identity until a successful query confirms its state.
                 save(voice.copy(status = -1, uncertain = true,
-                    error = "训练结果未知；仅查询原音色，不会重复训练"), false)
-                throw IllegalStateException("训练提交未确认，请查询原音色 $id；不会自动重试")
+                    error = "训练结果未知，请查询原音色状态"), false)
+                throw IllegalStateException("训练提交状态未知，请查询原音色 $id")
             }
             return id
         } finally { sample.clear(); finish(account.fingerprint, id) }
@@ -297,7 +297,7 @@ internal class PersonalVoices(private val file: File, private val transport: Acc
             catalogState = when (status) { 1 -> "Training"; 2 -> "Success"; 4 -> "Active"; 3 -> ""; else -> voice.catalogState },
             remaining = root.optInt("available_training_times", voice.remaining), demo = demo,
             uncertain = voice.uncertain && status !in 1..4,
-            error = if (voice.uncertain && status !in 1..4) "状态仍未知；请查询原音色，不会重复训练" else "")
+            error = if (voice.uncertain && status !in 1..4) "状态仍未知，请查询原音色" else "")
     }
     private fun queryFailure(http: Int) = PersonalVoiceQueryFailure(when (http) {
         401 -> "音色查询鉴权失败：HTTP 401，请核对语音 API Key。"

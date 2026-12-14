@@ -62,6 +62,11 @@ class ModelFailureDetailsTest {
             modelFailureDetails(ModelFailure.REQUEST, diagnostic.copy(providerDetail = null)))
     }
 
+    @Test fun timeoutKeepsItsDiagnosticCodeAndUsesAShortSummary() {
+        assertEquals("请求超时", ModelFailure.TIMEOUT.userMessage)
+        assertEquals("TIMEOUT\n\n模型请求超时。", modelFailureDetails(ModelFailure.TIMEOUT))
+    }
+
     @Test fun emptyToolTerminalExplainsTheMissingOutputWithoutSuggestingAutomaticReplay() {
         val transport = ModelTransportDiagnostic(
             ModelTransportPhase.DECODING, ModelTransportCause.PROTOCOL, ModelRequestKind.POST,
@@ -71,7 +76,7 @@ class ModelFailureDetailsTest {
             val details = modelFailureDetails(ModelFailure.PROTOCOL,
                 ModelRequestDiagnostic(transport = transport.copy(terminalOutputCount = count)))
             assertEquals(count == 0, details.contains("最终输出列表为空"))
-            assertTrue(details.contains("不会自动重发请求"))
+            assertFalse(details.contains("自动重发"))
             assertTrue(details.contains("请尝试其他模型或接口"))
         }
     }
@@ -91,7 +96,7 @@ class ModelFailureDetailsTest {
             val details = modelFailureDetails(ModelFailure.PROTOCOL, diagnostic)
             assertTrue(details.startsWith("PROTOCOL\n\n"))
             assertTrue(details.contains(description))
-            assertTrue(details.contains("未执行"))
+            assertFalse(details.contains("未执行"))
             assertFalse(details.contains(issue.name))
             assertFalse(details.contains("DECODING"))
         }

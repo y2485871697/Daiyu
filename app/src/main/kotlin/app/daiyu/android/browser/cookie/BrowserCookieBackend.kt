@@ -261,7 +261,7 @@ class BrowserCookieBackend(
             }
             synchronized(lock) {
                 if (clean && work == 0) requests.remove(this)
-                // Retain failed cleanup for a later explicit close/cancel, never replay a cookie action.
+                // A later close or cancel can finish pending cookie cleanup.
                 cleanupQueued = false
                 terminal = true
             }

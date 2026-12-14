@@ -99,7 +99,7 @@ class ControllerReplyStartRejectionTest : InstrumentationTestCase() {
         assertEquals(assistant.id, failure.id)
         assertEquals(assistant.runId, failure.runId)
         assertEquals(RunStatus.INTERRUPTED, failure.status)
-        assertEquals("回复未能启动；消息已保存，未自动重发", failure.error)
+        assertEquals("消息已保存，但回复启动失败", failure.error)
         assertEquals(failure.error, controller.problem)
         assertEquals("model must never open", 0, fixture.opens.get())
         return user to assistant

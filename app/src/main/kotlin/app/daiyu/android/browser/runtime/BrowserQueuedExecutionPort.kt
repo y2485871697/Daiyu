@@ -31,7 +31,7 @@ interface AsyncBrowserBackend {
 }
 
 /**
- * Worker-thread synchronous facade over a genuinely asynchronous UI backend. No retries are made.
+ * Synchronous worker interface to the asynchronous UI backend. Each call queues one operation.
  * Once backend admission begins, timeout/interruption remains Unknown and cleanup is best effort.
  * Before admission, failure seals the queue entry without retiring the untouched page.
  */

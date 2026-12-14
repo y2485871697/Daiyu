@@ -71,7 +71,7 @@ data class PersonalVoiceCascadeUse(
  * - immediately before EACH upload, consume with the same ticket and exact text being sent;
  * - enforce the returned reservation as a playback-duration cap, and never reuse a returned use;
  * - revoke on stop/owner retirement/config save/account change, before releasing old output;
- * - no automatic retry, fallback, refund or restoration after a denied/failed attempt.
+ * - a denied or failed attempt consumes the grant.
  *
  * Callbacks run under this object's lock, must be cheap, and must not call back into the grant.
  * They are rechecked at bind/consume/isActive; exceptions fail closed. Cancellation of already

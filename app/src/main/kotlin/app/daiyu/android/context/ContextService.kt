@@ -37,7 +37,7 @@ data class PreparedContext(val messages: List<Message>, val estimatedTokens: Lon
 data class ArchivePage(val messages: List<Message>, val nextOffset: Int?, val total: Int,
     val videoSidecars: Map<String, String> = emptyMap())
 class ContextCapacityExceededException(val estimatedTokens: Long, val budgetTokens: Long) :
-    IllegalStateException("上下文超出发送预算；保留原文，未准备发送")
+    IllegalStateException("上下文超出发送预算")
 
 /** Real entry points: displayHistory and prepareSend share the authoritative messages table. */
 class ContextService internal constructor(private val store: ConversationDatabase, private val blobs: PrivateBlobs,
@@ -304,7 +304,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
                 tail = logical.drop(surfaceCut)
                 val rawCut = originalLogical.size - tail.size
                 require(rawCut > 0 && TokenTailCompression.isSafeCut(originalLogical, rawCut) &&
-                    originalLogical.drop(rawCut) == tail) { "当前摘要尾部与原文不一致；保留原文" }
+                    originalLogical.drop(rawCut) == tail) { "摘要尾部与原文不一致" }
                 logicalCut = rawCut
                 count = rawCut
             } else {
@@ -351,7 +351,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
                 reduced -> RuntimeDiagnostics.Code.SUMMARY_REDUCED
                 else -> RuntimeDiagnostics.Code.SUMMARY_NOT_REDUCED
             }, count = originalTokens, size = candidateTokens)
-            require(summary.isNotEmpty() && reduced) { "压缩未缩小；保留原文" }
+            require(summary.isNotEmpty() && reduced) { "压缩后上下文没有变短" }
             // Validate the actual wrapped summary plus retained tail and new input BEFORE publishing.
             val retainedVideoWeights = videoWeights.filterKeys { key -> MessageHistory.expand(tail).any { it.id.value == key } }
             requireCapacity(policy, listOf(replacement) + tail + pending, retainedVideoWeights)
@@ -441,7 +441,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
             put("id", archive); put("conversation_id", id.value); put("prefix_count", count)
             put("revision", revision); put("summary", summary); put("blob_hash", reference.locator)
             put("created", System.currentTimeMillis()); put("active", 1)
-        }) != -1L) { "摘要未持久化；保留原上下文" }
+        }) != -1L) { "摘要保存失败" }
     }
 
     /** Registry authorization and payload reads share one SQLite snapshot; no table writes. */
@@ -544,7 +544,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
         copyAssets: ((List<Message>, List<Message>) -> List<Message>)?): ConversationId = transactions.run { db ->
         ensureIdle(db, id)
         check(videos != null || !app.daiyu.android.storage.SQLiteMessageVideoStore.hasVideos(db, id.value)) {
-            "此操作尚不能重新绑定原视频，未修改会话"
+            "此操作暂不支持重新关联原视频"
         }
         val original = read(db, id)
         verifyArchives(db, id, original)
@@ -655,7 +655,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
         require(selected.status == RunStatus.COMPLETED)
         if (replacementUserText != null) require(selected.role == "user" && replacementUserText.isNotBlank())
         val cutoff = original.indexOf(selected) + 1
-        require(isHistoryClosedPrefix(original, cutoff)) { "修订截点分离历史所有者与补充消息；未修改原文" }
+        require(isHistoryClosedPrefix(original, cutoff)) { "修订范围需要同时包含原消息和补充消息" }
         // Editing a supplement requires dropping the owner's subsequent assistant segments,
         // not merely replacing text. This path cannot safely reconstruct that provider turn.
         require(original.take(cutoff).none { owner -> owner.historySegments.any { segment ->

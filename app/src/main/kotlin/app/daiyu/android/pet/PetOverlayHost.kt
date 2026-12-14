@@ -188,7 +188,7 @@ internal class PetOverlayHost(
         }
     }
     private fun reportCleanupError() {
-        onState(PetOverlayState.ERROR, "桌宠悬浮窗清理结果未知；保留清理句柄并禁止创建新窗口")
+        onState(PetOverlayState.ERROR, "悬浮窗清理结果未知，暂时无法创建新窗口")
     }
     private fun removeAndReport(state: PetOverlayState, message: String? = null) {
         if (owner.remove()) onState(state, message) else reportCleanupError()

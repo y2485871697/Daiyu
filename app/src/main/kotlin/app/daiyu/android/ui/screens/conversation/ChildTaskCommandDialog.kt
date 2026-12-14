@@ -58,11 +58,11 @@ internal fun ChildTaskCommandDialog(source: ChildTaskRecord, kind: ChildTaskComm
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("目标 ${source.owner.childRunId} · 修订 ${source.revision}。只接受完整身份与此修订，不改变原输入或结果。新请求可能产生模型费用。")
                 if (kind == ChildTaskCommandKind.APPEND)
-                    Text("等待原任务成功并且旧传输真正排空后，以原任务输入和结果作为上下文发送追加指令。这是关联的后续请求，不会修改旧请求。原结果不明确时不会自动新派。")
+                    Text("原任务成功且连接关闭后，将用原输入和结果发送一条新的追加请求。")
                 else Text("旧任务保留，新的请求保留来源关联；替换会请求停止旧任务，但必须等其真正排空后才能发送。")
                 if (risk) Text("重要：旧请求可能已经执行或已计费，即使没有结果或请求停止也不能撤销。新派可能重复执行及产生重复费用；仅本次确认允许新请求。",
                     modifier = Modifier.testTag("child-command-execution-warning"))
-                if (source.status == ChildTaskStatus.NOT_EXECUTED) Text("旧任务明确未执行；本次操作明确派发一个新请求。")
+                if (source.status == ChildTaskStatus.NOT_EXECUTED) Text("旧任务未执行，本次将发送新请求。")
                 OutlinedTextField(profile, { if (!busy && !consumed) profile = it }, label = { Text("已绑定的子模型配置 ID") }, enabled = !busy && !consumed,
                     colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(cursorColor = materialImeCursorColor(androidx.compose.material3.MaterialTheme.colorScheme.primary), errorCursorColor = materialImeCursorColor(androidx.compose.material3.MaterialTheme.colorScheme.error)),
                     modifier = Modifier.managedInput(),

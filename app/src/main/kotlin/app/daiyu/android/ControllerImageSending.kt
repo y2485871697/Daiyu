@@ -36,7 +36,7 @@ internal sealed interface ImageSendResult {
         val runId: RunId, val images: List<ImageAttachment>) : ImageSendResult
     data class Rejected(override val owner: ImageAttachmentOwner, override val revision: Long,
         val reason: String) : ImageSendResult
-    /** May have committed. Retain drafts AND published assets; do not retry the request. */
+    /** The request may have committed, so retain both drafts and published assets. */
     data class Unknown(override val owner: ImageAttachmentOwner, override val revision: Long,
         val userId: MessageId?, val assistantId: MessageId?) : ImageSendResult
 }
@@ -129,7 +129,7 @@ internal class ControllerImageAttempt(
     fun reserve(database: ConversationDatabase): ImageSendResult? {
         journal.getString(key, null)?.let { encoded ->
             val saved = JSONObject(encoded)
-            // Another revision of an unresolved owner cannot bypass the no-replay fence.
+            // An unresolved owner covers all revisions.
             if (saved.getLong("revision") != revision || saved.getString("fingerprint") != fingerprint) {
                 return ImageSendResult.Unknown(owner, revision, null, null)
             }
@@ -178,7 +178,7 @@ internal class ControllerImageAttempt(
         saved.getString("assistant") == assistantId.value && saved.getString("run") == runId.value
 
     /** No reserve, UUID allocation, settings, model, asset publication, journal or database write.
-     * Missing rows, unreadable journals and contradictory receipts never permit a retry.
+     * Reconciliation needs a readable journal and consistent receipts.
      * A lost journal is recoverable from the host's durably frozen identity plus SQLite pair.
      */
     fun readReceipt(database: ConversationDatabase): ImageSendResult = try {

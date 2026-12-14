@@ -39,7 +39,7 @@ class VoiceAccountNoticeContractTest(unittest.TestCase):
         self.assertIn('名额读取失败', sync)
         self.assertIn('resources.voices.importPurchased(speech!!, a, s, p)', sync)
         self.assertNotIn('不要重复提交', sync)
-        self.assertIn('制作结果未确认，请在原音色菜单查询状态，不要重复提交。', self.panel)
+        self.assertIn('制作结果未知，请先在原音色菜单查询状态，以免重复提交。', self.panel)
 
 if __name__ == '__main__':
     unittest.main()

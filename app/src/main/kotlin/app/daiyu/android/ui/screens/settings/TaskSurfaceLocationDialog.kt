@@ -43,7 +43,7 @@ internal fun TaskSurfaceLocationDialog(
     AlertDialog(onDismissRequest = { answer(null) },
         modifier = Modifier.testTag("task-surface-location-dialog"),
         title = { Text("选择本次运行的执行位置") },
-        text = { Text("只选择位置，不授予屏幕读取或动作权限，也不批准后台整计划。后台不支持时本次不执行，不回退前台。请不要清理应用。取消后本运行不会再次询问。") },
+        text = { Text("本次仅选择执行位置，屏幕操作和后台计划需另行授权。后台不可用时任务将停止。请保持应用运行，取消后本次任务不再询问。") },
         confirmButton = {
             Column {
                 TextButton(onClick = { answer(TaskSurface.FOREGROUND) }, modifier = Modifier.testTag("task-surface-location-foreground")) { Text("本次使用前台") }

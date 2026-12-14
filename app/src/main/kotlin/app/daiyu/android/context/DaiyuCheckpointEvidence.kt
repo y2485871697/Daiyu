@@ -34,7 +34,7 @@ internal object DaiyuCheckpointEvidence {
                 if (requests.isNotEmpty()) appendLine("近期短用户消息仅用于核对意图，不证明执行结果：")
                 requests.forEach { (order, text) -> appendLine(JSONObject().put("source_message", order).put("user_text", text)) }
             }
-            require(text.length <= MAX_CHARS) { "原文状态凭据超出预算；保留原文" }
+            require(text.length <= MAX_CHARS) { "原文中的任务状态信息过长" }
             return text
         }
 
@@ -51,7 +51,7 @@ internal object DaiyuCheckpointEvidence {
                     identity.containsMatchIn(line) && stale.findAll(line).any { claim ->
                         !negated.containsMatchIn(line.take(claim.range.first).split('，', '。', ';', '；', ',').last())
                     }
-                }) { "摘要将已结束的运行 ${run.id} 写回待办；保留原文" }
+                }) { "摘要将已结束的任务 ${run.id} 列为了待办" }
             }
             return summary + "\n" + FOOTER + "\n" + latest.sortedBy { it.order }.joinToString("\n") { "  - ${it.json()}" }
         }
@@ -64,7 +64,7 @@ internal object DaiyuCheckpointEvidence {
             cancellation.check()
             if (row.role == Message.ASSISTANT_ROLE && row.status == RunStatus.COMPLETED) {
                 row.blocks.filterIsInstance<MessageBlock.Tool>().mapNotNullTo(runs) { observedRun(order, it) }
-                require(runs.size <= MAX_EVENTS) { "原文状态凭据过多；保留原文" }
+                require(runs.size <= MAX_EVENTS) { "原文中的任务状态记录过多" }
             }
             if (row.role == Message.USER_ROLE && row.blocks.all { it is MessageBlock.Text } && row.protocolItems.isEmpty()) {
                 val text = row.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }.trim()

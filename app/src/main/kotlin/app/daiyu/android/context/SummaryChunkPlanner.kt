@@ -59,7 +59,7 @@ internal class SummaryChunkPlanner(
         private var pendingUnits = 0L
         private fun fits(bodyUnits: Long) = tokens(prefix + bodyUnits) + 16 <= budget
         private fun emit(body: String) {
-            require(chunks.size < maxChunks) { "摘要源分块超过${maxChunks}块；保留原文" }
+            require(chunks.size < maxChunks) { "摘要分块超过 ${maxChunks} 块" }
             chunks += body
         }
         private fun flush() {

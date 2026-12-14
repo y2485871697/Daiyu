@@ -56,8 +56,8 @@ internal fun ShizukuApprovalHost(
     }
     val preview = remember(controller, revision) { controller.shizukuPreparation() }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Shizuku 应用内许可默认放行；发送时仅授权本次精确命令、UID 和超时，不自动重试。")
-        Text("系统访问仍须在 Shizuku 设置页真实授权；此处不会自动请求权限、切换身份或执行探测命令。UID 0 为 Root，UID 2000 为 ADB shell，均非普通应用 UID。")
+        Text("Shizuku 应用内许可默认开启，授权范围仅限本次命令、UID 和超时时间。")
+        Text("请在 Shizuku 设置页授权。UID 0 为 Root，UID 2000 为 ADB shell。")
         OutlinedTextField(uid, { uid = it }, label = { Text("精确 UID：0 或 2000（必选，无默认值）") },
             enabled = preview == null, singleLine = true,
             colors = OutlinedTextFieldDefaults.colors(cursorColor = materialImeCursorColor(MaterialTheme.colorScheme.primary), errorCursorColor = materialImeCursorColor(MaterialTheme.colorScheme.error)),
@@ -85,13 +85,13 @@ internal fun ShizukuApprovalHost(
                     if (saved != null && active.get() && isCurrent()) accepted(prepared, saved)
                 }) {
                     controller.rejectShizuku(prepared)
-                    error = "命令已失效；未重复发送。"
+                    error = "命令已失效。"
                 }
             }
         })
         preview?.let {
-            Text("运行：${it.runId.value}；准备或清理中，UNKNOWN 不自动重试。")
-            TextButton(onClick = { controller.rejectShizuku(it) }) { Text("停止准备（不重试）") }
+            Text("任务 ${it.runId.value} 正在准备或清理。")
+            TextButton(onClick = { controller.rejectShizuku(it) }) { Text("停止准备") }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         controller.problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }

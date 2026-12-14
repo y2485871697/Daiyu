@@ -137,7 +137,7 @@ class RunnerCheckpointTest {
         assertEquals(RunStatus.INTERRUPTED, result.status)
         assertFalse(opened)
         assertFalse(executed)
-        assertTrue(result.error!!.contains("未自动重发"))
+        assertEquals("上次运行中断", result.error)
     }
 
     @Test fun legacyCompletedReceiptLossNeverWritesFailedOverCompleted() {

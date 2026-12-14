@@ -31,7 +31,7 @@ class ToastConciseCopyContractTest(unittest.TestCase):
 
     def test_unconfirmed_operations_do_not_claim_failure_or_success(self):
         controller = self.text('ChatController.kt')
-        for reason in ['系统操作结果未确认', '副屏清理结果未确认', '生成保存或清理结果未确认']:
+        for reason in ['系统操作结果未确认', '无法确认屏幕控制权是否已释放', '生成保存或清理结果未确认']:
             self.assertIn('"' + reason + '"', controller)
         self.assertNotIn('原资源保留，不自动重连或重发', controller)
 
@@ -68,7 +68,7 @@ class ToastConciseCopyContractTest(unittest.TestCase):
 
     def test_backup_protocol_match_is_not_rewritten_as_display_copy(self):
         controller = self.text('ChatController.kt')
-        self.assertIn('"备份来源已变化；未自动重试" -> "源数据已变化，请重新导出"', controller)
+        self.assertIn('"备份来源已变化" -> "源数据已变化，请重新导出"', controller)
 
     def test_voice_notices_keep_the_error_without_draft_tails(self):
         for path in ['voice/ComposerDictationHost.kt', 'voice/offline/OfflineComposerHost.kt',

@@ -4,7 +4,7 @@ import app.daiyu.android.domain.*
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.locks.LockSupport
 
-/** An in-process display receipt, never permission to replay a request after recovery. */
+/** Display receipt scoped to the current process. */
 class ReplyAdmissionGate {
     data class Source(val id: MessageId, val role: String, val blocks: List<MessageBlock>,
         val reasoning: List<Pair<String, String>>)

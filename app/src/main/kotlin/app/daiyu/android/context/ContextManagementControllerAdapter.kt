@@ -150,7 +150,7 @@ internal class ControlledContextManagementAdapter(
     override fun cancel() {
         val pending = active ?: return
         mutable.value = mutable.value.copy(cancellationRequested = true,
-            notice = "正在取消并等待准备退出；不会自动重试。已提交的档案不会被撤回。")
+            notice = "正在取消，已提交的档案仍然有效。")
         // Must be outside the controller monitor: callbacks cancel an active summary transport.
         pending.lease.cancellation.cancel()
     }
@@ -207,7 +207,7 @@ internal class ControlledContextManagementAdapter(
                     mutable.value = mutable.value.copy(operation = null, cancellationRequested = false)
                     if (operation == ContextManagementOperation.SELECT && lease.cancellation.isCancelled) {
                         mutable.value = mutable.value.copy(confirmingCompression = false, requiresRefresh = true,
-                            notice = "本次目标选择已取消；未发起摘要或聊天请求。请刷新后重新选择。")
+                            notice = "已取消选择，请刷新后重新选择。")
                         return@publish
                     }
                     result.fold(onSuccess = success, onFailure = { failure ->
@@ -215,13 +215,13 @@ internal class ControlledContextManagementAdapter(
                         mutable.value = mutable.value.copy(requiresRefresh = true,
                             notice = when {
                                 operation == ContextManagementOperation.SELECT ->
-                                    "摘要目标不可用、已取消或上下文已变化；未发起摘要或聊天请求。请刷新后重新选择。"
+                                    "摘要目标已失效或上下文已变化，请刷新后重新选择。"
                                 mutation && failure is SummaryProfileChangedException ->
-                                    "摘要目标或 profile 版本已改变；未发起请求。请刷新目标并重新明确确认费用。"
+                                    "摘要配置已变化，请刷新并重新确认费用。"
                                 mutation && failure is CancellationException ->
-                                    "准备因取消退出；本操作未改写原始消息。档案提交结果请只刷新核对，不自动重试。"
-                                mutation -> "压缩结果未确认；本操作未改写原始消息。请只刷新核对，不自动重试或回退聊天模型。"
-                                else -> "本机上下文或档案不可用或已变化；请刷新。未发起摘要或聊天请求。"
+                                    "已取消准备，请刷新查看档案状态。"
+                                mutation -> "压缩结果未知，请刷新查看档案状态。"
+                                else -> "无法读取当前上下文或档案，请刷新。"
                             })
                     })
                 }

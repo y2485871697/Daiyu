@@ -100,8 +100,8 @@ fun GenerationSettingsScreen(
     }
     SettingsScaffoldPage(title = "独立生成模型设置", onBack = onBack, modifier = modifier) {
         item(key = "generation_explanation") {
-            SettingsNote("仅保存生成配置，不使用聊天模型，不联网、不探测能力，也不授权付费运行。生成使用当前配置；保存本身不会发起付费请求。")
-            SettingsNote("endpoint 必须是服务商完整 HTTPS 生成地址；不会补路径或自动选择协议。支持自然语言比例、尺寸与分辨率；附加请求体保留原字段，并在发送前校验。")
+            SettingsNote("生成配置保存在本机。付费生成需另行授权。")
+            SettingsNote("请填写完整的 HTTPS 生成地址并选择协议。支持用自然语言指定比例、尺寸和分辨率。附加请求体保留原字段，发送前会校验。")
             draft.accountScope?.let { SettingsNote("持久账户范围：$it") }
         }
         draft.profiles.forEachIndexed { index, profile ->
@@ -150,7 +150,7 @@ fun GenerationSettingsScreen(
         }
         item(key = "generation_downloads") {
             SettingsSectionTitle("单独选择下载权限范围")
-            SettingsNote("空集合禁止下载。只接受小写精确 HTTPS host（每行一个域名），不能输入 URL、端口、IP、通配符、空白或后缀匹配。不会自动加入 endpoint 的 host。")
+            SettingsNote("每行填写一个完整的小写 HTTPS 域名，生成服务域名也需单独填写。留空将禁止下载。请勿包含 URL、端口、IP、通配符或空格。")
             SettingsCard {
                 SettingsTextField("允许下载的精确 host", draft.downloadHosts,
                     { onDraftChange(draft.copy(downloadHosts = it, downloadHostsReviewed = false)) }, multiline = true, enabled = enabled)

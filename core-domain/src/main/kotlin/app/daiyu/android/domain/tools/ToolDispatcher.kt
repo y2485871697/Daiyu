@@ -8,7 +8,7 @@ import app.daiyu.android.domain.runtime.RunExecutionOwner
 sealed interface DispatchOutcome {
     data class NotExecuted(val code: String) : DispatchOutcome
     data class Confirmed(val payload: String, val isError: Boolean, val replayed: Boolean = false) : DispatchOutcome
-    /** This invocation OR a semantically equivalent earlier effect may have executed. Never auto-retry. */
+    /** This call or an equivalent earlier call may already have taken effect. */
     data class Unknown(val code: String) : DispatchOutcome
 }
 data class ToolDispatchResult(val callId: ToolCallId, val outcome: DispatchOutcome)

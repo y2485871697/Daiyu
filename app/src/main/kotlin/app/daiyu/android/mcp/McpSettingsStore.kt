@@ -196,7 +196,7 @@ internal class McpSettingsStore private constructor(context: Context, private va
                 McpServer(McpJson.text(item, "id"), McpJson.text(item, "label"), McpJson.text(item, "endpoint"), McpJson.text(item, "bearer"),
                     hasPolicy && item.getBoolean("enabled"), tools, allowed, disabled)
             })
-        } catch (_: Exception) { throw IllegalStateException("MCP 私有配置不可读；未执行，请修复服务器配置") }
+        } catch (_: Exception) { throw IllegalStateException("无法读取 MCP 私有配置，请检查服务器设置") }
     }
     private fun key(): SecretKey {
         testKey?.let { return it() }

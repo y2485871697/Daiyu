@@ -77,7 +77,7 @@ internal class GenerationSettingsEditor private constructor(
             load()
         }
 
-        /** Explicit reload discards the unsaved draft; it is never an automatic corruption repair. */
+        /** Explicit reload discards the unsaved draft. */
         fun reload() {
             if (state.loading || state.saving) return
             started = true

@@ -40,7 +40,7 @@ internal fun SessionGatewaySettingsScreen(
                     { onDraftChange(draft.copy(keyField = it)) }, enabled = enabled)
             }
             SettingsNote("坏正则不命中。身份键按字面写入顶层；不能覆盖运行时协议字段。")
-            SettingsNote("仅默认继承 / gjson 有已核实的执行语义；不发送 TTL、store 或 project。会话身份不保证服务端缓存留存。")
+            SettingsNote("支持默认继承和 gjson。缓存保留时间由服务端决定。")
             draft.unsupportedSemantics()?.let { SettingsNote(it, error = true) }
             if (validationError != null) SettingsNote(validationError, error = true)
         }

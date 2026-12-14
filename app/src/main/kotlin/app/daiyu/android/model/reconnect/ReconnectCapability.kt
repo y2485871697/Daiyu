@@ -6,14 +6,14 @@ import app.daiyu.android.model.ProviderProtocol
 
 /** Capability is a transport contract, NOT a protocol name, reconnect preference, or SSE id. */
 enum class ReconnectCapability(val supported: Boolean, val userMessage: String) {
-    REQUEST_RETRY(true, "支持重试当前模型请求；已执行的本地工具不会再次运行"),
-    TRANSPORT_RESUME(true, "原会话支持只读取尚未确认事件的恢复；不会重新提交请求或工具结果"),
-    RESPONSES_UNSUPPORTED(false, "当前 Responses 接入不支持无重发恢复；未重新 POST 模型请求或工具结果"),
-    MESSAGES_UNSUPPORTED(false, "当前 Messages 接入不支持无重发恢复；未重新 POST 模型请求或工具结果"),
-    CHAT_COMPLETIONS_UNSUPPORTED(false, "当前 Chat Completions 接入不支持无重发恢复；未重新 POST 模型请求或工具结果"),
-    GEMINI_UNSUPPORTED(false, "当前 Gemini 接入不支持无重发恢复；未重新 POST 模型请求或工具结果"),
-    UNKNOWN_TRANSPORT(false, "当前模型恢复能力未确认；未重新发送请求"),
-    NOT_RESUMABLE(false, "当前模型会话未实现无重发恢复；未重新发送请求"),
+    REQUEST_RETRY(true, "仅重试当前模型请求，复用已有的本地工具结果"),
+    TRANSPORT_RESUME(true, "从上次确认的位置继续读取原会话"),
+    RESPONSES_UNSUPPORTED(false, "当前 Responses 接口不支持断点续传"),
+    MESSAGES_UNSUPPORTED(false, "当前 Messages 接口不支持断点续传"),
+    CHAT_COMPLETIONS_UNSUPPORTED(false, "当前 Chat Completions 接口不支持断点续传"),
+    GEMINI_UNSUPPORTED(false, "当前 Gemini 接口不支持断点续传"),
+    UNKNOWN_TRANSPORT(false, "无法确认当前模型是否支持断点续传"),
+    NOT_RESUMABLE(false, "当前模型会话不支持断点续传"),
     SESSION_UNAVAILABLE(false, "原模型会话当前不能安全恢复；未新建会话或重新发送请求"),
 }
 

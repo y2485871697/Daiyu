@@ -16,7 +16,7 @@ data class TitleModelBinding(val providerId: String, val modelId: String) {
 data class TitleModelSettings(val enabled: Boolean = false, val binding: TitleModelBinding? = null, val revision: String? = null)
 data class TitleModelProfile(val binding: TitleModelBinding, val provider: ModelSettings)
 
-class TitleModelUnavailableException : IllegalStateException("独立标题模型失绑定或配置不可用；未回退主模型")
+class TitleModelUnavailableException : IllegalStateException("独立标题模型配置不可用，请检查模型绑定")
 
 /** A dedicated encrypted ModelSettingsStore plus a fail-closed metadata gate. No main-store reads.
  * All operations are worker-only. Changing a profile requires a NEW opaque binding; an old frozen

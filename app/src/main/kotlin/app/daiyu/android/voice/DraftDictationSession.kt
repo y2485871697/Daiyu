@@ -18,7 +18,7 @@ data class DictationDraftTarget(
 }
 
 interface DraftDictationHost {
-    /** Request permission in the Activity; never automatically resume recognition after permission. */
+    /** Activity requests permission. Recognition starts on the next user action. */
     fun permissionRequired(target: DictationDraftTarget)
     fun partial(target: DictationDraftTarget, text: String)
     /** Offer an editable draft. No callback in this package sends a chat request. */

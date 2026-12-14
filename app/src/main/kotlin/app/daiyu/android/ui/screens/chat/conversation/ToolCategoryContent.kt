@@ -112,10 +112,10 @@ private fun humanFileSize(bytes: Long): String = when {
 
 @Composable
 private fun InputDocument(document: ToolDisclosureUi, framed: Boolean) {
-    if (document.title in setOf("路径", "范围", "来源", "目标", "读取来源", "外部链接 · 不自动打开", "应用查询", "检索条件", "搜索条件", "技能查询", "历史查询", "资源", "授权文件URI", "授权目录URI")) {
+    if (document.title in setOf("路径", "范围", "来源", "目标", "读取来源", "外部链接", "应用查询", "检索条件", "搜索条件", "技能查询", "历史查询", "资源", "授权文件URI", "授权目录URI")) {
         val label = when (document.title) {
             "授权文件URI", "授权目录URI" -> "路径"
-            "外部链接 · 不自动打开" -> "链接"
+            "外部链接" -> "链接"
             "技能查询" -> "技能"
             "应用查询", "检索条件", "搜索条件", "历史查询" -> "查询"
             else -> document.title

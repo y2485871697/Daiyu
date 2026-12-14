@@ -36,7 +36,7 @@ class VoiceHttpResponse(val status: Int, val contentType: String?, val bytes: By
  * Implement with the parent's network stack. POST UTF-8 JSON, honor coroutine cancellation by
  * cancelling the actual call, close response bodies, bound bytes WHILE reading (including unknown
  * content-length), and do not follow redirects/forward credentials to a different origin.
- * No retry is implied (especially for billable generation). No request/response body logging.
+ * Each call represents one attempt. Keep request and response bodies out of logs.
  */
 fun interface VoiceHttpTransport {
     suspend fun execute(request: VoiceHttpRequest, maxResponseBytes: Int): VoiceHttpResponse

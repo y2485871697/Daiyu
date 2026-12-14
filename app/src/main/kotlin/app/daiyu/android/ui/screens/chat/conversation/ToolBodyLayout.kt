@@ -31,7 +31,7 @@ internal fun toolBodyLayout(category: String, details: ToolCategoryDetailsUi): T
         "skills" -> setOf("技能查询", "资源")
         "files" -> setOf("路径", "范围", "来源", "目标", "授权文件URI", "授权目录URI")
         "browser" -> setOf("搜索条件", "页面 · 已去除认证和查询参数")
-        "apps" -> setOf("应用查询", "外部链接 · 不自动打开")
+        "apps" -> setOf("应用查询", "外部链接")
         "generation" -> setOf("提示摘要", "文本摘要")
         "speech" -> setOf("文本摘要")
         "context" -> setOf("历史查询")
@@ -49,7 +49,7 @@ internal fun toolBodyLayout(category: String, details: ToolCategoryDetailsUi): T
     }
     val allInputTitles = setOf("检索条件", "技能查询", "资源", "路径", "范围", "来源", "目标", "匹配",
         "授权文件URI", "授权目录URI", "替换前", "替换后", "新名称", "工作目录", "命令", "会话输入",
-        "搜索条件", "页面 · 已去除认证和查询参数", "目标元素", "下载目标", "外部链接 · 不自动打开", "应用查询",
+        "搜索条件", "页面 · 已去除认证和查询参数", "目标元素", "下载目标", "外部链接", "应用查询",
         "提示摘要", "文本摘要", "历史查询", "压缩范围", "保留内容", "读取来源", "视觉问题", "任务说明", "指导内容")
     val inputs = rich.documents.filter { it.title in inputTitles }
     var documents = rich.documents.filterNot { it.title in allInputTitles }

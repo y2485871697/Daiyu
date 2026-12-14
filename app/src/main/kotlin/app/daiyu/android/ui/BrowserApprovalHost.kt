@@ -50,11 +50,11 @@ internal fun BrowserApprovalHost(
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("本次浏览器默认许可：${settings.access.name}")
-        Text("普通浏览动作无需重复批准；实际 URL、标签和参数在调用时严格校验，不自动创建目标。删除、付款、发布等业务确认仍须保留。history 默认允许记录；cookie 仅经同源校验后私有 offload，不返回明文。")
+        Text("普通浏览操作沿用本次授权，执行时核对 URL、标签和参数。删除、付款、发布等操作需单独确认。默认允许记录历史；Cookie 经同源校验后私有保存，明文对模型隐藏。")
         Button(enabled = preparation == null && draft.text.isNotBlank() && settings.access != BrowserAccess.DISABLED,
             modifier = Modifier.testTag("browser-prepare"), onClick = {
                 error = if (onPrepare(BrowserDefaultPermission.availableActions(settings.access), emptyList())) null
-                    else "无法准备当前运行；未发起浏览器请求。"
+                    else "无法启动本次浏览任务。"
             }) { Text("查看本次浏览器运行") }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
@@ -84,17 +84,17 @@ internal fun BrowserApprovalHost(
                             "\ntarget: ${write.effect.target}\nchange: ${write.effect.change}") }
                     }
                     childApproval?.invoke()
-                    Text("权限仅属于当前运行。child 按父权限交集独立绑定，不可借用父／sibling 的标签或授权。停止不撤销已发生效果；UNKNOWN 不自动重试。")
+                    Text("权限仅对本次任务有效。子任务在父任务授权范围内使用独立标签和权限。停止任务后，已提交的操作仍可能生效。")
                     if (!matches) Text("编辑器／助手／设置已变更：此运行准备失效。", color = MaterialTheme.colorScheme.error)
                     (problem ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
             confirmButton = {
                 Button(enabled = canSend, modifier = Modifier.testTag("browser-confirm"), onClick = {
-                    if (!onConfirm(preparation, preview, currentDraft)) error = "运行或草稿版本已失效；未重复发送。"
+                    if (!onConfirm(preparation, preview, currentDraft)) error = "任务或草稿已失效。"
                 }) { Text(if (canSend) "发送" else "等待接受／清理回执") }
             },
-            dismissButton = { TextButton(onClick = { cancel(preparation) }) { Text("取消／停止（不重试）") } },
+            dismissButton = { TextButton(onClick = { cancel(preparation) }) { Text("取消／停止") } },
         )
     }
 }

@@ -430,7 +430,7 @@ class RetainedChildTasks(private val store: ChildTaskStore, private val warningM
                     tasks[record.owner.childRunId] = it
                     inheritPauseGroup(it)
                     outstanding++; binding.outstanding++
-                    // From here on even an exception/null future lookup must never retry this write.
+                    // Claim the write before the future lookup, which may throw or return null.
                     request.attempted = true
                 }
             }

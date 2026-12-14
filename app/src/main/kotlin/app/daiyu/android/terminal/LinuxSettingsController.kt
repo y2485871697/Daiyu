@@ -130,9 +130,9 @@ class LinuxSettingsController internal constructor(
     // Keep the original object/reference even if rename made its active row appear/disappear.
     private sealed class PendingOperation(val failure: String) {
         class Approval(val approval: FrozenLinuxApproval) : PendingOperation(
-            "批准未获持久化确认；可能已经写入。请重试同一冻结预览，不要重建代次来重试。")
+            "授权可能已保存，请在同一预览中重新确认。")
         class Removal(val reference: LinuxGenerationRef) : PendingOperation(
-            "撤销未获持久化确认；本进程仍禁止该配置的新启动。请对同一代次重试撤销。")
+            "撤销状态未知，当前配置暂不可用。请对同一版本重新撤销。")
     }
     private var pending: PendingOperation? = null
 
@@ -213,7 +213,7 @@ class LinuxSettingsController internal constructor(
     }
 
     internal fun refresh(page: LinuxSettingsPageOwner): Boolean = submit(page,
-        failure = "读取或验证目录失败；不是空列表。未覆盖目录，已有显示可能过期。", invalidateListOnFailure = true) {
+        failure = "目录读取或验证失败，当前列表可能已过期。", invalidateListOnFailure = true) {
         val entries = catalog.load()
         val selected = catalog.selected()
         return@submit { state -> state.copy(entries = entries, selected = selected, listConfirmed = true, notice = "已读取并验证批准目录。") }

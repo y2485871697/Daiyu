@@ -106,14 +106,14 @@ class VoiceCreationCardsContractTest(unittest.TestCase):
         final = self.steps[2]
         for required in ('SettingsSwitchRow("我有权使用此录音并同意本次上传制作", agreed, enabled = enabled)',
                          'tag = "voice-training-submit"', 'if (!enabled || !agreed || sampleUri == null) null',
-                         'execute("制作结果未确认，请在原音色菜单查询状态，不要重复提交。")', 'PersonalVoices.readSample(context, uri)',
+                         'execute("制作结果未知，请先在原音色菜单查询状态，以免重复提交。")', 'PersonalVoices.readSample(context, uri)',
                          'if (!current() || feedback.visit != origin) throw CancellationException("account_page_changed")',
                          'resources.voices.create(speech!!, sample, n, slot, confirmed = true)',
                          'finally { sample.clear(); sampleUri = null; agreed = false }'):
             self.assertIn(required, final)
         self.assertNotIn('ask(', final)
         self.assertEqual(1, final.count('resources.voices.create('))
-        self.assertIn('本次未提交制作', final)
+        self.assertIn('录音读取失败，请检查文件格式、大小与访问权限。', final)
         self.assertLess(final.index('return@execute'), final.index('resources.voices.create('))
         self.assertIn('confirmation === pending && enabled', self.panel)
         self.assertIn('confirmation = null; operation?.cancel(); preview.stop()', self.panel)

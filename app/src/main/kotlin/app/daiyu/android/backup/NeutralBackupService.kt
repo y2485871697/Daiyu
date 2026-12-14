@@ -307,7 +307,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
         capture.static.forEach { include(it.source.sha256, staticGenerationOriginal(it)) }
         // Full scalar collection CAS, including insert/delete and inert runtime v4 observations.
         onStage("正在核对备份快照")
-        check(captureSelectedExport(configuration, conversationId, conversationIds).signature() == capture.signature()) { "备份来源已变化；未自动重试" }
+        check(captureSelectedExport(configuration, conversationId, conversationIds).signature() == capture.signature()) { "备份来源已变化" }
         val contents = JSONArray()
         originals.keys.sorted().forEach { hash -> contents.put(JSONObject().put("sha256", hash)
             .put("bytes", spool.original(hash).length())) }
@@ -425,7 +425,7 @@ class NeutralBackupService(private val store: ConversationDatabase, private val 
             var successful = false
             try {
             val duplicate = db.rawQuery("SELECT id FROM neutral_imports WHERE id=?", arrayOf(parsed.id)).use { it.moveToFirst() }
-            check(duplicate == duplicateSnapshot) { "导入身份在原件阶段已变化；未自动重试" }
+            check(duplicate == duplicateSnapshot) { "导入原件时备份标识已变化" }
             val textBackup = parsed.payload.getString("text_backup")
             val importedConversations = uniqueIds(objectOf(objectOf(textBackup).getString("payload"))
                 .getJSONArray("conversations"), "id")

@@ -141,7 +141,7 @@ fun BalanceSettingsScreen(runtime: BalanceRuntime, onBack: () -> Unit, modifier:
         )
         val option = draft.option
         if (option == null) {
-            Text("已恢复原型的精确 URL / RFC6901 路径；不会自动改写为点路径。")
+            Text("已恢复原型的 URL 和 RFC6901 路径。")
             OutlinedTextField(draft.amountPointer, { edit(draft.copy(amountPointer = it)) }, label = { Text("RFC6901 金额路径") },
                 singleLine = true, enabled = enabled, modifier = Modifier.managedInput().fillMaxWidth(),
                 colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(cursorColor = materialImeCursorColor(androidx.compose.material3.MaterialTheme.colorScheme.primary), errorCursorColor = materialImeCursorColor(androidx.compose.material3.MaterialTheme.colorScheme.error)),

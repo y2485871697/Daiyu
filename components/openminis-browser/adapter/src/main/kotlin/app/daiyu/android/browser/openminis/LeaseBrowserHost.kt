@@ -373,7 +373,7 @@ internal class LeaseBrowserHost(
         })
     }
 
-    /** Trusted host may retry only rejected enqueue, never replay a native destroy attempt. */
+    /** Only rejected enqueue is retryable; native destruction is a single attempt. */
     fun retryCleanup(lease: BrowserTabLease) {
         val slot = synchronized(lock) { slots[lease] } ?: return
         scheduleCleanup(slot)

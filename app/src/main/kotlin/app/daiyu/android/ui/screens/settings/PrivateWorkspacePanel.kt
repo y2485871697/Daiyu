@@ -167,7 +167,7 @@ internal fun rememberPrivateWorkspacePanel(suppliedFiles: PrivateWorkspaceFiles?
                                 android.system.OsConstants.EDQUOT)
                     } -> "存储空间不足，文件未完成传输；导入临时文件已清理"
                     failure is SecurityException -> "文件访问授权已失效，请重新选择文件"
-                    else -> "文件传输失败；请刷新检查结果，不会自动重试"
+                    else -> "文件传输失败，请刷新查看结果"
                 }
             }
             finally {

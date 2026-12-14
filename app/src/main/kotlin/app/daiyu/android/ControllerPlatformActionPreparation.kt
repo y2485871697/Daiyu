@@ -36,9 +36,9 @@ internal class ControllerPlatformActionPreparation(
         val route = synchronized(this) {
             if (cancelled || submitted) return TaskSurfaceDecision.NotExecuted("PLATFORM_PREPARATION_REVOKED", "原系统操作准备已失效")
             location ?: run {
-                val store = surfaceStore?.invoke() ?: return TaskSurfaceDecision.NotExecuted("TASK_SURFACE_SETTINGS_UNAVAILABLE", "执行位置设置不可用；未执行")
+                val store = surfaceStore?.invoke() ?: return TaskSurfaceDecision.NotExecuted("TASK_SURFACE_SETTINGS_UNAVAILABLE", "执行位置设置不可用")
                 val target = clockTarget()?.takeIf { it.isNotBlank() && it != ownPackage }
-                    ?: return TaskSurfaceDecision.NotExecuted("CLOCK_TARGET_UNAVAILABLE", "没有可解析的外部时钟；未执行")
+                    ?: return TaskSurfaceDecision.NotExecuted("CLOCK_TARGET_UNAVAILABLE", "找不到可用的时钟应用")
                 ControllerTaskSurface(this, store, ownPackage, target, false, admission = { !cancelled })
                     .also { location = it }
             }

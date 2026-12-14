@@ -10,7 +10,7 @@ import org.junit.Test
 class ModelHistoryTest {
     private val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("old-call"), "run_child_models", "{}"))
     private val old = Message(MessageId("old"), ConversationId("c"), RunId("old-run"),
-        Message.ASSISTANT_ROLE, listOf(tool), RunStatus.FAILED, "工具结果未知；禁止重放",
+        Message.ASSISTANT_ROLE, listOf(tool), RunStatus.FAILED, "工具结果未知，任务已停止。请先查看执行记录",
         protocolItems = listOf("opaque-provider-snapshot"))
 
     @Test fun unknownTerminalDiagnosticSurvivesProjectionWithoutAcceptingArbitraryText() {

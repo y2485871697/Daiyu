@@ -645,7 +645,7 @@ class VoiceCallControllerTest {
         val old = f.observations.single().body
         old(VoiceAssistantBody(owner, "", VoiceBodyStatus.STREAMING, browsing = true)); f.flush()
         assertTrue(c.state.value.browsing); assertFalse(c.state.value.searching)
-        val failure = "浏览器执行结果未确认；本轮已停止，未自动重试"
+        val failure = "浏览器操作结果未知，本轮已停止"
         old(VoiceAssistantBody(owner, "已有正文。", VoiceBodyStatus.FAILED,
             responseFailure = failure, browsing = true, searchCompletion = "late")); f.flush()
         assertTrue(c.state.value.active); assertTrue(c.state.value.responseFailed)

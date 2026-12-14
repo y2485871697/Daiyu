@@ -56,7 +56,7 @@ class McpSettingsScreenTest : WiredActivityTestCase() {
                 node("mcp-server-label").performTextReplacement("fixture")
                 node("mcp-server-endpoint").performTextReplacement("https://fixture.invalid/mcp")
                 node("mcp-settings-save").scrollToVisible().performClick()
-                awaitStatus("工具目录已刷新；可提交精确任务，尚未调用工具。")
+                awaitStatus("工具目录已刷新。")
                 assertEquals(1, opens)
                 assertEquals(listOf("initialize", "notifications/initialized", "tools/list"), methods.toList())
                 val id = store.snapshot().servers.single().id
@@ -131,7 +131,7 @@ class McpSettingsScreenTest : WiredActivityTestCase() {
                     .assertContentDescriptionEquals("刷新").assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
                 ui.onNodeWithText("刷新", substring = false).assertDoesNotExist()
                 node("mcp-refresh:$id").performTouchInput { click() }
-                awaitStatus("工具目录已刷新；可提交精确任务，尚未调用工具。")
+                awaitStatus("工具目录已刷新。")
                 assertEquals(2, opens)
                 assertEquals(2, methods.count { it == "tools/list" })
                 node(toggle).assertIsOff(); node("mcp-tool-enabled:$id:$longName").assertIsOff()
@@ -370,7 +370,7 @@ class McpSettingsScreenTest : WiredActivityTestCase() {
             node("mcp-tool-enabled:server:erase").assertDoesNotExist()
             click("mcp-server:server")
             click("mcp-refresh:server")
-            awaitStatus("工具目录已刷新；可提交精确任务，尚未调用工具。")
+            awaitStatus("工具目录已刷新。")
             assertEquals(listOf("initialize", "notifications/initialized", "tools/list"), methods.toList())
             val saved = store.snapshot().servers.single()
             assertTrue(saved.enabled)

@@ -612,7 +612,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 val acceptedCloudInput = meter?.let { it.pressureTokens ?: it.cloudInputTokens }
                 val manualCoversPressure = manual != null && acceptedCloudInput != null &&
                     base.pressureThresholdTokens?.let { acceptedCloudInput >= it } == true
-                // A manual attempt already handles this cloud pressure; do not retry it automatically.
+                // The manual attempt already covers this cloud usage update.
                 if (meter != null && (cloudPressure != null || manualCoversPressure) &&
                     (!meter.cloudCompactionAttempted || meter.pressureTokens != null)) {
                     contextState = state.copy(meter = meter.copy(cloudCompactionAttempted = true, pressureTokens = null))
@@ -646,7 +646,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 persistenceFailure?.let { throw it }
                 if (cancelled()) return false
                 if (candidate == null) {
-                    error = "没有可安全压缩的历史范围，已保留原文"
+                    error = "暂无可压缩的内容"
                     try { selectedRuntime.failed(checkNotNull(error)) } catch (_: Exception) { }
                     return false
                 }
@@ -677,7 +677,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 persistenceFailure?.let { throw it }
                 if (failure is PersistenceException) throw failure
                 if (cancelled()) return false
-                error = (failure as? ModelRequestException)?.userMessage ?: failure.message ?: "压缩失败，原始上下文保留"
+                error = (failure as? ModelRequestException)?.userMessage ?: failure.message ?: "压缩失败"
                 val failedRuntime = runtime ?: base
                 try {
                     if (runtime == null) failedRuntime.beginCompaction(compactionBoundary)
@@ -1060,7 +1060,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             val call = event.invocation
                             val prior = calls[call.id]
                             require(prior == null || prior == call) { "重复调用标识的内容不一致" }
-                            check(prior == null || pending.any { it.id == call.id }) { "模型重复请求已登记调用；未重复执行" }
+                            check(prior == null || pending.any { it.id == call.id }) { "模型重复请求了同一个工具调用" }
                             if (prior == null) {
                                 calls[call.id] = call
                                 pending.add(call)
@@ -1150,8 +1150,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                                     continuationText = beforeContinuationText
                                     restoreGuards(beforeGuardSize)
                                 }
-                                // An uncertain write or sink failure seals this run. Never retry
-                                // or issue a later checkpoint from a possibly dirty candidate.
+                                // An uncertain write seals the run because the candidate may already
+                                // have been persisted.
                                 if (failure !is ModelDeliveryRejectedException) sinkFailure = failure
                                 throw failure
                             }
@@ -1687,10 +1687,10 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             val wasReserved = terminalInfo.first
             val status = terminalInfo.second
             val baseError = if (failure is PersistenceException) "保存失败，已显示内容可能未落盘" else
-                if (failure is UnknownToolOutcomeException) "工具结果未知；已停止，禁止重放，请仅使用只读方式核实" +
+                if (failure is UnknownToolOutcomeException) "工具结果未知，任务已停止。请先查看执行记录" +
                     failure.codes.mapNotNull(::toolFailureDiagnostic).distinct().take(4).joinToString("、").let { if (it.isEmpty()) "" else "（原因：$it）" } else
                 if (failure is TransportReconnectDeadlineException) failure.detailedMessage else
-                if (failure is RepetitiveOutputException) "检测到模型${failure.surface}持续高度重复，已中止本次请求；已接收内容和工具结果已保留" else if (failure is ModelRequestException) failure.detailedMessage else "请求失败，请检查模型设置或网络"
+                if (failure is RepetitiveOutputException) "模型${failure.surface}高度重复，本次请求已中止" else if (failure is ModelRequestException) failure.detailedMessage else "请求失败，请检查模型设置或网络"
             // Close only ended, uncertain executions. This is a reported UNKNOWN, not a
             // result cache or a ledger confirmation; terminal cleanup is not a replay.
             val unknownIds = records.values.filter { it.disposition == ToolDisposition.UNKNOWN }
@@ -1734,7 +1734,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 } catch (_: Exception) { /* No write or recovery follows an uncertain receipt. */ }
             }
             val persistenceError = if (runtime !is AtomicRuntimeStore) "保存失败，已显示内容可能未落盘"
-            else "保存失败，无法确认终态是否已落盘；未重发请求或工具"
+            else "无法确认最终状态是否已保存"
             // In particular, a reserved COMPLETED state is not returned as success unless the
             // atomic reconciliation read actually confirms it.
             current = current.copy(status = if (status == RunStatus.COMPLETED) RunStatus.FAILED else status,
@@ -1755,7 +1755,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             }
             rejected.forEach { completeAdmission(it, SupplementAdmission.Rejected(it.message.id)) }
             val abandoned = synchronized(terminalLock) { pendingCompact.also { pendingCompact = null } }
-            try { abandoned?.completed?.invoke(false, "运行已结束；未执行压缩，原始上下文保留") } catch (_: Exception) { }
+            try { abandoned?.completed?.invoke(false, "任务已结束，无法压缩") } catch (_: Exception) { }
         }
     }
 }

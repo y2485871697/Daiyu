@@ -101,7 +101,7 @@ internal fun OfflineSpeechSettingsScreen(context: Context, onBack: () -> Unit, o
                     enabled = pack.enabled || SpeechInputPolicy.canEnable(pack.ready, pack.checking, pack.downloading),
                     tag = "offline-speech-enable") { if (ownerCurrent()) OfflineSpeechPack.setEnabled(context, it) }
             }
-            SettingsNote("识别在本机完成；文字填入草稿，不会自动发送。")
+            SettingsNote("本机识别后填入草稿，由你确认发送。")
         }
         item { SettingsCard { SettingsRow("关于离线语音", onClick = { if (ownerCurrent()) about = true }) } }
     }

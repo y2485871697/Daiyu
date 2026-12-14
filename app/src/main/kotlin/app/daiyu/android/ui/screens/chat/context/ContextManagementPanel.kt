@@ -126,7 +126,7 @@ internal fun ContextManagementRoute(
                 if (state?.requiresRefresh == true || adapter.state.value.compressionAccepted) return@confirm
                 val selection = ContextManagementSelection(if (draft.customModel) binding else null, draft.protocol)
                 if (adapter.submitCompression(selection)) onConfirmed(CompressionDialogSeed(draft, binding))
-                else presentation.notice = adapter.state.value.notice ?: "当前有任务占用，未开始压缩；请稍后重试"
+                else presentation.notice = adapter.state.value.notice ?: "当前有任务占用，请稍后再压缩"
             }, enabled = canEdit,
             notice = presentation.notice ?: state?.notice ?: when {
                 adapter == null -> "会话已暂停，请重新读取配置"

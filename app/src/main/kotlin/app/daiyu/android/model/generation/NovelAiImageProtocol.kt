@@ -37,7 +37,7 @@ internal object NovelAiImageProtocol {
         }
         val width = intValue("width", 64, 2048); val height = intValue("height", 64, 2048)
         if (width % 64 != 0 || height % 64 != 0)
-            ImageGenerationOptions.invalid("NovelAI 原生宽高需要为 64 的倍数，不会自动取整。")
+            ImageGenerationOptions.invalid("NovelAI 原生宽高需要为 64 的倍数。")
         val count = options.count ?: 1
         if (count !in 1..4) ImageGenerationOptions.invalid("NovelAI 原生路径一次支持 1–4 张。")
         p.put("n_samples", count)

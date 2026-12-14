@@ -505,7 +505,7 @@ internal class VideoChatHost internal constructor(
 
     /**
      * Fences + commits BEFORE calling the parent. The parent must not interpret this as acceptance.
-     * A throwing callback is UNKNOWN (it could already have committed); no automatic retry is legal.
+     * A throwing callback may have committed, so its outcome is UNKNOWN.
      */
     fun mixedFenced(slot: String?): Boolean {
         checkThread()

@@ -137,7 +137,7 @@ class SummaryProfilePreparationTest : InstrumentationTestCase() {
                 assertNotNull(archive)
                 try { coordinator.prepare(frozen); fail("consumed preparation must reject replay") }
                 catch (failure: IllegalStateException) {
-                    assertEquals("准备快照只能消费一次；不得自动重发", failure.message)
+                    assertEquals("此次准备已失效，请重新准备", failure.message)
                 }
                 val prepared = coordinator.prepare(afterCompression)
                 assertEquals(archive, prepared.archiveId)

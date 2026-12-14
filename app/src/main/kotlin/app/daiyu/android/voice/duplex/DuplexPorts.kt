@@ -1,6 +1,6 @@
 package app.daiyu.android.voice.duplex
 
-/** UNKNOWN means bytes might have left the process. Never replay an uncertain send. */
+/** UNKNOWN means bytes may have left the process. */
 enum class DuplexSendResult { ACCEPTED, REJECTED, UNKNOWN, BACKPRESSURE, CONNECTION_CLOSED, CONNECTION_FAILED }
 
 /**

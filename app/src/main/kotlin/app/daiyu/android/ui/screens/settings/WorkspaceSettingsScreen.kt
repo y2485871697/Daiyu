@@ -176,7 +176,7 @@ internal fun WorkspaceSettingsScreen(onBack: () -> Unit, modifier: Modifier = Mo
         try {
             checkNotNull(context.getSystemService(ClipboardManager::class.java))
                 .setPrimaryClip(ClipData.newPlainText("文件引用", uri.toString()))
-            notice = "已复制文件引用；尚未发送"
+            notice = "已复制文件引用"
         } catch (_: Exception) { notice = "文件引用未复制" }
     }
     val revoke = revoking

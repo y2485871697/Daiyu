@@ -22,7 +22,7 @@ internal class GuiRunSession internal constructor(internal val lease: GuiLeaseGa
     private val closed = AtomicBoolean(false)
     private val ioFence = GuiIoFence()
     /** Parent MUST forward every final central Unknown, including receipt_persistence_failed.
-     * Pure synchronous fence; safe on any thread. Never retry using a new call ID. */
+     * This synchronous fence applies across threads and call IDs. */
     fun onCentralUnknown() { ioFence.unknown() }
     fun preparationAvailable(): Boolean = !closed.get() && ioFence.rejection() == null && lease.valid && frozenWrites == null
     /** Main/user-only entry; parent retains this session before showing the non-focus overlay. */

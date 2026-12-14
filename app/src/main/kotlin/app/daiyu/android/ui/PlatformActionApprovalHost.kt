@@ -68,13 +68,13 @@ internal val RetainedPlatformActionSubmitAction =
                     accepted(frozen, saved)
                 } else {
                     controller.rejectPlatformAction(frozen); preview = null; sending = false
-                    error = "未受理或原编辑器已变化；未清除新草稿，未自动重发"
+                    error = "发送未受理或编辑内容已变化，请检查草稿"
                 }
             }
         }.getOrDefault(false)
         if (!queued) {
             controller.rejectPlatformAction(frozen); preview = null; sending = false
-            error = "原提交已失效或系统能力不可用；未重复发送"
+            error = "操作已失效或系统功能不可用"
         }
     }
     DisposableEffect(controller, owner, visit) {
@@ -86,7 +86,7 @@ internal val RetainedPlatformActionSubmitAction =
             Text("系统操作：闹钟 / 计时器 / 音量 / 媒体 / 联网")
         }
         if (open) {
-            Text("仅本次精确动作，普通应用身份；无自动接管、Root、Shizuku 或 GUI 回退。停止不会撤销已提交效果。闹钟/计时器仅应用前台可见时提交，系统时钟可能显示界面，不自动返回或暗切主屏。")
+            Text("仅授权应用以普通身份执行本次操作。停止任务后，已提交的操作仍可能生效。闹钟和计时器需在前台提交，系统可能打开时钟界面。")
             PlatformActionKind.entries.forEach { option ->
                 TextButton(enabled = enabled && preview == null, onClick = {
                     kind = option; first = ""; second = ""; error = null
@@ -110,7 +110,7 @@ internal val RetainedPlatformActionSubmitAction =
                         colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(cursorColor = materialImeCursorColor(androidx.compose.material3.MaterialTheme.colorScheme.primary), errorCursorColor = materialImeCursorColor(androidx.compose.material3.MaterialTheme.colorScheme.error)),
                         modifier = Modifier.managedInput(),
                     )
-                    Text("交给系统默认时钟处理；下一次该时间，无重复日期。提交不等于已设定。")
+                    Text("由默认时钟设置下一次该时间的单次闹钟，请在时钟里确认。")
                 }
                 PlatformActionKind.TIMER -> {
                     OutlinedTextField(first, { first = it }, enabled = editable, label = { Text("计时秒数 1–86400") },
@@ -130,7 +130,7 @@ internal val RetainedPlatformActionSubmitAction =
                         colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(cursorColor = materialImeCursorColor(androidx.compose.material3.MaterialTheme.colorScheme.primary), errorCursorColor = materialImeCursorColor(androidx.compose.material3.MaterialTheme.colorScheme.error)),
                         modifier = Modifier.managedInput(),
                     )
-                    Text("只有读回实际级数与批准值相同才确认；不申请勿扰访问，不调整铃声策略。")
+                    Text("以系统读回的音量为准。勿扰和铃声策略保持不变。")
                 }
                 PlatformActionKind.MEDIA -> {
                     listOf("play" to "播放", "pause" to "暂停", "stop" to "停止", "next" to "下一首", "previous" to "上一首").forEach { (value, title) ->
@@ -139,7 +139,7 @@ internal val RetainedPlatformActionSubmitAction =
                     Text("发送给系统当前媒体会话，非指定应用；按键提交结果一律 UNKNOWN，不声称已播放或暂停。")
                 }
                 PlatformActionKind.WIFI -> {
-                    if (Build.VERSION.SDK_INT >= 29) Text("当前 Android 10+ 普通应用不能切换 Wi-Fi；本入口不执行，不能批准，不回退 shell/系统设置。移动数据、飞行模式和蓝牙切换也未实现。")
+                    if (Build.VERSION.SDK_INT >= 29) Text("当前应用在 Android 10 及以上版本无法切换 Wi-Fi，也不支持切换移动数据、飞行模式和蓝牙。")
                     else Row { Switch(checked = wifi, onCheckedChange = { wifi = it }, enabled = editable); Text(if (wifi) "开启 Wi-Fi" else "关闭 Wi-Fi") }
                 }
                 null -> Unit
@@ -159,7 +159,7 @@ internal val RetainedPlatformActionSubmitAction =
                     }.getOrNull()
                     sending = false
                     preview = arguments?.let { controller.preparePlatformAction(conversation, text, checkNotNull(selected), it) }
-                    error = if (preview == null) "参数、系统能力或运行状态不允许；未执行。请检查精确值。" else null
+                    error = if (preview == null) "当前无法执行，请检查参数、系统支持和任务状态。" else null
                     locationState = null; locationQuestion = null
                     preview?.let { frozen ->
                         if (!frozen.requiresLocation) submit(frozen)
@@ -172,7 +172,7 @@ internal val RetainedPlatformActionSubmitAction =
                                     locationQuestion = location?.let { it.adapter?.askFromUser(it.request) }
                                 } else if (route is TaskSurfaceDecision.Ready) submit(frozen)
                             }
-                        }) locationState = TaskSurfaceDecision.NotExecuted("CLOCK_LOCATION_UNAVAILABLE", "位置准备不可用；未执行")
+                        }) locationState = TaskSurfaceDecision.NotExecuted("CLOCK_LOCATION_UNAVAILABLE", "无法准备执行位置")
                     }
                 }
             Button(enabled = editable && selected != null && text.isNotBlank() &&
@@ -194,7 +194,7 @@ internal val RetainedPlatformActionSubmitAction =
             })
         } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(frozen.action.preview)
-            if (sending) Text("正在提交原系统操作；不会自动重试。")
+            if (sending) Text("正在提交系统操作。")
             else if (frozen.requiresLocation) {
                 val state = locationState
                 if (state == null) Text("正在准备执行位置；位置就绪后执行原提交，无需再次许可。")

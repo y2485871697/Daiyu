@@ -91,7 +91,7 @@ class LinuxInstallCoordinator internal constructor(
 
     init { recover() }
 
-    /** Reconstruct descriptions; retire recorded requests, never approve or replay a probe. */
+    /** Rebuild descriptions and retire recorded requests. Probes require fresh approval. */
     internal fun recover(): Boolean = submit(recovering = true, eligible = { !it.cleanupPending && (it.prepared == null || it.recoveryBlocked || it.unknown) }) {
         val original = synchronized(lock) { mutable.value }
         val recovered = if (executionMode == LinuxExecutionMode.CHROOT) installer.recoverChroot(chrootAbi())
@@ -101,7 +101,7 @@ class LinuxInstallCoordinator internal constructor(
             check(recovered != null && previous.installation == recovered.prepared.installation &&
                 previous.artifact.id == recovered.prepared.artifact.id && previous.mirror == recovered.prepared.mirror) { "linux_install_unknown_request_changed" }
             // A clean disk scan is not termination evidence for the retained probe.
-            original.copy(notice = "已只读核验原请求；UNKNOWN 仍保留，未执行探针、清理锁或授予授权。")
+            original.copy(notice = "原请求状态仍为 UNKNOWN。")
         } else if (recovered == null) LinuxInstallState(notice = "未发现待恢复请求；未下载、执行或注册。")
         else if (!recovered.unknown && recovered.registration != null &&
             catalog.registrationRecorded(recovered.registration) &&
@@ -114,7 +114,7 @@ class LinuxInstallCoordinator internal constructor(
             receipt = if (recovered.published && !recovered.unknown)
                 LinuxInstallReceipt(recovered.prepared.installation, false) else null,
             registration = recovered.registration, unknown = recovered.unknown,
-            notice = if (recovered.unknown) "恢复结果 UNKNOWN：原 writer 锁或残留仍在；不能证实探针退出，禁止重放或清锁。"
+            notice = if (recovered.unknown) "恢复状态未知，仍有写入锁或残留文件。请先确认探针是否已退出，保留写入锁。"
                 else "已只读重建原请求；未授予任何授权。请核对原路径、代次及 helper，并重新明确确认。")
     }
 
@@ -177,7 +177,7 @@ class LinuxInstallCoordinator internal constructor(
             returnedReceipt ?: mutable.value.receipt
         }
         if (receipt == null) LinuxInstallState(prepared = prepared,
-            notice = "原事务资源清理及租约释放已确认；未重放下载或探针。可重新核对并明确批准原请求。")
+            notice = "原任务资源已释放，请核对并重新批准原请求。")
         else installedState(prepared, receipt)
     }
 
@@ -186,7 +186,7 @@ class LinuxInstallCoordinator internal constructor(
         val retainedRegistration = synchronized(lock) { mutable.value.registration }
         val published = LinuxInstallState(prepared = prepared, receipt = receipt, registration = retainedRegistration,
             notice = if (receipt.directorySyncConfirmed) "文件已持久化，正在启用环境。"
-                else "目标已可见，但发布持久化未确认。检查文件不等于发布成功；请重试确认同一请求。")
+                else "文件已可见，发布状态待确认。请再次确认同一请求。")
         // Even a later freeze failure must not erase a publication receipt or enable re-download.
         synchronized(lock) { mutable.value = published.copy(busy = true) }
         if (!receipt.directorySyncConfirmed) return published
@@ -274,7 +274,7 @@ class LinuxInstallCoordinator internal constructor(
                 if (!admitted && activeOperation === identity) {
                     activeOperation = null
                     mutable.value = mutable.value.copy(busy = false,
-                        notice = "排队注册已撤销，未开始写入；请在当前页面明确重试原冻结配置。")
+                        notice = "已取消排队注册，请在本页重新提交原配置。")
                 }
                 admitted
             }) return@launch
@@ -289,10 +289,10 @@ class LinuxInstallCoordinator internal constructor(
                         unknown = mutable.value.unknown || failure is LinuxInstallProbeUnknown,
                         recoveryBlocked = mutable.value.recoveryBlocked || recovering,
                         notice = when {
-                            failure is LinuxInstallCleanupPending -> "原事务清理未完成：保留发布回执和原失败；禁止安装及注册。请显式重试原事务清理，不清理 UNKNOWN 探针。"
+                            failure is LinuxInstallCleanupPending -> "原任务清理未完成，暂时无法安装或注册。请重新清理原任务，保留状态为 UNKNOWN 的探针。"
                             recovering -> "恢复验证失败：保留原 journal/目标/锁，禁止新代次绕过。${failure.message?.take(160)}"
                             failure is LinuxInstallProbeUnknown -> "探测终止结果 UNKNOWN：保留 staging、进程清理句柄及 writer 租约。禁止重试安装或清理锁。"
-                            mutable.value.registrationPending -> "注册持久化未确认；请重试同一冻结配置。刷新或离页不代表成功。"
+                            mutable.value.registrationPending -> "注册状态未知，请用同一配置重新确认。"
                             else -> "操作未确认成功：${failure.message?.take(160) ?: "linux_install_failed"}"
                         })
                 })

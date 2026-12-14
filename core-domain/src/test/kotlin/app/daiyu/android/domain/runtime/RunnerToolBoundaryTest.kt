@@ -119,7 +119,7 @@ class RunnerToolBoundaryTest {
         assertEquals(ToolDisposition.UNKNOWN, writes.last().tools.single().disposition)
         assertNull(writes.last().tools.single().result)
         assertEquals(ModelHistory.UNKNOWN_TOOL_RESULT, result.blocks.filterIsInstance<MessageBlock.Tool>().single().result)
-        assertTrue(result.error!!.contains("禁止重放"))
+        assertTrue(result.error!!.contains("请先查看执行记录"))
     }
 
     @Test fun failedBatchMarksEveryCallUnknownBeforeTerminalFailure() {
@@ -152,7 +152,7 @@ class RunnerToolBoundaryTest {
         assertEquals(1, dispatched)
         assertEquals(listOf(ToolDisposition.UNKNOWN, ToolDisposition.UNKNOWN),
             writes.last().tools.map { it.disposition })
-        assertTrue(result.error!!.contains("禁止重放"))
+        assertTrue(result.error!!.contains("请先查看执行记录"))
     }
 
     @Test fun pauseDuringBatchIsPersistedAndResumeDoesNotReopenTransport() {

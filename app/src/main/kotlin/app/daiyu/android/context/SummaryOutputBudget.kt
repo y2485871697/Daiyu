@@ -19,16 +19,16 @@ internal class SummaryOutputBudget(outputTokens: Int, private val textLimit: Int
             is ModelEvent.ReasoningFinal -> reasoning[event.itemId] = event.text
             is ModelEvent.Usage -> {
                 val outputTokens = event.outputTokens
-                require(outputTokens == null || outputTokens <= totalLimit) { "摘要输出超过本地预算；保留原文" }
+                require(outputTokens == null || outputTokens <= totalLimit) { "摘要输出超过本地预算" }
             }
             else -> Unit
         }
         val bytes = byteSize(text.values)
-        require(bytes <= textLimit && byteSize(reasoning.values) <= textLimit.toLong() - bytes) { "摘要输出超过本地预算；保留原文" }
+        require(bytes <= textLimit && byteSize(reasoning.values) <= textLimit.toLong() - bytes) { "摘要输出超过本地预算" }
     }
     fun validateTerminal(texts: List<String>) {
         val bytes = byteSize(texts) + (texts.size - 1).coerceAtLeast(0)
-        require(bytes <= textLimit && byteSize(reasoning.values) <= textLimit.toLong() - bytes) { "摘要输出超过本地预算；保留原文" }
+        require(bytes <= textLimit && byteSize(reasoning.values) <= textLimit.toLong() - bytes) { "摘要输出超过本地预算" }
     }
     private fun byteSize(values: Collection<String>): Long = values.sumOf { it.toByteArray(Charsets.UTF_8).size.toLong() }
 }

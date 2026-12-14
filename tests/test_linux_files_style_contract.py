@@ -188,7 +188,7 @@ class LinuxFilesStyleContract(unittest.TestCase):
         for name, texts in {
             'PrivateWorkspacePanel.kt': ['此私有目录为空',
                 '私有目录未读取，请重试',
-                'else -> "文件传输失败；请刷新检查结果，不会自动重试"',
+                'else -> "文件传输失败，请刷新查看结果"',
                 '已取消导入；未发布不完整文件',
                 '已取消导出；目标可能包含部分内容',
                 '存储空间不足，文件未完成传输；导入临时文件已清理',

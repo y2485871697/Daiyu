@@ -201,7 +201,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 }
             }, onFailure = {
                 if (detail != null) closeDetail()
-                registry = null; currentProviderSlotId = null; notice = "提供商列表读取失败；未创建替代配置。"
+                registry = null; currentProviderSlotId = null; notice = "提供商列表读取失败。"
             })
         }
     }
@@ -298,7 +298,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                         registry = result; notice = null
                         if (completed != null && serial == navigation) completed(result) else refresh()
                     }
-                    else { reportFailure("操作未确认，请刷新核对；不会自动重试。"); refresh() }
+                    else { reportFailure("操作结果未知，请刷新核对。"); refresh() }
                 }
             }
         } catch (_: Exception) { if (busy === ticket) busy = null; if (current(p)) reportFailure("请等待当前运行或数据操作结束。") }
@@ -596,7 +596,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                                     else { closeDetail(); notice = "保存未完整确认，请重新打开详情核对名称与配置。"; refresh() }
                                 }
                             }
-                        } catch (_: Exception) { if (busy === ticket) busy = null; if (live()) d.error = "当前不可保存；未重试。" }
+                        } catch (_: Exception) { if (busy === ticket) busy = null; if (live()) d.error = "当前无法保存。" }
                     }
                 }
             }
@@ -671,7 +671,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                 })
             val delete: () -> Unit = {
                 if (live() && enabled && busy == null && !controller.dataBusy && registry === d.registry) {
-                    confirmation = ProviderConfirm("删除这个提供商？", "确定删除“${d.name}”？若为当前提供商，将清空当前选择，不会自动切换。", true, deletionAppearance = true) {
+                    confirmation = ProviderConfirm("删除这个提供商？", "确定删除“${d.name}”？删除当前提供商后需重新选择。", true, deletionAppearance = true) {
                         if (live() && enabled && busy == null && !controller.dataBusy && registry === d.registry) {
                             closeDetail()
                             mutate(d.registry, p, completed = {
@@ -760,7 +760,7 @@ internal fun ProviderManagementRoute(controller: ChatController, ownerCurrent: (
                     val expected = displayedRegistry
                     val selected = selection
                     if (current(p) && enabled && registry === expected && selectedSlots === selected && expected != null && !selected.isNullOrEmpty()) {
-                        confirmation = ProviderConfirm("删除选中的 ${selected.size} 个提供商？", "确定删除选中的 ${selected.size} 个提供商？若包含当前提供商，将清空当前选择，不会自动切换。", true, deletionAppearance = true) {
+                        confirmation = ProviderConfirm("删除选中的 ${selected.size} 个提供商？", "确定删除选中的 ${selected.size} 个提供商？若包含当前提供商，删除后需重新选择。", true, deletionAppearance = true) {
                             if (selectedSlots === selected) mutate(expected, p, completed = {
                                 selectedSlots = null; refresh()
                             }) { repo, revision, admit -> repo.deleteSelected(revision, selected, admit) }

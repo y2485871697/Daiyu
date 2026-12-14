@@ -94,7 +94,7 @@ internal class CatalogChildBrowserSession private constructor(
         retryCleanup()
     }
 
-    /** Explicit retries are cleanup ONLY, never a constructor, fetch, tab or model retry. */
+    /** Only the cleanup step can be retried. */
     fun retryCleanup() {
         val handles = synchronized(lock) {
             if (!closed || opening) return

@@ -190,7 +190,7 @@ internal class ControllerBrowserPreparation private constructor(
      * Invoke on the parent worker INSIDE its existing acceptance/stop gate, before publishing tools.
      * commit must durably save these exact conversation/run/assistant-message IDs, text, profile and
      * frozen provider, then return that saved conversation. Null means definitely not accepted.
-     * An exception or wrong ID is ambiguous: pin UNKNOWN; never manufacture a receipt or auto-resend.
+     * An exception or mismatched ID leaves delivery UNKNOWN.
      * The callback runs WITHOUT this object's lock and must not wait on main or execute a model.
      * Cancellation during commit fences admission, not the DB outcome: a definite success still
      * transfers the original binding. The stopped parent must then close it without execution.

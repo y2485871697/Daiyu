@@ -96,7 +96,7 @@ class AndroidPetModelPort internal constructor(
         }
         try {
             // Resolve at acceptance, before queueing: later configuration edits must not retarget this request.
-            // Freeze lookup failures too; the worker reports failure without retrying or falling back.
+            // Freeze lookup failures so the worker reports the same result.
             var resolutionFailure: Exception? = null
             val frozenModel = try {
                 val resolved = resolver.resolve(frozenRequest.selection) ?: error("Pet selection unavailable")

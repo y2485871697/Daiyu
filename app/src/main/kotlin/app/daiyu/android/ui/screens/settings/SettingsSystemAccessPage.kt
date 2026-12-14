@@ -79,7 +79,7 @@ internal fun SettingsSystemAccessPage(
                 }
             }
             SettingsLocalPage.OVERLAY -> {
-                item("notice") { SettingsNote("系统悬浮权限不等于开启桌宠。本页不更改桌宠显示同意、全局显示配置或任务执行权限。") }
+                item("notice") { SettingsNote("开启系统悬浮权限后，还需单独开启桌宠。") }
                 item("access") {
                     SettingsCard {
                         SettingsRow(if (overlayGranted) "系统悬浮权限已允许" else "系统悬浮权限未允许",

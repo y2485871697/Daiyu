@@ -37,7 +37,7 @@ internal class AuxiliaryVisionPreparedRequest internal constructor(val history: 
 /**
  * 每个父运行使用独立、固定的辅助模型绑定，读取图片前校验全部授权。
  * 成功描述按完整授权身份缓存，包括所有者、运行、摘要和尺寸。
- * 准备失败时保留原图与顺序；重做准备复用已完成描述，辅助请求不自动重试或回退到主模型。
+ * 准备失败时保留原图和顺序。再次准备时复用已有描述，每次辅助请求只使用指定模型。
  */
 internal class AuxiliaryVisionBridge(
     private val binding: AuxiliaryModelBinding,

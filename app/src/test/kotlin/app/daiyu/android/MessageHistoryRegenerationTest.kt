@@ -80,7 +80,7 @@ class MessageHistoryRegenerationTest {
                     listOf(MessageBlock.Text("supplement", "old supplement"))),
                 MessageHistorySegment(original.id, Message.ASSISTANT_ROLE,
                     listOf(MessageBlock.Text("partial", "old partial text"))))
-            original.copy(error = "工具结果未知；已停止，禁止重放，请仅使用只读方式核实",
+            original.copy(error = "工具结果未知，任务已停止。请先查看执行记录",
                 protocolItems = raw, historySegments = segments,
                 blocks = original.blocks + if (segmented) listOf(MessageBlock.Text("partial", "old partial text")) else emptyList())
         }.second

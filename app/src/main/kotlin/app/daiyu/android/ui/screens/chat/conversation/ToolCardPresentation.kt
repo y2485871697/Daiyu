@@ -159,7 +159,7 @@ internal object ToolCardPresentations {
             if (arguments.isNotBlank()) add(ToolDetailSectionUi("参数摘要", params.ifBlank { "自由文本、标识与敏感字段不在卡片中展开" }))
             add(ToolDetailSectionUi(if (kind.first in setOf("terminal", "background_job")) "输出摘要" else "结果摘要", returned.ifBlank { if (result == null) "尚无返回内容" else "已保存返回内容；原始正文不在卡片中展开" }))
             if (readSucceeded && wait != null) add(ToolDetailSectionUi("原命令（读取时）", wait))
-            if (kind.first == "gui") add(ToolDetailSectionUi("操作回执", "工具回执不等于界面已显示或业务目标已完成；历史观察不授予执行权"))
+            if (kind.first == "gui") add(ToolDetailSectionUi("操作回执", "工具调用记录，实际结果请查看当前界面"))
         }
         val waitSeconds = if (toolName == WaitSecondsTool.NAME)
             args?.opt("seconds")?.strictWholeLong()?.takeIf { it in 1..WaitSecondsTool.MAX_SECONDS } else null

@@ -73,7 +73,7 @@ class ProviderSummaryModelResolver internal constructor(
     override fun resolve(binding: SummaryModelBinding, usage: BoundSummaryUsagePort?,
         protocol: ProviderProtocol?): BoundSummaryModel? {
         val configuration = (lookup(binding) ?: return null).withSummaryProtocol(protocol)
-        require(configuration.binding == binding) { "摘要模型绑定不匹配；未回退主模型" }
+        require(configuration.binding == binding) { "摘要模型配置不匹配" }
         val adapter = ProviderSummaryModelPort(configuration, connect, deadlines, usage, oauthHeaders)
         return BoundSummaryModel(binding, adapter, configuration.contextWindowTokens, configuration.inputBudgetTokens,
             startDeadline = { SummaryRequestDeadline(configuration.deadlineMillis, deadlines::nanoTime) },
@@ -172,20 +172,20 @@ internal class ProviderSummaryModelPort(
         val frozen = freezeContextMessages(history)
         require(frozen.isNotEmpty())
         require(frozen.none { row -> row.blocks.any { it is MessageBlock.Image } }) {
-            "当前摘要传输缺少原图片读取计划；保留原文"
+            "摘要请求缺少原图读取方案"
         }
         val leadingSystem = frozen.takeWhile { it.role == "system" }
         require(leadingSystem.all { row -> row.blocks.all { it is MessageBlock.Text } &&
-            row.protocolItems.isEmpty() && row.historySegments.isEmpty() }) { "摘要 system 输入无法完整重放；保留原文" }
+            row.protocolItems.isEmpty() && row.historySegments.isEmpty() }) { "无法完整读取摘要中的系统消息" }
         val messages = frozen.drop(leadingSystem.size)
         require(messages.all { it.role == Message.USER_ROLE || it.role == "assistant" }) {
-            "摘要历史包含无法重放的角色；保留原文"
+            "摘要历史中有不支持的消息角色"
         }
         val system = listOf(systemPrompt, leadingSystem.flatMap { it.blocks }.filterIsInstance<MessageBlock.Text>()
             .joinToString("") { it.text }).filter { it.isNotEmpty() }.joinToString("\n\n")
         val inputTokens = DaiyuCompaction.request(messages, tools, system, includeScreen = false)
         require(inputTokens <= configuration.inputBudgetTokens + initialOutputLimit - replayOutput) {
-            "摘要模型输入超过其配置预算；保留原文"
+            "摘要模型输入超过其配置预算"
         }
         usagePort?.let { port ->
             require(frozen.all { it.conversationId.value == port.conversationId })
@@ -260,7 +260,7 @@ private class TerminalSession(
 
     override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
         require(outputs.isEmpty()) { "摘要禁止工具结果及续跑" }
-        check(started.compareAndSet(false, true)) { "摘要请求不能重发" }
+        check(started.compareAndSet(false, true)) { "摘要请求已提交过" }
         val expired = AtomicBoolean(false)
         val lock = Any()
         var active = true
@@ -339,7 +339,7 @@ private class TerminalSession(
                 if (event is ModelEvent.Usage) usagePort?.observe(event)
                 outputBudget?.observe(event)
                 when (event) {
-                    is ModelEvent.ToolReady -> error("摘要模型请求了工具；未执行，保留原文")
+                    is ModelEvent.ToolReady -> error("摘要模型返回了工具调用")
                     is ModelEvent.ProtocolOutput -> { terminal = event.items.toList(); trace.mark(Code.PROTOCOL_TERMINAL) }
                     // Usage is not summary prose. An explicitly host-bound port can persist it
                     // under the admitted parent request/attempt, including corrections to null.

@@ -15,7 +15,7 @@ internal class TaskSurfaceRouteAdapter(
 
     fun decision(request: Request): TaskSurfaceDecision {
         if (request.owner !== run.owner || !ownerCurrentAndAdmissionOpen())
-            return TaskSurfaceDecision.NotExecuted("TASK_SURFACE_OWNER_OR_ADMISSION_REVOKED", "本次未执行；原运行已失效或正在排空。")
+            return TaskSurfaceDecision.NotExecuted("TASK_SURFACE_OWNER_OR_ADMISSION_REVOKED", "原任务已失效或正在结束。")
         val route = run.decision(request.targetPackage, request.backgroundSupported)
         return if (route is TaskSurfaceDecision.Ready && route.selfTarget != null)
             route.copy(selfTarget = route.selfTarget.guardedBy(ownerCurrentAndAdmissionOpen))

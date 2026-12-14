@@ -397,7 +397,7 @@ internal class DoubaoDuplexSession(
         }
         // Do not carry the state lock across any platform operation or worker join.
         try { audio.stopImmediately() } catch (t: Throwable) { revokeFailure = t }
-        // Best effort protocol close only on the existing waiting close path; never retry it.
+        // Close the protocol once on the existing waiting path.
         if (sendClose) try { transport.send(DoubaoDuplexProtocol.sessionClose()) } catch (_: Exception) { }
         try { transport.abort() } catch (t: Throwable) { if (revokeFailure == null) revokeFailure = t }
         val release = {

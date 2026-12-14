@@ -98,8 +98,8 @@ class ShizukuApprovalScreenTest : WiredActivityTestCase() {
                 }
             }
         }
-        ui.onNodeWithText("结果未知：lost_receipt。禁止自动重放；请人工确认设备实际状态。").scrollToVisible().assertExists()
-        ui.onNodeWithText("关闭未确认：permission_revoked。不能视为已释放资源。").scrollToVisible().assertExists()
+        ui.onNodeWithText("结果未知：lost_receipt。请先检查设备状态。").scrollToVisible().assertExists()
+        ui.onNodeWithText("无法确认资源是否已释放：permission_revoked。").scrollToVisible().assertExists()
         node("shizuku-open").assertDoesNotExist()
     }
 }

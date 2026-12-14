@@ -51,14 +51,14 @@ internal data class SummaryProfileDescriptor(
 }
 
 internal class SummaryProfileChangedException :
-    IllegalStateException("摘要目标或 profile 版本已改变；未发起请求，请刷新并重新确认")
+    IllegalStateException("摘要配置已变化，请刷新并重新确认")
 
 enum class SummaryProfileUnavailableReason {
     MISSING, INCOMPLETE_SAVE, SAVE_UNCONFIRMED, INVALID_CONFIGURATION, BINDING_MISMATCH, CREDENTIAL_UNAVAILABLE,
 }
 
 class SummaryProfileUnavailableException(val reason: SummaryProfileUnavailableReason) :
-    IllegalStateException("独立摘要 profile 不可用（${reason.name}）；请重新保存，未回退主模型")
+    IllegalStateException("独立摘要配置不可用（${reason.name}），请重新保存")
 
 /** A single independent summary profile. The metadata is a separate, non-secret atomic record.
  * Commit and read back 'saving' BEFORE credentials change. On failure, best-effort restore that
@@ -151,7 +151,7 @@ class SummaryProfileStore internal constructor(
     fun configuration(binding: SummaryModelBinding): SummaryProviderConfiguration = load(binding).configuration()
 
     /** Explicit protocol/request-options replacement authorization follows the main store's rules.
-     * This never updates compression selection automatically; save its binding separately. */
+     * Compression selection has its own binding and save step. */
     fun save(profile: SummaryProfileSettings, protocolChangeAuthorized: Boolean = false,
         requestOptionsReplacementAuthorized: Boolean = false) = synchronized(lock) {
         profile.configuration() // Validate all budgets, endpoint and tools BEFORE touching persisted state.

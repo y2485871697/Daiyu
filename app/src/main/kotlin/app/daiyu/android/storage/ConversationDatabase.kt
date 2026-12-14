@@ -100,7 +100,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         db.execSQL("INSERT INTO composer(id,draft) VALUES(1,'')")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..35 && newVersion == 36) { "不支持此数据库版本，保留原数据" }
+        check(oldVersion in 1..35 && newVersion == 36) { "不支持此数据库版本" }
         if (oldVersion >= 10) app.daiyu.android.assistants.SqliteAssistantStore.installAutoMemoryColumn(db)
         if (oldVersion >= 34) { migrateVideoBlocks(db); return }
         if (oldVersion == 33) {
@@ -364,7 +364,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
     fun draft(text:String) {check(writableDatabase.update("composer",ContentValues().apply {put("draft",text)},"id=1",null)==1)}
     fun recover() { SQLiteRuntimeStore.acquire(this).use { it.recoverPending() } }
     internal fun recoverUncheckpointed(db: SQLiteDatabase) {
-        db.execSQL("UPDATE messages SET status='INTERRUPTED',error='上次运行中断；未自动重发模型请求或工具' WHERE status='RUNNING' AND NOT EXISTS (SELECT 1 FROM runtime_checkpoints WHERE message_id=messages.id)")
+        db.execSQL("UPDATE messages SET status='INTERRUPTED',error='上次运行中断' WHERE status='RUNNING' AND NOT EXISTS (SELECT 1 FROM runtime_checkpoints WHERE message_id=messages.id)")
     }
     private fun conversationRow(c: Cursor) = Conversation(ConversationId(c.getString(0)), c.getString(1),
         c.getString(2), c.getLong(3), c.getString(4), c.getInt(5) != 0, c.getString(6), c.getString(7), c.getLong(8))
@@ -905,7 +905,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             validateProtocol(protocol, if (segments.isEmpty()) blocks else emptyList(), role)
             val restored = Message(MessageId(id),ConversationId(conversation),RunId(identity(string(m,"run_id"))),role,blocks,
                 if(status==RunStatus.RUNNING) RunStatus.INTERRUPTED else status,
-                if(status==RunStatus.RUNNING) "导入时原运行未结束；未自动重发请求或工具" else originalError,jsonStrings(protocol),
+                if(status==RunStatus.RUNNING) "导入时原任务尚未结束" else originalError,jsonStrings(protocol),
                 historySegments = segments, createdAt = MessageTimeCodec.read(m))
             MessageHistoryCodec.validate(restored)
             MessageImages.validate(restored)
@@ -956,7 +956,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             }
             val composerWorkspace = workspaceBinding(db, null)
             val existing=composerDraft(db)
-            require(draft.isEmpty() || existing.isEmpty() || draft==existing) {"未创建会话草稿冲突；未覆盖"}
+            require(draft.isEmpty() || existing.isEmpty() || draft==existing) {"新会话草稿冲突"}
             if(existing.isEmpty()) check(db.update("composer",ContentValues().apply {put("draft",draft)},"id=1",null)==1)
             check(db.rawQuery("SELECT 1 FROM composer WHERE id=1 AND draft=?",
                 arrayOf(if (existing.isEmpty()) draft else existing)).use { it.moveToFirst() })

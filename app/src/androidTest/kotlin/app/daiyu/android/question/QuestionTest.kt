@@ -306,7 +306,7 @@ class QuestionTest : InstrumentationTestCase() {
                 assertNull(store.get(id.storageKey)!!.answer); assertEquals(chosen, group.checkedRadioButtonId)
                 assertEquals("保留备注", all.filterIsInstance<EditText>().last().text.toString())
                 val messages = all.filterIsInstance<TextView>().map { it.text.toString() }
-                assertTrue(messages.contains("答案保存失败，请重试；尚未提交答案"))
+                assertTrue(messages.contains("答案保存失败，请重试"))
                 assertFalse(messages.any { it.contains("private-write-token") })
                 store.failAnswer = false
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()

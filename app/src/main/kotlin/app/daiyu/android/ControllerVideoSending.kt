@@ -177,7 +177,7 @@ internal class ControllerVideoJournal(private val preferences: SharedPreferences
  *     database.send(..., videoInputs = prepared.inputs). beforeSend is for parent binding/policy
  *     gates only, not I/O/dispatch/model calls. Install the existing Runner only after ACCEPTED.
  *  5. Pass this receipt to VideoChatHost; only its owner/revision reconciliation deletes drafts.
- * Exceptions before database entry are rejected; after entry they are UNKNOWN, with no retry.
+ * Database entry separates rejected attempts from uncertain commits.
  */
 internal class ControllerVideoAttempt(
     val request: VideoDraftRequest,

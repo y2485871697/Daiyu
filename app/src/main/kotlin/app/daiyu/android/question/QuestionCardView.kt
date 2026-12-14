@@ -75,7 +75,7 @@ class QuestionCardView(context: Context) : LinearLayout(context) {
     private fun retainedStatus(state: QuestionCardBinding.Draft): String = when {
         state.saving -> "正在保存答案…"
         state.reply == Reply.REJECTED -> "答案未被接受；可修改后重试，若提问已过期请刷新状态"
-        state.reply == Reply.UNCONFIRMED -> "提交结果未确认，请刷新状态；不会自动重复提交"
+        state.reply == Reply.UNCONFIRMED -> "提交结果未确认，请刷新查看"
         state.reply == Reply.STOPPED -> "本轮已停止，不能再回答"
         else -> ""
     }
@@ -186,7 +186,7 @@ class QuestionCardView(context: Context) : LinearLayout(context) {
                     QuestionAnswer.Other(text, noteText)
                 }
                 selected == delegateId && delegateId != -1 -> QuestionAnswer.Delegate(noteText)
-                else -> { status.text = "请选择一个答案；推荐选项不会自动选择"; return@setHapticClickListener }
+                else -> { status.text = "请选择一个答案"; return@setHapticClickListener }
             }
             busy = true; send.isEnabled = false; status.text = "正在保存答案…"
             val submittedAttachment = attachmentEpoch
@@ -201,7 +201,7 @@ class QuestionCardView(context: Context) : LinearLayout(context) {
                             if (reply == Reply.SAVED_REFRESH_FAILED) addView(TextView(context).apply { text = "答案已保存，消息刷新失败；请稍后查看状态" })
                         }
                         Reply.REJECTED -> { blocked = false; status.text = "答案未被接受；可修改后重试，若提问已过期请刷新状态" }
-                        Reply.UNCONFIRMED -> { blocked = true; writable = false; status.text = "提交结果未确认，请刷新状态；不会自动重复提交" }
+                        Reply.UNCONFIRMED -> { blocked = true; writable = false; status.text = "提交结果未确认，请刷新查看" }
                         Reply.STOPPED -> { blocked = true; writable = false; status.text = "本轮已停止，不能再回答" }
                     }
                     send.isEnabled = writable && !blocked && !detached

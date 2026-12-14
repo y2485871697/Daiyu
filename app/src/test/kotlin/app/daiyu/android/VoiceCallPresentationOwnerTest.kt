@@ -96,7 +96,7 @@ class VoiceCallPresentationOwnerTest {
     @Test fun failureCauseIsVisibleWithoutClosingTheCallOrMaskingReleaseFailure() {
         val owner = VoiceCallPresentationOwner()
         owner.begin("anchor", "permit", 100, null, "deepseek")
-        val failure = "浏览器执行结果未确认；本轮已停止，未自动重试"
+        val failure = "浏览器操作结果未知，本轮已停止"
         owner.update(state().copy(responseFailed = true, responseFailure = failure), false, false, null, 200)
         assertEquals(failure, owner.state!!.reason); assertEquals("回答", owner.state!!.reply)
         assertNull(owner.state!!.endedAtMillis)

@@ -393,7 +393,7 @@ class RootlessLinuxInstaller internal constructor(
             check(!pendingCleanups.containsKey(prepared.targetRootfs)) { "linux_install_cleanup_pending" }
             secureDirectory(parent)
             // Cross-instance/process writer exclusion, fail-closed after an interrupted owner.
-            // No automatic stale-lock removal: parent can recover after inspecting disk state.
+            // The parent can recover a stale lock after inspecting disk state.
             fileOps.createPrivateDirectory(lock)
             lockOwned = true
             check(!exists(prepared.targetRootfs)) { "linux_install_target_exists" }

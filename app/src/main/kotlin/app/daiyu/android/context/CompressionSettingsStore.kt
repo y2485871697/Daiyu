@@ -49,7 +49,7 @@ data class CompressionSettings(
 }
 
 /**
- * Single-record atomic preference snapshot. No guessed legacy keys and no automatic migration.
+ * Preferences are stored as one atomic snapshot.
  * An unsuccessful commit fences every instance sharing this SharedPreferences until an explicit
  * successful save. SharedPreferences may have changed its in-memory value even on commit=false.
  */
@@ -57,7 +57,7 @@ class CompressionSettingsStore(private val preferences: SharedPreferences) {
     constructor(context: Context) : this(context.getSharedPreferences("context-compression", Context.MODE_PRIVATE))
 
     fun snapshot(): CompressionSettings = synchronized(lock) {
-        check(fenced[preferences] != true) { "压缩设置写入结果未确认；请明确重新保存" }
+        check(fenced[preferences] != true) { "无法确认压缩设置是否已保存，请重新保存" }
         val raw = preferences.getString(KEY, null) ?: return@synchronized CompressionSettings()
         decode(raw)
     }

@@ -67,7 +67,7 @@ class SQLiteGenerationOutputStore(
         registerVerified(db, attempt, verified)
     }
 
-    /** A Pending is not proof: re-resolve it and compare EVERY field, including scalar owner fields. */
+    /** Resolve Pending again and compare every field, including the owner. */
     fun register(attempt: GenerationAttempt, pending: PendingGenerationAsset): GenerationOutputReference = guarded {
         validateAttempt(attempt)
         val db = readyDatabase()

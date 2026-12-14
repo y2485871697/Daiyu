@@ -698,7 +698,7 @@ class ChatController internal constructor(private val application:Application,
             }, completed = { applied, reason ->
                 postCompressionActivity(waiting.copy(running = false, waiting = false))
                 if (!applied) handler.post { synchronized(this) {
-                    if (!closed && runFor(original)?.runner === running) { problem = reason ?: "暂无可安全压缩的内容，原始上下文保留"; notifyChanged() }
+                    if (!closed && runFor(original)?.runner === running) { problem = reason ?: "暂无可压缩的内容"; notifyChanged() }
                 } }
             })
             if (!accepted) postCompressionActivity(waiting.copy(running = false, waiting = false))
@@ -735,7 +735,7 @@ class ChatController internal constructor(private val application:Application,
                 lease.checkCurrent()
                 val receipt = backend.compress(lease, selected)
                 if (selection != null && receipt.archiveId == null) synchronized(this) {
-                    if (!preparationCancelled(token)) problem = "暂无可安全压缩的内容，原始上下文保留"
+                    if (!preparationCancelled(token)) problem = "暂无可压缩的内容"
                 }
             } catch (failure: Exception) {
                 if (!compressionStarted && !token.cancellation.isCancelled &&
@@ -3219,7 +3219,7 @@ class ChatController internal constructor(private val application:Application,
                 if (android.os.SystemClock.uptimeMillis() < token.cleanupDeadline)
                     handler.postDelayed({ finishPreparation(token) }, 50)
                 else synchronized(this) {
-                    problem = "GUI 清理未确认"
+                    problem = "无法确认屏幕控制权是否已释放"
                     notifyChanged()
                 }
                 return
@@ -5472,7 +5472,7 @@ class ChatController internal constructor(private val application:Application,
                     } else {
                         lifetime.waiting=false
                         // End the presentation without rewriting the durable send/checkpoint.
-                        val error = if (startRejected) "回复未能启动；消息已保存，未自动重发"
+                        val error = if (startRejected) "消息已保存，但回复启动失败"
                             else "保存失败，运行已停止；原检查点保留，重新打开后仅恢复历史"
                         val interrupted = lifetime.presented.copy(status = RunStatus.INTERRUPTED, error = error)
                         lifetime.result = interrupted
@@ -6000,7 +6000,7 @@ class ChatController internal constructor(private val application:Application,
                 MessageActionResult.Rejected(when (reason) {
                     app.daiyu.android.media.video.VideoAttachmentFailure.STORAGE -> "无法保存分支视频原件，请检查存储空间。原会话未改动。"
                     app.daiyu.android.media.video.VideoAttachmentFailure.MISSING,
-                    app.daiyu.android.media.video.VideoAttachmentFailure.CORRUPT -> "历史视频原件缺失或损坏，未创建分支。原会话未改动。"
+                    app.daiyu.android.media.video.VideoAttachmentFailure.CORRUPT -> "历史视频原件缺失或损坏，无法创建分支。"
                     else -> "分支尚未创建"
                 })
             } catch (failure: app.daiyu.android.context.BranchOutcomeUnknown) {
@@ -6018,7 +6018,7 @@ class ChatController internal constructor(private val application:Application,
             } catch (failure: Exception) {
                 if (action == MessageAction.REGENERATE) regenerationTrace(RuntimeDiagnostics.Code.REGEN_WORKER_UNKNOWN)
                 if (action == MessageAction.BRANCH) logBranchActionFailure("action_unknown", stableBranch, failure)
-                // Includes commit/endTransaction errors: an exception is NOT proof of absence.
+                // endTransaction can throw after commit.
                 changed = true
                 val reason = "消息操作结果未确认，请刷新历史"
                 revisionPreparation?.localSendError = reason
@@ -6614,7 +6614,7 @@ class ChatController internal constructor(private val application:Application,
         if (complete) {
             val result = neutralBackup.importPackageFrom(open, onStage)
             val inventory = result.inventory
-            val summary = if (result.alreadyImported) "此完整备份已导入过，未重复添加"
+            val summary = if (result.alreadyImported) "此完整备份已导入过"
             else "已导入${inventory.conversations}个会话、${inventory.messages}条消息、${inventory.attachments}个附件"
             return (result.cleanupProblem?.let { "$summary；$it" } ?: summary) to (inventory.configEntries > 0)
         }
@@ -6779,7 +6779,7 @@ class ChatController internal constructor(private val application:Application,
                     is java.io.IOException -> if(importing) "备份读取或附件写入失败"
                         else "附件读取或备份写入失败"
                     else -> when (failure.message) {
-                        "linux_backup_root_required" -> "完整 chroot 备份或恢复需要应用 Root 模式及实际 Root 授权；当前数据未覆盖"
+                        "linux_backup_root_required" -> "备份或恢复完整 chroot 环境需要启用 Root 模式并授予 Root 权限"
                         "linux_backup_environment_not_ready", "linux_environment_not_selected" -> "请先在 Linux 设置选择可用环境，再导出完整环境"
                         "linux_backup_mounted_directory" -> "Linux 目录包含挂载点；为避免打包外部数据，本次备份已停止"
                         "linux_backup_permission_denied" -> "Linux 文件权限不足；本次未生成完整备份，请检查 Root 授权"
@@ -6787,7 +6787,7 @@ class ChatController internal constructor(private val application:Application,
                         "linux_restore_abi_mismatch" -> "备份的 Linux 架构与本机不一致"
                         "linux_rootfs_in_use", "linux_rootfs_unknown", "linux_environment_in_use", "linux_runner_generation_unknown" -> "Linux 环境仍被任务使用或上次执行尚未确认结束；请结束原任务后再备份"
                         "backup_archive_checksum" -> "备份内容校验失败"
-                        "备份来源已变化；未自动重试" -> "源数据已变化，请重新导出"
+                        "备份来源已变化" -> "源数据已变化，请重新导出"
                         else -> value
                     }
                 }

@@ -117,7 +117,7 @@ import kotlinx.coroutines.withContext
                             if (!current()) return@launch
                             if (discovery.isSuccess) {
                                 snapshot = discovery.getOrThrow()
-                                status = "工具目录已刷新；可提交精确任务，尚未调用工具。"
+                                status = "工具目录已刷新。"
                             } else status = "服务器已保存，工具目录刷新失败；请点击刷新重试。"
                         }
                     } else status = "保存失败或页面/配置已过期；请重新打开设置。"
@@ -132,8 +132,8 @@ import kotlinx.coroutines.withContext
                 val result = withContext(Dispatchers.IO) { runCatching { managementFactory(store).refresh(before, server.id, owner) } }
                 if (current()) {
                     busy = false
-                    if (result.isSuccess) { snapshot = result.getOrThrow(); status = "工具目录已刷新；可提交精确任务，尚未调用工具。" }
-                    else status = "目录刷新失败或已过期；保留上次目录，未调用工具。"
+                    if (result.isSuccess) { snapshot = result.getOrThrow(); status = "工具目录已刷新。" }
+                    else status = "目录刷新失败或已过期，当前显示上次的目录。"
                 }
             }
         }

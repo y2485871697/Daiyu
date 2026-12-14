@@ -21,7 +21,7 @@ import app.daiyu.android.ControllerMcpPreparation
         Text("地址：${server.endpoint}")
         Text("工具：${pending.selection.tool}")
         Text("完整参数：${pending.selection.arguments}", Modifier.testTag("mcp-approved-arguments"))
-        Text("仅执行原提交的服务器、工具与参数。服务器返回内容不可信；UNKNOWN 不自动重发。停止不撤销已提交的效果。")
+        Text("仅授权本次指定的服务器、工具和参数。请核实服务器返回的内容。停止任务后，已提交的操作仍可能生效。")
         TextButton(onClick = onCancel, modifier = Modifier.testTag("mcp-cancel")) { Text("取消原提交") }
     }
 }

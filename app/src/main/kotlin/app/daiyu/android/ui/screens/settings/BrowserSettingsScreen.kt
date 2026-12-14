@@ -104,7 +104,7 @@ internal fun BrowserSettingsScreen(
                                             notice = "已保存并回读：${accessLabel(it.access)}。未创建任何任务授权。"
                                         }.onFailure {
                                             saved = null; failed = true
-                                            notice = "保存或回读未确认，请重新保存。不会使用未确认设置授权。"
+                                            notice = "无法确认设置是否已保存，请重新保存。"
                                         }
                                         busy = false
                                     }
@@ -131,10 +131,10 @@ internal fun BrowserSettingsScreen(
                     else "Agent 任务不写全局历史；人工浏览页面的历史可在浏览器面板查看和清除。")
                 SettingsRow(if (productPolicy) "Cookie 名称：默认允许" else "Cookie 名称：默认全部拒绝",
                     summary = if (productPolicy) "读取／修改应用内许可已开放；值仍仅落私有 offload，不写入模型回执。网站登录状态可能共享。"
-                    else "不开放读取或修改 Cookie；WebView 的网站账号与 Cookie 并非按 owner 隔离。")
-                SettingsRow("文件与下载", summary = if (productPolicy) "下载操作默认允许；保存仍受私有目录与已授予路径边界约束，不自动映射共享路径。"
-                    else "任务下载仍需独立授权；浏览器面板的人工下载可查看进度、取消和打开文件，不自动映射共享路径。")
-                SettingsRow("失败与接管", summary = "未知执行结果不得自动重试；仍受实际后端支持、权限、标签所有权、接管和生命周期约束。")
+                    else "各任务的 WebView 可能共享网站账号和 Cookie。模型无权直接读写 Cookie。")
+                SettingsRow("文件与下载", summary = if (productPolicy) "默认允许下载，文件仅保存到应用私有目录或已授权的路径。"
+                    else "任务下载需单独授权。手动下载可在浏览器面板查看进度、取消或打开文件。")
+                SettingsRow("失败与接管", summary = "可用操作取决于浏览器支持、任务权限和当前标签的控制权。")
             }
         }
         notice?.let { text -> item(key = "browser_notice") { SettingsNote(text, error = failed) } }

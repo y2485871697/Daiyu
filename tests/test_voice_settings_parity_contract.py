@@ -197,7 +197,7 @@ class VoiceSettingsParityContractTest(unittest.TestCase):
         self.assertEqual(
             'voice: Voice) {\n'
             '        require(mutable.value.none { it.account == voice.account && it.id == voice.id && it.uncertain }) {\n'
-            '            "提交结果未知，须保留原音色身份供查询，不能先移除再重新训练"\n'
+            '            "提交结果未知，请保留原音色并查询状态"\n'
             '        }\n'
             '        persist(mutable.value.filterNot { it.account == voice.account && it.id == voice.id })\n'
             '        removed.add(voice.account to voice.id)\n'

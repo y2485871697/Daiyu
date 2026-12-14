@@ -44,7 +44,7 @@ internal data class RecordedUsageProjection(val attributed: AttributedUsageStats
             "坏行 ${p.unreadableManualSummaryRequests}，预算延后 ${p.totalManualSummaryRequests - p.inspectedManualSummaryRequests}；" +
             "子任务：检查 ${c.inspectedTasks}/${c.totalTasks}，无 Usage ${c.tasksWithoutReportedUsage}，" +
             "未启动 ${c.notStartedTasks}，坏行 ${c.unreadableTasks}，预算延后 ${c.deferredTasks}。" +
-            if (attributed.scanComplete) "扫描完成不代表用量完整。" else "扫描不完整；仅显示已读取的报告小计。"
+            if (attributed.scanComplete) "部分用量可能缺失。" else "扫描不完整；仅显示已读取的报告小计。"
     }
 }
 

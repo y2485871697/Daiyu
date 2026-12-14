@@ -60,7 +60,7 @@ class FormalContextFixtureContractTests(unittest.TestCase):
             cursor = position + len(token)
         for token in ('val afterCompression = coordinator.freeze(owner, emptyList(), cancellation, usage.usagePort,',
                       'fail("consumed preparation must reject replay")',
-                      'assertEquals("准备快照只能消费一次；不得自动重发", failure.message)',
+                      'assertEquals("此次准备已失效，请重新准备", failure.message)',
                       'HarnessContextSummarizer(bound, cancellation,', 'retainTail = false',
                       'replayProtocol = ProviderProtocol.RESPONSES', 'assertEquals(archive, prepared.archiveId)',
                       'assertNotNull(prepared.archiveId)', 'assertEquals(original, service.displayHistory(owner))',

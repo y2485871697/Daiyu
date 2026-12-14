@@ -265,7 +265,7 @@ class SettingsSwitchBusyAppearanceTest : WiredActivityTestCase() {
             } finally { saving.release.countDown() }
             awaitEnabled()
             node("settings-switch:自动压缩").assertIsOff()
-            ui.onNodeWithText("保存或回读未确认。请核对后明确重新保存；不会自动重试。").assertExists()
+            ui.onNodeWithText("无法确认设置是否已保存，请核对后重新保存。").assertExists()
             assertEquals(previousCalls + 1, calls.get())
             assertFalse(store.snapshot().automatic)
             node("settings-switch:自动压缩").performClick()

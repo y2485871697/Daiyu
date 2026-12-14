@@ -118,7 +118,7 @@ internal fun ChildTaskRecordsScreen(
                         page.commandFeedback = when (result) {
                             is ChildTaskCommandReceipt.Accepted -> "已持久排队新请求 ${result.task.owner.childRunId}；原输入、结果及来源关联保留。"
                             is ChildTaskCommandReceipt.Rejected -> "未新派：${result.code}。请刷新状态、修订与模型绑定。"
-                            is ChildTaskCommandReceipt.Unconfirmed -> "回执未确认：${result.code}。旧操作可能已排队，请刷新核对，不要自动重试。"
+                            is ChildTaskCommandReceipt.Unconfirmed -> "操作可能已排队，请刷新核对：${result.code}"
                         }
                         page.commandDraft = null
                         page.live = emptyList(); page.loading = true; page.refresh++

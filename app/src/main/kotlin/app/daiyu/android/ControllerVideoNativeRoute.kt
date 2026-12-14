@@ -16,7 +16,7 @@ internal fun canProbeNativeVideo(provider: ProviderSnapshot, videos: List<VideoR
     return runCatching { VideoRequestPolicy.preflight(provider.asModelSettings()) }.isSuccess
 }
 
-/** Only a confirmed first-request rejection can change routes; never replay accepted output. */
+/** Route changes require an explicit rejection of the first request. */
 internal fun nativeVideoWithFileFallback(native: ModelPort, files: () -> ModelPort): ModelPort = object : ModelPort {
     private fun openUsing(open: (ModelPort) -> ModelSession): ModelSession = object : RequestRetryModelSession {
         @Volatile private var current = open(native)

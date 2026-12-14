@@ -114,7 +114,7 @@ class SkillManagement private constructor(private val registry: SkillToolRegistr
     sealed class InstallResult {
         data class Installed(val skills: List<InstalledSkill>, val cleanupPending: Boolean = false) : InstallResult()
         data class Rejected(val code: String) : InstallResult()
-        /** Publication could not be established. Refresh/reconcile; never automatically resubmit. */
+        /** Refresh the stored state to determine whether publication succeeded. */
         object Unknown : InstallResult()
     }
 

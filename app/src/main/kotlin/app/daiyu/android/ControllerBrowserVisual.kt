@@ -92,13 +92,13 @@ internal class ControllerBrowserVisual(
     }
     private fun snapshot(visit: Visit): State {
         requireMain()
-        if (!current(visit)) return State(unknown = unknown, notice = "原浏览器访问已卸载或运行已结束；不会自动恢复或重开。")
+        if (!current(visit)) return State(unknown = unknown, notice = "浏览器会话已结束。")
         advanceTakeover(visit)
         val held = token
         val mount = mounted.get()
         val page = if (!unknown && mount?.visit === visit && !mount.closeStarted) try {
             mount.attachment?.page()
-        } catch (_: Exception) { markUnknown("页面状态读取未确认，请停止原任务后检查。"); null } else null
+        } catch (_: Exception) { markUnknown("无法读取页面状态，请停止原任务后检查。"); null } else null
         val tabs = binding.session.visibleTabs
         val modelPages = if (unknown) emptyMap() else tabs.mapNotNull { lease ->
             if (lease == held?.lease) null else binding.modelPage(lease)?.let { lease.tabId to it }
@@ -151,8 +151,8 @@ internal class ControllerBrowserVisual(
         if (!current(visit) || unknown) return
         val before = binding.session.visibleTabs.toSet()
         when (val outcome = binding.session.execute(mapOf("action" to "new_tab"))) {
-            is BrowserOutcome.NotExecuted -> notice = "新建标签未执行；原任务保持暂停。"
-            BrowserOutcome.Unknown -> markUnknown("新建标签结果 UNKNOWN；不重试或恢复自动化。")
+            is BrowserOutcome.NotExecuted -> notice = "无法新建标签，任务仍暂停。"
+            BrowserOutcome.Unknown -> markUnknown("无法确认是否已新建标签。")
             is BrowserOutcome.Confirmed -> {
                 if (!current(visit)) return
                 val created = checkNotNull(binding.session.currentTab)
@@ -160,9 +160,9 @@ internal class ControllerBrowserVisual(
                 check(org.json.JSONObject(outcome.result.text).getInt("tabId") == created.tabId)
                 val acquired = binding.session.takeover(created)
                 token = acquired
-                if (acquired.cleanupFailure != null) markUnknown("新标签接管 UNKNOWN；保留原会话清理链，不重试。")
+                if (acquired.cleanupFailure != null) markUnknown("无法确认是否已接管新标签。")
                 else {
-                    notice = "已在本会话新建空白标签；旧标签保留，任务未自动继续。"
+                    notice = "已新建空白标签，任务仍暂停。"
                     if (old == null) notifyTakeover(visit)
                 }
             }
@@ -187,7 +187,7 @@ internal class ControllerBrowserVisual(
                 }
             } catch (_: Exception) {
                 pending.compareAndSet(request, null)
-                markUnknown("原标签状态未确认；未新建标签。")
+                markUnknown("无法确认原标签状态。")
                 return
             }
         }
@@ -204,7 +204,7 @@ internal class ControllerBrowserVisual(
                     if (!current(visit) || unknown) return
                     binding.session.releaseTakeover(old)
                 } catch (_: Exception) {
-                    markUnknown("标签切换未确认；未恢复自动化。")
+                    markUnknown("无法确认是否已切换标签。")
                     return
                 }
                 if (token === old) token = null
@@ -212,7 +212,7 @@ internal class ControllerBrowserVisual(
             }
             val acquired = binding.session.takeover(requireNotNull(request.lease), selectOnSuccess = true)
             token = acquired
-            if (acquired.cleanupFailure != null) markUnknown("接管失效处理 UNKNOWN；保留原资源，请停止原任务核实。")
+            if (acquired.cleanupFailure != null) markUnknown("接管已失效，请停止原任务后检查。")
             else {
                 notice = "已接管原标签。归还后自动继续；主代理将先重新观察页面。"
                 if (old == null) notifyTakeover(visit)
@@ -222,7 +222,7 @@ internal class ControllerBrowserVisual(
                     "BROWSER_TAB_ACTIVE", "BROWSER_OPENMINIS_NATIVE_ACTIVE", "BROWSER_STALE_TAB",
                     "BROWSER_TAB_MISSING", "BROWSER_TAKEOVER_UNSUPPORTED")) {
                 notice = "原标签未满足接管条件；未接管，原任务保持暂停。"
-            } else markUnknown("接管结果 UNKNOWN；保留原绑定，不重试或创建替代标签。")
+            } else markUnknown("无法确认是否已接管浏览器。")
         } finally { pending.compareAndSet(request, null) }
     }
     private fun notifyTakeover(visit: Visit) {
@@ -244,7 +244,7 @@ internal class ControllerBrowserVisual(
             configuration?.let { attempt.attachment?.configure(it) }
             attempt.attachment?.downloads(downloadListener)
             if (!current(visit) || mounted.get() !== attempt) detach(attempt)
-        } catch (_: Exception) { markUnknown("原标签挂载 UNKNOWN；不重试或创建替代 WebView。") }
+        } catch (_: Exception) { markUnknown("无法确认是否已连接原标签。") }
     }
     private fun unmount(visit: Visit, parent: ViewGroup) {
         requireMain()
@@ -270,29 +270,29 @@ internal class ControllerBrowserVisual(
             !app.daiyu.android.browser.openminis.OpenMinisNavigationPolicy.permits(url)) {
             notice = "请输入允许的完整 HTTP(S) 地址；未导航。"; return
         }
-        try { original.attachment?.navigate(url); notice = "已请求导航；不代表加载完成，未发送聊天消息。" }
-        catch (_: Exception) { markUnknown("人工导航 UNKNOWN；不会重发或恢复自动化。") }
+        try { original.attachment?.navigate(url); notice = "已请求打开页面。" }
+        catch (_: Exception) { markUnknown("无法确认是否已打开页面。") }
     }
     private fun selectTab(visit: Visit, lease: BrowserTabLease) = takeover(visit, lease)
     private fun control(visit: Visit, action: app.daiyu.android.browser.openminis.BrowserVisibleAction) {
         requireMain()
         if (!current(visit) || unknown || pending.get() != null) return
         try { mounted.get()?.takeIf { it.visit === visit && !it.closeStarted }?.attachment?.control(action) }
-        catch (_: Exception) { markUnknown("浏览器操作结果未确认；未重放操作。") }
+        catch (_: Exception) { markUnknown("浏览器操作结果未知。") }
     }
     private fun configure(visit: Visit, value: app.daiyu.android.browser.openminis.BrowserVisibleConfiguration) {
         requireMain()
         if (!current(visit) || unknown) return
         configuration = value
         try { mounted.get()?.takeIf { it.visit === visit && !it.closeStarted }?.attachment?.configure(value) }
-        catch (_: Exception) { markUnknown("浏览器设置结果未确认；请关闭面板后重新打开。") }
+        catch (_: Exception) { markUnknown("无法确认浏览器设置，请重新打开面板。") }
     }
     private fun downloads(visit: Visit, listener: app.daiyu.android.browser.openminis.BrowserVisibleDownload?) {
         requireMain()
         if (!current(visit) || unknown) return
         downloadListener = listener
         try { mounted.get()?.takeIf { it.visit === visit && !it.closeStarted }?.attachment?.downloads(listener) }
-        catch (_: Exception) { markUnknown("下载监听绑定未确认；未重试或恢复任务。") }
+        catch (_: Exception) { markUnknown("无法确认下载监听状态。") }
     }
     private fun restore(visit: Visit) {
         requireMain()
@@ -310,11 +310,11 @@ internal class ControllerBrowserVisual(
                 }
                 return
             }
-        } catch (_: Exception) { markUnknown("原标签状态未确认；未归还，请停止原任务核实。"); return }
+        } catch (_: Exception) { markUnknown("无法确认原标签状态，请停止原任务后检查。"); return }
         mounted.get()?.let(::detach)
         if (!current(visit) || unknown) return
         try { binding.session.releaseTakeover(held); if (token === held) token = null }
-        catch (_: Exception) { markUnknown("浏览器归还未确认；未继续原任务，不重试旧工具。可停止原任务核实。"); return }
+        catch (_: Exception) { markUnknown("无法确认浏览器控制权是否已归还，请停止原任务后检查。"); return }
         if (!current(visit)) return
         resumeBrowserPause()
     }
@@ -334,20 +334,20 @@ internal class ControllerBrowserVisual(
             binding.session.closeTab(held)
             if (token === held) token = null
             mounted.get()?.let(::detach)
-            notice = "已请求关闭原标签；不是物理排空证明，任务未自动继续。"
-        } catch (_: Exception) { markUnknown("关闭标签 UNKNOWN；保留原资源，不重试或替换。") }
+            notice = "已请求关闭原标签，任务仍暂停。"
+        } catch (_: Exception) { markUnknown("无法确认标签是否已关闭。") }
     }
     private fun stop(visit: Visit) {
         requireMain()
         if (!current(visit)) return
         pauseEpoch = null
         val accepted = try { stopOriginal() } catch (_: Exception) { false }
-        if (!accepted) notice = "原任务停止未确认；原资源仍由原清理链持有。"
+        if (!accepted) notice = "无法确认原任务是否已停止。"
     }
     private fun markUnknown(value: String) { unknown = true; notice = value }
     private fun onMain(action: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) action()
-        else if (!main.post { action() }) markUnknown("卸载队列未受理；保留原 attachment，由原 host 清理。")
+        else if (!main.post { action() }) markUnknown("浏览器面板暂时无法卸载。")
     }
     private fun leave(visit: Visit) {
         if (!visit.active.getAndSet(false)) return
@@ -377,7 +377,7 @@ internal class ControllerBrowserVisual(
             if (token === held) token = null
             notice = "原浏览器已归还，原有手动暂停保持不变。"
             resumeBrowserPause()
-        } catch (_: Exception) { markUnknown("浏览器归还未确认；请停止原任务核实。") }
+        } catch (_: Exception) { markUnknown("浏览器控制权归还状态未知，请停止原任务后检查。") }
     }
     fun revoke() {
         revoked.set(true)

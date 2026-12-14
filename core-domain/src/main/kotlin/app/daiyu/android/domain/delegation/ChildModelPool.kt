@@ -70,7 +70,7 @@ class ChildModelPool(limit: Int, private val maximum: Int = Int.MAX_VALUE) {
     }
 }
 
-/** No automatic cancel, reopen or replay; close is called only at the existing double-drain gate. */
+/** Both drains must finish before close. */
 class ChildPoolLease internal constructor(private val pool: ChildModelPool, initialOnWaiting: (Boolean) -> Unit) : AutoCloseable {
     @Volatile private var onWaiting = initialOnWaiting
     internal fun observeWaiting(observer: (Boolean) -> Unit) {

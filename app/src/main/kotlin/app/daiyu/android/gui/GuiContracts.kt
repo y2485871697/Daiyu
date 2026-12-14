@@ -66,7 +66,7 @@ internal sealed interface GuiResult<out T> {
     data class Value<T>(val value: T) : GuiResult<T>
     /** Guaranteed no requested action was attempted. */
     data class Rejected(val code: String) : GuiResult<Nothing>
-    /** Action may have been delivered. Never automatically retry, including via another backend. */
+    /** Delivery may already have occurred, regardless of backend. */
     data class Unknown(val code: String) : GuiResult<Nothing>
 }
 internal enum class GuiForegroundOccupancy(val wire: String) {

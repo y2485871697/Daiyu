@@ -97,27 +97,27 @@ internal object ToolCategoryDetails {
             "gui" -> {
                 count(output, "nodes", "节点数"); numeric(output, "width", "height", "expires_after_ms", "frameCount", "bytes")
                 boolean(output, "verified_ui_result", "truncated", "ownerTransportReady", "displayInitialized", "hasFrame", "sourceEmpty")
-                "屏幕与动作回执" to "派发动作不等于业务目标完成；过期观察与其他 owner 的记录不能重新执行。"
+                "屏幕与动作回执" to "操作记录仅供查看，实际结果请在目标应用中确认。"
             }
-            "apps" -> { count(output, "apps", "应用数"); numeric(output, "count", "total"); "应用结果" to "应用匹配来自本次快照，不自动打开应用或链接。" }
+            "apps" -> { count(output, "apps", "应用数"); numeric(output, "count", "total"); "应用结果" to "匹配结果来自本次应用列表。" }
             "device_read" -> {
                 numeric(output, "level", "percent", "capacity", "used", "available", "count"); boolean(output, "enabled")
                 "设备快照" to "这是本次调用返回的快照，不是持续监控或实时设备状态。"
             }
             "personal_search" -> {
                 numeric(args, "limit", "max_age_hours"); numeric(output, "count", "total"); count(output, "items", "条目数"); count(output, "results", "命中数")
-                "检索范围与命中" to "个人条目按需展开，号码与验证码保持隐藏；没有结果不等于没有个人活动。"
+                "检索范围与命中" to "点开查看个人条目。号码与验证码已隐藏，记录可能不完整。"
             }
             "system_action" -> {
                 numeric(args, "hour", "minute", "seconds", "index", "duration_seconds", "percent"); boolean(args, "enabled"); boolean(output, "accepted", "enabled")
-                "请求与系统回执" to "请求值不代表系统确认值；结果未确认时不显示重试或重复执行入口。"
+                "请求与系统回执" to "以系统确认的数值为准。"
             }
             "generation", "image_read" -> {
                 numeric(output, "count", "width", "height", "duration_ms", "bytes"); count(output, "artifacts", "产物数"); state(output)
                 "媒体与产物" to "仅使用宿主校验过的媒体附件；不会从返回 URL 自动加载或重新发起付费生成。"
             }
             "speech" -> { numeric(output, "duration_ms", "bytes"); state(output); "语音记录" to "播放、识别与合成状态以宿主回执为准；本卡不重新合成或上传音频。" }
-            "mcp" -> { numeric(output, "count", "total"); state(output); "外部工具返回" to "保留原始工具标识；外部返回、参数与连接凭据不直接进入默认展示。" }
+            "mcp" -> { numeric(output, "count", "total"); state(output); "外部工具返回" to "默认仅显示原始工具标识。" }
             "context" -> {
                 numeric(output, "request_count", "input_tokens", "output_tokens", "cached_tokens"); state(output)
                 "上下文事件" to "用量仅统计已报告字段；累计用量、窗口占用与压缩范围分别记录。"

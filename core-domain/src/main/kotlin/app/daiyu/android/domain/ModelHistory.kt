@@ -5,7 +5,7 @@ import app.daiyu.android.domain.tools.toolFailureDiagnostic
 /** A reported unknown outcome is not a successful execution receipt. ToolRecord/ledger stay
  * UNKNOWN; this payload only closes the model protocol and explicitly forbids replay. */
 object ModelHistory {
-    private const val LEGACY_UNKNOWN_TOOL_RESULT = "{\"ok\":false,\"outcome\":\"UNKNOWN\",\"replay_allowed\":false,\"message\":\"工具结果未知；禁止重放，请仅使用只读方式核实\"}"
+    private const val LEGACY_UNKNOWN_TOOL_RESULT = "{\"ok\":false,\"outcome\":\"UNKNOWN\",\"replay_allowed\":false,\"message\":\"工具结果未知，任务已停止。请先查看执行记录，请仅使用只读方式核实\"}"
     const val UNKNOWN_TOOL_RESULT = "{\"ok\":false,\"outcome\":\"UNKNOWN\",\"replay_allowed\":false,\"message\":\"仅这项操作的结果未知。不要重放或用其它工具执行等价操作；可只读核实这项结果，并继续不依赖它的其余任务。\"}"
 
     // An ordinary browser scope revokes both admission paths on UNKNOWN, not just the write.

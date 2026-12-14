@@ -242,7 +242,7 @@ class RunnerContextRuntimeTest {
             val runtime = object : RunContextRuntime {
                 override val windowTokens = 1000L
                 override fun failed(reason: String) {
-                    assertTrue(reason.contains("保留原文")); failures++
+                    assertEquals("暂无可压缩的内容", reason); failures++
                 }
                 override fun localTokens(history: List<Message>, tools: List<ToolDefinition>) = 100L
                 override fun compact(history: List<Message>, billedTokens: Long?, localTokens: Long,

@@ -90,7 +90,7 @@ internal class RemoteVoiceHostPlayer(
                         value
                     } }
                     // This wrapper is the last application boundary before actual HTTP execute.
-                    // Each execute consumes independently; failures/UNKNOWN never refund or retry.
+                    // Each attempt consumes one grant, including failures and UNKNOWN results.
                     val guarded = VoiceHttpTransport { request, maxBytes ->
                         ensureActive()
                         check(!closed && runtime.referenceStillCurrent(frozen))

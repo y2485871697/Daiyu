@@ -98,7 +98,7 @@ data class BoundSummaryModel(
 }
 
 /**
- * Text-only read-only requests; only rejected thinking levels negotiate, never network retry or main-model fallback.
+ * Each chunk uses the selected summary model. Only rejected thinking levels trigger negotiation.
  * Existing ArchiveCodec supplies lossless textual evidence, not executable protocol replay.
  * ContextService alone chooses the prefix, estimates send capacity and publishes the archive.
  */
@@ -146,7 +146,7 @@ class ModelContextSummarizer(
             deadline.check()
             val body = promptPrefix(taskText) + evidence
             val inputTokens = price(body) + 16
-            require(inputTokens <= budget) { "摘要模型输入预算不足；保留原文" }
+            require(inputTokens <= budget) { "摘要模型输入预算不足" }
             deadline.check()
             val id = UUID.randomUUID().toString()
             val rows = listOf(Message(MessageId("summary-input-$id"), conversation, RunId("summary-request-$id"),
@@ -161,10 +161,10 @@ class ModelContextSummarizer(
             RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.FORMAT_REPAIR, count = worker.attempts.toLong())
             val repairDeadline = worker.startRequest()
             val repairTask = "只修复下列完整候选摘要的八节格式，不添加事实、不继续任务；保留所有有效事实。"
-            require(planner.fits(candidate, repairTask)) { "摘要格式修复输入超限；保留原文" }
+            require(planner.fits(candidate, repairTask)) { "摘要格式修复输入超限" }
             repairDeadline.check()
             return RuntimeDiagnostics.measure(Stage.SUMMARY_REPAIR) {
-                requireNotNull(SummaryCheckpoint.validate(request(candidate, repairTask, repairDeadline, worker))) { "摘要八节格式不完整；保留原文" }
+                requireNotNull(SummaryCheckpoint.validate(request(candidate, repairTask, repairDeadline, worker))) { "摘要八节格式不完整" }
             }
         }
         fun shardTask(index: Int, count: Int) = "这是历史证据分片 $index/$count，按给定前缀记录，不推断后续结果。"
@@ -212,10 +212,10 @@ class ModelContextSummarizer(
                     checkpoints(groups) { it to mergeTask }
                 }
                 if (merged.size == 1) return finish(merged.single())
-                require(merged.sumOf(::price) < summaries.sumOf(::price)) { "中间摘要未缩小；保留原文" }
+                require(merged.sumOf(::price) < summaries.sumOf(::price)) { "合并后的中间摘要没有变短" }
                 summaries = merged
             }
-            error("摘要合并超过4层；保留原文")
+            error("摘要合并超过 4 层")
         }
         val next = nextModel ?: return summarizeChunks(null, null)
         return SummaryBatch(bound.startDeadline(), cancellation, chunks.size).use { summarizeChunks(it, next) }

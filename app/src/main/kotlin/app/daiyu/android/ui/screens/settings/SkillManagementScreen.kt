@@ -385,7 +385,7 @@ private fun SkillInstallSheet(controller: SkillManagementPageState, inspection: 
                         }
                     }
                 } else {
-                    Text("已完成文件/路径/大小与运行时依赖静态检查；通过不保证运行成功，也不会执行脚本。", color = colors.onSurfaceVariantSummary)
+                    Text("已完成文件、路径、大小和运行时依赖的静态检查。", color = colors.onSurfaceVariantSummary)
                     preview.changes.forEach { change ->
                         val candidate = change.candidate
                         Text("${candidate.name}\n目录：${candidate.directory.ifEmpty { "(根目录)" }}\n新版本：${candidate.incomingRevision}", color = colors.onSurface)
@@ -724,7 +724,7 @@ internal class SkillManagementPageState(
                 is SkillManagement.RemovalResult.Removed -> if (result.cleanupPending)
                     "删除已提交，清理待完成；请刷新，不要重复删除。" else "技能已删除，当前运行保留原正文快照。"
                 is SkillManagement.RemovalResult.Rejected -> "删除未提交（${result.code}），请刷新后重新确认。"
-                SkillManagement.RemovalResult.Unknown -> "删除结果未知，请刷新核对；不会自动重试。"
+                SkillManagement.RemovalResult.Unknown -> "删除结果未知，请刷新核对。"
             }
             if (refreshed.isFailure) error = "列表读取失败，请刷新核对；不要重复删除。"
         }
@@ -768,7 +768,7 @@ internal class SkillManagementPageState(
             is SkillManagement.InstallResult.Installed -> if (result.cleanupPending)
                 "${operation}已提交，清理待完成；请刷新，不要重复提交。" else "${operation}成功，新运行可见；当前运行保持原快照。"
             is SkillManagement.InstallResult.Rejected -> "${operation}未获确认（${result.code}），请刷新后重新确认。"
-            SkillManagement.InstallResult.Unknown -> "${operation}结果未知，请刷新核对；不会自动重试。离页不代表回滚。"
+            SkillManagement.InstallResult.Unknown -> "${operation}结果未知，请刷新核对。"
         }
         if (refreshed.isFailure) error = "列表读取失败，请刷新核对；不要重复提交安装。"
     }
@@ -804,7 +804,7 @@ internal class SkillManagementPageState(
                 result.fold(onSuccess = accept, onFailure = { failure ->
                     if (writing) {
                         inspection = null; preview = null; localPreview = null; removal = null; reinstall = null; selected = emptySet(); globalConfirmed = false; confirmed = false
-                        installMessage = "修改结果未知，请刷新核对；不会自动重试。离页不代表回滚。"
+                        installMessage = "修改结果未知，请刷新核对。"
                     } else {
                         error = when (failure.message) {
                             "builtin_conflict" -> "所选技能与内置技能同名，不能覆盖内置技能。"

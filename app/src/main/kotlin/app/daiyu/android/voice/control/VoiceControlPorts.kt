@@ -35,7 +35,7 @@ sealed interface VoiceControlReceipt {
     data class Accepted(override val requestId: String, val receiptId: String,
         val assistant: VoiceAssistantOwner) : VoiceControlReceipt
     data class Rejected(override val requestId: String) : VoiceControlReceipt
-    /** May have persisted/sent. Never retry, even on timeout or loss of the original editor. */
+    /** A timeout or editor change can hide a successful send or commit. */
     data class Unknown(override val requestId: String) : VoiceControlReceipt
 }
 
@@ -103,7 +103,7 @@ interface VoiceControlPorts {
      * Exactly one invocation per final. Reserve the existing editor/send ticket, preserve its
      * revision until the existing durable result arrives. Boolean queueing != Accepted.
      * Map only matching TextSendResult.Accepted with non-null exact assistant to Accepted;
-     * absent assistant/unconfirmed persistence/exception after send => Unknown. No replay.
+     * absent assistant/unconfirmed persistence/exception after send => Unknown.
      */
     fun submit(turn: VoiceControlTurn, finalText: String, result: (VoiceControlReceipt) -> Unit)
     /** Must replay current exact owner state after subscribing, so a fast response is not lost. */
@@ -120,7 +120,7 @@ interface VoiceControlPorts {
     fun stopAcceptedRun(owner: VoiceAssistantOwner)
     /**
      * Fence queued admissions and permission callbacks for this permit. Retain any pending send
-     * ticket: if it later yields Accepted, report its exact owner for cleanup; never resend.
+     * ticket: a late Accepted result identifies the exact owner to clean up.
      * This must NOT cancel unrelated runs or discard a still-unconfirmed draft/receipt.
      */
     fun revoke(permit: VoiceControlPermit)

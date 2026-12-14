@@ -317,7 +317,7 @@ internal class ActivityRemoteVoiceHost(
                 commit()
                 ""
             } catch (_: Exception) {
-                // Never retry or overwrite the editor to compensate for an unconfirmed commit.
+                // The draft may already be saved when the editor loses its receipt.
                 "听写草稿保存失败"
             }
         }

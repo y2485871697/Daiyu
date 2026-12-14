@@ -195,7 +195,7 @@ internal object SQLiteAdditionalUsageStore {
     }
 }
 
-/** One actual auxiliary request; complete/close is terminal, never permission to retry. */
+/** One usage record per auxiliary request. complete/close ends accounting. */
 internal interface AuxiliaryUsageAttempt : AutoCloseable {
     fun observe(usage: ModelEvent.Usage)
 }

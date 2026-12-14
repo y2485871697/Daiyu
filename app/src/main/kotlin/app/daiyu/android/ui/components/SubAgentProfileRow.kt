@@ -185,7 +185,7 @@ internal fun SubAgentProfileRow(profile: SubAgentProfile, providers: List<SubAge
     if (usable && resolutionPicker && config != null) {
         val verifiedGrok = config.grokImage
         OptionSelectionSheet("默认分辨率", onDismiss = { resolutionPicker = false },
-            subtitle = "低、中、高、超高表示请求档位，不承诺固定像素。自然语言和本次子代理参数可覆盖此默认值。" +
+            subtitle = "低、中、高、超高是分辨率档位，实际像素由服务商决定。可通过自然语言或本次子代理参数调整。" +
                 if (verifiedGrok) "当前 Grok 实测端点仅验证低、高；中、超高不可选。" else "实际支持取决于端点映射。") {
             (listOf<String?>(null) + ImageResolutionTier.values).forEach { tier ->
                 val allowed = !verifiedGrok || tier == null || tier in setOf("low", "high")

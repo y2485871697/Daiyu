@@ -34,7 +34,7 @@ class QuestionHost(private val registry: QuestionRegistry) {
     private var submittedCallId: String? = null
 
     companion object {
-        private const val WRITE_FAILED = "答案保存失败，请重试；尚未提交答案"
+        private const val WRITE_FAILED = "答案保存失败，请重试"
         private const val REFRESH_FAILED = "答案已提交，但消息刷新失败"
         private const val STATE_FAILED = "提问状态刷新失败，请稍后重试"
     }
@@ -117,7 +117,7 @@ class QuestionHost(private val registry: QuestionRegistry) {
                     checked == delegateId && delegateId != -1 -> QuestionAnswer.Delegate(noteText)
                     else -> null
                 }
-                if (answer == null) { error.text = "请选择一个答案；推荐选项不会自动选择"; error.visibility = View.VISIBLE; return@setHapticClickListener }
+                if (answer == null) { error.text = "请选择一个答案"; error.visibility = View.VISIBLE; return@setHapticClickListener }
                 var refreshFailed = false
                 try {
                     registry.submit(record.callId, answer)

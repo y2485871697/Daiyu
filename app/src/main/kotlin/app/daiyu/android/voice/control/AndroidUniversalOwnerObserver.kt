@@ -78,7 +78,7 @@ internal fun voiceResponseFailure(message: Message, status: VoiceBodyStatus): St
         ModelHistory.isUnknownToolResult(it.result)
     }
     if (unknownTool != null) return if (unknownTool.invocation.name in setOf("browser_read", "browser_write"))
-        "浏览器执行结果未确认；本轮已停止，未自动重试" else "工具执行结果未确认；本轮已停止，未自动重试"
+        "浏览器操作结果未知，本轮已停止" else "工具执行结果未知，本轮已停止"
     val error = message.error ?: return null
     app.daiyu.android.domain.RequestReasoningEffort.entries.firstOrNull { it.unsupportedMessage == error }
         ?.let { return it.unsupportedMessage }

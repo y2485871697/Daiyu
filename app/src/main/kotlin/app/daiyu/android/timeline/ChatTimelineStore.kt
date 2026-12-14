@@ -64,7 +64,7 @@ sealed interface ChatTimelineEntry {
 internal fun reconnectTransitionAllowed(previous: String, next: String): Boolean =
     previous == "running" || previous == "stopped" && next in setOf("stopped", "running")
 
-/** Display evidence only. Never read by request admission, replay, or transport recovery. */
+/** Timeline data is for display; the runtime owns request and recovery state. */
 internal object ChatTimelineStore {
     val revision = java.util.concurrent.atomic.AtomicLong()
     fun kind(entry: ChatTimelineEntry): String = when (entry) {

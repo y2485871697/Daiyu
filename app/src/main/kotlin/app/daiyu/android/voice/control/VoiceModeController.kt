@@ -29,8 +29,8 @@ data class VoiceControlState(val phase: VoiceControlPhase = VoiceControlPhase.OF
 /**
  * Finite UNIVERSAL orchestration, NOT a second voice runtime. Public commands must be called on
  * the host control/UI thread; port callbacks are marshalled using dispatch. A single explicit
- * Start grants a bounded number of final->send->owned body->drain turns. No retry, reconnect,
- * dictation submit, latest-assistant lookup, polling or isStreaming owner inference exists here.
+ * Start grants a bounded number of final->send->owned body->drain turns.
+ * Each turn follows the accepted owner through completion.
  */
 class VoiceModeController(private val ports: VoiceControlPorts) : AutoCloseable {
     private class Round(val token: VoiceControlTurn) {

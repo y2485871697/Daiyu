@@ -179,7 +179,7 @@ class MessagesBackupContractTest : InstrumentationTestCase() {
         f.from.draft("来源未创建草稿"); f.to.draft(existing.conversationId, "原会话草稿"); f.to.draft("目标未创建草稿")
         val backup = f.from.exportBackup(); val before = f.to.exportBackup(); f.to.preflightBackup(backup)
         try { f.to.importBackup(backup); fail("late composer conflict must reject") } catch (failure: IllegalArgumentException) {
-            assertEquals("未创建会话草稿冲突；未覆盖", failure.message)
+            assertEquals("新会话草稿冲突", failure.message)
         }
         assertEquals(before, f.to.exportBackup()); assertFalse(f.to.conversations().any { it.id == incoming.conversationId })
         assertTrue(f.to.messages(incoming.conversationId).isEmpty())

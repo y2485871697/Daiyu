@@ -39,7 +39,7 @@ internal object ProductionCompressionPolicyResolver : CompressionPolicyResolver 
         triggerPercent = 80, reserveTokens = settings.reserveTokens, tokenTail = true)
 }
 
-internal class CompressionSettingsWriteUnconfirmed : IllegalStateException("压缩设置写入未确认；请重新保存")
+internal class CompressionSettingsWriteUnconfirmed : IllegalStateException("无法确认压缩设置是否已保存，请重新保存")
 
 /** Strict legacy decoding precedes a single atomic v3 write. Mixed records never choose a winner. */
 class ProductionCompressionSettingsStore(private val preferences: SharedPreferences) {

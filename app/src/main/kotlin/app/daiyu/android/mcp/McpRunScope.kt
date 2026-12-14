@@ -117,7 +117,7 @@ internal class McpRunScope(
                             ExecutionReceipt.Confirmed(safe, result.second)
                         }
                     } catch (_: Exception) {
-                        // Once tools/call is entered there is no proof of non-execution. Never retry.
+                        // After tools/call starts, a transport error leaves execution uncertain.
                         markUnknown(); ExecutionReceipt.Unknown("mcp_execution_unconfirmed")
                     }
                 }

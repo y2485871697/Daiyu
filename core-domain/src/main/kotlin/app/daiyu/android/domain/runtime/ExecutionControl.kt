@@ -98,7 +98,7 @@ fun interface ToolStartControl {
 
 /** Batch boundary integration for ToolDispatcher. Implementations validate the ENTIRE batch before
  * any execution and own durable dedup/equivalent unknown protection and question barriers.
- * Return one output per call in input order; throw on uncertain outcomes, never fallback/replay. */
+ * Return outputs in input order, one per call. Throw on uncertain outcomes. */
 fun interface BatchToolExecutor {
     fun execute(message: Message, invocations: List<ToolInvocation>, starts: ToolStartControl): List<ToolOutput>
 }
@@ -209,7 +209,7 @@ object ProcessRecovery {
         }
         return checkpoint.copy(
             message = checkpoint.message.copy(status = RunStatus.INTERRUPTED,
-                error = "上次运行中断；未自动重发模型请求或工具"),
+                error = "上次运行中断"),
             phase = ExecutionPhase.TERMINAL, tools = tools, messageReconciled = false, pending = null
         )
     }

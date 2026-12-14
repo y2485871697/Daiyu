@@ -121,5 +121,5 @@ internal fun childTaskConfigurationSummary(output: JSONObject, clean: (String) -
 internal fun childTaskUnconfirmedNetworkNotice(record: ChildTaskRecord): String? =
     if (record.status == ChildTaskStatus.UNKNOWN &&
         record.detail?.lineSequence()?.firstOrNull()?.endsWith(";phase=MODEL_REQUEST;type=NETWORK") == true)
-        "模型请求发生网络错误，未收到可确认的结果；未自动重派。"
+        "模型请求遇到网络错误。"
     else null

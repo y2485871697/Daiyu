@@ -68,7 +68,7 @@ internal class DaiyuSummaryRequest(
                             when (event) {
                                 is ModelEvent.TextDelta -> text.getOrPut(event.itemId) { StringBuilder() }.append(event.text)
                                 is ModelEvent.TextFinal -> text[event.itemId] = StringBuilder(event.text)
-                                is ModelEvent.ToolReady -> error("摘要模型请求工具；未执行，原文保留")
+                                is ModelEvent.ToolReady -> error("摘要模型返回了工具调用")
                                 else -> Unit
                             }
                         }

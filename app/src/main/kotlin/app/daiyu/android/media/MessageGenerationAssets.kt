@@ -183,7 +183,7 @@ class MessageGenerationAssets internal constructor(
                 }
             }
             val pending = directory(slot, ".pending")
-            // A crash may have left incomplete/unknown work. Never erase it on a failed retry.
+            // Keep incomplete work from earlier attempts for crash recovery.
             if (exists(pending)) reject(GenerationAssetFailure.STORAGE)
             if (!pending.mkdir()) reject(GenerationAssetFailure.STORAGE)
             var moveAttempted = false

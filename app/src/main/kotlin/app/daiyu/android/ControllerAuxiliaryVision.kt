@@ -24,7 +24,7 @@ import javax.net.ssl.HttpsURLConnection
  * checks all returned identities before the bridge may resolve bytes or contact a provider.
  *
  * Only request projections cross into [main]; nothing here saves or edits messages/assets.
- * Auxiliary observations never retry or fall back. The main session retains its own retry or
+ * Each auxiliary observation uses one request. The main session owns its retry or
  * cursor capability; failures without that capability seal this parent-run instance.
  */
 internal class ControllerAuxiliaryVision private constructor(

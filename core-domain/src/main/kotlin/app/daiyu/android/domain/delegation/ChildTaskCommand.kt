@@ -3,7 +3,7 @@ package app.daiyu.android.domain.delegation
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 
-/** Every command creates a new request; it never edits or replays a provider session. */
+/** Each command starts a new request. */
 enum class ChildTaskCommandKind { APPEND, REPLACE, REDISPATCH }
 
 data class ChildTaskCommand(

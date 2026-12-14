@@ -68,7 +68,7 @@ class ProviderBalanceStore(private val persistence: BalancePersistence) {
                     ?: result as? BalanceResult.Available
                 require(success == null || success.money.currency == config.currency)
                 configuration = config
-                // Events are process-local: restoration never replays an old deduction.
+                // Process-local events keep restored deductions out of the live stream.
                 mutableState.value = BalanceState(config.accountId, revision, true, result = result,
                     lastSuccessful = success, queryEnabled = config.queryEnabled)
             }

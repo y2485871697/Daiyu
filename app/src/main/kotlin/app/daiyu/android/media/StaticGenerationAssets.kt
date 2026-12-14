@@ -133,7 +133,7 @@ internal class StaticGenerationAssets internal constructor(
     }
 
     /** Publish before T2. No cancellation/cleanup after admitted rename. A rename/fsync failure
-     * is UNKNOWN even if the original exception looked like a normal IO failure. Never retry it.
+     * is UNKNOWN even for an ordinary I/O exception.
      */
     fun publish(lease: Lease): StaticGenerationOutput = locked {
         requireActive(lease)

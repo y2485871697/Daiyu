@@ -109,8 +109,32 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('val copy = stage(owner, file)', card)
         self.assertIn('app.loadLabel(pm)', card)
         self.assertIn('app.loadIcon(pm)', card)
-        self.assertIn('val description = sample?.appInfo ?: file.request.description', card)
+        self.assertIn('val info = sample?.appInfo ?: file.request.description.takeIf { prepared != null }', card)
         self.assertIn('Image(sample.image.asImageBitmap()', card)
+
+    def test_apk_size_has_a_stable_leading_slot_before_async_metadata(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        row = card.split('shown.forEachIndexed', 1)[1].split('ConversationIconButton', 1)[0]
+        apk = row.split('} else if (ext == "apk") {', 1)[1].split('} else {', 1)[0]
+        self.assertIn('file.request.description.takeIf { prepared != null }', apk)
+        self.assertLess(apk.index('Text(Formatter.formatShortFileSize(context, file.bytes)'),
+                        apk.index('if (!info.isNullOrBlank())'))
+        self.assertIn('Text(" · $info", Modifier.weight(1f, fill = false)', apk)
+        self.assertEqual(1, apk.count('formatShortFileSize'))
+        self.assertNotIn('Text(description,', apk)
+
+    def test_apk_display_cache_cannot_mark_a_file_available(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        self.assertIn('LruCache<ApkDisplayKey, Sample>(16)', card)
+        self.assertIn('ApkDisplayKey(owner, file.fingerprint, context.resources.configuration.locales', card)
+        self.assertLess(card.index('val result = preview(context, owner, file, true)'), card.index('apkDisplays.put('))
+        self.assertIn('file.extension == "apk" && result.appInfo != null', card)
+        self.assertEqual(1, card.count('apkDisplays.get('))
+        sample = card.split('val sample = when {', 1)[1].split('val format = remember', 1)[0]
+        self.assertLess(sample.index('missing -> null'), sample.index('prepared == null && ext == "apk"'))
+        self.assertIn('apkDisplays.get(apkDisplayKey(context, owner, file))', sample)
+        self.assertIn('val canInteract = active && prepared != null', card)
+        self.assertIn('val ready = prepared?.available.orEmpty()', card)
 
     def test_checked_card_footer_has_save_button_even_when_files_are_unavailable(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()

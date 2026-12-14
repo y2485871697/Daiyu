@@ -7,6 +7,7 @@ import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.text.format.Formatter
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -72,6 +73,14 @@ private fun delivered(turn: ChatTurnUi.Assistant, owner: String): List<DeliveryF
 
 private val DeliveryFile.previewable: Boolean get() = textual || extension == "pdf" || mime.startsWith("image/")
 private data class Sample(val image: Bitmap? = null, val text: String? = null, val appInfo: String? = null)
+
+// Display only. A previously parsed icon and label may paint during a new workspace
+// check, but must never supply availability, a staged file, or permission to act.
+private data class ApkDisplayKey(val owner: String, val fingerprint: String, val languageTags: String)
+private val apkDisplays = LruCache<ApkDisplayKey, Sample>(16)
+
+private fun apkDisplayKey(context: Context, owner: String, file: DeliveryFile) =
+    ApkDisplayKey(owner, file.fingerprint, context.resources.configuration.locales.toLanguageTags())
 
 private fun loadImage(path: String, edge: Int): Bitmap? {
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -140,8 +149,13 @@ private suspend fun DeliveryActions.cardThumbnails(context: Context, owner: Stri
     val samples = mutableMapOf<DeliveryFile, Sample>()
     for (file in files) {
         if (file.bytes > 96L * 1024 * 1024 || (file.extension != "apk" && !file.mime.startsWith("image/"))) continue
-        try { samples[file] = preview(context, owner, file, true) }
-        catch (e: CancellationException) { throw e } catch (_: Exception) { /* keep type glyph */ }
+        try {
+            val result = preview(context, owner, file, true)
+            samples[file] = result
+            if (file.extension == "apk" && result.appInfo != null) {
+                apkDisplays.put(apkDisplayKey(context, owner, file), result)
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { /* keep type glyph */ }
     }
     return samples
 }
@@ -228,8 +242,14 @@ private fun DeliveryCardContent(
                     .height(1.dp).background(colors.line.copy(alpha = colors.line.alpha * .7f)))
             }
             val missing = prepared != null && file !in ready
-            val sample = (prepared?.thumbnails?.get(file) ?: extraThumbnails?.get(file)).takeUnless { missing }
             val ext = file.extension
+            val sample = when {
+                missing -> null
+                prepared == null && ext == "apk" -> remember(owner, file) {
+                    apkDisplays.get(apkDisplayKey(context, owner, file))
+                }
+                else -> prepared?.thumbnails?.get(file) ?: extraThumbnails?.get(file)
+            }
             val format = remember(ext) { deliveryFormat(ext) }
             Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).combinedClickable(
@@ -249,8 +269,20 @@ private fun DeliveryCardContent(
                         if (missing) {
                             Text("文件已失效或工作区已切换", color = colors.error, fontSize = 12.sp,
                                 lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        } else if (ext == "apk") {
+                            // Anchor the size before any async text. A long receipt description
+                            // must not push the size out to the menu for the first frame.
+                            val info = sample?.appInfo ?: file.request.description.takeIf { prepared != null }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(Formatter.formatShortFileSize(context, file.bytes), color = secondary,
+                                    fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (!info.isNullOrBlank()) {
+                                    Text(" · $info", Modifier.weight(1f, fill = false), color = secondary,
+                                        fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
                         } else {
-                            val description = sample?.appInfo ?: file.request.description.ifBlank { ext.uppercase().ifBlank { "文件" } }
+                            val description = file.request.description.ifBlank { ext.uppercase().ifBlank { "文件" } }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(description, Modifier.weight(1f, fill = false), color = secondary,
                                     fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

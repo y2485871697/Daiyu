@@ -14,6 +14,20 @@ class ProviderBalanceReceiptContractTest(unittest.TestCase):
         binding = (SRC / "balance/BalanceModels.kt").read_text()
         self.assertIn('option?.accessToken?.ifBlank { apiKey } ?: apiKey', binding)
 
+    def test_balance_editor_tracks_keyboard_after_focus_without_resetting_list(self):
+        ui = SRC / "ui/screens/settings"
+        form = (ui / "ModelSettingsScreen.kt").read_text().split('SettingsScaffoldPage(', 1)[1]
+        self.assertIn('modifier = modifier.imePadding(), listState = listState', form.split('headerContent()', 1)[0])
+        self.assertIn('ProviderBalanceFields(', form)
+        for name in ('token', 'path', 'result'):
+            self.assertIn(f'compact = true, tag = "provider-balance-{name}"', self.page)
+        field = (ui / "SettingsUiComponents.kt").read_text().split('internal fun SettingsTextField(', 1)[1]
+        compact = field.split('if (compact) {', 1)[1].split('if (password) visibilityButton()', 1)[0]
+        self.assertIn('if (fieldFocused && !multiline', compact)
+        self.assertIn('snapshotFlow { ime.getBottom(density) }.collectLatest', compact)
+        self.assertLess(compact.index('withFrameNanos'), compact.index('rowRequester.bringIntoView()'))
+        self.assertIn('.bringIntoViewRequester(rowRequester)', compact)
+
     def test_success_is_structured_and_never_a_status_sentence(self):
         self.assertIn("internal data class ProviderBalanceTestUi", self.page)
         self.assertIn("var money by remember { mutableStateOf<BalanceMoney?>(null) }", self.page)

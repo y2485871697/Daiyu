@@ -20,6 +20,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -41,6 +45,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.flow.collectLatest
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -282,7 +290,23 @@ internal fun SettingsTextField(
         }
     }
     if (compact) {
+        val rowRequester = remember { BringIntoViewRequester() }
+        if (fieldFocused && !multiline && LocalSettingsPageStyle.current) {
+            // Focus usually arrives before the IME. Wait for the resized viewport, including
+            // when the keyboard reopens on a still-focused editor. Don't scroll on text edits.
+            val ime = WindowInsets.ime
+            val density = LocalDensity.current
+            LaunchedEffect(ime, density) {
+                snapshotFlow { ime.getBottom(density) }.collectLatest { bottom ->
+                    if (bottom > 0) {
+                        withFrameNanos { }
+                        if (ime.getBottom(density) == bottom) rowRequester.bringIntoView()
+                    }
+                }
+            }
+        }
         Row(Modifier.managedInput().testTag("$tag-container").fillMaxWidth()
+            .bringIntoViewRequester(rowRequester)
             .then(if (embedded) Modifier else Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             .clip(RoundedCornerShape(16.dp)).background(container)
             .padding(start = if (embedded) 12.dp else 16.dp,

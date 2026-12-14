@@ -30,7 +30,8 @@ class DeleteConfirmDialogContractTest(unittest.TestCase):
         dialog = source("ui/components/DaiyuDialogs.kt").split("internal fun DaiyuConfirmDialog(", 1)[1]
         deletion = dialog.index("if (deletionAppearance)")
         self.assertLess(deletion, dialog.index("if (preview)"))
-        self.assertIn("DaiyuDeleteConfirmDialog(title = title, onConfirm = onConfirm, onDismiss = onDismiss, confirmText = confirmText)", dialog)
+        self.assertIn("DaiyuDeleteConfirmDialog(title = title, onConfirm = onConfirm, onDismiss = onDismiss, confirmText = confirmText,", dialog)
+        self.assertIn("confirmModifier = deleteConfirmModifier)", dialog)
         self.assertIn("summary = message", dialog)
         self.assertIn("if (message.isNotBlank()) Text(message", dialog)
 

@@ -408,6 +408,8 @@ internal object RuntimeDiagnostics {
     private data class RegenerationEvent(val time: Long, val code: Code)
     private val regenerationEvents = java.util.ArrayDeque<RegenerationEvent>()
     private const val REGENERATION_LIMIT = 96
+    private const val MESSAGE_DELETE_LIMIT = 128
+    private val messageDeletes = java.util.ArrayDeque<Pair<Long, DeleteStep>>()
     private val lock = ReentrantLock()
     @Volatile private var directory: File? = null
     @Volatile var enabled = false
@@ -1029,6 +1031,33 @@ internal object RuntimeDiagnostics {
 
     fun exportReplyBodyDraws(): JSONArray = replyBodyDrawTrace.export()
 
+    // Isolate message deletion from both the high-volume runtime queue and conversation deletion.
+    enum class DeleteStep {
+        DOWN_ENABLED, DOWN_COVERED, DOWN_INTERACTION_DISABLED, DOWN_ROW_DISABLED, DOWN_MUTATION_DISABLED,
+        TAP, OWNER_CHANGED, MUTATION_BUSY, SNAPSHOT_ABSENT, PROMPT_CREATED, PROMPT_MOUNTED, DISMISSED,
+        CONFIRM_DOWN, CONFIRM_CLICK, CONFIRM_IGNORED, CONFIRM_DISPATCH,
+        OWNER_INVALIDATED, BINDING_SAME_SNAPSHOT, BINDING_CHANGED, CURRENT_CHECK_FAILED,
+        HOST_BUSY, NO_TARGET, ADMITTED, NOT_ADMITTED, VALIDATING, VALIDATED, WRITE_STARTED,
+        COMMITTED, REJECTED, UNKNOWN, RECEIPT_STALE, RECEIPT_CURRENT, REFRESH_REQUESTED,
+    }
+
+    fun messageDelete(step: DeleteStep) {
+        val epoch = generation.get()
+        if (!enabled) return
+        synchronized(messageDeletes) {
+            if (!enabled || generation.get() != epoch) return
+            if (messageDeletes.size == MESSAGE_DELETE_LIMIT) messageDeletes.removeFirst()
+            messageDeletes.addLast(System.currentTimeMillis() to step)
+        }
+    }
+
+    fun exportMessageDeletes(): JSONArray {
+        val snapshot = synchronized(messageDeletes) { messageDeletes.toList() }
+        return JSONArray().apply {
+            snapshot.forEach { (time, step) -> put(JSONObject().put("time_ms", time).put("code", step.name)) }
+        }
+    }
+
     internal fun regenerationEvent(code: Code) {
         val epoch = generation.get()
         if (!enabled) return
@@ -1104,6 +1133,7 @@ internal object RuntimeDiagnostics {
         modelStreamProgress.clear()
         replyBodyDrawTrace.clear()
         synchronized(regenerationEvents) { regenerationEvents.clear() }
+        synchronized(messageDeletes) { messageDeletes.clear() }
         directory?.let { root ->
             for (name in (0..2).map { "trace-$it.jsonl" } + retainedTraceFiles.flatMap { listOf(it, "$it.tmp") })
                 File(root, name).let { check(!it.exists() || it.delete()) }

@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.DeleteStep
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.Arrangement
@@ -100,7 +101,14 @@ internal fun MessageActionBar(
             }
         }
         TooltipBox(text = "删除", enabled = actionsEnabled && acceptsInput) {
-            ConversationIconButton(onClick = { actions.onDeleteTurn(id) }, enabled = actionsEnabled && acceptsInput) {
+            ConversationIconButton(onClick = { actions.onDeleteTurn(id) }, enabled = actionsEnabled && acceptsInput,
+                modifier = Modifier.traceDeleteDown(when {
+                    !interactionEnabled -> DeleteStep.DOWN_INTERACTION_DISABLED
+                    !acceptsInput -> DeleteStep.DOWN_COVERED
+                    !messageActionsEnabled -> DeleteStep.DOWN_ROW_DISABLED
+                    !actionsEnabled -> DeleteStep.DOWN_MUTATION_DISABLED
+                    else -> DeleteStep.DOWN_ENABLED
+                })) {
                 Icon(DaiyuIcons.Delete, "删除", Modifier.size(13.dp), tint = actionTint)
             }
         }

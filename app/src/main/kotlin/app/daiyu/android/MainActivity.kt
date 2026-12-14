@@ -1,5 +1,8 @@
 package app.daiyu.android
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.DeleteStep
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.messageDelete
+import app.daiyu.android.ui.screens.chat.conversation.traceDeleteDown
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryPhase as EntryPhase
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryRoute as EntryRoute
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryReason as EntryReason
@@ -2183,7 +2186,8 @@ class MainActivity : ComponentActivity() {
     private class ConfirmPrompt(val title: String, val message: String, val confirm: String,
         val destructive: Boolean = false, val action: () -> Unit, override val backup: Boolean = false,
         val showCloseButton: Boolean = true, val secondaryCancel: Boolean = false,
-        val deletionAppearance: Boolean = false, val regenerationAppearance: Boolean = false) : Prompt
+        val deletionAppearance: Boolean = false, val regenerationAppearance: Boolean = false,
+        val messageDeletion: Boolean = false) : Prompt
     private var prompt by mutableStateOf<Prompt?>(null)
     private var lastOpenedBackupUri: String? = null
     // One validated, bounded URI only: never an Intent/ClipData, descriptor, saved state or grant.
@@ -3857,7 +3861,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     is MessageActionResult.Branch -> openCommittedBranch(outcome.conversation)
-                    MessageActionResult.Deleted -> { clearInlineMessageEditor(); refresh() }
+                    MessageActionResult.Deleted -> {
+                        messageDelete(DeleteStep.REFRESH_REQUESTED)
+                        clearInlineMessageEditor(); refresh()
+                    }
                     is MessageActionResult.Regenerated -> {
                         if (outcome.outcome == RegenerationSendOutcome.ACCEPTED) {
                             clearInlineMessageEditor()
@@ -4247,10 +4254,23 @@ class MainActivity : ComponentActivity() {
             clearInlineMessageEditor(); publishChat(rowsChanged = false)
         } },
         onDeleteTurn = delete@{ id ->
-            if (!messageActionOwnerCurrent() || !controller.messageMutationsAvailable(renderedMessageOwner)) return@delete
+            messageDelete(DeleteStep.TAP)
+            if (!messageActionOwnerCurrent()) {
+                messageDelete(DeleteStep.OWNER_CHANGED)
+                return@delete
+            }
+            if (!controller.messageMutationsAvailable(renderedMessageOwner)) {
+                messageDelete(DeleteStep.MUTATION_BUSY)
+                return@delete
+            }
+            if (actionSnapshot == null) messageDelete(DeleteStep.SNAPSHOT_ABSENT)
             val firstSourceKey = chatState.turns.firstOrNull { it.matchesKey(id) }?.listKey ?: id
             prompt = ConfirmPrompt("删除这条消息及后面的内容？", "", "删除", true,
-                action = { messageCallbacks.onDeleteTurn(firstSourceKey) }, showCloseButton = false, deletionAppearance = true)
+                action = {
+                    messageDelete(DeleteStep.CONFIRM_DISPATCH)
+                    messageCallbacks.onDeleteTurn(firstSourceKey)
+                }, showCloseButton = false, deletionAppearance = true, messageDeletion = true)
+            messageDelete(DeleteStep.PROMPT_CREATED)
         }, onRetryStep = messageCallbacks.onRetryStep,
         onOpenSidebar = { openSidebar() }, onTextChange = { text -> if (inputEditorMatches() && currentDictationProjection() == null) {
             val editor = inlineMessageEditor
@@ -6639,6 +6659,9 @@ class MainActivity : ComponentActivity() {
 
     @Composable private fun PromptSurface() {
         val current = prompt ?: return
+        if (current is ConfirmPrompt && current.messageDeletion) androidx.compose.runtime.LaunchedEffect(current) {
+            messageDelete(DeleteStep.PROMPT_MOUNTED)
+        }
         fun valid() = activityUsable() && prompt === current
         when (current) {
             is InputPrompt -> DaiyuTextInputDialog(current.title, current.initial, current.hint, current.confirm,
@@ -6653,12 +6676,14 @@ class MainActivity : ComponentActivity() {
             is ConfirmPrompt -> DaiyuConfirmDialog(current.title, current.message, current.confirm, current.destructive,
                 preview = retainedPage == "chat", showCloseButton = current.showCloseButton, secondaryCancel = current.secondaryCancel,
                 deletionAppearance = current.deletionAppearance, regenerationAppearance = current.regenerationAppearance,
+                deleteConfirmModifier = if (current.messageDeletion) Modifier.traceDeleteDown(DeleteStep.CONFIRM_DOWN) else Modifier,
                 onConfirm = { confirmPrompt(current) }, onDismiss = { if (valid()) dismissPrompt(current) })
         }
     }
 
     private fun dismissPrompt(expected: Prompt) {
         if (prompt !== expected) return
+        if (expected is ConfirmPrompt && expected.messageDeletion) messageDelete(DeleteStep.DISMISSED)
         if (expected is ConfirmPrompt && expected.regenerationAppearance) regenerationTrace(HC.REGEN_PROMPT_DISMISSED)
         if (deferredOpenedBackup?.waitingPrompt === expected) cancelDeferredOpenedBackup()
         prompt = null
@@ -6667,9 +6692,11 @@ class MainActivity : ComponentActivity() {
         if (activityUsable() && prompt === expected) { prompt = null; expected.action(value) }
     }
     private fun confirmPrompt(expected: ConfirmPrompt) {
+        if (expected.messageDeletion) messageDelete(DeleteStep.CONFIRM_CLICK)
         if (expected.regenerationAppearance) regenerationTrace(HC.REGEN_CONFIRM_CLICK)
         if (activityUsable() && prompt === expected) { prompt = null; expected.action() }
         else if (expected.regenerationAppearance) regenerationTrace(HC.REGEN_CONFIRM_IGNORED)
+        else if (expected.messageDeletion) messageDelete(DeleteStep.CONFIRM_IGNORED)
     }
     private fun openSettingsFromPage(route: FeatureRoute) {
         if (activityUsable() && retainedPage == "settings") guard { openSettingsRoute(route) }

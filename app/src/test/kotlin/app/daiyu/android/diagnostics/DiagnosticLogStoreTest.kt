@@ -74,6 +74,33 @@ class DiagnosticLogStoreTest {
         }
     }
 
+    @Test fun messageDeleteTraceIsOptInBoundedSeparateAndClearable() = fixture { _, store ->
+        fun rows() = JSONObject(String(store.exportSnapshot(), Charsets.UTF_8)).getJSONArray("message_delete_trace")
+        store.load()
+        store.clear()
+        try {
+            RuntimeDiagnostics.messageDelete(RuntimeDiagnostics.DeleteStep.TAP)
+            assertEquals(0, rows().length())
+            store.setEnabled(true)
+            RuntimeDiagnostics.messageDelete(RuntimeDiagnostics.DeleteStep.DOWN_ENABLED)
+            repeat(127) { RuntimeDiagnostics.messageDelete(RuntimeDiagnostics.DeleteStep.TAP) }
+            RuntimeDiagnostics.messageDelete(RuntimeDiagnostics.DeleteStep.BINDING_SAME_SNAPSHOT)
+            store.setEnabled(false)
+            RuntimeDiagnostics.messageDelete(RuntimeDiagnostics.DeleteStep.COMMITTED)
+            val events = rows()
+            assertEquals(128, events.length())
+            assertEquals("TAP", events.getJSONObject(0).getString("code"))
+            assertEquals("BINDING_SAME_SNAPSHOT", events.getJSONObject(127).getString("code"))
+            assertEquals(setOf("time_ms", "code"), events.getJSONObject(127).keys().asSequence().toSet())
+            assertEquals(0, RuntimeDiagnostics.exportRegeneration().length())
+            store.clear()
+            assertEquals(0, rows().length())
+        } finally {
+            store.clear()
+            store.setEnabled(false)
+        }
+    }
+
     @Test fun defaultsOffAndDisabledEventsDoNotCreateAFile() = fixture { file, store ->
         assertEquals(DiagnosticLogState(loaded = true), store.load())
         store.record(DiagnosticEvent.RUN_COMPLETED)
@@ -168,7 +195,8 @@ class DiagnosticLogStoreTest {
     @Test fun exportUsesOnlyTheFixedMetadataContract() = fixture { _, store ->
         store.setEnabled(true); store.record(DiagnosticEvent.RUN_WAITING_USER)
         val json = JSONObject(String(store.exportSnapshot(), Charsets.UTF_8))
-        assertEquals(setOf("format", "version", "enabled", "events", "privacy", "frame_performance", "runtime_trace", "child_task_trace", "native_model_streams", "reply_body_draw_transitions"), json.keys().asSequence().toSet())
+        assertEquals(setOf("format", "version", "enabled", "events", "privacy", "frame_performance",
+            "message_delete_trace", "regeneration_trace", "runtime_trace", "child_task_trace", "native_model_streams", "reply_body_draw_transitions"), json.keys().asSequence().toSet())
         assertEquals("daiyu-diagnostics", json.getString("format")); assertEquals(2, json.getInt("version"))
         assertTrue(json.getJSONArray("runtime_trace").length() <= 256)
         val row = json.getJSONArray("events").getJSONObject(0)

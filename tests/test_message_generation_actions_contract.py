@@ -73,7 +73,12 @@ class MessageGenerationActionsContract(unittest.TestCase):
         self.assertIn("messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog)", activity)
         self.assertIn("messageActionsCovered = !chatRouteSelected || sidebarVisible", activity)
         self.assertIn("controller.loadMessageBranchSnapshot(owner)", activity)
-        self.assertIn("if (!messageActionOwnerCurrent() || !controller.messageMutationsAvailable(renderedMessageOwner)) return@delete", activity)
+        delete = activity.split('onDeleteTurn = delete@{', 1)[1].split('}, onRetryStep =', 1)[0]
+        gates = ['if (!messageActionOwnerCurrent())', 'return@delete',
+                 'if (!controller.messageMutationsAvailable(renderedMessageOwner))', 'return@delete', 'prompt = ConfirmPrompt(']
+        at = 0
+        for gate in gates:
+            at = delete.index(gate, at) + len(gate)
         regen = activity.split("onRegenerate = regenerate@{", 1)[1].split("}, onSpeak =", 1)[0]
         for token in ("messageCallbacks.onConfirmRegenerate(firstSourceKey)", "REGEN_TAP"):
             self.assertIn(token, regen)

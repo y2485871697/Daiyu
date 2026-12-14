@@ -1,5 +1,7 @@
 package app.daiyu.android
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.DeleteStep
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.messageDelete
 import app.daiyu.android.timeline.withRetainedProgressPlacement
 import app.daiyu.android.storage.inlineVideoInputs
 import androidx.compose.runtime.getValue
@@ -5933,13 +5935,16 @@ class ChatController internal constructor(private val application:Application,
                     MessageAction.DELETE_TURN -> {
                         // Validate before even an in-memory revocation; deleteTurn repeats CAS
                         // inside its final mutation transaction after the physical barrier.
+                        messageDelete(DeleteStep.VALIDATING)
                         messageActionStore.validate(target)
+                        messageDelete(DeleteStep.VALIDATED)
                         val revocation = synchronized(this) {
                             generationRunPublicationSeals.add(target.conversationId.value to target.runId.value)
                             generationResources?.sealRunPublicationAdmission(target.conversationId.value, target.runId.value)
                         }
                         revocation?.revokeOnWorker()
                         closeGenerationOutputReaders(setOf(target.conversationId.value))
+                        messageDelete(DeleteStep.WRITE_STARTED)
                         messageActionStore.deleteTurn(target); changed = true
                         MessageActionResult.Deleted
                     }
@@ -6024,6 +6029,11 @@ class ChatController internal constructor(private val application:Application,
                 revisionPreparation?.localSendError = reason
                 MessageActionResult.Unknown(reason)
             } finally { revisionPreparation?.let(::finishPreparation) }
+            if (action == MessageAction.DELETE_TURN) messageDelete(when (result) {
+                MessageActionResult.Deleted -> DeleteStep.COMMITTED
+                is MessageActionResult.Rejected -> DeleteStep.REJECTED
+                else -> DeleteStep.UNKNOWN
+            })
             handler.post {
                 val deliver = synchronized(this) {
                     val conversation = target.conversationId

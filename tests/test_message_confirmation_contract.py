@@ -17,7 +17,11 @@ class MessageConfirmationContractTest(unittest.TestCase):
     def test_delete_and_regenerate_use_distinct_confirmations(self):
         deletion = self.callback("onDeleteTurn = delete@{ id ->", "}, onRetryStep =")
         self.assertIn('ConfirmPrompt("删除这条消息及后面的内容？", "", "删除",', deletion)
-        self.assertIn('action = { messageCallbacks.onDeleteTurn(firstSourceKey) }', deletion)
+        self.assertEqual(1, deletion.count('messageCallbacks.onDeleteTurn(firstSourceKey)'))
+        self.assertLess(deletion.index('action = {'), deletion.index('messageDelete(DeleteStep.CONFIRM_DISPATCH)'))
+        self.assertLess(deletion.index('messageDelete(DeleteStep.CONFIRM_DISPATCH)'), deletion.index('messageCallbacks.onDeleteTurn(firstSourceKey)'))
+        self.assertIn('messageDeletion = true', deletion)
+        self.assertEqual(1, self.main.count('messageDeletion = true'))
         self.assertIn('showCloseButton = false, deletionAppearance = true', deletion)
         self.assertIn('val firstSourceKey = chatState.turns.firstOrNull { it.matchesKey(id) }?.listKey ?: id', deletion)
         caller = self.callback("onRegenerate = regenerate@{ id ->", "}, onSpeak =")

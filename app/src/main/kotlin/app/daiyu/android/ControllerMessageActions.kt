@@ -1,5 +1,7 @@
 package app.daiyu.android
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.DeleteStep
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.messageDelete
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.domain.Conversation
@@ -44,6 +46,7 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
             retainedImages: List<app.daiyu.android.domain.MessageImageReference>? = null,
             retainedVideos: List<app.daiyu.android.media.video.MessageVideoReference>? = null,
             confirmedRegeneration: Boolean = false) {
+            val deletion = action == MessageAction.DELETE_TURN
             val regeneration = action == MessageAction.REGENERATE
             // A consumed dialog may outlive a recomposition, never its owner or exact snapshot.
             // Other callbacks are gestures and still require their original binding.
@@ -51,6 +54,12 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
             val sameConfirmation = confirmedRegeneration && regeneration && ownerEpoch === admittedOwner &&
                 snapshot != null && binding != null && binding.snapshot === snapshot && binding.owner == owner
             if ((binding !== token && !sameConfirmation) || !isCurrent()) {
+                if (deletion) messageDelete(when {
+                    ownerEpoch !== admittedOwner -> DeleteStep.OWNER_INVALIDATED
+                    binding === token -> DeleteStep.CURRENT_CHECK_FAILED
+                    snapshot != null && binding?.snapshot === snapshot && binding?.owner == owner -> DeleteStep.BINDING_SAME_SNAPSHOT
+                    else -> DeleteStep.BINDING_CHANGED
+                })
                 if (regeneration) {
                     regenerationTrace(Code.REGEN_STALE)
                     regenerationTrace(when {
@@ -62,6 +71,7 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
                 return
             }
             if (action != MessageAction.BRANCH && !controller.messageMutationsAvailable(owner)) {
+                if (deletion) messageDelete(DeleteStep.HOST_BUSY)
                 if (regeneration) {
                     regenerationTrace(Code.REGEN_BUSY)
                     result(MessageActionResult.Rejected("请等待运行、恢复或数据操作结束后再重新生成"))
@@ -71,6 +81,7 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
             val target: MessageActionTarget? = if (action == MessageAction.RETRY_STEP) snapshot?.steps?.get(id)
                 else (snapshot?.renderedTargets?.get(id) ?: snapshot?.targets?.get(id))
             if (target == null || target.conversationId != owner) {
+                if (deletion) messageDelete(DeleteStep.NO_TARGET)
                 if (regeneration) regenerationTrace(Code.REGEN_NO_TARGET)
                 result(MessageActionResult.Rejected("消息操作快照不可用；请刷新后重试")); return
             }
@@ -87,8 +98,10 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
                     it is MessageActionResult.Unknown || it is MessageActionResult.Regenerated && it.outcome == RegenerationSendOutcome.UNKNOWN -> Code.REGEN_UNKNOWN
                     else -> Code.REGEN_REJECTED
                 })
+                if (deletion) messageDelete(if (current) DeleteStep.RECEIPT_CURRENT else DeleteStep.RECEIPT_STALE)
                 if (current) result(it)
             }
+            if (deletion) messageDelete(if (admitted) DeleteStep.ADMITTED else DeleteStep.NOT_ADMITTED)
             if (regeneration) regenerationTrace(if (admitted) Code.REGEN_ADMITTED else Code.REGEN_REJECTED)
             if (!admitted) result(MessageActionResult.Rejected("请等待运行、恢复或数据操作结束后再操作消息"))
         }

@@ -27,6 +27,12 @@ internal object ChatPreviewIcons {
         previewIcon("Search") { outline("M17.5 10.5a7 7 0 1 0-14 0a7 7 0 1 0 14 0 M16 16l5 5", 1.65f) }
     }
 
+    val QuestionCard: ImageVector by lazy {
+        previewIcon("QuestionCard") {
+            outline("M5 3h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-8l-5 3v-3H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M9.5 8.8a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2M12 15.5v.2", 1.65f)
+        }
+    }
+
     val Interactive: ImageVector by lazy {
         previewIcon("Interactive") { outline("M9 11V6a2 2 0 0 1 4 0v7l2-2 5 3-2 7H9l-5-7 2-2 3 3M5 7a6 6 0 0 1 12 0", 1.65f) }
     }

@@ -2846,7 +2846,9 @@ class MainActivity : ComponentActivity() {
                             val images by imageHost.session.attachments.state.collectAsStateWithLifecycle()
                             val videos = videoHost.state
                             val canSendMedia = mediaCanSend(images, videos)
+                            val screenControl by controller.screenControl.state.collectAsStateWithLifecycle()
                             val pageState = chatState.copy(interactiveModeEnabled = interactiveModeEnabled, balanceState = balanceState,
+                                        screenControlMode = screenControl.mode(chatState.conversationKey),
                                         composer = projectedVoiceComposer().copy(voiceMode = voiceEntryMode, modelLabel = confirmedModelLabel,
                                             contextFraction = contextUsage.fraction, contextUsageText = contextUsageLabels.first,
                                             contextTokensText = contextUsageLabels.second,
@@ -4503,6 +4505,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             ChatMenuAction.ATTACH_FILE, ChatMenuAction.ATTACH_FOLDER -> Unit
+            ChatMenuAction.SCREEN_CONTROL -> if (currentChat()) controller.cycleScreenControl(selected?.id)
             ChatMenuAction.INTERACTIVE_MODE -> if (currentChat())
                 controller.interactiveMode.setEnabled(!controller.interactiveMode.enabled)
             ChatMenuAction.CONTEXT_STATS -> if (currentChat()) usageVisit = UsageVisit(Any(), selected?.id)
@@ -5870,6 +5873,7 @@ class MainActivity : ComponentActivity() {
         entry.text == draft && !imageHost.busy && !imageHost.hasAttachments && videoHost.state.items.isEmpty() && !videoSending
 
     private fun openGuiPreparation() {
+        if (!controller.screenControl.enabled(selected?.id?.value)) { toast("请先在右上角菜单开启屏幕控制"); return }
         if (!activityUsable() || retainedPage != "chat" || sidebarVisible || !selectionReady ||
             pendingTextSend != null || imageHost.busy || imageHost.hasAttachments ||
             videoHost.state.items.isNotEmpty() || videoSending || shizukuWritesBlocked || draft.isBlank()) return

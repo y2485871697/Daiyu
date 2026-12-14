@@ -13,7 +13,9 @@ import java.util.concurrent.CompletableFuture
 internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: TaskAuthorization,
     private val location: RunScreenLocation,
     private val screenImages: app.daiyu.android.media.ScreenToolImageStore? = null,
-    private val virtual: VirtualScreenSession? = null) : RunOwnedToolScope(owner, authorization) {
+    private val virtual: VirtualScreenSession? = null,
+    private val screenControl: app.daiyu.android.config.ScreenControlPreference? = null,
+) : RunOwnedToolScope(owner, authorization) {
     @Volatile private var current: GuiRunSession? = null
     private var observation: GuiObservation? = null
     private var target: String? = null
@@ -21,6 +23,7 @@ internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: Task
     init {
         retain(location)
         if (virtual != null) retain(virtual, virtual::observeClose)
+        if (screenControl != null) retain(screenControl.watch(owner.conversationId.value, this))
     }
     private val targetField = ArgumentField("target_package", ArgumentType.Text(256, minimumLength = 1), required = false)
     // Definitions stay identical to the finite GUI leaf, plus an explicit target routing parameter.
@@ -118,6 +121,8 @@ internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: Task
     private fun withSession(requested: String?, context: ToolExecutionContext, observationId: String? = null, visual: Boolean = false,
         background: VirtualScreenSession.() -> String,
         execute: (GuiRunSession) -> ExecutionReceipt): ExecutionReceipt {
+        if (screenControl?.enabled(owner.conversationId.value) == false)
+            return ExecutionReceipt.NotExecuted("SCREEN_CONTROL_DISABLED_NOT_EXECUTED")
         denial(context, original = false)?.let { return it }
         val routeTarget = if (observationId != null && (observation?.observationId == observationId ||
             capture?.first == observationId)) target else requested

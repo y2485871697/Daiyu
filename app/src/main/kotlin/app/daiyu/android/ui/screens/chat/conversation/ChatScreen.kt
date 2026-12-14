@@ -532,6 +532,7 @@ internal fun DaiyuChatScreen(
                     ChatTopBar(state.title, actions, dismissImeOnTap = dismissInputOnTap, backdrop = backdrop,
                         modifier = Modifier.onGloballyPositioned { headerGeometry.title = it },
                         assistantLabel = state.composer.assistantLabel, modelLabel = state.composer.modelLabel,
+                        screenControlMode = state.screenControlMode,
                         interactiveModeEnabled = state.interactiveModeEnabled,
                         interactiveModeChangeEnabled = state.interactiveModeChangeEnabled,
                         automaticCompression = state.automaticCompression, automaticCompressionPending = state.automaticCompressionPending,

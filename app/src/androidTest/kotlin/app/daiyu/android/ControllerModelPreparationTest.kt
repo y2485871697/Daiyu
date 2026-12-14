@@ -319,6 +319,49 @@ class ControllerModelPreparationTest : InstrumentationTestCase() {
     private fun ledger(f:Fixture)=app.daiyu.android.integration.tools.SQLiteToolLedgerStore(f.db).use {store ->
         store.transaction {it.toList()}
     }
+    fun testScreenControlScopesCatalogAndPreservesIndependentTools() {
+        val probe = CatalogProbe()
+        val f = fresh { probe }
+        val first = f.db.create("default")
+        val other = f.db.create("default")
+        val withoutScreen = expectedBaseCatalog - setOf("screen", "screen_action", "launch_app")
+        main { f.controller.cycleScreenControl(first.id) }
+        finish(f, first)
+        assertEquals(withoutScreen, probe.definitions.map { it.name })
+        finish(f, other)
+        assertEquals(expectedBaseCatalog, probe.definitions.map { it.name })
+        main { f.controller.cycleScreenControl(first.id) }
+        finish(f, other)
+        assertEquals(withoutScreen, probe.definitions.map { it.name })
+        main { f.controller.cycleScreenControl(first.id) }
+        finish(f, first)
+        assertEquals(expectedBaseCatalog, probe.definitions.map { it.name })
+    }
+
+    fun testDraftScreenControlFollowsAcceptedConversationOnly() {
+        val probe = CatalogProbe()
+        val f = fresh { probe }
+        main { f.controller.cycleScreenControl(null) }
+        val saved = checkNotNull(f.controller.send(null, "first message"))
+        awaitState(f) { f.controller.active == null }
+        assertFalse(probe.definitions.any { it.name == "screen" })
+        val restored = app.daiyu.android.config.ScreenControlPreference(f.controller.preferences)
+        assertFalse(restored.enabled(saved.id.value))
+        assertTrue(restored.enabled(null))
+        assertTrue(restored.enabled(f.db.create("default").id.value))
+    }
+
+    fun testScreenControlRevokesFrozenCatalogBeforeDispatch() {
+        val probe = CatalogProbe()
+        val f = fresh { probe }
+        val c = f.db.create("default")
+        probe.batches = listOf(listOf(call("revoked-screen", "screen", org.json.JSONObject().put("operation", "status"))))
+        probe.afterAccepted = { f.controller.cycleScreenControl(c.id) }
+        finish(f, c)
+        assertTrue(probe.definitions.any { it.name == "screen" })
+        assertFalse(org.json.JSONObject(probe.returned.single().single().output).getBoolean("ok"))
+    }
+
     fun testInteractiveModeMissingPreferenceDoesNotAdvertiseOrExecuteQuestion() {
         val probe = CatalogProbe()
         val f = fresh(interactiveEnabled = null) { probe }

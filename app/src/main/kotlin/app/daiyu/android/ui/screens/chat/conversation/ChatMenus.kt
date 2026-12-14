@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.config.ScreenControlMode
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryPhase as EntryPhase
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryRoute as EntryRoute
@@ -11,6 +12,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.semantics.semantics
@@ -49,7 +51,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 enum class ChatMenuAction {
     LOAD_EARLIER, LOCATE_USER, BOTTOM, SEARCH, SETTINGS,
-    NEW_CHAT, RENAME, INTERACTIVE_MODE, CONVERSATION_ID, EXPORT, CONTEXT_STATS,
+    NEW_CHAT, RENAME, INTERACTIVE_MODE, SCREEN_CONTROL, CONVERSATION_ID, EXPORT, CONTEXT_STATS,
     COMPRESS_CONTEXT, AUTO_COMPRESS, SUB_AGENT, OPEN_TERMINAL, OPEN_BROWSER, OPEN_WORKSPACE,
     ATTACH_IMAGE, ATTACH_VIDEO, ATTACH_FILE, ATTACH_FOLDER, GENERATE_IMAGE, GENERATE_VIDEO,
     VOICE_INPUT, VOICE_CHAT, VOICE_DOUBAO, COLLABORATION,
@@ -62,6 +64,7 @@ internal fun chatOverflowIconColor(action: ChatMenuAction, dark: Boolean, accent
     ChatMenuAction.NEW_CHAT -> if (dark) Color(0xFF9ABCEB) else Color(0xFF5F85B4)
     ChatMenuAction.SEARCH -> if (dark) Color(0xFFB2BBEF) else Color(0xFF747CB3)
     ChatMenuAction.INTERACTIVE_MODE -> if (dark) Color(0xFFDFA9C1) else Color(0xFFAD728E)
+    ChatMenuAction.SCREEN_CONTROL -> if (dark) Color(0xFFC5B4F8) else Color(0xFF8566AE)
     ChatMenuAction.OPEN_TERMINAL -> if (dark) Color(0xFF80B3B1) else Color(0xFF568E90)
     ChatMenuAction.OPEN_BROWSER -> if (dark) Color(0xFF8CC7DF) else Color(0xFF4A819C)
     ChatMenuAction.OPEN_WORKSPACE -> if (dark) Color(0xFFC5A778) else Color(0xFF9D7845)
@@ -75,13 +78,17 @@ internal fun chatOverflowIconColor(action: ChatMenuAction, dark: Boolean, accent
 internal fun ChatOverflowMenu(expanded: Boolean, onDismiss: () -> Unit, onAction: (ChatMenuAction) -> Unit,
     interactiveModeEnabled: Boolean = false, interactiveModeChangeEnabled: Boolean = true,
     automaticCompression: Boolean? = null, automaticCompressionPending: Boolean = false,
-    readAutomaticCompression: (() -> ChatAutomaticCompressionState)? = null) {
+    readAutomaticCompression: (() -> ChatAutomaticCompressionState)? = null,
+    screenControlMode: ScreenControlMode = ScreenControlMode.ON) {
     val groups = listOf(
         listOf(
             MenuEntry("新建会话", ChatPreviewIcons.NewChat, ChatMenuAction.NEW_CHAT),
             MenuEntry("搜索记录", ChatPreviewIcons.Search, ChatMenuAction.SEARCH),
         ),
-        listOf(MenuEntry("交互模式", ChatPreviewIcons.Interactive, ChatMenuAction.INTERACTIVE_MODE)),
+        listOf(
+            MenuEntry("问答卡片", ChatPreviewIcons.QuestionCard, ChatMenuAction.INTERACTIVE_MODE),
+            MenuEntry("屏幕控制", ChatPreviewIcons.Interactive, ChatMenuAction.SCREEN_CONTROL),
+        ),
         listOf(
             MenuEntry("打开终端", ChatPreviewIcons.Terminal, ChatMenuAction.OPEN_TERMINAL),
             MenuEntry("打开浏览器", ChatPreviewIcons.Globe, ChatMenuAction.OPEN_BROWSER),
@@ -119,7 +126,8 @@ internal fun ChatOverflowMenu(expanded: Boolean, onDismiss: () -> Unit, onAction
                             ChatMenuItem(entry, onClick = {
                                 if (!entry.action.isOverflowSwitch) onDismiss()
                                 onAction(entry.action)
-                            }, checked = checked, enabled = enabled, previewStyle = true)
+                            }, checked = checked, enabled = enabled, previewStyle = true,
+                                screenMode = screenControlMode.takeIf { entry.action == ChatMenuAction.SCREEN_CONTROL })
                         }
                     }
                 }
@@ -129,26 +137,44 @@ internal fun ChatOverflowMenu(expanded: Boolean, onDismiss: () -> Unit, onAction
 }
 
 private val ChatMenuAction.isOverflowSwitch: Boolean
-    get() = this == ChatMenuAction.INTERACTIVE_MODE || this == ChatMenuAction.AUTO_COMPRESS
+    get() = this == ChatMenuAction.INTERACTIVE_MODE || this == ChatMenuAction.SCREEN_CONTROL ||
+        this == ChatMenuAction.AUTO_COMPRESS
 
 @Composable
 private fun ChatMenuItem(entry: MenuEntry, onClick: () -> Unit,
-    modifier: Modifier = Modifier, checked: Boolean? = null, enabled: Boolean = true, previewStyle: Boolean = false) {
+    modifier: Modifier = Modifier, checked: Boolean? = null, enabled: Boolean = true, previewStyle: Boolean = false,
+    screenMode: ScreenControlMode? = null) {
     val colors = chatChromeColors()
     val scheme = MiuixTheme.colorScheme
     val dark = scheme.background.luminance() < .3f
     Row(modifier.testTag("chat-menu:${entry.action.name}").fillMaxWidth().heightIn(min = 38.dp)
         .clip(RoundedCornerShape(11.dp))
         .conversationClickable(enabled = enabled, onClick = onClick)
-        .padding(horizontal = 10.dp, vertical = 8.dp),
+        .padding(horizontal = 10.dp, vertical = if (screenMode == null) 8.dp else 3.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
         Icon(entry.icon, null, Modifier.size(17.dp), tint = (if (previewStyle)
             chatOverflowIconColor(entry.action, dark, colors.accent) else daiyuIconColor(entry.icon))
             .copy(alpha = if (enabled) .9f else .38f))
-        Text(entry.title, Modifier.weight(1f), maxLines = 1,
-            style = MiuixTheme.textStyles.body1.copy(fontSize = 12.sp, lineHeight = 18.sp),
-            color = (if (previewStyle) colors.text else scheme.onSurface).copy(alpha = if (enabled) 1f else .38f))
-        if (entry.action.isOverflowSwitch) {
+        Column(Modifier.weight(1f)) {
+            Text(entry.title, maxLines = 1,
+                style = MiuixTheme.textStyles.body1.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                color = (if (previewStyle) colors.text else scheme.onSurface).copy(alpha = if (enabled) 1f else .38f))
+            if (screenMode != null) Text(screenMode.label, fontSize = 10.sp, lineHeight = 13.sp,
+                color = if (screenMode == ScreenControlMode.ON) colors.accent else colors.muted)
+        }
+        if (screenMode != null) {
+            val (position, track, state) = when (screenMode) {
+                ScreenControlMode.ON -> Triple(Alignment.CenterEnd, colors.accent, ToggleableState.On)
+                ScreenControlMode.CONVERSATION_OFF -> Triple(Alignment.Center, colors.accent.copy(alpha = .45f), ToggleableState.Indeterminate)
+                ScreenControlMode.ALL_OFF -> Triple(Alignment.CenterStart, Color(0x2E9B8CB9), ToggleableState.Off)
+            }
+            Box(Modifier.testTag("chat-menu-switch:SCREEN_CONTROL").size(27.dp, 15.dp)
+                .background(track, CircleShape).semantics {
+                    role = Role.Switch; toggleableState = state; stateDescription = screenMode.label
+                }) {
+                Box(Modifier.align(position).padding(horizontal = 2.dp).size(11.dp).background(Color.White, CircleShape))
+            }
+        } else if (entry.action.isOverflowSwitch) {
             val isChecked = checked == true
             Box(Modifier.testTag("chat-menu-switch:${entry.action.name}").size(25.dp, 15.dp).background(
                 if (isChecked) colors.accent else Color(0x2E9B8CB9), CircleShape)

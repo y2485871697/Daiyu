@@ -229,6 +229,28 @@ class ChatMenuEntryActivityTest : WiredActivityTestCase() {
         }
     }
 
+    fun testScreenSwitchCyclesWithoutChangingQuestionCardsOrSendingDraft() {
+        selectDraft()
+        val questions = fixture.controller.interactiveMode.enabled
+        val other = fixture.database.create("default")
+        val control = fixture.controller.screenControl
+        menu(ChatMenuAction.SCREEN_CONTROL)
+        node("chat-menu:SCREEN_CONTROL").assertTextContains("当前会话关闭")
+        assertTrue(control.enabled(other.id.value))
+        activity = recreateActivity(activity)
+        ui.onNodeWithContentDescription("更多").performClick()
+        node("chat-menu:SCREEN_CONTROL").scrollToVisible().assertTextContains("当前会话关闭").performClick()
+        node("chat-menu:SCREEN_CONTROL").assertTextContains("所有会话关闭")
+        assertFalse(control.enabled(other.id.value))
+        node("chat-menu:SCREEN_CONTROL").performClick()
+        node("chat-menu:SCREEN_CONTROL").assertTextContains("开启").assertIsOn()
+        node("chat-overflow-menu").assertIsDisplayed()
+        assertTrue(control.enabled(other.id.value))
+        assertEquals(questions, fixture.controller.interactiveMode.enabled)
+        assertDraft("menu draft stays unsent")
+        assertEquals(0, fixture.opens.get())
+    }
+
     fun testInteractiveMenuTogglesExistingStoreAndPreservesDraft() {
         selectDraft()
         val store = fixture.controller.interactiveMode

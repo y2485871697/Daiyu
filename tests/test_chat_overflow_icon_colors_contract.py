@@ -14,11 +14,13 @@ class ChatOverflowIconColorsContract(unittest.TestCase):
         cls.overflow = cls.source.split("internal fun ChatOverflowMenu(", 1)[1].split("private fun ChatMenuItem(", 1)[0]
         cls.item = cls.source.split("private fun ChatMenuItem(", 1)[1].split("internal fun ChatAttachmentSheet(", 1)[0]
 
-    def test_existing_ten_entries_and_routes_are_unchanged(self):
+    def test_screen_switch_follows_question_card_in_same_group(self):
         self.assertEqual([
-            "NEW_CHAT", "SEARCH", "INTERACTIVE_MODE", "OPEN_TERMINAL", "OPEN_BROWSER",
+            "NEW_CHAT", "SEARCH", "INTERACTIVE_MODE", "SCREEN_CONTROL", "OPEN_TERMINAL", "OPEN_BROWSER",
             "OPEN_WORKSPACE", "SUB_AGENT", "CONTEXT_STATS", "COMPRESS_CONTEXT", "AUTO_COMPRESS",
         ], re.findall(r'MenuEntry\("[^"\n]+", [^,\n]+, ChatMenuAction\.(\w+)\)', self.overflow))
+        self.assertIn('MenuEntry("问答卡片", ChatPreviewIcons.QuestionCard, ChatMenuAction.INTERACTIVE_MODE),\n'
+                      '            MenuEntry("屏幕控制", ChatPreviewIcons.Interactive, ChatMenuAction.SCREEN_CONTROL)', self.overflow)
         self.assertIn("checked = checked, enabled = enabled, previewStyle = true", self.overflow)
 
     def test_palette_only_changes_preview_icon_tint_and_preserves_disabled_alpha(self):
@@ -30,7 +32,8 @@ class ChatOverflowIconColorsContract(unittest.TestCase):
     def test_labels_switches_and_dismiss_behavior_do_not_follow_feature_colors(self):
         self.assertIn("if (isChecked) colors.accent else Color(0x2E9B8CB9)", self.item)
         self.assertIn("if (previewStyle) colors.text else scheme.onSurface", self.item)
-        self.assertIn("get() = this == ChatMenuAction.INTERACTIVE_MODE || this == ChatMenuAction.AUTO_COMPRESS", self.overflow)
+        for action in ("INTERACTIVE_MODE", "SCREEN_CONTROL", "AUTO_COMPRESS"):
+            self.assertIn("this == ChatMenuAction." + action, self.overflow)
         self.assertIn("if (entry.action.isOverflowSwitch)", self.item)
         self.assertRegex(self.overflow, r"if \(!entry\.action\.isOverflowSwitch\)\s*onDismiss\(\)\s*onAction\(entry\.action\)")
         self.assertIn(".size(17.dp)", self.item)

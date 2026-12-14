@@ -464,6 +464,16 @@ class ChatController internal constructor(private val application:Application,
         lifetimes.forEach { stop(it.initial) }
     }
     internal val interactiveMode = app.daiyu.android.config.InteractiveModePreference(preferences)
+    internal val screenControl = app.daiyu.android.config.ScreenControlPreference(preferences)
+
+    internal fun cycleScreenControl(conversation: ConversationId?) {
+        screenControl.cycle(conversation?.value)
+        guiEntry()?.let { entry ->
+            if (!screenControl.enabled(entry.conversationId.value) ||
+                (!entry.accepted && !screenControl.enabled(entry.conversation?.id?.value))) cancelGui(entry)
+        }
+    }
+
     private var toolLocationUi: RunScreenLocationUi? = null
     internal fun attachToolLocationUi(ui: RunScreenLocationUi) { toolLocationUi = ui }
     internal fun detachToolLocationUi(ui: RunScreenLocationUi) { if (toolLocationUi === ui) toolLocationUi = null }
@@ -3425,7 +3435,8 @@ class ChatController internal constructor(private val application:Application,
      * is the location owner and must be retained while its one frozen decision is pending. */
     @Synchronized internal fun prepareGuiSend(conversation: Conversation?, editor: TextSendOwner, text: String,
         operation: app.daiyu.android.gui.GuiOperation, input: String?, targetPackage: String? = null): ControllerGuiEntry? {
-        if (!parallelTextAvailable(conversation?.id) || guiEntry != null || pendingTextState != null) return null
+        if (!screenControl.enabled(conversation?.id?.value) || !parallelTextAvailable(conversation?.id) ||
+            guiEntry != null || pendingTextState != null) return null
         val entry = runCatching { ControllerGuiEntry(conversation, editor, text, operation, input, targetPackage) }
             .getOrNull() ?: return null
         entry.taskSurface = ControllerTaskSurface(entry, taskSurfaceStore, application.packageName,
@@ -3444,7 +3455,8 @@ class ChatController internal constructor(private val application:Application,
         check(Looper.myLooper() === Looper.getMainLooper())
         synchronized(this) {
             val token = preparation ?: return false
-            if (closed || guiEntry !== entry || token.gui !== entry || entry.revoked || entry.submitted || token.revoked ||
+            if (!screenControl.enabled(entry.conversation?.id?.value) ||
+                closed || guiEntry !== entry || token.gui !== entry || entry.revoked || entry.submitted || token.revoked ||
                 entry.session != null || pendingTextState != null) return false
         }
         val ready = entry.taskSurface.ready(TaskSurface.FOREGROUND) ?: return false
@@ -3488,7 +3500,8 @@ class ChatController internal constructor(private val application:Application,
         ticket: TextSendTicket, complete: (TextSendResult) -> Unit): Boolean {
         val token = synchronized(this) {
             val current = preparation ?: return false
-            if (closed || guiEntry !== entry || current.gui !== entry || entry.revoked || entry.submitted || current.revoked ||
+            if (!screenControl.enabled(entry.conversation?.id?.value) ||
+                closed || guiEntry !== entry || current.gui !== entry || entry.revoked || entry.submitted || current.revoked ||
                 entry.taskSurface.ready(TaskSurface.FOREGROUND) == null ||
                 pendingTextState != null || entry.session !== delivery.session ||
                 delivery.session.identity != app.daiyu.android.gui.GuiOwner(entry.sessionId, entry.runId.value) ||
@@ -4363,7 +4376,8 @@ class ChatController internal constructor(private val application:Application,
         }
         // All callers, including direct Controller sends, recheck the ORIGINAL location run
         // before draft/history/model preparation or SQLite acceptance. No preference reload here.
-        if (gui != null && gui.taskSurface.ready(TaskSurface.FOREGROUND) == null) return null
+        if (gui != null && (!screenControl.enabled(conversation?.id?.value) ||
+                gui.taskSurface.ready(TaskSurface.FOREGROUND) == null)) return null
         imageSendTimings?.reached(ImageSendMilestone.ADMISSION_END)
         // Independent platform capability and destination consents are frozen once for this run.
         // The exact policy and selection below reach the same catalog/resource owner and drain.
@@ -4845,6 +4859,8 @@ class ChatController internal constructor(private val application:Application,
             browserPreparation == null && terminalRun == null && terminalJobRun == null && generation == null &&
             shizukuPreparation == null && shizukuAuthorization == null && gui == null
         val prepared = try {
+            val ordinaryScreen = ordinaryRun && screenControl.enabled(conversation?.id?.value) &&
+                screenControl.enabled(conversationId.value)
             val ordinaryBrowserSettings = if (ordinaryRun || voiceConversation) browserSettings.snapshot() else null
             val ordinaryAssistant = if (ordinaryRun || voiceConversation) checkNotNull(assistantStore.read(assistantContext.assistantId)).let {
                 it.copy(enabledSkillIds = it.enabledSkillIds.toList())
@@ -4938,11 +4954,11 @@ class ChatController internal constructor(private val application:Application,
                     (if (terminalJobRun == null) emptySet() else setOf(TerminalJobSession.CAPABILITY)) +
                     (if (!voiceConversation && terminalRun == null && terminalJobRun == null && gui == null &&
                         generation == null) setOf(RunCommandTools.CAPABILITY) else emptySet()) +
-                    (if (gui == null) emptySet() else setOf(app.daiyu.android.gui.GuiScreenToolFactory.CAPABILITY)) +
+                    (if (gui == null && !ordinaryScreen) emptySet() else setOf(app.daiyu.android.gui.GuiScreenToolFactory.CAPABILITY)) +
                     (if (ordinaryBrowserSettings == null || ordinaryBrowserSettings.access == app.daiyu.android.browser.session.BrowserAccess.DISABLED)
                         emptySet() else setOf(RunBrowserTools.READ_CAPABILITY, RunBrowserTools.WRITE_CAPABILITY)) +
                     (if (!ordinaryRun) emptySet() else app.daiyu.android.platform.actions.PlatformActionKind.entries.map { it.capability }.toSet() +
-                        setOf(app.daiyu.android.gui.GuiScreenToolFactory.CAPABILITY, TerminalJobSession.CAPABILITY) +
+                        setOf(TerminalJobSession.CAPABILITY) +
                         setOf(RunGenerationTools.CAPABILITY) +
                         (if (ordinaryShizuku?.uid == null) emptySet() else setOf(app.daiyu.android.shizuku.RunShizukuCommands.CAPABILITY))))
             val backgroundFactory: ((app.daiyu.android.domain.runtime.RunExecutionOwner, SessionCapabilities,
@@ -4985,8 +5001,6 @@ class ChatController internal constructor(private val application:Application,
                 ordinaryFactory = if (voiceConversation) { realOwner, _, task ->
                     listOfNotNull(ordinaryBrowserScope(realOwner, task))
                 } else if (!ordinaryRun) null else { realOwner, grants, task ->
-                    val location = RunScreenLocation(realOwner, taskSurfaceStore, application.packageName,
-                        current = { isRunUnfenced(assistant) }, present = ::presentToolLocation)
                     val jobHost = ((application as? ChatApplication)?.terminalProvider?.state?.value as?
                         app.daiyu.android.terminal.TerminalApplicationState.Ready)?.application
                     val jobLinuxState = jobHost?.linuxStateOnWorker()
@@ -5011,8 +5025,14 @@ class ChatController internal constructor(private val application:Application,
                         scopes.add(RunOrdinaryPlatformTools(realOwner, task,
                             app.daiyu.android.platform.actions.AndroidPlatformActionBackend(application)))
                         ordinaryBrowserScope(realOwner, task)?.let(scopes::add)
-                        scopes.add(RunOrdinaryGuiTools(realOwner, task, location, screenToolImages,
-                            app.daiyu.android.virtualscreen.VirtualScreenSession.configured(application, realOwner.conversationId.value)))
+                        if (ordinaryScreen) {
+                            val location = RunScreenLocation(realOwner, taskSurfaceStore, application.packageName,
+                                current = { isRunUnfenced(assistant) && screenControl.enabled(realOwner.conversationId.value) },
+                                present = ::presentToolLocation)
+                            scopes.add(RunOrdinaryGuiTools(realOwner, task, location, screenToolImages,
+                                app.daiyu.android.virtualscreen.VirtualScreenSession.configured(application, realOwner.conversationId.value),
+                                screenControl))
+                        }
                         ordinaryShizuku?.uid?.let { uid ->
                             val scope = RunOrdinaryShizukuTools(realOwner, task, grants, shizukuAccess, uid, runMode)
                             ordinaryShizukuScope = scope
@@ -5410,6 +5430,7 @@ class ChatController internal constructor(private val application:Application,
         }
         imageSendTimings?.reached(ImageSendMilestone.COMMITTED)
         // database.send returns only after its real two-row transaction receipt succeeds.
+        if (conversation == null) screenControl.acceptDraft(saved.id.value)
         if (token.videoRequired) token.videoCommitted = true
         token.admittedUserId = user.id.value
         acceptedTitle.set(saved.title)

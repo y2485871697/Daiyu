@@ -1008,7 +1008,7 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
             "加载更早消息", "定位用户消息", "回到底部", "设置", "启动 Kimi Web", "停止 Kimi Web")) {
             ui.onNodeWithText(text, substring = false, useUnmergedTree = true).assertDoesNotExist()
         }
-        val expected = listOf("NEW_CHAT", "SEARCH", "INTERACTIVE_MODE", "OPEN_TERMINAL", "OPEN_BROWSER",
+        val expected = listOf("NEW_CHAT", "SEARCH", "INTERACTIVE_MODE", "SCREEN_CONTROL", "OPEN_TERMINAL", "OPEN_BROWSER",
             "OPEN_WORKSPACE", "SUB_AGENT", "CONTEXT_STATS", "COMPRESS_CONTEXT", "AUTO_COMPRESS")
         val actual = ui.onAllNodes(SemanticsMatcher("overflow menu item") {
             it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("chat-menu:") == true
@@ -1035,9 +1035,12 @@ class ChatChromeActivityTest : WiredActivityTestCase() {
         touch(button("更多"))
         touch(node("chat-menu:INTERACTIVE_MODE"))
         node("chat-overflow-menu").assertIsDisplayed()
-        assertEquals(12.sp, layout("交互模式").layoutInput.style.fontSize)
-        assertEquals(18.sp, layout("交互模式").layoutInput.style.lineHeight)
-        ui.runOnIdle { assertEquals(listOf("INTERACTIVE_MODE"), events) }
+        assertEquals(12.sp, layout("问答卡片").layoutInput.style.fontSize)
+        assertEquals(18.sp, layout("问答卡片").layoutInput.style.lineHeight)
+        touch(node("chat-menu:SCREEN_CONTROL"))
+        node("chat-overflow-menu").assertIsDisplayed()
+        assertEquals(12.sp, layout("屏幕控制").layoutInput.style.fontSize)
+        ui.runOnIdle { assertEquals(listOf("INTERACTIVE_MODE", "SCREEN_CONTROL"), events) }
     }
 
     fun testDisabledComposerDoesNotAcquireControlGestureOrDispatchActions() {

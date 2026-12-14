@@ -341,7 +341,7 @@ internal object FeatureDetails {
         ),
         "P23" to listOf(
             FeatureSection("content", "设置与内容", listOf(
-                FeatureControl("enabled", "交互模式", FeatureControlKind.TOGGLE),
+                FeatureControl("enabled", "问答卡片", FeatureControlKind.TOGGLE),
                 FeatureControl("question", "问题标题与内容", FeatureControlKind.INFO),
                 FeatureControl("options", "互斥答案与推荐说明", FeatureControlKind.CHOICE),
                 FeatureControl("other", "其他答案", FeatureControlKind.FIELD),

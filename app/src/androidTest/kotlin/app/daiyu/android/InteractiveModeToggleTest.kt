@@ -30,7 +30,7 @@ class InteractiveModeToggleTest : WiredActivityTestCase() {
         val toggle = node("interactive-mode-toggle")
         toggle.assertIsDisplayed().assertIsEnabled().assertIsOff()
             .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
-            .assertContentDescriptionEquals("交互模式")
+            .assertContentDescriptionEquals("问答卡片")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已关闭"))
         assertTrue(events.isEmpty())

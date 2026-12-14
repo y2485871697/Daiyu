@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.dp
 import app.daiyu.android.ui.icons.DaiyuIcons
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/** 顶栏交互模式开关。宿主提供当前值并负责读写偏好，点击时通过 onCheckedChange 回传选择。 */
+/** 顶栏问答卡片开关。宿主提供当前值并负责读写偏好，点击时通过 onCheckedChange 回传选择。 */
 @Composable
 internal fun InteractiveModeToggle(
     enabled: Boolean,
@@ -32,7 +32,7 @@ internal fun InteractiveModeToggle(
     Box(
         modifier.size(48.dp).clip(CircleShape).testTag("interactive-mode-toggle")
             .semantics {
-                contentDescription = "交互模式"
+                contentDescription = "问答卡片"
                 stateDescription = if (checked) "已开启" else "已关闭"
             }
             .toggleable(value = checked, enabled = enabled, role = Role.Switch,

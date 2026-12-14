@@ -7,7 +7,15 @@ import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListPrefetchScope
 import androidx.compose.foundation.lazy.layout.LazyLayoutPrefetchState
+import androidx.compose.ui.layout.PinnableContainer
 import java.lang.reflect.Proxy
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -26,6 +34,68 @@ class ChatRowPrefetchStrategyTest {
         T::class.java.cast(Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args ->
             invoke(method.name, args.orEmpty())
         })
+
+    @Test fun settledRetentionRequiresAnActuallyVisibleOverscreenReply() {
+        fun window(size: Int, offset: Int, key: String = "answer"): ReplyPinWindow {
+            val row = stub<LazyListItemInfo> { method, _ -> when (method) {
+                "getKey" -> key
+                "getSize" -> size
+                "getOffset" -> offset
+                else -> error(method)
+            } }
+            val layout = stub<LazyListLayoutInfo> { method, _ -> when {
+                method == "getVisibleItemsInfo" -> listOf(row)
+                method == "getViewportStartOffset" -> -384
+                method == "getViewportEndOffset" -> 2256
+                else -> error(method)
+            } }
+            return settledReplyWindow(layout, "answer")
+        }
+        assertEquals(ReplyPinWindow.VISIBLE, window(4895, -3222))
+        assertEquals(ReplyPinWindow.VISIBLE, window(4253, 2255))
+        assertEquals(ReplyPinWindow.NEAR, window(4253, 2256))
+        assertEquals(ReplyPinWindow.NEAR, window(4253, -4637))
+        assertEquals(ReplyPinWindow.NEAR, window(4895, 0, "different"))
+        assertEquals(ReplyPinWindow.RELEASE, window(2640, 0))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun rapidSettledReversalsKeepTwoMountsAndReleaseOnExpiryEvictionOrExit() = runTest {
+        val pins = SettledReplyPins()
+        val events = mutableListOf<String>()
+        val windows = List(3) { MutableStateFlow(ReplyPinWindow.NEAR) }
+        val jobs = windows.mapIndexed { index, window ->
+            val container = stub<PinnableContainer> { op, _ ->
+                check(op == "pin")
+                events.add("+$index")
+                stub<PinnableContainer.PinnedHandle> { action, _ ->
+                    check(action == "release")
+                    events.add("-$index")
+                    null
+                }
+            }
+            launch { pins.watch(container, window) }
+        }
+        fun show(index: Int, state: ReplyPinWindow) { windows[index].value = state; runCurrent() }
+        runCurrent()
+        assertEquals(emptyList<String>(), events)
+        show(0, ReplyPinWindow.VISIBLE)
+        repeat(3) {
+            show(0, ReplyPinWindow.NEAR); show(1, ReplyPinWindow.VISIBLE)
+            advanceTimeBy(950); runCurrent()
+            show(1, ReplyPinWindow.NEAR); show(0, ReplyPinWindow.VISIBLE)
+            advanceTimeBy(950); runCurrent()
+        }
+        assertEquals(listOf("+0", "+1"), events)
+        show(2, ReplyPinWindow.VISIBLE)
+        assertEquals(listOf("+0", "+1", "-1", "+2"), events)
+        show(0, ReplyPinWindow.NEAR)
+        advanceTimeBy(1_801); runCurrent()
+        assertEquals(listOf("+0", "+1", "-1", "+2", "-0"), events)
+        show(2, ReplyPinWindow.NEAR)
+        jobs.forEach { it.cancelAndJoin() }
+        assertEquals(listOf("+0", "+1", "-1", "+2", "-0", "-2"), events)
+    }
 
     private fun item(index: Int, offset: Int) = stub<LazyListItemInfo> { name, _ ->
         when (name) {

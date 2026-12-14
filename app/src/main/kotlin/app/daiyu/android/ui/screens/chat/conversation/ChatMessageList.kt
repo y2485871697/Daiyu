@@ -2545,11 +2545,15 @@ internal fun ChatMessageList(
     }
 
     val viewportHeightPx = remember { mutableIntStateOf(0) }
-    val historyPin = if (pageActive && presentationActive && scrollResumed && !retainingRows &&
-        !initialPositionPending && revisionExit == null && regeneration == null)
+    val canRetainReplies = pageActive && presentationActive && scrollResumed && !retainingRows &&
+        !initialPositionPending && revisionExit == null && regeneration == null
+    val historyPin = if (canRetainReplies)
         rememberReplyScrollPin(tailAssistant?.listKey, revealResetEpoch, liveReply) {
             !followBottom && (currentDragging || listState.isScrollInProgress)
         } else null
+    // Separate from live playback: a settled return must not rearm tail clearance or follow.
+    val settledPins = if (canRetainReplies && historyPin == null && !liveReply)
+        remember(listState, currentTailKey) { SettledReplyPins() } else null
     val exposeSemantics = rememberExposeChatSemantics()
     Box(modifier.fillMaxSize()) {
       Layout(modifier = Modifier.fillMaxSize().then(messageBackdrop?.capture ?: Modifier), content = {
@@ -2829,6 +2833,10 @@ internal fun ChatMessageList(
                 val viewportState = nestedStates[turn.listKey]
                 val rowStartedNs = remember(turn.listKey) { System.nanoTime() }
                 val isTailRow = turn.listKey == turns.lastOrNull()?.listKey
+                if (settledPins != null && turn is ChatTurnUi.Assistant && turn.status == RunStatus.COMPLETED &&
+                    !turn.isStreaming && !turn.stopRequested && !turn.workflowPrefixSealed) {
+                    RetainSettledReply(settledPins, listState, turn.listKey)
+                }
                 if (historyPin != null && !isTailRow && turn is ChatTurnUi.Assistant &&
                     turn.listKey != tailAssistant?.listKey && turn.status == RunStatus.COMPLETED &&
                     !turn.isStreaming && !turn.workflowPrefixSealed && !turn.stopRequested) {

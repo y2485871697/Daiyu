@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -10,6 +11,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.PinnableContainer
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 
@@ -105,5 +107,48 @@ internal fun RetainNearbyReply(list: LazyListState, key: String) {
                 }
             }
         } finally { handle?.release() }
+    }
+}
+
+// A quick reversal can cross both a long answer and its long predecessor. Keep the
+// two most recently visited layouts, not the intervening questions or prefetched rows.
+internal class SettledReplyPins {
+    private val held = LinkedHashMap<Any, PinnableContainer.PinnedHandle>()
+
+    suspend fun watch(container: PinnableContainer, windows: Flow<ReplyPinWindow>) {
+        val token = Any()
+        try {
+            windows.collectLatest { window ->
+                if (window == ReplyPinWindow.VISIBLE) {
+                    // Returning before expiry cancels the timer and renews recency without
+                    // releasing the composition, even if the other row is also visible.
+                    val existing = held.remove(token)
+                    if (held.size == 2) held.remove(held.keys.first())?.release()
+                    held[token] = existing ?: container.pin()
+                } else if (token in held) {
+                    if (window == ReplyPinWindow.NEAR) delay(1_800)
+                    held.remove(token)?.release()
+                }
+            }
+        } finally {
+            held.remove(token)?.release()
+        }
+    }
+}
+
+internal fun settledReplyWindow(layout: LazyListLayoutInfo, key: String): ReplyPinWindow {
+    val height = layout.viewportEndOffset - layout.viewportStartOffset
+    if (height <= 0 || layout.visibleItemsInfo.isEmpty()) return ReplyPinWindow.RELEASE
+    val row = layout.visibleItemsInfo.firstOrNull { it.key == key } ?: return ReplyPinWindow.NEAR
+    if (row.size <= height) return ReplyPinWindow.RELEASE
+    return if (row.offset < layout.viewportEndOffset && row.offset.toLong() + row.size > layout.viewportStartOffset)
+        ReplyPinWindow.VISIBLE else ReplyPinWindow.NEAR
+}
+
+@Composable
+internal fun RetainSettledReply(pins: SettledReplyPins, list: LazyListState, key: String) {
+    val container = LocalPinnableContainer.current ?: return
+    LaunchedEffect(pins, list, key, container) {
+        pins.watch(container, snapshotFlow { settledReplyWindow(list.layoutInfo, key) })
     }
 }

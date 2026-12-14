@@ -2916,10 +2916,11 @@ class MainActivity : ComponentActivity() {
                                         if (routeActive && pageCurrent && presented && turn.segmentIndex == 0) {
                                             QuestionCleanup(turn.id)
                                         }
-                                        val deliveryPresented = routeActive && pageCurrent && presented
+                                        // Prepare the requested page's files without waiting for page handoff.
+                                        val prepareDelivery = routeActive && pageCurrent
                                         DeliveryCard(turn, pageState.conversationKey, deliveryActions,
-                                            loadFilePresentation = deliveryPresented,
-                                            active = deliveryPresented && !sidebarVisible)
+                                            loadFilePresentation = prepareDelivery,
+                                            active = prepareDelivery && presented && !sidebarVisible)
                                     }, hasTurnExtras = { turn ->
                                         hasDeliveries(turn) || (turn.segmentIndex == 0 && questionRows[turn.id]?.retryCleanup == true)
                                     }, speechMessageId = speechMessageId, speechPreparingMessageId = speechPreparingMessageId,

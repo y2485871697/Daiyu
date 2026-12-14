@@ -81,12 +81,14 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('minWidth = 44.dp, minHeight = 44.dp', trigger)
         self.assertIn('Icon(DaiyuIcons.ChevronDown, "展开 ${file.name} 的操作菜单"', card)
 
-    def test_file_check_runs_on_presented_chat_without_owning_sidebar_input(self):
+    def test_file_check_starts_on_requested_chat_before_handoff_without_owning_input(self):
         host = (SRC / 'MainActivity.kt').read_text()
-        call = host.split('val deliveryPresented =', 1)[1].split('hasTurnExtras', 1)[0]
-        self.assertIn('routeActive && pageCurrent && presented', call)
-        self.assertIn('loadFilePresentation = deliveryPresented', call)
-        self.assertIn('active = deliveryPresented && !sidebarVisible', call)
+        page = host.split('@Composable { presented, onReady ->', 1)[1].split('hasTurnExtras', 1)[0]
+        self.assertIn('val pageCurrent = pageState.conversationKey == chatState.conversationKey && pageGeneration == editorGeneration', page)
+        call = page.split('val prepareDelivery =', 1)[1]
+        self.assertEqual('routeActive && pageCurrent', call.splitlines()[0].strip())
+        self.assertIn('loadFilePresentation = prepareDelivery,', call)
+        self.assertIn('active = prepareDelivery && presented && !sidebarVisible', call)
         card = (CHAT / 'DeliveryCard.kt').read_text()
         check = card.split('LaunchedEffect(loadFilePresentation, revision) {', 1)[1].split('val prepared = presentation', 1)[0]
         self.assertIn('if (!loadFilePresentation) return@LaunchedEffect', check)

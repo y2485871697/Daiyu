@@ -155,6 +155,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     callUi: DoubaoCallUi? = null,
     callMotion: DoubaoCallMotionState? = null,
     callEntryMotion: DoubaoCallMotionState? = null,
+    callInProgress: Boolean = false,
     hideSubmittedEditAttachments: Boolean = false,
     quoteImageLoader: MessageImageLoader? = null, quoteImage: (String) -> MessageImageUi? = { null },
     attachmentContent: @Composable () -> Unit = {}) {
@@ -611,6 +612,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                         SpeechMorphButton(
                             // Choosing a call mode changes tap behavior, not the current task status.
                             generating = !callOwnsIndicator && state.showGenerationLoading(),
+                            callInProgress = pageActive && (callInProgress || callUi.isLiveForVoiceButton()),
                             listening = !callEntryOnly && state.listening,
                             pressAnimationEnabled = !callEntryOnly,
                             // Closing remains gesture-enabled so a long press can say "请先挂断".

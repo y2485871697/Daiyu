@@ -256,6 +256,7 @@ internal fun DaiyuChatScreen(
     callUi: DoubaoCallUi? = null,
     callActions: DoubaoCallActions = DoubaoCallActions(),
     callEntryMotion: DoubaoCallMotionState? = null,
+    callInProgress: Boolean = false,
     onCallAnchorChanged: (DoubaoCallAnchor) -> Unit = {},
     readAutomaticCompression: (() -> ChatAutomaticCompressionState)? = null,
     speechPreparingMessageId: String? = null,
@@ -554,6 +555,7 @@ internal fun DaiyuChatScreen(
                 },
                 onVoiceAnchorBounds = { voiceAnchor = it },
                 onVoiceAnchorCoordinates = { callCoordinates.voice = it }, callUi = callUi, callMotion = motionState.takeIf { callUi != null }, callEntryMotion = callEntryMotion,
+                callInProgress = callInProgress,
                 onInputFocusChanged = { focused ->
                     draftFocused = focused
                     if (presentationActive && focused && callUi?.presentation == DoubaoCallPresentation.EXPANDED) callActions.onMinimize()

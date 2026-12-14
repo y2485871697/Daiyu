@@ -2935,6 +2935,8 @@ class MainActivity : ComponentActivity() {
                                                 owner == chatState.conversationKey && pageGeneration == editorGeneration)
                                                 controller.viewportJournal.offer(owner, bookmark)
                                         },
+                                        // The global window owns presentation; the composer only needs live status.
+                                        callInProgress = shownVoiceCall().isLiveForVoiceButton(),
                                         callEntryMotion = floatingCallButtonMotion.takeIf {
                                             shownVoiceCall()?.let { call -> call.sessionKey == floatingCallMotionKey &&
                                                 (call.presentation == DoubaoCallPresentation.EXPANDED ||

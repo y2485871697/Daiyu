@@ -68,7 +68,7 @@ class CallEntryCorrectionsContractTest(unittest.TestCase):
         self.assertIn('val progress = callMotion?.progress?.value ?: 0f', layer)
         self.assertIn('maxOf(diameter.value / 20.dp, callEntryScale(progress))', layer)
         self.assertIn('rotationZ = callEntryRotation(progress)', layer)
-        self.assertIn('animate = generating || listening || showPressFeedback || callMotion?.transforming == true', layer)
+        self.assertIn('animate = generating || listening || showPressFeedback || callInProgress || callMotion?.transforming == true', layer)
         self.assertIn('indicatorSize = 20.dp', layer)
         self.assertNotIn('Animatable(', self.button)  # No independent call animation clock.
 

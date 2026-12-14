@@ -43,6 +43,7 @@ internal fun SpeechMorphButton(
     description: String? = null,
     callMotion: DoubaoCallMotionState? = null,
     pressAnimationEnabled: Boolean = true,
+    callInProgress: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -68,6 +69,7 @@ internal fun SpeechMorphButton(
                 contentDescription = description ?: if (listening) "停止语音输入" else "语音输入"
                 if (listening) stateDescription = "正在聆听"
                 else if (generating) stateDescription = "正在生成"
+                else if (callInProgress) stateDescription = "通话中"
             }
             .combinedClickable(
                 enabled = enabled,
@@ -99,8 +101,8 @@ internal fun SpeechMorphButton(
                 rotationZ = callEntryRotation(progress)
             }.testTag("chat-voice-indicator"),
             indicatorSize = 20.dp,
-            // Entry and closing share the window clock; stable calls do not keep spinning.
-            animate = generating || listening || showPressFeedback || callMotion?.transforming == true,
+            // Live calls keep the morph going; entry and closing still share the window clock.
+            animate = generating || listening || showPressFeedback || callInProgress || callMotion?.transforming == true,
         )
     }
 }

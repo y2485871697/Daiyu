@@ -12,6 +12,13 @@ internal fun callEntryAction(callUiPresent: Boolean, closing: Boolean): CallEntr
     else -> CallEntryAction.START
 }
 
+/** A retained end/error picture can still be dismissed, but it no longer represents a live call. */
+internal fun DoubaoCallUi?.isLiveForVoiceButton(): Boolean = this != null && endedAtMillis == null &&
+    presentation != DoubaoCallPresentation.CLOSING && when (visualState) {
+        DoubaoCallVisualState.LISTENING, DoubaoCallVisualState.RESPONDING, DoubaoCallVisualState.MUTED -> true
+        DoubaoCallVisualState.ENDED, DoubaoCallVisualState.ERROR -> false
+    }
+
 /** Rechecked by the activity, not just by the potentially stale composer's menu state. */
 internal fun voiceModePickerAdmitted(callUiPresent: Boolean, duplexActive: Boolean): Boolean =
     !callUiPresent && !duplexActive

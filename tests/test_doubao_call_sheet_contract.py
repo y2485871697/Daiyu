@@ -39,6 +39,18 @@ class DoubaoCallSheetContractTest(unittest.TestCase):
         self.assertIn('listening = !callEntryOnly && state.listening,', button)
         self.assertIn('pressAnimationEnabled = !callEntryOnly,', button)
 
+    def test_live_global_call_drives_voice_button_independently_of_generation(self):
+        main = (SRC / 'MainActivity.kt').read_text()
+        screen = (CHAT / 'ChatScreen.kt').read_text()
+        composer = (CHAT / 'ChatComposer.kt').read_text()
+        button = (CHAT / 'SpeechMorphButton.kt').read_text()
+        self.assertIn('shownVoiceCall(): DoubaoCallUi? = voiceCallPresentation.state ?: doubaoCallPresentation.state', main)
+        self.assertIn('callInProgress = shownVoiceCall().isLiveForVoiceButton(),', main)
+        self.assertIn('callInProgress = callInProgress,', screen)
+        self.assertIn('callInProgress = pageActive && (callInProgress || callUi.isLiveForVoiceButton()),', composer)
+        self.assertIn('else if (callInProgress) stateDescription = "通话中"', button)
+        self.assertIn('|| callInProgress || callMotion?.transforming == true', button)
+
     def test_hangup_freezes_before_immediate_backend_stop_and_completion_only_unmounts(self):
         main = (SRC / 'MainActivity.kt').read_text()
         actions = main.split('private fun doubaoCallActions()', 1)[1].split('@Composable private fun projectedVoiceComposer()', 1)[0]

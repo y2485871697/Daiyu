@@ -68,6 +68,22 @@ class CallEntryPolicyTest {
         assertNull(owner.state!!.endedAtMillis)
     }
 
+    @Test fun liveCallAnimatesInExpandedAndMiniButNotOnCloseOrAfterEnding() {
+        val live = DoubaoCallUi(sessionKey = 7, conversationKey = "chat", startedAtMillis = 100)
+        val absent: DoubaoCallUi? = null
+        assertFalse(absent.isLiveForVoiceButton())
+        for (presentation in DoubaoCallPresentation.entries) {
+            for (visualState in DoubaoCallVisualState.entries) {
+                val picture = live.copy(presentation = presentation, visualState = visualState)
+                val expected = presentation != DoubaoCallPresentation.CLOSING && visualState in setOf(
+                    DoubaoCallVisualState.LISTENING, DoubaoCallVisualState.RESPONDING, DoubaoCallVisualState.MUTED,
+                )
+                assertEquals("$presentation / $visualState", expected, picture.isLiveForVoiceButton())
+                assertFalse(picture.copy(endedAtMillis = 900).isLiveForVoiceButton())
+            }
+        }
+    }
+
     @Test fun callMotionPulsesAndRetracesTheSameProgressWithExactRestEndpoints() {
         for (endpoint in listOf(0f, 1f)) {
             assertEquals(1f, callEntryScale(endpoint), 0f)

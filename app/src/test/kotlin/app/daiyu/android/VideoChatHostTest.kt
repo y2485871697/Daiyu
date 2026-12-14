@@ -23,10 +23,12 @@ import org.robolectric.annotation.Config
 @Config(manifest = Config.NONE, sdk = [28])
 class VideoChatHostTest {
     private class Journal : VideoDraftPersistence {
+        var writes = 0
         var rows = emptyList<VideoHostDraftStore.Draft>()
         var fail = false
         override fun read() = rows
         override fun write(drafts: List<VideoHostDraftStore.Draft>): Boolean {
+            writes++
             if (fail) return false
             VideoHostDraftStore.validate(drafts)
             rows = drafts.map { it.copy(videos = it.videos.toList()) }
@@ -72,6 +74,46 @@ class VideoChatHostTest {
         }
     }
     class PickerActivity : ComponentActivity()
+
+    @Test fun routeVisitsInvalidateUiWithoutRewritingUnchangedDrafts() = runTest {
+        val d = StandardTestDispatcher(testScheduler)
+        val journal = Journal()
+        val host = VideoChatHost(journal, Media(), d, d)
+        host.attach()
+        assertTrue(host.pick())
+        testScheduler.advanceUntilIdle()
+        val old = host.state
+        val writes = journal.writes
+        repeat(3) {
+            host.detach()
+            assertFalse(host.state.visible)
+            host.attach()
+            assertTrue(host.state.canSubmit)
+        }
+        assertNotEquals(old.visit, host.state.visit)
+        assertNull(host.requestSelection(old))
+        assertEquals(writes, journal.writes)
+        assertEquals(1, journal.rows.single().videos.size)
+    }
+
+    @Test fun cancellingImportsOnRouteChangeStillCommitsBlockedSlotsAndRevision() = runTest {
+        for (reattach in listOf(false, true)) {
+            val d = StandardTestDispatcher(testScheduler)
+            val journal = Journal()
+            val host = VideoChatHost(journal, Media(), d, d)
+            host.attach()
+            assertTrue(host.pick())
+            val writes = journal.writes
+            val revision = host.state.revision
+            if (reattach) host.attach() else host.detach()
+            assertEquals(writes + 1, journal.writes)
+            assertEquals(revision + 1, journal.rows.single().revision)
+            assertEquals(1, journal.rows.single().blockedSlots)
+            assertTrue(host.state.items.single() is VideoChatHost.Item.Failed)
+            testScheduler.advanceUntilIdle()
+            assertTrue(journal.rows.single().videos.isEmpty())
+        }
+    }
 
     @Test fun actualActivityStopStartPreservesOnlyLaunchedPickerTicket() = runTest {
         val media = Media(); val d = StandardTestDispatcher(testScheduler)

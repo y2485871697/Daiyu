@@ -23,6 +23,20 @@ class StreamRefreshCostContract(unittest.TestCase):
         self.assertIn("controller.dataRevision, editorGeneration", body)
         self.assertIn("force = refreshHistoryTailConversation == conversation.id", body)
 
+    def test_plain_refresh_prepares_cards_on_worker_and_only_adopts_after_admission(self):
+        body = (SOURCE / "MainActivity.kt").read_text().split("private fun loadRefreshedHistory", 1)[1].split("private fun loadAcceptedHistory", 1)[0]
+        setup, worker = body.split("withContext(Dispatchers.IO)", 1)
+        worker, admission = worker.split("rows to presentations", 1)
+        self.assertIn("toolPresentations.copyForRefresh()", setup)
+        self.assertNotIn("capturedDisplay == null", worker)
+        self.assertIn("prepareHistoryPresentations(id.value, rows.map { it.second }", worker)
+        self.assertIn("presentations = presentationSeed, checkActive = { context.ensureActive() }", worker)
+        self.assertNotIn("toolPresentations.", worker)
+        adopt = admission.index("toolPresentations.adoptPrepared(presentations)")
+        for guard in ("owner != loadedHistoryOwner(id)", "capturedDisplay !== displayWindow", "if (changed)", "toolPresentations.scope(id.value)"):
+            self.assertLess(admission.index(guard), adopt)
+        self.assertLess(adopt, admission.index("if (changed) publishChat()"))
+
     def test_read_failure_and_stale_result_guards_remain(self):
         body = (SOURCE / "MainActivity.kt").read_text().split("private fun loadRefreshedHistory", 1)[1].split("private fun loadAcceptedHistory", 1)[0]
         self.assertIn("streamingHistoryRefresh.invalidate()", body)

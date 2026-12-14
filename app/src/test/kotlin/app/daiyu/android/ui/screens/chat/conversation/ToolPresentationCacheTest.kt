@@ -205,6 +205,37 @@ class ToolPresentationCacheTest {
         assertSame(caller, buildThreads.last())
     }
 
+    @Test fun ordinaryRefreshPreparesNewBlocksOffMainWithoutReplacingLiveProjections() {
+        var hostBuilds = 0
+        val host = ToolPresentationCache({ name, args, result ->
+            hostBuilds++
+            ToolCardPresentations.presentForChat(name, args, result)
+        }, maxEntries = 0)
+        val original = tool("old", 500)
+        val added = tool("new", 30_000)
+        val live = tool("live", 100)
+        prepareHistoryPresentations("c", listOf(message(original)), presentations = host)
+        val first = host.present(original)
+        val seed = host.copyForRefresh()
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val prepared = try {
+            worker.submit<ToolPresentationCache> {
+                prepareHistoryPresentations("c", listOf(message(original, added)), presentations = seed)
+            }.get(30, java.util.concurrent.TimeUnit.SECONDS)
+        } finally { worker.shutdownNow() }
+        assertSame(first, prepared.present(original))
+        ChatTurnMapper.map(listOf(message(original, live)), presentations = host)
+        assertEquals(2, hostBuilds)
+        host.adoptPrepared(prepared)
+        val rows = listOf(message(original, added, live))
+        assertEquals(ChatTurnMapper.map(rows), ChatTurnMapper.map(rows, presentations = host))
+        assertEquals(2, hostBuilds)
+        host.scope("other")
+        host.adoptPrepared(prepared)
+        host.present(added)
+        assertEquals(3, hostBuilds)
+    }
+
     @Test fun presentationPreparationChecksCancellationAndNeverChangesAnotherOwnerCache() {
         val old = ToolPresentationCache()
         val block = tool("same", 128)

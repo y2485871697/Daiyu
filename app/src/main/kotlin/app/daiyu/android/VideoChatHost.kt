@@ -292,11 +292,12 @@ internal class VideoChatHost internal constructor(
 
     fun attach(onChanged: () -> Unit = {}) {
         checkThread()
-        invalidateVisit()
+        val cancelledImports = invalidateVisit()
         changed = onChanged
         visible = true
+        if (cancelledImports) persist()
         retryCleanup()
-        persist(); publish()
+        publish()
     }
 
     /** Real route departure; use bindLifecycle for Activity stop/start picker excursions. */
@@ -304,8 +305,8 @@ internal class VideoChatHost internal constructor(
         checkThread()
         visible = false
         changed = {}
-        invalidateVisit()
-        persist(); publish()
+        if (invalidateVisit()) persist()
+        publish()
     }
 
     fun enter(conversation: String?) {
@@ -316,7 +317,9 @@ internal class VideoChatHost internal constructor(
         persist(); publish()
     }
 
-    private fun invalidateVisit() {
+    // Visit, picker and preview state are transient. Only cancelled imports change the
+    // durable revision and quota slots. A normal route handoff needs no journal write.
+    private fun invalidateVisit(): Boolean {
         draftCovers.evictAll()
         if (returnedSelection?.first === picker) picker = null
         returnedSelection = null
@@ -338,6 +341,7 @@ internal class VideoChatHost internal constructor(
         previews.clear()
         // No host lock is held. Invalidate identity/state BEFORE invoking provider cancel listeners.
         signals.forEach { runCatching { it.cancel() } }
+        return imports.isNotEmpty()
     }
 
     fun requestSelection(expected: Snapshot = state): Selection? {

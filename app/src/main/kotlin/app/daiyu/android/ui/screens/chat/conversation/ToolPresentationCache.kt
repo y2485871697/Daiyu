@@ -87,6 +87,13 @@ class ToolPresentationCache internal constructor(
         }
     }
 
+    // The refreshed range isn't known until IO completes. Copy references, not the source
+    // strings or the LRU; prepareHistoryPresentations drops rows outside the new range.
+    internal fun copyForRefresh(): ToolPresentationCache = ToolPresentationCache().also { page ->
+        page.scope(conversation)
+        page.mounted.putAll(mounted)
+    }
+
     internal fun copyForHistoryPage(window: app.daiyu.android.storage.MessageDisplayWindow): ToolPresentationCache =
         copyForHistoryPage(window.rows.asSequence().flatMap { (_, row) ->
             if (row.segments.isEmpty()) row.blocks.asSequence() else row.segments.asSequence().flatMap { it.blocks.asSequence() }

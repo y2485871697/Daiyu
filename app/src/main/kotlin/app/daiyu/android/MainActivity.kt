@@ -6498,6 +6498,9 @@ class MainActivity : ComponentActivity() {
             Triple(it.second.conversationId, it.second.id, it.second.runId) == owner
         }
         val read = loadedWindowReader
+        // Snapshot mounted projections only. The worker prunes them against the actual read;
+        // the live cache may still be receiving streaming updates until admission below.
+        val presentationSeed = toolPresentations.copyForRefresh()
         lifecycleScope.launch {
             try {
                 val prepared = try {
@@ -6507,9 +6510,9 @@ class MainActivity : ComponentActivity() {
                             if (count == 0) 50 else (count + if (newOwner) 2 else 0).coerceAtMost(ChatHistoryPayload.MAX_ROWS))
                             .filter { first == null || it.first >= first } }
                         val context = coroutineContext
-                        val presentations = if (capturedDisplay == null) null else try {
-                            app.daiyu.android.ui.screens.chat.conversation.prepareHistoryPresentations(
-                                id.value, rows.map { it.second }, checkActive = { context.ensureActive() })
+                        val presentations = try {
+                            prepareHistoryPresentations(id.value, rows.map { it.second },
+                                presentations = presentationSeed, checkActive = { context.ensureActive() })
                         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                         catch (_: Exception) { null }
                         rows to presentations
@@ -6552,7 +6555,10 @@ class MainActivity : ComponentActivity() {
                 val changed = !historyWindowReady || capturedDisplay != null || refreshed != shown || cutPreview != null
                 if (changed) {
                     displayWindow = null
-                    if (presentations != null) toolPresentations = presentations
+                    if (presentations != null) {
+                        toolPresentations.scope(id.value)
+                        toolPresentations.adoptPrepared(presentations)
+                    }
                     historyWindowReady = true
                     shown = refreshed.toMutableList()
                     RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_APPLY,

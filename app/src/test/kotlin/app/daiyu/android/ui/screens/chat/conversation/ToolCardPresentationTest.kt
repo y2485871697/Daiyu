@@ -1,6 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.domain.*
+import app.daiyu.android.gui.GuiOperation
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -106,6 +107,42 @@ class ToolCardPresentationTest {
         assertEquals("打开页面", ToolCardPresentations.present("browser_write", "{\"action\":\"navigate\"}", null).title)
         assertEquals("替换子任务", ToolCardPresentations.present("direct_child_task", "{\"kind\":\"REPLACE\"}", null).title)
     }
+    @Test fun everyScreenOperationHasItsOwnChatAndArchiveLabelAndIcon() {
+        val actions = GuiOperation.entries.map { it.name.lowercase() }
+        for ((name, operations) in listOf("screen" to listOf("observe", "screenshot", "status"), "screen_action" to actions)) {
+            for (op in operations) {
+                val args = """{"operation":"$op"}"""
+                val chat = ToolCardPresentations.presentForChat(name, args, "{}")
+                val archive = ToolCardPresentations.presentArchiveHeader(name, args, "{}")
+                assertEquals(op, "gui", chat.category)
+                assertNotEquals(op, "generic", chat.operationGlyph)
+                assertEquals(op, chat.title, archive.title)
+                assertEquals(op, chat.operationGlyph, archive.operationGlyph)
+                assertFalse(chat.title.contains(name))
+            }
+        }
+        for ((op, title, glyph) in listOf(Triple("coordinate_tap", "坐标点击", "tap"),
+            Triple("coordinate_long_press", "坐标长按", "longPress"), Triple("swipe", "滑动屏幕", "swipe"),
+            Triple("ime_submit", "键盘提交", "keyboard"))) {
+            val card = ToolCardPresentations.presentForChat("screen_action", """{"operation":"$op"}""", null)
+            assertEquals(title, card.title)
+            assertEquals(glyph, card.operationGlyph)
+        }
+    }
+
+    @Test fun knownToolsKeepSafeTitlesForUnknownOperations() {
+        for (args in listOf("not-json", "{}", """{"operation":"private-future-operation"}""")) {
+            assertEquals("操作屏幕", ToolCardPresentations.presentForChat("screen_action", args, null).title)
+        }
+        assertEquals("操作网页", ToolCardPresentations.presentForChat("browser_write", "{}", null).title)
+        assertEquals("读取历史原文", ToolCardPresentations.presentForChat("read_compacted_history", "{}", null).title)
+        for ((action, title) in listOf("inspect" to "查看生成任务", "stop" to "停止生成任务")) {
+            val card = ToolCardPresentations.presentForChat("control_generation_task", """{"action":"$action"}""", null)
+            assertEquals(title, card.title)
+            assertNotEquals("generic", card.operationGlyph)
+        }
+    }
+
     @Test fun futureToolsMalformedArgumentsAndUnknownActionsFallBackWithoutLeakingText() {
         listOf("vendor_future" to "{}", "browser_write" to "{\"action\":\"future\"}", "screen_action" to "not-json").forEach { (name, args) ->
             assertEquals("generic", ToolCardPresentations.present(name, args, "secret result").category)
@@ -181,16 +218,16 @@ class ToolCardPresentationTest {
             "memory" to listOf("assistant_memory_search", "assistant_memory_read"),
             "skills" to listOf("skills_list", "skills_read", "skills_read_resource"),
             "delegation" to listOf("run_child_models", "start_child_tasks"),
-            "terminal" to listOf("terminal_exec", "terminal_read", "terminal_pty_step", "terminal_pty_read", "shizuku_execute"),
+            "terminal" to listOf("terminal_workspace_read", "terminal_exec", "terminal_read", "terminal_pty_step", "terminal_pty_read", "shizuku_execute"),
             "background_job" to listOf("terminal_job_start", "terminal_job_read"),
-            "files" to listOf("list_files", "file_metadata", "read_text_file"),
-            "gui" to listOf("r08_virtual_display_step", "r08_virtual_display_read"),
+            "files" to listOf("deliver_files", "list_files", "file_metadata", "read_text_file"),
+            "gui" to listOf("launch_app", "r08_virtual_display_step", "r08_virtual_display_read"),
             "apps" to listOf("search_apps"),
             "device_read" to listOf("get_battery_status", "device_status", "network_status", "device_time", "device_audio", "device_environment", "platform_permissions", "last_known_location"),
             "personal_search" to listOf("search_media", "calendar_events", "search_contacts", "app_notifications", "current_notifications", "notification_history"),
             "system_action" to listOf("platform_set_alarm", "platform_set_timer", "platform_set_volume", "platform_media_key", "platform_set_wifi"),
             "generation" to listOf("generate_images", "generate_videos"),
-            "context" to listOf("context_archive_page", "context_usage"),
+            "context" to listOf("read_compacted_history", "context_archive_page", "context_usage"),
             "user_question" to listOf("ask_user"),
             "mcp" to (0..7).map { "mcp_${it}_call" },
         )

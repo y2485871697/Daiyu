@@ -27,8 +27,8 @@ internal object ToolCardPresentations {
         group("device_read", "get_battery_status" to "查询电池", "device_status" to "查询设备状态", "network_status" to "查询网络", "device_time" to "查询时间", "device_audio" to "查询音频环境", "device_environment" to "查询设备环境", "platform_permissions" to "查询应用权限", "last_known_location" to "查询位置")
         group("personal_search", "search_media" to "检索媒体元数据", "calendar_events" to "检索日历", "search_contacts" to "检索联系人", "app_notifications" to "读取本应用通知", "current_notifications" to "检索通知", "notification_history" to "检索通知历史")
         group("system_action", "platform_set_alarm" to "设置闹钟", "platform_set_timer" to "设置计时器", "platform_set_volume" to "调整音量", "platform_media_key" to "控制媒体", "platform_set_wifi" to "切换 Wi-Fi")
-        group("generation", "generate_images" to "生成图片", "generate_videos" to "生成视频")
-        group("context", "message_reference_read" to "读取消息引用", "conversation_reference_read" to "读取会话引用", "context_archive_page" to "读取历史档案", "context_usage" to "查询上下文")
+        group("generation", "generate_images" to "生成图片", "generate_videos" to "生成视频", "control_generation_task" to "管理生成任务")
+        group("context", "message_reference_read" to "读取消息引用", "conversation_reference_read" to "读取会话引用", "context_archive_page" to "读取历史档案", "read_compacted_history" to "读取历史原文", "context_usage" to "查询上下文")
         group("user_question", "ask_user" to "向用户提问")
         group("system_action", WaitSecondsTool.NAME to "等待")
     }
@@ -42,7 +42,6 @@ internal object ToolCardPresentations {
         tools[name]?.first?.takeIf { it == "terminal" || it == "background_job" }
 
     private val browserActions = mapOf("list_tabs" to "查看标签页", "get_readable" to "读取正文", "get_text" to "读取正文", "find_elements" to "查找元素", "get_page_info" to "读取页面信息", "get_backbone" to "读取页面结构", "screenshot" to "网页截图", "new_tab" to "新建标签页", "close_tab" to "关闭标签页", "navigate" to "打开页面", "click" to "网页点击", "type" to "网页输入", "hover" to "悬停网页元素", "scroll" to "网页滚动", "execute_js" to "执行网页脚本", "fetch" to "获取网页资源", "get_cookies" to "读取 Cookie", "set_cookies" to "设置 Cookie", "scroll_and_collect" to "滚动收集网页内容", "set_user_agent" to "设置浏览器标识", "set_viewport" to "设置网页视口", "wait_for_selector" to "等待网页元素", "wait_for_dom_stable" to "等待页面稳定", "reload" to "刷新网页", "go_back" to "网页后退", "go_forward" to "网页前进")
-    private val guiActions = mapOf("observe" to "查看屏幕", "screenshot" to "手机截图", "tap" to "点击", "long_press" to "长按", "scroll_forward" to "滚动", "scroll_backward" to "滚动", "input" to "输入", "back" to "系统按键", "home" to "系统按键", "recents" to "系统按键", "notifications" to "系统按键")
 
     fun present(toolName: String, arguments: String, result: String?): Presentation =
         presentParsed(toolName, arguments, result, ToolPresentationJson(arguments), ToolPresentationJson(result))
@@ -65,15 +64,21 @@ internal object ToolCardPresentations {
         var kind = tools[toolName] ?: if (isMcpToolName(toolName)) "mcp" to "调用 MCP 工具" else "generic" to "执行其他工具"
         val branch = when (toolName) {
             "browser_read", "browser_write" -> browserActions[args?.optString("action")]
-            "screen", "screen_action" -> guiActions[args?.optString("operation")]
+            "screen", "screen_action" -> screenOperationLabel(toolName, args?.optString("operation"))?.title
+            "control_generation_task" -> when (args?.optString("action")) {
+                "inspect" -> "查看生成任务"
+                "stop" -> "停止生成任务"
+                else -> null
+            }
             "search_media" -> if (args?.optString("kind") == "audio") "检索音乐" else "检索相册"
             "control_child_task" -> mapOf("continue" to "继续子任务", "pause" to "暂停子任务", "stop" to "停止子任务")[args?.optString("action")]
             "direct_child_task" -> mapOf("APPEND" to "追加子任务", "REPLACE" to "替换子任务", "REDISPATCH" to "失败后重新委派")[args?.optString("kind")]
             else -> null
         }
-        if (toolName == "search_media") kind = kind.first to requireNotNull(branch)
-        if (toolName in setOf("browser_read", "browser_write", "screen", "screen_action", "direct_child_task", "control_child_task")) {
-            kind = if (branch == null) "generic" to "执行其他工具" else kind.first to branch
+        if (branch != null) kind = kind.first to branch
+        else if (toolName in setOf("browser_read", "browser_write", "screen", "screen_action", "direct_child_task", "control_child_task", "control_generation_task")) {
+            // Unknown operations keep the registered tool title but not specialized detail parsing.
+            kind = "generic" to kind.second
         }
         // Free-form strings (commands, URLs, paths, errors, prompts, opaque MCP data) are not echoed.
         val paramKeys = when (kind.first) {
@@ -165,7 +170,7 @@ internal object ToolCardPresentations {
             args?.opt("seconds")?.strictWholeLong()?.takeIf { it in 1..WaitSecondsTool.MAX_SECONDS } else null
         val operationTitle = if (toolName == WaitSecondsTool.NAME) {
             waitSeconds?.let { "等待 $it 秒" } ?: "等待"
-        } else if (kind.first == "generic" && toolName.matches(Regex("[A-Za-z][A-Za-z0-9_.-]{0,63}"))) {
+        } else if (kind.first == "generic" && toolName !in tools && toolName.matches(Regex("[A-Za-z][A-Za-z0-9_.-]{0,63}"))) {
             "执行其他工具 · $toolName"
         } else kind.second
         val title = target?.let { "$operationTitle · ${it.label}" } ?: operationTitle

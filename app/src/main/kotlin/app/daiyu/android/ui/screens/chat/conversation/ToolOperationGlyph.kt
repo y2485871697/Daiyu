@@ -3,6 +3,36 @@ package app.daiyu.android.ui.screens.chat.conversation
 internal fun isMcpToolName(name: String): Boolean =
     name.matches(Regex("mcp_(?:[0-7]|live_[0-9]+_[0-9]+)_call"))
 
+/** Keep the timeline title and icon together, keyed by the protocol operation. */
+internal data class ScreenOperationLabel(val title: String, val glyph: String)
+
+private val screenReads = mapOf(
+    "observe" to ScreenOperationLabel("查看屏幕", "screen"),
+    "screenshot" to ScreenOperationLabel("手机截图", "screenShot"),
+    "status" to ScreenOperationLabel("查看屏幕占用状态", "screen"),
+)
+private val screenActions = mapOf(
+    "tap" to ScreenOperationLabel("点击", "tap"),
+    "coordinate_tap" to ScreenOperationLabel("坐标点击", "tap"),
+    "long_press" to ScreenOperationLabel("长按", "longPress"),
+    "coordinate_long_press" to ScreenOperationLabel("坐标长按", "longPress"),
+    "swipe" to ScreenOperationLabel("滑动屏幕", "swipe"),
+    "scroll_forward" to ScreenOperationLabel("向前滚动", "scroll"),
+    "scroll_backward" to ScreenOperationLabel("向后滚动", "scroll"),
+    "input" to ScreenOperationLabel("输入", "keyboard"),
+    "ime_submit" to ScreenOperationLabel("键盘提交", "keyboard"),
+    "back" to ScreenOperationLabel("返回", "systemKey"),
+    "home" to ScreenOperationLabel("返回桌面", "systemKey"),
+    "recents" to ScreenOperationLabel("查看最近任务", "systemKey"),
+    "notifications" to ScreenOperationLabel("打开通知栏", "systemKey"),
+)
+
+internal fun screenOperationLabel(toolName: String, operation: String?): ScreenOperationLabel? = when (toolName) {
+    "screen" -> screenReads[operation]
+    "screen_action" -> screenActions[operation]
+    else -> null
+}
+
 /** Match protocol identifiers, never translated titles or result prose. */
 internal fun toolOperationGlyph(toolName: String, arguments: String): String =
     toolOperationGlyph(toolName, ToolPresentationJson(arguments))
@@ -31,7 +61,8 @@ internal fun toolOperationGlyph(toolName: String, argumentJson: ToolPresentation
         "terminal_job_read" -> "receive"
         "list_files" -> "list"
         "file_metadata" -> "inspect"
-        "read_text_file", "read_image" -> "file"
+        "read_text_file", "read_image", "terminal_workspace_read" -> "file"
+        "deliver_files" -> "send"
         "browser_read", "browser_write" -> when (args?.optString("action")) {
             "list_tabs", "new_tab", "close_tab" -> "tabs"
             "get_readable", "get_text" -> "article"
@@ -49,13 +80,8 @@ internal fun toolOperationGlyph(toolName: String, argumentJson: ToolPresentation
             "reload" -> "refresh"; "go_back" -> "history"; "go_forward" -> "send"
             else -> "generic"
         }
-        "screen", "screen_action" -> when (args?.optString("operation")) {
-            "observe" -> "screen"; "screenshot" -> "screenShot"
-            "tap" -> "tap"; "long_press" -> "longPress"
-            "scroll_forward", "scroll_backward" -> "scroll"
-            "input" -> "keyboard"; "back", "home", "recents", "notifications" -> "systemKey"
-            else -> "generic"
-        }
+        "screen", "screen_action" -> screenOperationLabel(toolName, args?.optString("operation"))?.glyph ?: "generic"
+        "launch_app" -> "appOpen"
         "r08_virtual_display_step" -> "device"
         "r08_virtual_display_read" -> "screen"
         "search_apps" -> "appSearch"
@@ -71,10 +97,15 @@ internal fun toolOperationGlyph(toolName: String, argumentJson: ToolPresentation
         "calendar_events" -> "calendar"
         "search_contacts" -> "contacts"
         "app_notifications", "current_notifications" -> "bell"
-        "notification_history", "context_archive_page", "message_reference_read", "conversation_reference_read" -> "history"
+        "notification_history", "context_archive_page", "read_compacted_history", "message_reference_read", "conversation_reference_read" -> "history"
         "platform_set_alarm" -> "alarm"
         "platform_set_timer" -> "timer"
         "platform_media_key" -> "media"
+        "control_generation_task" -> when (args?.optString("action")) {
+            "stop" -> "stop"
+            "inspect" -> "generationProgress"
+            else -> "controls"
+        }
         "generate_images" -> "create"
         "generate_videos" -> "videoCreate"
         "context_usage" -> "contextRead"

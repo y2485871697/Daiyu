@@ -196,6 +196,7 @@ internal fun ConversationSidePaneScaffold(
     onOpenPermissions: () -> Unit,
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
+    dataProgress: String? = null,
     content: @Composable () -> Unit,
 ) {
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -311,6 +312,7 @@ internal fun ConversationSidePaneScaffold(
             drawerContent = {
                 ConversationPanePanel(
                     state = state,
+                    dataProgress = dataProgress,
                     controlsState = controlsState,
                     listState = if (landscape) landscapeListState else listState,
                     scrollHeader = landscape,
@@ -365,6 +367,7 @@ internal fun ConversationSidePaneScaffold(
 
 @Composable
 private fun ConversationPanePanel(
+    dataProgress: String?,
     state: ConversationPaneUiState,
     controlsState: ConversationDrawerControlsState,
     listState: LazyListState,
@@ -502,6 +505,10 @@ private fun ConversationPanePanel(
                     fontSize = 12.sp, lineHeight = 17.sp,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).testTag("drawer-selection-count"))
             }
+            if (dataProgress != null) Text(dataProgress, color = colors.accent,
+                fontSize = 13.sp, lineHeight = 18.sp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
+                    .testTag("drawer-data-progress"))
             if (!scrollHeader) header()
             LazyColumn(
                 state = listState,

@@ -49,7 +49,13 @@ class ConversationDeleteDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('fun conversationDeleteBlocked(block: ConversationDeleteBlock, selected: Int)', diagnostics)
         self.assertIn('guard(onDataBusy = {', main)
         self.assertIn('RuntimeDiagnostics.ConversationDeleteBlock.DATA_OPERATION', main)
-        self.assertIn('check(!controller.dataBusy) { onDataBusy?.invoke();', main)
+        busy = main.split('step = UiOperationStep.GUARD_DATA_BUSY', 1)[1].split('step = UiOperationStep.GUARD_ACTION', 1)[0]
+        for token in ('if (controller.dataBusy)', 'onDataBusy?.invoke()', 'controller.dataStatus', 'return'):
+            self.assertIn(token, busy)
+        self.assertNotIn('操作或保存失败', busy)
+        self.assertIn('CONVERSATION_DELETE_TIMINGS', diagnostics)
+        self.assertIn('正在删除会话，完成后可切换和发送', (APP / 'ChatController.kt').read_text())
+        self.assertIn('drawer-data-progress', (APP / 'ui/components/ConversationSidePaneScaffold.kt').read_text())
         # The retained event API accepts only categorical codes and bounded aggregate counts.
         self.assertNotIn("conversation.id.value", main.split("Stage.CONVERSATION_DELETE", 1)[1].split("fun confirmDelete(", 1)[0])
 

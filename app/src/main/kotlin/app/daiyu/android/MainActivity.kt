@@ -2758,6 +2758,7 @@ class MainActivity : ComponentActivity() {
                 val rootChatContent: @Composable (Boolean) -> Unit = { routeActive ->
                     ConversationSidePaneScaffold(
                         controlsState = conversationDrawerControlsState,
+                        dataProgress = if (backupBusy) backupStatus else null,
                         listState = conversationDrawerListState,
                         state = paneState, visible = chatRouteSelected && sidebarVisible, backHandlerEnabled = routeActive,
                         assistants = projectedAssistants, selectedAssistantId = if (selected == null) activeAssistant else selected?.assistantId.orEmpty(),
@@ -8033,12 +8034,22 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun toast(text: String) { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
+    private var lastBusyToastAt = -3000L
     private fun guard(onDataBusy: (() -> Unit)? = null, action: () -> Unit) {
         var step = UiOperationStep.GUARD_ACTIVITY
         try {
             requireActivityUsable()
             step = UiOperationStep.GUARD_DATA_BUSY
-            check(!controller.dataBusy) { onDataBusy?.invoke(); "数据操作进行中" }
+            if (controller.dataBusy) {
+                onDataBusy?.invoke()
+                // An in-flight write is not a failed save. Never queue stale actions or toasts.
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastBusyToastAt >= 3000L) {
+                    lastBusyToastAt = now
+                    Toast.makeText(this, controller.dataStatus ?: "数据处理中，请稍候", Toast.LENGTH_SHORT).show()
+                }
+                return
+            }
             step = UiOperationStep.GUARD_ACTION
             action()
         } catch (blocked: ChatController.ConversationDeleteBlocked) {

@@ -483,7 +483,16 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     fun deleteConversations(ids: Set<ConversationId>) {
         require(ids.isNotEmpty())
+        val trace = if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.DeleteTrace() else null
+        fun mark(code: RuntimeDiagnostics.Code) {
+            if (trace == null) return
+            val bytes = try { java.io.File(runtimeLockFile.path.removeSuffix(".runtime-owner") + "-wal").length() }
+                catch (_: SecurityException) { -1L }
+            trace.mark(code, bytes)
+        }
+        mark(RuntimeDiagnostics.Code.DELETE_TX_WAIT)
         transaction { db ->
+            mark(RuntimeDiagnostics.Code.DELETE_TX_ENTERED)
             ids.forEach { id ->
                 db.rawQuery("SELECT 1 FROM conversations WHERE id=? LIMIT 1", arrayOf(id.value)).use {
                     check(it.moveToFirst()) { "所选会话已变化，请重新选择" }
@@ -493,7 +502,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 check(deleteConversation(db, id) == 1) { "会话删除未确认" }
             }
             ids.forEach { id -> assertConversationDeleted(db, id) }
+            mark(RuntimeDiagnostics.Code.DELETE_COMMIT_BEGIN)
         }
+        mark(RuntimeDiagnostics.Code.DELETE_COMMIT_RETURNED)
     }
     private fun assertConversationDeleted(db: SQLiteDatabase, id: ConversationId) {
         db.rawQuery("SELECT 1 FROM conversations WHERE id=? LIMIT 1", arrayOf(id.value)).use {

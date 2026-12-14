@@ -83,6 +83,7 @@ internal object RuntimeDiagnostics {
         SEARCH_SEND_ATTEMPTED, SEARCH_SEND_COMPLETED, SEARCH_RUNNING, SEARCH_COMPLETED, SEARCH_FAILED,
         SEARCH_INCOMPLETE, SEARCH_NO_RECEIPT, SEARCH_RESPONSE_ENDED, SEARCH_RESPONSE_INTERRUPTED,
         COMMAND_COMPLETION_WAITING, COMMAND_COMPLETION_VERIFIED, COMMAND_COMPLETION_UNKNOWN,
+        DELETE_TX_WAIT, DELETE_TX_ENTERED, DELETE_COMMIT_BEGIN, DELETE_COMMIT_RETURNED, DELETE_CLEANUP_FINISHED,
         DELETE_REQUESTED, DELETE_OWNER_BUSY, DELETE_GLOBAL_BUSY, DELETE_WORKER_STARTED, DELETE_WORKER_FAILED, DELETE_COMPLETED,
         DICTATION_TAP, DICTATION_REMOTE, DICTATION_OFFLINE, DICTATION_CONNECT_BEGIN, DICTATION_CONNECT_READY,
         DICTATION_MODEL_LOAD_BEGIN, DICTATION_MODEL_READY, DICTATION_MIC_READY, DICTATION_FIRST_PCM, DICTATION_FIRST_TEXT,
@@ -605,6 +606,21 @@ internal object RuntimeDiagnostics {
             terminalReason = app.daiyu.android.domain.TerminalUnknownDiagnostic.validatedReason(reason)
                 ?: "completion_unconfirmed")
 
+    // One span per batch: cumulative elapsed and worker CPU ms, plus WAL file length.
+    // WAL capacity is not a count of changed pages. No path, SQL or conversation IDs.
+    internal class DeleteTrace {
+        private val epoch = currentEpoch()
+        private val id = sequence.incrementAndGet()
+        private val start = System.nanoTime()
+        private val cpu = android.os.Debug.threadCpuTimeNanos()
+
+        fun mark(code: Code, walBytes: Long) {
+            val elapsedMs = (System.nanoTime() - start) / 1_000_000L
+            val cpuMs = (android.os.Debug.threadCpuTimeNanos() - cpu) / 1_000_000L
+            emit(Stage.CONVERSATION_DELETE, code, id, elapsedMs, cpuMs, walBytes, sourceEpoch = epoch)
+        }
+    }
+
     enum class ConversationDeleteBlock {
         EMPTY_SELECTION, NOT_READY, RECOVERY_FAILED, CONTROLLER_CLOSED, DATA_OPERATION, PREPARATION,
         CONVERSATION_CONFIGURATION, CATALOG_READERS, GENERATION_READERS, GENERATION_ENTRY,
@@ -903,6 +919,11 @@ internal object RuntimeDiagnostics {
                     if (stage == Stage.CONVERSATION_DELETE && code in setOf(
                             Code.DELETE_OWNER_BUSY, Code.DELETE_GLOBAL_BUSY, Code.DELETE_WORKER_FAILED))
                         appendRetainedRow(CONVERSATION_DELETE_FAILURES, row)
+                    if (stage == Stage.CONVERSATION_DELETE && code in setOf(
+                            Code.DELETE_WORKER_STARTED, Code.DELETE_TX_WAIT, Code.DELETE_TX_ENTERED,
+                            Code.DELETE_COMMIT_BEGIN, Code.DELETE_COMMIT_RETURNED, Code.DELETE_COMPLETED,
+                            Code.DELETE_CLEANUP_FINISHED, Code.DELETE_WORKER_FAILED))
+                        appendRetainedRow(CONVERSATION_DELETE_TIMINGS, row, limit = 32)
                     val missing = dropped.getAndSet(0)
                     if (missing > 0) append(JSONObject().put("code", Code.DROPPED.name).put("count", missing).toString())
                     append(row)
@@ -1192,6 +1213,7 @@ internal object RuntimeDiagnostics {
             val file = File(root, name)
             if (file.isFile && file.length() <= 128 * 1024) {
                 val limit = when (name) {
+                    CONVERSATION_DELETE_TIMINGS -> 32
                     SCREEN_EVENTS -> SCREEN_EVENT_LIMIT
                     WORKFLOW_TOOL_STATUS -> WORKFLOW_TOOL_STATUS_LIMIT
                     TOOL_CARD_HAPTICS -> TOOL_CARD_HAPTIC_LIMIT
@@ -1240,6 +1262,7 @@ internal object RuntimeDiagnostics {
     private const val WORKFLOW_TOOL_STATUS_LIMIT = 32
     private const val WORKFLOW_GEOMETRY = "workflow-geometry.jsonl"
     private const val CHAT_RECOVERY = "chat-recovery.jsonl"
+    private const val CONVERSATION_DELETE_TIMINGS = "conversation-delete-timings.jsonl"
     private const val CONVERSATION_DELETE_FAILURES = "conversation-delete-failures.jsonl"
     private const val COMPOSER_ADMISSION_LIMIT = 64
     private const val COMPOSER_ADMISSIONS = "composer-admissions.jsonl"
@@ -1256,7 +1279,7 @@ internal object RuntimeDiagnostics {
     private val toolCardHapticCodes = setOf(Code.TOOL_CARD_ARRIVAL, Code.TOOL_CARD_DRAW, Code.TOOL_CARD_MOTOR,
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
     private val retainedTraceFiles = listOf(SCREEN_EVENTS, PROTOCOL_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
-        WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
+        WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, CONVERSATION_DELETE_TIMINGS, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
         COMPOSER_ADMISSIONS, ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES)
     internal const val FILE_BYTES = 512 * 1024
 }

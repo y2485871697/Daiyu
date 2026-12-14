@@ -6802,7 +6802,7 @@ class ChatController internal constructor(private val application:Application,
         recordConversationDelete(RuntimeDiagnostics.Code.DELETE_REQUESTED, selected?.size ?: -1)
         val captured = selected?.let(::sealGenerationOwners)
         dataTaskWithProgress(failureNotice = "删除未确认；原生成发布和读取授权已撤销", completed = completed,
-            initialStatus = null, deletionOwners = selected) { _ ->
+            initialStatus = "正在删除会话，完成后可切换和发送", deletionOwners = selected) { report ->
             check(Looper.myLooper() != Looper.getMainLooper())
             // Clear history deletes existing conversations, not the account. dataBusy prevents
             // new preparation/read admission while the worker captures and seals this scope.
@@ -6814,6 +6814,7 @@ class ChatController internal constructor(private val application:Application,
             mutation()
             recordConversationDelete(RuntimeDiagnostics.Code.DELETE_COMPLETED, deleted.size)
             check(!database.writableDatabase.inTransaction())
+            report("正在清理会话截图，完成后可切换和发送", true)
             var screenshotsCleaned = true
             val screenshots = app.daiyu.android.media.BrowserScreenshotStore(application.filesDir, application.cacheDir)
             for (id in deleted) {
@@ -6833,6 +6834,7 @@ class ChatController internal constructor(private val application:Application,
                 }
                 try { screenToolImages.deleteOrphanConversations(retained); screenshots.deleteOrphanConversations(retained) } catch (_: Exception) { screenshotsCleaned = false }
             }
+            recordConversationDelete(RuntimeDiagnostics.Code.DELETE_CLEANUP_FINISHED, deleted.size)
             if (screenshotsCleaned) "删除已完成" else "会话已删除；部分截图清理未完成"
         }
     }

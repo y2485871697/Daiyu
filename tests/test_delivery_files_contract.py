@@ -136,6 +136,16 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('val canInteract = active && prepared != null', card)
         self.assertIn('val ready = prepared?.available.orEmpty()', card)
 
+    def test_sidebar_prevents_save_without_muting_the_icon_or_label(self):
+        card = (CHAT / 'DeliveryCard.kt').read_text()
+        footer = card.split('if (files.size > 4) ConversationTextButton', 1)[1].split('if (canInteract) menu?.let', 1)[0]
+        self.assertIn('active = prepareDelivery && presented && !sidebarVisible', (SRC / 'MainActivity.kt').read_text())
+        self.assertIn('val enabled = canInteract && ready.isNotEmpty()', footer)
+        self.assertIn('conversationClickable(enabled = enabled)', footer)
+        self.assertIn('val saveColor = if (prepared != null && ready.isEmpty()) colors.muted.copy(alpha = .6f) else colors.accent', footer)
+        self.assertIn('tint = saveColor', footer)
+        self.assertIn('color = saveColor', footer)
+
     def test_checked_card_footer_has_save_button_even_when_files_are_unavailable(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()
         footer = card.split('if (files.size > 4) ConversationTextButton', 1)[1].split('if (canInteract) menu?.let', 1)[0]

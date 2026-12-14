@@ -309,7 +309,8 @@ private fun DeliveryCardContent(
             }, modifier = Modifier.weight(1f), color = secondary, fontSize = 12.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             val enabled = canInteract && ready.isNotEmpty()
-            val saveColor = if (enabled) colors.accent else colors.muted.copy(alpha = .6f)
+            // The drawer blocks input, not file availability. Keep the preview tint stable.
+            val saveColor = if (prepared != null && ready.isEmpty()) colors.muted.copy(alpha = .6f) else colors.accent
             Row(Modifier.conversationClickable(enabled = enabled) { actions.run(owner, ready, DeliveryAction.SAVE) }
                 .heightIn(min = 44.dp).padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {

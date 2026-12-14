@@ -4431,7 +4431,7 @@ class ChatController internal constructor(private val application:Application,
             currentChildConfiguration() ?: emptyMap()
         }
         val currentChildProfiles: () -> Set<String> = { currentChildModels().keys }
-        val interactiveSnapshot = interactiveMode.snapshot()
+        val interactiveSnapshot = interactiveMode.snapshot(conversation?.id?.value)
         val frozenProvider = try { freezePreparationProvider(token, conversation?.id) } catch (_: CredentialUnavailableException) {
             localProblem("已保存密钥不可用，请在模型设置重新输入");notifyChanged();return null
         } catch (_: Exception) {
@@ -5430,7 +5430,10 @@ class ChatController internal constructor(private val application:Application,
         }
         imageSendTimings?.reached(ImageSendMilestone.COMMITTED)
         // database.send returns only after its real two-row transaction receipt succeeds.
-        if (conversation == null) screenControl.acceptDraft(saved.id.value)
+        if (conversation == null) {
+            screenControl.acceptDraft(saved.id.value)
+            interactiveMode.acceptDraft(saved.id.value)
+        }
         if (token.videoRequired) token.videoCommitted = true
         token.admittedUserId = user.id.value
         acceptedTitle.set(saved.title)

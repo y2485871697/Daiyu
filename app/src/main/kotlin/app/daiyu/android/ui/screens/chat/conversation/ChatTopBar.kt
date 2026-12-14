@@ -1,6 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
-import app.daiyu.android.config.ScreenControlMode
+import app.daiyu.android.config.ConversationSwitchMode
 import app.daiyu.android.ui.icons.ChatPreviewIcons
 import app.daiyu.android.ui.screens.assistants.assistantPreviewPalette
 import androidx.compose.foundation.Indication
@@ -76,11 +76,11 @@ internal fun ChatTitleSurface(backdrop: LayerBackdrop?, content: @Composable () 
 
 @Composable
 internal fun ChatTopBar(title: String, actions: ChatScreenActions, modifier: Modifier = Modifier, assistantLabel: String = "助手",
-    interactiveModeEnabled: Boolean = false, interactiveModeChangeEnabled: Boolean = true,
+    questionCardMode: ConversationSwitchMode = ConversationSwitchMode.ALL_OFF, interactiveModeChangeEnabled: Boolean = true,
     automaticCompression: Boolean? = null, automaticCompressionPending: Boolean = false, modelLabel: String = "",
     readAutomaticCompression: (() -> ChatAutomaticCompressionState)? = null, menuAvailable: Boolean = true,
     dismissImeOnTap: Modifier = Modifier, backdrop: LayerBackdrop? = null,
-    screenControlMode: ScreenControlMode = ScreenControlMode.ON) {
+    screenControlMode: ConversationSwitchMode = ConversationSwitchMode.ON) {
     var expanded by remember { mutableStateOf(false) }
     val menuExpanded = expanded && menuAvailable
     SideEffect { if (!menuAvailable && expanded) expanded = false }
@@ -110,7 +110,7 @@ internal fun ChatTopBar(title: String, actions: ChatScreenActions, modifier: Mod
                     dismissImeOnTap.size(40.dp).semantics { selected = menuExpanded },
                     tint = if (menuExpanded) chrome.accent else chrome.text, iconSize = 22.dp, shape = moreShape, indication = null, enabled = menuAvailable, visualEnabled = true)
                 ChatOverflowMenu(menuExpanded, { expanded = false }, actions.onMenuAction,
-                    interactiveModeEnabled, interactiveModeChangeEnabled, automaticCompression, automaticCompressionPending,
+                    questionCardMode, interactiveModeChangeEnabled, automaticCompression, automaticCompressionPending,
                     readAutomaticCompression = readAutomaticCompression, screenControlMode = screenControlMode)
             }
         }

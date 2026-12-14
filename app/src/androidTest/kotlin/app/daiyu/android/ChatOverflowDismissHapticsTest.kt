@@ -13,6 +13,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
+import app.daiyu.android.config.ConversationSwitchMode
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.domain.haptics.HapticDelivery
 import app.daiyu.android.domain.haptics.HapticKind
@@ -51,7 +52,8 @@ class ChatOverflowDismissHapticsTest : WiredActivityTestCase() {
         val port = Port()
         val events = Events()
         var expanded by mutableStateOf(false)
-        var interactive by mutableStateOf(false)
+        var interactive by mutableStateOf(ConversationSwitchMode.ALL_OFF)
+        var screen by mutableStateOf(ConversationSwitchMode.ALL_OFF)
         var automatic by mutableStateOf(false)
         var runtime: HapticsRuntime? = null
         var unregister: () -> Unit = {}
@@ -68,11 +70,12 @@ class ChatOverflowDismissHapticsTest : WiredActivityTestCase() {
                                     events.actions += action
                                     events.dismissCountsAtAction += events.dismisses
                                     when (action) {
-                                        ChatMenuAction.INTERACTIVE_MODE -> interactive = !interactive
+                                        ChatMenuAction.INTERACTIVE_MODE -> interactive = ConversationSwitchMode.ON
+                                        ChatMenuAction.SCREEN_CONTROL -> screen = ConversationSwitchMode.ON
                                         ChatMenuAction.AUTO_COMPRESS -> automatic = !automatic
                                         else -> Unit
                                     }
-                                }, interactiveModeEnabled = interactive, automaticCompression = automatic)
+                                }, questionCardMode = interactive, screenControlMode = screen, automaticCompression = automatic)
                                 else ChatAnchoredMenu(expanded, dismiss) {
                                     Box(Modifier.size(100.dp).testTag("feedback-default-menu"))
                                 }
@@ -138,7 +141,7 @@ class ChatOverflowDismissHapticsTest : WiredActivityTestCase() {
     }
     fun testOnlySwitchesKeepOverflowOpenAndAllActionsDismissBeforeDispatch() = withMenu(true) { _, events ->
         val menu = ui.onNodeWithTag("chat-overflow-menu", useUnmergedTree = true)
-        val switches = listOf(ChatMenuAction.INTERACTIVE_MODE, ChatMenuAction.AUTO_COMPRESS)
+        val switches = listOf(ChatMenuAction.INTERACTIVE_MODE, ChatMenuAction.SCREEN_CONTROL, ChatMenuAction.AUTO_COMPRESS)
         openMenu("chat-overflow-menu")
         switches.forEach { action ->
             val switch = ui.onNodeWithTag("chat-menu-switch:${action.name}", useUnmergedTree = true)
@@ -172,7 +175,7 @@ class ChatOverflowDismissHapticsTest : WiredActivityTestCase() {
             assertEquals(index + 1, events.dismisses)
         }
         assertEquals(switches + commands, events.actions)
-        assertEquals(listOf(0, 0) + (1..commands.size).toList(), events.dismissCountsAtAction)
+        assertEquals(List(switches.size) { 0 } + (1..commands.size).toList(), events.dismissCountsAtAction)
         assertEquals(0, events.underlyingClicks)
     }
 

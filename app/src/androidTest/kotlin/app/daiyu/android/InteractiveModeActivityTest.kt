@@ -14,7 +14,11 @@ class InteractiveModeActivityTest : WiredActivityTestCase() {
         mainThread { assertTrue(fixture.controller.interactiveMode.snapshot().enabled) }
         activity = recreateActivity(activity)
         openInteractiveEntry().assertIsOn().performClick()
-        node("chat-menu:INTERACTIVE_MODE").assertIsOff()
+        node("chat-menu:INTERACTIVE_MODE").assertTextContains("当前会话关闭")
+        node("chat-menu:SCREEN_CONTROL").assertIsOn()
+        activity = recreateActivity(activity)
+        openInteractiveEntry().assertTextContains("当前会话关闭").performClick()
+        node("chat-menu:INTERACTIVE_MODE").assertTextContains("所有会话关闭").assertIsOff()
         mainThread { assertFalse(fixture.controller.interactiveMode.snapshot().enabled) }
         assertEquals(0, fixture.opens.get())
     }

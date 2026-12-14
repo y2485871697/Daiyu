@@ -1,6 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
-import app.daiyu.android.config.ScreenControlMode
+import app.daiyu.android.config.ConversationSwitchMode
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryPhase as EntryPhase
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryRoute as EntryRoute
@@ -76,10 +76,10 @@ internal fun chatOverflowIconColor(action: ChatMenuAction, dark: Boolean, accent
 
 @Composable
 internal fun ChatOverflowMenu(expanded: Boolean, onDismiss: () -> Unit, onAction: (ChatMenuAction) -> Unit,
-    interactiveModeEnabled: Boolean = false, interactiveModeChangeEnabled: Boolean = true,
+    questionCardMode: ConversationSwitchMode = ConversationSwitchMode.ALL_OFF, interactiveModeChangeEnabled: Boolean = true,
     automaticCompression: Boolean? = null, automaticCompressionPending: Boolean = false,
     readAutomaticCompression: (() -> ChatAutomaticCompressionState)? = null,
-    screenControlMode: ScreenControlMode = ScreenControlMode.ON) {
+    screenControlMode: ConversationSwitchMode = ConversationSwitchMode.ON) {
     val groups = listOf(
         listOf(
             MenuEntry("新建会话", ChatPreviewIcons.NewChat, ChatMenuAction.NEW_CHAT),
@@ -113,11 +113,12 @@ internal fun ChatOverflowMenu(expanded: Boolean, onDismiss: () -> Unit, onAction
                         color = if (dark) Color(0x1FC8B5EB) else Color(0x249280B5))
                     Column(Modifier.padding(vertical = 2.dp)) {
                         entries.forEach { entry ->
-                            val checked = when (entry.action) {
-                                ChatMenuAction.INTERACTIVE_MODE -> interactiveModeEnabled
-                                ChatMenuAction.AUTO_COMPRESS -> compression.enabled
+                            val mode = when (entry.action) {
+                                ChatMenuAction.INTERACTIVE_MODE -> questionCardMode
+                                ChatMenuAction.SCREEN_CONTROL -> screenControlMode
                                 else -> null
                             }
+                            val checked = compression.enabled.takeIf { entry.action == ChatMenuAction.AUTO_COMPRESS }
                             val enabled = when (entry.action) {
                                 ChatMenuAction.INTERACTIVE_MODE -> interactiveModeChangeEnabled
                                 ChatMenuAction.AUTO_COMPRESS -> compression.enabled != null && !compression.pending
@@ -127,7 +128,7 @@ internal fun ChatOverflowMenu(expanded: Boolean, onDismiss: () -> Unit, onAction
                                 if (!entry.action.isOverflowSwitch) onDismiss()
                                 onAction(entry.action)
                             }, checked = checked, enabled = enabled, previewStyle = true,
-                                screenMode = screenControlMode.takeIf { entry.action == ChatMenuAction.SCREEN_CONTROL })
+                                mode = mode)
                         }
                     }
                 }
@@ -143,14 +144,14 @@ private val ChatMenuAction.isOverflowSwitch: Boolean
 @Composable
 private fun ChatMenuItem(entry: MenuEntry, onClick: () -> Unit,
     modifier: Modifier = Modifier, checked: Boolean? = null, enabled: Boolean = true, previewStyle: Boolean = false,
-    screenMode: ScreenControlMode? = null) {
+    mode: ConversationSwitchMode? = null) {
     val colors = chatChromeColors()
     val scheme = MiuixTheme.colorScheme
     val dark = scheme.background.luminance() < .3f
     Row(modifier.testTag("chat-menu:${entry.action.name}").fillMaxWidth().heightIn(min = 38.dp)
         .clip(RoundedCornerShape(11.dp))
         .conversationClickable(enabled = enabled, onClick = onClick)
-        .padding(horizontal = 10.dp, vertical = if (screenMode == null) 8.dp else 3.dp),
+        .padding(horizontal = 10.dp, vertical = if (mode == null) 8.dp else 3.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
         Icon(entry.icon, null, Modifier.size(17.dp), tint = (if (previewStyle)
             chatOverflowIconColor(entry.action, dark, colors.accent) else daiyuIconColor(entry.icon))
@@ -159,18 +160,18 @@ private fun ChatMenuItem(entry: MenuEntry, onClick: () -> Unit,
             Text(entry.title, maxLines = 1,
                 style = MiuixTheme.textStyles.body1.copy(fontSize = 12.sp, lineHeight = 18.sp),
                 color = (if (previewStyle) colors.text else scheme.onSurface).copy(alpha = if (enabled) 1f else .38f))
-            if (screenMode != null) Text(screenMode.label, fontSize = 10.sp, lineHeight = 13.sp,
-                color = if (screenMode == ScreenControlMode.ON) colors.accent else colors.muted)
+            if (mode != null) Text(mode.label, fontSize = 10.sp, lineHeight = 13.sp,
+                color = if (mode == ConversationSwitchMode.ON) colors.accent else colors.muted)
         }
-        if (screenMode != null) {
-            val (position, track, state) = when (screenMode) {
-                ScreenControlMode.ON -> Triple(Alignment.CenterEnd, colors.accent, ToggleableState.On)
-                ScreenControlMode.CONVERSATION_OFF -> Triple(Alignment.Center, colors.accent.copy(alpha = .45f), ToggleableState.Indeterminate)
-                ScreenControlMode.ALL_OFF -> Triple(Alignment.CenterStart, Color(0x2E9B8CB9), ToggleableState.Off)
+        if (mode != null) {
+            val (position, track, state) = when (mode) {
+                ConversationSwitchMode.ON -> Triple(Alignment.CenterEnd, colors.accent, ToggleableState.On)
+                ConversationSwitchMode.CONVERSATION_OFF -> Triple(Alignment.Center, colors.accent.copy(alpha = .45f), ToggleableState.Indeterminate)
+                ConversationSwitchMode.ALL_OFF -> Triple(Alignment.CenterStart, Color(0x2E9B8CB9), ToggleableState.Off)
             }
-            Box(Modifier.testTag("chat-menu-switch:SCREEN_CONTROL").size(27.dp, 15.dp)
+            Box(Modifier.testTag("chat-menu-switch:${entry.action.name}").size(27.dp, 15.dp)
                 .background(track, CircleShape).semantics {
-                    role = Role.Switch; toggleableState = state; stateDescription = screenMode.label
+                    role = Role.Switch; toggleableState = state; stateDescription = mode.label
                 }) {
                 Box(Modifier.align(position).padding(horizontal = 2.dp).size(11.dp).background(Color.White, CircleShape))
             }

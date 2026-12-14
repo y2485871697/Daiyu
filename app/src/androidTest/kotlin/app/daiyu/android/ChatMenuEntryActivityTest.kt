@@ -256,8 +256,13 @@ class ChatMenuEntryActivityTest : WiredActivityTestCase() {
         val store = fixture.controller.interactiveMode
         val previous = store.enabled
         try {
+            mainThread { store.setEnabled(true) }
             menu(ChatMenuAction.INTERACTIVE_MODE)
-            assertEquals(!previous, store.enabled)
+            node("chat-menu:INTERACTIVE_MODE").assertTextContains("当前会话关闭").performClick()
+            node("chat-menu:INTERACTIVE_MODE").assertTextContains("所有会话关闭").performClick()
+            node("chat-menu:INTERACTIVE_MODE").assertTextContains("开启").assertIsOn()
+            node("chat-menu:SCREEN_CONTROL").assertIsOn()
+            assertTrue(store.enabled)
             node("chat-overflow-menu").assertIsDisplayed()
             node("chat-menu:INTERACTIVE_MODE").assertExists()
             assertDraft("menu draft stays unsent")

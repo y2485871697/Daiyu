@@ -25,13 +25,34 @@ internal class InteractiveModePreference(private val preferences: SharedPreferen
 
     data class Snapshot(val enabled: Boolean)
 
+    // Keep the existing boolean as the global setting, including the original off-by-default behavior.
+    private fun settings(): ConversationSwitch = runCatching {
+        ConversationSwitch(!enabled, preferences?.getStringSet(DISABLED, null).orEmpty().toSet())
+    }.getOrDefault(ConversationSwitch(paused = true))
+
+    fun snapshot(id: String?) = Snapshot(settings().mode(id) == ConversationSwitchMode.ON)
+
+    @Synchronized fun cycle(id: String?) {
+        val next = settings().cycle(id)
+        preferences?.edit()?.putBoolean(PREF_KEY, !next.paused)?.putStringSet(DISABLED, next.disabled)?.apply()
+    }
+
+    @Synchronized fun acceptDraft(id: String) {
+        val old = settings()
+        val next = old.acceptDraft(id)
+        if (next != old) preferences?.edit()?.putStringSet(DISABLED, next.disabled)?.apply()
+    }
+
+    fun observeSettings(onChanged: (ConversationSwitch) -> Unit): AutoCloseable =
+        observe { onChanged(settings()) }
+
     /** Immediate current value, then relevant changes, always delivered on the main thread. */
     fun observe(onChanged: (Boolean) -> Unit): AutoCloseable {
         val main = Handler(Looper.getMainLooper())
         val closed = AtomicBoolean(false)
         val refresh = Runnable { if (!closed.get()) onChanged(enabled) }
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (!closed.get() && (key == null || key == PREF_KEY)) {
+            if (!closed.get() && (key == null || key == PREF_KEY || key == DISABLED)) {
                 if (Looper.myLooper() == main.looper) refresh.run() else main.post(refresh)
             }
         }
@@ -47,6 +68,7 @@ internal class InteractiveModePreference(private val preferences: SharedPreferen
 
     companion object {
         const val PREF_KEY = "interactive_mode"
+        private const val DISABLED = "question_card_disabled_conversations"
 
         /** Missing, unavailable or unreadable preferences mean off. */
         fun read(preferences: SharedPreferences?): Boolean =

@@ -1699,7 +1699,7 @@ class MainActivity : ComponentActivity() {
     private var chatState by mutableStateOf(ChatScreenState("代鱼", composer = ComposerUi(enabled = false), historyReady = false))
     private var initialChatReadFailed = false
     private var lastChatProblemNotice: String? = null
-    private var interactiveModeEnabled by mutableStateOf(false)
+    private var questionCardsSetting by mutableStateOf(app.daiyu.android.config.ConversationSwitch(paused = true))
     private var interactiveModeObservation: AutoCloseable? = null
     @Volatile private var selected: Conversation? = null
         set(value) {
@@ -2662,7 +2662,7 @@ class MainActivity : ComponentActivity() {
         }
         hapticsHost = app.daiyu.android.haptics.HapticsActivityHost(
             (application as ChatApplication).hapticsRuntime, window.decorView, this, controller)
-        interactiveModeObservation = controller.interactiveMode.observe { interactiveModeEnabled = it }
+        interactiveModeObservation = controller.interactiveMode.observeSettings { questionCardsSetting = it }
         appearance = loadAppearance()
         activityCallbacksAllowed = true
         pendingBackupRequest = state?.getInt("pending-backup-request", 0)?.takeIf {
@@ -2847,7 +2847,8 @@ class MainActivity : ComponentActivity() {
                             val videos = videoHost.state
                             val canSendMedia = mediaCanSend(images, videos)
                             val screenControl by controller.screenControl.state.collectAsStateWithLifecycle()
-                            val pageState = chatState.copy(interactiveModeEnabled = interactiveModeEnabled, balanceState = balanceState,
+                            val pageState = chatState.copy(questionCardMode = questionCardsSetting.mode(chatState.conversationKey),
+                                        balanceState = balanceState,
                                         screenControlMode = screenControl.mode(chatState.conversationKey),
                                         composer = projectedVoiceComposer().copy(voiceMode = voiceEntryMode, modelLabel = confirmedModelLabel,
                                             contextFraction = contextUsage.fraction, contextUsageText = contextUsageLabels.first,
@@ -4507,7 +4508,7 @@ class MainActivity : ComponentActivity() {
             ChatMenuAction.ATTACH_FILE, ChatMenuAction.ATTACH_FOLDER -> Unit
             ChatMenuAction.SCREEN_CONTROL -> if (currentChat()) controller.cycleScreenControl(selected?.id)
             ChatMenuAction.INTERACTIVE_MODE -> if (currentChat())
-                controller.interactiveMode.setEnabled(!controller.interactiveMode.enabled)
+                controller.interactiveMode.cycle(selected?.id?.value)
             ChatMenuAction.CONTEXT_STATS -> if (currentChat()) usageVisit = UsageVisit(Any(), selected?.id)
             ChatMenuAction.COMPRESS_CONTEXT -> openContextPage()
             ChatMenuAction.AUTO_COMPRESS -> if (currentChat()) toggleAutomaticCompression()

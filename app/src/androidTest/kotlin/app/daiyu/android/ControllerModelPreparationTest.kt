@@ -341,10 +341,16 @@ class ControllerModelPreparationTest : InstrumentationTestCase() {
     fun testDraftScreenControlFollowsAcceptedConversationOnly() {
         val probe = CatalogProbe()
         val f = fresh { probe }
-        main { f.controller.cycleScreenControl(null) }
+        main {
+            f.controller.cycleScreenControl(null)
+            f.controller.interactiveMode.cycle(null)
+        }
         val saved = checkNotNull(f.controller.send(null, "first message"))
         awaitState(f) { f.controller.active == null }
-        assertFalse(probe.definitions.any { it.name == "screen" })
+        assertFalse(probe.definitions.any { it.name == "screen" || it.name == "ask_user" })
+        val cards = app.daiyu.android.config.InteractiveModePreference(f.controller.preferences)
+        assertFalse(cards.snapshot(saved.id.value).enabled)
+        assertTrue(cards.snapshot(null).enabled)
         val restored = app.daiyu.android.config.ScreenControlPreference(f.controller.preferences)
         assertFalse(restored.enabled(saved.id.value))
         assertTrue(restored.enabled(null))
@@ -360,6 +366,26 @@ class ControllerModelPreparationTest : InstrumentationTestCase() {
         finish(f, c)
         assertTrue(probe.definitions.any { it.name == "screen" })
         assertFalse(org.json.JSONObject(probe.returned.single().single().output).getBoolean("ok"))
+    }
+
+    fun testQuestionCardsUseOwnConversationAndGlobalScopeWithoutRemovingScreenTools() {
+        val probe = CatalogProbe()
+        val f = fresh { probe }
+        val first = f.db.create("default")
+        val other = f.db.create("default")
+        val cards = f.controller.interactiveMode
+        val withoutCards = expectedBaseCatalog - "ask_user"
+        cards.cycle(first.id.value)
+        finish(f, first)
+        assertEquals(withoutCards, probe.definitions.map { it.name })
+        finish(f, other)
+        assertEquals(expectedBaseCatalog, probe.definitions.map { it.name })
+        cards.cycle(first.id.value)
+        finish(f, other)
+        assertEquals(withoutCards, probe.definitions.map { it.name })
+        cards.cycle(first.id.value)
+        finish(f, first)
+        assertEquals(expectedBaseCatalog, probe.definitions.map { it.name })
     }
 
     fun testInteractiveModeMissingPreferenceDoesNotAdvertiseOrExecuteQuestion() {

@@ -533,7 +533,7 @@ internal fun DaiyuChatScreen(
                         modifier = Modifier.onGloballyPositioned { headerGeometry.title = it },
                         assistantLabel = state.composer.assistantLabel, modelLabel = state.composer.modelLabel,
                         screenControlMode = state.screenControlMode,
-                        interactiveModeEnabled = state.interactiveModeEnabled,
+                        questionCardMode = state.questionCardMode,
                         interactiveModeChangeEnabled = state.interactiveModeChangeEnabled,
                         automaticCompression = state.automaticCompression, automaticCompressionPending = state.automaticCompressionPending,
                         readAutomaticCompression = readAutomaticCompression, menuAvailable = menuAvailable)

@@ -1,6 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
-import app.daiyu.android.config.ScreenControlMode
+import app.daiyu.android.config.ConversationSwitchMode
 import app.daiyu.android.domain.RunStatus
 
 data class LocalSendFailure(val id: String, val details: String)
@@ -16,7 +16,7 @@ data class ChatScreenState(
     val scrollRequest: ChatScrollRequest? = null,
     val contentRevision: Long = 0L,
     val replyAdmissionRevision: Long? = null,
-    val interactiveModeEnabled: Boolean = false,
+    val questionCardMode: ConversationSwitchMode = ConversationSwitchMode.ALL_OFF,
     val interactiveModeChangeEnabled: Boolean = true,
     val automaticCompression: Boolean? = null,
     val automaticCompressionPending: Boolean = false,
@@ -30,7 +30,7 @@ data class ChatScreenState(
     val indexedHistory: IndexedChatHistory? = null,
     val indexedPrefixSize: Int = 0,
     val localSendFailure: LocalSendFailure? = null,
-    val screenControlMode: ScreenControlMode = ScreenControlMode.ON,
+    val screenControlMode: ConversationSwitchMode = ConversationSwitchMode.ON,
 )
 
 /** A new serial consumes a host navigation request, never a model execution state. */

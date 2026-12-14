@@ -71,12 +71,12 @@ class SidebarSelectionContractTest(unittest.TestCase):
         host = (SRC / 'MainActivity.kt').read_text()
         click = host.split('private fun selectPaneConversation(', 1)[1].split('private fun retainedConversation(', 1)[0]
         io = click.split('withContext(Dispatchers.IO) {', 1)[1].split('if (paneSelectionRequest !== request', 1)[0]
-        self.assertIn('preparePaneSnapshot(id, snapshot, prepare, revision.data)', io)
-        prepare = click.split('private fun preparePaneSnapshot(', 1)[1]
+        self.assertIn('preparePaneSnapshot(id, snapshot, prepare, revision.data,', io)
+        prepare = click.split('private suspend fun preparePaneSnapshot(', 1)[1]
         self.assertIn('prepareRestoredMarkdown(snapshot.display, checkActive = checkActive)', prepare)
         self.assertIn('prepare(id, snapshot, checkActive)', prepare)
         self.assertIn(
-            'return snapshot.copy(presentations = presentations, '
+            'snapshot.copy(presentations = presentations, '
             'timeline = timeline, timelineRevision = timelineRevision,',
             ' '.join(prepare.split()),
         )
@@ -272,7 +272,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
 
     def test_latest_body_precedes_expansion_and_late_results_cannot_replace_it(self):
         host = (SRC / 'MainActivity.kt').read_text()
-        click = host.split('private fun selectPaneConversation(', 1)[1].split('private fun preparePaneSnapshot(', 1)[0]
+        click = host.split('private fun selectPaneConversation(', 1)[1].split('private suspend fun preparePaneSnapshot(', 1)[0]
         self.assertLess(click.index('select(snapshot.conversation, snapshot)'), click.index('paneDisplayWindowReader('))
         self.assertIn('firstWindow.deferredRows > 0', click)
         self.assertIn('displayWindow === firstWindow', click)

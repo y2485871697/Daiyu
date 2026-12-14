@@ -14,28 +14,39 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('if (sidebarSwitch) SidebarSwitchTrace', switch)
         stages = ['SidebarSwitchTrace(id, lifecycleTraceId)', 'paneState = paneState.copy(selectedConversationId = id)',
                   'stage("read"', 'stage("recent_read_begin"', 'read(id)', 'stage("recent_read"',
-                  'preparePaneSnapshot(', 'stage("recent_prepared"', 'prepareHistoryThumbnails(',
+                  'preparePaneSnapshot(', 'stage("recent_prepared"',
                   'stage("publish_begin"', 'select(snapshot.conversation, snapshot)', 'published(editorGeneration, attempt)',
                   'val asyncIndex', 'runInterruptible(Dispatchers.IO) { readHistoryIndex(snapshot.conversation.id, before, timestamps) }']
         offsets = [switch.index(stage) for stage in stages]
         self.assertEqual(offsets, sorted(offsets))
         self.assertIn('if (!published) switchTrace?.finish("not_published"', switch)
 
-    def test_recent_preparation_phases_are_observed_in_execution_order(self):
+    def test_sidebar_preparation_forks_before_timeline_and_joins_before_publication(self):
         activity = (SRC / 'MainActivity.kt').read_text()
         switch = activity.split('private fun selectPaneConversation(id: String, target:', 1)[1]
         switch = switch.split('private fun prepareHistoryThumbnails', 1)[0]
         self.assertIn('onStage = switchTrace?.let { timing -> { stage: String -> timing.stage(stage, attempt) } }', switch)
         self.assertIn('stage("revision_retry", attempt, "reason=pane")', switch)
         self.assertIn('stage("revision_retry", attempt, "reason=timeline")', switch)
-        self.assertLess(switch.index('stage("thumbnails_begin"'), switch.index('stage("thumbnails_ready"'))
-        prepare = activity.split('private fun preparePaneSnapshot(', 1)[1].split('private fun retainedConversation(', 1)[0]
-        events = ['onStage?.invoke("timeline_begin")', 'controller.timelineHistory(',
+        self.assertIn('includeThumbnails = !initial,', switch)
+        prepare = activity.split('private suspend fun preparePaneSnapshot(', 1)[1].split('private fun retainedConversation(', 1)[0]
+        self.assertIn('PaneConversationSnapshot = coroutineScope {', prepare)
+        self.assertIn('val parallel = snapshot.sidebarSwitch && includeThumbnails && snapshot.display != null', prepare)
+        for start, operation, end in [('thumbnails_begin', 'prepareHistoryThumbnails(', 'thumbnails_ready'),
+                                      ('tool_presentation_begin', 'prepare(id, snapshot, checkActive)', 'tool_presentation_ready')]:
+            self.assertLess(prepare.index(f'onStage?.invoke("{start}")'), prepare.index(operation))
+            self.assertLess(prepare.index(operation), prepare.index(f'onStage?.invoke("{end}")'))
+        self.assertIn('if (cardsJob == null) toolCards() else null', prepare)
+        self.assertNotIn('await() ?:', prepare)
+        events = ['if (parallel) async(Dispatchers.Default) { toolCards() }',
+                  'if (parallel) async(Dispatchers.IO) { thumbnails() }',
+                  'onStage?.invoke("timeline_begin")', 'controller.timelineHistory(',
                   'onStage?.invoke("markdown_begin")', 'prepareRestoredMarkdown(',
-                  'onStage?.invoke("tool_presentation_begin")', 'prepare(id, snapshot, checkActive)',
                   'onStage?.invoke("tool_receipts_begin")', 'toolReceiptReader(',
                   'onStage?.invoke("model_selection_begin")', 'controller.conversationModelEditing(',
-                  'onStage?.invoke("snapshot_finalize_begin")', 'return snapshot.copy(']
+                  'onStage?.invoke("model_selection_ready")', 'cardsJob.await()', 'mediaJob.await()',
+                  'onStage?.invoke("snapshot_finalize_begin")', 'snapshot.copy(presentations = presentations,',
+                  'preparedThumbnails = preparedThumbnails,']
         offsets = [prepare.index(event) for event in events]
         self.assertEqual(sorted(offsets), offsets)
 
@@ -111,7 +122,8 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('onSidebarSwitchListDraw.takeIf { authorized && routeVisible && resumed }', host)
         messages = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         list_draw = messages.split('LazyColumn(state = listState, userScrollEnabled', 1)[1]
-        paint = list_draw.split('if (!initialPositionPending) {\n                        drawContent()', 1)[1]
+        drawn = list_draw.split('if (!initialPositionPending) chatScrollTrace("daiyu.chat.list.draw") { drawContent() }', 1)[1]
+        paint = drawn.split('if (!initialPositionPending) {', 1)[1]
         self.assertLess(paint.index('switchListDraw?.invoke'), paint.index('val receipt = replyDraw.value'))
         snapshot = list_draw.split('switchListDraw?.invoke {', 1)[1].split('val receipt = replyDraw.value', 1)[0]
         for signal in ('item.offset', 'item.size', 'firstVisibleItemScrollOffset', 'pendingSettled',

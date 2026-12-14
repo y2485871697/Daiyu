@@ -86,7 +86,7 @@ class ReceiptSnapshotContract(unittest.TestCase):
 
     def test_pane_prepares_matching_receipts_before_first_publish_and_retains_async_update_guards(self):
         host = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()
-        prepare = host.split('private fun preparePaneSnapshot(', 1)[1].split('private fun retainedConversation', 1)[0]
+        prepare = host.split('private suspend fun preparePaneSnapshot(', 1)[1].split('private fun retainedConversation', 1)[0]
         self.assertNotIn('RetainedToolOutcomes.Snapshot.read(', prepare)
         self.assertIn('toolReceiptReader(snapshot.messages.map { it.second }, snapshot.display)', prepare)
         self.assertIn('toolReceipts = toolReceipts', prepare)

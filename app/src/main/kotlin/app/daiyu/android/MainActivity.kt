@@ -94,6 +94,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
@@ -7548,16 +7550,12 @@ class MainActivity : ComponentActivity() {
                         val snapshot = readSnapshot.copy(indexedHistory = indexed,
                             scrollTarget = target ?: bookmark?.navigation(), sidebarSwitch = sidebarSwitch)
                         val prepared = preparePaneSnapshot(id, snapshot, prepare, revision.data,
+                            includeThumbnails = !initial,
                             onStage = switchTrace?.let { timing -> { stage: String -> timing.stage(stage, attempt) } }) {
                             context.ensureActive()
                         }
                         switchTrace?.stage("recent_prepared", attempt)
-                        if (!initial && prepared.display != null && !controller.isMainContextCompressing(prepared.conversation.id)) {
-                            switchTrace?.stage("thumbnails_begin", attempt)
-                            val thumbnails = prepareHistoryThumbnails(prepared.display, prepared.conversation.id) { !context.isActive }
-                            switchTrace?.stage("thumbnails_ready", attempt)
-                            prepared.copy(preparedThumbnails = thumbnails)
-                        } else prepared
+                        prepared
                     }
                     if (snapshot != null) trace(HC.HISTORY_HIT_PREPARED)
                     val routeCurrent = if (historyPage == null) initial || retainedPage == "chat"
@@ -7739,10 +7737,34 @@ class MainActivity : ComponentActivity() {
         return ImageChatHost.QueuedThumbnails(images, videos)
     }
 
-    private fun preparePaneSnapshot(id: String, snapshot: PaneConversationSnapshot,
+    private suspend fun preparePaneSnapshot(id: String, snapshot: PaneConversationSnapshot,
         prepare: (String, PaneConversationSnapshot, () -> Unit) -> app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache,
-        receiptData: Long, onStage: ((String) -> Unit)? = null, checkActive: () -> Unit): PaneConversationSnapshot {
+        receiptData: Long, includeThumbnails: Boolean = false, onStage: ((String) -> Unit)? = null,
+        checkActive: () -> Unit): PaneConversationSnapshot = coroutineScope {
         checkActive()
+        val context = coroutineContext
+        fun thumbnails(): ImageChatHost.QueuedThumbnails? {
+            val display = snapshot.display ?: return null
+            if (controller.isMainContextCompressing(snapshot.conversation.id)) return null
+            onStage?.invoke("thumbnails_begin")
+            val result = prepareHistoryThumbnails(display, snapshot.conversation.id) { !context.isActive }
+            onStage?.invoke("thumbnails_ready")
+            return result
+        }
+        fun toolCards(): app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache? {
+            checkActive()
+            onStage?.invoke("tool_presentation_begin")
+            val result = try { prepare(id, snapshot, checkActive) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+            onStage?.invoke("tool_presentation_ready")
+            return result
+        }
+        // Only overlap the first sidebar window. Workers read the same immutable rows;
+        // no cache or bitmap is installed before the normal revision/owner checks.
+        val parallel = snapshot.sidebarSwitch && includeThumbnails && snapshot.display != null
+        val cardsJob = if (parallel) async(Dispatchers.Default) { toolCards() } else null
+        val mediaJob = if (parallel) async(Dispatchers.IO) { thumbnails() } else null
         onStage?.invoke("timeline_begin")
         val timelineRevision = controller.timelineVersion
         val timeline = try {
@@ -7760,10 +7782,7 @@ class MainActivity : ComponentActivity() {
                 snapshot.messages.map { it.second }, checkActive = checkActive)
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { /* Optional AST preparation must not hide intact history. */ }
-        onStage?.invoke("tool_presentation_begin")
-        val presentations = try { prepare(id, snapshot, checkActive) }
-        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (_: Exception) { null }
+        val serialCards = if (cardsJob == null) toolCards() else null
         checkActive()
         onStage?.invoke("tool_receipts_begin")
         val toolReceipts = try { toolReceiptReader(snapshot.messages.map { it.second }, snapshot.display) }
@@ -7777,8 +7796,17 @@ class MainActivity : ComponentActivity() {
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { null }
         checkActive()
+        onStage?.invoke("model_selection_ready")
+        val presentations = if (cardsJob != null) cardsJob.await() else serialCards
+        val preparedThumbnails = when {
+            mediaJob != null -> mediaJob.await()
+            includeThumbnails -> thumbnails()
+            else -> snapshot.preparedThumbnails
+        }
+        checkActive()
         onStage?.invoke("snapshot_finalize_begin")
-        return snapshot.copy(presentations = presentations, timeline = timeline, timelineRevision = timelineRevision,
+        snapshot.copy(presentations = presentations, timeline = timeline, timelineRevision = timelineRevision,
+            preparedThumbnails = preparedThumbnails,
             modelSelection = modelSelection, toolReceipts = toolReceipts,
             receiptKey = toolReceipts?.let { ToolReceiptKey(snapshot.conversation.id, receiptData, 0L,
                 app.daiyu.android.ui.RetainedToolOutcomes.sources(snapshot.messages.map { it.second }, snapshot.display), null) })

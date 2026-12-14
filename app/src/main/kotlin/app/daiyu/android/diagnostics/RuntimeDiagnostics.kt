@@ -33,8 +33,12 @@ internal object RuntimeDiagnostics {
         SPEECH_SYNTHESIS, VOICE_SEARCH, DICTATION_STARTUP, REPLY_HAPTIC, REPLY_WAIT_PROJECTION, REPLY_WAIT_REVEAL,
         REPLY_WAIT_DRAW, REPLY_PARSE, REPLY_PARSE_QUEUE, PROMPT_CACHE_WIRE, REPLY_WAIT_REASONING, REPLY_WAIT_ADMISSION, RUN_CLEANUP,
         TERMINAL_JOB_STOP, IMAGE_SEND_ROUTE, IMAGE_SEND_PREPARE, VIDEO_SEND_PREPARE, MIXED_SEND_PREPARE,
-        MEDIA_SEND_HISTORY_READ, MEDIA_SEND_HISTORY_APPLY, IMAGE_SEND_UI, ATTACHMENT_ENTRY, HISTORY_SEARCH_JUMP, DIAGNOSTIC_PICKER_IME }
+        MEDIA_SEND_HISTORY_READ, MEDIA_SEND_HISTORY_APPLY, IMAGE_SEND_UI, ATTACHMENT_ENTRY, HISTORY_SEARCH_JUMP, DIAGNOSTIC_PICKER_IME, SCREEN_PIPELINE }
     enum class Code {
+        SCREEN_TREE, SCREEN_TREE_TRUNCATED, SCREEN_CAPTURE_READY, SCREEN_IMAGE_SELECTED,
+        SCREEN_IMAGE_NOT_PENDING, SCREEN_IMAGE_NEWER_OBSERVATION, SCREEN_IMAGE_NON_RESULT_TAIL,
+        SCREEN_IMAGE_UNMATCHED, SCREEN_IMAGE_READ_FAILED, SCREEN_IMAGE_PROJECTED,
+        SCREEN_IMAGE_BODY_SENT, SCREEN_IMAGE_HTTP_OK, SCREEN_IMAGE_HTTP_REJECTED,
         PICKER_IME_SAVE_RETURN, PICKER_IME_HIDE_REQUEST, PICKER_IME_SAMPLE,
         UI_OP_GUARD_ACTIVITY, UI_OP_GUARD_DATA_BUSY, UI_OP_GUARD_ACTION,
         UI_OP_PANE_READ, UI_OP_PANE_PREPARE, UI_OP_PANE_PUBLISH,
@@ -564,6 +568,23 @@ internal object RuntimeDiagnostics {
         emit(stage, code, 0, 0, count, size, critical = code == Code.REJECTED || code == Code.UNKNOWN,
             sourceEpoch = sourceEpoch)
 
+    // Only bounded metrics and categorical reasons; no display, call, user or asset identifiers.
+    enum class TreeLimit { TIME_LIMIT, NODE_LIMIT, DEPTH_LIMIT, CHILD_LIMIT, CYCLE_DETECTED,
+        OUTPUT_LIMIT, REMOTE_UNSPECIFIED, LOCAL_MAX_NODES, LOCAL_CHAR_BUDGET }
+    internal data class TreeStats(val collected: Int, val received: Int, val returned: Int,
+        val requested: Int, val budgetMs: Int, val limits: Set<TreeLimit>) {
+        fun json() = JSONObject().put("collected", collected).put("received", received)
+            .put("returned", returned).put("requested", requested).put("time_budget_ms", budgetMs)
+            .put("reasons", JSONArray(limits.map { it.name.lowercase() }))
+    }
+    internal class ScreenTrace(val id: Long, val epoch: Long)
+    internal fun nextScreenTrace(): ScreenTrace? = if (enabled) ScreenTrace(sequence.incrementAndGet(), currentEpoch()) else null
+    internal fun screenTrace(code: Code, trace: ScreenTrace?, elapsedMs: Long = 0, size: Long = -1,
+        count: Int = -1, tree: TreeStats? = null) {
+        if (trace != null && enabled) emit(Stage.SCREEN_PIPELINE, code, trace.id, elapsedMs, count.toLong(), size,
+            sourceEpoch = trace.epoch, tree = tree)
+    }
+
     internal fun nextDictationStartupTrace(): Long = sequence.incrementAndGet()
 
     internal fun dictationStartup(code: Code, trace: Long, elapsedMs: Long, sourceEpoch: Long) =
@@ -824,18 +845,19 @@ internal object RuntimeDiagnostics {
     private fun emit(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
         failure: Throwable? = null, owner: Thread = Thread.currentThread(), critical: Boolean = false, stack: Boolean = false, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, sourceEpoch: Long = generation.get(), attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null,
         deletionBlock: ConversationDeleteBlock? = null, terminalReason: String? = null,
-        sendCancellation: JSONObject? = null) {
+        sendCancellation: JSONObject? = null, tree: TreeStats? = null) {
         val epoch = sourceEpoch
         if (directory == null || (!enabled && attachment == null && presentation == null) || epoch != generation.get()) return
         try {
             val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment, presentation,
                 imageSendTimings = imageSendTimings, deletionBlock = deletionBlock, terminalReason = terminalReason,
-                sendCancellation = sendCancellation)
+                sendCancellation = sendCancellation, tree = tree)
             val retainProtocol = (failure as? app.daiyu.android.domain.ModelRequestException)?.failure ==
                 app.daiyu.android.domain.ModelFailure.PROTOCOL
             executor.execute {
                 try { lock.withLock {
                     if (generation.get() != epoch) return@withLock
+                    if (stage == Stage.SCREEN_PIPELINE) appendRetainedRow(SCREEN_EVENTS, row, limit = SCREEN_EVENT_LIMIT)
                     if (retainProtocol) appendRetainedRow(PROTOCOL_FAILURES, row)
                     if (stage == Stage.RUN_SLICE_FAILURE) appendRetainedRow(RUN_SLICE_FAILURES, row)
                     if (sendCancellation != null) appendRetainedRow(SEND_CONTEXT_CANCELLATIONS, row)
@@ -868,13 +890,14 @@ internal object RuntimeDiagnostics {
     private fun row(stage: Stage, code: Code, id: Long, elapsed: Long, revision: Long, size: Long,
         failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null,
         deletionBlock: ConversationDeleteBlock? = null, terminalReason: String? = null,
-        sendCancellation: JSONObject? = null): String {
+        sendCancellation: JSONObject? = null, tree: TreeStats? = null): String {
         val runtime = Runtime.getRuntime()
         val value = JSONObject().put("time_ms", System.currentTimeMillis()).put("stage", stage.name).put("code", code.name)
             .put("process_id", processId).put("process_started_ns", processStartedNs)
             .put("span", id).put("elapsed_ms", elapsed).put("revision_or_count", revision).put("bytes_or_size", size)
             .put("thread_id", owner.id).put("heap_used", runtime.totalMemory() - runtime.freeMemory())
             .put("heap_max", runtime.maxMemory()).put("active_spans", active.size)
+        if (tree != null) value.put("tree", tree.json())
         if (attachment != null) value.put("attachment", attachment)
         if (presentation != null) value.put("presentation", presentation)
         if (imageSendTimings != null) {
@@ -1117,6 +1140,7 @@ internal object RuntimeDiagnostics {
             val file = File(root, name)
             if (file.isFile && file.length() <= 128 * 1024) {
                 val limit = when (name) {
+                    SCREEN_EVENTS -> SCREEN_EVENT_LIMIT
                     WORKFLOW_TOOL_STATUS -> WORKFLOW_TOOL_STATUS_LIMIT
                     TOOL_CARD_HAPTICS -> TOOL_CARD_HAPTIC_LIMIT
                     ATTACHMENT_ENTRIES -> ATTACHMENT_ENTRY_LIMIT
@@ -1170,11 +1194,13 @@ internal object RuntimeDiagnostics {
     private const val HISTORY_SEARCH_JUMPS = "history-search-jumps.jsonl"
     private const val DIAGNOSTIC_PICKER_IME_LIMIT = 32
     private const val DIAGNOSTIC_PICKER_IME = "diagnostic-picker-ime.jsonl"
+    private const val SCREEN_EVENT_LIMIT = 96
+    private const val SCREEN_EVENTS = "screen-pipeline.jsonl"
     private const val TOOL_CARD_HAPTIC_LIMIT = 64
     private const val TOOL_CARD_HAPTICS = "tool-card-haptics.jsonl"
     private val toolCardHapticCodes = setOf(Code.TOOL_CARD_ARRIVAL, Code.TOOL_CARD_DRAW, Code.TOOL_CARD_MOTOR,
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
-    private val retainedTraceFiles = listOf(PROTOCOL_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
+    private val retainedTraceFiles = listOf(SCREEN_EVENTS, PROTOCOL_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
         WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, CONVERSATION_DELETE_FAILURES, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
         ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES)
     internal const val FILE_BYTES = 512 * 1024

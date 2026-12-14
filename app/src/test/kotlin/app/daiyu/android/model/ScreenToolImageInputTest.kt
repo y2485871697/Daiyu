@@ -1,6 +1,7 @@
 package app.daiyu.android.model
 
 import android.graphics.Bitmap
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as TraceCode
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
 import app.daiyu.android.context.ArchiveCodec
@@ -155,6 +156,28 @@ class ScreenToolImageInputTest {
             val source = rows(protocol, listOf(history(output, arguments = """{"operation":"screenshot","observation_id":"obs"}""")))
             val projected = ScreenToolImageInput.project(body(protocol, source), source, settings(protocol), true, emptyList()) { false }
             assertEquals(1, imageCount(projected)); assertFalse(projected.toString().contains("data_base64"))
+        }
+    }
+    @Test fun screenDecisionDistinguishesLiveHistorySupersededAndNonResultTail() {
+        for (protocol in protocols) {
+            val raw = history(receipt())
+            val source = rows(protocol, listOf(raw))
+            fun project(input: JSONArray, pending: Set<String>, request: JSONObject = body(protocol,input)) =
+                ScreenToolImageInput.prepare(request,input,settings(protocol),true,emptyList(),{ false },null,pending)
+            val current = project(source,setOf("call"))
+            assertEquals(TraceCode.SCREEN_IMAGE_SELECTED,current.screenDecision)
+            assertEquals(1,imageCount(current.request))
+            val past = project(source,emptySet())
+            assertEquals(TraceCode.SCREEN_IMAGE_NOT_PENDING,past.screenDecision)
+            assertEquals(0,imageCount(past.request)); assertTrue(past.request.toString().contains("consumed_screen"))
+            val newer = rows(protocol, listOf(raw,history("""{"nodes":[]}""",id="second")))
+            assertEquals(TraceCode.SCREEN_IMAGE_NEWER_OBSERVATION, project(newer,setOf("call")).screenDecision)
+            val withTail = body(protocol,source)
+            withTail.getJSONArray(if (protocol == ProviderProtocol.RESPONSES) "input" else "messages")
+                .put(JSONObject().put("role","user").put("content","next"))
+            val blocked = project(source,setOf("call"),withTail)
+            assertEquals(TraceCode.SCREEN_IMAGE_NON_RESULT_TAIL,blocked.screenDecision)
+            assertEquals(0,imageCount(blocked.request))
         }
     }
     @Test fun completedScreenshotHistoryDoesNotReplayPixels() {

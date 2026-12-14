@@ -1,5 +1,8 @@
 package app.daiyu.android.virtualscreen
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.TreeLimit
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -279,6 +282,8 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         if (prior != null && (old?.local != prior || old.visual)) throw Denied("VIRTUAL_SCREEN_STALE_OBSERVATION")
         frame = null
         ensureDisplay(false)
+        val trace = RuntimeDiagnostics.nextScreenTrace()
+        val started = System.nanoTime()
         val result = request("observe", if (screenshot) "读取虚拟屏截图" else "读取虚拟屏节点",
             JSONObject().put("mode", if (screenshot) "both" else "tree").put("max_image_width", 1280))
         val data = result.data
@@ -294,6 +299,8 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
             val png = image(checkNotNull(result.jpeg), data, width, height)
             val receipt = GuiScreenToolFactory.screenshotReceipt(GuiScreenshot(id, width, height, png,
                 observationBound = false, visualPackage = pkg ?: "virtual-display"), null, context, images)
+            RuntimeDiagnostics.screenTrace(Code.SCREEN_CAPTURE_READY, trace, (System.nanoTime() - started) / 1_000_000,
+                size = png.size.toLong())
             frame = Frame(id, remote, pkg, emptyList(), width, height, true)
             return afterRead(receipt)
         }
@@ -308,11 +315,21 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
             if (budget < 0) break
             ids.add(key); output.put(node)
         }
-        val truncated = data.optBoolean("truncated") || ids.size < nodes.length()
+        val limits = screenTreeLimits(data, nodes.length(), max, budget < 0)
+        val truncated = limits.isNotEmpty() || ids.size < nodes.length()
+        val stats = RuntimeDiagnostics.TreeStats(data.optInt("node_count", -1).coerceIn(-1, 100_000),
+            nodes.length(), ids.size, max, data.optInt("time_budget_ms", -1).coerceIn(-1, 60_000), limits)
+        RuntimeDiagnostics.screenTrace(if (truncated) Code.SCREEN_TREE_TRUNCATED else Code.SCREEN_TREE,
+            trace, (System.nanoTime() - started) / 1_000_000, count = ids.size, tree = stats)
         frame = Frame(id, remote, pkg, if (truncated) emptyList() else ids, width, height, false)
         return afterRead(JSONObject().put("surface", "virtual").put("observation_id", id).put("package_name", pkg)
             .put("width", width).put("height", height).put("truncated", truncated).put("nodes", output)
-            .put("next_action", if (truncated) "请增加 max_nodes，仍截断时可单独请求截图" else "仅使用本次观察标识").toString())
+            .apply { if (truncated) put("truncation_reasons", JSONArray(limits.map { it.name.lowercase() })) }
+            .put("next_action", when {
+                !truncated -> "仅使用本次观察标识"
+                limits == setOf(TreeLimit.LOCAL_MAX_NODES) && max < 512 -> "请增加 max_nodes 后重新观察"
+                else -> "节点不完整，不能据此操作；请单独请求截图"
+            }).toString())
     }
     private fun afterRead(payload: String): String {
         freshReadRequired = false
@@ -368,6 +385,29 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         }
     }
     fun observeClose(done: (RunCatalogCloseResult) -> Unit) { drained.thenAccept { done(it) } }
+}
+
+// Do not copy arbitrary MCP strings into either the model receipt or diagnostics.
+internal fun screenTreeLimits(data: JSONObject, received: Int, requested: Int, charLimit: Boolean): Set<TreeLimit> {
+    val result = linkedSetOf<TreeLimit>()
+    if (data.optBoolean("truncated")) {
+        val reasons = data.optJSONArray("truncation_reasons")
+        if (reasons != null) for (i in 0 until minOf(reasons.length(), 16)) {
+            result += when (reasons.opt(i)) {
+                "node_limit" -> TreeLimit.NODE_LIMIT
+                "time_limit" -> TreeLimit.TIME_LIMIT
+                "depth_limit" -> TreeLimit.DEPTH_LIMIT
+                "cycle_detected" -> TreeLimit.CYCLE_DETECTED
+                "child_limit" -> TreeLimit.CHILD_LIMIT
+                "output_limit" -> TreeLimit.OUTPUT_LIMIT
+                else -> TreeLimit.REMOTE_UNSPECIFIED
+            }
+        }
+        if (result.isEmpty()) result += TreeLimit.REMOTE_UNSPECIFIED
+    }
+    if (received > requested) result += TreeLimit.LOCAL_MAX_NODES
+    if (charLimit) result += TreeLimit.LOCAL_CHAR_BUDGET
+    return result
 }
 
 internal fun mapAction(command: GuiAction, nodes: List<String>, width: Int, height: Int): Pair<String, JSONObject>? {

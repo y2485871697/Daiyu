@@ -1,5 +1,6 @@
 package app.daiyu.android.gui
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.TreeLimit
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Looper
@@ -188,6 +189,7 @@ class GuiAppLaunchTest {
         var lost = false
         var node: String? = null
         val closed = java.util.concurrent.CountDownLatch(1)
+        var truncation: String? = null
         var failAt: String? = null
         override fun connect() {
             calls += "connect"
@@ -237,6 +239,10 @@ class GuiAppLaunchTest {
                         .put("width", 1080).put("height", 2400).put("nodes", org.json.JSONArray().put(JSONObject().put("id", "remote:123")))
                 "node_action" -> { node = args.getString("node_id"); assertEquals("upstream", args.getString("observation_id")) }
                 "launch_app" -> if (lost) throw java.io.IOException()
+            }
+            if (name == "observe") truncation?.let {
+                result.put("truncated", true).put("truncation_reasons", org.json.JSONArray().put(it))
+                    .put("node_count", 80).put("time_budget_ms", 1500)
             }
             if (name == "observe" && !taken && args.getString("mode") == "both") {
                 val bitmap = Bitmap.createBitmap(8, 16, Bitmap.Config.ARGB_8888)
@@ -429,6 +435,30 @@ class GuiAppLaunchTest {
         assertTrue(f.call() is DispatchOutcome.Unknown)
         f.call("second")
         assertEquals(1,external.calls.count { it == "launch_app" }); assertEquals(0,platform.launches)
+    }
+    @Test fun truncatedRemoteTreeReportsExactReasonAndStillRefusesNodeInput() {
+        val external = External().apply { truncation = "time_limit" }
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())
+        assertTrue(f.call() is DispatchOutcome.Confirmed)
+        val result = f.callTool("screen", """{"operation":"observe","max_nodes":512}""", "obs") as DispatchOutcome.Confirmed
+        val data = JSONObject(result.payload)
+        assertTrue(data.getBoolean("truncated"))
+        assertEquals("time_limit",data.getJSONArray("truncation_reasons").getString(0))
+        assertFalse(data.getString("next_action").contains("max_nodes"))
+        val id = data.getString("observation_id")
+        assertTrue(f.callTool("screen_action", """{"operation":"tap","node_id":0,"observation_id":"$id"}""", "stale") is DispatchOutcome.NotExecuted)
+        assertFalse("node_action" in external.calls)
+    }
+    @Test fun treeLimitReasonsAreBoundedAndNeverEchoUntrustedText() {
+        val data = JSONObject().put("truncated",true).put("truncation_reasons",org.json.JSONArray()
+            .put("depth_limit").put("child_limit").put("secret-value").put("cycle_detected").put("depth_limit"))
+        val limits = screenTreeLimits(data,600,512,true)
+        assertEquals(setOf(TreeLimit.DEPTH_LIMIT, TreeLimit.CHILD_LIMIT, TreeLimit.REMOTE_UNSPECIFIED,
+            TreeLimit.CYCLE_DETECTED, TreeLimit.LOCAL_MAX_NODES, TreeLimit.LOCAL_CHAR_BUDGET),limits)
+        val stats = app.daiyu.android.diagnostics.RuntimeDiagnostics.TreeStats(700,600,17,512,1500,limits).json()
+        assertFalse(stats.toString().contains("secret-value")); assertEquals(17,stats.getInt("returned"))
+        assertTrue(screenTreeLimits(JSONObject(),12,512,false).isEmpty())
+        assertEquals(setOf(TreeLimit.REMOTE_UNSPECIFIED), screenTreeLimits(JSONObject().put("truncated",true),7,512,false))
     }
     @Test fun externalScreenLostLaunchNeverFallsBackOrReplays() {
         val external = External().apply { lost = true }

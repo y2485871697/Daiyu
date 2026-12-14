@@ -190,11 +190,13 @@ class MessagesModel internal constructor(
                 conn.send(requestBytes.size.toLong()) { requestBytes.writeTo(it, cancelled::get) }
                 checkCancelled()
                 val status = conn.responseCode {
+                    screenInput.bodySent()
                     cacheTrace.sent()
                     ChildModelPostObservation.sent()
                     trace.phase = ModelTransportPhase.WAITING_HEADERS
                 }
                 cacheTrace.status(status)
+                screenInput.response(status)
                 trace.headersReceived(); trace.responseHeaders(conn)
                 checkCancelled()
                 if (status !in 200..299) throw ProviderHttpFailure.from(conn, status, cancelled::get, request = request)

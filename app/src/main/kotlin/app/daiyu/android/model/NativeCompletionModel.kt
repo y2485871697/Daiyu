@@ -178,12 +178,14 @@ class NativeCompletionModel internal constructor(
                 conn.send(bytes.size.toLong()) { bytes.writeTo(it, cancelled::get) }
                 checkCancelled()
                 val status = conn.responseCode {
+                    screenInput.bodySent()
                     ChildModelPostObservation.sent()
                     trace.phase = ModelTransportPhase.WAITING_HEADERS
                     progress?.mark(Point.SENT)
                     voiceSearch?.sent()
                 }
                 progress?.mark(Point.HEADERS)
+                screenInput.response(status)
                 trace.headersReceived(); trace.responseHeaders(conn)
                 checkCancelled()
                 if (status !in 200..299) throw ProviderHttpFailure.from(conn, status, cancelled::get, request = request)

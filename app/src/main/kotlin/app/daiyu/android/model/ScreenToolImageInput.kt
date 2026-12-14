@@ -1,5 +1,7 @@
 package app.daiyu.android.model
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.media.FrozenImageAttachment
 import app.daiyu.android.media.ImageAttachment
@@ -21,7 +23,13 @@ internal object ScreenToolImageInput {
     private data class Image(val location: Located, val bytes: ByteArray,
         val width: Int, val height: Int, val label: String)
 
-    data class Projection(val request: JSONObject, val imageSizes: Map<String, Pair<Int, Int>>)
+    data class Projection(val request: JSONObject, val imageSizes: Map<String, Pair<Int, Int>>,
+        val screenDecision: Code? = null, private val screenTrace: RuntimeDiagnostics.ScreenTrace? = null) {
+        fun bodySent() = RuntimeDiagnostics.screenTrace(Code.SCREEN_IMAGE_BODY_SENT, screenTrace)
+        fun response(status: Int) = RuntimeDiagnostics.screenTrace(
+            if (status in 200..299) Code.SCREEN_IMAGE_HTTP_OK else Code.SCREEN_IMAGE_HTTP_REJECTED,
+            screenTrace, count = status)
+    }
 
     fun project(request: JSONObject, sourceRows: JSONArray, settings: ModelSettings, capability: Boolean?,
         existingImageBytes: List<Int>, cancelled: () -> Boolean): JSONObject =
@@ -65,16 +73,38 @@ internal object ScreenToolImageInput {
             metadata += Metadata(location, value)
             latest = location
         }
-        if (metadata.isEmpty() && fileMetadata.isEmpty()) return Projection(request, emptyMap())
+        if (metadata.isEmpty() && fileMetadata.isEmpty()) {
+            if (!pendingCallIds.isNullOrEmpty() && sources.any { it.id in pendingCallIds && it.call.name == "screen" &&
+                    (it.output.contains("\"image_asset\"") || it.output.contains("\"data_base64\"")) }) {
+                RuntimeDiagnostics.screenTrace(Code.SCREEN_IMAGE_UNMATCHED, RuntimeDiagnostics.nextScreenTrace())
+                return Projection(request, emptyMap(), Code.SCREEN_IMAGE_UNMATCHED)
+            }
+            return Projection(request, emptyMap())
+        }
         val candidate = latest?.takeIf { location ->
             (pendingCallIds == null || location.receipt.id in pendingCallIds) &&
             (location.row + 1 until rows.length()).all { isResultRow(rows.getJSONObject(it), protocol) }
         }
+        val decision = when {
+            metadata.isEmpty() -> null
+            candidate != null -> Code.SCREEN_IMAGE_SELECTED
+            latest == null -> Code.SCREEN_IMAGE_NEWER_OBSERVATION
+            pendingCallIds != null && latest.receipt.id !in pendingCallIds -> Code.SCREEN_IMAGE_NOT_PENDING
+            else -> Code.SCREEN_IMAGE_NON_RESULT_TAIL
+        }
+        // Suppress historical noise following unrelated tools. Only a selected screen gets send markers.
+        val trace = if (decision != null && pendingCallIds != null &&
+            (latest != null || metadata.any { it.location.receipt.id in pendingCallIds }))
+            RuntimeDiagnostics.nextScreenTrace() else null
+        if (decision != null) RuntimeDiagnostics.screenTrace(decision, trace, count = metadata.size)
         val selected = candidate?.let { location ->
             NativeScreenImage.parse("screen", location.receipt.call.arguments, location.receipt.output) { receipt ->
                 readAsset?.invoke(location.receipt.id, receipt)
             }?.let { image -> location to image }
-                ?: throw IllegalStateException("屏幕图片读取失败，请重新观察屏幕")
+                ?: run {
+                    RuntimeDiagnostics.screenTrace(Code.SCREEN_IMAGE_READ_FAILED, trace)
+                    throw IllegalStateException("屏幕图片读取失败，请重新观察屏幕")
+                }
         }
         val fileCandidates = fileMetadata.map { it.location }.filter { location ->
             pendingCallIds != null && location.receipt.id in pendingCallIds &&
@@ -174,7 +204,10 @@ internal object ScreenToolImageInput {
         val sizes = images.zip(imageBlocks).associate { (image, block) ->
             requireNotNull(RequestInputEstimate.payload(block)) to (image.width to image.height)
         }
-        return Projection(projected, sizes)
+        val attachedTrace = if (selected == null) null else trace
+        if (selected != null) RuntimeDiagnostics.screenTrace(Code.SCREEN_IMAGE_PROJECTED, attachedTrace,
+            size = selected.second.bytes.size.toLong())
+        return Projection(projected, sizes, decision, attachedTrace)
     }
 
     /** The larger stored row allowance belongs only to an exact native screen call/result. */

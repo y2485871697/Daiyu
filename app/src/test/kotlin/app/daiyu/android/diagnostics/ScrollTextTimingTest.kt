@@ -41,6 +41,9 @@ class ScrollTextTimingTest {
             timing.sample(0, 18 * ms).longestMeasure)
         assertEquals(ScrollTextTiming.Measure(path, 0, 6 * ms, 3 * ms, same, 240, 980),
             timing.sample(12 * ms, 18 * ms).longestMeasure)
+        assertNull(timing.sample(12 * ms, 18 * ms).measureCounts)
+        assertArrayEquals(intArrayOf(0, 0, 1), timing.sample(12 * ms, 18 * ms, countMeasureInputs = true).measureCounts)
+        assertArrayEquals(intArrayOf(1, 0, 1), timing.sample(11 * ms, 18 * ms, countMeasureInputs = true).measureCounts)
     }
 
     @Test fun overwrittenMeasureIsNotResurrectedByUnrelatedWork() {

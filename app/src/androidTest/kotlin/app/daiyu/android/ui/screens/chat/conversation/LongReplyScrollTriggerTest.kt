@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateObserver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
@@ -22,6 +24,37 @@ import java.util.concurrent.atomic.AtomicReference
 /** Attribution witness, not a frame-rate threshold on a shared emulator. All input is synthetic. */
 class LongReplyScrollTriggerTest : WiredActivityTestCase() {
     override val requiresWindowDraw get() = true
+
+    fun testOnlyCursorRangeContainingProgressInvalidatesDraw() {
+        mainThread {
+            val ink = MarkdownInk(8)
+            val earlier = MarkdownInkDrawCursor(ink, 0)
+            val active = MarkdownInkDrawCursor(ink, 8)
+            val later = MarkdownInkDrawCursor(ink, 20)
+            val invalidated = mutableSetOf<MarkdownInkDrawCursor>()
+            val onChanged: (MarkdownInkDrawCursor) -> Unit = { invalidated.add(it) }
+            val reads = SnapshotStateObserver { it() }
+            reads.start()
+            try {
+                reads.observeReads(earlier, onChanged) { assertEquals(8.0, earlier.read(8, 0), 0.0) }
+                reads.observeReads(active, onChanged) { assertEquals(8.0, active.read(4, 1), 0.0) }
+                reads.observeReads(later, onChanged) { assertEquals(Double.NEGATIVE_INFINITY, later.read(4, 0), 0.0) }
+                ink.restorePrefix(9)
+                Snapshot.sendApplyNotifications()
+                assertEquals("The shared endpoint must invalidate both adjacent leaves", setOf(earlier, active), invalidated)
+                invalidated.clear()
+                reads.observeReads(earlier, onChanged) { assertEquals(Double.POSITIVE_INFINITY, earlier.read(8, 0), 0.0) }
+                reads.observeReads(active, onChanged) { assertEquals(9.0, active.read(4, 1), 0.0) }
+                ink.restorePrefix(13)
+                Snapshot.sendApplyNotifications()
+                assertEquals("Past and future leaves must not redraw on a cursor step", setOf(active), invalidated)
+                assertEquals("Include the nonvisual final newline for native draw receipts", 13.0, active.read(4, 1), 0.0)
+                ink.paintPosition(8, 4, false, active.read(4, 1))
+                ink.acknowledgeDraw(12, 1, active.read(4, 1))
+                assertEquals(13, ink.layoutEnd(24, stopped = true))
+            } finally { reads.stop(); reads.clear() }
+        }
+    }
 
     fun testLongReplyAppendDuringDetachedDrag() {
         val seed = (0 until 88).joinToString("\n\n") { "Stable **paragraph $it**: sample text in the longer reply." } +
@@ -72,9 +105,10 @@ class LongReplyScrollTriggerTest : WiredActivityTestCase() {
                 ui.runOnUiThread { ScrollTextTiming.active = timing }
                 val start = System.nanoTime()
                 try { work() } finally {
-                    val capture = timing.sample(start, System.nanoTime())
+                    val capture = timing.sample(start, System.nanoTime(), countMeasureInputs = true)
                     Log.i("LongReplyScrollTrigger", "phase=$phase " +
                         "prepare_candidate_nextLine_measure_wordWrap_partial=${capture.totals.joinToString(",")} " +
+                        "measure_first_changed_same=${capture.measureCounts?.joinToString(",")} " +
                         "maxMeasure=${capture.longestMeasure} captureStillActive=${ScrollTextTiming.active === timing}")
                 }
             }

@@ -312,6 +312,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         BasicText(text, modifier, style, softWrap = softWrap)
         return
     }
+    val drawCursor = remember(ink, inkOffset) { ink?.let { MarkdownInkDrawCursor(it, inkOffset) } }
     val hasMoreText by rememberUpdatedState(nextLineText != null)
     // A prefix ending at a hard break creates a native empty line before any ink reaches it.
     fun inkHeight(layout: TextLayoutResult): Int = when {
@@ -332,7 +333,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             layout(child.width, constraints.constrainHeight(height)) { child.placeRelative(0, 0) }
         }.drawWithContent {
             val layout = result?.takeIf { it.layoutInput.text == text }
-            drawMarkdownInk(layout, ink, inkOffset, bounds, inkControl?.stopped == true, trailingHiddenChars)
+            drawMarkdownInk(layout, ink, inkOffset, bounds, inkControl?.stopped == true, drawCursor, trailingHiddenChars)
         }, style, softWrap = softWrap, onTextLayout = { result = it })
         return
     }
@@ -498,7 +499,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             }
             if (completePaint && actual != null) {
                 val inkBounds = if (ink == null) null else frame.boundaries(actual.layoutInput.text.text)
-                drawMarkdownInk(actual, ink, inkOffset, inkBounds, inkControl?.stopped == true,
+                drawMarkdownInk(actual, ink, inkOffset, inkBounds, inkControl?.stopped == true, drawCursor,
                     trailingHiddenChars = if (actual.layoutInput.text == text) trailingHiddenChars else 0)
                 androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
                     frame.drawn = actual

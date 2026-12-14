@@ -11,7 +11,7 @@ internal class ScrollTextTiming {
     enum class InputChange(val label: String) { FIRST_LAYOUT("first_layout"), CHANGED_TEXT("changed_text"), SAME_TEXT("same_text") }
     data class Measure(val path: MeasurePath, val startOffsetNs: Long, val wallNs: Long, val cpuNs: Long,
         val inputChange: InputChange? = null, val textLength: Int = -1, val maxWidthPx: Int = -1)
-    data class FrameSample(val totals: LongArray, val longestMeasure: Measure?)
+    data class FrameSample(val totals: LongArray, val longestMeasure: Measure?, val measureCounts: IntArray?)
 
     private val starts = LongArray(512)
     private val ends = LongArray(starts.size)
@@ -33,7 +33,8 @@ internal class ScrollTextTiming {
         if (size < starts.size) size++
     }
     // Only time intersecting this frame. A wrapped buffer may not cover its beginning.
-    @Synchronized fun sample(from: Long, until: Long): FrameSample {
+    @Synchronized fun sample(from: Long, until: Long, countMeasureInputs: Boolean = false): FrameSample {
+        val counts = if (countMeasureInputs) IntArray(InputChange.entries.size) else null
         val totals = LongArray(Part.entries.size + 1)
         if (size == starts.size && starts[next] > from) totals[totals.lastIndex] = 1
         var longest = -1
@@ -42,7 +43,10 @@ internal class ScrollTextTiming {
             val index = (next - 1 - i + starts.size) % starts.size
             if (ends[index] <= from) break
             val amount = minOf(ends[index], until) - maxOf(starts[index], from)
-            if (amount > 0) totals[kinds[index]] += amount
+            if (amount > 0) {
+                totals[kinds[index]] += amount
+                if (counts != null) inputChanges[index]?.let { counts[it.ordinal]++ }
+            }
             if (amount >= minOverlap && measurePaths[index] != null) {
                 longest = index
                 minOverlap = amount
@@ -52,7 +56,7 @@ internal class ScrollTextTiming {
         val measure = if (longest < 0) null else Measure(measurePaths[longest]!!, starts[longest] - from,
             ends[longest] - starts[longest], measureCpuNs[longest], inputChanges[longest],
             textLengths[longest], maxWidths[longest])
-        return FrameSample(totals, measure)
+        return FrameSample(totals, measure, counts)
     }
 
     companion object {

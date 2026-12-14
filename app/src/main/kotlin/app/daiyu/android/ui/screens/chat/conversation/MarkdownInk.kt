@@ -5,6 +5,7 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 
 
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -40,20 +41,29 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     val baselineEnd = start
     var position by mutableDoubleStateOf(start.toDouble()); private set
     private val paintedEnds = mutableMapOf<Int, Double>()
-    fun paintPosition(offset: Int, length: Int, stopped: Boolean): Double {
-        val visible = (position - offset).coerceIn(0.0, length.toDouble())
+    fun paintCursor(offset: Int, end: Double): State<Double> = derivedStateOf(structuralEqualityPolicy()) {
+        val cursor = position
+        when {
+            cursor < offset -> Double.NEGATIVE_INFINITY
+            cursor > end -> Double.POSITIVE_INFINITY
+            else -> cursor
+        }
+    }
+
+    fun paintPosition(offset: Int, length: Int, stopped: Boolean, cursor: Double = position): Double {
+        val visible = (cursor - offset).coerceIn(0.0, length.toDouble())
         if (stopped) return (paintedEnds[offset] ?: 0.0).coerceAtMost(visible)
-        acknowledgeDraw(offset, length)
+        acknowledgeDraw(offset, length, cursor)
         paintedEnds[offset] = visible
         return visible
     }
-    fun acknowledgeDraw(offset: Int, length: Int) {
-        if (position >= offset && position <= offset.toDouble() + length) {
+    fun acknowledgeDraw(offset: Int, length: Int, cursor: Double = position) {
+        if (cursor >= offset && cursor <= offset.toDouble() + length) {
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
                 lastReceiptStart = offset
                 lastReceiptLength = length
             }
-            lastDrawnProgress = position
+            lastDrawnProgress = cursor
         }
     }
     fun paintPositionForWrap(offset: Int): Double = paintedEnds[offset] ?: 0.0
@@ -93,7 +103,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     fun reportDraw(offset: Int, whole: Int, boundaries: MarkdownTextBoundaries) {
         val end = offset + whole
         if (whole > 0 && firstGlyphCursor == null) {
-            firstGlyphCursor = position
+            firstGlyphCursor = Snapshot.withoutReadObservation { position }
             firstGlyphRoute = lastAdvanceRoute ?: "initial"
         }
         if (end > 0 && !hasPaintedGlyph) hasPaintedGlyph = true
@@ -297,17 +307,34 @@ internal fun rememberPartInk(reveal: MarkdownReveal, id: String, bodyPaintFeedba
     return ink
 }
 
+/** Keep earlier drawing layers independent of subsequent cursor steps. Include both ends
+ * of the range so a real draw can acknowledge the exact boundary or hidden final newline. */
+internal class MarkdownInkDrawCursor(private val ink: MarkdownInk, private val offset: Int) {
+    private var end = Double.NaN
+    private var cursor: State<Double>? = null
+
+    fun read(length: Int, trailingHiddenChars: Int): Double {
+        val upper = offset.toDouble() + length + trailingHiddenChars
+        if (end != upper) {
+            end = upper
+            cursor = ink.paintCursor(offset, upper)
+        }
+        return checkNotNull(cursor).value
+    }
+}
+
 internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: MarkdownInk?, offset: Int,
-    boundaries: MarkdownTextBoundaries?, stopped: Boolean, trailingHiddenChars: Int = 0) {
+    boundaries: MarkdownTextBoundaries?, stopped: Boolean, drawCursor: MarkdownInkDrawCursor?, trailingHiddenChars: Int = 0) {
     if (ink == null || boundaries == null) { drawContent(); return }
     if (layout == null) return
     val end = layout.layoutInput.text.length
-    val p = ink.paintPosition(offset, end, stopped)
+    val cursor = checkNotNull(drawCursor).read(end, trailingHiddenChars)
+    val p = ink.paintPosition(offset, end, stopped, cursor)
     if (p >= end) {
         drawContent()
         if (!stopped) {
             // A compact code window can omit its final newline without dropping its cursor slot.
-            if (trailingHiddenChars > 0) ink.acknowledgeDraw(offset + end, trailingHiddenChars)
+            if (trailingHiddenChars > 0) ink.acknowledgeDraw(offset + end, trailingHiddenChars, cursor)
             if (end > 0) ink.reportDraw(offset, end, boundaries)
         }
         return

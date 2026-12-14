@@ -3110,7 +3110,10 @@ internal fun AssistantTurn(
     val reopenedSections = scope?.reopenedSectionCount(turn.listKey) ?: 0
     val backgroundSections = scope?.backgroundSectionCount(turn.listKey, sections) ?: 1
     val laidOutSections = remember(turn.listKey, sections.size, backgroundSections) { mutableStateMapOf<Int, androidx.compose.ui.unit.IntSize>() }
-    val historicalSections = !observedLive && !turn.reasoningStopped &&
+    // A saved stop has no moving frontier. Never open a live or retained stop-at-visible cursor.
+    val savedStop = turn.status == RunStatus.STOPPED && !turn.isStreaming && scope?.historicalBaseline == true &&
+        playbackControl?.hasObservedLive() != true
+    val historicalSections = !observedLive && (!turn.reasoningStopped || savedStop) &&
         (turn.workflowPrefixSealed || turn.status != RunStatus.RUNNING && scope?.historicalBaseline == true) &&
         (playbackControl == null || playbackControl.finished && !playbackControl.stopped)
     LaunchedEffect(turn.listKey, sections.size) {
@@ -3174,7 +3177,7 @@ internal fun AssistantTurn(
                     onContentReady = { update(ready, it) }, sourceWorkflow = section, preparing = preparing,
                     actionSlotOwner = actionSlotOwner && last, onTerminalDrawn = { update(drawn, it) },
                     sectionComplete = !last, observedLive = observedLive, imageOffset = sectionImageOffset,
-                    settledHistory = historicalSections && turn.status == RunStatus.COMPLETED,
+                    settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop),
                     backgroundBodyComplete = index + 1 < backgroundSections)
                 }
             }

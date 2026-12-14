@@ -76,8 +76,10 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('} ?: followBottom', policy)
         list_draw = chat.split('LazyColumn(state = listState, userScrollEnabled', 1)[1].split('.then(if (initialPositionPending)', 1)[0]
         self.assertIn('.drawWithContent {', list_draw)
-        draw = list_draw.split('if (!initialPositionPending) {', 1)[1]
-        self.assertIn('drawContent()', draw)
+        draw = list_draw.split('.drawWithContent {', 1)[1]
+        self.assertIn('if (!initialPositionPending) chatScrollTrace("daiyu.chat.list.draw") { drawContent() }', draw)
+        self.assertLess(draw.index('drawContent()'), draw.index('traceTailFollowDraw()'))
+        self.assertIn('if (!initialPositionPending) {', draw.split('traceTailFollowDraw()', 1)[1].split('val receipt = replyDraw.value', 1)[0])
         self.assertLess(draw.index('drawContent()'), draw.index('val receipt = replyDraw.value'))
         self.assertIn('admissionFrame() == receipt) chatView.post', draw)
         self.assertIn('replyDraw.value === receipt && admissionFrame() == receipt', draw)
@@ -95,6 +97,26 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('projectionReady(it) && revealSettled(it)', chat)
         self.assertNotIn('animateScroll', initial)
         self.assertLess(initial.index('listState.scrollBy(overflow.toFloat())'), initial.rindex('aligned = true'))
+
+    def test_cold_sidebar_terminal_is_history_before_the_first_workflow_section(self):
+        screen = (CHAT.parent / 'ChatScreen.kt').read_text()
+        mount = screen.split('val enteringWithHistory =', 1)[1].split('Triple(control, retained != null, reopening)', 1)[0]
+        for guard in ('retained == null && !presentationActive && !hasPresentedPage',
+                      'state.historyReady && state.conversationKey != null && state.submissionPreview == null',
+                      'val coldTerminal = enteringWithHistory && reply != null && !reply.isStreaming',
+                      'RunStatus.COMPLETED && !reply.stopRequested', 'RunStatus.STOPPED)',
+                      'runtimePhase == ComposerPhase.IDLE && (coldTerminal ||',
+                      'canRestoreSnapshot && reply?.status == app.daiyu.android.domain.RunStatus.COMPLETED',
+                      'if (restoreTerminal) ReplyPresentationControl(reply?.listKey, initiallyLive = false).apply { finish() }',
+                      'else retained ?: ReplyPresentationControl', 'runtimePhase == ComposerPhase.RUNNING'):
+            self.assertIn(guard, mount)
+        chat = CHAT.read_text()
+        gate = chat.split('val savedStop =', 1)[1].split('private fun AssistantTurnSection(', 1)[0]
+        for guard in ('turn.status == RunStatus.STOPPED && !turn.isStreaming', 'scope?.historicalBaseline == true',
+                      'playbackControl?.hasObservedLive() != true', '!observedLive && (!turn.reasoningStopped || savedStop)',
+                      'playbackControl.finished && !playbackControl.stopped', 'if (historicalSections ||',
+                      'settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop)'):
+            self.assertIn(guard, gate)
 
     def test_sidebar_skips_only_projection_wait_after_measured_tail_alignment(self):
         chat = CHAT.read_text()

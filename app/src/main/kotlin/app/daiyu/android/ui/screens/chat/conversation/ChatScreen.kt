@@ -320,15 +320,19 @@ internal fun DaiyuChatScreen(
         val retained = presentationRetention?.find(state.conversationKey, reply?.listKey)
         val canRestoreSnapshot = retained != null && !retained.stopped && !retained.pauseRequested &&
             reply != null && !reply.stopRequested && !reply.reasoningStopped
-        // A reply completed away from this chat is history, not an unfinished animation.
-        val reopenCompleted = canRestoreSnapshot && runtimePhase == ComposerPhase.IDLE &&
-            reply?.status == app.daiyu.android.domain.RunStatus.COMPLETED
-        val control = if (reopenCompleted) ReplyPresentationControl(reply?.listKey, initiallyLive = false).apply { finish() }
-            else retained ?: ReplyPresentationControl(reply?.listKey, reply?.status == app.daiyu.android.domain.RunStatus.RUNNING)
         // The cache holds one row per conversation. A replacement reply can start offscreen,
         // so a committed candidate with history may already contain ink even on a cache miss.
         val enteringWithHistory = retained == null && !presentationActive && !hasPresentedPage &&
             state.historyReady && state.conversationKey != null && state.submissionPreview == null
+        // A fresh control for an idle history page has no live cursor to drain. Leaving it
+        // unfinished would mount a completed workflow one section per handoff after first draw.
+        val coldTerminal = enteringWithHistory && reply != null && !reply.isStreaming &&
+            (reply.status == app.daiyu.android.domain.RunStatus.COMPLETED && !reply.stopRequested ||
+                reply.status == app.daiyu.android.domain.RunStatus.STOPPED)
+        val restoreTerminal = runtimePhase == ComposerPhase.IDLE && (coldTerminal ||
+            canRestoreSnapshot && reply?.status == app.daiyu.android.domain.RunStatus.COMPLETED)
+        val control = if (restoreTerminal) ReplyPresentationControl(reply?.listKey, initiallyLive = false).apply { finish() }
+            else retained ?: ReplyPresentationControl(reply?.listKey, reply?.status == app.daiyu.android.domain.RunStatus.RUNNING)
         val reopening = reply?.takeIf { (canRestoreSnapshot || enteringWithHistory) &&
             runtimePhase == ComposerPhase.RUNNING && it.status == app.daiyu.android.domain.RunStatus.RUNNING &&
             !it.stopRequested && !it.reasoningStopped }

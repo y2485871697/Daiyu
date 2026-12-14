@@ -4120,17 +4120,39 @@ class MainActivity : ComponentActivity() {
                 regenerationTrace(RuntimeDiagnostics.Code.REGEN_BUSY)
                 return@regenerate
             }
-            if (prompt != null || !messageActionOwnerCurrent() || actionSnapshot == null ||
-                actionSnapshot !== messageActionSnapshot) return@regenerate
+            if (prompt != null) {
+                regenerationTrace(HC.REGEN_PROMPT_BLOCKED)
+                return@regenerate
+            }
+            if (!messageActionOwnerCurrent()) {
+                regenerationTrace(HC.REGEN_OWNER_CHANGED)
+                return@regenerate
+            }
+            if (actionSnapshot == null || actionSnapshot !== messageActionSnapshot) {
+                regenerationTrace(HC.REGEN_SNAPSHOT_CHANGED)
+                return@regenerate
+            }
             val firstSourceKey = chatState.turns.firstOrNull { it.matchesKey(id) }?.listKey ?: id
             val target = actionSnapshot.renderedTargets[firstSourceKey] ?: actionSnapshot.targets[firstSourceKey]
-            if (target?.role != Message.ASSISTANT_ROLE || target.branchPrefixSize != null) return@regenerate
+            if (target?.role != Message.ASSISTANT_ROLE || target.branchPrefixSize != null) {
+                regenerationTrace(HC.REGEN_NO_TARGET)
+                return@regenerate
+            }
             prompt = ConfirmPrompt("重新生成将删除后续所有消息", "", "确认",
                 action = {
+                    regenerationTrace(HC.REGEN_CONFIRM_DISPATCH)
+                    if (RuntimeDiagnostics.enabled) {
+                        if (!messageActionOwnerCurrent()) regenerationTrace(HC.REGEN_OWNER_CHANGED)
+                        if (actionSnapshot !== messageActionSnapshot) regenerationTrace(HC.REGEN_SNAPSHOT_CHANGED)
+                        if (dataRevision != controller.dataRevision) regenerationTrace(HC.REGEN_REVISION_CHANGED)
+                    }
                     messageCallbacks.onRegenerate(firstSourceKey)
-                    if (controller.regenerationPreview(renderedMessageOwner) != null)
+                    if (controller.regenerationPreview(renderedMessageOwner) != null) {
                         publishChat(rowsChanged = false)
+                        regenerationTrace(HC.REGEN_PREVIEW_PUBLISHED)
+                    } else regenerationTrace(HC.REGEN_NO_PREVIEW)
                 }, showCloseButton = false, regenerationAppearance = true)
+            regenerationTrace(HC.REGEN_PROMPT_CREATED)
         }, onSpeak = speak@{ id ->
             if (displayWindow != null || !activityUsable() || !voiceForeground || retainedPage != "chat" || sidebarVisible ||
                 speechHost.owner != renderedSpeechOwner || selected?.id?.value != renderedConversation ||
@@ -6621,6 +6643,7 @@ class MainActivity : ComponentActivity() {
 
     private fun dismissPrompt(expected: Prompt) {
         if (prompt !== expected) return
+        if (expected is ConfirmPrompt && expected.regenerationAppearance) regenerationTrace(HC.REGEN_PROMPT_DISMISSED)
         if (deferredOpenedBackup?.waitingPrompt === expected) cancelDeferredOpenedBackup()
         prompt = null
     }
@@ -6628,7 +6651,9 @@ class MainActivity : ComponentActivity() {
         if (activityUsable() && prompt === expected) { prompt = null; expected.action(value) }
     }
     private fun confirmPrompt(expected: ConfirmPrompt) {
+        if (expected.regenerationAppearance) regenerationTrace(HC.REGEN_CONFIRM_CLICK)
         if (activityUsable() && prompt === expected) { prompt = null; expected.action() }
+        else if (expected.regenerationAppearance) regenerationTrace(HC.REGEN_CONFIRM_IGNORED)
     }
     private fun openSettingsFromPage(route: FeatureRoute) {
         if (activityUsable() && retainedPage == "settings") guard { openSettingsRoute(route) }

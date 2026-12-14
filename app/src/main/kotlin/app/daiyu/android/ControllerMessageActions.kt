@@ -7,7 +7,7 @@ import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.storage.MessageActionSnapshot
 import app.daiyu.android.storage.MessageActionTarget
 
-internal fun regenerationTrace(code: Code) = RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.UI_DISPATCH, code)
+internal fun regenerationTrace(code: Code) = RuntimeDiagnostics.regenerationEvent(code)
 
 internal enum class MessageAction { EDIT_USER, SAVE_EDIT, BRANCH, DELETE_TURN, REGENERATE, RETRY_STEP }
 /** Receipt for THIS preparation, not inferred from a later history refresh or another send. */
@@ -44,7 +44,14 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
             retainedVideos: List<app.daiyu.android.media.video.MessageVideoReference>? = null) {
             val regeneration = action == MessageAction.REGENERATE
             if (lease !== token || !isCurrent()) {
-                if (regeneration) regenerationTrace(Code.REGEN_STALE)
+                if (regeneration) {
+                    regenerationTrace(Code.REGEN_STALE)
+                    regenerationTrace(when {
+                        ownerEpoch !== admittedOwner -> Code.REGEN_OWNER_INVALIDATED
+                        lease !== token -> Code.REGEN_BINDING_REPLACED
+                        else -> Code.REGEN_CURRENT_CHECK_FAILED
+                    })
+                }
                 return
             }
             if (action != MessageAction.BRANCH && !controller.messageMutationsAvailable(owner)) {

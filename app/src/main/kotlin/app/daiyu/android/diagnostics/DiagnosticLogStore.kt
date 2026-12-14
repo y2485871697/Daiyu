@@ -135,6 +135,7 @@ internal class DiagnosticLogStore(
         JSONObject().put("format", "daiyu-diagnostics").put("version", 2)
             .put("enabled", mutableState.value.enabled).put("events", encodeEntries(entries))
             .put("frame_performance", frames.export())
+            .put("regeneration_trace", RuntimeDiagnostics.exportRegeneration())
             .put("runtime_trace", RuntimeDiagnostics.export())
             .put("child_task_trace", RuntimeDiagnostics.exportChildTasks())
             .put("native_model_streams", RuntimeDiagnostics.exportModelStreams())

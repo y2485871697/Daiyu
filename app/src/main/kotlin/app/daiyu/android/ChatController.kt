@@ -5945,6 +5945,7 @@ class ChatController internal constructor(private val application:Application,
                     }
                     MessageAction.RETRY_STEP -> messageActionStore.rejectRetry(target)
                     MessageAction.REGENERATE, MessageAction.SAVE_EDIT -> {
+                        if (action == MessageAction.REGENERATE) regenerationTrace(RuntimeDiagnostics.Code.REGEN_WORKER_STARTED)
                         val token = checkNotNull(revisionPreparation)
                         val owner = database.conversations().single { it.id == target.conversationId }
                         val revision = messageActionStore.prepareRegeneration(target,
@@ -5953,6 +5954,7 @@ class ChatController internal constructor(private val application:Application,
                             if (action == MessageAction.SAVE_EDIT) retainedImageSelection else null,
                             if (action == MessageAction.SAVE_EDIT) retainedVideoSelection else null)
                         if (action == MessageAction.REGENERATE && !preparationCancelled(token)) {
+                            regenerationTrace(RuntimeDiagnostics.Code.REGEN_CUT_STARTED)
                             // Cut before model/media preflight. A later failed send cannot restore this tail.
                             val runs = revision.regenerationDiscardedRuns()
                             val revocations = synchronized(this) {
@@ -5969,13 +5971,22 @@ class ChatController internal constructor(private val application:Application,
                             regenerationTrace(RuntimeDiagnostics.Code.REGEN_CUT_COMMITTED)
                         }
                         val text = revision.user.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }
+                        if (action == MessageAction.REGENERATE) regenerationTrace(RuntimeDiagnostics.Code.REGEN_SEND_STARTED)
                         val saved = try { sendPrepared(token, owner, text, withChildren = conversationChildrenEnabled(owner), actionRevision = revision) }
-                            catch (failure: Exception) { logRevisionPreparationFailure("send", failure); null }
+                            catch (failure: Exception) {
+                                if (action == MessageAction.REGENERATE) regenerationTrace(RuntimeDiagnostics.Code.REGEN_SEND_FAILED)
+                                logRevisionPreparationFailure("send", failure); null
+                            }
                         val outcome = when {
                             saved != null -> RegenerationSendOutcome.ACCEPTED
                             token.persistenceUnconfirmed -> RegenerationSendOutcome.UNKNOWN
                             else -> RegenerationSendOutcome.NOT_SENT
                         }
+                        if (action == MessageAction.REGENERATE) regenerationTrace(when (outcome) {
+                            RegenerationSendOutcome.ACCEPTED -> RuntimeDiagnostics.Code.REGEN_SEND_ACCEPTED
+                            RegenerationSendOutcome.NOT_SENT -> RuntimeDiagnostics.Code.REGEN_NOT_SENT
+                            RegenerationSendOutcome.UNKNOWN -> RuntimeDiagnostics.Code.REGEN_SEND_UNKNOWN
+                        })
                         acceptedAssistantId = token.admittedVoiceOwner?.id?.value
                         acceptedReplyIdentity = token.replyIdentity
                         val tailCut = changed
@@ -5999,11 +6010,13 @@ class ChatController internal constructor(private val application:Application,
                     catch (_: Exception) { false }
                 branchUnknown(failure.locator, configurationConfirmed)
             } catch (failure: IllegalArgumentException) {
+                if (action == MessageAction.REGENERATE) regenerationTrace(RuntimeDiagnostics.Code.REGEN_WORKER_REJECTED)
                 if (action == MessageAction.BRANCH) logBranchActionFailure("rejected", stableBranch, failure)
                 val reason = failure.message ?: "消息身份或历史版本不匹配"
                 revisionPreparation?.localSendError = reason
                 MessageActionResult.Rejected(reason)
             } catch (failure: Exception) {
+                if (action == MessageAction.REGENERATE) regenerationTrace(RuntimeDiagnostics.Code.REGEN_WORKER_UNKNOWN)
                 if (action == MessageAction.BRANCH) logBranchActionFailure("action_unknown", stableBranch, failure)
                 // Includes commit/endTransaction errors: an exception is NOT proof of absence.
                 changed = true

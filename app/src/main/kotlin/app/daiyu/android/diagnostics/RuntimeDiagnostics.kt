@@ -96,6 +96,12 @@ internal object RuntimeDiagnostics {
         IMAGE_SEND_ROW_PROJECTED, IMAGE_SEND_RUN_CONTROL_PROJECTED,
         REGEN_TAP, REGEN_CUT_COMMITTED, REGEN_PAUSE_REQUESTED, REGEN_STALE, REGEN_BUSY, REGEN_NO_TARGET,
         REGEN_ADMITTED, REGEN_ACCEPTED, REGEN_UNKNOWN, REGEN_REJECTED, REGEN_RECEIPT_STALE,
+        REGEN_PROMPT_CREATED, REGEN_PROMPT_DISMISSED, REGEN_CONFIRM_CLICK, REGEN_CONFIRM_IGNORED,
+        REGEN_CONFIRM_DISPATCH, REGEN_OWNER_INVALIDATED, REGEN_BINDING_REPLACED, REGEN_CURRENT_CHECK_FAILED,
+        REGEN_PROMPT_BLOCKED, REGEN_OWNER_CHANGED, REGEN_SNAPSHOT_CHANGED, REGEN_REVISION_CHANGED,
+        REGEN_WORKER_STARTED, REGEN_CUT_STARTED, REGEN_SEND_STARTED, REGEN_SEND_FAILED,
+        REGEN_SEND_ACCEPTED, REGEN_NOT_SENT, REGEN_SEND_UNKNOWN, REGEN_WORKER_REJECTED, REGEN_WORKER_UNKNOWN,
+        REGEN_PREVIEW_PUBLISHED, REGEN_NO_PREVIEW,
         SUPPLEMENT_QUEUED, SUPPLEMENT_UI_RECEIPT, SUPPLEMENT_EDITOR_SETTLED, SUPPLEMENT_COMMIT_ACCEPTED,
         SUPPLEMENT_COMMIT_REJECTED, SUPPLEMENT_COMMIT_UNCONFIRMED,
         SUMMARY_REDUCED, SUMMARY_NOT_REDUCED, SUMMARY_EMPTY,
@@ -398,6 +404,10 @@ internal object RuntimeDiagnostics {
     private val active = ConcurrentHashMap<Long, Span>()
     private val modelStreamProgress = ModelStreamProgress()
     private val replyBodyDrawTrace = ReplyBodyDrawTrace()
+    // Keep these rare transitions independent of the shared writer queue and the 256-row export.
+    private data class RegenerationEvent(val time: Long, val code: Code)
+    private val regenerationEvents = java.util.ArrayDeque<RegenerationEvent>()
+    private const val REGENERATION_LIMIT = 96
     private val lock = ReentrantLock()
     @Volatile private var directory: File? = null
     @Volatile var enabled = false
@@ -1019,6 +1029,24 @@ internal object RuntimeDiagnostics {
 
     fun exportReplyBodyDraws(): JSONArray = replyBodyDrawTrace.export()
 
+    internal fun regenerationEvent(code: Code) {
+        val epoch = generation.get()
+        if (!enabled) return
+        synchronized(regenerationEvents) {
+            if (!enabled || generation.get() != epoch) return
+            if (regenerationEvents.size == REGENERATION_LIMIT) regenerationEvents.removeFirst()
+            regenerationEvents.addLast(RegenerationEvent(System.currentTimeMillis(), code))
+        }
+        event(Stage.UI_DISPATCH, code, sourceEpoch = epoch)
+    }
+
+    internal fun exportRegeneration(): JSONArray {
+        val snapshot = synchronized(regenerationEvents) { regenerationEvents.toList() }
+        return JSONArray().apply {
+            snapshot.forEach { put(JSONObject().put("time_ms", it.time).put("code", it.code.name)) }
+        }
+    }
+
     fun exportChildTasks(): JSONArray {
         awaitWrites()
         return exportLocked(childOnly = true)
@@ -1075,6 +1103,7 @@ internal object RuntimeDiagnostics {
         active.clear()
         modelStreamProgress.clear()
         replyBodyDrawTrace.clear()
+        synchronized(regenerationEvents) { regenerationEvents.clear() }
         directory?.let { root ->
             for (name in (0..2).map { "trace-$it.jsonl" } + retainedTraceFiles.flatMap { listOf(it, "$it.tmp") })
                 File(root, name).let { check(!it.exists() || it.delete()) }

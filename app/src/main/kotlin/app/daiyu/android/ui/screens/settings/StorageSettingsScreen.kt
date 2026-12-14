@@ -70,8 +70,8 @@ internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modi
                     chosen = emptySet()
                     panel = StoragePanel.REVIEW
                 }
-                if (deep && result.linux == null && result.sizes.getValue(Space.LINUX) > 0) {
-                    notifyUser("Linux 未选中、正在使用或不可访问，已跳过清理项")
+                if (deep && !review && result.linuxError != null && result.sizes.getValue(Space.LINUX) > 0) {
+                    notifyUser("Linux：${result.linuxError}")
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { notifyUser("统计失败，请刷新重试") }
@@ -149,6 +149,7 @@ internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modi
                 dismiss = { panel = null }, change = { panel = it }, select = { chosen = it },
                 sort = { order = it; panel = null }, period = { setDays(it); panel = null },
                 review = { panel = null; update(true, review = true) },
+                rescan = { panel = null; update(true) },
                 confirm = {
                     if (panel == StoragePanel.CONFIRM && chosen.isNotEmpty() && data === snapshot && !busy) {
                         panel = null
@@ -184,7 +185,7 @@ private fun StorageOverview(data: UsageSnapshot?, busy: Boolean, stats: () -> Un
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(when { busy -> "正在统计…"; data == null -> "统计失败"; data.partial -> "已统计（部分）"; else -> "实际占用" },
+                        Text(when { busy -> "正在统计…"; data == null -> "统计失败"; data.partial -> "部分统计"; else -> "实际占用" },
                             color = muted, fontSize = 14.sp)
                         Spacer(Modifier.width(6.dp))
                         DaiyuIcon(DaiyuIcons.Info, "占用统计", tint = muted, size = 17.dp)
@@ -214,7 +215,7 @@ private fun StorageOverview(data: UsageSnapshot?, busy: Boolean, stats: () -> Un
             Image(painterResource(R.drawable.storage_clean), null, Modifier.size(24.dp), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(accent))
             Text("清理建议", Modifier.weight(1f), color = accent, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             val estimate = if (data == null) null else if (data.linux != null || data.sizes.getValue(Space.LINUX) == 0L)
-                data.suggestions.values.sum() else null
+                data.available else null
             Text(estimate?.let(::storageSize) ?: if (busy) "…" else "检查", color = accent, fontSize = 15.sp)
             DaiyuIcon(DaiyuIcons.ChevronRight, null, tint = accent, size = 18.dp)
         }

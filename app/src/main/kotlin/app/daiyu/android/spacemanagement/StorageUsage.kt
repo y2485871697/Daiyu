@@ -10,6 +10,8 @@ import app.daiyu.android.ChatApplication
 import app.daiyu.android.terminal.LinuxBackupProcess
 import app.daiyu.android.terminal.LinuxStorage
 import app.daiyu.android.terminal.TerminalApplicationState
+import app.daiyu.android.runningmode.AndroidRunningModeStore
+import app.daiyu.android.runningmode.RunningMode
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.currentCoroutineContext
@@ -25,11 +27,26 @@ internal enum class Reclaim(val title: String) { TEMP("Linux 临时文件"), DEL
 internal data class UsageSnapshot(
     val parts: Map<Space, Map<String, Long>>, val system: Long?, val partial: Boolean,
     val linux: LinuxStorage?, val deliveries: List<CacheEntry>,
+    val linuxError: String? = null, val incomplete: Set<Space> = emptySet(),
 ) {
     val sizes = parts.mapValues { it.value.values.sum() }
     val total = sizes.values.sum()
     val suggestions = mapOf(Reclaim.TEMP to (linux?.proof?.get(0)?.toLong() ?: 0L),
         Reclaim.DELIVERY to deliveries.sumOf { it.bytes }, Reclaim.APT to (linux?.proof?.get(1)?.toLong() ?: 0L))
+    fun selectable(kind: Reclaim) = suggestions.getValue(kind) > 0 &&
+        (kind == Reclaim.DELIVERY || (linux != null && linux.blocked == null))
+    val available = Reclaim.entries.filter(::selectable).sumOf { suggestions.getValue(it) }
+}
+
+internal fun storageFailure(reason: String?): String = when (reason) {
+    "linux_environment_not_selected" -> "未选择环境"
+    "linux_root_mode_required", "linux_backup_permission_denied", "linux_backup_root_required" -> "需要 Root 权限"
+    "linux_rootfs_in_use", "linux_environment_in_use" -> "正在使用"
+    "linux_runner_generation_unknown" -> "占用待确认"
+    "linux_backup_mounted_directory" -> "存在挂载目录"
+    "linux_catalog_loading" -> "环境加载中"
+    "linux_trusted_installation_unavailable", "linux_trusted_installation_mismatch" -> "环境不可用"
+    else -> "扫描失败"
 }
 internal fun storageSize(bytes: Long): String = when {
     bytes >= 1_000_000_000 -> String.format(Locale.ROOT, "%.2f GB", bytes / 1e9)
@@ -78,14 +95,19 @@ internal object StorageUsage {
     private val gate = Mutex()
     private fun linux(context: Context, old: LinuxStorage? = null, mask: Int = 0): LinuxStorage {
         val provider = (context.applicationContext as ChatApplication).terminalProvider
-        val owner = (provider.state.value as TerminalApplicationState.Ready).application
+        val state = provider.state.value
+        if (state == TerminalApplicationState.Loading) error("linux_catalog_loading")
+        val owner = (state as? TerminalApplicationState.Ready)?.application ?: error("linux_trusted_installation_unavailable")
+        val process = LinuxBackupProcess(context)
+        if (mask == 0) return owner.readSelectedStorage(process, System.currentTimeMillis() / 1000 - 86401)
+        val preview = checkNotNull(old)
         return owner.withSelectedRootfsBackup { installation ->
-            LinuxBackupProcess(context).storage(installation, old?.cutoff ?: System.currentTimeMillis() / 1000 - 86401, old, mask)
+            process.storage(installation, preview.cutoff, preview, mask)
         }
     }
 
     /** Ordinary entry never starts a privileged process. A user-requested deep scan
-     * can use the existing selected, idle Linux environment in its approved mode. */
+     * can use the existing selected Linux environment in its approved mode. */
     suspend fun scan(context: Context, deep: Boolean): UsageSnapshot = gate.withLock {
         val job = currentCoroutineContext()
         val system = runCatching {
@@ -98,7 +120,12 @@ internal object StorageUsage {
             val values = parts.getValue(group)
             values[part] = (values[part] ?: 0L) + size
         }
-        val guest = if (deep) runCatching { linux(context) }.getOrNull() else null
+        var linuxError: String? = null
+        val guest = if (deep) try { linux(context) } catch (error: Exception) {
+            linuxError = storageFailure(error.message)
+            null
+        } else null
+        job.ensureActive()
         if (guest != null) {
             add(Space.LINUX, "临时目录", guest.tmp)
             add(Space.LINUX, "软件包缓存", guest.apt)
@@ -107,6 +134,7 @@ internal object StorageUsage {
         val mounts = runCatching { File("/proc/self/mountinfo").useLines { lines ->
             lines.mapNotNull { it.split(' ', limit = 6).getOrNull(4)?.replace("\\040", " ") }.toSet()
         } }.getOrNull()
+        val incomplete = mutableSetOf<Space>()
         var partial = mounts == null || system == null
         val seen = hashSetOf<Pair<Long, Long>>()
         var visited = 0
@@ -120,29 +148,43 @@ internal object StorageUsage {
                 if (++visited > 750_000) { partial = true; break }
                 val file = stack.removeLast()
                 if (file == guest?.root || (file != root && mounts?.contains(file.path) == true)) continue
-                val stat = try { Os.lstat(file.path) } catch (_: Exception) { partial = true; continue }
-                if (stat.st_dev != device || (stat.st_nlink > 1 && !seen.add(stat.st_dev to stat.st_ino))) continue
                 val path = file.path.removePrefix(root.path).removePrefix("/")
                 val (group, part) = storagePart(path)
+                val stat = try { Os.lstat(file.path) } catch (e: android.system.ErrnoException) {
+                    if (e.errno != OsConstants.ENOENT) incomplete += group
+                    continue
+                }
+                if (stat.st_dev != device || (stat.st_nlink > 1 && !seen.add(stat.st_dev to stat.st_ino))) continue
                 add(group, part, stat.st_blocks * 512L)
                 if (!OsConstants.S_ISDIR(stat.st_mode)) continue
                 if (file.canonicalFile != file || (mounts == null && (group == Space.LINUX || group == Space.WORK))) {
-                    partial = true; continue
+                    incomplete += group; continue
                 }
                 val children = file.listFiles()
-                if (children == null || children.size + stack.size > 200_000) partial = true
+                if (children == null || children.size + stack.size > 200_000) incomplete += group
                 else stack.addAll(children.asList())
             }
         }
         visit(context.dataDir)
         val de = context.createDeviceProtectedStorageContext().dataDir
         if (de != context.dataDir && de.exists()) visit(de)
+        job.ensureActive()
+        if (deep && Space.WORK in incomplete && AndroidRunningModeStore.get(context).mode.value == RunningMode.ROOT) {
+            val work = runCatching { LinuxBackupProcess(context).workspaceUsage() }.getOrNull()
+            if (work != null) {
+                // Replace (never append to) the first pass, including readable siblings.
+                parts.getValue(Space.WORK).clear()
+                listOf("Git 版本记录", "安装包", "项目文件").forEachIndexed { i, name -> add(Space.WORK, name, work[i]) }
+                incomplete.remove(Space.WORK)
+            }
+        }
         add(Space.OTHER, "应用本体", system?.appBytes ?: File(context.applicationInfo.sourceDir).length())
-        UsageSnapshot(parts, system?.let { it.appBytes + it.dataBytes }, partial, guest, StorageCaches.delivery(context.cacheDir))
+        UsageSnapshot(parts, system?.let { it.appBytes + it.dataBytes }, partial || incomplete.isNotEmpty(), guest,
+            StorageCaches.delivery(context.cacheDir), linuxError, incomplete.toSet())
     }
 
     suspend fun clean(context: Context, snapshot: UsageSnapshot, selected: Set<Reclaim>): Boolean = gate.withLock {
-        require(selected.isNotEmpty() && selected.all { snapshot.suggestions.getValue(it) > 0 })
+        require(selected.isNotEmpty() && selected.all(snapshot::selectable))
         val mask = (if (Reclaim.TEMP in selected) 1 else 0) + (if (Reclaim.APT in selected) 2 else 0)
         if (mask != 0) linux(context, checkNotNull(snapshot.linux), mask)
         Reclaim.DELIVERY !in selected || StorageCaches.removeDelivery(context.cacheDir, snapshot.deliveries)

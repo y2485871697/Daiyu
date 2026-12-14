@@ -266,6 +266,13 @@ class LinuxEnvironmentStore internal constructor(private val directory: File,
     internal class BackupHandle(val installation: LinuxInstallation, private val release: () -> Unit) : AutoCloseable {
         override fun close() = release()
     }
+    internal fun checkStorageIdle(expected: LinuxInstallation) = synchronized(control) {
+        runnerPins.admitted(requireEmpty = true) {
+            check(load() == expected) { "linux_selection_changed" }
+            checkNotNull(rootfsAccess).checkStorageIdle()
+        }
+    }
+
     internal fun acquireRootfsBackup(expected: LinuxInstallation): BackupHandle = synchronized(control) {
         runnerPins.admitted(requireEmpty = true) {
             check(load() == expected) { "linux_selection_changed" }

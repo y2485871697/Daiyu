@@ -19,6 +19,12 @@ internal class LinuxRootfsBackupAccess internal constructor(
         check(!exporting) { "linux_rootfs_in_use" }
     }
 
+    /** Advisory only. Actual cleanup always takes the exclusive backup lease again. */
+    @Synchronized internal fun checkStorageIdle() = pins.admitted(requireEmpty = true) {
+        check(!exporting && reservations == 0) { "linux_rootfs_in_use" }
+        requireNoLegacyPins()
+    }
+
     @Synchronized fun reserve(installation: LinuxInstallation, identities: List<String>): Reservation = pins.admitted(allowRetained = true) {
         check(!exporting) { "linux_rootfs_in_use" }
         reservations++

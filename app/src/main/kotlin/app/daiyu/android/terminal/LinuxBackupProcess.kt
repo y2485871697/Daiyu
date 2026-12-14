@@ -11,7 +11,24 @@ import java.util.zip.GZIPOutputStream
 internal class LinuxBackupProcess(private val context: Context) {
     private val maxBytes = 32L * 1024 * 1024 * 1024
 
-    /** Only called inside withSelectedRootfsBackup's exclusive generation lease. */
+    /** Fixed app workspace only. No caller paths, Linux commands, file contents or removal options. */
+    internal fun workspaceUsage(): List<Long> {
+        val root = File(context.filesDir.canonicalFile, "workspace")
+        val stat = android.system.Os.lstat(root.path)
+        check(root == root.canonicalFile && android.system.OsConstants.S_ISDIR(stat.st_mode) &&
+            stat.st_uid == android.os.Process.myUid())
+        val args = listOf("--storage-workspace", root.path, stat.st_dev.toULong().toString(), stat.st_ino.toULong().toString())
+        var reply = ""
+        execute(LinuxExecutionMode.CHROOT, args) { process ->
+            process.outputStream.close()
+            reply = process.inputStream.bufferedReader(Charsets.US_ASCII).use { it.readTextBounded(128) }
+        }
+        val fields = reply.trim().split(' ')
+        check(fields.size == 4 && fields.first() == "DSW1")
+        return fields.drop(1).map { it.toLong().also { bytes -> check(bytes >= 0) } }
+    }
+
+    /** Mask zero only inspects metadata. Writes require the existing exclusive generation lease. */
     internal fun storage(installation: LinuxInstallation, cutoff: Long,
         previous: LinuxStorage? = null, mask: Int = 0): LinuxStorage {
         val root = installation.rootfs
@@ -19,7 +36,7 @@ internal class LinuxBackupProcess(private val context: Context) {
         val identity = listOf(installation.environmentId, installation.generation, root.path,
             stat.st_dev.toString(), stat.st_ino.toString())
         require(root.canonicalFile == root && android.system.OsConstants.S_ISDIR(stat.st_mode))
-        require(if (mask == 0) previous == null else mask in 1..3 && previous?.identity == identity && previous.cutoff == cutoff)
+        require(if (mask == 0) previous == null else mask in 1..3 && previous?.identity == identity && previous.cutoff == cutoff && previous.blocked == null)
         val args = listOf("--storage-cache", root.path, stat.st_dev.toULong().toString(), stat.st_ino.toULong().toString(),
             cutoff.toString(), mask.toString()) + (previous?.proof ?: List(4) { "0" })
         var reply = ""
@@ -130,4 +147,4 @@ internal class LinuxBackupProcess(private val context: Context) {
 }
 
 internal data class LinuxStorage(val root: File, val identity: List<String>, val cutoff: Long,
-    val tmp: Long, val apt: Long, val total: Long, val proof: List<String>)
+    val tmp: Long, val apt: Long, val total: Long, val proof: List<String>, val blocked: String? = null)

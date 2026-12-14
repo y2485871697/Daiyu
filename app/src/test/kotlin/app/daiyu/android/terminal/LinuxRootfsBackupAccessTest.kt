@@ -23,7 +23,9 @@ class LinuxRootfsBackupAccessTest {
         assertThrows(IllegalStateException::class.java, action)
     }
     @Test fun usageAndExportAreMutuallyExclusiveAcrossReferences() = fixture { _, gate, installation ->
+        gate.checkStorageIdle()
         val one = gate.acquire(installation, listOf("root"))
+        rejected { gate.checkStorageIdle() }
         val other = gate.acquire(installation.copy(generation = "other"), listOf("root"))
         rejected { gate.acquire(installation, listOf("root"), export = true) }
         one.close(); rejected { gate.acquire(installation, listOf("root"), export = true) }
@@ -59,6 +61,9 @@ class LinuxRootfsBackupAccessTest {
         selected.inspectTrustedSelection(installation)
         assertEquals("FILES_READY", selected.status().getString("state"))
         val expected = LinuxGenerationRef(installation.environmentId, installation.generation)
+        // A retained shared session permits metadata inspection but not storage cleanup.
+        selected.acquire(expected).use { it.assertMatches(installation) }
+        rejected { selected.checkStorageIdle(installation) }
         val lease = selected.acquire(expected)
         assertEquals("env:generation", lease.backend(files).environmentId)
         val running = lease.claimExecution()

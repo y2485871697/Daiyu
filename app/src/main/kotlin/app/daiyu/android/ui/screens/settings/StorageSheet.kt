@@ -35,7 +35,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Space, order: Int, days: Int,
     chosen: Set<Reclaim>, dismiss: () -> Unit, change: (StoragePanel) -> Unit, select: (Set<Reclaim>) -> Unit,
-    sort: (Int) -> Unit, period: (Int) -> Unit, review: () -> Unit, confirm: () -> Unit) {
+    sort: (Int) -> Unit, period: (Int) -> Unit, review: () -> Unit, rescan: () -> Unit, confirm: () -> Unit) {
     val bytes = chosen.sumOf { data?.suggestions?.get(it) ?: 0L }
     val title = if (panel == StoragePanel.DETAIL) detail.title else panel.title
     ChatSelectionSheet(title, onDismiss = dismiss, showCloseButton = false, titleFontSize = 20.sp,
@@ -53,6 +53,7 @@ internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Spa
                         Action("重新选择", false) { change(StoragePanel.REVIEW) }
                         Action("确认", true, bytes > 0, confirm)
                     }
+                    StoragePanel.STATS -> if (data?.partial == true) Action("重新统计", true, action = rescan)
                     StoragePanel.DETAIL -> if (detail == Space.LINUX || detail == Space.CACHE)
                         Action("查看清理建议", true, action = review)
                     else -> Unit
@@ -71,7 +72,10 @@ internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Spa
                         StoragePanel.STATS -> if (data != null) {
                             Details(listOf("系统显示" to data.system, "目录扫描" to data.total,
                                 "额外占用" to data.system?.let { (data.total - it).coerceAtLeast(0L) }))
-                            if (data.partial) Text("部分目录不可访问", fontSize = 16.sp)
+                            if (data.partial) {
+                                val missing = data.incomplete.joinToString("、") { it.title }
+                                Text(if (missing.isEmpty()) "统计未完成" else "未完整统计：$missing", fontSize = 15.sp)
+                            }
                         }
                         StoragePanel.DETAIL -> if (data != null) {
                             Text(storageSize(data.sizes.getValue(detail)), fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
@@ -83,12 +87,18 @@ internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Spa
                                     if (index > 0) UsageDivider()
                                     val checked = kind in chosen
                                     val value = data.suggestions.getValue(kind)
-                                    val unavailable = kind != Reclaim.DELIVERY && data.linux == null
+                                    val enabled = data.selectable(kind)
+                                    val status = when {
+                                        kind == Reclaim.DELIVERY -> null
+                                        data.linux != null -> data.linux.blocked
+                                        data.sizes.getValue(Space.LINUX) == 0L -> "未安装"
+                                        else -> data.linuxError ?: "未统计"
+                                    }
                                     Row(Modifier.fillMaxWidth().testTag("storage-check:${kind.name}")
-                                        .toggleable(checked, enabled = value > 0, role = Role.Checkbox,
+                                        .toggleable(checked, enabled = enabled, role = Role.Checkbox,
                                             interactionSource = null, indication = null) {
                                             select(if (it) chosen + kind else chosen - kind)
-                                        }.alpha(if (value == 0L) .6f else 1f).heightIn(min = 55.dp).padding(horizontal = 14.dp),
+                                        }.alpha(if (!enabled) .68f else 1f).heightIn(min = 55.dp).padding(horizontal = 14.dp),
                                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                         val shape = RoundedCornerShape(8.dp)
                                         val tint = DaiyuPalette.switchTrack
@@ -98,8 +108,12 @@ internal fun StorageSheet(panel: StoragePanel, data: UsageSnapshot?, detail: Spa
                                             if (checked) DaiyuIcon(DaiyuIcons.Check, null, tint = Color.White, size = 17.dp)
                                         }
                                         Text(kind.title, Modifier.weight(1f), fontSize = 15.sp)
-                                        Text(if (unavailable) "—" else storageSize(value), fontSize = 14.sp,
-                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            val muted = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                            if (kind == Reclaim.DELIVERY || data.linux != null)
+                                                Text(storageSize(value), fontSize = 14.sp, color = muted)
+                                            if (status != null) Text(status, fontSize = 14.sp, color = muted)
+                                        }
                                     }
                                 }
                             }

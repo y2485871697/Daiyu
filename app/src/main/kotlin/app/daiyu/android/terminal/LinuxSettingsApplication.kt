@@ -84,6 +84,34 @@ class LinuxSettingsApplication private constructor(
         return freezeTerminalLaunchOnWorker(reference, tempDirectory, hostWorkingDirectory, workspace)
     }
 
+    /** A metadata reservation is sufficient for a read. Never upgrade this lease to a write. */
+    internal fun readSelectedStorage(process: LinuxBackupProcess, cutoff: Long): LinuxStorage {
+        check(Looper.myLooper() != Looper.getMainLooper())
+        val state = terminalSelection.status()
+        val ref = state.selected ?: error(state.error ?: "linux_environment_not_selected")
+        val (installation, lease) = admission.freeze(ref) {
+            requireWorkspaceGenerationUnchanged(ref)
+            val mode = checkNotNull(executionModes[ref])
+            check(mode != LinuxExecutionMode.CHROOT || allowChroot()) { "linux_root_mode_required" }
+            LinuxRuntimePlatform.requireSupported(mode)
+            val approved = workspaceSnapshot.single {
+                it.first.environmentId == ref.environmentId && it.first.generation == ref.generation
+            }.first
+            terminalSelection.withSelection(ref) { store -> approved to store.acquire(ref) }
+        }
+        val result = lease.use {
+            it.assertMatches(installation)
+            process.storage(installation, cutoff)
+        }
+        // Check after dropping our own read reservation, without creating an exclusive pin.
+        val blocked = try {
+            admission.freeze(ref) { terminalSelection.checkStorageIdle(ref) }
+            null
+        } catch (_: LinuxRunnerGenerationUnknown) { "占用待释放" }
+        catch (_: Exception) { "使用中" }
+        return result.copy(blocked = blocked)
+    }
+
     internal fun <T> withSelectedRootfsBackup(pack: (LinuxInstallation) -> T): T {
         check(Looper.myLooper() != Looper.getMainLooper()) { "linux_backup_worker_required" }
         val reference = terminalSelection.status().selected ?: error("linux_environment_not_selected")

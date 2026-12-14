@@ -2,13 +2,17 @@
 #ifndef DAIYU_STORAGE_H
 #define DAIYU_STORAGE_H
 #include "daiyu_rootfs_backup.h"
+#include <strings.h>
 
 struct storage_total { uint64_t bytes, stamp; int recent; };
-enum storage_area { ST_BASE, ST_VAR, ST_CACHE, ST_APT, ST_DEBS, ST_TMP, ST_OTHER };
+enum storage_area { ST_BASE, ST_VAR, ST_CACHE, ST_APT, ST_DEBS, ST_TMP, ST_OTHER, ST_WORK, ST_GIT };
 static uint64_t storage_sizes[3], storage_candidates[2], storage_stamps[2], storage_cutoff;
-static int storage_apply;
+static int storage_apply, storage_read_only, storage_workspace;
+static uint64_t storage_work_bytes[3];
 
 static enum storage_area storage_next(enum storage_area area, const char *name) {
+    if (area == ST_GIT) return ST_GIT;
+    if (area == ST_WORK) return !strcmp(name, ".git") ? ST_GIT : ST_WORK;
     if (area == ST_BASE && !strcmp(name, "tmp")) return ST_TMP;
     if (area == ST_BASE && !strcmp(name, "var")) return ST_VAR;
     if (area == ST_VAR && !strcmp(name, "cache")) return ST_CACHE;
@@ -47,6 +51,7 @@ static struct storage_total storage_walk(int parent, const char *name, const str
         if (!S_ISREG(st->st_mode) && !S_ISLNK(st->st_mode)) result.recent = 1;
     } else {
         int fd = openat(parent, name, O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if (fd < 0 && errno == ENOENT && storage_read_only) return (struct storage_total){0,0,1};
         if (fd < 0) rb_fail("storage open");
         struct stat actual;
         rb_same_mount(fd);
@@ -60,7 +65,10 @@ static struct storage_total storage_walk(int parent, const char *name, const str
             const char *leaf = entry->d_name;
             if (!strcmp(leaf, ".") || !strcmp(leaf, "..")) continue;
             struct stat child;
-            if (fstatat(fd, leaf, &child, AT_SYMLINK_NOFOLLOW)) rb_fail("storage stat");
+            if (fstatat(fd, leaf, &child, AT_SYMLINK_NOFOLLOW)) {
+                if (storage_read_only && errno == ENOENT) { result.recent = 1; continue; }
+                rb_fail("storage stat");
+            }
             rb_need(child.st_dev == st->st_dev, "storage volume changed");
             enum storage_area next = storage_next(area, leaf);
             int kind = storage_kind(area, leaf, &child);
@@ -78,6 +86,12 @@ static struct storage_total storage_walk(int parent, const char *name, const str
         }
         closedir(dir);
     }
+    if (storage_workspace) {
+        size_t n = strlen(name);
+        int apk = S_ISREG(st->st_mode) && n >= 4 && !strcasecmp(name+n-4, ".apk");
+        int category = area == ST_GIT ? 0 : (apk ? 1 : 2);
+        storage_work_bytes[category] += S_ISDIR(st->st_mode) ? (uint64_t)st->st_blocks * 512 : result.bytes;
+    }
     if (erase) {
         struct stat now;
         rb_need(!result.recent && !fstatat(parent, name, &now, AT_SYMLINK_NOFOLLOW) &&
@@ -93,19 +107,29 @@ static void storage_scan(const struct stat *root) {
     rb_entries = 0;
     rb_links = calloc(RB_LINKS, sizeof(*rb_links));
     if (!rb_links) rb_fail("storage index");
-    storage_sizes[2] = storage_walk(rb_rootfd, ".", root, ST_BASE, 0, 0).bytes;
+    storage_sizes[2] = storage_walk(rb_rootfd, ".", root, storage_workspace ? ST_WORK : ST_BASE, 0, 0).bytes;
     free(rb_links);
 }
 static int storage_main(int argc, char **argv) {
-    if (argc < 2 || strcmp(argv[1], "--storage-cache")) return -1;
-    rb_need(argc == 11, "storage arguments");
+    storage_workspace = argc >= 2 && !strcmp(argv[1], "--storage-workspace");
+    if (!storage_workspace && (argc < 2 || strcmp(argv[1], "--storage-cache"))) return -1;
+    rb_need(argc == (storage_workspace ? 5 : 11), "storage arguments");
     rb_rootfd = rb_open_root(argv[2]);
     struct stat root;
     rb_need(!fstat(rb_rootfd, &root) && (uint64_t)root.st_dev == rb_number(argv[3]) &&
         (uint64_t)root.st_ino == rb_number(argv[4]), "storage root changed");
     rb_mount = rb_mnt(rb_rootfd);
+    if (storage_workspace) {
+        storage_read_only = 1;
+        storage_scan(&root);
+        close(rb_rootfd);
+        printf("DSW1 %llu %llu %llu\n", (unsigned long long)storage_work_bytes[0],
+            (unsigned long long)storage_work_bytes[1], (unsigned long long)storage_work_bytes[2]);
+        return 0;
+    }
     storage_cutoff = rb_number(argv[5]);
     uint64_t mask = rb_number(argv[6]);
+    storage_read_only = mask == 0;
     time_t now = time(NULL);
     rb_need(now > 86400 && storage_cutoff <= (uint64_t)(now - 86400) && mask <= 3, "storage arguments");
     storage_scan(&root);

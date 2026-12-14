@@ -521,6 +521,8 @@ internal class TerminalTrustedLinuxSelection(
         }
     }
 
+    fun checkStorageIdle(reference: LinuxGenerationRef) = store.checkStorageIdle(trusted(reference))
+
     fun acquireSelectedRootfsBackup(reference: LinuxGenerationRef): LinuxEnvironmentStore.BackupHandle =
         store.acquireRootfsBackup(trusted(reference))
 

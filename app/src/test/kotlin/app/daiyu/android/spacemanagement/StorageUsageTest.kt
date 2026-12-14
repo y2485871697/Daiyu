@@ -23,6 +23,46 @@ class StorageUsageTest {
         assertEquals("861 MB", storageSize(snapshot.system!!))
         assertEquals(0L, snapshot.suggestions.values.sum())
     }
+    @Test fun sharedLinuxShowsUsageButNeverAddsBlockedCandidatesToCleanup() {
+        val linux = app.daiyu.android.terminal.LinuxStorage(File("/rootfs"), emptyList(), 0, 700, 300, 1200,
+            listOf("500", "200", "1", "2"), "占用待释放")
+        val files = listOf(CacheEntry(File("/sample"), 0, 1, 50, 0, 50))
+        val busy = UsageSnapshot(mapOf(Space.LINUX to mapOf("Debian" to linux.total)), null, false, linux, files)
+        assertEquals(1200L, busy.total)
+        assertEquals(500L, busy.suggestions.getValue(Reclaim.TEMP))
+        assertEquals(200L, busy.suggestions.getValue(Reclaim.APT))
+        assertFalse(busy.selectable(Reclaim.TEMP))
+        assertFalse(busy.selectable(Reclaim.APT))
+        assertTrue(busy.selectable(Reclaim.DELIVERY))
+        assertEquals(50L, busy.available)
+        assertEquals(750L, busy.copy(linux = linux.copy(blocked = null)).available)
+        assertNotEquals(storageFailure("linux_environment_not_selected"), storageFailure("linux_runner_generation_unknown"))
+    }
+
+    @Test fun workspaceScanIsReadOnlyAndIgnoresSymlinkTargets() {
+        val helper = checkNotNull(System.getProperty("daiyu.pty.helper"))
+        val base = Files.createTempDirectory("storage-work").toFile()
+        try {
+            val root = File(base, "workspace").apply { mkdir() }
+            val git = File(root, ".git/index").apply { parentFile!!.mkdirs(); writeBytes(ByteArray(8192)) }
+            val apk = File(root, "example.apk").apply { writeBytes(ByteArray(16384)) }
+            val outside = File(base, "outside").apply { writeBytes(ByteArray(1048576)) }
+            Files.createSymbolicLink(File(root, "redirect").toPath(), outside.toPath())
+            val attrs = Files.readAttributes(root.toPath(), "unix:dev,ino")
+            val args = listOf(helper, "--storage-workspace", root.path, attrs.getValue("dev").toString(), attrs.getValue("ino").toString())
+            val process = ProcessBuilder(args).redirectErrorStream(true).start()
+            val report = process.inputStream.bufferedReader().use { it.readText().trim() }
+            assertEquals(report, 0, process.waitFor())
+            val fields = report.split(' ')
+            assertEquals("DSW1", fields.first())
+            assertTrue(fields[1].toLong() >= git.length())
+            assertTrue(fields[2].toLong() >= apk.length())
+            assertTrue(fields[3].toLong() < outside.length())
+            assertNotEquals(0, ProcessBuilder(args + "1").start().waitFor())
+            assertEquals(16384L, apk.length())
+        } finally { base.deleteRecursively() }
+    }
+
     @Test fun nativePreviewSkipsFreshTreesAndRefusesChangedIdentity() {
         val helper = checkNotNull(System.getProperty("daiyu.pty.helper"))
         val root = Files.createTempDirectory("storage-test").toFile()

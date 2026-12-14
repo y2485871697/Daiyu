@@ -55,13 +55,14 @@ jobs:
             :app:testDebugUnitTest \
             --tests 'app.daiyu.android.ui.screens.settings.SettingsPresentationTest' \
             --tests 'app.daiyu.android.spacemanagement.StorageUsageTest' \
+            --tests 'app.daiyu.android.terminal.LinuxRootfsBackupAccessTest' \
             :app:compileDebugAndroidTestKotlin
       - name: 核对单测结果
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           from pathlib import Path
-          for name in ('SettingsPresentationTest','StorageUsageTest'):
+          for name in ('SettingsPresentationTest','StorageUsageTest','LinuxRootfsBackupAccessTest'):
               report, = Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.'+name+'.xml')
               suite = ET.parse(report).getroot()
               print(name, suite.attrib)

@@ -7,10 +7,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.screens.chat.conversation.DeliveryPdfPreview
@@ -18,7 +18,7 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 class DeliveryPdfPreviewActivityTest : WiredActivityTestCase() {
-    fun testTwoPagePdfPaintsBothPagesAndCleansUpOnClose() {
+    fun testSwipingTwoPagePdfPaintsBothPagesAndCleansUpOnClose() {
         val folder = java.nio.file.Files.createTempDirectory(activity.cacheDir.toPath(), "delivery-pdf-test-").toFile()
         val pdf = File(folder, "two-pages.pdf")
         val document = PdfDocument()
@@ -36,15 +36,18 @@ class DeliveryPdfPreviewActivityTest : WiredActivityTestCase() {
             mainThread { activity.setContent {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                     if (show.value) DeliveryPdfPreview(pdf.name, { staged.incrementAndGet(); pdf },
-                        onDismiss = { show.value = false }, onExternalOpen = { error("Unexpected external open") })
+                        onDismiss = { show.value = false })
                 }
             } }
             assertPaintedPage(1, red = true)
-            node("delivery-pdf-prev").assertIsNotEnabled()
-            node("delivery-pdf-next").assertIsEnabled().assertIsDisplayed().performClick()
+            node("delivery-pdf-prev").assertDoesNotExist()
+            node("delivery-pdf-next").assertDoesNotExist()
+            val pager = node("delivery-pdf-pager").assertIsDisplayed()
+            pager.performTouchInput { swipeLeft() }
             assertPaintedPage(2, red = false)
-            node("delivery-pdf-next").assertIsNotEnabled()
-            node("delivery-pdf-prev").assertIsEnabled().assertIsDisplayed().performClick()
+            pager.performTouchInput { swipeLeft() }
+            assertPaintedPage(2, red = false)
+            pager.performTouchInput { swipeRight() }
             assertPaintedPage(1, red = true)
             assertEquals(1, staged.get())
             assertTrue(pdf.exists())
@@ -57,9 +60,10 @@ class DeliveryPdfPreviewActivityTest : WiredActivityTestCase() {
     }
 
     private fun assertPaintedPage(page: Int, red: Boolean) {
-        awaitUniqueTag("delivery-pdf-page")
+        val tag = "delivery-pdf-page:$page"
+        awaitUniqueTag(tag)
         node("delivery-pdf-count").assertTextEquals("第 $page 页 · 共 2 页")
-        val target = node("delivery-pdf-page").assertContentDescriptionEquals("PDF 第 $page 页")
+        val target = node(tag).assertContentDescriptionEquals("PDF 第 $page 页")
         val pixels = captureScreenNode(target).toPixelMap()
         val center = pixels[pixels.width / 2, pixels.height / 2]
         val dominant = if (red) center.red else center.blue

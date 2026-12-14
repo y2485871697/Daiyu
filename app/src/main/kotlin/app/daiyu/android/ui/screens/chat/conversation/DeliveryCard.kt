@@ -332,8 +332,7 @@ private fun DeliveryCardContent(
     if (canInteract) preview?.takeIf { it.previewable && !it.html }?.let { file ->
         if (file.extension == "pdf") {
             key(owner, file) {
-                DeliveryPdfPreview(file.name, { actions.stage(owner, file) }, { preview = null },
-                    onExternalOpen = { preview = null; actions.run(owner, listOf(file), DeliveryAction.OPEN) })
+                DeliveryPdfPreview(file.name, stage = { actions.stage(owner, file) }, onDismiss = { preview = null })
             }
         } else {
             val sample by produceState<Sample?>(null, file, revision) {

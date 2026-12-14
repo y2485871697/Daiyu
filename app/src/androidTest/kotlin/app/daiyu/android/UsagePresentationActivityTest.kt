@@ -303,10 +303,11 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
         assertMetric(R.string.stats_page_token_total, "281 / 303")
         assertMetric(R.string.stats_page_cached_tokens, "40 / 46")
         assertMetric(R.string.stats_page_cache_creation_tokens, "10 / 12")
-        assertMetric(R.string.stats_page_fresh_input_tokens, "0")
+        assertMetric(R.string.stats_page_fresh_input_tokens, "≈160 / ≈172")
         selectTab(R.string.stats_tab_models)
-        val byModel = listOf(R.string.stats_page_cached_tokens to "46",
-            R.string.stats_page_cache_creation_tokens to "12", R.string.stats_model_cache_hit_rate to "0")
+        val byModel = listOf(R.string.stats_page_fresh_input_tokens to "≈172",
+            R.string.stats_page_cached_tokens to "46", R.string.stats_page_cache_creation_tokens to "12",
+            R.string.stats_model_cache_hit_rate to "≈20.0%")
         val totals = hasAnyAncestor(hasTestTag("usage-model-total"))
         fun assertModelValues(scope: SemanticsMatcher) {
             for ((label, value) in byModel) {
@@ -327,6 +328,24 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
         assertModelValues(!totals)
         ui.onAllNodesWithText("—").assertCountEquals(0)
         assertEquals(0, fixture.opens.get())
+    }
+
+    fun testTotalUsesAllInputAndKnownCacheWhenAnotherProviderOmitsReads() {
+        val providers = listOf(
+            ModelUsageProviderUi("a", "A", listOf(ModelUsageModelUi("m", "A model", 166_000_000,
+                580_000, 1, 1, cachedTokens = 144_000_000, creationComplete = false))),
+            ModelUsageProviderUi("b", "B", listOf(ModelUsageModelUi("m", "B model", 512_000,
+                4_200, 1, 1, cachedComplete = false, creationComplete = false))))
+        show { empty().copy(tokenAccountingAvailable = true, modelUsage = ModelUsageSnapshot(providers)) }
+        selectTab(R.string.stats_tab_models)
+        for ((label, value) in listOf(R.string.stats_page_token_total to "167.10M",
+            R.string.stats_page_fresh_input_tokens to "≈22.51M", R.string.stats_page_cached_tokens to "144.00M",
+            R.string.stats_model_cache_hit_rate to "≈86.5%")) {
+            val row = hasTestTag("usage-model-metric:${activity.getString(label)}") and
+                hasAnyAncestor(hasTestTag("usage-model-total"))
+            usagePage().scrollToDescendant(row)
+            ui.onNode(hasText(value) and hasAnyAncestor(row), useUnmergedTree = true).assertIsDisplayed()
+        }
     }
 
     fun testCacheReadsWithoutWritesDisplayFreshInputAndTotalAverages() {

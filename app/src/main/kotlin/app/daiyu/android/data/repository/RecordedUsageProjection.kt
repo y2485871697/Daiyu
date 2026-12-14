@@ -59,12 +59,13 @@ internal fun formatReportedUsage(value: ReportedTokenSubtotal): String {
 internal data class UsageTokenMetrics(
     val input: Long? = null, val output: Long? = null,
     val cached: Long? = null, val creation: Long? = null, val total: Long? = null,
-    // Cache rows can show the reported sum without treating it as a complete metric for ratios.
+    // For partial coverage use only reported cache reads/writes for display. Keep the
+    // complete counters nullable; null subtotals (e.g. overflow) must not become zero.
     val reportedCached: Long? = cached, val reportedCreation: Long? = creation,
 ) {
     val freshInput: Long?
         get() {
-            return uncachedInput(input ?: return null, cached ?: return null, reportedCreation ?: return null)
+            return uncachedInput(input ?: return null, reportedCached ?: return null, reportedCreation ?: return null)
         }
 
     operator fun plus(other: UsageTokenMetrics) = UsageTokenMetrics(

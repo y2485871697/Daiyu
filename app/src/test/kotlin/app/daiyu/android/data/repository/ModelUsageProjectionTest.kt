@@ -32,8 +32,8 @@ class ModelUsageProjectionTest {
         fun metrics(vararg models: ModelUsageModelUi) = stats.modelTokens(ModelUsageSnapshot(
             listOf(ModelUsageProviderUi("p", "Provider", models.toList()))))
         val both = source.filtered(100, 200)!!
-        assertFalse(both.freshInputAvailable)
-        assertNull(metrics(both).freshInput)
+        assertEquals(170L, both.metrics.freshInput)
+        assertEquals(metrics(both), both.metrics)
         assertEquals(293L, both.dailyAverageTokens)
         assertEquals(0L, both.conversationAverageTokens)
         assertEquals(40L, both.reportedCachedTokens)
@@ -50,9 +50,29 @@ class ModelUsageProjectionTest {
             assertEquals(40L, aggregate.reportedCached)
             assertEquals(10L, aggregate.reportedCreation)
             assertEquals(293L, aggregate.total)
+            assertEquals(170L, aggregate.freshInput)
             assertNull(aggregate.cached)
             assertNull(aggregate.creation)
         }
+    }
+
+    @Test fun filteredProviderTotalsUseReportedReadsWithoutPromotingMissingFields() {
+        fun provider(id: String, event: ModelUsageEvent) = ModelUsageProviderUi(id, id, listOf(
+            ModelUsageModelUi("same", "Same", 0, 0, 0, 0, listOf(event, ModelUsageEvent(1, 100, 3, 20)))))
+        val snapshot = ModelUsageSnapshot(listOf(
+            provider("a", ModelUsageEvent(2, 166_000_000, 580_000, 144_000_000, creationReported = false)),
+            provider("b", ModelUsageEvent(3, 512_000, 4_200, cachedReported = false, creationReported = false))))
+        val stats = UsageStatsSnapshot(tokenAccountingAvailable = true)
+        val total = stats.modelTokens(snapshot.filtered(2, 3))
+        assertEquals(167_096_200L, total.total)
+        assertEquals(166_512_000L, total.input)
+        assertEquals(144_000_000L, total.reportedCached)
+        assertNull(total.cached)
+        assertEquals(22_512_000L, total.freshInput)
+        assertEquals(144_000_000L, stats.modelTokens(snapshot.filtered(2, 2)).cached)
+        assertNull(total.copy(input = null).freshInput)
+        assertNull(total.copy(reportedCached = null).freshInput)
+        assertEquals(0L, total.copy(input = 1L).freshInput)
     }
 
     @Test fun overflowingCacheSubtotalIsNotDisplayedAsAnExactNumber() {
@@ -68,6 +88,7 @@ class ModelUsageProjectionTest {
         for (other in listOf(model, full)) {
             val tokens = UsageStatsSnapshot(tokenAccountingAvailable = true).modelTokens(ModelUsageSnapshot(
                 listOf(ModelUsageProviderUi("p", "Provider", listOf(known, other)))))
+            assertNull(tokens.freshInput)
             assertNull(tokens.reportedCached)
             assertNull(tokens.reportedCreation)
         }
@@ -85,7 +106,7 @@ class ModelUsageProjectionTest {
         } + ModelUsageEvent(30, 22_844_900, 25_100, 21_450_000, conversationId = "c1", creationReported = false)
         val filtered = ModelUsageModelUi("m", "Model", 0, 0, 0, 0, events).filtered(1, 30)!!
         assertFalse(filtered.creationComplete)
-        assertTrue(filtered.freshInputAvailable)
+        assertEquals(filtered.freshInputTokens, filtered.metrics.freshInput)
         assertEquals(27_494_900L, filtered.freshInputTokens)
         assertEquals(168_450_000L, filtered.dailyAverageTokens)
         assertEquals(5_808_620L, filtered.conversationAverageTokens)

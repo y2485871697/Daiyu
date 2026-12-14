@@ -73,10 +73,15 @@ internal data class ModelUsageModelUi(
     val reportedCreationTokens: Long? get() =
         cacheCreationTokens.takeIf { creationComplete || events.tokenSumAvailable { it.cacheCreationTokens } }
 
-    // Responses includes cache reads in input, but has no separate write counter.
-    // Subtract any reported writes without requiring every provider to send that field.
-    val freshInputAvailable: Boolean
-        get() = inputComplete && cachedComplete && reportedCreationTokens != null
+    // Use the same coverage flags and reported subtotals for the detail and summary cards.
+    val metrics: UsageTokenMetrics
+        get() = UsageTokenMetrics(
+            input = inputTokens.takeIf { inputComplete }, output = outputTokens.takeIf { outputComplete },
+            cached = cachedTokens.takeIf { cachedComplete }, creation = cacheCreationTokens.takeIf { creationComplete },
+            total = totalTokens.takeIf { totalAvailable },
+            reportedCached = reportedCachedTokens, reportedCreation = reportedCreationTokens,
+        )
+
     val totalAvailable: Boolean
         get() = inputComplete && outputComplete && inputTokens <= Long.MAX_VALUE - outputTokens
 

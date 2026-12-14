@@ -328,10 +328,7 @@ private fun modelUsageContent(stats: UsageStatsSnapshot): LazyListScope.() -> Un
                     Column(Modifier.padding(7.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(stringResource(R.string.stats_model_total_title),
                             style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium))
-                        UsageTokenRows(tokens)
-                        ModelMetricRow(stringResource(R.string.stats_model_cache_hit_rate),
-                            if (stats.tokenAccountingAvailable && tokens.input != null && tokens.cached != null && tokens.input > 0L)
-                                formatCacheHitRate(tokens.cached, tokens.input) else "0")
+                        UsageTokenRows(tokens, showInclusiveInput = true)
                     }
                 }
             }
@@ -554,30 +551,7 @@ private fun ModelUsageRow(
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ModelMetricRow(
-                    label = stringResource(R.string.stats_page_token_total),
-                    value = formatStatsTokens(model.totalTokens.takeIf { model.totalAvailable }),
-                )
-                ModelMetricRow(
-                    label = stringResource(R.string.stats_page_fresh_input_tokens),
-                    value = formatStatsTokens(model.freshInputTokens.takeIf { model.freshInputAvailable }),
-                )
-                ModelMetricRow(
-                    label = stringResource(R.string.stats_page_output_tokens),
-                    value = formatStatsTokens(model.outputTokens.takeIf { model.outputComplete }),
-                )
-                ModelMetricRow(
-                    label = stringResource(R.string.stats_page_cached_tokens),
-                    value = formatStatsTokens(model.reportedCachedTokens),
-                )
-                ModelMetricRow(
-                    label = stringResource(R.string.stats_page_cache_creation_tokens),
-                    value = formatStatsTokens(model.reportedCreationTokens),
-                )
-                ModelMetricRow(
-                    label = stringResource(R.string.stats_model_cache_hit_rate),
-                    value = if (model.cachedComplete && model.inputComplete && model.inputTokens > 0L) formatCacheHitRate(model.cachedTokens, model.inputTokens) else "0",
-                )
+                UsageTokenRows(remember(model) { model.metrics }, showInclusiveInput = false)
                 ModelMetricRow(
                     label = stringResource(R.string.stats_model_daily_avg),
                     value = formatStatsTokens(model.dailyAverageTokens),
@@ -745,13 +719,25 @@ private fun HeatmapCell(
 }
 
 @Composable
-private fun UsageTokenRows(tokens: UsageTokenMetrics) {
+private fun UsageTokenRows(tokens: UsageTokenMetrics, showInclusiveInput: Boolean) {
     ModelMetricRow(stringResource(R.string.stats_page_token_total), formatStatsTokens(tokens.total))
-    ModelMetricRow("输入（含缓存）", formatStatsTokens(tokens.input))
-    ModelMetricRow(stringResource(R.string.stats_page_fresh_input_tokens), formatStatsTokens(tokens.freshInput))
+    if (showInclusiveInput) ModelMetricRow("输入（含缓存）", formatStatsTokens(tokens.input))
+    ModelMetricRow(stringResource(R.string.stats_page_fresh_input_tokens), tokens.freshInputText())
     ModelMetricRow(stringResource(R.string.stats_page_output_tokens), formatStatsTokens(tokens.output))
     ModelMetricRow(stringResource(R.string.stats_page_cached_tokens), formatStatsTokens(tokens.reportedCached))
     ModelMetricRow(stringResource(R.string.stats_page_cache_creation_tokens), formatStatsTokens(tokens.reportedCreation))
+    ModelMetricRow(stringResource(R.string.stats_model_cache_hit_rate), tokens.cacheHitRateText())
+}
+
+private fun UsageTokenMetrics.freshInputText(): String {
+    val count = freshInput ?: return "0"
+    return (if (cached == null && input != 0L) "≈" else "") + formatStatsTokens(count)
+}
+
+private fun UsageTokenMetrics.cacheHitRateText(): String {
+    val reads = reportedCached ?: return "0"
+    val prompt = input?.takeIf { it > 0L } ?: return "0"
+    return (if (cached == null) "≈" else "") + formatCacheHitRate(reads, prompt)
 }
 
 @Composable
@@ -795,7 +781,9 @@ private fun StatsGrid(stats: UsageStatsSnapshot, modifier: Modifier = Modifier) 
                 stringResource(R.string.stats_page_output_tokens), scoped(currentTokens?.output, tokens.output))
         }
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Keyboard,
-            stringResource(R.string.stats_page_fresh_input_tokens), scoped(currentTokens?.freshInput, tokens.freshInput))
+            stringResource(R.string.stats_page_fresh_input_tokens),
+            if (currentTokens == null) tokens.freshInputText()
+            else formatCurrentLifetime(currentTokens.freshInputText(), tokens.freshInputText()))
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Bolt,
             stringResource(R.string.stats_page_cached_tokens), scoped(currentTokens?.reportedCached, tokens.reportedCached))
         StatCard(Modifier.fillMaxWidth(), Icons.Rounded.Add,

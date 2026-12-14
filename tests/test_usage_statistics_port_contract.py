@@ -108,15 +108,13 @@ class UsageStatisticsPortContractTest(unittest.TestCase):
         self.assertNotIn('formatUsageTokens', source)
         self.assertNotIn('"—"', source)
         self.assertIn('value?.let(::formatTokenCount) ?: "—"', read('data/repository/RecordedUsageProjection.kt'))
-        self.assertIn('formatStatsTokens(model.totalTokens.takeIf { model.totalAvailable })', source)
-        self.assertIn('formatStatsTokens(model.freshInputTokens.takeIf { model.freshInputAvailable })', source)
-        self.assertIn('formatStatsTokens(model.outputTokens.takeIf { model.outputComplete })', source)
-        for value in ('model.dailyAverageTokens', 'model.conversationAverageTokens', 'tokens.freshInput'):
+        self.assertIn('UsageTokenRows(tokens, showInclusiveInput = true)', source)
+        self.assertIn('UsageTokenRows(remember(model) { model.metrics }, showInclusiveInput = false)', source)
+        for value in ('model.dailyAverageTokens', 'model.conversationAverageTokens', 'tokens.total',
+                      'tokens.output', 'tokens.reportedCached', 'tokens.reportedCreation'):
             self.assertIn(f'formatStatsTokens({value})', source)
-        self.assertIn('scoped(currentTokens?.freshInput, tokens.freshInput)', source)
-        for value in ('model.reportedCachedTokens', 'model.reportedCreationTokens',
-                      'tokens.reportedCached', 'tokens.reportedCreation'):
-            self.assertIn(f'formatStatsTokens({value})', source)
+        self.assertIn('formatCurrentLifetime(currentTokens.freshInputText(), tokens.freshInputText())', source)
+        self.assertIn('val count = freshInput ?: return "0"', source)
 
     def test_statistics_unavailable_counts_display_zero(self):
         source = read('ui/screens/stats/UsageStatsScreen.kt')
@@ -129,10 +127,10 @@ class UsageStatisticsPortContractTest(unittest.TestCase):
 
     def test_statistics_missing_cache_rate_and_zero_denominator_display_zero(self):
         source = read('ui/screens/stats/UsageStatsScreen.kt')
-        self.assertIn('tokens.input != null && tokens.cached != null && tokens.input > 0L)', source)
-        self.assertIn('formatCacheHitRate(tokens.cached, tokens.input) else "0"', source)
-        self.assertIn('if (model.cachedComplete && model.inputComplete && model.inputTokens > 0L)', source)
-        self.assertIn('formatCacheHitRate(model.cachedTokens, model.inputTokens) else "0"', source)
+        self.assertIn('val reads = reportedCached ?: return "0"', source)
+        self.assertIn('val prompt = input?.takeIf { it > 0L } ?: return "0"', source)
+        self.assertIn('tokens.cacheHitRateText()', source)
+        self.assertIn('(if (cached == null) "≈" else "") + formatCacheHitRate(reads, prompt)', source)
         self.assertIn('Modifier.fillMaxWidth().testTag("usage-model-metric:$label")', source)
 
 if __name__=='__main__': unittest.main()
